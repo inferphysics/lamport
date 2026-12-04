@@ -23,6 +23,7 @@ It never compiles, never writes kernels and never changes numerics.
 4. **The plan IR is the contract.** One versioned JSON format connects the planner, the orchestrator, engine adapters and vendor backends.
 5. **Machines are data, not code.** A new chip is a YAML file (C3). A new model family is one adapter module.
 6. **Never worse than default.** Every plan is compared with the engine default. If Lamport can't beat it, it steps aside (A2).
+7. **Production-grade from day one, not a proof of concept.** Every choice (language, library, algorithm, data structure, protocol, format, dependency) is made for optimality and scalability, backed by evidence and confirmed by a benchmark before other code depends on it. See `engineering-principles.md`.
 
 ## 1a. Design qualities and how they are met
 
@@ -500,6 +501,7 @@ Chosen for performance and scale, from research on existing systems and benchmar
 | `design/machine-file.md` | Machine file schema, validation, calibration storage |
 | `design/gpu-backend.md` | GPU reference backend (HAL mode) and streaming decode |
 | `headroom-test.md` | The test that measures how much better plans can be |
+| `engineering-principles.md` | The rule for every technical choice: optimal, scalable, evidence, benchmarks, decision records |
 
 ## 10. Design questions: answers (2026-12-05)
 

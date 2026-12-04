@@ -13,5 +13,10 @@
   4. **HAL: Python reference spec** (`hal.md`) with conformance tests. The C ABI is frozen after the first vendor pilot.
   5. **WebAssembly demo deferred** to after v0.2.
   6. **Unchanged:** Rust for `lamport-core` (cost model, planner, simulator, routing logic), the router and the controller; Python API and CLI; FlashInfer/Triton kernels.
-- **Confirming benchmarks:** engine policy step cost; Go scorer decision latency within the llm-d scheduler; everything listed in 0001.
+- **Confirming benchmarks:**
+  - engine policy step cost at 1M blocks and 128k requests (if it fails, the named native fallback is used);
+  - Go plugin decision latency inside the llm-d scheduler;
+  - cost kernel NumPy vs Rust;
+  - DMA vs copy kernel per direction.
+  - The router benchmark moves to v0.3 with the router.
 - **Revisit if:** engine policy cost exceeds budget; llm-d changes its plugin model; Dynamo adds a scoring hook.

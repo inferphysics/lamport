@@ -1,0 +1,36 @@
+# 0005: Rebalance the releases toward memory-centric accelerators
+
+- **Status:** accepted, 2026-12-05. Supersedes 0004.
+- **Context (second review R2-21, R2-22, R2-11, R2-12, R2-13):**
+  - The primary target is memory-centric accelerators, but v0.2 was all GPU orchestration.
+  - The things vendors need were missing: correct machine files, memory-centric cost semantics, a calibration kit, and a plan export their compilers can use.
+  - The GPU integration rested on assumptions that turned out false: `CachePolicy` scope, a `--lamport-config` flag, scorer-based admission.
+- **Decision:**
+  - **v0.1, planner, sizing and vendor deliverables:**
+    - Rust core + Python API;
+    - cost model v3, including cost kinds layerwise / dataflow / in-memory compute, shape buckets and move windows;
+    - pruned split search;
+    - lower bounds and paired-error ties;
+    - corrected machine files with totals checks;
+    - the **vendor calibration kit**;
+    - the **vendor-neutral plan export** with translation notes for Corsair, SN40L and Fractile-like chips.
+    - The headroom test runs as an experiment, Phase 1 (memory-centric verdict) then Phase 2 (GPU).
+  - **v0.2, GPU integration:**
+    - **S1:** `lamport serve` + the CPU-tier eviction policy, with upstream PRs (request metadata first);
+    - **S3:** llm-d plugins (filters, scorer, saturation signal) in a pre-built scheduler image;
+    - controller with HA, pool sizing, drain;
+    - security baseline;
+    - canary and `lamport bench`;
+    - GPU validation backend.
+  - **v0.3+:**
+    - S2 standalone router with leases;
+    - vendor pilot (L0 → L1);
+    - C ABI freeze;
+    - streaming decode on GH200/GB200 and sparse attention;
+    - Dynamo hook;
+    - LoRA and multimodal residency.
+- **CI hardware** *(cost assumptions)*:
+  - **Per pull request:** CPU runners + 1 cloud GPU job for engine-policy tests (~$1–2 per run).
+  - **Weekly:** the full engine-config matrix on rented 4× and 8× GPU nodes (NVIDIA; AMD MI300X monthly), ~$300–600 per month.
+  - Budgeted before v0.2 CI starts.
+- **Revisit if:** headroom Phase 1 says "narrow" or "stop", or a vendor pilot asks for L2 earlier.

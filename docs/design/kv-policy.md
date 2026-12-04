@@ -1,131 +1,138 @@
 # Runtime KV policy, admission and workload estimation
 
-Version 2, 2026-12-05. Fixes review findings F3, F9, F17, F18, F25 and F26 (priority, feedback stability).
+Version 3, 2026-12-05. Rewritten against the **verified** engine and llm-d interfaces (second review R2-11, R2-13, R2-15, R2-17, R2-18, R2-20).
 
 ## 1. What matters at runtime
 
-In a decode step, all requests in a batch wait for the same step. For **dense attention**, step time depends on how many bytes are read from each path, not on which request's bytes they are. With MoE, sliding windows or sparse attention, the bytes read depend on the state (`cost-model.md` §2), but the principle holds.
+All requests in a decode batch wait for the same step. So the runtime levers are:
+- the fast-tier split;
+- batch composition (admission);
+- which requests share an instance (pools, affinity);
+- moves;
+- which inactive KV stays in offload tiers.
 
-The runtime decisions are therefore:
-
-| Decision | Where | Section |
+| Lever | Where it acts | Section |
 |---|---|---|
-| Inactive KV: keep, offload or drop (prefixes, finished turns, preempted requests) | engine KV cache policy | §2 |
-| Admission and priority | Lamport router or llm-d scorer | §3 |
-| Pool choice and session affinity | Lamport router or llm-d scorer | §4 |
+| Eviction order in the engine's CPU offload tier | vLLM `CachePolicy`; SGLang HiCache | §2 |
+| Admission, priority, pool choice, affinity, per-tenant KV quotas | llm-d filter + scorer + flow control (S3); Lamport router (S2, v0.3) | §3–4 |
 | Pool sizes | controller | §5 |
-| Moves in HAL mode (promotion, prefetch) | backend worker | §6 |
+| Moves and promotion | HAL worker (HAL mode) | §6 |
 
-## 2. Engine KV cache policy (S1 and up)
+## 2. Engine KV policy (S1 and up) (R2-11, R2-18)
 
-### Where it runs (F17)
-- **vLLM:** a `CachePolicy` class loaded through `cache_policy_module_path`. It works with the built-in `TieringOffloadingSpec`, which already moves blocks across tiers (CPU, storage, object store) since RFC #38260 landed.
-- **SGLang:** a HiCache storage backend and eviction policy.
-- **Language: pure Python.** It is called per block event, not per element, and it is written to be **contributed upstream** as an alternative policy. Its cost is measured against N3 (< 100 µs per step). It moves to native code only if measurements fail.
-- **Request metadata:** if the engine's policy interface doesn't expose it (tenant, session, priority), the first upstream contribution is "pass request metadata to cache policies". Until then the policy uses block hashes and access events only.
+### What the interface actually allows
+**vLLM** (verified 2026-12-05, `vllm/v1/kv_offload/cpu/policies/base.py`):
+- `CachePolicy` orders **eviction in the CPU offload tier** only.
+- Its inputs are `insert(key, chunk, req_context)` and `on_request_finished(...)`. `req_context` exposes only offload-key positions: no tenant, session, priority or request class.
+- Methods run under the tiering manager's lock in the scheduler process, so they sit on the critical path of every step.
+- What gets offloaded at all is set by the connector's store settings, which Lamport generates at launch.
+- GPU prefix-cache eviction isn't pluggable.
 
-### Policy: rate-based value per byte-second (F9)
-A block group (a prefix node) `g` has value per byte-second:
-```
-V(g) = λ(g) · S(g) / size(g)
-```
-- `λ(g)`: estimated reuse rate in hits/s, from decayed hit counts. Session hints add to the prior only if the session id is verified (`security.md`).
-- `S(g)`: the saving per hit = recompute time − restore time from the tier where the block would live, using the cost model.
-- `size(g)`: bytes.
+**SGLang:** a HiCache storage backend and its eviction policy (scope to be verified the same way before coding).
 
-This is a **GDSF-style** rule (Greedy-Dual-Size-Frequency) with an inflation clock `L`:
-```
-H(g) = L + V(g)
-```
-- Evict the lowest `H`.
-- On eviction, set `L = H(evicted)`, so old entries age out.
+### What Lamport provides
+1. **Launch settings** for the offloading connector: which tiers, sizes and store thresholds, derived from the plan.
+2. **An eviction order for the CPU tier**, GDSF-style, using only what the interface exposes:
+   ```
+   H(g) = L + λ(g) · S(len(g), tier) / size(g)
+   ```
+   - `g` = a radix-compressed prefix path (one node per request path, not per block).
+   - `λ(g)` = the decayed hit rate.
+   - `S(len, tier)` = the saving per hit (recompute − restore), **looked up in a table** that the controller publishes from the cost model. So there's no second cost model in the engine (one cost model, principle 2).
+   - On eviction, `L` = the evicted `H` (aging).
+   - Deletion from the heap is lazy.
+3. **Request metadata upstream (first upstream deliverable):** a PR adding `req_context.tags` (a dict filled from the request's `extra_args`) to vLLM's cache policies.
+   - With it, the policy can use tenant, session and priority.
+   - Until it lands, it can't, and Lamport claims nothing that depends on it.
 
-**Prefix trees:**
-- Values are computed on **prefix-tree nodes**. A parent is evicted only after its children, because evicting it would invalidate them.
-- A child's saving includes the parent's restore cost if the parent isn't resident.
+### Budgets, to be benchmarked before committing to pure Python
+- **Time:** < 100 µs added per scheduling step at the p99, measured at **1M blocks and 128k-token requests**. A finished 32k request is one radix-path update, not 2,048 block updates.
+- **Memory:** ≤ 64 bytes per tracked block + 300 bytes per radix node. For example, 500k blocks ≈ 60 MB. The budget is stated per block, not as a fixed total.
+- **Fallback:** if the benchmark fails, the same policy moves to a small native extension (Rust via PyO3), keeping the same interface. This is named now, so it isn't improvised later.
 
-**Tier choice on eviction:** move to the next tier if `V(g)` there is still above that tier's threshold; otherwise drop.
+### Evaluation
+- On public traces (Azure, BurstGPT, Mooncake) and synthetic multi-turn traces.
+- Against vLLM LRU, ARC, LMCache defaults and an offline size-aware Belady oracle.
+- **The gain from the CPU-tier policy alone is reported as measured, not promised.** N9's PCIe gain is expected mainly from admission, pools and sizing (§3–5).
 
-**Per-tenant quotas:** no tenant's blocks may exceed its quota share of a tier's capacity. This prevents cache-pinning attacks.
+## 3. Admission and priority (R2-13, R2-15)
 
-**No optimality claim.** Online caching with unknown reuse has no tractable optimum. The policy is **evaluated**, on public traces (Azure, BurstGPT, Mooncake) and synthetic multi-turn traces, against:
-- vLLM's LRU and ARC;
-- LMCache defaults;
-- an **offline size-aware Belady oracle**, which gives the gap to the best possible.
+### S3: inside the llm-d scheduler (v0.2)
+llm-d scheduling has filters, scorers (0–1, weighted per profile) and a picker, plus Gateway API Inference Extension **flow control** (priority queues, saturation detection, shedding of negative-priority requests). Lamport fits into these pieces and doesn't run its own queue:
 
-## 3. Admission (S2 router, S3 llm-d scorer) (F3, F7, F18)
-- **S1 has no runtime admission.** vLLM has no documented hook for it, and Lamport doesn't use `scheduler_cls`. In S1, Lamport sets `max_num_seqs` and the token budget per step **statically** from the plan at launch.
-- In S2/S3, admission happens **before** the engine, per instance:
+| Lamport piece | llm-d extension | Behaviour |
+|---|---|---|
+| Pool filter | filter | Keeps instances of the pool for the request's context bucket (with session hysteresis). Never empties the set: if the pool is empty, it passes all instances |
+| SLO filter | filter | Removes instances where the simulator table predicts p99 TPOT/TTFT over target. If none remain, it passes the least-violating instance and marks the request "at risk", leaving the queueing to flow control |
+| TPOT scorer | scorer | Score from predicted TPOT after admission (higher = more headroom) |
+| Saturation signal | flow control's saturation detector, if it can be extended (to verify); otherwise exported as a metric the detector reads | Saturation means no instance has SLO headroom for the request's priority band |
+| Tenant KV accounting | filter | Enforces per-tenant KV quotas at admission (moved here from the engine, R2-11) |
 
-```
-admit(r, i) if  sim_table_i[ state_i + r ].p99_TPOT ≤ target(r.class)
-           and  sim_table_i[ state_i + r ].p99_TTFT ≤ ttft_target(r.class)
-```
-- **Simulator tables.** `sim_table` comes from the event simulator and includes the prefill interference of `r` (`cost-model.md` §8). It is indexed by (batch bucket, Σc bucket, max-c bucket, pending prefill tokens).
-- **Priority classes:** `critical` / `standard` / `sheddable`, using the same names as the Gateway API Inference Extension.
-  - Sheddable requests are rejected first.
-  - Critical requests may use reserved headroom.
-- **Fairness, so long requests aren't starved:**
-  - a request's priority rises with its waiting time (aging);
-  - each pool reserves a share of KV capacity for long requests (from the plan).
-  - Pure throughput-maximising admission would starve long contexts, so it is **not** used.
-- **When not admitted:** try another instance in the pool → spill to another pool if it meets the target → queue with a deadline → **reject with HTTP 429** and `retry-after`. Rejections are counted. Once a request is admitted, it is never dropped (A9).
+- **Priorities:** GIE integer `priority` (higher = more critical; negative = sheddable). Lamport's route classes map to integer bands. Flow control does the queueing and shedding; Lamport supplies the signals.
+- **Fairness:** aging is applied through flow control's ordering within a band if it supports that (to verify); otherwise through a per-pool KV reservation for long requests, set in the plan.
+- **Plugin packaging:** llm-d plugins appear to be compiled into the scheduler image. Lamport ships a **pre-built scheduler image** that includes its plugins, plus the Go module for operators who build their own. Registration is to be verified before coding (architecture §12).
 
-## 4. Pools, sessions and length estimation (F25)
-**Expected context** of a request = prompt length + expected output.
-- **Prompt length:** estimated from request bytes and the model's bytes-per-token ratio. No tokenisation in the router (N15). Only pool membership needs this, and errors near pool boundaries are cheap.
-- **Expected output:** learned per **route class**, where route class = (model, tenant, endpoint, declared task class).
-  - Use `max_tokens` only when present and below the learned p90.
-  - **Reasoning models** have their own class, with thinking tokens included.
+### S2: the Lamport router (v0.3)
+For deployments without a gateway. Admission across router replicas uses **leases**:
+- the controller grants each replica a bounded share of each instance's headroom (tokens of KV and batch slots);
+- leases are renewed every second from engine deltas;
+- a replica admits only within its lease.
+- The admission error is bounded by the lease size, not by R × rate × staleness. The 1,000-instance scale test checks it.
 
-**Session affinity:**
+## 4. Pools, sessions and affinity (R2-15, R2-20)
+
+**Expected context** = prompt length + expected output.
+- **Prompt length:**
+  - from the request body: bytes × bytes-per-token for text;
+  - per-part rules for images (encoder tokens per image from the model config), tool schemas and base64 (decoded size).
+  - The body is **buffered** up to the size limit, because fields can appear anywhere in the JSON.
+- **Expected output:** learned per route class = (model, tenant, endpoint, declared task class). Reasoning models get their own class.
+
+**Instance choice across many router or scheduler replicas:**
+- **Rendezvous hashing with bounded load** over (tenant, first prefix chunk) gives the same affinity candidate on every replica. No shared prefix tree is needed.
+- Candidates = that instance + `d` random instances. Choose by predicted TPOT with a prefix-hit bonus. Instances over `(1+ε)×` average load are skipped.
+- In S3, llm-d's own prefix scorer can be used instead. Lamport's TPOT scorer is combined with it by profile weights.
+
+**Sessions:**
 - A verified session id keeps a session on its instance.
-- A session moves to another pool only when its context passes the boundary by a hysteresis margin (e.g. 20%).
-- When it moves, its KV travels through the **shared KV store** (LMCache/Mooncake/HiCache storage tier, or NIXL), so the prefix isn't recomputed.
+- It moves to another pool only when its context passes the boundary by a hysteresis margin.
+- When it moves, its KV goes through the shared store **only if the source and destination KV layouts are compatible** (same TP, page size and format, or a store that re-lays out KV). Otherwise the prefix is recomputed and the cost is charged.
 
-**Instance choice within a pool (F11):**
-- Candidates = the instances holding the longest matching prefix (text-level prefix tree, per tenant), plus `d` random instances (power-of-d).
-- Pick the lowest predicted TPOT after admission, with a prefix-hit bonus.
-- Prefix affinity is **bounded by load**: an instance over `(1+ε)×` average load is skipped (bounded-load consistent hashing).
-- `d` is chosen from the staleness × request-rate product (Mitzenmacher, "the power of old information").
+## 5. Pool sizing (controller) (R2-17, R2-20)
+- **Model:** the event simulator, with a state-dependent processor-sharing approximation for fast sweeps. Continuous batching doesn't fit M/G/c.
+- Regret is reported against a per-cell oracle, and pools are always compared with one pool plus context-aware admission.
+- **Asymmetric hysteresis:**
+  - scale **up** when predicted SLO attainment falls below target for 30–60 s;
+  - scale **down** only after ≥ 10 minutes of surplus.
+- **Drain protocol** (N7):
+  1. De-register the instance from routing.
+  2. Stop admission to it.
+  3. Wait for in-flight requests up to `max_drain_s` (default 600 s).
+  4. Hand remaining sessions' KV to the shared store where layouts are compatible.
+  5. Then stop the process (Kubernetes `terminationGracePeriodSeconds` ≥ `max_drain_s`).
+- **Standby:** warm pre-launched instances, charged against the host KV tier. No dev-mode endpoints.
 
-## 5. Pool sizing (controller) (F3, F15)
-- **Pool sizing**, not plan merging, is the real problem. The planner sizes instance counts per plan with a queueing model (multi-class M/G/c approximation), checked by the event simulator.
-- It reports regret against a per-cell oracle.
-- It always compares against **one pool with context-aware admission**. Separate pools are used only if they win after the pooling loss: two half-size pools need more capacity for the same tail.
-- **Standby capacity** is warm, not slept:
-  - pre-launched idle instances, or scaled-to-zero instances with warm compile caches;
-  - managed by process control (S2 launcher; Kubernetes replica counts in S3).
-- Standby host memory is charged against the host KV tier.
-- Dev-mode sleep endpoints are not used.
-
-## 6. HAL mode moves (backend worker)
+## 6. HAL mode moves
 1. Fill order:
    - weights per plan;
-   - then active KV in the fast tier up to its budget, with newest blocks fast (they are written every step);
+   - active KV in the fast tier up to its budget, newest blocks fast;
    - then the next tier.
-2. Admission: streaming is allowed only within the feasibility bound `X_max` (`cost-model.md` §7).
-3. Promotion: when blocks are freed, promote slow-tier blocks as best-effort traffic (no deadline). They use only the bandwidth left after demand and prefetch (`cost-model.md` §6).
-4. Prefetch: per layer, `prefetch_layers` ahead, as deadline traffic.
-5. Static-schedule chips: moves are submitted with dependencies and windows (`hal.md`); admission uses measured completion times.
+2. Admission within the streaming bound `X_max^overlap` (`cost-model.md` §8).
+3. Promotion as best-effort traffic; prefetch as deadline traffic.
+4. Static-schedule chips: moves are submitted with dependencies and windows (`hal.md`); admission uses measured completion times.
 
-## 7. Workload estimation and feedback stability (O5, F26)
+## 7. Workload estimation and stability
 
 | Statistic | Method | Windows |
 |---|---|---|
 | Arrival rate per route class and pool | decayed counts | 1 min, 10 min, 1 h |
 | Prompt/output length distributions | log-bucket histograms aligned with pool buckets | same |
-| Prefix reuse rate | decayed hit counts per prefix-tree node | 10 min |
+| Prefix reuse rate | decayed hit counts per radix node | 10 min |
 | Expert popularity | engine EPLB statistics | 10 min |
 | Measured/predicted step time | per instance, pushed every second | 1 min, 1 h |
 
-**Stability rules:**
-- Live settings (admission tables, spill rules) change every second, but by at most a bounded step.
-- Pool sizes change only if the new size has held for ≥ 10 minutes and the gain exceeds the change cost.
-- Recalibration is damped and bounded (`cost-model.md` §10).
-- If measured error exceeds 25% for 5 minutes, freeze all automatic changes and alert.
-- Re-plan when the 1-hour distributions move beyond a threshold or calibration changes by > 10%. A new plan applies to new or standby instances; running instances keep theirs.
-
-## 8. Open items
-- The exact metadata available to vLLM `CachePolicy` and SGLang HiCache policies (to verify against current source).
-- How much the value-per-byte policy gains over ARC, measured in the headroom test's trace runs.
+**Stability:**
+- Tables change by bounded steps.
+- Pools change under asymmetric hysteresis (§5).
+- Recalibration is damped, with freeze and recovery as in `cost-model.md` §11.
+- A new plan applies to new or standby instances only.

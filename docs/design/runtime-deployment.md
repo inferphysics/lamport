@@ -1,96 +1,86 @@
-# Runtime deployment, router, controller and safety
+# Runtime deployment, controller and safety
 
-Version 2, 2026-12-05. Fixes review findings F10, F11, F13, F14, F16, F18, F19, F23, F24, plus rolling upgrades from F26. Security is in `security.md`.
+Version 3, 2026-12-05. Fixes the second review's R2-12, R2-13, R2-15, R2-16, R2-17, R2-19, R2-20 and R2-22. Security is in `security.md`; KV, admission and pools are in `kv-policy.md`.
 
 ## 1. Components
 
-| Component | Language | Runs where | Job | Never |
-|---|---|---|---|---|
-| **Engine KV policy** | Python (upstream-able) | inside each vLLM/SGLang process, via `CachePolicy` / HiCache | keep/offload/drop decisions for inactive KV (`kv-policy.md` §2) | block a step; raise into the engine |
-| **Launch config generator** | Rust core, via the Python API | CLI / controller | engine flags from the plan: TP, uneven PP, offload, `max_num_seqs`, token budget | — |
-| **Controller** | Rust | separate process, 2 replicas with leader election | plan library, pool sizing, workload estimation, table publishing, process control, re-plan worker | sit on the request path |
-| **Router** (S2) | Rust | stateless replicas behind any load balancer or gateway | admission, pool choice, affinity, proxy | tokenise; hold state that can't be rebuilt |
-| **llm-d scorer** (S3) | Go | inside the llm-d inference scheduler | the same decisions as the router, as a scorer/filter plugin | — |
-| **Planner** | Rust core + Python API | CLI, or the controller's re-plan worker | plans, pool sizes, simulator tables | run on the request path |
+| Component | Language | Runs where | Job |
+|---|---|---|---|
+| **`lamport serve`** (launcher) | Rust core, Python CLI | wraps the engine command | Generates the engine's official config from the plan: a vLLM `--config` YAML, a `kv_transfer_config` JSON, environment such as `VLLM_PP_LAYER_PARTITION`, or the SGLang equivalents. Then it execs the engine. Only allow-listed flags and variables (`security.md`) |
+| **Engine KV policy** | Python (upstream-able), native fallback named | inside the engine, through `CachePolicy` / HiCache | CPU-tier eviction order (`kv-policy.md` §2) |
+| **Controller** | Rust | separate process; 2 replicas with leader election | Plan library, pool sizing, workload estimation, table publishing, scaling and drain, re-plan worker |
+| **llm-d plugins** (S3) | Go | inside the llm-d scheduler image | Pool filter, SLO filter, TPOT scorer, tenant KV accounting, saturation signal (`kv-policy.md` §3) |
+| **Router** (S2, v0.3) | Rust | stateless replicas | For deployments without a gateway; admission leases |
+| **Planner** | Rust core + Python API | CLI, or the controller's worker | Plans, pool sizes, simulator tables |
 
-The decisions are defined once, in `lamport-route` (Rust). The Go scorer is a port of the table-lookup part only, about 300 lines. Both must reproduce the shared golden vectors exactly.
+The decision logic lives once, in `lamport-route` (Rust). The Go plugins port the table-lookup part, and the golden vectors keep them identical.
 
-## 2. Deployment shapes
+## 2. Deployment shapes (R2-12, R2-22)
 
-| Shape | Components | What the user gets |
+| Shape | Release | Components | What the user gets |
+|---|---|---|---|
+| **S1 Single engine** | v0.2 | `lamport serve` + engine KV policy | **One command**, `lamport serve --plan plan.json -- <engine args>`: a planned config (TP/PP, offload settings, batch caps, token budget) and a better CPU-tier eviction order. No runtime admission |
+| **S3 Kubernetes with llm-d** | v0.2 | controller + llm-d plugins + engine KV policy; pools are Deployments | Context pools, SLO-aware filtering and scoring, priority bands through flow control, per-tenant KV quotas, pool sizing and drain |
+| **S2 Pools without Kubernetes** | v0.3 | + Lamport router (leases) + process launcher | Same as S3, without a gateway |
+
+## 3. Communication and realistic latencies (R2-19)
+
+| Channel | Mechanism | Update latency | On failure |
+|---|---|---|---|
+| Controller → llm-d plugins / router: admission, switch and saturation tables | gRPC stream, mTLS, signed snapshots | < 1 s | Keep the last-good table; staleness alarm |
+| Controller → engine KV policy: savings table `S(len, tier)`, settings | node-local file written by the controller's agent (S1/S2), or a ConfigMap (S3) | file: < 1 s; ConfigMap: ~10–90 s (kubelet sync) | Keep last-good. These tables change on calibration timescales (minutes), so ConfigMap latency is acceptable |
+| Engines → controller: metrics deltas | stat-logger plugin or sidecar, gRPC push every second | 1 s | Instance "unknown" after 3 misses; no new load |
+| Controller → Kubernetes: replica counts, drain | Deployment patches, scoped RBAC | seconds | Retry with backoff; pool marked degraded |
+
+**Tables never expire into a different policy.** Version numbers are monotonic and kept in the table store. A rollback is issued as a new version.
+
+**Controller high availability:**
+- **S3:** a Kubernetes Lease; failover < 10 s.
+- **S2:** etcd-backed. A lock-file mode exists but is labelled **single-host, no HA**.
+
+## 4. Turning Lamport off (R2-17)
+Every component has a **local** off switch that doesn't depend on the controller:
+
+| Component | Local switch | Effect |
 |---|---|---|
-| **S1 Single engine** | engine KV policy + launch config | Better offload decisions; a planned config (TP/PP, offload, batch caps). Activated by one flag (A1). **No runtime admission** (F18) |
-| **S2 Pools, no Kubernetes** | + controller + router + Lamport launcher (process control) | Context pools, admission, priorities, session affinity, pool sizing |
-| **S3 Kubernetes** | engine KV policy + controller + **llm-d scorer plugin**; pools are Kubernetes Deployments | Same as S2, inside the operator's existing llm-d scheduler (F16). Dynamo: once a scoring hook exists upstream (proposed) |
+| Engine KV policy | `LAMPORT_OFF=1` or a file `/etc/lamport/off`, checked every second | Falls back to the engine's built-in policy order |
+| llm-d plugins | Plugin config flag, or the same file on the scheduler pod | Filters pass everything; scorer returns a neutral constant |
+| Router (v0.3) | Admin endpoint on a Unix socket, or the file | Least-load routing |
+| Controller | `lamport off` (authenticated) | Publishes pass-through tables and stops scaling |
 
-## 3. Communication (F13)
+**A9 for launch settings:**
+- Turning Lamport off doesn't revert launch settings (TP, PP, batch caps) without a restart.
+- Those settings are guarded **before** deployment by `lamport bench` (§5), not live.
 
-| Channel | Mechanism | Failure behaviour |
-|---|---|---|
-| Controller → router / scorer / engine policy: tables | Versioned, **signed** snapshots (plan library id, version, hash). Router and scorer subscribe over gRPC with mTLS. The engine policy reads them from a local file the controller updates (S1/S2) or from a ConfigMap (S3) | **Last-good tables never expire into a different policy.** When stale, they raise alarms only. Revert to pass-through only on operator action or a version incompatibility |
-| Engine metrics → controller | Compact **push deltas** every second (gRPC stream, protobuf) from a small sidecar, or from the engine's stat-logger plugin. Prometheus endpoints remain for humans | Instance marked "unknown" after 3 missed intervals; no new load routed to it |
-| Router → controller: request statistics | Batched push every second | Controller uses engine metrics only |
-| Controller → instances: pool sizes | S2: Lamport launcher starts and stops engine processes. S3: patches Deployment replica counts (or drives an autoscaler) | Retry with backoff; pool marked degraded |
+## 5. "Never worse than default" (A2) (R2-16)
+- **Launch settings** (S1 and all shapes):
+  - `lamport bench` runs an offline A/B before the settings are applied: the generated config vs the engine's default config on the user's hardware and a replayed or synthetic trace.
+  - The settings are applied only if Lamport wins or ties.
+- **Live policies, S3 (randomised canary):**
+  - **Unit:** the session (or tenant when there's no session), hash-assigned to arm A (default scheduling profile + engine default eviction) or arm B (Lamport).
+  - **Capacity:** equal-capacity arms during a bounded canary window (e.g. 1 hour per day). Outside the window, the result is extrapolated, and the canary is re-run after every plan or version change.
+  - **Statistics:** per-request SLO attainment and goodput, with a cluster-robust variance per session, and a sequential test (mSPRT on request-level outcomes).
+- **Live policies, S1 (switchback):**
+  - The KV policy alternates with an exact re-implementation of the engine's default order, in windows of ≥ 30 minutes.
+  - The first 10 minutes of each window are a **washout**, excluded from the test, so cached content from one arm doesn't bias the next.
+- **Prediction guard (separate from A2):** if measured error is above 25% for 5 minutes, automatic changes freeze (with recovery, `cost-model.md` §11).
 
-**Controller high availability (O10, N16):**
-- Two replicas.
-- Leader election through a Kubernetes Lease (S3) or a lock file / etcd (S2).
-- State is rebuilt from the table store + metrics in < 10 s.
-- The standby takes over in < 10 s.
+## 6. Drain and scaling
+- Defined in `kv-policy.md` §5: asymmetric hysteresis (up in 30–60 s, down after ≥ 10 min) and a 5-step drain with `max_drain_s`.
+- An admitted request is never lost.
+- Rejections at admission (HTTP 429 from the gateway or router) are counted.
 
-**Scale:**
-- One controller handles 1,000 instances: 1,000 small deltas/s, all decisions by table lookup.
-- Larger fleets use one controller per deployment group.
+## 7. Upgrades and version skew
+- Components support **N−1** versions of each other's table schemas and protocols.
+- Upgrade order: controller → llm-d plugins/router → engine KV policy.
+- An unknown major version keeps the last-good table and alerts.
 
-## 4. Router (S2) (F10, F11)
-- **API:** OpenAI-compatible `/v1/chat/completions`, `/v1/completions`, `/v1/models`, with streaming pass-through.
-- **Recommended placement:** behind an existing gateway that terminates TLS and authenticates clients (`security.md`).
-- **Request handling:**
-  1. **Parse only what's needed:** model, `max_tokens`, priority/class headers, session id. The body is streamed and not re-serialised.
-  2. **Length estimate** from body bytes × the model's bytes-per-token ratio. No tokenisation (N15).
-  3. **Pool choice** from the switch table, which is a sorted array of length-bucket boundaries per (model, route class). Binary search, with session hysteresis (`kv-policy.md` §4).
-  4. **Candidates:** instances with the longest text-prefix match (per-tenant prefix tree over 256-byte chunks) + `d` random instances; instances over `(1+ε)×` average load are skipped.
-  5. **Admission** from simulator tables (`kv-policy.md` §3).
-  6. **Proxy** the response stream, with stream count and idle timeouts per tenant.
-- **Targets (N15):**
-  - < 1 ms added p99 excluding body transfer;
-  - ≥ 1 GB/s of request bodies per 8-core replica.
-- **Load state:** each replica keeps exact counts of its own in-flight requests and tokens, and merges engine-reported totals every second.
-- **Decision logging (F14):**
-  - counters for every decision;
-  - full logs only for non-default decisions, rate-limited, with a sample of the rest.
+## 8. HAL mode
+- Without vLLM/SGLang, a `lamport-worker` drives the backend through the HAL (the GPU validation backend or a vendor runtime).
+- For vendor chips in production, the vendor's own engine plugin keeps serving. Lamport connects at HAL L0 (describe, metrics, estimate), and adds L1/L2 only if a pilot wants them (`hal.md`).
 
-## 5. Safety and "never worse than default" (F23, F24)
-**Definitions:**
-- "Never loses an admitted request" (A9).
-- "Rejection at admission" is allowed (HTTP 429) and counted.
-- "Never worse" = SLO-attained tokens/s not below the default arm beyond the test margin (A2).
-
-**Turning it off:** `lamport off` (authenticated, `security.md`) publishes a pass-through table:
-- the router and scorer route by least load;
-- the engine policy uses the engine's default eviction;
-- launch configs are unchanged until the next planned restart.
-
-**Enforcing A2:**
-- **S2/S3, randomised canary:** requests are hash-assigned to a default arm (default routing, default cache policy, on a small share of instances) or the Lamport arm. A sequential test (e.g. mSPRT) compares SLO-attained tokens/s per token. If Lamport loses beyond the margin, it falls back and explains why. Assignment doesn't depend on Lamport's routing, so it isn't confounded.
-- **S1, time-sliced A/B:** the engine policy alternates with the default in time windows, with the same test.
-- **Prediction guard (separate from A2):** if measured vs predicted error exceeds 25% for 5 minutes, freeze automatic changes and alert.
-
-**Error handling:**
-- Any internal error in the engine policy falls back to default eviction for that call and is counted. It never raises into the engine.
-- On an untested engine version (A10), the policy loads in pass-through with a warning.
-
-## 6. Upgrades and version skew (F26)
-- Router, scorer, controller and engine policy support **N−1 versions** of each other's table and protocol versions.
-- Upgrade order: controller → router/scorer → engine policy.
-- Tables carry their schema version. An unknown major version keeps the last-good table and alerts.
-
-## 7. HAL mode
-- There is no vLLM/SGLang in HAL mode: the GPU validation backend or a vendor runtime runs the model.
-- A `lamport-worker` drives the backend through the HAL. The router and controller are unchanged.
-- For vendor chips in production, the vendor's own engine plugin (e.g. their vLLM platform plugin) keeps serving. Lamport connects through HAL L0 (describe, metrics, estimate), and through L1/L2 if a pilot adds them. See `hal.md`.
-
-## 8. Engine policy footprint
-- Pure Python; standard library only.
-- Import time < 100 ms; memory < 20 MB.
-- With no config, it acts exactly like the engine default.
+## 9. Engine KV policy footprint
+- Pure Python plus `cryptography` (for verifying signed tables; `security.md`).
+- Import time < 200 ms.
+- Memory per tracked block as in `kv-policy.md` §2.
+- With no config, it behaves exactly like the engine default.

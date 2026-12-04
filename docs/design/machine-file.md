@@ -17,69 +17,92 @@ Version 2, 2026-12-05. Fixes review finding F24 (contradiction 8) and the cost-m
 
 **Access paths:**
 - Each tier names the **path** it is read through.
-- Tiers on the same path share its bandwidth (their times add).
-- Different paths are read in parallel (the slowest path sets the time; `cost-model.md` §3).
+- Tiers on the same path share its bandwidth; different paths are read in parallel.
+- **Shared nodes** (host DRAM, a PCIe switch, a NIC) cap the total traffic of every device that uses them (`cost-model.md` §3).
 
+**Per-device figures with a totals check (R2-6):**
+- Figures are **per device** (the unit in `topology[0]`).
+- Vendors often publish per-card totals. These go in `vendor_totals`, and the validator checks that devices × figures reproduce them.
+
+**d-Matrix Corsair** (figures per chiplet = per-card totals ÷ 8):
 ```yaml
 schema: machine-v1
-name: corsair-4card                      # 4 cards x 8 chiplets = 32 devices
-device:                                   # one chiplet
+name: corsair-2card-bridged              # 2 cards bridged all-to-all (16 chiplets)
+cost_kind: in_memory_compute             # layerwise | dataflow | in_memory_compute (cost-model.md §4)
+vendor_totals:                           # per card, from Hot Chips 2025
+  per: card
+  sram_bytes: 2GB
+  sram_read_bytes_per_s: 150TB/s
+  lpddr_bytes: 256GB
+  lpddr_read_bytes_per_s: 400GB/s
+  peak_flops_per_s: {mxint8: 2.4e15, mxint4: 9.6e15}
+  source: {ref: "Hot Chips 2025 d-Matrix slides", confidence: vendor_doc}
+device:                                  # one chiplet
   paths:
-    - {id: local, read_bytes_per_s: 150TB/s, write_bytes_per_s: 150TB/s, latency_ns: 10}
-    - {id: lpddr_bus, read_bytes_per_s: 400GB/s, latency_ns: 120,
-       source: {ref: "Hot Chips 2025; LLVM 2025 talk disagrees (25.6 vs 51.2 GB/s per channel)", confidence: vendor_doc}}
-  tiers:                                  # fastest first
+    - {id: local, read_bytes_per_s: 18.75TB/s, latency_ns: 10}
+    - {id: lpddr_bus, read_bytes_per_s: 50GB/s, latency_ns: 120,
+       source: {ref: "LLVM 2025 talk gives 25.6 GB/s per interface; check per-chiplet channel count", confidence: vendor_doc}}
+  tiers:                                 # fastest first
     - name: sram
-      kind: sram                          # sram | hbm | gddr | lpddr | ddr | host | nvme | remote_store
+      kind: sram                         # sram | hbm | gddr | lpddr | ddr | host | nvme | remote_store
       path: local
-      capacity_bytes: 2GiB
+      capacity_bytes: 250MB              # 2 GB per card / 8; some sources say 1.28 GB per card: run both
       page_bytes: 64
       min_move_bytes: 4KiB
-      kv_page_tokens: null                # fixed page size if the stack requires one
-      kv_formats: [bf16, fp8]             # KV number formats allowed in this tier
+      kv_page_tokens: null
+      kv_formats: [bf16, fp8]
       uses: [weights, kv, scratch]
-      source: {ref: "Hot Chips 2025; total inconsistent (1.28 vs 2 GiB), run both", confidence: vendor_doc}
     - name: lpddr
       kind: lpddr
       path: lpddr_bus
-      capacity_bytes: 256GiB
+      capacity_bytes: 32GB
       page_bytes: 4KiB
       kv_formats: [bf16, fp8]
       uses: [weights, kv]
   compute:
-    peak_flops_per_s: {mxint8: 2.4e15, mxint4: 9.6e15}
+    peak_flops_per_s: {mxint8: 3.0e14, mxint4: 1.2e15}
     efficiency: {decode: 0.7, prefill: 0.8, attention: 0.6}   # defaults; calibration overrides
-  weights_bound_to_compute: true          # in-memory compute: budgets per layer group only
-topology:                                 # innermost first; devices per level multiply to the machine size
-  - {level: chiplet, devices: 8, bytes_per_s: 128GB/s, hop_ns: 115,  shared: false}
-  - {level: card,    devices: 4, bytes_per_s: 64GB/s,  hop_ns: 650,  shared: true}
-shared_stores: []                         # e.g. a Mooncake/LMCache store reachable over the network
-capabilities:                             # HAL describe() overrides
+  weights_bound_to_compute: true
+topology:                                # innermost first; counts multiply to the machine size (2 x 4 x 2 = 16)
+  - {level: package, devices: 4, bytes_per_s: 128GB/s, hop_ns: 115,  shared: false}
+  - {level: card,    devices: 2, bytes_per_s: 128GB/s, hop_ns: 115,  shared: false}
+  - {level: bridge,  devices: 2, bytes_per_s: 64GB/s,  hop_ns: 650,  shared: true}    # DMX Bridge, all-to-all
+shared_nodes: []
+shared_stores: []
+capabilities:                            # HAL describe() overrides
   hal_level: 0
   decode_from_host: false
-  shape_buckets: null
-vendor_rules:                             # baseline B1, each with its source
+  shape_buckets: null                    # e.g. [{batch: 8, seq: 4096}, ...]; cost model pads to these
+  move_windows: null
+vendor_rules:                            # baseline B1, each with its source
   - {rule: "tp inside card, pp across cards", source: "d-Matrix Aviator docs"}
 ```
+The link bandwidths per level are placeholders to confirm from the vendor (confidence `assumed` until then).
 
-A GPU host shows the path model:
+**GPU host** (shared nodes in use):
 ```yaml
+cost_kind: layerwise
 device:
   paths:
     - {id: hbm,  read_bytes_per_s: 3.35TB/s}
-    - {id: pcie, read_bytes_per_s: 50GB/s, write_bytes_per_s: 50GB/s, duplex: full, latency_ns: 1000}   # achieved, not peak
+    - {id: pcie, read_bytes_per_s: 50GB/s, write_bytes_per_s: 50GB/s, duplex: full, latency_ns: 1000, via: [pcie_switch0, host_dram]}
   tiers:
     - {name: hbm,  kind: hbm,  path: hbm,  capacity_bytes: 80GB, uses: [weights, kv, scratch]}
     - {name: host, kind: host, path: pcie, capacity_bytes: 1TB,  uses: [weights, kv]}
     - {name: nvme, kind: nvme, path: pcie, capacity_bytes: 8TB,  uses: [kv], read_bytes_per_s: 12GB/s}
+shared_nodes:                            # caps across all devices whose paths go through them
+  - {id: pcie_switch0, bytes_per_s: 64GB/s, devices: [0, 1]}
+  - {id: host_dram,    bytes_per_s: 300GB/s, devices: all}
 ```
-A tier may also cap its own bandwidth below its path's (NVMe above): the effective rate is the lower of the two.
+A tier may cap its own bandwidth below its path's (NVMe above); the effective rate is the lower of the two.
 
 GPU hosts: generated by `lamport describe --local`. It reads device properties, measures host and NVMe bandwidth, and reads the PCIe/NVLink topology. Generated files mark each value `measured`.
 
 ## 3. Validation
 - Schema check, then semantic checks:
   - tiers ordered by bandwidth;
+  - devices × per-device figures reproduce `vendor_totals` within 1%;
+  - every `via` names a defined shared node;
   - every tier's `path` is defined;
   - capacities > 0;
   - `uses` non-empty;
@@ -97,10 +120,25 @@ GPU hosts: generated by `lamport describe --local`. It reads device properties, 
 - Results record the machine file hash, the calibration hash and the Lamport version (N13).
 - **Sharing across instances:** all instances of the same machine type and engine version share one calibration. The controller merges per-instance measurements into it with damping (`cost-model.md` §10). Outlier instances are flagged rather than averaged in.
 
-## 5. Where files live
+## 5. Vendor calibration kit (R2-21)
+A list of measurements a vendor runs on their own hardware, privately, to fill `<name>.calib.yaml`. No compiler or HAL integration is needed.
+
+| Measurement | Fits |
+|---|---|
+| Read bandwidth per tier and path, alone and concurrent | path bandwidths, contention |
+| One transformer layer (dense and MoE) at a grid of batch × context, per number format | `eff_*`, `overhead_layer` |
+| Full-model decode step at 3–5 batch sizes, and prefill at 3 chunk sizes | end-to-end check, `c0`, `c1` |
+| Collective latency/bandwidth per topology level at 5 message sizes | α/β |
+| Shape buckets compiled, and the padding behaviour | `shape_buckets` |
+| Model switch time (if multi-model) | `reconfig_ns`, load rate |
+
+- `lamport calibrate --kit` prints this list as a script template, and fits the calibration from the result files.
+- The vendor keeps the calibration file private (A11).
+
+## 6. Where files live
 - **Public machine files:** `machines/` in the repo.
 - **Private files** (vendor specs, customer calibrations): `~/.lamport/machines/` or a path given by the user. Lamport never uploads them; there is no telemetry (A11).
 - **Precedence:** a private file with the same name overrides the public one, and the CLI prints which file was used.
 
-## 6. Safety
+## 7. Safety
 - Files are loaded with a safe parser (no YAML tags), size-limited and schema-validated before use (`security.md`).

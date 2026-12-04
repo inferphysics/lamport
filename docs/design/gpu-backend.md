@@ -23,7 +23,8 @@ Version 2, 2026-12-05. Fixes review findings F2, F22 and F24 (contradiction 3).
 
 ## 3. Reading KV from host memory
 - **Option A (default): copy, then compute, per layer.** `cudaMemcpyAsync` (DMA) of host blocks into a staging buffer, `k` layers ahead on a copy stream. Then FlashInfer paged decode (NVIDIA) or Triton/AITER (AMD) on the GPU part.
-  - DMA is chosen on evidence: 83.4 GB/s vs 68.5 GB/s for a copy kernel on H100 with large blocks, and DMA doesn't take SMs from compute.
+  - DMA is chosen on evidence: vLLM measured DMA ahead of a copy kernel on H100 for large blocks (83.4 vs 68.5 GB/s). That figure is above PCIe Gen5's ~64 GB/s per direction, so it is likely bidirectional aggregate or C2C; the source still has to be confirmed. DMA also doesn't take SMs from compute.
+  - Lamport's own copy benchmark (decision 0001, benchmark 5) settles the per-direction numbers on our hardware.
   - KV blocks are laid out contiguously per layer so the copies are large.
 - **Split attention with merge.** The GPU part and the staged host part each return their output and log-sum-exp. They are merged with FlashInfer `merge_state`, or a Triton merge kernel on AMD. The result equals full attention up to floating-point rounding.
 - **Option B (v0.3 experiment, C2C only):** a zero-copy kernel in CUDA C++/CuTe, streaming host tiles through shared memory. The published evidence (DAK 2026) shows gains only with careful engineering, and naive zero-copy is > 20× slower on PCIe.

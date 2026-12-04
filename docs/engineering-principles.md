@@ -21,7 +21,7 @@ For any choice that affects speed, scale or the public interface:
 - **Built to scale out:** stateless services where possible; no single process that must see all traffic; state that can be rebuilt in seconds.
 - **No shortcuts that must be rewritten later:** no "temporary" Python hot paths, global locks, unbounded queues, polling loops where events exist, or formats without versions.
 - **Bounded everything:** queues, caches, retries and memory have explicit limits and back-pressure.
-- **Versioned interfaces:** plan IR, machine file, HAL, policy tables (architecture §8).
+- **Versioned interfaces:** plan IR, machine file, HAL, policy tables (architecture §9).
 - **Observable:** every component exports metrics and explains decisions (A8).
 - **Safe by default:** pass-through when unsure; never worse than the engine default (A2, A9).
 - **Reproducible:** results record inputs, versions and calibration (N13).

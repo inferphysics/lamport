@@ -1,154 +1,156 @@
 # Headroom test spec
 
-Version 2, 2026-12-05. Target date for results: **2026-12-26**. Revised after the design review (F1, F2, F5, F9, F22, F24, F27).
-Related: `architecture.md` (cost model, planner, HAL levels), `requirements.md` (v0.1 acceptance).
+Version 3, 2026-12-05. Revised after both design reviews (F1, F2, F5, F9, F22, F24, F27; R2-10, R2-21, R2-24).
+Related: `design/cost-model.md` (v3), `requirements.md`, `engineering-principles.md` §6 (experiments).
 
 ## 1. Purpose
+Measure how much better Lamport's plans can be than what vendors and users already have, **before** building the runtime. The test leads with the primary target, memory-centric accelerators.
 
-Before building the orchestrator, measure how much better Lamport's plans can be than what users and vendors already have. If the gain is small, Lamport's direction changes.
+| # | Question | Comparison | Phase |
+|---|---|---|---|
+| Q1 | How much better is the best static plan than today's practice? | **L-static** vs the best of B0, B1, B2 | 1 |
+| Q2 | How much could a vendor get alone by sweeping memory budgets? | **B3** vs B1 | 1 |
+| Q3-HAL | Does runtime KV management on memory-centric chips add value beyond a static budget? | **L-dynamic-HAL** vs B3, simulated on M1–M3 | 1 |
+| Q3-GPU | Do pools, admission and the KV policy add value on GPUs beyond a tuned baseline? | **L-dynamic-GPU** vs B3-GPU (same instance count) | 2 |
 
-The test answers three questions:
-
-| # | Question | Comparison |
-|---|---|---|
-| Q1 | How much better is the best static plan than today's practice? | **L-static** vs the best of B0, B1, B2 |
-| Q2 | How much could a vendor get alone, just by sweeping memory budgets? | **B3** vs B1 |
-| Q3 | How much value does Lamport add beyond such a sweep? | **L-static** and **L-dynamic** vs B3 |
-
-Q3 decides whether runtime KV management (HAL level L2) is worth building. A gain that a one-day sweep can find is not a product.
+- **Q3-HAL** decides whether HAL L2 is worth building.
+- **Q3-GPU** decides the v0.2 GPU claims.
+- Neither is decided by the other's experiment.
 
 ## 2. Method
-
-**No hardware is needed.** Everything runs on CPU with the **Python reference cost model** (`cost-model.md`, v2: MoE expert activation, path model, PP latency vs throughput, speculative decode) and a Python event simulator. This is an **experiment** under `engineering-principles.md` §6: it lives in `experiments/headroom/`, and product code never imports it. GPU cases are predicted now and measured in the GPU validation (2027-01-31).
+- **No hardware.** Everything uses the **Python reference cost model** (v3) and a Python event simulator.
+- **It's an experiment** (`engineering-principles.md` §6): it lives in `experiments/headroom/`, and product code never imports it.
+- GPU cases are predictions until GPU validation (2027-01-31).
 
 **Fairness rules:**
-- Baselines use the **same cost model, machine file and workload** as Lamport.
-- Each baseline gets its best settings within its own rules (e.g. the best TP size it allows, the best concurrency that meets the latency target). When unsure, be generous to the baseline.
-- Cases, baselines, metrics and thresholds are fixed **in this document before any results**. Changes after results start must be listed in the report, with the reason.
+- Same cost model, machine files and workloads for all contenders.
+- Each baseline gets its best settings within its own rules. When unsure, be generous to the baseline.
+- Cases, baselines, metrics, thresholds and the **cut order** (§10) are fixed here before any results. Later changes are listed in the report with reasons.
 
-## 3. Trust checks (must pass before results count)
+## 3. Trust checks
 
-| Check | Target | If it fails |
-|---|---|---|
-| A. SambaNova SN40L, Llama-3-8B decode on 16 chips | 1,100 tok/s measured (DFModel paper), within ±15% | Fix the SN40L file or cost model; no SN40L results until it passes |
-| B. d-Matrix Corsair, Llama-3-70B | about 2 ms/token (vendor claim), within ±20% | Corsair results are marked "uncalibrated" |
-| C. GPU, 1× H100, Llama-3.1-8B: vLLM default config **and** with CPU KV offload | public vLLM benchmark and offloading-connector numbers, within ±20% | GPU results marked "uncalibrated" until GPU validation |
-| D. Optimality | Fast search within 2% of brute force on small cases (N6) | Report the gap; fix the search before using L-static numbers |
+| Check | Reference | Target | If it fails |
+|---|---|---|---|
+| A. SN40L, Llama-3-8B decode, 16 chips | ~1,100 tok/s. **This is a modelled figure (DFModel), not a measurement**, so the check is a consistency check, not calibration. Add publicly measured SambaNova Cloud per-user speeds as a second, coarse check (chip count unknown) | within ±15% of DFModel | SN40L results marked "consistency only" |
+| B. Corsair, Llama-3-70B | ~2 ms/token (vendor claim; card count to be stated from the source) | ±20% | Corsair results marked "uncalibrated" |
+| C. GPU, 1× H100, Llama-3.1-8B: default config **and** CPU KV offload | public vLLM benchmark and offloading-connector numbers | ±20% | GPU dense results marked "uncalibrated" |
+| C-MoE. GPU MoE (Qwen3-30B-A3B) on 1–2× H100 | public vLLM/SGLang MoE benchmark numbers | ±20% | GPU MoE results marked "uncalibrated" |
+| D. Search | pruned search vs unpruned enumeration on small cases | within 2% | Report the gap; fix before using L-static |
+| E. Machine files | devices × figures reproduce `vendor_totals` | within 1% | No results for that machine |
 
 ## 4. Cases
 
 ### Machines
 | ID | Machine | Source and caveat |
 |---|---|---|
-| M1 | d-Matrix Corsair: 1 card (8 chiplets) and 4 cards | Hot Chips 2025 slides; SRAM total inconsistent (1.28 vs 2 GB), run both |
-| M2 | SambaNova SN40L, 8 and 16 chips | SN40L and DFModel papers |
-| M3 | Fractile-like stacked-DRAM chip | **assumed** parameters from public statements; labelled as a what-if |
-| M4 | 1× H100 + CPU memory + NVMe | public specs; microbenchmarks later |
-| M5 | 4× RTX 4090 over PCIe + CPU memory | public specs |
-| M6 | 8× H100 with NVLink | public specs |
+| M1 | d-Matrix Corsair: 1 card (8 chiplets), 2 bridged cards (16), 4 cards | Hot Chips 2025, per-card figures ÷ 8 per chiplet; SRAM 2 GB vs 1.28 GB per card, run both |
+| M2 | SambaNova SN40L, 8 and 16 chips (`cost_kind: dataflow`) | SN40L and DFModel papers |
+| M3 | Fractile-like stacked-DRAM chip | **assumed** parameters from public statements; a what-if |
+| M4 | 1× H100 + host + NVMe | public specs |
+| M5 | 4× RTX 4090 over PCIe + host (shared host DRAM node) | public specs |
+| M6 | 8× H100 NVLink | public specs |
 
 ### Models
 | ID | Model | Why |
 |---|---|---|
-| D1 | Llama-3.1-8B | small dense model, single-device cases |
-| D2 | Llama-3.1-70B | the main dense case |
+| D1 | Llama-3.1-8B | small dense |
+| D2 | Llama-3.1-70B | main dense case |
 | D3 | Qwen3-30B-A3B | fine-grained MoE |
-| D4 | DeepSeek-V3 (MLA + MoE + MTP) | latent KV, large MoE, speculative decode; multi-card machines only |
+| D4 | DeepSeek-V3 (MLA + MoE + MTP) | large MoE, latent KV, speculative decode; multi-card only |
 
-MoE cases run with **uniform** and **skewed** expert popularity (skew from published EPLB statistics), because placement depends on it (F1).
-
-Not every model runs on every machine. A case is skipped when the model doesn't fit even with all tiers in use, and the report lists skipped cases.
+- MoE cases run with **uniform and skewed** expert popularity (skew from published EPLB statistics).
+- Cold-expert tiering is evaluated **only** on HAL-mode machines (M1–M3).
+- A case is skipped if the model doesn't fit with all tiers in use; skipped cases are listed.
 
 ### Workloads
-- **Fixed cells** (static plans):
+- **Fixed cells:**
   - context 4k / 32k / 128k;
   - concurrency 1 / 8 / 32 / 128;
-  - output 512 tokens;
-  - latency target per output token (TPOT): 20 ms and 50 ms.
-- **Traces** (dynamic plans): context-length mixes and arrival times from public traces (Azure LLM inference 2023/2024, BurstGPT, Mooncake), plus a synthetic multi-turn chat trace with prefix reuse. Each trace runs at two load levels (50% and 90% of B3's capacity).
-- **Objectives:** latency per user (TPOT) and throughput are evaluated separately; PP plans use the per-stage formulas (`cost-model.md` §4).
+  - output 512;
+  - TPOT targets 20 ms and 50 ms.
+  - Shape buckets apply where the machine declares them.
+- **Traces:**
+  - Azure LLM inference 2023/2024, BurstGPT, Mooncake, plus a synthetic multi-turn trace with prefix reuse;
+  - two load levels, 50% and 90% of B3's capacity.
+- **Objectives:** latency per user and throughput are separate. PP plans use G and B_g (`cost-model.md` §5).
 
 ## 5. Contenders
 
 | ID | Name | Definition |
 |---|---|---|
-| B0 | Common engine practice | GPU only. vLLM with TP = all GPUs (common practice; vLLM's own default is TP = 1) and KV in GPU memory, plus three offload variants: the offloading connector with **LRU**, with **ARC**, and LMCache defaults |
-| B1 | Vendor fixed rules | Corsair: TP inside a card, PP across cards, weights in SRAM first, overflow to LPDDR. SN40L: KV always in HBM. GPU: same as B0. Each rule cites its source in `machines/*.yaml` |
-| B2 | Even split | Uniform TP/PP; tiers filled fastest-first (greedy) |
-| B3 | Best static budget | B1's split, plus a grid sweep of the tier budget (weights / KV / scratch in 10% steps). This is what a vendor could find alone in a day |
-| L-static | Lamport best static plan | Joint split × placement search (`split.py` + `placement.py`), one plan per fixed cell |
-| L-dynamic | Lamport with runtime control | Pool sizing + context routing with session affinity + admission from simulator tables + the GDSF-style KV policy (`kv-policy.md`). Runs on traces only |
-| O-KV | Offline KV oracle | Size-aware Belady on each trace: the best possible keep/offload/drop. Gives the gap for the KV policy, not a contender |
+| B0 | Common engine practice | GPU only. vLLM TP = all GPUs (common practice; vLLM's default is TP = 1), KV in GPU memory. Offload variants: LRU, ARC, LMCache defaults |
+| B1 | Vendor fixed rules | Corsair: TP inside a card, PP across cards, weights in SRAM first then LPDDR. SN40L: KV always in HBM. GPU: as B0. Rules cite sources in `machines/*.yaml` |
+| B2 | Even split | Uniform TP/PP; tiers filled fastest-first |
+| B3 | Best static budget | B1's split + a grid sweep of tier budgets (weights / KV / scratch, 10% steps): what a vendor can find alone |
+| B3-GPU (traces) | Tuned GPU baseline | B3's config on the **same number of instances** as L-dynamic-GPU, one pool, least-load routing, vLLM ARC offload eviction, engine-default admission |
+| L-static | Lamport best static plan | Pruned joint split × placement search, one plan per cell |
+| L-dynamic-HAL | Lamport runtime on memory-centric chips (simulated) | HAL L2 behaviour (`kv-policy.md` §6): fill order, streaming within `X_max^overlap`, promotion, prefetch; on M1–M3 traces |
+| L-dynamic-GPU | Lamport runtime on GPUs | Pools sized on the same instance count + context routing with affinity + SLO filter/scorer + GDSF CPU-tier eviction (`kv-policy.md` §2–4) |
+| O-KV | Offline KV oracle | Size-aware Belady per trace: the gap for the KV policy (not a contender) |
 
 ## 6. Metrics
 
 | Metric | Used for |
 |---|---|
-| **Tokens/s per user at the TPOT target** (max concurrency where p99 TPOT meets the target) | headline for fixed cells |
-| **Goodput** (SLO-attained tokens/s) | headline for PCIe GPU cases (N9 PCIe class) |
-| Streamable bytes per step vs the bound `X_max` | reported for every tiered case (F2) |
-| Throughput per device at the target | cost view |
-| Devices needed for a given load at the target | cost view |
-| **Latency-target attainment on traces** (% of tokens meeting the target) and goodput | headline for traces |
-| $ per million tokens (from assumed $/device-hour) | business view, labelled as assumption |
+| **Throughput at the TPOT target** (max concurrency × per-user rate where p99 TPOT meets the target) | headline for fixed cells |
+| **Goodput** (SLO-attained tokens/s) and attainment % | headline for traces and PCIe GPU cases |
+| Streamable bytes per step vs `X_max^overlap` and `X_max^serial` | every tiered case |
+| Devices needed for a given load at target; $/Mtoken (assumed prices) | cost view |
+| Padding waste (shape buckets) | memory-centric cases |
 
-Report every gain as a **distribution over cases** (median, quartiles, max), plus the per-case table. Don't report only the best case.
+Every gain is reported as a distribution over cases (median, quartiles, max) plus the per-case table.
 
 ## 7. Sensitivity
-
-Uncertain parameters are varied by ±30%:
-- tier bandwidth;
-- link latency and bandwidth;
-- compute efficiency;
-- SRAM size.
-
-A gain counts as **robust** if it stays above the threshold in at least 80% of the varied runs.
+- Parameters varied ±30%: tier bandwidth, link latency and bandwidth, compute efficiency, SRAM size, routing correlation `ρ`.
+- A gain is **robust** if it stays above threshold in ≥ 80% of varied runs.
 
 ## 8. Reading the results
+- **Ties:** differences inside the **paired** model error (10% until measured) count as no gain (R2-10).
+- **Key cases:** long-context cells (32k, 128k) and traces.
+  - **Memory-centric machines (M1–M3) decide the company-level verdict.**
+  - GPU machines decide the GPU claims.
 
-The **key cases** are the long-context cells (32k and 128k) and the traces, on at least 2 of the 3 machine classes: memory-centric (M1–M3), single GPU with offload (M4), multi-GPU (M5–M6).
+| Result (median, robust) | Action |
+|---|---|
+| Q1 on M1–M3 ≥ 30% | Go: build v0.1 as planned |
+| Q1 on M1–M3 15–30% | Narrow: lead with pre-silicon sizing |
+| Q1 on M1–M3 < 15% | Stop the planner direction |
+| Q3-HAL ≥ 15% | Build HAL L2 / runtime KV management for vendors |
+| Q3-HAL < 15%, or Q2 large and Q3-HAL small | HAL stays at L0/L1; lead with sizing; offer the sweep free |
+| Q3-GPU ≥ 1.3× goodput (N9 PCIe class) | Keep v0.2 GPU claims |
+| Q3-GPU below that | Restate GPU claims as measured; GPU stays an adoption and validation channel |
 
-| Result in the key cases (median, robust) | Meaning | Action |
-|---|---|---|
-| Q1 ≥ 30% | Large headroom | Go: build v0.1 as planned |
-| Q1 15–30% | Moderate headroom | Narrow: lead with pre-silicon sizing and GPU KV tiering |
-| Q1 < 15% | Little headroom | Stop the planner direction |
-| Q3 (L-dynamic vs B3) ≥ 15% | Runtime control adds real value | Keep HAL L2 and runtime KV management as the core product |
-| Q3 < 15% | Most of the gain is reachable by a sweep | The HAL is plumbing: lead with sizing, and offer the sweep as a free tool |
-| Q2 large and Q3 small | Vendors can get the gain alone | Same as the row above |
-
-**Ties:** differences within the calibrated model error count as no gain (P17).
-
-**GPU cases are judged by N9's interconnect class:** capacity tiering (goodput) on PCIe; streaming only on C2C or sparse attention.
-
-The report also explains **where** the gain comes from, e.g. "SRAM given to KV instead of weights at 128k", "uneven PP" or "TP inside a card only". A gain with no clear cause is treated as a possible cost-model artefact and checked by hand.
+The report explains **where** each gain comes from. A gain with no clear cause is checked by hand as a possible model artefact.
 
 ## 9. Deliverables
+- `results/headroom/cells.csv`, `results/headroom/traces.csv`, with inputs, versions and calibration (N13).
+- `docs/headroom-report.md`: tables, distributions, sensitivity, causes, verdict.
+- The reproduction command.
 
-- `results/headroom/cells.csv`: one row per (machine, model, workload, contender), with inputs, versions and calibration recorded (N13).
-- `results/headroom/traces.csv`: the same for trace runs.
-- `docs/headroom-report.md`: summary tables, gain distributions, sensitivity, where the gains come from, and the verdict per §8.
-- The command that reproduces everything, e.g. `lamport headroom --config headroom.yaml`.
-
-## 10. Schedule
+## 10. Schedule and pre-registered cuts
 
 | Dates | Work |
 |---|---|
-| 12-07 → 12-13 | Machine/model/workload specs (D1–D3), cost model, checks A–C |
-| 12-14 → 12-20 | Placement (water-filling), split search, baselines B0–B3, fixed cells, check D |
-| 12-21 → 12-24 | Trace simulator, L-dynamic policy, trace runs, sensitivity |
-| 12-25 → 12-26 | Report and verdict |
+| **Phase 1** (company verdict) | |
+| 12-07 → 12-13 | Specs (D1–D3), machine files with totals checks, reference cost model v3 (layerwise, dataflow, in-memory compute, MoE, PP), checks A, B, E |
+| 12-14 → 12-20 | Placement (LP relaxation + MILP on top candidates), pruned split search, baselines B1–B3, fixed cells on M1–M3, check D |
+| 12-21 → 12-26 | L-dynamic-HAL simulation on M1–M3, sensitivity, **Phase 1 report: Q1, Q2, Q3-HAL** |
+| **Phase 2** (GPU claims) | |
+| 12-27 → 2027-01-17 | GPU cells (M4–M6), checks C and C-MoE, event simulator with engine scheduling rules, GDSF + O-KV, L-dynamic-GPU vs B3-GPU on traces, **Phase 2 report: Q3-GPU** |
 
-**If late, cut in this order:**
-1. M3 (Fractile-like);
-2. D4 (DeepSeek-V3);
-3. 90% load trace runs;
-4. M6.
+**Cut order if late** (each cut is listed in the report):
+1. M3;
+2. D4;
+3. speculative decode in the simulator;
+4. 90% load traces;
+5. M6;
+6. the dataflow kind (M2 falls back to layerwise, labelled).
 
-The core that must remain: M1, M2, M4, M5 × D2 × 32k/128k, plus one trace.
+The core that must remain:
+- **Phase 1:** M1 + M2 × D2 × 32k/128k, plus Q3-HAL on M1.
+- **Phase 2:** M4 + M5 × D2 × one trace.
 
 ## 11. Known limits
-
-- All non-GPU numbers are **model predictions**, not measurements. They show ranking and headroom, not absolute speed.
-- Vendor fixed rules come from public material and may be weaker than what vendors actually do. The report says so, and B3 (the best static budget) is the fairer bar.
-- MLA/MoE adapters may be simplified for this test (e.g. no expert load skew); simplifications are listed in the report.
+- Non-GPU numbers are model predictions: they show ranking and headroom, not absolute speed.
+- Vendor fixed rules come from public material and may be weaker than real practice. B3 is the fairer bar.
+- Simplifications in adapters are listed in the report. Skewed MoE cases are **not** optional.

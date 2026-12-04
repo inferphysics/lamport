@@ -1,6 +1,6 @@
 # Lamport architecture
 
-Version 3, 2026-12-05. Revised after the independent design review (findings F1–F30); every finding is resolved here or in the linked design documents.
+Version 4, 2026-12-05. Revised after two independent design reviews (F1–F30, R2-1–R2-25). The status of each finding is tracked in the review reports. Open items are in §12.
 
 - **Requirements:** `requirements.md`.
 - **Rules for every choice:** `engineering-principles.md`.
@@ -10,9 +10,14 @@ Lamport is a memory-aware **planning, sizing and orchestration layer** for LLM i
 - **Offline**, it decides what lives where (weights and KV across memory tiers), how the model is split across devices, and how many instances of each plan to run.
 - **At runtime**, it keeps those decisions right as traffic changes: KV cache policy, admission, routing across pools, pool sizes.
 
-It never compiles, never writes kernels (except a small attention-merge kernel) and never changes model math.
+It never compiles and never changes model math. Kernel work is limited to an attention-merge kernel, plus one v0.3 experiment.
 
-**Primary target: memory-centric accelerators**, chips whose speed is set by where bytes live across on-package tiers (SRAM, stacked DRAM, LPDDR). Examples: d-Matrix, Fractile, SambaNova. Their memory tiers are where multi-tier placement and sizing pay off most (`cost-model.md` §7).
+**Primary target: memory-centric accelerators**, chips whose speed is set by where bytes live across on-package tiers (SRAM, stacked DRAM, LPDDR). Examples: d-Matrix, Fractile, SambaNova. Their memory tiers are where multi-tier placement and sizing pay off most (`cost-model.md` §8). v0.1 ships what these vendors need:
+- cost kinds for in-memory compute and dataflow chips;
+- shape buckets;
+- corrected machine files;
+- a calibration kit;
+- a vendor-neutral plan export (decision 0005).
 
 **GPUs under vLLM/SGLang** are where Lamport is validated and adopted first. There, its value is capacity tiering, admission, pools and sizing (decision 0003).
 
@@ -38,38 +43,44 @@ It never compiles, never writes kernels (except a small attention-merge kernel) 
 
 | Decision | Method | What is guaranteed |
 |---|---|---|
-| Tier placement for a fixed split and state | LP over access-weighted bytes (`cost-model.md` §2) | Exact for the continuous relaxation. A MILP (HiGHS) when page granularity, whole-tensor realisability or rules bind; its gap is reported |
-| Split per topology level | Exhaustive enumeration of the **declared space**: TP/PP/EP/DP degrees per level, DP-attention + EP-MoE, uneven PP, prefill/decode pools | Exact within the declared space. The space is published with every result |
-| Uneven PP boundaries | DP over layer groups, with per-stage placement solved in each transition. Separate DPs for the latency objective (Σ stages) and the throughput objective (max stage) | Exact for each objective under the cost model. Cost O(G²·S) placement solves for G layer groups, S stages |
+| Tier placement for a fixed split and state | Closed form for the continuous relaxation (min-max over parallel paths, with capacity filled by access density); a MILP (HiGHS) only for the top candidates after pruning | Exact for the relaxation; the MILP gap is reported |
+| Split per topology level | Enumeration of the **declared space** (TP/PP/EP/DP per level, DP-attention + EP, uneven PP, P/D pools), **pruned by lower bounds**, with memoised stage costs | Exact within the declared space up to pruning tolerance (checked against unpruned enumeration on small cases, N6). The space is published with every result |
+| Uneven PP boundaries | DP over layer groups with per-stage closed-form placement, memoised per (layer range, device type, capacity share). Separate objectives: latency (Σ stages + hops) and throughput (G·max stage) | Exact for each objective under the cost model. O(G²·S) memoised closed-form evaluations for G layer groups and S stages |
 | Collective algorithm per level | Enumeration by α-β cost | Exact over the algorithm set |
 | MoE experts | Access-weighted tier placement; EP degree from the split search; runtime balance by the engine's EPLB | Placement exact for the relaxation, given popularity |
 | Pool sizing (instances per plan, prefill:decode ratio) | Multi-class queueing model, checked by simulation | Regret against a per-cell oracle reported; always compared against one pool with context-aware admission |
 | Admission | Simulator tables with prefill interference; priority classes; aging to prevent starvation | No optimality claim; evaluated on traces |
 | KV cache policy | GDSF-style value per byte-second on prefix-tree nodes | No optimality claim; gap to an offline size-aware Belady oracle reported |
 
-**Ties:** plans within the calibrated model error are ties, broken by robustness under parameter uncertainty, then by operational simplicity (P17).
+**Ties:** plans within the **paired** model error are ties, broken by robustness under parameter uncertainty, then by operational simplicity (P17).
 
-**Lower bounds:** per objective and valid for the whole declared space (`cost-model.md` §9). Every plan reports its gap.
+**Lower bounds:** per objective, at a stated state, valid for the whole declared space (`cost-model.md` §10). Every plan reports its gap.
+
+**Search complexity (N2):**
+- With K split candidates, closed-form placement costs O(K · G² · S) memoised evaluations.
+- The MILP runs only on the top few candidates.
+- A scale benchmark (1T MoE, 1,000+ devices) runs in CI.
 
 ### Scalable
 
 | Dimension | Target | How |
 |---|---|---|
-| Planner | 1T-parameter MoE, 1,000+ devices, < 10 s on a laptop CPU | Rust core; identical layers collapse into groups; per-level enumeration; replica groups replicated |
+| Planner | < 10 s for dense ≤ 405B on ≤ 64 devices; < 60 s for 1T MoE on 1,000+ devices | Rust core; closed-form placement; pruning by bounds; memoisation; layer groups; replica groups replicated |
 | Controller | 1,000 instances per controller, failover < 10 s | Push deltas, table decisions, leader election (`runtime-deployment.md` §3) |
-| Router | < 1 ms p99 added excluding body; ≥ 1 GB/s of bodies per 8-core replica | Rust; no tokenisation; affinity candidates + power-of-d; stateless replicas |
-| Engine policy | < 100 µs per scheduling step | Per-event updates on prefix-tree nodes; measured |
+| llm-d plugins | inside the scheduler's per-request budget | Table lookups only |
+| Router (v0.3) | < 1 ms p99 added excluding body; ≥ 1 GB/s of bodies per 8-core replica | Rust; no tokenisation; rendezvous affinity + power-of-d; admission leases |
+| Engine policy | < 100 µs per step at p99, at 1M blocks and 128k requests | Radix-compressed nodes, lazy heap, savings table; native fallback named |
 | Fleet | many deployment groups | One controller per group |
 
 ### Adoptable
 
 | Mechanism | Detail |
 |---|---|
-| One flag | S1: engine KV policy + planned launch config (`runtime-deployment.md` §2) |
-| Documented extension points only | vLLM `CachePolicy`/`OffloadingSpec`, SGLang HiCache, llm-d scorer plugins. No `scheduler_cls`, monkey-patching or dev-mode endpoints (A4) |
+| One command | S1: `lamport serve --plan plan.json -- <engine args>` generates the engine's official config and execs it (`runtime-deployment.md` §2) |
+| Documented extension points only | vLLM config files, `kv_transfer_config`, `CachePolicy`; SGLang HiCache; llm-d filters/scorers and GIE flow control. No `scheduler_cls`, monkey-patching or dev-mode endpoints (A4) |
 | Upstream-first | Engine policies in Python, as PRs to vLLM/SGLang; a request-metadata PR if needed; a Dynamo scoring-hook proposal |
-| Fits existing clusters | Go scorer plugin inside the llm-d scheduler; the standalone router only where there's no gateway |
-| Vendors | Start at HAL L0 + sizing + plan export (≤ 1 engineer-week); L1/L2 only when wanted (`hal.md`) |
+| Fits existing clusters | Go plugins in the llm-d scheduler (pre-built image + Go module); the standalone router (v0.3) only where there's no gateway |
+| Vendors | v0.1: sizing, calibration kit, vendor-neutral export. HAL L0 ≤ 1 engineer-week; L1/L2 only when wanted (`hal.md`) |
 | Trust | Measured never worse (canary), explainable decisions, security by default (`design/security.md`), no telemetry |
 
 ---
@@ -90,9 +101,9 @@ It never compiles, never writes kernels (except a small attention-merge kernel) 
                   └───────┬─────────────────────┬──────────────────────┬────────┘
           tables (gRPC/mTLS)│        tables (file/ConfigMap)│       push deltas  │
   ┌───────────────────────▼──────┐  ┌────────────▼─────────────┐  ┌────┴─────────┐
-  │ Lamport router (S2, Rust) or │  │ vLLM / SGLang instances   │  │ metrics       │
-  │ llm-d scorer plugin (S3, Go) │─▶│ + Lamport KV cache policy │─▶│ sidecar/plugin│
-  │ admission · pools · affinity │  │   (Python, upstream-able) │  └───────────────┘
+  │ llm-d plugins (S3, Go) or    │  │ vLLM / SGLang instances   │  │ metrics       │
+  │ Lamport router (S2, v0.3)    │─▶│ + Lamport CPU-tier policy │─▶│ sidecar/plugin│
+  │ filters·scorer·flow control  │  │ launched by lamport serve │  └───────────────┘
   └──────────────────────────────┘  └───────────────────────────┘
   HAL MODE: lamport-worker ─▶ HAL ─▶ GPU validation backend · simulator · vendor runtime
 ```
@@ -102,7 +113,15 @@ It never compiles, never writes kernels (except a small attention-merge kernel) 
 ## 4. Components
 
 ### 4.1 Specs
-- **Machine file:** `design/machine-file.md`. Covers paths, tiers, KV formats, compute, topology, shared stores, capabilities, provenance.
+- **Machine file:** `design/machine-file.md`. Covers:
+  - cost kind;
+  - per-device paths and shared nodes;
+  - tiers and KV formats;
+  - compute and topology;
+  - vendor totals with a consistency check;
+  - shape buckets and move windows;
+  - provenance;
+  - the vendor calibration kit.
 - **Model:** built from a Hugging Face config as layer groups. Each group has:
   - tensor classes (bytes, format, shardable axes);
   - **state-dependent read functions**: dense, MoE expert activation, sliding window, sparse attention, MLA;
@@ -113,13 +132,14 @@ It never compiles, never writes kernels (except a small attention-merge kernel) 
 - **Workload:** length distributions, arrivals, sessions and prefix reuse, expert popularity, priority classes, route classes, targets, goal.
 
 ### 4.2 Cost model
-Specified in `design/cost-model.md`:
-- state-dependent bytes;
+Specified in `design/cost-model.md` (v3):
+- cost kinds: layerwise, dataflow, in-memory compute;
+- state-dependent bytes (touched experts across DP ranks, slowest EP device, cold-expert misses);
 - path model;
-- PP latency vs throughput;
-- speculative decode;
+- PP with in-flight groups G;
+- speculative decode with per-position acceptance and sequential drafts;
 - deadline-based contention;
-- the streaming feasibility bound;
+- overlap and serial streaming bounds;
 - simulator-based tails;
 - per-objective lower bounds;
 - calibration with damping and confidence intervals.
@@ -136,7 +156,8 @@ Specified in `design/cost-model.md`:
 | `bounds` | Per-objective lower bounds; brute-force checks on small cases |
 | `baselines` | Common engine practice, vendor rules, even split, best static budget (sweep) |
 | `sim` | Event simulator of engine scheduling (token budget, chunking, preemption, restores) |
-| `lower_to` | Shardy, DTensor, engine flags |
+| `export` | Vendor-neutral plan export (`hal.md` §7); Shardy, DTensor; engine configs for `lamport serve` |
+| `calibrate` | Fits calibration from engine traces or the vendor calibration kit |
 
 ### 4.4 Plan IR (F30)
 Versioned JSON (`schemas/plan-v1.json`):
@@ -168,23 +189,23 @@ Versioned JSON (`schemas/plan-v1.json`):
 
 | Lamport decision | How it is applied |
 |---|---|
-| Split | Generated launch config. One TP size per instance; uneven PP via `VLLM_PP_LAYER_PARTITION` / `SGLANG_PP_LAYER_PARTITION`; only combinations in the tested matrix (A10) |
+| Split | `lamport serve` writes the engine config. One TP size per instance; uneven PP via `VLLM_PP_LAYER_PARTITION` (the SGLang equivalent is to be verified); only combinations in the tested matrix (A10) |
 | Weight tiers | The engine's prefetch offloader settings (group size, number in group, prefetch step, named params). The plan is rounded to what these can express |
-| Inactive KV | The Lamport cache policy in the engine's tiered offloading (vLLM `TieringOffloadingSpec` + `CachePolicy`; SGLang HiCache). The cost model charges restore before compute |
+| Inactive KV | Offloading connector settings from the plan, plus Lamport's **CPU-tier eviction order** (vLLM `CachePolicy`, which has no request metadata until the upstream PR lands; SGLang HiCache). The cost model charges restore before compute |
 | Batch caps, token budget | Static launch settings from the plan (S1); runtime admission is done before the engine (S2/S3) |
-| Pools, admission, affinity | Lamport router (S2) or llm-d scorer (S3); pool sizes through process control |
+| Pools, admission, affinity, tenant quotas | llm-d filters, scorer and flow-control signals (S3, v0.2); Lamport router (S2, v0.3); pool sizes through Kubernetes replica counts with drain |
 
 **Plans in space:**
 - Pools of instances with different plans, routed by context length, with session affinity and hysteresis.
 - They are used only where they beat a single pool with context-aware admission.
 
 **Switching hierarchy:**
-1. Table updates: milliseconds.
-2. Pool resizing with warm standby instances: seconds to minutes; changes hold ≥ 10 minutes.
+1. Table updates: < 1 s to the llm-d plugins and router; 10–90 s to engine policies through ConfigMaps (their tables change on minute timescales).
+2. Pool resizing: scale up in 30–60 s, scale down after ≥ 10 minutes, with drain.
 3. New plans for new or standby instances only.
 
 **Gain claims by interconnect class** (decision 0003):
-- On PCIe GPUs, Lamport's value is capacity tiering, admission, pools and sizing.
+- On PCIe GPUs, Lamport's value is admission, pools, sizing and capacity tiering. The CPU-tier eviction policy's own gain is reported as measured.
 - Streaming decode from host memory is for NVLink-C2C and sparse attention (`cost-model.md` §7).
 
 **HAL mode** (GPU validation backend in v0.2; vendor pilots from v0.3):
@@ -198,7 +219,11 @@ Versioned JSON (`schemas/plan-v1.json`):
 
 ### 4.7 HAL
 `hal.md`:
-- **Levels:** L0 (describe, metrics, estimate), L1 (regions, budgeted compile as a hint, load/run), L2 (moves with explicit source, destination, dependencies, deadlines; collectives; migrate).
+- **Levels:**
+  - L0: describe, metrics; estimate optional;
+  - L1: regions, budgeted compile as a hint, load/run with deferred output;
+  - L2: moves with explicit source, destination, dependencies and deadlines; collectives; migrate (defined in the pilot).
+- **Vendor-neutral plan export:** `hal.md` §7.
 - **Semantics:** an explicit event model, lifetimes, typed errors, cancellation and thread safety.
 - **Status:** a Python reference spec now. The PJRT-style C ABI is frozen after the first pilot, with an out-of-process option.
 
@@ -216,20 +241,21 @@ Versioned JSON (`schemas/plan-v1.json`):
 7. Write the plan IR, tables and a report (baselines, bottlenecks, the streaming bound, sensitivity).
 
 **B. Single engine (S1):**
-1. `vllm serve … --lamport-config plan.json` (or the SGLang equivalent) applies the launch settings.
-2. The Lamport cache policy loads.
-3. Time-sliced A/B enforces A2.
+1. `lamport bench` checks the generated config against the engine default (A2).
+2. `lamport serve --plan plan.json -- <engine args>` writes the engine config and execs the engine, with the Lamport CPU-tier policy.
+3. A switchback with washout guards the live policy.
 
-**C. Pools (S2/S3):**
-1. The controller starts or scales instances per pool.
-2. The router or llm-d scorer admits and routes.
+**C. Pools (S3 in v0.2; S2 in v0.3):**
+1. The controller scales the Deployment for each pool, with drain.
+2. The llm-d filters, scorer and flow control (or the v0.3 router) admit and route.
 3. Engines push metrics deltas.
 4. The controller re-sizes pools under the stability rules, publishes signed tables, and runs the canary.
 
 **D. Vendor pilot:**
-1. HAL L0: `describe` gives the machine file, `estimate` calibrates.
-2. Sizing studies and plan exports for the vendor's compiler.
-3. L1 if the vendor wants budgets applied; L2 if they want Lamport to manage KV.
+1. The vendor runs the calibration kit privately; Lamport fits the calibration.
+2. Sizing studies, and the vendor-neutral plan export with its translation note.
+3. HAL L0 (`describe`, `metrics`; `estimate` if available).
+4. L1 if the vendor wants budgets applied; L2 if they want Lamport to manage KV.
 
 **E. Validation (`lamport validate`):**
 1. Microbenchmarks fit the calibration.
@@ -244,7 +270,7 @@ Versioned JSON (`schemas/plan-v1.json`):
 crates/                      Rust workspace
   lamport-core/              cost model, placement, split, pools, tables, bounds, simulator
   lamport-route/             admission, pool choice, affinity + power-of-d (shared decision logic)
-  lamport-router/            S2 router binary
+  lamport-router/            S2 router binary (v0.3)
   lamport-controller/        controller binary (HA, tables, process control)
   lamport-py/                PyO3 bindings → lamport._core
 python/lamport/              Python package (pip install lamport)
@@ -253,7 +279,7 @@ python/lamport/              Python package (pip install lamport)
   policies/vllm/  sglang/    engine KV cache policies (pure Python, upstream-able)
   hal/                       HAL reference spec (Protocol, objects, errors) + conformance tests
   backends/gpu/  sim/        GPU validation backend; simulator backend
-go/llmd-scorer/              llm-d scheduler scorer/filter plugin
+go/llmd-plugins/             llm-d filters, scorer, saturation signal; pre-built scheduler image
 kernels/triton/              attention merge kernel (AMD)
 experiments/headroom/        headroom test (experiment; never imported by product code)
 schemas/                     plan-v1, machine-v1, policy-v1 (JSON Schema)
@@ -263,10 +289,10 @@ machines/  golden/  docs/  tests/
 ---
 
 ## 7. Releases
-See `decisions/0004-release-scope.md`:
-- **v0.1:** planner and sizing.
-- **v0.2:** orchestration on GPUs.
-- **v0.3+:** vendor pilot, streaming decode on C2C, C ABI.
+See `decisions/0005-rebalance-to-memory-centric.md`:
+- **v0.1:** planner, sizing and vendor deliverables.
+- **v0.2:** GPU integration (S1 + llm-d).
+- **v0.3+:** standalone router, vendor pilot, streaming decode on C2C, C ABI.
 
 ## 8. Risks
 
@@ -280,7 +306,7 @@ See `decisions/0004-release-scope.md`:
 | Vendors don't want L1/L2 | L0 + sizing is valuable on its own |
 | Controller failure | HA; tables never expire into a different policy |
 | Security incidents | `design/security.md`; fuzzing; isolation tests |
-| Scope | Fewer things per release, each production-grade (0004) |
+| Scope | Fewer things per release, each production-grade (0005) |
 
 ## 9. Interface stability
 
@@ -300,7 +326,7 @@ Chosen by evidence; see decisions 0001 and 0002.
 | Core (cost model, planner, simulator, decision logic) | Rust |
 | Router, controller | Rust |
 | Engine KV policies | Python (upstream-able, measured budget) |
-| llm-d scorer | Go |
+| llm-d plugins | Go |
 | HAL | Python reference spec; C ABI after the pilot |
 | Python API, CLI, specs, reference model, conformance tests | Python |
 | GPU validation backend | Python + PyTorch, FlashInfer/Triton; per-step state in Rust |
@@ -322,9 +348,11 @@ Chosen by evidence; see decisions 0001 and 0002.
 | `decisions/` | Decision records |
 
 ## 12. Open items (to verify before the code depends on them)
-- The metadata available to vLLM `CachePolicy` and SGLang HiCache policies.
-- The llm-d scheduler plugin API (current version) and how scorer weights combine.
+- **Answered 2026-12-05:** vLLM `CachePolicy` is CPU-tier eviction only, with no request metadata. Hence the upstream metadata PR.
+- llm-d plugin registration (out-of-tree vs a rebuilt image) and whether GIE flow control's saturation detector can be extended. **This decides the S3 packaging.**
+- Whether SGLang has a PP layer-partition variable, and the scope of HiCache's eviction policy.
 - Whether the engines' stat-logger plugins can push the deltas, or a sidecar is needed.
-- How fast the context-length mix drifts in public traces (pool sizing stability).
-- Which parallelism combinations work in each engine (the A10 matrix).
-- Whether a vendor compiler honours a memory budget hint (pilot).
+- Drift timescale of the context mix in public traces.
+- The parallelism combinations that work per engine (the A10 matrix).
+- Per-direction DMA bandwidth on PCIe H100 (our benchmark).
+- Whether a vendor compiler honours a memory-budget hint (pilot).

@@ -1,6 +1,6 @@
 # Lamport HAL specification
 
-Version 0.1 (draft), 2026-12-05. Fixes review findings F20 and F21.
+Version 0.2 (draft), 2026-12-05. Fixes the first review's F20 and F21, and the second review's R2-21 and R2-23.
 
 - **Status:** a Python reference spec with a full semantic model. The C ABI (PJRT-style) is **frozen only after the first vendor pilot**. Until then, the Python spec and conformance tests are normative.
 
@@ -10,7 +10,7 @@ The HAL is how Lamport talks to a hardware backend that isn't driven through vLL
 
 | Level | A vendor gains | A vendor implements | Typical effort |
 |---|---|---|---|
-| **L0** | Pre-silicon and customer sizing; plans and `lower_to` exports for their compiler; validation of predictions | `describe`, `metrics`, `estimate` | ≤ 1 engineer-week |
+| **L0** | Pre-silicon and customer sizing; the vendor-neutral plan export (§7); validation of predictions | `describe`, `metrics`; `estimate` optional (may return `Unavailable`) | ≤ 1 engineer-week |
 | **L1** | Lamport-planned tier budgets applied by their compiler (as hints with a reported result) | + `reserve`/`release`, `compile`, `load`/`run` | depends on their compiler; scoped in the pilot |
 | **L2** | Lamport manages KV placement and moves | + `move`, `collective`, `migrate` | only if the pilot shows the vendor wants it |
 
@@ -46,17 +46,25 @@ class Backend(Protocol):
         # result: ok | infeasible(reason); bytes_used per (device, tier); estimate; budget treated as a hint
     def load(self, exe: Executable, regions: list[Region]) -> Loaded: ...
     def run(self, loaded: Loaded, step: StepInput, blocks: BlockTable | None,
-            wait_for: list[Event]) -> tuple[StepOutput, Event]: ...
+            wait_for: list[Event]) -> PendingOutput: ...
+        # PendingOutput carries an Event; its StepOutput is readable only after the event completes
     # L2
     def move(self, blocks: list[BlockMove], priority: Priority, deadline: Timestamp | None,
              wait_for: list[Event]) -> Event: ...
         # BlockMove = (src_device, src_region, src_offset, dst_device, dst_region, dst_offset, nbytes)
     def collective(self, op: CollectiveOp, group: list[DeviceId], buf: list[BufRef],
                    wait_for: list[Event]) -> Event: ...
-    def migrate(self, from_plan: Plan, to_plan: Plan) -> Event: ...
+    def migrate(self, from_plan: Plan, to_plan: Plan) -> Event: ...   # semantics TBD after the first pilot
 ```
 
-That is 10 logical operations: describe, metrics, estimate, reserve/release, compile, load/run, move, collective, migrate, plus a `destroy` for each object type. Infrastructure calls (`open`/`close`, `destroy`, event `wait`/`poll`, error access) don't count as operations (A5).
+**Counting honestly:** 12 calls in 9 groups:
+- L0: `describe`, `metrics`, `estimate`;
+- L1: `reserve`, `release`, `compile`, `load`, `run`;
+- L2: `move`, `collective`, `migrate`.
+
+The infrastructure (`open`/`close`, `destroy` per object type, event `wait`/`poll`/`cancel`, error access) is listed separately in §5. A5 limits the **operations a vendor must implement per level**: L0 = 2 (+1 optional), L1 = +5, L2 = +3.
+
+**`estimate` at L0 is optional.** Static-compile chips may not be able to estimate without compiling for hours, so `estimate` may return `Unavailable`. Lamport then uses the machine file and calibration.
 
 ## 4. Semantics
 
@@ -83,6 +91,8 @@ That is 10 logical operations: describe, metrics, estimate, reserve/release, com
 **Budgets:**
 - `compile` treats the budget as a **hint**.
 - It must report whether the result fits, and the bytes actually used per device and tier. Lamport prunes infeasible plans.
+
+**`migrate`:** what is drained and what happens to in-flight KV are **to be defined with the first pilot**. Until then, `migrate` is reserved, and plan changes on HAL backends use drain + reload.
 
 **Capabilities** (in `describe`):
 - `hal_level`;
@@ -111,3 +121,17 @@ That is 10 logical operations: describe, metrics, estimate, reserve/release, com
 - Lifetimes: releasing an in-use region fails; destroy after wait.
 - Budget reporting: `bytes_used` within the reported budget or `Infeasible`.
 - Level checks: an L0 backend passes all L0 tests and rejects L1 calls with `Unavailable`.
+
+## 7. Vendor-neutral plan export (R2-21)
+Vendor compilers don't consume Shardy or DTensor. So Lamport defines an export any compiler team can map in a few hundred lines.
+
+`lamport export --vendor-neutral plan.json` writes `plan-export-v1.json`:
+- **devices and topology:** what the plan uses;
+- **parallelism per level:** TP/PP/EP/DP degrees;
+- **stage boundaries:** layer ranges per pipeline stage;
+- **per-layer-group memory budgets:** bytes per tier for weights, KV and scratch;
+- **expert placement and replication** (MoE);
+- **KV page size and format per tier;**
+- **the predicted step time per stage**, so the compiler team can compare it with their own.
+
+For each public chip (Corsair, SN40L, Fractile-like), a worked **translation note** shows how the export maps onto that vendor's published controls. For example, d-Matrix's "number of cards, parallelism type and degree" plus memory budgets as compiler hints. The notes are validated in pilots.

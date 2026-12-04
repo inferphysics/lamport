@@ -49,7 +49,7 @@ All tables carry `(plan_library_id, version, created_at, ttl)`. Every component 
 
 ## 4. Router
 
-**API:** OpenAI-compatible `/v1/chat/completions`, `/v1/completions`, `/v1/models`, streaming pass-through. Implementation: **Rust** (tokio + hyper/axum), with a target of < 1 ms added latency at p99 and ≥ 10k requests/s per replica. The routing logic is the `lamport-route` crate, also exposed to Python. See `architecture.md` §8a.
+**API:** OpenAI-compatible `/v1/chat/completions`, `/v1/completions`, `/v1/models`, streaming pass-through. Implementation: **Rust** (tokio + hyper), with a target of < 1 ms added latency at p99 and ≥ 10k requests/s per replica. The routing logic is the `lamport-route` crate, also exposed to Python. See `architecture.md` §8a.
 
 **Per request:**
 1. **Lengths.** Count prompt tokens with the model's tokenizer (cached; falls back to a byte-based estimate if the tokenizer is too slow). Expected output = `min(max_tokens, learned p90 for this route)`.
@@ -76,7 +76,7 @@ This keeps the router stateless and horizontally scalable: add replicas behind a
 - In S3, Lamport doesn't run its own router.
 - The routing logic (steps 2–4) is a **library with no I/O**, `lamport.route`. It is wrapped as:
   1. the Lamport router (S2);
-  2. a scorer/filter for the **Kubernetes Gateway API Inference Extension endpoint picker**. That picker is the Kubernetes SIG standard that llm-d builds on, so one integration covers any gateway that implements it;
+  2. a Rust **endpoint picker** speaking the **Kubernetes Gateway API Inference Extension** Endpoint Picker Protocol (Envoy ext_proc). That protocol is the Kubernetes SIG standard that llm-d builds on, so one integration covers any gateway that implements it;
   3. a scorer for the NVIDIA Dynamo router.
 - The same logic in every wrapper means the same decisions everywhere.
 - *To verify before v0.3:* the current plugin interfaces of the endpoint picker and Dynamo.
@@ -111,7 +111,7 @@ This keeps the router stateless and horizontally scalable: add replicas behind a
 
 ## 8. Engine plugin footprint
 - The plugin runs in the engine's scheduler/connector process. Under TP, worker processes need nothing from Lamport except what the connector already moves.
-- Dependencies: the Python standard library + NumPy. It does not import the planner or the solver.
+- Dependencies: a thin Python shim + the `lamport-core` native wheel (Rust). It does not import the planner or the solver.
 - Import time < 200 ms; memory < 50 MB.
 - With no config, it does nothing (pass-through), so installing it is always safe.
 

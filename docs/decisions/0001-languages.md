@@ -1,6 +1,6 @@
 # 0001: Programming languages per module
 
-- **Status:** accepted, 2026-12-05.
+- **Status:** accepted 2026-12-05; **partly superseded by 0002** (engine policies in Python, llm-d scorer in Go, no Rust endpoint picker, WebAssembly deferred, C ABI frozen after the pilot).
 - **Context:** Lamport needs < 10 s plan search on 10⁵–10⁷ evaluations, < 1 ms router overhead at ≥ 10k requests/s, < 100 µs per engine step, and a stable interface vendors can implement.
 - **Options:** Python + NumPy; Rust; C++; Go; Julia/Numba.
 - **Evidence:** Python planners and simulators take minutes to hours (Vidur, LLMCompass, APEX). LLM routers in SGLang, vLLM, Dynamo and TGI are Rust. Measured p99 added latency: Rust ~0.7 ms, Go ~4.5 ms, Python ~258 ms (vendor benchmark). Vendor runtime interfaces use versioned C ABIs (PJRT, ONNX Runtime, Neuron).

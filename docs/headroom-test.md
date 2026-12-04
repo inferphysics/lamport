@@ -1,6 +1,6 @@
 # Headroom test spec
 
-Status: draft, 2026-12-05. Target date for results: **2026-12-26**.
+Version 2, 2026-12-05. Target date for results: **2026-12-26**. Revised after the design review (F1, F2, F5, F9, F22, F24, F27).
 Related: `architecture.md` (cost model, planner, HAL levels), `requirements.md` (v0.1 acceptance).
 
 ## 1. Purpose
@@ -19,7 +19,7 @@ Q3 decides whether runtime KV management (HAL level L2) is worth building. A gai
 
 ## 2. Method
 
-**No hardware is needed.** Everything runs on CPU with Lamport's cost model (`architecture.md` §3.2) and an event simulator for traffic traces. GPU cases are predicted now and then measured in the GPU validation (2027-01-31).
+**No hardware is needed.** Everything runs on CPU with the **Python reference cost model** (`cost-model.md`, v2: MoE expert activation, path model, PP latency vs throughput, speculative decode) and a Python event simulator. This is an **experiment** under `engineering-principles.md` §6: it lives in `experiments/headroom/`, and product code never imports it. GPU cases are predicted now and measured in the GPU validation (2027-01-31).
 
 **Fairness rules:**
 - Baselines use the **same cost model, machine file and workload** as Lamport.
@@ -32,7 +32,7 @@ Q3 decides whether runtime KV management (HAL level L2) is worth building. A gai
 |---|---|---|
 | A. SambaNova SN40L, Llama-3-8B decode on 16 chips | 1,100 tok/s measured (DFModel paper), within ±15% | Fix the SN40L file or cost model; no SN40L results until it passes |
 | B. d-Matrix Corsair, Llama-3-70B | about 2 ms/token (vendor claim), within ±20% | Corsair results are marked "uncalibrated" |
-| C. GPU, 1× H100, Llama-3.1-8B, vLLM default | public vLLM benchmark numbers, within ±20% | GPU results marked "uncalibrated" until GPU validation |
+| C. GPU, 1× H100, Llama-3.1-8B: vLLM default config **and** with CPU KV offload | public vLLM benchmark and offloading-connector numbers, within ±20% | GPU results marked "uncalibrated" until GPU validation |
 | D. Optimality | Fast search within 2% of brute force on small cases (N6) | Report the gap; fix the search before using L-static numbers |
 
 ## 4. Cases
@@ -53,7 +53,9 @@ Q3 decides whether runtime KV management (HAL level L2) is worth building. A gai
 | D1 | Llama-3.1-8B | small dense model, single-device cases |
 | D2 | Llama-3.1-70B | the main dense case |
 | D3 | Qwen3-30B-A3B | fine-grained MoE |
-| D4 | DeepSeek-V3 (MLA + MoE) | latent KV + large MoE; multi-card machines only |
+| D4 | DeepSeek-V3 (MLA + MoE + MTP) | latent KV, large MoE, speculative decode; multi-card machines only |
+
+MoE cases run with **uniform** and **skewed** expert popularity (skew from published EPLB statistics), because placement depends on it (F1).
 
 Not every model runs on every machine. A case is skipped when the model doesn't fit even with all tiers in use, and the report lists skipped cases.
 
@@ -63,24 +65,28 @@ Not every model runs on every machine. A case is skipped when the model doesn't 
   - concurrency 1 / 8 / 32 / 128;
   - output 512 tokens;
   - latency target per output token (TPOT): 20 ms and 50 ms.
-- **Traces** (dynamic plans): context-length mixes and arrival times from public traces: Azure LLM inference (2023/2024), BurstGPT and Mooncake. Each trace is run at two load levels (50% and 90% of B3's capacity).
+- **Traces** (dynamic plans): context-length mixes and arrival times from public traces (Azure LLM inference 2023/2024, BurstGPT, Mooncake), plus a synthetic multi-turn chat trace with prefix reuse. Each trace runs at two load levels (50% and 90% of B3's capacity).
+- **Objectives:** latency per user (TPOT) and throughput are evaluated separately; PP plans use the per-stage formulas (`cost-model.md` §4).
 
 ## 5. Contenders
 
 | ID | Name | Definition |
 |---|---|---|
-| B0 | Engine default | GPU only: vLLM defaults (TP = all GPUs, KV on GPU only), plus the variant with CPU KV offload (LMCache-style capacity tiering) |
+| B0 | Common engine practice | GPU only. vLLM with TP = all GPUs (common practice; vLLM's own default is TP = 1) and KV in GPU memory, plus three offload variants: the offloading connector with **LRU**, with **ARC**, and LMCache defaults |
 | B1 | Vendor fixed rules | Corsair: TP inside a card, PP across cards, weights in SRAM first, overflow to LPDDR. SN40L: KV always in HBM. GPU: same as B0. Each rule cites its source in `machines/*.yaml` |
 | B2 | Even split | Uniform TP/PP; tiers filled fastest-first (greedy) |
 | B3 | Best static budget | B1's split, plus a grid sweep of the tier budget (weights / KV / scratch in 10% steps). This is what a vendor could find alone in a day |
 | L-static | Lamport best static plan | Joint split × placement search (`split.py` + `placement.py`), one plan per fixed cell |
-| L-dynamic | Lamport with runtime control | Plan library + pools routed by context length + runtime KV policy (which requests' KV sits in fast vs slow memory, prefetch, admission). Runs on traces only |
+| L-dynamic | Lamport with runtime control | Pool sizing + context routing with session affinity + admission from simulator tables + the GDSF-style KV policy (`kv-policy.md`). Runs on traces only |
+| O-KV | Offline KV oracle | Size-aware Belady on each trace: the best possible keep/offload/drop. Gives the gap for the KV policy, not a contender |
 
 ## 6. Metrics
 
 | Metric | Used for |
 |---|---|
 | **Tokens/s per user at the TPOT target** (max concurrency where p99 TPOT meets the target) | headline for fixed cells |
+| **Goodput** (SLO-attained tokens/s) | headline for PCIe GPU cases (N9 PCIe class) |
+| Streamable bytes per step vs the bound `X_max` | reported for every tiered case (F2) |
 | Throughput per device at the target | cost view |
 | Devices needed for a given load at the target | cost view |
 | **Latency-target attainment on traces** (% of tokens meeting the target) and goodput | headline for traces |
@@ -110,6 +116,10 @@ The **key cases** are the long-context cells (32k and 128k) and the traces, on a
 | Q3 (L-dynamic vs B3) ≥ 15% | Runtime control adds real value | Keep HAL L2 and runtime KV management as the core product |
 | Q3 < 15% | Most of the gain is reachable by a sweep | The HAL is plumbing: lead with sizing, and offer the sweep as a free tool |
 | Q2 large and Q3 small | Vendors can get the gain alone | Same as the row above |
+
+**Ties:** differences within the calibrated model error count as no gain (P17).
+
+**GPU cases are judged by N9's interconnect class:** capacity tiering (goodput) on PCIe; streaming only on C2C or sparse attention.
 
 The report also explains **where** the gain comes from, e.g. "SRAM given to KV instead of weights at 128k", "uneven PP" or "TP inside a card only". A gain with no clear cause is treated as a possible cost-model artefact and checked by hand.
 

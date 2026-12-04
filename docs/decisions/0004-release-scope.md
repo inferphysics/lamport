@@ -1,0 +1,33 @@
+# 0004: Release scope after design review
+
+- **Status:** accepted, 2026-12-05.
+- **Context (review F12, F20, F22):**
+  - The v0.2 scope covered a multi-team roadmap.
+  - Large-MoE deployments use prefill/decode pools and wide EP, which had been deferred to v0.3.
+  - Vendors are unlikely to cede KV control before seeing value.
+- **Decision:** production quality on everything built, and fewer things per release.
+  - **v0.1 Planner and sizing:**
+    - Rust core + Python API;
+    - cost model v2 (MoE, MLA, MTP, PP, prefill, paths);
+    - split search including DP-attention + EP;
+    - lower bounds, ties, sizing reports, `lower_to`;
+    - public machine files.
+    - The headroom test runs as an experiment on the Python reference model.
+  - **v0.2 Orchestration on GPUs:**
+    - engine KV policies (Python, upstream PRs);
+    - launch-config generation;
+    - controller with HA;
+    - Rust router;
+    - llm-d Go scorer;
+    - pool sizing including prefill/decode ratio;
+    - security baseline;
+    - randomised canary;
+    - GPU validation backend (L2 reference).
+  - **v0.3+:**
+    - vendor pilot starting at HAL L0 + sizing (L1/L2 only if wanted);
+    - C ABI freeze;
+    - streaming decode on GH200/GB200 and sparse attention;
+    - Dynamo hook;
+    - LoRA and multimodal residency;
+    - WebAssembly demo.
+- **Revisit if:** the headroom test verdict is "narrow" or "stop".

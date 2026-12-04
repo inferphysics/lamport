@@ -1,0 +1,21 @@
+# 0003: Gain claims by interconnect class
+
+- **Status:** accepted, 2026-12-05.
+- **Context (review F2):** with perfect overlap, the bytes a decode step can stream from host memory are bounded by `bw_link × (TPOT target − other step time)`.
+  - On PCIe Gen5 (~50 GB/s achieved) at a 20 ms target, that is ≤ ~1 GB per step per GPU.
+  - One Llama-3.1-8B request at 32k context has 4 GiB of KV.
+  - So streaming dense KV from host memory can't meet interactive targets on PCIe GPUs.
+- **Decision:**
+  - **PCIe GPUs:** the value is **capacity tiering**:
+    - a better KV policy;
+    - admission and priorities;
+    - context pools with affinity;
+    - sizing.
+    - Measured as goodput at the latency target (N9).
+  - **NVLink-C2C (GH200/GB200) and sparse attention:** streaming decode, measured as concurrency at the same target.
+  - **Memory-centric chips:** simulation first, then a pilot.
+  - The planner computes and reports the streaming bound for every tiered plan.
+- **Consequences:**
+  - The GPU backend's streaming work targets GH200/GB200 (v0.3).
+  - The product pitch on GPUs is capacity, admission and fewer GPUs, not faster decode.
+- **Revisit if:** PCIe 6 or CXL memory changes the bandwidth class.

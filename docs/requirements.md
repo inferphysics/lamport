@@ -1,155 +1,167 @@
-# Product requirements: the memory-aware planning and orchestration layer
+# Product requirements: Lamport
 
-Date: 2026-12-04. Version 2, which replaces the first draft.
+Version 3, 2026-12-05. Revised after the independent design review; finding IDs (F1–F30) refer to that review.
 
 Goal: **become the default layer that every serving deployment uses directly under vLLM/SGLang**, on GPUs and on memory-centric accelerators.
 
-The words **MUST / SHOULD / MAY** mark how strict each requirement is. The release a requirement belongs to is in brackets: [v0.1] planner, [v0.2] orchestrator on GPUs, [v0.3+] vendor backends.
+- **MUST / SHOULD / MAY** mark how strict each requirement is.
+- Brackets give the release:
+  - [v0.1] planner and sizing;
+  - [v0.2] orchestration on GPUs;
+  - [v0.3+] vendor pilots and streaming decode.
+- All requirements are subject to `engineering-principles.md`.
 
 ---
 
 ## 0. Where the layer sits
 
 ```
- API / router (OpenAI API, llm-d, Dynamo, KServe)
- Serving engine: vLLM / SGLang          ← unchanged; we plug in, never fork
+ Gateway / cluster router (Envoy, llm-d / Gateway API Inference Extension, Dynamo, KServe)
+   └─ Lamport scorer plugin (llm-d) or Lamport router (standalone)
+ Serving engine: vLLM / SGLang          ← unchanged; Lamport plugs in, never forks
+   └─ Lamport KV cache policy + generated launch config
  ───────────────────────────────────────────────────────────────
- OUR LAYER: Planner (offline) + Orchestrator (runtime)
-   decides what lives where (weights, KV, plans) and when;
-   splits the model across devices; moves KV across memory tiers;
-   switches plans; admits/routes by latency target
+ LAMPORT: planner + sizing (offline) · controller (runtime, out of the request path)
  ───────────────────────────────────────────────────────────────
- Backends via hook API: GPU (PyTorch/CUDA/ROCm) · simulator · vendor runtimes
- Vendor compiler → runtime → chips
+ Backends: GPU (through the engines) · simulator · vendor runtimes (through the HAL)
 ```
 
-**Definition of "default layer":** installing it never makes things worse, turning it on takes one flag, and it is the place every hardware vendor plugs into for memory and multi-device decisions.
+**"Default layer"** means three things:
+- installing it never makes things worse;
+- turning it on takes one flag;
+- it is where hardware vendors plug in for memory and multi-device decisions.
 
 ---
 
-## 1. Adoption requirements (what makes it the default)
+## 1. Adoption
 
 | ID | Requirement |
 |---|---|
-| A1 | MUST install with `pip install <name>` and activate in vLLM/SGLang with **one flag or config line**. No changes to model code. [v0.2] |
-| A2 | MUST **never be slower than the engine's default**. If no plan beats the default, it falls back to default behaviour automatically and says why. [v0.2] |
-| A3 | MUST work on **NVIDIA and AMD GPUs on day one**, where most users are, and on memory-centric accelerators through the hook API. [v0.2 GPU, v0.3+ accelerators] |
-| A4 | MUST use only the engines' **official extension points** (vLLM platform plugin, KV connector, scheduler hooks; SGLang equivalents). No fork. SHOULD aim for upstream inclusion as the engines' default for multi-tier memory. [v0.2] |
-| A5 | MUST keep the hook API **small**: ≤ 10 functions, implementable by a vendor in ≤ 2 engineer-weeks, with a published spec and conformance tests. [v0.2 spec, v0.3 tests] |
-| A6 | MUST be **Apache 2.0**, with an open spec. SHOULD move to neutral governance (e.g. PyTorch Foundation / LF AI) once two or more vendors adopt it. |
-| A7 | MUST **coexist** with cluster layers (llm-d, NVIDIA Dynamo, KServe, Ray). It works inside one engine instance or deployment group and exposes its state to them. [v0.2] |
-| A8 | MUST be **transparent**: every decision is explainable ("switched to plan B: context > 32k; LPDDR reads were 41% of step time"). Metrics go to Prometheus/OpenTelemetry. [v0.2] |
-| A9 | MUST be **safe**: never changes outputs, never drops requests, can be turned off at runtime without a restart. [v0.2] |
-| A10 | MUST keep a **compatibility matrix** and CI against the current and previous minor releases of vLLM and SGLang. [v0.2] |
-| A11 | MUST run **fully offline and private**: no telemetry by default; private chip files never leave the machine. [v0.1] |
-| A12 | SHOULD provide a **one-command benchmark** that shows the user their own gain vs the default on their own hardware. [v0.2] |
+| A1 | MUST install with `pip install lamport` and activate in vLLM/SGLang with **one flag or config line**. No changes to model code. [v0.2] |
+| A2 | MUST be **measured not worse than the engine default**, defined as SLO-attained tokens/s not lower than the default arm by more than the statistical margin. How it is enforced: in S2+, a randomised canary (requests hash-assigned to arms) with a sequential test; in S1, time-sliced A/B for live-switchable policies. Lamport falls back automatically and says why. [v0.2] |
+| A3 | MUST work on **NVIDIA and AMD GPUs** on day one, and on memory-centric accelerators through the HAL. [v0.2 GPU, v0.3+ accelerators] |
+| A4 | MUST use only **documented extension points**: vLLM `CachePolicy` / `OffloadingSpec` / platform and general plugins; SGLang HiCache storage backends and plugins; llm-d scorer plugins. MUST NOT use vLLM `scheduler_cls`, monkey-patching or dev-mode endpoints. Engine-side policies SHOULD be contributed upstream. [v0.2] |
+| A5 | The HAL MUST have **≤ 10 logical operations**, a published spec and conformance tests. Level L0 MUST be implementable by a vendor in ≤ 1 engineer-week. [v0.2 spec, v0.3 tests] |
+| A6 | MUST be **Apache 2.0** with open specs; SHOULD move to neutral governance once two or more vendors adopt it. |
+| A7 | MUST **coexist** with cluster layers. In v0.2: a **scorer plugin for the llm-d inference scheduler**, and the standalone router for non-Kubernetes setups. In v0.3: KServe, and Dynamo once it has a scoring hook (proposed upstream). [v0.2] |
+| A8 | MUST be **transparent**: every non-default decision is explainable; decision counters for all decisions; sampled decision logs. Metrics go to Prometheus/OpenTelemetry. [v0.2] |
+| A9 | MUST be **safe**: never changes model math (outputs may differ only as any engine config change does, e.g. reduction order under a different TP); never loses an **admitted** request; can be turned off at runtime without a restart. Rejecting at admission (HTTP 429 with `retry-after`) is allowed and counted. [v0.2] |
+| A10 | MUST keep a **compatibility matrix** and CI against the current and previous minor releases of vLLM and SGLang, across key configurations (TP × PP × offload × prefix caching × spec decode). [v0.2] |
+| A11 | MUST run **fully offline and private**: no telemetry; private machine files never leave the machine. [v0.1] |
+| A12 | SHOULD provide a **one-command benchmark** of the user's gain vs the default on their hardware. [v0.2] |
+| A13 | MUST be **secure by default**. See `design/security.md`. [v0.2] |
 
 ---
 
-## 2. Planner requirements (offline)
+## 2. Planner and sizing (offline)
 
 ### Inputs
 | ID | Requirement |
 |---|---|
-| P1 | MUST accept a **chip/machine file**: memory tiers (capacity, bandwidth, latency, access granularity), compute (peak per number format, efficiency factor), topology levels (devices per level, link bandwidth, hop latency), placement rules. [v0.1] |
-| P2 | MUST auto-generate the machine file for GPU hosts it is running on (GPU memory, CPU memory, NVMe, PCIe/NVLink topology). [v0.2] |
-| P3 | MUST derive the model description from a Hugging Face config: per-layer-group bytes, KV/state growth per token, and the axes each part can be split along. [v0.1] |
-| P4 | MUST accept a workload: context-length distribution, concurrency or arrival rate, prompt/output lengths, latency targets (TTFT, time per output token), goal (fastest per user or cheapest at target). SHOULD learn it from live traffic [v0.2]. [v0.1] |
-| P5 | MUST take number formats as given inputs; it never chooses them. [v0.1] |
+| P1 | MUST accept a **machine file** (`design/machine-file.md`): tiers, access paths and links, compute, topology, rules, capabilities, with provenance per value. [v0.1] |
+| P2 | MUST auto-generate the machine file for GPU hosts. [v0.2] |
+| P3 | MUST derive the model from a Hugging Face config, including state-dependent read volume: **MoE expert activation**, sliding windows, sparse attention, MLA, and speculative/MTP decode (F1, F8). [v0.1] |
+| P4 | MUST accept a workload: context and output length distributions, arrival process, session/prefix reuse, **expert popularity** (or a uniform default), priority classes, latency targets, and the goal (latency per user, or cost at target). [v0.1] |
+| P5 | MUST take number formats as given, including the KV format per tier. [v0.1] |
 
 ### Outputs
 | ID | Requirement |
 |---|---|
-| P6 | MUST predict time per output token (p50, estimated p99), TTFT, tokens/s per user, throughput, devices needed, $/token (from a user-given $/device-hour). [v0.1] |
-| P7 | MUST give a bottleneck breakdown: reads per tier, compute, syncs per topology level, idle time. [v0.1] |
-| P8 | MUST output a plan: split per topology level (tensor/layer/replica; sizes; uneven layer boundaries); per tensor class and KV range, the fraction in each tier; prefetch distance; sync pattern per level. [v0.1 basic, v0.2 full] |
-| P9 | MUST output a **plan library** with switch points (context/batch ranges where each plan is best). [v0.2] |
-| P10 | MUST include baselines in every result: the engine default, vendor fixed rules, an even split. [v0.1] |
-| P11 | MUST support what-if sweeps and multi-chip comparison. [v0.1] |
-| P12 | MUST export plans as versioned JSON (the plan IR) that the orchestrator and vendor adapters consume. [v0.1] |
+| P6 | MUST predict TPOT, TTFT (p50 and p99 from simulation), tokens/s per user, goodput at target, devices needed, $/token. [v0.1] |
+| P7 | MUST give a bottleneck breakdown (reads per tier and path, compute, sync per level, CPU overhead, idle) and **feasibility bounds**, e.g. the maximum bytes a link can stream within the latency slack (F2). [v0.1] |
+| P8 | MUST output a plan in the plan IR, with a **realisability flag per field per target** (engine, vendor compiler, HAL level). [v0.1] |
+| P9 | MUST size **pools**: the number of instances per plan and the prefill:decode ratio, using a queueing model checked by simulation; regret reported against a per-cell oracle. [v0.2] |
+| P10 | MUST include baselines in every result: common practice for the engine, vendor fixed rules, an even split, and the best static budget found by sweep. [v0.1] |
+| P11 | MUST support what-if sweeps and multi-chip comparison (pre-silicon sizing). [v0.1] |
+| P12 | MUST export plans as versioned JSON with a provenance block, plus `lower_to` exports (Shardy, DTensor, engine flags). [v0.1] |
 
 ### Behaviour
 | ID | Requirement |
 |---|---|
-| P13 | MUST search tensor, layer and replica splits per topology level, with tier placement solved inside each candidate. [v0.1] |
-| P14 | MUST model contention between prefetch and demand traffic on shared links. [v0.1] |
-| P15 | MUST respect capacity, placement rules and latency targets, and explain infeasibility. [v0.1] |
-| P16 | MUST report the gap to optimal where brute force is feasible. [v0.1] |
-| P17 | SHOULD support expert split/placement (MoE) [v0.2], and sequence split plus prefill/decode pools [v0.3]. |
+| P13 | MUST search the **declared split space** exhaustively: per-level TP/PP/EP/DP degrees, DP-attention + EP-MoE, uneven PP, and **prefill/decode pools**. Placement is solved inside each candidate. [v0.1; P/D in v0.2] |
+| P14 | MUST model contention on shared paths with deadline-based priorities (demand and prefetch-for-deadline). [v0.1] |
+| P15 | MUST respect capacity, rules and latency targets, and explain infeasibility. [v0.1] |
+| P16 | MUST report the gap to a **per-objective lower bound**, and to brute force where feasible. [v0.1] |
+| P17 | MUST treat plans whose predicted difference is within the calibrated model error as **ties**. Ties are broken by robustness under parameter uncertainty, then by operational simplicity (F6). [v0.1] |
+| P18 | MUST place MoE experts by access-weighted bytes, using runtime rebalancing (EPLB) where the engine has it, and use Lamport to decide EP degree and the tiers for cold experts. [v0.2] |
 
 ---
 
-## 3. Orchestrator requirements (runtime)
+## 3. Orchestration (runtime)
 
 | ID | Requirement |
 |---|---|
-| O1 | MUST execute a plan across devices: load per-device model pieces, run tensor-parallel groups and pipeline micro-batches as specified. [v0.2] |
-| O2 | MUST manage **KV across tiers**: allocate per plan, move as context grows, prefetch on separate streams/queues, aware of contention. [v0.2] |
-| O3 | MUST **switch plans** from the library when the predicted gain exceeds the migration cost, without dropping requests. [v0.2] |
-| O4 | MUST do **admission control** by latency target: admit, queue, route to another replica, or trigger a switch. [v0.2] |
-| O5 | MUST run a **feedback loop**: measure actual vs predicted each step, recalibrate, and re-plan on drift. [v0.2] |
-| O6 | SHOULD manage **fleet weight residency**: which models/adapters live where; route to resident weights. [v0.3] |
-| O7 | SHOULD support **prefill → decode handoff** across pools or vendors, with KV layout/format conversion. [v0.3] |
-| O8 | SHOULD fall back to a degraded plan on device or link failure. [v0.3] |
-| O9 | MUST make no solver calls on the serving hot path; all runtime decisions are table lookups from the plan library. [v0.2] |
+| O1 | MUST apply plans through generated engine launch configs (engine mode) or the HAL (backend mode). [v0.2] |
+| O2 | MUST provide a **KV cache policy** for the engines' tiered offloading (size-aware, rate-based, online), evaluated against LRU, ARC and an offline oracle on traces. [v0.2] |
+| O3 | MUST manage **pools**: instance counts per plan through process control (S2 launcher, Kubernetes replica counts in S3), with hysteresis. No dev-mode engine endpoints. [v0.2] |
+| O4 | MUST do **admission and routing** by latency target and priority class (critical / standard / sheddable) at the router or the llm-d scorer, using prefill-aware tables from simulation. Fairness: long requests can't be starved (aging/reservation). [v0.2] |
+| O5 | MUST run a **feedback loop**: per-instance measured vs predicted step times (pushed every second), damped recalibration with bounded change rates, freeze rules, and re-plan on sustained drift. [v0.2] |
+| O6 | MUST keep **session affinity** with hysteresis across context pools, and move session KV through a shared store when a session migrates. [v0.2] |
+| O7 | SHOULD manage fleet weight residency (models, LoRA adapters). [v0.3] |
+| O8 | SHOULD support prefill → decode handoff across vendors with KV layout conversion. [v0.3] |
+| O9 | MUST make no solver calls on the request path; runtime decisions are table lookups. [v0.2] |
+| O10 | MUST be **highly available**: controller with leader election; last-good tables never expire into a different policy; staleness raises alarms only. [v0.2] |
 
 ---
 
-## 4. Hook API / HAL (what a backend implements)
+## 4. HAL (what a backend implements)
 
-The HAL is region-level. Lamport owns tier budgets, the logical KV block table and the move schedule. The backend owns physical layout, addresses and kernels. See `architecture.md` section 3.7.
+The full spec is in `hal.md`. Summary of the logical operations and levels:
 
-| ID | Function | Purpose | Level |
-|---|---|---|---|
-| H1 | `describe()` | machine file (tiers, compute, topology) plus capabilities (HAL level, page size per tier, minimum move size, decode-from-host, shape buckets, weights bound to compute) | L0 |
-| H2 | `reserve(tier, bytes, use)` / `release(region)` | reserves a tier region for weights, KV or compiler scratch | L1 |
-| H3 | `compile(piece, plan, budget)` | builds one model piece within a memory budget; returns fits/infeasible, bytes actually used and a cost estimate | L1 |
-| H4 | `load(binary, regions)` / `run(step, block_table)` | makes a piece resident; executes one step using Lamport's KV block table (L2) | L1 |
-| H5 | `move_async(blocks, dst_region, priority, window)` → event | moves KV/weights between tiers; the backend may defer to a free slot and reports the actual time | L2 |
-| H6 | `collective(op, group)` | sync across devices (or delegate to the vendor's collective library) | L2 |
-| H7 | `migrate(plan_a, plan_b)` | switches plans; returns its cost | L2 |
-| H8 | `metrics()` | measured step times, tier traffic, memory use | L0 |
+| Op | Purpose | Level |
+|---|---|---|
+| `describe` | Machine file, capabilities, devices and topology | L0 |
+| `metrics` | Measured step times, tier traffic, memory use | L0 |
+| `estimate` | Cost of a piece under a plan, or of a migration (no side effects) | L0 |
+| `reserve` / `release` | Regions per device and tier, for weights, KV or scratch | L1 |
+| `compile` | Builds a piece with a **memory budget hint**; reports fits / infeasible and bytes used | L1 |
+| `load` / `run` | Make a piece resident; execute one step (block table from Lamport at L2) | L1 |
+| `move` | Async block moves with explicit source/destination per device, dependencies and priority | L2 |
+| `collective` | Sync across devices, or delegate to the vendor library | L2 |
+| `migrate` | Perform a plan switch | L2 |
 
-The API has 10 calls (A5). Adoption levels: **L0** plans are advisory; **L1** tier sizes are binding; **L2** Lamport fully manages KV.
+Plus the infrastructure every C ABI needs (version handshake, events, errors, handle lifetimes), which is specified in `hal.md` and doesn't count as operations.
 
-Reference implementations: **GPU backend** (PyTorch, CUDA/ROCm, NCCL/RCCL) [v0.2] and **simulated backend** (event simulator driven by the machine file) [v0.2].
+Vendor engagement starts at **L0 + pre-silicon sizing + plan export**. L1 and L2 are added only when a pilot shows the vendor wants them.
 
 ---
 
-## 5. Coverage requirements
+## 5. Coverage
 
 | ID | Requirement |
 |---|---|
-| C1 | Models: dense GQA [v0.1]; MLA and fine-grained MoE with shared experts [v0.2]; sliding-window / local-global [v0.2]; hybrid SSM / linear attention, speculative decoding, LoRA [v0.3]. |
-| C2 | Hardware files shipped: H100/H200/B200 hosts, MI300X, 4× consumer GPUs over PCIe [v0.1–v0.2]; d-Matrix Corsair, SambaNova SN40L, a Fractile-style stacked-DRAM chip from public specs [v0.1]. |
-| C3 | Adding a chip that fits the schema MUST need only a new file. Adding a model family MUST need only one new layer-group adapter module. |
+| C1 | Models: dense GQA, **MoE (incl. fine-grained with shared experts), MLA, MTP/spec decode** [v0.1 cost model; v0.2 runtime]; sliding-window [v0.2]; hybrid SSM, LoRA, multimodal encoders [v0.3]. |
+| C2 | Machine files: H100/H200/B200 hosts, GH200/GB200, MI300X, 4× consumer GPUs over PCIe [v0.1–v0.2]; d-Matrix Corsair, SambaNova SN40L, a Fractile-like stacked-DRAM chip from public specs [v0.1]. |
+| C3 | A chip that fits the schema needs only a new file; a model family needs only one adapter module. |
 
 ---
 
-## 6. Non-functional requirements
+## 6. Non-functional
 
 | ID | Requirement | Target |
 |---|---|---|
 | N1 | Single prediction | < 1 ms |
-| N2 | Full plan search (one model, machine, workload) on a laptop CPU | < 10 s (v0.1: < 60 s) |
-| N3 | Runtime decision overhead per scheduling step | < 100 µs |
-| N4 | Prediction accuracy on GPUs (time per output token) | ≤ 15% error; plan ranking correct in ≥ 80% of pairs |
-| N5 | Consistency with vendor-published numbers (public specs) | ≤ 20% |
-| N6 | Fast algorithm vs brute-force optimum | within 2% |
-| N7 | Plan-switch impact | p99 spike ≤ 2× steady state; 0 dropped requests |
-| N8 | KV-move overlap on the GPU backend | ≥ 80% of move time hidden |
-| N9 | **Gain on GPUs vs vLLM default / CPU offload / LMCache at ≥ 32k context** | ≥ 1.3× tokens/s per user at the same latency target, or ≥ 30% less GPU memory |
-| N10 | Never worse than the default (A2) | ≤ 2% overhead when falling back |
-| N11 | Platform | Python 3.10+, Linux (serving); Windows/macOS for the planner; CPU-only planner |
-| N12 | Dependencies | open source only (HiGHS, NumPy, PyYAML, PyTorch for the GPU backend) |
-| N13 | Reproducibility | every result records the input files, versions and calibration |
-| N14 | Tests | unit + regression (SN40L 1,100 tok/s ±15%; Corsair ~2 ms/token ±20%) + engine-integration CI |
+| N2 | Full plan search (one model, machine, workload) on a laptop CPU | < 10 s, including 1T-parameter MoE on 1,000+ devices |
+| N3 | Engine-side policy cost | < 100 µs added per scheduling step (measured) |
+| N4 | Prediction accuracy on GPUs | TPOT ≤ 15% error for dense **and** MoE; ranking correct in ≥ 95% of plan pairs whose predicted gap > 20% |
+| N5 | Consistency with vendor-published numbers | ≤ 20% |
+| N6 | Search vs brute force | within 2% (inside the declared space) |
+| N7 | Pool change impact | p99 spike ≤ 2× steady state; 0 admitted requests lost |
+| N8 | KV-move overlap (GPU backend) | ≥ 80% of move time hidden where the model predicts it |
+| N9 | **Gain, by interconnect class** (F2): **PCIe GPUs:** ≥ 1.3× goodput (SLO-attained tokens/s) at ≥ 32k context with KV pressure vs the best of engine default, LRU/ARC offload and LMCache, or the same goodput with ≥ 25% fewer GPUs. **NVLink-C2C (GH200/GB200) or sparse attention:** streaming decode with ≥ 1.3× concurrency at the same TPOT target vs capacity tiering. **Memory-centric chips:** shown in simulation, then in a pilot | — |
+| N10 | Overhead when falling back | ≤ 2% |
+| N11 | Platform | Linux for serving; the planner wheel on Linux, macOS, Windows; Python 3.10+ API |
+| N12 | Dependencies | open source only. Rust core (tokio, hyper, PyO3, HiGHS C API), Python (NumPy for the reference model), Go (llm-d scorer), PyTorch (GPU backend), NIXL (cross-node KV) |
+| N13 | Reproducibility | every result records inputs, versions, calibration hashes |
+| N14 | Tests | unit, property, regression (SN40L, Corsair), fault-injection, engine-config matrix, HAL conformance incl. concurrency |
+| N15 | Router | added p99 < 1 ms excluding body transfer; ≥ 1 GB/s of request bodies per 8-core replica; no tokenisation in the router |
+| N16 | Controller | 1,000 instances per controller; failover < 10 s |
 
 ---
 
 ## 7. Out of scope
-- Compilers, kernels, quantization choices.
-- Replacing vLLM/SGLang: API, tokenization and batching logic stay there.
+- Compilers, kernels (except the Triton merge kernel), quantization choices.
+- Replacing vLLM/SGLang: API serving, tokenisation and batching stay in the engines. The GPU backend is a validation executor only.
 - Operating a cloud.
 - Accuracy/noise modelling for analog chips.
 
@@ -157,7 +169,6 @@ Reference implementations: **GPU backend** (PyTorch, CUDA/ROCm, NCCL/RCCL) [v0.2
 
 | Release | Accepted when |
 |---|---|
-| **v0.1 Planner** (target 2027-03-15) | P1, P3–P8 and P10–P16 met. Corsair and SN40L reference points reproduced. GPU validation ≤ 15% error. Headroom test published (best plan vs default vs vendor rules vs even split; dense, MLA, MoE; 4k/32k/128k). Search < 60 s |
-| **v0.2 Orchestrator on GPUs** | A1–A5, A7–A10, A12; O1–O5, O9; N3, N7–N10. vLLM and SGLang plugins running Llama-3.1-8B/70B on 1 GPU + CPU memory + NVMe and on a 4× PCIe box. A mixed-context trace beats the best static plan on p99 latency-target attainment. The same orchestrator code runs on the simulated backend for Corsair/SN40L |
-| **v0.3+ Vendor backend** | One vendor implements the HAL at L1 or higher in a pilot; conformance tests pass; measured gain on their hardware |
-
+| **v0.1 Planner and sizing** | P1, P3–P8, P10–P17 met. SN40L and Corsair reference points reproduced. GPU validation ≤ 15% (dense + MoE). Headroom test published. Search < 10 s |
+| **v0.2 Orchestration on GPUs** | A1–A5, A7–A13; O1–O6, O9, O10; N3, N7, N9 (PCIe class), N10, N15, N16. vLLM and SGLang running Llama-3.1-70B and one MoE model on a 4× PCIe box and an 8× H100 node. KV policy beats LRU and ARC on public traces. llm-d scorer working in a llm-d deployment |
+| **v0.3+ Vendor pilot, streaming decode** | One vendor at L0 with sizing, then L1 if wanted. Streaming decode on GH200/GB200 or sparse attention meets N9. C ABI frozen after the pilot |

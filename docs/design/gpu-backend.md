@@ -1,55 +1,48 @@
-# GPU reference backend (HAL mode)
+# GPU validation backend (HAL mode)
 
-Status: draft, 2026-12-05.
+Version 2, 2026-12-05. Fixes review findings F2, F22 and F24 (contradiction 3).
 
 ## 1. Purpose and limits
-The GPU backend exists for three reasons:
-1. **Validation:** run plans exactly as specified, to measure cost-model error (N4).
-2. **Demonstration:** show HAL level L2 on hardware everyone has, including **streaming decode from host memory**, which vLLM/SGLang can't do for dense attention today.
-3. **Reference:** a worked example of the HAL for vendors, used by the conformance tests.
-
-**It is not a serving engine.** Users serve with vLLM/SGLang (engine mode). If streaming decode proves valuable, the path to users is the upstream RFC to the engines, not growing this backend.
-
-**Size budget:** about 3–4k lines of Python plus kernels reused from libraries.
+- **What it is.** A **validation executor**, not a serving engine. Users serve with vLLM/SGLang.
+- **Its three jobs:**
+  1. **Validate the cost model:** run plans exactly as specified on real GPUs and measure the error (N4).
+  2. **Reference HAL implementation:** a worked example for vendors and the conformance tests.
+  3. **Streaming decode** where physics allows: NVLink-C2C (GH200/GB200) and sparse attention (`cost-model.md` §7). On PCIe GPUs it validates capacity tiering and measures the bound; it doesn't claim streaming gains.
+- **Scope:** a decode and prefill executor with static or simple batching. There is no OpenAI server; the validation harness drives it directly. Continuous batching, sampling options and API serving stay in the engines.
+- **Size budget:** ≤ 4k lines plus reused kernels.
 
 ## 2. Scope
 
-| In scope | Out of scope |
+| In | Out |
 |---|---|
-| Llama-family dense GQA (v0.2); MLA/MoE later only if needed for validation | Broad model coverage |
-| Decode with simple continuous batching; chunked prefill | Speculative decoding, LoRA, structured output |
-| Greedy and top-p sampling | Full sampling parameter set |
-| Tiers: GPU memory, pinned host memory, NVMe (through host) | GPUDirect Storage in v0.2 |
-| TP within a node (torch.distributed, NCCL/RCCL); PP for validation | Multi-node |
-| bf16 / fp8 weights as given | Choosing quantization |
-| Minimal HTTP server so the Lamport router can drive it | Production API features |
+| Llama dense GQA; one MoE model (for MoE validation) | broad model coverage |
+| Decode and chunked prefill steps driven by the harness | continuous batching server, OpenAI API |
+| Tiers: HBM, pinned host (PCIe or C2C), NVMe via host | GPUDirect Storage (v0.3) |
+| TP within a node (NCCL/RCCL); PP for validation | multi-node |
+| Greedy sampling | other sampling |
 
-## 3. How decode reads KV from host memory
-
-Two options, both behind the same `run()` call:
-
-| Option | How | Pros | Cons |
-|---|---|---|---|
-| **A. Copy-then-compute, per layer** (v0.2 default) | On a separate CUDA stream, copy layer `l+k`'s host KV blocks into a GPU staging buffer while layer `l` computes; then a standard paged decode kernel (FlashInfer) runs on GPU blocks | Reuses proven kernels; overlap measurable | Staging memory; bounded by PCIe bandwidth |
-| **B. Zero-copy reads** (experiment) | Attention kernel (Triton) reads pinned host memory directly through unified addressing, for the slow-tier part, and merges with the GPU part (split-softmax merge) | No staging; finer-grained | New kernel; PCIe efficiency for small reads is uncertain |
-
-Both use Lamport's block table. Fast-tier blocks and slow-tier blocks are kept in separate lists per request, and attention merges the partial results (log-sum-exp merge, numerically equivalent to full attention up to floating-point rounding).
+## 3. Reading KV from host memory
+- **Option A (default): copy, then compute, per layer.** `cudaMemcpyAsync` (DMA) of host blocks into a staging buffer, `k` layers ahead on a copy stream. Then FlashInfer paged decode (NVIDIA) or Triton/AITER (AMD) on the GPU part.
+  - DMA is chosen on evidence: 83.4 GB/s vs 68.5 GB/s for a copy kernel on H100 with large blocks, and DMA doesn't take SMs from compute.
+  - KV blocks are laid out contiguously per layer so the copies are large.
+- **Split attention with merge.** The GPU part and the staged host part each return their output and log-sum-exp. They are merged with FlashInfer `merge_state`, or a Triton merge kernel on AMD. The result equals full attention up to floating-point rounding.
+- **Option B (v0.3 experiment, C2C only):** a zero-copy kernel in CUDA C++/CuTe, streaming host tiles through shared memory. The published evidence (DAK 2026) shows gains only with careful engineering, and naive zero-copy is > 20× slower on PCIe.
 
 ## 4. Components
 ```
-backends/gpu/
-  hal.py        HAL calls (describe, reserve, release, compile, load, run, move_async, collective, migrate, metrics)
-  memory.py     region allocator per tier (GPU, pinned host, NVMe files); block pools
-  model.py      minimal Llama forward (weights via safetensors; reuses FlashInfer / PyTorch SDPA)
-  stream.py     copy streams, events, per-layer prefetch pipeline
-  batcher.py    continuous batching + chunked prefill (used by lamport-worker)
-  server.py     minimal OpenAI-compatible endpoint for the router
+python/lamport/backends/gpu/
+  hal.py       HAL operations (hal.md), Python reference implementation
+  memory.py    regions per device and tier; block pools (pinned host via cudaHostAlloc)
+  model.py     minimal forward (safetensors weights), FlashInfer / Triton attention
+  stream.py    copy streams, events, layer-ahead prefetch with deadlines
+kernels/triton/merge.py   log-sum-exp merge for AMD
 ```
-`compile()` on GPUs = choose kernels and capture CUDA graphs per shape bucket. It returns bytes used per tier, so the same contract as vendors is exercised.
+The block table and the batch state are in `lamport-core` (Rust), so the per-step CPU work is native.
 
 ## 5. Acceptance (v0.2)
-- Llama-3.1-8B on one GPU with KV over GPU + host: TPOT matches the cost model within 15%.
-- Streaming decode at ≥ 32k context: ≥ 1.3× tokens/s per user vs vLLM with CPU offload at the same latency target, or ≥ 30% less GPU memory (N9).
-- ≥ 80% of copy time hidden behind compute where the model predicts it (N8).
+- Cost-model error ≤ 15% for TPOT on Llama-3.1-8B and the MoE model, across HBM-only and HBM + host placements.
+- **PCIe:** measured streamable bytes per step within 15% of the bound `X_max`. This confirms the physics behind N9's PCIe class.
+- ≥ 80% of copy time hidden where the model predicts overlap (N8).
 - Outputs match an unmodified PyTorch reference within bf16 tolerance.
-- Passes the HAL conformance tests.
+- Passes HAL conformance at L2.
+- **Streaming decode on GH200/GB200** (v0.3): meets N9's C2C class.

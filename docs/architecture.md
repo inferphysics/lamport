@@ -24,6 +24,50 @@ It never compiles, never writes kernels and never changes numerics.
 5. **Machines are data, not code.** A new chip is a YAML file (C3). A new model family is one adapter module.
 6. **Never worse than default.** Every plan is compared with the engine default. If Lamport can't beat it, it steps aside (A2).
 
+## 1a. Design qualities and how they are met
+
+Lamport must be **optimal, scalable and adoptable**. Each quality has concrete mechanisms and a measurable target.
+
+### Optimal
+| Decision | Method | Guarantee |
+|---|---|---|
+| Tier placement, for a given split | Water-filling / linear program (convex) | **Exact** under the cost model |
+| Parallel degrees per topology level | Exhaustive enumeration of feasible degree combinations (a small finite set, tens to hundreds) | **Exact** over the set |
+| Uneven pipeline boundaries | Dynamic program over layer groups | **Exact** |
+| Collective algorithm per level | Enumeration by α-β cost | **Exact** over the algorithm set |
+| Expert placement (MoE) | ILP for ≤ 64 experts per layer; greedy + local search above, with an LP lower bound | Reported gap |
+| Plan library (k plans over the workload grid) | Facility location; exact for small grids, greedy (≥ 63% of optimum, the classic bound) above | Reported gap |
+| Runtime admission | Admit up to the largest batch whose predicted step time meets the target; step time grows with batch, so this maximises throughput at the target for one pool | Optimal for one pool in steady state |
+| Inactive KV keep/offload/drop | Greedy by value per byte (fractional knapsack) | Optimal for the fractional case |
+
+Every plan reports a **lower bound** and its gap to it:
+- step time ≥ max(bytes per device / best-case aggregate tier bandwidth, FLOPs / peak) + minimum sync latency;
+- the bound holds for any plan, so it is independent of the search.
+
+The remaining limit on optimality is **cost-model error**, measured by N4 and reduced by calibration.
+
+### Scalable
+| Dimension | Target | How |
+|---|---|---|
+| Planner: model size | 1T-parameter MoE, 61+ layers, 256+ experts in < 10 s on a laptop CPU | Identical layers collapse into layer groups; placement is closed-form; expert ILP is per layer and parallel |
+| Planner: machine size | 1,000+ devices | Plan one replica group, then replicate (DP); enumeration is per topology level, not per device |
+| Controller | 1,000 engine instances per controller; 1 s control loop | Metrics scrape is O(instances); decisions are table lookups; heavy work goes to a background worker |
+| Router | ≥ 10k requests/s per replica; < 1 ms p99 added; any number of replicas | Stateless; power-of-two-choices sampling (`runtime-deployment.md` §4) |
+| Hot path | < 100 µs per scheduling step (N3) | Precomputed tables; incremental scores |
+| New chip / model family | One file / one adapter module (C3) | Machine file schema; layer-group adapters |
+
+### Adoptable
+| Mechanism | Detail |
+|---|---|
+| One flag, no new services | Deployment shape S1: plugin only (`runtime-deployment.md` §2) |
+| Works with what people run | Scorer for the Kubernetes Gateway API Inference Extension endpoint picker, which llm-d uses, and for the Dynamo router; no Lamport router required in clusters |
+| Upstream-first | KV policy offered as the policy for vLLM's tiering work (RFC #38260) and SGLang HiCache; streaming decode as an RFC |
+| Never worse, always off-able | Pass-through mode, prediction guard, canary (`runtime-deployment.md` §5) |
+| Stable interfaces | Versioned specs with compatibility rules (§8) |
+| Small footprint | Engine plugin depends on the Python standard library + NumPy only; the planner on NumPy, PyYAML, HiGHS |
+| Easy for vendors | HAL L0 in a day, L1 in about 2 weeks; conformance tests; the SGLang path for free |
+| Trust | Every decision explained; open benchmarks; no telemetry |
+
 ---
 
 ## 2. System overview
@@ -390,7 +434,30 @@ tests/         unit/  regression/  integration/
 | Vendors won't honour an external memory budget | L0 still delivers advisory plans and sizing; L1 is tested in the first pilot |
 | Vendor demand for a common layer is unproven | Ask in the first calls; the SGLang path is the offer |
 
-## 8. Design questions: answers (2026-12-05)
+## 8. Interface stability
+
+Public interfaces are what users and vendors build on, so each is versioned separately from the code:
+
+| Interface | Spec | Version rule |
+|---|---|---|
+| Plan IR | `ir/schema/plan-v1.json` | Minor versions only add optional fields; readers ignore unknown fields; a major version is supported alongside the previous one for ≥ 2 releases |
+| Machine file | `spec/schema/machine-v1.json` | Same rule |
+| HAL | `docs/hal.md` + conformance tests | Calls are never removed within a major version; new capabilities are opt-in through `describe()` |
+| Policy table (controller → plugin/router) | `runtime/schema/policy-v1.json` | Same rule; plugins reject unknown major versions and fall back to pass-through |
+| CLI and Python API | semver | Deprecation warnings for one minor release before removal |
+
+## 9. Design documents
+
+| Document | Covers |
+|---|---|
+| `design/runtime-deployment.md` | Processes, deployment shapes, communication, router, safety and fallback |
+| `design/kv-policy.md` | Runtime KV policy, admission, workload estimation, acting on drift |
+| `design/cost-model.md` | Decode, prefill, mixed batches, TTFT, KV moves, calibration parameters |
+| `design/machine-file.md` | Machine file schema, validation, calibration storage |
+| `design/gpu-backend.md` | GPU reference backend (HAL mode) and streaming decode |
+| `headroom-test.md` | The test that measures how much better plans can be |
+
+## 10. Design questions: answers (2026-12-05)
 
 Evidence is in `research_notes/` (not in this repo). The design changes are applied in sections 3.4, 3.6 and 3.7 above.
 

@@ -4,6 +4,8 @@ The memory-aware planning, sizing and orchestration layer for LLM inference.
 
 Lamport sits under vLLM and SGLang. It decides **what lives where**: weights and KV cache across memory tiers, how the model is split across devices, and how many instances of each plan to run. At runtime it keeps those decisions right as traffic changes, through the KV cache policy, admission, routing across pools and pool sizing. It works on GPUs and, through a small hardware abstraction layer (HAL), on memory-centric accelerators.
 
+Lamport's primary target is **memory-centric accelerators**: chips whose speed is set by where bytes live across on-package memory tiers. GPUs under vLLM/SGLang are where it is validated and adopted first.
+
 Lamport never compiles and never changes model math.
 
 Status: design phase. Start with:

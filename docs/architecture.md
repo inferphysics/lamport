@@ -12,6 +12,10 @@ Lamport is a memory-aware **planning, sizing and orchestration layer** for LLM i
 
 It never compiles, never writes kernels (except a small attention-merge kernel) and never changes model math.
 
+**Primary target: memory-centric accelerators**, chips whose speed is set by where bytes live across on-package tiers (SRAM, stacked DRAM, LPDDR). Examples: d-Matrix, Fractile, SambaNova. Their memory tiers are where multi-tier placement and sizing pay off most (`cost-model.md` §7).
+
+**GPUs under vLLM/SGLang** are where Lamport is validated and adopted first. There, its value is capacity tiering, admission, pools and sizing (decision 0003).
+
 ---
 
 ## 1. Design principles

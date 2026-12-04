@@ -95,18 +95,22 @@ The words **MUST / SHOULD / MAY** mark how strict each requirement is. The relea
 
 ---
 
-## 4. Hook API (what a backend implements)
+## 4. Hook API / HAL (what a backend implements)
 
-| ID | Function | Purpose |
-|---|---|---|
-| H1 | `describe()` | returns the machine file (tiers, compute, topology) |
-| H2 | `compile(piece, plan)` | builds a binary for one model piece under the in-device plan; returns its cost estimate |
-| H3 | `load(binary)` / `unload()` | makes a piece resident |
-| H4 | `run(step)` | executes one step of a piece |
-| H5 | `move_async(block, src_tier, dst_tier)` + `event()` | moves KV/weights between tiers, asynchronously |
-| H6 | `collective(op, group)` | sync across devices (or delegate to the vendor's collective library) |
-| H7 | `migrate(plan_a, plan_b)` | switches plans; returns its cost |
-| H8 | `metrics()` | measured step times, tier traffic, memory use |
+The HAL is region-level. Lamport owns tier budgets, the logical KV block table and the move schedule. The backend owns physical layout, addresses and kernels. See `architecture.md` section 3.7.
+
+| ID | Function | Purpose | Level |
+|---|---|---|---|
+| H1 | `describe()` | machine file (tiers, compute, topology) plus capabilities (HAL level, page size per tier, minimum move size, decode-from-host, shape buckets, weights bound to compute) | L0 |
+| H2 | `reserve(tier, bytes, use)` / `release(region)` | reserves a tier region for weights, KV or compiler scratch | L1 |
+| H3 | `compile(piece, plan, budget)` | builds one model piece within a memory budget; returns fits/infeasible, bytes actually used and a cost estimate | L1 |
+| H4 | `load(binary, regions)` / `run(step, block_table)` | makes a piece resident; executes one step using Lamport's KV block table (L2) | L1 |
+| H5 | `move_async(blocks, dst_region, priority, window)` → event | moves KV/weights between tiers; the backend may defer to a free slot and reports the actual time | L2 |
+| H6 | `collective(op, group)` | sync across devices (or delegate to the vendor's collective library) | L2 |
+| H7 | `migrate(plan_a, plan_b)` | switches plans; returns its cost | L2 |
+| H8 | `metrics()` | measured step times, tier traffic, memory use | L0 |
+
+The API has 10 calls (A5). Adoption levels: **L0** plans are advisory; **L1** tier sizes are binding; **L2** Lamport fully manages KV.
 
 Reference implementations: **GPU backend** (PyTorch, CUDA/ROCm, NCCL/RCCL) [v0.2] and **simulated backend** (event simulator driven by the machine file) [v0.2].
 
@@ -155,5 +159,5 @@ Reference implementations: **GPU backend** (PyTorch, CUDA/ROCm, NCCL/RCCL) [v0.2
 |---|---|
 | **v0.1 Planner** (target 2027-03-15) | P1, P3–P8 and P10–P16 met. Corsair and SN40L reference points reproduced. GPU validation ≤ 15% error. Headroom test published (best plan vs default vs vendor rules vs even split; dense, MLA, MoE; 4k/32k/128k). Search < 60 s |
 | **v0.2 Orchestrator on GPUs** | A1–A5, A7–A10, A12; O1–O5, O9; N3, N7–N10. vLLM and SGLang plugins running Llama-3.1-8B/70B on 1 GPU + CPU memory + NVMe and on a 4× PCIe box. A mixed-context trace beats the best static plan on p99 latency-target attainment. The same orchestrator code runs on the simulated backend for Corsair/SN40L |
-| **v0.3+ Vendor backend** | One vendor implements H1–H8 in a pilot; conformance tests pass; measured gain on their hardware |
+| **v0.3+ Vendor backend** | One vendor implements the HAL at L1 or higher in a pilot; conformance tests pass; measured gain on their hardware |
 

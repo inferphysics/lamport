@@ -1,6 +1,6 @@
 # Lamport architecture
 
-Status: draft v0.1 design, 2026-12-04.
+Status: draft v0.2 design, 2026-12-05. It includes the answers to the open design questions (section 8).
 Requirements: `docs/requirements.md`, which uses the IDs A*, P*, O*, H*, C*, N*.
 
 Lamport is a memory-aware **planning and orchestration layer** for LLM inference. It sits under vLLM and SGLang:
@@ -14,7 +14,10 @@ It never compiles, never writes kernels and never changes numerics.
 
 ## 1. Design principles
 
-1. **Decide in Lamport, execute elsewhere.** The engine (vLLM/SGLang) and the backend (GPU runtime or vendor runtime) execute. Lamport decides and steers. This keeps the core vendor-neutral and small.
+1. **Lamport owns memory decisions; others own execution.**
+   - Lamport decides tier budgets, KV placement, moves and the split.
+   - The engine (vLLM/SGLang) and the backend (GPU or vendor runtime) execute kernels, and they keep physical layouts and addresses.
+   - In engine mode Lamport *steers* the engine's KV manager. In HAL mode it *owns* the regions and the logical KV block table (section 3.7).
 2. **One cost model for everything.** Planner, orchestrator, admission control and the simulator all call the same cost model. A calibration improvement helps every part.
 3. **Heavy work offline, lookups online.** Solvers run only in the planner. At runtime the orchestrator only reads precomputed tables (plan library, switch thresholds, latency tables), in under 100 µs per decision (N3).
 4. **The plan IR is the contract.** One versioned JSON format connects the planner, the orchestrator, engine adapters and vendor backends.
@@ -51,8 +54,8 @@ It never compiles, never writes kernels and never changes numerics.
                  └─────────────────────┼──────────────┼─────────────────────┘
                                        ▼              ▼
                  ┌──────────────────────────────────────────────────────────┐
-  BACKENDS       │  Hook API (H1–H8): describe · compile · load · run ·     │
-                 │  move_async · collective · migrate · metrics             │
+  BACKENDS       │  HAL (10 calls): describe · reserve · release · compile ·│
+                 │  load · run · move_async · collective · migrate · metrics│
                  │  ┌──────────────┐  ┌──────────────┐  ┌────────────────┐  │
                  │  │ GPU backend  │  │ Sim backend  │  │ Vendor backend │  │
                  │  │ torch/CUDA/  │  │ event sim +  │  │ (pilot: d-Matrix│ │
@@ -171,7 +174,22 @@ Versioned JSON with a JSON Schema in `ir/schema/plan-v1.json` (P12):
 }
 ```
 
-A **PlanLibrary** = a list of plans plus a switch table `{(ctx_range, batch_range) → plan_id}`, with per-pair migration costs.
+A **PlanLibrary** = a list of plans plus a switch table `{(ctx_range, batch_range) → plan_id}`, with per-pair migration costs. Context ranges are aligned to the backend's compiled shape buckets where it has them (e.g. Neuron compiles one graph per sequence × batch bucket).
+
+**Binding vs advisory fields:**
+
+| Field | HAL level L0 / external compiler | Engine mode, or HAL L1–L2 |
+|---|---|---|
+| `parallel`, stage boundaries | binding | binding |
+| tier fractions / budgets | advisory | **binding** |
+| KV ranges, prefetch, moves | advisory | **binding** at L2 (HAL); steered in engine mode |
+
+**Lowering (`lower_to`).** Optional exports of the same plan:
+- `shardy`: StableHLO `sdy.mesh` / `sdy.sharding`, for XLA/PJRT stacks such as Tenstorrent tt-xla;
+- `dtensor`: PyTorch `DeviceMesh` + `Shard`/`Replicate`;
+- `engine_flags`: vLLM/SGLang launch config and environment.
+
+These exports let a compiler read the plan in a format it already knows. They do not replace Lamport's own execution of the plan.
 
 ### 3.5 Orchestrator (`lamport/runtime/`)
 
@@ -193,32 +211,83 @@ Engines already execute well on GPUs, so Lamport has two ways to execute:
 
 | Lamport decision | How it is applied in the engine |
 |---|---|
-| Split (TP/PP/DP sizes) | Generated engine launch config. Uneven PP via the engine's layer-partition option where available |
-| Weight tier placement | Engine offload settings (CPU offload per layer/tensor) or a Lamport weight-loader plugin |
-| KV tier placement and prefetch | **KV connector** plugin (vLLM) / hierarchical cache hooks (SGLang). Lamport owns the tier block tables and the movement schedule |
-| Admission control and routing | Scheduler/router hook, or Lamport as a thin router in front of replicas |
-| Plan switching | (a) within a plan family: change KV fractions and prefetch live; (b) across splits: **blue/green** between pre-launched engine instances, with traffic drained by the router. Live re-sharding inside one engine is not assumed |
+| Split (TP/PP/DP sizes) | Generated launch config. **One TP size per engine instance**; uneven PP via `VLLM_PP_LAYER_PARTITION` / `SGLANG_PP_LAYER_PARTITION`. The planner only emits combinations tested against each engine version |
+| Weight tier placement | The engines' prefetching weight offloader (vLLM `offload_backend=prefetch` with group size, number in group, prefetch step and params; SGLang `--offload-*`). The planner is restricted to what those settings can express: periodic layer patterns and named parameters |
+| KV tier placement | **Capacity tiering**: offload and restore idle, preempted or prefix KV. vLLM `OffloadingConnector` with Lamport's `CachePolicy` / `OffloadingSpec`; SGLang HiCache with a `dynamic` storage backend. The engine owns the block table; Lamport steers it. The cost model charges "restore before compute", because neither engine can decode dense attention from host memory |
+| Admission control and routing | **Lamport router**: a thin, engine-agnostic gateway in front of engine instances. It does admission by latency target and routing by context length. It does not use vLLM `scheduler_cls` (not public) or in-tree router changes |
+| Plan switching | See the switching hierarchy below |
 
-**Backend mode (vendor chips, v0.3).** The vendor runtime executes the pieces through the hook API. Lamport drives them: it compiles each piece through `compile()`, loads it, runs steps, moves KV with `move_async`, and switches with `migrate`.
+**Plans in space, not only in time.** Run pools of engine instances with different plans, e.g. a short-context pool and a long-context pool. The router sends each request to the pool whose plan fits its context. This replaces most plan switching, because a cold restart takes 146–292 s and a sleep/wake takes about 1–6 s and drops the KV cache.
+
+**Switching hierarchy:**
+1. Live settings (routing weights, admission caps, offload policy): milliseconds.
+2. Pool rebalancing: wake sleeping standby instances; seconds. Acts only on shifts lasting ≥ 10 min (hysteresis).
+3. Restart with a new split: rare and planned.
+
+Live re-sharding inside an engine is not assumed; research prototypes (15–434 ms) are tracked.
+
+**Upstream track:**
+- Decode that reads KV from slower tiers for dense attention: generalize SGLang/vLLM HiSparse. This is an RFC, a v0.2 stretch / v0.3 goal.
+- vLLM RFC #38260 (`TieringManager`): Lamport supplies the placement policy and planner on top, and proposes on-device tiers. It does not build a rival tiering manager.
+
+**HAL mode (our GPU backend in v0.2; vendor chips in v0.3).** The backend runs the pieces through the HAL (section 3.7). Lamport drives them:
+- it reserves tier regions;
+- it compiles each piece under a memory budget, then loads it;
+- it runs steps with Lamport's KV block table;
+- it moves blocks with `move_async`, and switches with `migrate`.
+
+On our GPU backend this includes streaming decode from host memory. That is the memory-centric behaviour the engines can't do yet.
+
+**Vendor chips keep their existing vLLM plugin.** The HAL is implemented inside or next to it, so vendors don't replace what they already ship. Lamport provides the SGLang integration for any HAL backend; SGLang's own hardware plugin path is still immature, which makes this the main reason for vendors to adopt.
 
 The sim backend implements the same hook API, so the orchestrator code is identical in sim and in vendor mode (v0.2 acceptance #4).
 
 > **To verify before coding:** the current vLLM and SGLang extension APIs (KV connector, platform plugin, scheduler hooks, uneven PP, offload options). They change often. A thin adapter layer (`integrations/`) isolates them.
 
-### 3.7 Backends and hook API (`lamport/backends/`)
+### 3.7 Backends and HAL (`lamport/backends/`)
+
+The HAL is **region-level, not address-level**:
+- **Lamport owns:**
+  - tier budgets (how much of each tier goes to weights, KV and compiler scratch);
+  - the **logical KV block table** across tiers;
+  - the move schedule.
+- **The backend owns:** the physical layout, addresses, kernels and allocation inside each budget.
+
+vLLM's paged attention works the same way: the scheduler owns the block table, and the kernel only reads it.
 
 ```python
 class Backend(Protocol):
-    def describe(self) -> MachineSpec: ...                          # H1
-    def compile(self, piece: Piece, plan: Plan) -> Compiled: ...    # H2 (cost estimate inside)
-    def load(self, c: Compiled) -> Handle: ...                      # H3
-    def unload(self, h: Handle) -> None: ...
-    def run(self, h: Handle, step: StepInput) -> StepOutput: ...    # H4
-    def move_async(self, block: BlockRef, src: str, dst: str) -> Event: ...  # H5
-    def collective(self, op: str, group: Group, buf: BufRef) -> Event: ...   # H6
-    def migrate(self, a: Plan, b: Plan) -> MigrationCost: ...       # H7
-    def metrics(self) -> Metrics: ...                               # H8
+    def describe(self) -> MachineInfo: ...
+        # machine file + capabilities: hal_level (0/1/2), page_tokens per tier,
+        # min_move_bytes, decode_from_host, shape_buckets, weights_bound_to_compute
+    def reserve(self, tier: str, nbytes: int, use: str) -> Region: ...   # use: weights | kv | scratch
+    def release(self, r: Region) -> None: ...
+    def compile(self, piece: Piece, plan: Plan, budget: Budget) -> CompileResult: ...
+        # fits | infeasible(reason) ; bytes actually used per tier ; cost estimate
+    def load(self, c: Compiled, regions: list[Region]) -> Handle: ...
+    def run(self, h: Handle, step: StepInput, blocks: BlockTable) -> StepOutput: ...
+    def move_async(self, blocks: list[BlockRef], dst: Region, priority: int,
+                   window: Window | None = None) -> Event: ...           # event reports actual time
+    def collective(self, op: str, group: Group, buf: BufRef) -> Event: ...
+    def migrate(self, a: Plan, b: Plan) -> MigrationCost: ...
+    def metrics(self) -> Metrics: ...
 ```
+
+These are 10 calls (A5). `unload` is `release` of a piece's regions.
+
+**Adoption levels**, declared in `describe()`:
+
+| Level | Vendor implements | What becomes binding |
+|---|---|---|
+| L0 | `describe`, `metrics` | nothing (plans are advisory; `lower_to` exports) |
+| L1 | + `reserve`/`release`, budgeted `compile`, `load`, `run` | tier sizes per piece |
+| L2 | + block table in `run`, `move_async`, `collective`, `migrate` | KV placement and movement, fully managed by Lamport |
+
+**Chip-specific rules from the research (2026-12-05):**
+- **Static-schedule chips:** the block table must allow coarse pages (e.g. 128–512 tokens) and static shapes with runtime page masks, as Groq does. Page size comes from the machine file.
+- **Moves may disturb a static schedule** (Groq reports lost determinism on host↔SRAM moves). So moves carry a priority and an optional time window, and the backend may defer them to its next free slot.
+- **In-memory-compute chips** (`weights_bound_to_compute`, e.g. d-Matrix): Lamport sets weight budgets per layer group only, and the compiler maps weights to arrays.
+- **No compiler accepts a memory budget today** (Graphcore Poplar comes closest). Budgeted `compile` is a new contract, so it must report infeasibility and actual use. Pilot 1 tests it.
 
 - `gpu/`: PyTorch on CUDA/ROCm. Tiers: device memory, pinned host memory, NVMe (via GPUDirect Storage where available, otherwise via host memory). Collectives via NCCL/RCCL. Used in backend mode for validation runs; engine mode uses the engines instead.
 - `sim/`: an event simulator (ported from `infer_physics/des.py`) driven by the machine file and the cost model, for chips we don't have.
@@ -253,18 +322,19 @@ class Backend(Protocol):
 1. Generate the engine config from the active plan.
 2. Launch the engine with the Lamport plugin.
 3. The controller loop runs alongside.
-4. The KV connector applies tier placement.
-5. Admission runs at the router or scheduler hook.
-6. On a context-mix shift, the switcher acts:
-   - an in-family change applies live;
-   - a cross-split change goes blue/green.
+4. The offloading connector (vLLM) or HiCache backend (SGLang) applies the KV capacity-tiering policy.
+5. The Lamport router does admission and routes by context length across pools.
+6. On a context-mix shift, the switcher follows the switching hierarchy (section 3.6):
+   - live settings first;
+   - then standby pools;
+   - a restart only if planned.
 
 **C. Vendor pilot:**
-1. The vendor implements H1–H8.
-2. `describe()` produces the machine file.
-3. The planner produces plans.
-4. `compile()` per piece returns the vendor cost; the result feeds calibration.
-5. The orchestrator runs in backend mode.
+1. The vendor implements the HAL at level L1, then L2.
+2. `describe()` produces the machine file and capabilities.
+3. The planner produces plans aligned to the vendor's shape buckets.
+4. Budgeted `compile()` per piece returns fit/infeasible, the bytes actually used and the cost; the result feeds calibration.
+5. The orchestrator runs in HAL mode.
 
 **D. Validation (`lamport validate`):**
 1. Microbenchmarks fit α/β, tier bandwidth and contention.
@@ -315,9 +385,26 @@ tests/         unit/  regression/  integration/
 | Model diversity | Layer-group abstraction with a state function and shardable axes; adapters per family |
 | Plans a vendor compiler can't realize | `compile()` returns a feasibility result + cost; infeasible plans are pruned and re-searched |
 | GPU-only evidence for non-GPU claims | Sim backend for vendors from public specs, labelled as consistency checks; real numbers only from pilots |
+| vLLM core builds multi-tier KV itself (RFC #38260) | Build on it rather than compete: Lamport supplies the policy and planner, and contributes on-device tiers upstream |
+| Engine connector/plugin APIs have no stability promise | `integrations/` layer; CI against current and previous minor releases (A10) |
+| Vendors won't honour an external memory budget | L0 still delivers advisory plans and sizing; L1 is tested in the first pilot |
+| Vendor demand for a common layer is unproven | Ask in the first calls; the SGLang path is the offer |
 
-## 8. Open design questions
-1. Is the plan IR schema enough for vendor compilers, or do they need per-tensor addresses? (Expect: no addresses; the compiler owns them.)
-2. Uneven pipeline layer split in vLLM/SGLang today: supported natively, or does it need a patch?
-3. KV connector granularity: can it express "KV for positions > N lives in host memory, prefetched one layer ahead"?
-4. Blue/green switching cost on GPUs (cold start of engine instances) vs the switching benefit. Measure in v0.2.
+## 8. Design questions: answers (2026-12-05)
+
+Evidence is in `research_notes/` (not in this repo). The design changes are applied in sections 3.4, 3.6 and 3.7 above.
+
+| Question | Answer |
+|---|---|
+| 1. Is the plan IR enough for vendor compilers? | Yes. Compilers take parallelism sizes and stage splits, and own addresses. None has a standard tier input, so Lamport supplies tier control through the HAL (L1/L2) and exports `lower_to` formats |
+| 2. Uneven PP in the engines? | Yes in both, through layer-partition environment variables; but one TP size per instance |
+| 3. Can a KV connector express "positions > N on host, prefetched"? | Not for dense attention in either engine; only experimental HiSparse (sparse attention). So engine mode does capacity tiering, and streaming decode lives in HAL mode plus an upstream RFC |
+| 4. Blue/green cost on GPUs? | Restart 146–292 s; sleep/wake 1–6 s and the KV cache is lost. Use pools in space plus the switching hierarchy (section 3.6) |
+| 5. Should Lamport own memory for vendor chips? | Yes, at region level (section 3.7), with adoption levels L0–L2 |
+
+**Still open:**
+- the timescale of length-mix drift on public traces;
+- which parallelism combinations work in each engine;
+- whether a vendor compiler will honour a budget;
+- Fractile's compiler inputs;
+- not yet checked: OpenXLA PJRT, ONNX Runtime execution providers and vendor runtime copy APIs.

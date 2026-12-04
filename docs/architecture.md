@@ -446,6 +446,37 @@ Public interfaces are what users and vendors build on, so each is versioned sepa
 | Policy table (controller → plugin/router) | `runtime/schema/policy-v1.json` | Same rule; plugins reject unknown major versions and fall back to pass-through |
 | CLI and Python API | semver | Deprecation warnings for one minor release before removal |
 
+## 8a. Programming languages per module
+
+**Rule:** Python wherever Lamport lives inside the ML ecosystem (engines, PyTorch, users' scripts). A compiled language only where latency or throughput demands it, or where the host system dictates it. Shared logic that must exist in several languages is kept tiny and table-driven, and every port is checked against the same **golden test vectors** (inputs → expected decisions, stored as JSON).
+
+| Module | Language | Why |
+|---|---|---|
+| `spec/` (machine, model, workload), schemas | Python; schemas in **JSON Schema** (language-neutral) | Hugging Face configs and users are in Python; schemas let any language validate files |
+| `cost/` cost model, calibration | Python + **NumPy** (vectorised over candidates × states) | 10⁵ evaluations/s on CPU are enough for N1/N2. If profiling shows otherwise, the inner kernel moves to a Rust extension (PyO3) behind the same API |
+| `planner/` search, placement, DP, expert ILP | Python + NumPy; **HiGHS** via `highspy` for LP/ILP | Open-source solver (N12); search is enumeration + closed forms, with no heavy inner loop |
+| `ir/` plan IR, `lower_to` exporters | Python; JSON + JSON Schema; Shardy output as MLIR text | Readable by any toolchain |
+| `cli.py`, Python API | Python | Users' entry point |
+| Event simulator (`backends/sim`, trace runs) | Python + NumPy; Rust core (PyO3) if trace runs get slow | Same reason as the cost model |
+| `runtime/` controller, workload estimator, re-planner | Python (`asyncio`) | 1 s control loop; not latency-critical; imports the planner directly |
+| Engine plugins `integrations/vllm`, `integrations/sglang` | **Python** (required) | vLLM and SGLang plugins are Python; stdlib + NumPy only |
+| **Router** `lamport-router` | **Rust** (tokio + hyper/axum) | ≥ 10k requests/s per replica, < 1 ms p99, streaming proxy; Rust is the norm for serving gateways (SGLang's router, Dynamo) |
+| Routing core `lamport-route` (pool lookup, latency-table scoring, power-of-two-choices, admission) | **Rust crate** with Python bindings (PyO3); the Python build also serves S1 and tests | One implementation for the router, Dynamo scorer and Python |
+| Kubernetes endpoint-picker scorer | **Go** (thin port of `lamport-route`, ~300 lines) | The endpoint picker and llm-d plugins are Go; the logic is table lookups, so a port is small and checked by the golden vectors |
+| Dynamo router scorer | Rust (uses `lamport-route` directly) | Dynamo's router is Rust |
+| HAL specification | Language-neutral spec (`docs/hal.md`) + **C ABI header** `lamport_hal.h` + Python `Protocol` | Vendor runtimes are mostly C/C++; a C ABI lets them implement the HAL natively, and Python bindings wrap it |
+| GPU backend `backends/gpu` | Python + **PyTorch**; kernels reused from **FlashInfer**; custom kernels in **Triton**; CUDA C++ only if Triton can't do it | Fast to build; Triton runs on NVIDIA and AMD |
+| Conformance tests | Python (pytest) driving the HAL through the C ABI or Python | Vendors run one suite |
+| Policy tables, snapshots | JSON over HTTP (msgpack if size requires) | Debuggable; any language |
+| Metrics, traces | Prometheus + OpenTelemetry | Standard |
+| Web demo | Static TypeScript page running the Python cost model in the browser (Pyodide) | No server to run; private by default |
+| Packaging | Python wheels (Rust parts built with `maturin`), container images, Helm chart | `pip install lamport` stays one command; the router is optional |
+
+**Language count by release:**
+- v0.1: Python only.
+- v0.2: Python, Rust (router and routing core) and the C ABI header.
+- v0.3: + Go (Kubernetes scorer).
+
 ## 9. Design documents
 
 | Document | Covers |

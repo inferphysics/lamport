@@ -49,7 +49,7 @@ All tables carry `(plan_library_id, version, created_at, ttl)`. Every component 
 
 ## 4. Router
 
-**API:** OpenAI-compatible `/v1/chat/completions`, `/v1/completions`, `/v1/models`, streaming pass-through. Implementation: Python (async HTTP) first, with a target of < 1 ms added latency at p99. A Rust port only if measurements require it.
+**API:** OpenAI-compatible `/v1/chat/completions`, `/v1/completions`, `/v1/models`, streaming pass-through. Implementation: **Rust** (tokio + hyper/axum), with a target of < 1 ms added latency at p99 and ≥ 10k requests/s per replica. The routing logic is the `lamport-route` crate, also exposed to Python. See `architecture.md` §8a.
 
 **Per request:**
 1. **Lengths.** Count prompt tokens with the model's tokenizer (cached; falls back to a byte-based estimate if the tokenizer is too slow). Expected output = `min(max_tokens, learned p90 for this route)`.

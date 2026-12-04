@@ -57,20 +57,29 @@ All requests in a decode batch wait for the same step. So the runtime levers are
 
 ## 3. Admission and priority (R2-13, R2-15)
 
-### S3: inside the llm-d scheduler (v0.2)
-llm-d scheduling has filters, scorers (0–1, weighted per profile) and a picker, plus Gateway API Inference Extension **flow control** (priority queues, saturation detection, shedding of negative-priority requests). Lamport fits into these pieces and doesn't run its own queue:
+### S3: inside the llm-d Router (v0.2)
+Verified 2026-12-05 (`research_notes/.../llmd_plugin_loading.md`, decision 0006):
+- The endpoint picker now lives in **`llm-d/llm-d-router`**; the Gateway API Inference Extension repo is archiving it.
+- Plugins are **compiled in** (`plugin.Register(type, stability, factory)` before `runner.NewRunner().Run`). There is no runtime or out-of-process loading.
+- Flow control is **experimental and off by default** (`featureGates: ["flowControl"]`).
+- `SaturationDetector`, `Admitter`, `Filter`, `Scorer`, `DataProducer`, `PreRequest` and response hooks are all pluggable interfaces.
 
-| Lamport piece | llm-d extension | Behaviour |
+| Lamport piece | llm-d interface | Behaviour |
 |---|---|---|
-| Pool filter | filter | Keeps instances of the pool for the request's context bucket (with session hysteresis). Never empties the set: if the pool is empty, it passes all instances |
-| SLO filter | filter | Removes instances where the simulator table predicts p99 TPOT/TTFT over target. If none remain, it passes the least-violating instance and marks the request "at risk", leaving the queueing to flow control |
-| TPOT scorer | scorer | Score from predicted TPOT after admission (higher = more headroom) |
-| Saturation signal | flow control's saturation detector, if it can be extended (to verify); otherwise exported as a metric the detector reads | Saturation means no instance has SLO headroom for the request's priority band |
-| Tenant KV accounting | filter | Enforces per-tenant KV quotas at admission (moved here from the engine, R2-11) |
+| Pool filter | `Filter` | Keeps instances of the pool for the request's context bucket (with session hysteresis). If the pool is empty, passes all instances |
+| **SLO admission** | `Admitter` (request control) | Rejects with HTTP 429 when no instance in the pool has p99 TPOT/TTFT headroom for the request's priority band, per the simulator tables. Works **without** flow control |
+| TPOT scorer | `Scorer` | Score from predicted TPOT after admission; combined with llm-d's prefix scorer by profile weights |
+| Tenant KV accounting | `DataProducer` + `PreRequest` + response-body hook | Counts each tenant's KV in flight; quota breaches are rejected by the admitter |
+| Saturation signal (optional) | `SaturationDetector` | Model-based saturation for operators who enable flow control; otherwise unused |
 
-- **Priorities:** GIE integer `priority` (higher = more critical; negative = sheddable). Lamport's route classes map to integer bands. Flow control does the queueing and shedding; Lamport supplies the signals.
-- **Fairness:** aging is applied through flow control's ordering within a band if it supports that (to verify); otherwise through a per-pool KV reservation for long requests, set in the plan.
-- **Plugin packaging:** llm-d plugins appear to be compiled into the scheduler image. Lamport ships a **pre-built scheduler image** that includes its plugins, plus the Go module for operators who build their own. Registration is to be verified before coding (architecture §12).
+**Overlap with built-ins.** llm-d already has a latency-SLO admitter (`latencyslo`), deadline ordering (`slodeadline`, `edf`), a latency scorer and a utilisation detector.
+- Lamport's difference is that its predictions come from the **cost model and simulator**, so they work before any traffic exists and they generalise across plans and context buckets.
+- They don't depend on observed latency.
+- Plan: contribute a **table-driven predictor** upstream that the built-in plugins can use. Lamport keeps only the plugins upstream doesn't take.
+
+**Priorities:** `InferenceObjective.priority` is an integer (higher = more critical; negative = sheddable; unset = 0). Lamport's route classes map to integer bands. With flow control on, sheddable requests are queued under band limits rather than rejected at once.
+
+**Robustness:** llm-d has no panic isolation for plugins (llm-d-router #2105). Every Lamport plugin entry point recovers its own panics and falls back to a neutral result (pass all, neutral score, admit).
 
 ### S2: the Lamport router (v0.3)
 For deployments without a gateway. Admission across router replicas uses **leases**:

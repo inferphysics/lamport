@@ -9,7 +9,7 @@ Version 3, 2026-12-05. Fixes the second review's R2-12, R2-13, R2-15, R2-16, R2-
 | **`lamport serve`** (launcher) | Rust core, Python CLI | wraps the engine command | Generates the engine's official config from the plan: a vLLM `--config` YAML, a `kv_transfer_config` JSON, environment such as `VLLM_PP_LAYER_PARTITION`, or the SGLang equivalents. Then it execs the engine. Only allow-listed flags and variables (`security.md`) |
 | **Engine KV policy** | Python (upstream-able), native fallback named | inside the engine, through `CachePolicy` / HiCache | CPU-tier eviction order (`kv-policy.md` §2) |
 | **Controller** | Rust | separate process; 2 replicas with leader election | Plan library, pool sizing, workload estimation, table publishing, scaling and drain, re-plan worker |
-| **llm-d plugins** (S3) | Go | inside the llm-d scheduler image | Pool filter, SLO filter, TPOT scorer, tenant KV accounting, saturation signal (`kv-policy.md` §3) |
+| **llm-d plugins** (S3) | Go | compiled into a Lamport build of the llm-d Router (endpoint picker) | Pool filter, SLO admitter, TPOT scorer, tenant KV accounting, optional saturation detector (`kv-policy.md` §3) |
 | **Router** (S2, v0.3) | Rust | stateless replicas | For deployments without a gateway; admission leases |
 | **Planner** | Rust core + Python API | CLI, or the controller's worker | Plans, pool sizes, simulator tables |
 
@@ -20,8 +20,16 @@ The decision logic lives once, in `lamport-route` (Rust). The Go plugins port th
 | Shape | Release | Components | What the user gets |
 |---|---|---|---|
 | **S1 Single engine** | v0.2 | `lamport serve` + engine KV policy | **One command**, `lamport serve --plan plan.json -- <engine args>`: a planned config (TP/PP, offload settings, batch caps, token budget) and a better CPU-tier eviction order. No runtime admission |
-| **S3 Kubernetes with llm-d** | v0.2 | controller + llm-d plugins + engine KV policy; pools are Deployments | Context pools, SLO-aware filtering and scoring, priority bands through flow control, per-tenant KV quotas, pool sizing and drain |
+| **S3 Kubernetes with llm-d** | v0.2 | controller + Lamport build of the llm-d Router + engine KV policy; pools are Deployments | Context pools, SLO admission (HTTP 429), TPOT scoring, priority bands, per-tenant KV quotas, pool sizing and drain. Flow-control queueing if the operator enables it |
 | **S2 Pools without Kubernetes** | v0.3 | + Lamport router (leases) + process launcher | Same as S3, without a gateway |
+
+## 2a. Packaging the llm-d plugins (decision 0006)
+- **Image:** `lamport-epp` is built from llm-d-router's runner. `main.go` registers Lamport's plugins (Beta stability, so no experimental flag is needed) and then runs the stock runner.
+- **Releases:** one image release per llm-d-router minor release. It is tested in the compatibility matrix (A10).
+- **Go module:** for operators who build their own picker, `go/llmd-plugins`, registered with one call: `lamport.RegisterAll()`.
+- **Config:** an `EndpointPickerConfig` snippet that adds the Lamport plugins to a scheduling profile, with weights, next to llm-d's own plugins.
+- **Isolation:** every plugin entry point recovers from panics.
+- **Upstream track:** propose the table-driven predictor (and possibly the pool filter) upstream. Once accepted, operators need no custom image.
 
 ## 3. Communication and realistic latencies (R2-19)
 
@@ -44,7 +52,7 @@ Every component has a **local** off switch that doesn't depend on the controller
 | Component | Local switch | Effect |
 |---|---|---|
 | Engine KV policy | `LAMPORT_OFF=1` or a file `/etc/lamport/off`, checked every second | Falls back to the engine's built-in policy order |
-| llm-d plugins | Plugin config flag, or the same file on the scheduler pod | Filters pass everything; scorer returns a neutral constant |
+| llm-d plugins | Plugin config flag, or the same file on the endpoint-picker pod | Filters pass everything; the scorer returns a neutral constant; the admitter admits |
 | Router (v0.3) | Admin endpoint on a Unix socket, or the file | Least-load routing |
 | Controller | `lamport off` (authenticated) | Publishes pass-through tables and stops scaling |
 

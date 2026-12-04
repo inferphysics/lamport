@@ -79,7 +79,7 @@ It never compiles and never changes model math. Kernel work is limited to an att
 | One command | S1: `lamport serve --plan plan.json -- <engine args>` generates the engine's official config and execs it (`runtime-deployment.md` §2) |
 | Documented extension points only | vLLM config files, `kv_transfer_config`, `CachePolicy`; SGLang HiCache; llm-d filters/scorers and GIE flow control. No `scheduler_cls`, monkey-patching or dev-mode endpoints (A4) |
 | Upstream-first | Engine policies in Python, as PRs to vLLM/SGLang; a request-metadata PR if needed; a Dynamo scoring-hook proposal |
-| Fits existing clusters | Go plugins in the llm-d scheduler (pre-built image + Go module); the standalone router (v0.3) only where there's no gateway |
+| Fits existing clusters | Go plugins compiled into a Lamport build of the llm-d Router (`lamport-epp` image + Go module), with a table-driven predictor proposed upstream so operators eventually need no custom image; the standalone router (v0.3) only where there's no gateway |
 | Vendors | v0.1: sizing, calibration kit, vendor-neutral export. HAL L0 ≤ 1 engineer-week; L1/L2 only when wanted (`hal.md`) |
 | Trust | Measured never worse (canary), explainable decisions, security by default (`design/security.md`), no telemetry |
 
@@ -193,7 +193,7 @@ Versioned JSON (`schemas/plan-v1.json`):
 | Weight tiers | The engine's prefetch offloader settings (group size, number in group, prefetch step, named params). The plan is rounded to what these can express |
 | Inactive KV | Offloading connector settings from the plan, plus Lamport's **CPU-tier eviction order** (vLLM `CachePolicy`, which has no request metadata until the upstream PR lands; SGLang HiCache). The cost model charges restore before compute |
 | Batch caps, token budget | Static launch settings from the plan (S1); runtime admission is done before the engine (S2/S3) |
-| Pools, admission, affinity, tenant quotas | llm-d filters, scorer and flow-control signals (S3, v0.2); Lamport router (S2, v0.3); pool sizes through Kubernetes replica counts with drain |
+| Pools, admission, affinity, tenant quotas | llm-d Router plugins: pool filter, SLO `Admitter`, TPOT scorer, tenant accounting, optional `SaturationDetector` (S3, v0.2); Lamport router (S2, v0.3); pool sizes through Kubernetes replica counts with drain |
 
 **Plans in space:**
 - Pools of instances with different plans, routed by context length, with session affinity and hysteresis.
@@ -279,7 +279,7 @@ python/lamport/              Python package (pip install lamport)
   policies/vllm/  sglang/    engine KV cache policies (pure Python, upstream-able)
   hal/                       HAL reference spec (Protocol, objects, errors) + conformance tests
   backends/gpu/  sim/        GPU validation backend; simulator backend
-go/llmd-plugins/             llm-d filters, scorer, saturation signal; pre-built scheduler image
+go/llmd-plugins/             llm-d Router plugins (filter, admitter, scorer, accounting, saturation); lamport-epp image
 kernels/triton/              attention merge kernel (AMD)
 experiments/headroom/        headroom test (experiment; never imported by product code)
 schemas/                     plan-v1, machine-v1, policy-v1 (JSON Schema)
@@ -302,7 +302,7 @@ See `decisions/0005-rebalance-to-memory-centric.md`:
 | Engines already ship tiering (vLLM RFC #38260 landed) | Contribute the policy upstream; differentiate on planning, sizing, pools and admission |
 | Cost model error hides real differences | Calibration, ties within the error band, sensitivity analysis, GPU validation for dense and MoE |
 | PCIe physics limits streaming | Claims by interconnect class (0003); streaming bound in every plan |
-| llm-d or Gateway API plugin model changes | Go scorer is thin; decision logic stays in `lamport-route` with golden vectors |
+| llm-d Router changes often (repo moved from the Gateway API Inference Extension; many Alpha interfaces) | Thin Go plugins; decision logic in `lamport-route` with golden vectors; one image release per llm-d-router minor; upstream the predictor |
 | Vendors don't want L1/L2 | L0 + sizing is valuable on its own |
 | Controller failure | HA; tables never expire into a different policy |
 | Security incidents | `design/security.md`; fuzzing; isolation tests |
@@ -349,7 +349,8 @@ Chosen by evidence; see decisions 0001 and 0002.
 
 ## 12. Open items (to verify before the code depends on them)
 - **Answered 2026-12-05:** vLLM `CachePolicy` is CPU-tier eviction only, with no request metadata. Hence the upstream metadata PR.
-- llm-d plugin registration (out-of-tree vs a rebuilt image) and whether GIE flow control's saturation detector can be extended. **This decides the S3 packaging.**
+- **Answered 2026-12-05:** llm-d plugins are compiled in (custom image). `SaturationDetector` and `Admitter` are pluggable, and flow control is experimental. Packaging is in decision 0006.
+- Where the `saturationDetector` setting goes in `EndpointPickerConfig`, and whether custom metrics reach it without an in-tree data extractor.
 - Whether SGLang has a PP layer-partition variable, and the scope of HiCache's eviction policy.
 - Whether the engines' stat-logger plugins can push the deltas, or a sidecar is needed.
 - Drift timescale of the context mix in public traces.

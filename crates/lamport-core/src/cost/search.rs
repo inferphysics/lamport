@@ -26,6 +26,9 @@ pub struct SplitSpace {
     /// Redundant expert replicas per EP device to consider for EP splits (P18: hot-expert
     /// replication, balanced placement). `[0]` = contiguous experts only.
     pub redundant_per_rank: Vec<u32>,
+    /// Rebalance the layers per pipeline stage of every placed candidate ([`balance_stages`]).
+    /// A refinement after placement: the exact-pruning guarantee covers even splits only.
+    pub uneven_pp: bool,
 }
 
 impl SplitSpace {
@@ -38,6 +41,7 @@ impl SplitSpace {
             allow_ep: true,
             groups: vec![1],
             redundant_per_rank: vec![0],
+            uneven_pp: false,
         }
     }
 }
@@ -161,7 +165,88 @@ pub fn group_state(state: &State, plan: &Plan) -> State {
     }
 }
 
+/// Layers per stage minimising the slowest stage, for per-layer times `t` and an extra `tail`
+/// on the last stage (the LM head). Exact min–max contiguous partition by dynamic programming,
+/// every stage at least one layer; ties prefer the earliest feasible cut. O(pp · L²).
+///
+/// # Panics
+/// If `pp` is 0 or exceeds the layer count.
+pub fn balance_stages(t: &[f64], tail: f64, pp: usize) -> Vec<u32> {
+    let l = t.len();
+    assert!(pp >= 1 && pp <= l, "1 <= pp <= layers");
+    let mut prefix = vec![0.0; l + 1];
+    for i in 0..l {
+        prefix[i + 1] = prefix[i] + t[i];
+    }
+    // best[s][i]: minimal max stage time covering layers [0, i) with s stages (not the last).
+    let inf = f64::INFINITY;
+    let mut best = vec![vec![inf; l + 1]; pp];
+    let mut cut = vec![vec![0usize; l + 1]; pp];
+    best[0][0] = 0.0;
+    for s in 1..pp {
+        for i in s..=l - (pp - s) {
+            for j in (s - 1)..i {
+                let v = best[s - 1][j].max(prefix[i] - prefix[j]);
+                if v < best[s][i] {
+                    best[s][i] = v;
+                    cut[s][i] = j;
+                }
+            }
+        }
+    }
+    let (mut opt, mut end) = (inf, 0);
+    for i in (pp - 1)..l {
+        let v = best[pp - 1][i].max(prefix[l] - prefix[i] + tail);
+        if v < opt {
+            opt = v;
+            end = i;
+        }
+    }
+    let mut bounds = vec![l, end];
+    let mut i = end;
+    for s in (1..pp).rev() {
+        i = cut[s][i];
+        bounds.push(i);
+    }
+    bounds.reverse();
+    #[allow(clippy::cast_possible_truncation)]
+    bounds.windows(2).map(|w| (w[1] - w[0]) as u32).collect()
+}
+
 impl CostModel<'_> {
+    /// Re-place `placed` with its stages rebalanced from its own per-layer times (up to three
+    /// rounds); returns the better of the two.
+    fn rebalance(
+        &self,
+        split: &Plan,
+        mut placed: Placed,
+        state: &State,
+        mode: Mode,
+    ) -> Result<Placed, CostError> {
+        for _ in 0..3 {
+            let step = &placed.step;
+            let t: Vec<f64> = step.layers.iter().map(|lc| lc.t_layer).collect();
+            #[allow(clippy::cast_possible_truncation)]
+            let sizes = placed.plan.stages(t.len() as u32)?;
+            let last: usize = sizes[..sizes.len() - 1].iter().map(|&n| n as usize).sum();
+            let tail = (step.stage_times[sizes.len() - 1] - t[last..].iter().sum::<f64>()).max(0.0);
+            let new = balance_stages(&t, tail, split.pp as usize);
+            if new == sizes {
+                break;
+            }
+            let cand = Plan {
+                stage_layers: Some(new),
+                ..split.clone()
+            };
+            match self.place(&cand, &group_state(state, &cand), mode) {
+                Ok(Some(r)) if r.step.feasible && r.step.tpot < placed.step.tpot => placed = r,
+                Ok(_) | Err(CostError::Plan(_)) => break,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(placed)
+    }
+
     fn pipeline_bound(
         &self,
         plan: &Plan,
@@ -320,9 +405,12 @@ impl CostModel<'_> {
                 Err(e) => return Err(e),
             };
             placed += 1;
-            let Some(r) = r.filter(|r| r.step.feasible) else {
+            let Some(mut r) = r.filter(|r| r.step.feasible) else {
                 continue;
             };
+            if space.uneven_pp && plan.pp > 1 {
+                r = self.rebalance(&plan, r, state, mode)?;
+            }
             if best.as_ref().is_none_or(|b| r.step.tpot < b.step.tpot) {
                 if let Some(old) = best.replace(r) {
                     feasible.push(old);

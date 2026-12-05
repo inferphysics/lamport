@@ -72,7 +72,7 @@ Version 4, 2026-12-05. Revised after two independent design reviews (F1–F30, R
 ### Behaviour
 | ID | Requirement |
 |---|---|
-| P13 | MUST search the declared split space (per-level TP/PP/EP/DP, DP-attention + EP, uneven PP, P/D pools) with **pruning by lower bounds**: closed-form continuous placement for all candidates, MILP only for the top candidates, and memoised stage costs. The complexity is stated. [v0.1; P/D in v0.2] |
+| P13 | MUST search the declared split space (per-level TP/PP/EP/DP, DP-attention + EP, uneven PP — *a post-placement refinement, `cost-model.md` §14* —, P/D pools) with **pruning by lower bounds**: closed-form continuous placement for all candidates, MILP only for the top candidates, and memoised stage costs. The complexity is stated. [v0.1; P/D in v0.2] |
 | P14 | MUST model contention on per-device paths and shared nodes with deadline priorities. [v0.1] |
 | P15 | MUST respect capacity, rules, shape buckets and targets, and explain infeasibility. [v0.1] |
 | P16 | MUST report the gap to lower bounds defined at a stated state (`cost-model.md` §10). [v0.1] |

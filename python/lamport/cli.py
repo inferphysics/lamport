@@ -7,6 +7,7 @@ import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from lamport import __version__, _core, machine, planner, sizing
 
@@ -58,6 +59,7 @@ def _plan_checked(args: argparse.Namespace) -> int:
         max_model_len=args.max_model_len,
         usd_per_device_hour=args.usd_per_device_hour,
         redundant_per_rank=[int(r) for r in args.redundant_experts_per_rank.split(",")],
+        uneven_stages=not args.even_stages,
     )
     if result is None:
         print("no feasible plan: the model and KV do not fit this machine", file=sys.stderr)
@@ -195,16 +197,7 @@ def _schema(args: argparse.Namespace) -> int:
     return 0
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """Entry point."""
-    parser = argparse.ArgumentParser(prog="lamport", description=__doc__)
-    parser.add_argument("--version", action="version", version=f"lamport {__version__}")
-    sub = parser.add_subparsers(dest="command", required=True)
-
-    p = sub.add_parser("check", help="validate machine files")
-    p.add_argument("files", nargs="+")
-    p.set_defaults(func=_check)
-
+def _add_plan_parser(sub: Any) -> None:
     p = sub.add_parser("plan", help="search splits and placement; write the plan IR")
     p.add_argument("--model", required=True, help="HF config.json or its directory")
     p.add_argument("--machine", required=True, help="machine file")
@@ -236,7 +229,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         default="0",
         help="hot-expert replicas per EP device to consider, e.g. 0,1,2 (MoE with EP)",
     )
+    p.add_argument(
+        "--even-stages", action="store_true", help="don't rebalance layers per pipeline stage"
+    )
     p.set_defaults(func=_plan)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Entry point."""
+    parser = argparse.ArgumentParser(prog="lamport", description=__doc__)
+    parser.add_argument("--version", action="version", version=f"lamport {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("check", help="validate machine files")
+    p.add_argument("files", nargs="+")
+    p.set_defaults(func=_check)
+
+    _add_plan_parser(sub)
 
     p = sub.add_parser("size", help="pre-silicon sizing: vary one machine parameter")
     p.add_argument("--model", required=True)

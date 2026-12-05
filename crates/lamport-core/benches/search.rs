@@ -58,6 +58,7 @@ fn case(c: &mut Criterion, name: &str, model: &str, m: &Machine, weights: NumFor
     };
     let space = SplitSpace {
         groups: vec![1, 2, 4],
+        uneven_pp: true,
         ..SplitSpace::new(m.device_count)
     };
     c.bench_function(name, |b| {

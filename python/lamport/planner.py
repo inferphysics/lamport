@@ -38,6 +38,7 @@ def plan(
     max_model_len: int | None = None,
     usd_per_device_hour: float | None = None,
     redundant_per_rank: Sequence[int] = (0,),
+    uneven_stages: bool = True,
 ) -> dict[str, Any] | None:
     """Best plan for ``concurrency`` requests at ``context`` tokens, or for a ``workload-v1``
     file (steady-state batch contexts, expert skew, TPOT target); ``None`` if nothing fits.
@@ -83,6 +84,7 @@ def plan(
         usd_per_device_hour,
         workload_sha256,
         list(redundant_per_rank),
+        uneven_stages,
     )
     if out is None:
         return None

@@ -306,7 +306,8 @@ impl PyCostModel {
     #[pyo3(signature = (base_plan_json, state_json, devices, groups = vec![1], mode = "hal",
                         tpot_target_s = None, with_export = false, engines = vec![],
                         max_model_len = None, usd_per_device_hour = None,
-                        workload_sha256 = None, redundant_per_rank = vec![0]))]
+                        workload_sha256 = None, redundant_per_rank = vec![0],
+                        uneven_pp = true))]
     #[allow(clippy::too_many_arguments)]
     fn plan(
         &self,
@@ -322,6 +323,7 @@ impl PyCostModel {
         usd_per_device_hour: Option<f64>,
         workload_sha256: Option<String>,
         redundant_per_rank: Vec<u32>,
+        uneven_pp: bool,
     ) -> PyResult<Option<String>> {
         use lamport_core::plan::{PlanExport, PlanIr, Provenance, Workload};
         let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
@@ -338,6 +340,7 @@ impl PyCostModel {
         let space = SplitSpace {
             groups,
             redundant_per_rank,
+            uneven_pp,
             ..SplitSpace::new(devices)
         };
         let cm = CostModel::new(&self.inv, &self.machine, self.calib.clone());

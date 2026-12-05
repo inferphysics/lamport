@@ -243,3 +243,26 @@ fn every_split_accounts_for_all_devices() {
         }
     }
 }
+
+#[test]
+fn redundant_experts_enable_eplb() {
+    let (inv, m) = load("qwen3-30b-a3b", "h100x8-nvlink");
+    let cm = CostModel::new(&inv, &m, Calib::default());
+    let plan = Plan {
+        tp: 1,
+        dp: 8,
+        expert_parallel: true,
+        redundant_experts: 16,
+        ..hbm_only()
+    };
+    let v = launch(&cm, &plan, 64, Engine::Vllm);
+    assert!(v.args.iter().any(|a| a == "--enable-eplb"));
+    assert_eq!(
+        flag(&v, "--eplb-config"),
+        Some("{\"num_redundant_experts\": 16}")
+    );
+    let s = launch(&cm, &plan, 64, Engine::Sglang);
+    assert_eq!(flag(&s, "--ep-num-redundant-experts"), Some("16"));
+    assert!(s.args.iter().any(|a| a == "--enable-eplb"));
+    assert!(v.realisable && s.realisable);
+}

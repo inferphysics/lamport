@@ -23,6 +23,9 @@ pub struct SplitSpace {
     pub allow_ep: bool,
     /// In-flight groups to consider when `pp > 1`.
     pub groups: Vec<u32>,
+    /// Redundant expert replicas per EP device to consider for EP splits (P18: hot-expert
+    /// replication, balanced placement). `[0]` = contiguous experts only.
+    pub redundant_per_rank: Vec<u32>,
 }
 
 impl SplitSpace {
@@ -34,6 +37,7 @@ impl SplitSpace {
             allow_dp: true,
             allow_ep: true,
             groups: vec![1],
+            redundant_per_rank: vec![0],
         }
     }
 }
@@ -63,10 +67,12 @@ fn divisors(n: u32) -> Vec<u32> {
 }
 
 /// Splits with KV heads splitting evenly (or replicated a whole number of times),
-/// `tp·dp·pp = devices`, `pp ≤ layers`, `G | batch` and `G ≤ pp`. O(d(n)³·|groups|).
+/// `tp·dp·pp = devices`, `pp ≤ layers`, `G | batch` and `G ≤ pp`; EP splits also over the
+/// redundant-replica options whose slots divide evenly. O(d(n)³·|groups|·|redundant|).
 pub fn candidates(model: &Inventory, base: &Plan, space: &SplitSpace, batch: usize) -> Vec<Plan> {
     let first = &model.layers[0];
     let moe = model.layers.iter().any(|l| l.moe.is_some());
+    let experts = model.layers.iter().find_map(|l| l.moe.map(|m| m.experts));
     #[allow(clippy::cast_possible_truncation)]
     let n_layers = model.layers.len() as u32;
     let mut out = Vec::new();
@@ -97,22 +103,41 @@ pub fn candidates(model: &Inventory, base: &Plan, space: &SplitSpace, batch: usi
                 } else {
                     vec![1]
                 };
+                let ep_size = tp * dp;
+                let redundant: Vec<u32> = if ep {
+                    space
+                        .redundant_per_rank
+                        .iter()
+                        .map(|r| r * ep_size)
+                        .filter(|&r| {
+                            r == 0
+                                || experts.is_some_and(|e| {
+                                    (e + r).is_multiple_of(ep_size) && r <= e * (ep_size - 1)
+                                })
+                        })
+                        .collect()
+                } else {
+                    vec![0]
+                };
                 for g in groups {
                     if g > pp || !batch.is_multiple_of(g as usize) {
                         continue;
                     }
-                    out.push(Plan {
-                        tp,
-                        dp,
-                        pp,
-                        expert_parallel: ep,
-                        groups_in_flight: g,
-                        placement: std::collections::BTreeMap::new(),
-                        default_placement: None,
-                        layer_placement: std::collections::BTreeMap::new(),
-                        expert_tiers: None,
-                        ..base.clone()
-                    });
+                    for &r in &redundant {
+                        out.push(Plan {
+                            tp,
+                            dp,
+                            pp,
+                            expert_parallel: ep,
+                            groups_in_flight: g,
+                            redundant_experts: r,
+                            placement: std::collections::BTreeMap::new(),
+                            default_placement: None,
+                            layer_placement: std::collections::BTreeMap::new(),
+                            expert_tiers: None,
+                            ..base.clone()
+                        });
+                    }
                 }
             }
         }

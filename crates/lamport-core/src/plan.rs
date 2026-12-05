@@ -30,6 +30,11 @@ pub enum ExportSchema {
     PlanExportV1,
 }
 
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(x: &u32) -> bool {
+    *x == 0
+}
+
 /// A half-open range `[start, end)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Range {
@@ -127,6 +132,9 @@ pub struct Split {
     pub expert_parallel: bool,
     /// In-flight groups.
     pub groups_in_flight: u32,
+    /// Redundant expert replicas over the EP group (balanced expert placement); 0 = contiguous.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub redundant_experts: u32,
     /// Stages.
     pub stages: Vec<Stage>,
 }
@@ -291,6 +299,7 @@ impl PlanIr {
                 pp: plan.pp,
                 expert_parallel: plan.expert_parallel,
                 groups_in_flight: plan.groups_in_flight,
+                redundant_experts: plan.redundant_experts,
                 stages,
             },
             placement,

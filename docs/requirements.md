@@ -77,7 +77,7 @@ Version 4, 2026-12-05. Revised after two independent design reviews (F1–F30, R
 | P15 | MUST respect capacity, rules, shape buckets and targets, and explain infeasibility. [v0.1] |
 | P16 | MUST report the gap to lower bounds defined at a stated state (`cost-model.md` §10). [v0.1] |
 | P17 | MUST treat plans within the **paired** model error as ties (10% until measured), broken by robustness, then simplicity. [v0.1] |
-| P18 | MUST place MoE experts by access-weighted bytes. On GPUs: EP degree and hot-expert replication only. Cold-expert tiering only in HAL mode, with miss latency on the critical path. [v0.1 model, v0.2 runtime] |
+| P18 | MUST place MoE experts by access-weighted bytes. On GPUs: EP degree and hot-expert replication only (*implemented 2026-12-05: `redundant_experts`, EPLB-style balanced placement, mapped to vLLM/SGLang EPLB*). Cold-expert tiering only in HAL mode, with miss latency on the critical path. [v0.1 model, v0.2 runtime] |
 | P19 | MUST provide the **memory-centric cost kinds**: in-memory compute (weights in compute memory have no read cost), dataflow pipelines (stage-concurrent, with reconfiguration cost), shape-bucket padding, static move windows. [v0.1] |
 | P20 | MUST provide a **vendor calibration kit**: a measurement list and fitting tool a vendor runs privately (`machine-file.md` §5). [v0.1] |
 

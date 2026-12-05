@@ -4,6 +4,7 @@
 //! (`python/lamport/reference/costmodel.py`) is the oracle: `golden/costmodel-v1.json` holds its
 //! outputs, and `tests/golden.rs` requires this module to match them within 1e-9 relative.
 
+pub mod experts;
 pub mod inventory;
 mod machine_view;
 pub mod stats;
@@ -91,6 +92,9 @@ pub struct Plan {
     pub groups_in_flight: u32,
     /// Per-layer overrides: layer index (as a string key) → class → fractions.
     pub layer_placement: BTreeMap<String, BTreeMap<String, Fractions>>,
+    /// Extra replicas of the hottest experts, with EP load balancing ([`experts`]); 0 keeps
+    /// experts in contiguous blocks (vLLM's default `linear` placement).
+    pub redundant_experts: u32,
 }
 
 impl Default for Plan {
@@ -110,6 +114,7 @@ impl Default for Plan {
             expert_tiers: None,
             groups_in_flight: 1,
             layer_placement: BTreeMap::new(),
+            redundant_experts: 0,
         }
     }
 }

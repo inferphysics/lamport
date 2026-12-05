@@ -63,9 +63,10 @@ Version 1, 2026-12-05. These notes show how `plan-export-v1` (`hal.md` §7) maps
 | Concurrency `B` | `--max-num-seqs` per DP rank | `--max-running-requests` per instance |
 | Weights BF16 / FP16 / FP8 | `--dtype bfloat16` / `float16` / `--quantization fp8` | same |
 | KV BF16 / FP8 | `--kv-cache-dtype bfloat16` / `fp8_e4m3` | same (SGLang has no bare `fp8`) |
+| Redundant experts `R` | `--enable-eplb --eplb-config '{"num_redundant_experts": R}'` | `--ep-num-redundant-experts R --enable-eplb` |
 | Weights outside HBM | `--cpu-offload-gb` (GiB per GPU, fullest stage) | `--cpu-offload-gb` (integer, rounded up) |
 
-**Not expressible, reported in `unrealised`:** KV outside device memory (neither engine decodes from host KV), per-expert tiers, and weight formats with no flag (MX/INT formats need a pre-quantized checkpoint). Placement is realised only as an offload amount; the engine chooses which parameters, so it's listed under `approximations`. Always set the partition variable when `pp > 1`: the engines' default remainder rules differ from each other (vLLM fills the stages before the last; SGLang the last ones).
+**Not expressible, reported in `unrealised`:** KV outside device memory (neither engine decodes from host KV), per-expert tiers, and weight formats with no flag (MX/INT formats need a pre-quantized checkpoint). Both engines' EPLB rebalances from observed expert load, while the plan assumes a static balanced placement from the workload's skew (listed under `approximations`). Placement is realised only as an offload amount; the engine chooses which parameters, so it's listed under `approximations`. Always set the partition variable when `pp > 1`: the engines' default remainder rules differ from each other (vLLM fills the stages before the last; SGLang the last ones).
 
 ## Sources
 1. d-Matrix, LLVM Developers' Meeting 2025 quick talk (Aviator stack slide): https://llvm.org/devmtg/2025-10/slides/quick_talks/jain_srivastava.pdf — and github.com/d-matrix-ai (no vLLM plugin).

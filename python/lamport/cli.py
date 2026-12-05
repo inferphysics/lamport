@@ -57,6 +57,7 @@ def _plan_checked(args: argparse.Namespace) -> int:
         engines=args.engine or [],
         max_model_len=args.max_model_len,
         usd_per_device_hour=args.usd_per_device_hour,
+        redundant_per_rank=[int(r) for r in args.redundant_experts_per_rank.split(",")],
     )
     if result is None:
         print("no feasible plan: the model and KV do not fit this machine", file=sys.stderr)
@@ -66,6 +67,11 @@ def _plan_checked(args: argparse.Namespace) -> int:
     print(
         f"split: tp={split['tp']} dp={split['dp']} pp={split['pp']} "
         f"ep={split['expert_parallel']} groups={split['groups_in_flight']}"
+        + (
+            f" redundant_experts={split['redundant_experts']}"
+            if split.get("redundant_experts")
+            else ""
+        )
     )
     print(
         f"predicted: {pred['tpot_s'] * 1e3:.3f} ms/token, {pred['throughput_tok_s']:.0f} tok/s, "
@@ -225,6 +231,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     p.add_argument("--max-model-len", type=int, help="longest request to accept (tokens)")
     p.add_argument("--usd-per-device-hour", type=float, help="device price, for $ per token")
+    p.add_argument(
+        "--redundant-experts-per-rank",
+        default="0",
+        help="hot-expert replicas per EP device to consider, e.g. 0,1,2 (MoE with EP)",
+    )
     p.set_defaults(func=_plan)
 
     p = sub.add_parser("size", help="pre-silicon sizing: vary one machine parameter")

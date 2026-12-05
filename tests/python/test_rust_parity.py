@@ -148,3 +148,43 @@ def test_rust_equals_reference(seed: int) -> None:
         assert isinstance(ref, str) and isinstance(rust, str), (ref, rust)
         return
     _close(rust, ref, f"seed {seed}")
+
+
+def _redundant_case(rng: np.random.Generator) -> dict[str, Any] | None:
+    """An EP plan with redundant experts and skewed routing (balanced expert placement)."""
+    model = str(rng.choice(["qwen3-30b-a3b", "deepseek-v3"]))
+    machine = str(rng.choice(["h100x8-nvlink", "sn40l-16", "corsair-2card-bridged"]))
+    m = ref_machine.load(ROOT / "machines" / f"{machine}.yaml")
+    cfg = json.loads((ROOT / "models" / model / "config.json").read_text(encoding="utf-8"))
+    e, k = (128, 8) if model == "qwen3-30b-a3b" else (256, 8)
+    n = m["device_count"]
+    ep = int(rng.choice([d for d in _divisors(n) if d > 1 and e % d == 0]))
+    tp = int(rng.choice(_divisors(ep)))
+    tiers = [t["name"] for t in m["device"]["tiers"]]
+    w = 1.0 / np.arange(1, e + 1) ** rng.uniform(0.0, 1.4)
+    p = np.minimum(k * w / w.sum(), 1.0)
+    rng.shuffle(p)
+    plan: dict[str, Any] = {
+        "tp": tp, "dp": ep // tp, "pp": n // ep, "expert_parallel": True,
+        "weight_format": sorted(m["device"]["compute"]["peak_flops_per_s"])[0],
+        "redundant_experts": int(ep * rng.integers(1, 4)),
+        "default_placement": _fractions(rng, tiers),
+    }  # fmt: skip
+    b = int(rng.integers(1, 65))
+    state = {
+        "contexts": [float(x) for x in rng.integers(1, 32768, size=b)],
+        "expert_popularity": [float(x) for x in p * k / p.sum()],
+    }
+    return {"model": model, "machine": machine, "cfg": cfg, "plan": plan, "state": state,
+            "hal": bool(rng.random() < 0.5)}  # fmt: skip
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_redundant_experts_parity(seed: int) -> None:
+    c = _redundant_case(np.random.default_rng(5000 + seed))
+    assert c is not None
+    ref, rust = _reference(c), _rust(c)
+    if isinstance(ref, str) or isinstance(rust, str):
+        assert isinstance(ref, str) and isinstance(rust, str), (ref, rust)
+        return
+    _close(rust, ref, "step")

@@ -62,6 +62,9 @@ class Plan:
     assigns each routed expert (by index) to a tier, overriding the ``expert`` fractions; with
     tiers below the first this is cold-expert tiering (§2), realisable only in HAL mode.
     ``layer_placement`` overrides the class placement for individual layers (by layer index).
+    ``redundant_experts`` (with expert parallelism) adds that many replicas of the hottest
+    experts and balances expert load over the EP devices (EPLB-style, :func:`balanced_experts`);
+    0 keeps experts in contiguous blocks (vLLM's default ``linear`` placement).
     """
 
     tp: int = 1
@@ -78,6 +81,7 @@ class Plan:
     expert_tiers: Sequence[str] | None = None
     groups_in_flight: int = 1
     layer_placement: Mapping[int, Mapping[str, Mapping[str, float]]] = field(default_factory=dict)
+    redundant_experts: int = 0
 
     @property
     def devices(self) -> int:
@@ -97,6 +101,7 @@ class Plan:
             "groups_in_flight": self.groups_in_flight,
             "layer_placement": {str(k): {c: dict(f) for c, f in v.items()}
                                 for k, v in self.layer_placement.items()},
+            "redundant_experts": self.redundant_experts,
         })  # fmt: skip
 
     def stages(self, n_layers: int) -> tuple[int, ...]:
@@ -198,6 +203,72 @@ class MachineView:
 
 # --------------------------------------------------------------------------------------------
 # Expectation of the slowest device (§2)
+
+
+def balanced_experts(p: FloatArray, ep: int, redundant: int) -> list[list[tuple[int, float]]]:
+    """EPLB-style expert placement: ``(expert, share of its load)`` on each of ``ep`` devices.
+
+    1. Replicas: ``redundant`` times, give one more replica to the expert with the highest load
+       per replica ``p_e / r_e`` (ties: lowest index), never more than ``ep`` per expert.
+    2. Packing: replicas in decreasing load order (ties: lowest expert index) go to the device
+       with the least load (ties: lowest index) that has a free slot and no replica of that
+       expert. Every device has ``(E + redundant) / ep`` slots.
+
+    Deterministic; the Rust core implements the same steps. O(R·E + (E+R)·ep).
+    """
+    e = len(p)
+    if (e + redundant) % ep:
+        raise ValueError(f"experts + redundant_experts ({e} + {redundant}) must divide by EP {ep}")
+    reps = [1] * e
+    for _ in range(redundant):
+        best = -1
+        for i in range(e):
+            if reps[i] < ep and (best < 0 or p[i] / reps[i] > p[best] / reps[best]):
+                best = i
+        if best < 0:
+            raise ValueError("more redundant experts than EP devices can hold")
+        reps[best] += 1
+    items = sorted(
+        ((float(p[i] / reps[i]), i) for i in range(e) for _ in range(reps[i])),
+        key=lambda x: (-x[0], x[1]),
+    )
+    slots = (e + redundant) // ep
+    load = [0.0] * ep
+    held: list[list[tuple[int, float]]] = [[] for _ in range(ep)]
+    for share_load, i in items:
+        best = -1
+        for d in range(ep):
+            free = len(held[d]) < slots and all(j != i for j, _ in held[d])
+            if free and (best < 0 or load[d] < load[best]):
+                best = d
+        if best < 0:
+            raise ValueError("cannot place expert replicas on distinct devices")
+        held[best].append((i, 1.0 / reps[i]))
+        load[best] += share_load
+    return held
+
+
+def device_expert_moments(
+    groups: Sequence[Sequence[tuple[int, float]]],
+    p: FloatArray,
+    tokens: float,
+    rho: float,
+    per_expert: float,
+    *,
+    mask: FloatArray | None = None,
+) -> tuple[FloatArray, FloatArray]:
+    """Mean and variance of expert bytes read per device. A replica with share ``s`` of expert
+    ``e`` is touched with probability ``1 - (1 - s·p_e)^(rho·T)``."""
+    mu, var = [], []
+    for g in groups:
+        idx = np.array([e for e, _ in g], dtype=np.int64)
+        share = np.array([s for _, s in g], dtype=np.float64)
+        t = touched_probability(np.asarray(p)[idx] * share, tokens, rho)
+        if mask is not None:
+            t = t * np.asarray(mask)[idx]
+        mu.append(float(np.sum(t)) * per_expert)
+        var.append(float(np.sum(t * (1.0 - t))) * per_expert * per_expert)
+    return np.array(mu), np.array(var)
 
 
 def touched_probability(p: FloatArray, tokens: float, rho: float) -> FloatArray:
@@ -326,11 +397,28 @@ class CostModel:
     def _ep_size(self, plan: Plan) -> int:
         return plan.tp * plan.dp if plan.expert_parallel else 1
 
-    def _expert_devices(self, layer: Layer, plan: Plan) -> list[list[int]]:
-        """Expert indices on each EP device (contiguous blocks)."""
+    def _expert_devices(
+        self, layer: Layer, plan: Plan, p: FloatArray
+    ) -> list[list[tuple[int, float]]]:
+        """``(expert, share)`` on each EP device: contiguous blocks, or balanced with
+        ``plan.redundant_experts`` replicas."""
         assert layer.moe is not None
         ep = self._ep_size(plan)
-        return [list(a) for a in np.array_split(np.arange(layer.moe.experts), ep)]
+        if plan.redundant_experts == 0:
+            return [
+                [(int(e), 1.0) for e in a] for a in np.array_split(np.arange(layer.moe.experts), ep)
+            ]
+        if not plan.expert_parallel or ep < 2:
+            raise ValueError("redundant_experts needs expert parallelism over >= 2 devices")
+        if plan.expert_tiers is not None:
+            raise ValueError("redundant_experts can't be combined with expert_tiers")
+        return balanced_experts(p, ep, plan.redundant_experts)
+
+    def _expert_slots(self, layer: Layer, plan: Plan) -> int:
+        """Routed-expert copies on the fullest EP device."""
+        assert layer.moe is not None
+        ep = self._ep_size(plan)
+        return -(-(layer.moe.experts + plan.redundant_experts) // ep)
 
     def _popularity(self, layer: Layer, state: State) -> FloatArray:
         assert layer.moe is not None
@@ -411,15 +499,12 @@ class CostModel:
         if ep == 1:
             per_expert /= plan.tp
         ptouch = touched_probability(p, t_ep, self.calib.rho)
-        groups = self._expert_devices(layer, plan)
+        groups = self._expert_devices(layer, plan, p)
         first = mv.tier_order[0]
         bound = self._weights_bound()
 
         def slowest(mask: FloatArray) -> float:
-            mu = np.array([np.sum((ptouch * mask)[g]) * per_expert for g in groups])
-            var = np.array(
-                [np.sum((ptouch * (1 - ptouch) * mask)[g]) * per_expert**2 for g in groups]
-            )
+            mu, var = device_expert_moments(groups, p, t_ep, self.calib.rho, per_expert, mask=mask)
             return expected_max_normal(mu, var)
 
         tier_of = self._expert_tier_list(plan, moe.experts)
@@ -491,7 +576,9 @@ class CostModel:
             moe = layer.moe
             if self._ep_size(plan) > 1:
                 p = self._popularity(layer, state)
-                busiest = max(float(np.sum(p[g])) for g in self._expert_devices(layer, plan))
+                busiest = max(
+                    sum(p[e] * s for e, s in g) for g in self._expert_devices(layer, plan, p)
+                )
                 expert_flops = 2.0 * t_ep * busiest * moe.params_per_expert
             else:
                 expert_flops = 2.0 * t_dev * moe.top_k * moe.params_per_expert / plan.tp
@@ -526,7 +613,7 @@ class CostModel:
             ep = self._ep_size(plan)
             alpha, beta = mv.level_for(ep)
             p = self._popularity(layer, state)
-            load = max(float(np.sum(p[g])) for g in self._expert_devices(layer, plan))
+            load = max(sum(p[e] * s for e, s in g) for g in self._expert_devices(layer, plan, p))
             recv = t_ep * load * h * ab * (ep - 1) / ep
             total += 2 * (alpha + recv / beta)
         return total
@@ -567,15 +654,16 @@ class CostModel:
                 continue
             assert layer.moe is not None
             ep = self._ep_size(plan)
-            local = self._expert_devices(layer, plan)[0]
             per_expert = t.params * wb * (1.0 if ep > 1 else 1.0 / plan.tp)
             tiers = self._expert_tier_list(plan, layer.moe.experts)
             if tiers is None:
+                slots = self._expert_slots(layer, plan)
                 for tier, f in self._fractions(plan, "expert", layer.index).items():
-                    used[tier] += len(local) * per_expert * f
+                    used[tier] += slots * per_expert * f
             else:
+                local = np.array_split(np.arange(layer.moe.experts), ep)[0]
                 for e in local:
-                    used[tiers[e]] += per_expert
+                    used[tiers[int(e)]] += per_expert
         return used
 
     def _capacity(

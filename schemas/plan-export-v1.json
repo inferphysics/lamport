@@ -293,6 +293,12 @@
           "minimum": 0,
           "type": "integer"
         },
+        "redundant_experts": {
+          "description": "Redundant expert replicas over the EP group (balanced expert placement); 0 = contiguous.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "stages": {
           "description": "Stages.",
           "items": {

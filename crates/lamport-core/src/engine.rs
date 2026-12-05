@@ -287,6 +287,26 @@ impl EngineLaunch {
                  the engine chooses which parameters, not the planned per-class fractions"
             ));
         }
+        if plan.redundant_experts > 0 {
+            let r = plan.redundant_experts;
+            match engine {
+                Engine::Vllm => {
+                    args.push("--enable-eplb".to_owned());
+                    arg(
+                        &mut args,
+                        "--eplb-config",
+                        &format!("{{\"num_redundant_experts\": {r}}}"),
+                    );
+                }
+                Engine::Sglang => {
+                    arg(&mut args, "--ep-num-redundant-experts", &r);
+                    args.push("--enable-eplb".to_owned());
+                }
+            }
+            approximations.push(format!(
+                "{r} redundant experts: the engine's EPLB rebalances from observed expert load;                  the plan assumes a static balanced placement from the workload's expert skew"
+            ));
+        }
         if plan.expert_tiers.is_some() {
             realisable = false;
             unrealised.push("per-expert tiers (cold-expert tiering is HAL-only)".to_owned());

@@ -206,6 +206,7 @@ The NumPy reference (`python/lamport/reference/costmodel.py`) settles these poin
   - KV heads split by `tp` and are replicated once `tp` exceeds the KV-head count;
   - MLA down-projections and latent caches are replicated across TP;
   - with expert parallelism, whole experts split over the `tp·dp` devices of a stage; without it, each expert splits by intermediate.
+  - **Expert placement over EP devices** (P18): contiguous blocks by default (vLLM's `linear`). With `redundant_experts = R > 0`, EPLB-style balancing (`balanced_experts`): `R` times, one more replica for the expert with the highest load per replica; then replicas, largest load first, to the least-loaded device with a free slot and no copy of that expert; `(E + R)/ep` slots per device, which must divide evenly. A replica with share `s` of expert `e` is touched with probability `1 − (1 − s·p_e)^(ρT)`; busiest-device load, EP dispatch and stored bytes (`(E+R)/ep` copies) follow. Not combinable with per-expert tiers. The search tries `R = r·ep` for `r` in `--redundant-experts-per-rank`.
 - **DP ranks:** requests are spread longest-first, round-robin. The busiest rank sets the step.
 - **Cold experts:** with per-expert tiers, experts outside the first tier are read **only** in `t_cold_miss`, on the critical path after the gate. They are not also counted in `t_read`.
 - **Dataflow kind:** for one in-flight batch the step is `Σ_layers max(t_read, t_comp)` with no per-layer overhead (fused kernels). Concurrency across batches comes from the PP/G formula (§5).

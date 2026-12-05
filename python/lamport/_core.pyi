@@ -61,5 +61,6 @@ class CostModel:
         max_model_len: int | None = ...,
         usd_per_device_hour: float | None = ...,
         workload_sha256: str | None = ...,
+        redundant_per_rank: list[int] = ...,
     ) -> str | None: ...
     def workload_state(self, path: str) -> str: ...

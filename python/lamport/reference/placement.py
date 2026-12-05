@@ -39,9 +39,9 @@ from lamport.reference.costmodel import (
     RankLoad,
     State,
     StepResult,
+    device_expert_moments,
     expected_max_normal,
     fmt_bytes,
-    touched_probability,
 )
 from lamport.reference.layers import Layer
 
@@ -103,12 +103,10 @@ def layer_terms(cm: CostModel, layer: Layer, plan: Plan, state: State) -> LayerT
             * fmt_bytes(plan.weight_format)
             * (1.0 if ep > 1 else 1.0 / plan.tp)
         )
-        pt = touched_probability(p, t_ep, cm.calib.rho)
-        groups = cm._expert_devices(layer, plan)
-        mu = np.array([np.sum(pt[g]) * per for g in groups])
-        var = np.array([np.sum(pt[g] * (1 - pt[g])) * per**2 for g in groups])
+        groups = cm._expert_devices(layer, plan, p)
+        mu, var = device_expert_moments(groups, p, t_ep, cm.calib.rho, per)
         e_read = expected_max_normal(mu, var)
-        e_stored = len(groups[0]) * per
+        e_stored = cm._expert_slots(layer, plan) * per
     t_comp = cm._compute_time(layer, plan, state, RankLoad(ctx, t_dev, t_ep))
     overhead = 0.0 if cm.mv.cost_kind == "dataflow" else cm.calib.overhead_layer_s
     t_const = cm._sync_time(layer, plan, state, t_dev, t_ep) + overhead

@@ -10,7 +10,8 @@ use std::collections::{BTreeMap, HashMap};
 use crate::machine::{CostKind, Machine, NumFormat};
 use crate::model::TensorClass;
 
-use super::inventory::{Inventory, Layer, Shard};
+use super::experts;
+use super::inventory::{Inventory, Layer, MoeShape, Shard};
 use super::stats::{expected_max_normal, touched_probability};
 use super::{Calib, CostError, Fractions, LayerCost, MachineView, Plan, State, StepResult};
 
@@ -135,17 +136,33 @@ impl<'a> CostModel<'a> {
         }
     }
 
-    /// Expert index ranges per EP device (contiguous; the first `e % ep` get one more).
-    fn expert_devices(experts: u32, ep: u32) -> Vec<std::ops::Range<usize>> {
-        let (base, rem) = ((experts / ep) as usize, (experts % ep) as usize);
-        let mut out = Vec::with_capacity(ep as usize);
-        let mut start = 0;
-        for d in 0..ep as usize {
-            let n = base + usize::from(d < rem);
-            out.push(start..start + n);
-            start += n;
+    /// `(expert, share)` per EP device: contiguous blocks, or balanced with the plan's
+    /// redundant replicas ([`experts::balanced`]).
+    fn expert_devices(
+        moe: MoeShape,
+        plan: &Plan,
+        p: &[f64],
+    ) -> Result<experts::DeviceExperts, CostError> {
+        let ep = Self::ep_size(plan) as usize;
+        if plan.redundant_experts == 0 {
+            return Ok(experts::contiguous(moe.experts as usize, ep));
         }
-        out
+        if !plan.expert_parallel || ep < 2 {
+            return Err(CostError::Plan(
+                "redundant_experts needs expert parallelism over >= 2 devices".into(),
+            ));
+        }
+        if plan.expert_tiers.is_some() {
+            return Err(CostError::Plan(
+                "redundant_experts can't be combined with expert_tiers".into(),
+            ));
+        }
+        experts::balanced(p, ep, plan.redundant_experts as usize)
+    }
+
+    /// Routed-expert copies on the fullest EP device.
+    fn expert_slots(moe: MoeShape, plan: &Plan) -> u32 {
+        (moe.experts + plan.redundant_experts).div_ceil(Self::ep_size(plan))
     }
 
     fn popularity(layer: &Layer, state: &State) -> Result<Vec<f64>, CostError> {
@@ -292,25 +309,13 @@ impl<'a> CostModel<'a> {
             .iter()
             .map(|&x| touched_probability(x, ep_tokens, self.calib.rho))
             .collect();
-        let groups = Self::expert_devices(moe.experts, ep);
+        let groups = Self::expert_devices(moe, plan, &p)?;
         let first = self.mv.first_tier();
         let bound = self.mv.weights_bound();
+        let rho = self.calib.rho;
         let slowest = |mask: &dyn Fn(usize) -> bool| {
-            let mu: Vec<f64> = groups
-                .iter()
-                .map(|g| g.clone().filter(|&e| mask(e)).map(|e| pt[e]).sum::<f64>() * per_expert)
-                .collect();
-            let var: Vec<f64> = groups
-                .iter()
-                .map(|g| {
-                    g.clone()
-                        .filter(|&e| mask(e))
-                        .map(|e| pt[e] * (1.0 - pt[e]))
-                        .sum::<f64>()
-                        * per_expert
-                        * per_expert
-                })
-                .collect();
+            let (mu, var) =
+                experts::device_moments(&groups, &p, ep_tokens, rho, per_expert, Some(mask));
             expected_max_normal(&mu, &var)
         };
         let Some(tier_of) = &plan.expert_tiers else {
@@ -402,10 +407,7 @@ impl<'a> CostModel<'a> {
     fn busiest_load(layer: &Layer, plan: &Plan, state: &State) -> Result<f64, CostError> {
         let moe = layer.moe.expect("caller checked");
         let p = Self::popularity(layer, state)?;
-        Ok(Self::expert_devices(moe.experts, Self::ep_size(plan))
-            .into_iter()
-            .map(|g| p[g].iter().sum::<f64>())
-            .fold(f64::NEG_INFINITY, f64::max))
+        Ok(experts::busiest(&Self::expert_devices(moe, plan, &p)?, &p))
     }
 
     #[allow(clippy::cast_precision_loss)]
@@ -539,7 +541,6 @@ impl<'a> CostModel<'a> {
             }
             let moe = layer.moe.expect("expert tensor in a MoE layer");
             let ep = Self::ep_size(plan);
-            let local = Self::expert_devices(moe.experts, ep).swap_remove(0);
             #[allow(clippy::cast_precision_loss)]
             let per = t.params as f64
                 * wb
@@ -550,14 +551,15 @@ impl<'a> CostModel<'a> {
                 };
             match &plan.expert_tiers {
                 None => {
+                    let n = f64::from(Self::expert_slots(moe, plan));
                     for (tier, f) in self.fractions(plan, "expert", Some(layer.index)) {
-                        #[allow(clippy::cast_precision_loss)]
-                        let n = local.len() as f64;
                         *used.get_mut(tier.as_str()).expect("validated tier") += n * per * f;
                     }
                 }
                 Some(tiers) => {
-                    for e in local {
+                    let local =
+                        experts::contiguous(moe.experts as usize, ep as usize).swap_remove(0);
+                    for (e, _) in local {
                         *used.get_mut(tiers[e].as_str()).expect("validated tier") += per;
                     }
                 }
@@ -803,21 +805,11 @@ impl<'a> CostModel<'a> {
                 } else {
                     1.0 / f64::from(plan.tp)
                 };
-            let pt: Vec<f64> = p
-                .iter()
-                .map(|&x| touched_probability(x, load.ep_tokens, self.calib.rho))
-                .collect();
-            let groups = Self::expert_devices(moe.experts, ep);
-            let mu: Vec<f64> = groups
-                .iter()
-                .map(|g| pt[g.clone()].iter().sum::<f64>() * per_e)
-                .collect();
-            let var: Vec<f64> = groups
-                .iter()
-                .map(|g| pt[g.clone()].iter().map(|x| x * (1.0 - x)).sum::<f64>() * per_e * per_e)
-                .collect();
+            let groups = Self::expert_devices(moe, plan, &p)?;
+            let (mu, var) =
+                experts::device_moments(&groups, &p, load.ep_tokens, self.calib.rho, per_e, None);
             e_read = expected_max_normal(&mu, &var);
-            e_stored = groups[0].len() as f64 * per_e;
+            e_stored = f64::from(Self::expert_slots(moe, plan)) * per_e;
         }
         let t_comp = self.compute_time(layer, plan, state, &load)?;
         let overhead = if self.mv.m.cost_kind == CostKind::Dataflow {

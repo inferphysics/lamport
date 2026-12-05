@@ -275,7 +275,7 @@ class _Milp:
                 # Margin for the sliver removal in decode().
                 self.add(row, -np.inf, limit * (1 - 1e-6))
 
-    def run(self) -> PlacementResult | None:
+    def build(self) -> tuple[FloatArray, LinearConstraint, FloatArray, Bounds]:
         lo, hi, integ = self.variable_bounds()
         self.layer_rows()
         self.symmetry_rows()
@@ -288,11 +288,24 @@ class _Milp:
         for r, row in enumerate(self.rows):
             for j, v in row.items():
                 a[r, j] = v
+        cons = LinearConstraint(a.tocsr(), np.array(self.rlo), np.array(self.rhi))
+        return cost, cons, integ, Bounds(lo, hi)
+
+    def relaxation(self) -> float | None:
+        """LP relaxation: a lower bound on the layers' and head's time over all placements."""
+        cost, cons, _, bounds = self.build()
+        res = milp(cost, constraints=cons, integrality=np.zeros(self.nvar), bounds=bounds)
+        if res.x is None:
+            return None
+        return float(res.fun) / US + sum(lt.t_const for lt in self.terms)
+
+    def run(self) -> PlacementResult | None:
+        cost, cons, integ, bounds = self.build()
         res = milp(
             cost,
-            constraints=LinearConstraint(a.tocsr(), np.array(self.rlo), np.array(self.rhi)),
+            constraints=cons,
             integrality=integ,
-            bounds=Bounds(lo, hi),
+            bounds=bounds,
             options={"mip_rel_gap": 1e-6, "time_limit": 60.0},
         )
         if res.x is None:
@@ -332,6 +345,12 @@ class _Milp:
             act = fmt_bytes(plan.act_format)
             objective += plan.pp * (alpha + self.max_tokens * cm.model.hidden * act / beta)
         return PlacementResult(placed, step, objective, message)
+
+
+def relaxed_time(cm: CostModel, plan: Plan, state: State, mode: Mode = "hal") -> float | None:
+    """Lower bound on the summed layer and head time of ``plan``'s split over every placement
+    (LP relaxation of the placement MILP); ``None`` if no placement fits even fractionally."""
+    return _Milp(cm, plan, state, mode).relaxation()
 
 
 def solve(cm: CostModel, plan: Plan, state: State, mode: Mode = "hal") -> PlacementResult | None:

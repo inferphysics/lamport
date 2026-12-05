@@ -620,16 +620,14 @@ class CostModel:
 
         costs: list[LayerCost] = []
         engine_ok = True
-        cache: dict[Layer, tuple[LayerCost, bool]] = {}
+        cache: dict[tuple[Layer, object], tuple[LayerCost, bool]] = {}
         stage_times: list[float] = []
         for s, stage in enumerate(by_stage):
             total = 0.0
             for layer in stage:
-                key = (
-                    layer
-                    if layer.index in plan.layer_placement
-                    else dataclasses.replace(layer, index=0)
-                )
+                # Layers with the same structure and the same placement cost the same.
+                lp = plan.layer_placement.get(layer.index)
+                key = (dataclasses.replace(layer, index=0), _freeze(lp))
                 if key not in cache:
                     cache[key] = self._layer_cost(layer, plan, state, hal)
                 c, cold_not_ok = cache[key]
@@ -696,6 +694,13 @@ class CostModel:
             realisable_engine=engine_ok,
             notes=notes,
         )
+
+
+def _freeze(placement: Mapping[str, Mapping[str, float]] | None) -> object:
+    """Hashable form of one layer's placement."""
+    if placement is None:
+        return None
+    return tuple(sorted((c, tuple(sorted(f.items()))) for c, f in placement.items()))
 
 
 def _allreduce(nbytes: float, n: int, alpha: float, beta: float) -> float:

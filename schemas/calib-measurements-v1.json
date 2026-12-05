@@ -1,0 +1,167 @@
+{
+  "$defs": {
+    "BandwidthRun": {
+      "additionalProperties": false,
+      "description": "One bandwidth measurement: bytes read from a tier in some seconds (alone, one device).",
+      "properties": {
+        "bytes": {
+          "description": "Bytes read.",
+          "format": "double",
+          "type": "number"
+        },
+        "seconds": {
+          "description": "Seconds taken.",
+          "format": "double",
+          "type": "number"
+        },
+        "tier": {
+          "description": "Tier name in the machine file.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tier",
+        "bytes",
+        "seconds"
+      ],
+      "type": "object"
+    },
+    "CollectiveRun": {
+      "additionalProperties": false,
+      "description": "One collective at a topology level and message size.",
+      "properties": {
+        "bytes": {
+          "description": "Message bytes per device.",
+          "format": "double",
+          "type": "number"
+        },
+        "level": {
+          "description": "Topology level name.",
+          "type": "string"
+        },
+        "seconds": {
+          "description": "Seconds for one point-to-point transfer of that size.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "level",
+        "bytes",
+        "seconds"
+      ],
+      "type": "object"
+    },
+    "LayerRun": {
+      "additionalProperties": false,
+      "description": "One transformer layer timed at some shape (compute-bound points fit efficiency).",
+      "properties": {
+        "flops": {
+          "description": "FLOPs executed (from the model at that shape).",
+          "format": "double",
+          "type": "number"
+        },
+        "kind": {
+          "description": "`decode`, `prefill` or `attention`.",
+          "type": "string"
+        },
+        "peak_flops_per_s": {
+          "description": "Peak FLOPS of the format used.",
+          "format": "double",
+          "type": "number"
+        },
+        "seconds": {
+          "description": "Seconds taken.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "kind",
+        "flops",
+        "peak_flops_per_s",
+        "seconds"
+      ],
+      "type": "object"
+    },
+    "StepRun": {
+      "additionalProperties": false,
+      "description": "A full decode step at some batch size, and the device time the model predicts for it.",
+      "properties": {
+        "batch": {
+          "description": "Requests in the batch.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "predicted_device_seconds": {
+          "description": "Device time predicted by `lamport` for the same step (without host time), seconds.",
+          "format": "double",
+          "type": "number"
+        },
+        "seconds": {
+          "description": "Measured step time, seconds.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "batch",
+        "seconds",
+        "predicted_device_seconds"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The kit's result file.",
+  "properties": {
+    "bandwidth": {
+      "default": [],
+      "description": "Tier bandwidth runs.",
+      "items": {
+        "$ref": "#/$defs/BandwidthRun"
+      },
+      "type": "array"
+    },
+    "collectives": {
+      "default": [],
+      "description": "Collective sweeps.",
+      "items": {
+        "$ref": "#/$defs/CollectiveRun"
+      },
+      "type": "array"
+    },
+    "environment": {
+      "default": "",
+      "description": "Engine and driver versions, free text.",
+      "type": "string"
+    },
+    "layers": {
+      "default": [],
+      "description": "Layer timing grid.",
+      "items": {
+        "$ref": "#/$defs/LayerRun"
+      },
+      "type": "array"
+    },
+    "machine": {
+      "description": "Machine file name the measurements are for.",
+      "type": "string"
+    },
+    "steps": {
+      "default": [],
+      "description": "Decode steps at several batch sizes.",
+      "items": {
+        "$ref": "#/$defs/StepRun"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "machine"
+  ],
+  "title": "Measurements",
+  "type": "object"
+}

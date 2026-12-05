@@ -32,14 +32,22 @@ def plan(
     mode: Mode = "hal",
     tpot_target_s: float | None = None,
     export: bool = False,
+    calibration: str | Path | None = None,
 ) -> dict[str, Any] | None:
     """Best plan for ``concurrency`` requests at ``context`` tokens; ``None`` if nothing fits.
 
     Returns ``{"ir": plan-v1, "export": plan-export-v1 | None, "search": statistics}``.
+    ``calibration`` is a ``<name>.calib.yaml`` from ``lamport calibrate fit``; its hash is
+    recorded in the plan's provenance.
     """
     m = machine.load(machine_path)
     n = devices or int(m.data["device_count"])
-    cm = _core.CostModel(str(_config_path(model)), str(machine_path))
+    cm = _core.CostModel(
+        str(_config_path(model)),
+        str(machine_path),
+        "{}",
+        None if calibration is None else str(calibration),
+    )
     base = {"weight_format": weight_format, "kv_format": kv_format,
             "compute_format": compute_format}  # fmt: skip
     state = {"contexts": [float(context)] * concurrency}

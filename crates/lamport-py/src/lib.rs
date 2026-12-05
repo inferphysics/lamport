@@ -99,6 +99,26 @@ fn step(
     json(&r)
 }
 
+/// The vendor calibration kit template for a machine (YAML).
+#[pyfunction]
+fn calibrate_kit(machine_path: &str) -> PyResult<String> {
+    let m = Machine::load(machine_path)
+        .map_err(|e| to_py_err(&e))?
+        .machine;
+    Ok(lamport_core::calibrate::kit_template(&m))
+}
+
+/// Fit a calibration from a measurements file; returns `<name>.calib.yaml` text.
+#[pyfunction]
+fn calibrate_fit(measurements_path: &str) -> PyResult<String> {
+    let text = std::fs::read_to_string(measurements_path)
+        .map_err(|e| PyOSError::new_err(e.to_string()))?;
+    let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
+    let m = lamport_core::calibrate::parse_measurements(&text).map_err(|e| bad(&e))?;
+    let c = lamport_core::calibrate::fit(&m).map_err(|e| bad(&e))?;
+    lamport_core::calibrate::to_yaml(&c).map_err(|e| bad(&e))
+}
+
 /// A cost model loaded once and evaluated many times (simulators, searches).
 #[pyclass(name = "CostModel", module = "lamport._core", frozen)]
 struct PyCostModel {
@@ -108,13 +128,28 @@ struct PyCostModel {
     machine_sha256: String,
     model_name: String,
     config_sha256: String,
+    calibration: String,
+}
+
+fn hex_sha256(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let digest = <sha2::Sha256 as sha2::Digest>::digest(bytes);
+    digest.iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
 }
 
 #[pymethods]
 impl PyCostModel {
     #[new]
-    #[pyo3(signature = (config_path, machine_path, calib_json = "{}"))]
-    fn new(config_path: &str, machine_path: &str, calib_json: &str) -> PyResult<Self> {
+    #[pyo3(signature = (config_path, machine_path, calib_json = "{}", calibration_path = None))]
+    fn new(
+        config_path: &str,
+        machine_path: &str,
+        calib_json: &str,
+        calibration_path: Option<&str>,
+    ) -> PyResult<Self> {
         let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
         let spec = ModelSpec::from_hf_config_path(config_path).map_err(|e| bad(&e))?;
         let loaded = Machine::load(machine_path).map_err(|e| to_py_err(&e))?;
@@ -126,10 +161,32 @@ impl PyCostModel {
                 errs.join("; ")
             )));
         }
-        let calib: Calib = serde_json::from_str(calib_json).map_err(|e| bad(&e))?;
+        let mut calib: Calib = serde_json::from_str(calib_json).map_err(|e| bad(&e))?;
+        let mut machine = loaded.machine;
+        let mut calibration = "uncalibrated".to_owned();
+        if let Some(path) = calibration_path {
+            let bytes = std::fs::read(path).map_err(|e| PyOSError::new_err(e.to_string()))?;
+            let text = std::str::from_utf8(&bytes).map_err(|e| bad(&e))?;
+            let c: lamport_core::calibrate::Calibration =
+                serde_saphyr::from_str(text).map_err(|e| bad(&e))?;
+            if c.machine != machine.name {
+                return Err(PyValueError::new_err(format!(
+                    "calibration is for {:?}, machine is {:?}",
+                    c.machine, machine.name
+                )));
+            }
+            let (m2, c2) = lamport_core::calibrate::apply(&machine, &c).map_err(|e| bad(&e))?;
+            machine = m2;
+            calib = Calib {
+                reserve_fraction: calib.reserve_fraction,
+                ..c2
+            };
+            calibration = hex_sha256(&bytes);
+        }
         Ok(Self {
+            calibration,
             inv: Inventory::from_spec(&spec),
-            machine: loaded.machine,
+            machine,
             calib,
             machine_sha256: loaded.sha256,
             model_name: spec.name.clone(),
@@ -214,7 +271,7 @@ impl PyCostModel {
     /// Plan: search the split space, place optimally, and return the plan IR (and, if asked,
     /// the vendor-neutral export) as JSON `{"ir", "export"?, "search"}`; `None` if nothing fits.
     #[pyo3(signature = (base_plan_json, state_json, devices, groups = vec![1], mode = "hal",
-                        tpot_target_s = None, with_export = false, calibration = "uncalibrated"))]
+                        tpot_target_s = None, with_export = false))]
     #[allow(clippy::too_many_arguments)]
     fn plan(
         &self,
@@ -225,7 +282,6 @@ impl PyCostModel {
         mode: &str,
         tpot_target_s: Option<f64>,
         with_export: bool,
-        calibration: &str,
     ) -> PyResult<Option<String>> {
         use lamport_core::plan::{PlanExport, PlanIr, Provenance, Workload};
         let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
@@ -267,7 +323,7 @@ impl PyCostModel {
             machine_sha256: self.machine_sha256.clone(),
             model: self.model_name.clone(),
             config_sha256: self.config_sha256.clone(),
-            calibration: calibration.to_owned(),
+            calibration: self.calibration.clone(),
             engine: None,
             workload: Workload {
                 concurrency: u32::try_from(n).unwrap_or(u32::MAX),
@@ -319,5 +375,7 @@ fn core_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(model_spec, m)?)?;
     m.add_function(wrap_pyfunction!(step, m)?)?;
     m.add_class::<PyCostModel>()?;
+    m.add_function(wrap_pyfunction!(calibrate_kit, m)?)?;
+    m.add_function(wrap_pyfunction!(calibrate_fit, m)?)?;
     Ok(())
 }

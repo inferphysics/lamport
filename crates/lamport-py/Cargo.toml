@@ -17,6 +17,8 @@ lamport-core = { path = "../lamport-core" }
 pyo3.workspace = true
 serde_json.workspace = true
 serde.workspace = true
+serde-saphyr.workspace = true
+sha2.workspace = true
 
 [lints]
 workspace = true

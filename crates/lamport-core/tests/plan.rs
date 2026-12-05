@@ -124,9 +124,29 @@ fn ir_compresses_groups_and_export_matches_capacity() {
 
 #[test]
 fn schemas_are_up_to_date() {
+    let to_json = |root: schemars::Schema| serde_json::to_value(root).unwrap();
+    let settings = schemars::generate::SchemaSettings::draft2020_12();
     for (file, schema) in [
         ("schemas/plan-v1.json", PlanIr::json_schema()),
         ("schemas/plan-export-v1.json", PlanExport::json_schema()),
+        (
+            "schemas/calib-measurements-v1.json",
+            to_json(
+                settings
+                    .clone()
+                    .into_generator()
+                    .into_root_schema_for::<lamport_core::calibrate::Measurements>(),
+            ),
+        ),
+        (
+            "schemas/calib-v1.json",
+            to_json(
+                settings
+                    .clone()
+                    .into_generator()
+                    .into_root_schema_for::<lamport_core::calibrate::Calibration>(),
+            ),
+        ),
     ] {
         let path = root().join(file);
         let generated = serde_json::to_string_pretty(&schema).unwrap() + "\n";

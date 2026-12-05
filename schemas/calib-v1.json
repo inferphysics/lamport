@@ -1,0 +1,130 @@
+{
+  "$defs": {
+    "Fitted": {
+      "description": "A fitted value with its 95% confidence interval and the number of points behind it.",
+      "properties": {
+        "hi": {
+          "description": "Upper end of the 95% interval.",
+          "format": "double",
+          "type": "number"
+        },
+        "lo": {
+          "description": "Lower end of the 95% interval.",
+          "format": "double",
+          "type": "number"
+        },
+        "n": {
+          "description": "Data points.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "value": {
+          "description": "Estimate.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "value",
+        "lo",
+        "hi",
+        "n"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The calibration file (`<name>.calib.yaml`).",
+  "properties": {
+    "alpha_s": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Fitted"
+      },
+      "description": "Latency per topology level, seconds.",
+      "type": "object"
+    },
+    "beta_bytes_per_s": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Fitted"
+      },
+      "description": "Bandwidth per topology level, bytes/s.",
+      "type": "object"
+    },
+    "c0_s": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Fitted"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Host time per step: intercept and per-request slope, seconds."
+    },
+    "c1_s": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Fitted"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "See `c0_s`."
+    },
+    "data_sha256": {
+      "description": "SHA-256 of the measurements (canonical JSON).",
+      "type": "string"
+    },
+    "efficiency": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Fitted"
+      },
+      "description": "Compute efficiency per kind.",
+      "type": "object"
+    },
+    "environment": {
+      "description": "Engine and driver versions.",
+      "type": "string"
+    },
+    "machine": {
+      "description": "Machine file name.",
+      "type": "string"
+    },
+    "overhead_layer_s": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Fitted"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Per-layer overhead, seconds."
+    },
+    "schema": {
+      "description": "Always `calib-v1`.",
+      "type": "string"
+    },
+    "tier_read_bytes_per_s": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Fitted"
+      },
+      "description": "Read bandwidth per tier, bytes/s.",
+      "type": "object"
+    }
+  },
+  "required": [
+    "schema",
+    "machine",
+    "data_sha256",
+    "environment",
+    "tier_read_bytes_per_s",
+    "efficiency",
+    "alpha_s",
+    "beta_bytes_per_s"
+  ],
+  "title": "Calibration",
+  "type": "object"
+}

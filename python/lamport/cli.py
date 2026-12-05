@@ -8,7 +8,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from lamport import __version__, machine, planner
+from lamport import __version__, _core, machine, planner
 
 
 def _check(args: argparse.Namespace) -> int:
@@ -44,6 +44,7 @@ def _plan(args: argparse.Namespace) -> int:
         mode=args.mode,
         tpot_target_s=args.tpot_target_ms / 1e3 if args.tpot_target_ms else None,
         export=args.export is not None,
+        calibration=args.calibration,
     )
     if result is None:
         print("no feasible plan: the model and KV do not fit this machine", file=sys.stderr)
@@ -65,6 +66,19 @@ def _plan(args: argparse.Namespace) -> int:
     if args.export:
         Path(args.export).write_text(json.dumps(result["export"], indent=2), encoding="utf-8")
         print(f"wrote {args.export}")
+    return 0
+
+
+def _calibrate(args: argparse.Namespace) -> int:
+    if args.action == "kit":
+        text = _core.calibrate_kit(args.path)
+    else:
+        text = _core.calibrate_fit(args.path)
+    if args.output:
+        Path(args.output).write_text(text, encoding="utf-8")
+        print(f"wrote {args.output}")
+    else:
+        print(text, end="")
     return 0
 
 
@@ -97,7 +111,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--tpot-target-ms", type=float)
     p.add_argument("-o", "--output", default="plan.json")
     p.add_argument("--export", help="also write the vendor-neutral export here")
+    p.add_argument("--calibration", help="<name>.calib.yaml from 'lamport calibrate fit'")
     p.set_defaults(func=_plan)
+
+    p = sub.add_parser(
+        "calibrate", help="vendor calibration kit: 'kit MACHINE' or 'fit MEASUREMENTS'"
+    )
+    p.add_argument("action", choices=["kit", "fit"])
+    p.add_argument("path", help="machine file (kit) or filled-in measurements (fit)")
+    p.add_argument("-o", "--output", help="write here instead of stdout")
+    p.set_defaults(func=_calibrate)
 
     p = sub.add_parser("schema", help="print the machine file JSON Schema")
     p.set_defaults(func=_schema)

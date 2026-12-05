@@ -12,7 +12,7 @@ repository = "https://github.com/inferphysics/lamport"
 [workspace.dependencies]
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-serde-saphyr = { version = "2.2.0", default-features = false, features = ["deserialize"] }
+serde-saphyr = { version = "2.2.0", default-features = false, features = ["deserialize", "serialize"] }
 schemars = "1.2.3"
 thiserror = "2.0.21"
 sha2 = "0.11.3"

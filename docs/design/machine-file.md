@@ -135,7 +135,12 @@ A list of measurements a vendor runs on their own hardware, privately, to fill `
 | Shape buckets compiled, and the padding behaviour | `shape_buckets` |
 | Model switch time (if multi-model) | `reconfig_ns`, load rate |
 
-- `lamport calibrate --kit` prints this list as a script template, and fits the calibration from the result files.
+- **Implemented (v0.1):**
+  - `lamport calibrate kit MACHINE` prints the measurement template, with the machine's tiers and topology levels filled in.
+  - `lamport calibrate fit MEASUREMENTS -o <name>.calib.yaml` fits it. Each value carries a 95% interval, and the file records the data hash.
+  - `lamport plan --calibration <name>.calib.yaml` plans on the calibrated machine and records the calibration's hash in the plan.
+  - Schemas: `schemas/calib-measurements-v1.json` and `schemas/calib-v1.json`.
+  - Contention under concurrent copies, `conv_rate`, shape buckets and model-switch time are not fitted yet.
 - The vendor keeps the calibration file private (A11).
 
 ## 6. Where files live

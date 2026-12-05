@@ -1,0 +1,55 @@
+# DGX H100-style node: 8 H100 SXM5 on NVSwitch (headroom M6).
+schema: machine-v1
+name: h100x8-nvlink
+description: "8x H100 SXM5 80GB, NVLink 4 through NVSwitch, DGX-style host"
+cost_kind: layerwise
+device_count: 8
+device:
+  paths:
+    - id: hbm
+      read_bytes_per_s: 3.35TB/s
+      latency_ns: 600
+      source: {ref: "NVIDIA H100 datasheet; latency assumed", confidence: vendor_doc}
+    - id: pcie
+      read_bytes_per_s: 50GB/s
+      write_bytes_per_s: 50GB/s
+      duplex: full
+      latency_ns: 1000
+      via: [host_dram]
+      source: {ref: "PCIe Gen5 x16, 64 GB/s per direction theoretical; ~50 GB/s achieved assumed until measured", confidence: assumed}
+  tiers:
+    - name: hbm
+      kind: hbm
+      path: hbm
+      capacity_bytes: 80GB
+      kv_page_tokens: 16
+      kv_formats: [bf16, fp8]
+      uses: [weights, kv, scratch]
+      source: {ref: "NVIDIA H100 datasheet", confidence: vendor_doc}
+    - name: host
+      kind: host
+      path: pcie
+      capacity_bytes: 250GB
+      kv_formats: [bf16, fp8]
+      uses: [weights, kv]
+      source: {ref: "DGX H100: 2 TB DDR5 shared by 8 GPUs (user guide)", confidence: vendor_doc}
+  compute:
+    peak_flops_per_s: {bf16: 989.5e12, fp16: 989.5e12, fp8: 1979e12}
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+    source: {ref: "NVIDIA H100 datasheet (sparse / 2). Efficiencies are defaults until calibrated", confidence: vendor_doc}
+topology:
+  - level: node
+    devices: 8
+    bytes_per_s: 450GB/s
+    hop_ns: 2000
+    source: {ref: "NVLink 4: 900 GB/s bidirectional = 450 GB/s per direction (H100 whitepaper); hop latency assumed", confidence: vendor_doc}
+shared_nodes:
+  - id: host_dram
+    bytes_per_s: 614.4GB/s
+    devices: all
+    source: {ref: "2x Xeon 8480C, 16 channels DDR5-4800, theoretical", confidence: vendor_doc}
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+vendor_rules:
+  - {rule: "vLLM tensor parallel = 8, KV in GPU memory (common practice)", source: "vLLM documentation and common deployments"}

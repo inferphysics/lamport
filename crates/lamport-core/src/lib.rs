@@ -1,0 +1,13 @@
+//! Lamport core: machine model, cost model, planner and sizing for LLM inference.
+//!
+//! The cost model is specified in `docs/design/cost-model.md`; the machine file format in
+//! `docs/design/machine-file.md`. This crate is the production implementation; the NumPy
+//! reference model in `python/lamport/reference/` is the test oracle, and the two must agree on
+//! the golden vectors.
+
+pub mod machine;
+pub mod provenance;
+pub mod units;
+
+/// Crate version, recorded in every result's provenance (N13).
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

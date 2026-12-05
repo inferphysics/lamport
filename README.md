@@ -14,3 +14,15 @@ Status: design phase. Start with:
 - [docs/engineering-principles.md](docs/engineering-principles.md)
 
 License: Apache 2.0.
+
+## Development
+
+Requirements: Rust (stable, ≥ 1.89) and [uv](https://docs.astral.sh/uv/).
+
+```sh
+uv sync                                  # Python environment and dev tools
+uv run maturin develop --uv              # build the Rust core into the environment
+cargo test --workspace                   # Rust tests
+uv run pytest                            # Python tests, including Rust/reference parity
+uv run lamport check machines/*.yaml     # validate the public machine files
+```

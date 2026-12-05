@@ -1,6 +1,6 @@
 # Machine file format and calibration storage
 
-Version 2, 2026-12-05. Fixes review finding F24 (contradiction 8) and the cost-model path model (F8). A JSON Schema (`schemas/machine-v1.json`) is generated from this. `architecture.md` refers here and doesn't repeat the format.
+Version 3, 2026-12-05 (v2 plus the implementation details settled in v0.1: `device_count`, the structured `vendor_totals`, time suffixes, strict fields). Fixes review finding F24 (contradiction 8) and the cost-model path model (F8). A JSON Schema (`schemas/machine-v1.json`) is generated from this. `architecture.md` refers here and doesn't repeat the format.
 
 ## 1. Rules
 - YAML, one machine per file, `schema: machine-v1`.
@@ -8,8 +8,11 @@ Version 2, 2026-12-05. Fixes review finding F24 (contradiction 8) and the cost-m
   - The key names the base unit: `_bytes`, `_bytes_per_s`, `_ns`, `_flops_per_s`.
   - A value is either a plain number in that unit, or a string with an **exact** unit suffix:
     - binary units are powers of two: `KiB`, `MiB`, `GiB`, `TiB`;
-    - decimal units are powers of ten: `kB`, `MB`, `GB`, `TB`, and `GB/s`, `TB/s`.
-  - Any other suffix is rejected, so nothing is guessed.
+    - decimal units are powers of ten: `kB`, `MB`, `GB`, `TB`, and `kB/s` … `TB/s` (plus `KiB/s` … `GiB/s`);
+    - durations: `ns`, `us`, `ms`, `s`;
+    - `_flops_per_s` values are plain numbers only (`638e12`).
+  - Any other suffix is rejected, so nothing is guessed. Values must be finite and ≥ 0.
+- **Strict parsing:** unknown fields, duplicate keys, YAML anchors/aliases and custom tags are rejected; input is capped at 1 MiB (`security.md`). A new field means a new schema version.
 - Every number may carry a **source and confidence**: `measured`, `vendor_doc`, `vendor_claim`, `paper`, `assumed`. Reports show the weakest confidence that influenced a result.
 - A machine = devices of one type + topology. Mixed-device machines are out of scope for v0.x.
 
@@ -29,12 +32,12 @@ Version 2, 2026-12-05. Fixes review finding F24 (contradiction 8) and the cost-m
 schema: machine-v1
 name: corsair-2card-bridged              # 2 cards bridged all-to-all (16 chiplets)
 cost_kind: in_memory_compute             # layerwise | dataflow | in_memory_compute (cost-model.md §4)
+device_count: 16                         # must equal the product of the topology counts
 vendor_totals:                           # per card, from Hot Chips 2025
-  per: card
-  sram_bytes: 2GB
-  sram_read_bytes_per_s: 150TB/s
-  lpddr_bytes: 256GB
-  lpddr_read_bytes_per_s: 400GB/s
+  per: card                              # `device`, a topology level, or `machine`
+  tiers:                                 # keyed by tier name
+    sram:  {capacity_bytes: 2GB,   read_bytes_per_s: 150TB/s}
+    lpddr: {capacity_bytes: 256GB, read_bytes_per_s: 400GB/s}
   peak_flops_per_s: {mxint8: 2.4e15, mxint4: 9.6e15}
   source: {ref: "Hot Chips 2025 d-Matrix slides", confidence: vendor_doc}
 device:                                  # one chiplet
@@ -77,7 +80,7 @@ capabilities:                            # HAL describe() overrides
 vendor_rules:                            # baseline B1, each with its source
   - {rule: "tp inside card, pp across cards", source: "d-Matrix Aviator docs"}
 ```
-The link bandwidths per level are placeholders to confirm from the vendor (confidence `assumed` until then).
+The figures shown here are illustrative; the maintained files are in `machines/` with a source on every figure. There, the D2D (128 GB/s, 115 ns) and DMX Bridge (512 GB/s per bridge, 400 ns) figures come from the Hot Chips 2025 slides; the package-to-package link on a card is still `assumed`.
 
 **GPU host** (shared nodes in use):
 ```yaml

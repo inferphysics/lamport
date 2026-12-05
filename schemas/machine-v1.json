@@ -1,0 +1,991 @@
+{
+  "$defs": {
+    "AccessPath": {
+      "additionalProperties": false,
+      "description": "A path that one or more tiers are read through.",
+      "properties": {
+        "duplex": {
+          "$ref": "#/$defs/Duplex",
+          "default": "half",
+          "description": "Duplex mode."
+        },
+        "id": {
+          "description": "Identifier referenced by tiers.",
+          "type": "string"
+        },
+        "latency_ns": {
+          "$ref": "#/$defs/Nanos",
+          "default": 0.0,
+          "description": "Latency of one dependent access."
+        },
+        "read_bytes_per_s": {
+          "$ref": "#/$defs/BytesPerS",
+          "description": "Read bandwidth (into the device)."
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Source"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Source of these figures."
+        },
+        "via": {
+          "default": [],
+          "description": "Shared nodes this path passes through, by id.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "write_bytes_per_s": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BytesPerS"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Write bandwidth (out of the device); defaults to the read bandwidth."
+        }
+      },
+      "required": [
+        "id",
+        "read_bytes_per_s"
+      ],
+      "type": "object"
+    },
+    "AllTag": {
+      "description": "The literal `all`.",
+      "oneOf": [
+        {
+          "const": "all",
+          "description": "All devices.",
+          "type": "string"
+        }
+      ]
+    },
+    "Bytes": {
+      "description": "A quantity in bytes: a number >= 0 in the base unit, or a string with an exact unit suffix.",
+      "oneOf": [
+        {
+          "minimum": 0,
+          "type": "number"
+        },
+        {
+          "pattern": "^[0-9]+(\\.[0-9]+)?([eE][+-]?[0-9]+)? ?(B|KiB|MiB|GiB|TiB|kB|MB|GB|TB)$",
+          "type": "string"
+        }
+      ]
+    },
+    "BytesPerS": {
+      "description": "A quantity in bytes/s: a number >= 0 in the base unit, or a string with an exact unit suffix.",
+      "oneOf": [
+        {
+          "minimum": 0,
+          "type": "number"
+        },
+        {
+          "pattern": "^[0-9]+(\\.[0-9]+)?([eE][+-]?[0-9]+)? ?(B\\/s|kB\\/s|MB\\/s|GB\\/s|TB\\/s|KiB\\/s|MiB\\/s|GiB\\/s)$",
+          "type": "string"
+        }
+      ]
+    },
+    "Capabilities": {
+      "additionalProperties": false,
+      "description": "What the target can realise.",
+      "properties": {
+        "decode_from_host": {
+          "default": false,
+          "description": "Whether decode can read weights or KV directly from host memory.",
+          "type": "boolean"
+        },
+        "hal_level": {
+          "default": 0,
+          "description": "Highest HAL level implemented (0, 1 or 2).",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "move_windows": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MoveWindows"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Static move windows."
+        },
+        "shape_buckets": {
+          "description": "Compiled shapes; states are padded up to these.",
+          "items": {
+            "$ref": "#/$defs/ShapeBucket"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Compute": {
+      "additionalProperties": false,
+      "description": "Compute of one device.",
+      "properties": {
+        "efficiency": {
+          "$ref": "#/$defs/Efficiency",
+          "description": "Default efficiencies."
+        },
+        "peak_flops_per_s": {
+          "additionalProperties": {
+            "$ref": "#/$defs/FlopsPerS"
+          },
+          "description": "Dense peak per number format (no structured sparsity).",
+          "type": "object"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Source"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Source of these figures."
+        }
+      },
+      "required": [
+        "peak_flops_per_s",
+        "efficiency"
+      ],
+      "type": "object"
+    },
+    "Confidence": {
+      "description": "How much a figure can be trusted. Ordered from weakest to strongest, so `min()` over a set of\nfigures gives the weakest one that influenced a result.",
+      "oneOf": [
+        {
+          "const": "assumed",
+          "description": "Assumed by us; a what-if.",
+          "type": "string"
+        },
+        {
+          "const": "vendor_claim",
+          "description": "A vendor marketing or press claim.",
+          "type": "string"
+        },
+        {
+          "const": "paper",
+          "description": "A peer-reviewed or arXiv paper (may itself be modelled, see the reference).",
+          "type": "string"
+        },
+        {
+          "const": "vendor_doc",
+          "description": "Vendor documentation or conference slides.",
+          "type": "string"
+        },
+        {
+          "const": "measured",
+          "description": "Measured on the hardware (e.g. by `lamport describe --local` or the calibration kit).",
+          "type": "string"
+        }
+      ]
+    },
+    "CostKind": {
+      "description": "Which step model the cost model uses (`cost-model.md` §4).",
+      "oneOf": [
+        {
+          "const": "layerwise",
+          "description": "Layers run one after another on each device (GPUs, most accelerators).",
+          "type": "string"
+        },
+        {
+          "const": "dataflow",
+          "description": "Layers mapped to on-chip stages that run concurrently (SN40L-style).",
+          "type": "string"
+        },
+        {
+          "const": "in_memory_compute",
+          "description": "Weights resident in compute memory have no read cost (Corsair-style).",
+          "type": "string"
+        }
+      ]
+    },
+    "Device": {
+      "additionalProperties": false,
+      "description": "One device.",
+      "properties": {
+        "compute": {
+          "$ref": "#/$defs/Compute",
+          "description": "Compute."
+        },
+        "paths": {
+          "description": "Access paths. Tiers on one path share its bandwidth; different paths run in parallel.",
+          "items": {
+            "$ref": "#/$defs/AccessPath"
+          },
+          "type": "array"
+        },
+        "reconfig_ns": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Nanos"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Dataflow reconfiguration time between graphs (`cost_kind: dataflow`)."
+        },
+        "tiers": {
+          "description": "Memory tiers, fastest first.",
+          "items": {
+            "$ref": "#/$defs/Tier"
+          },
+          "type": "array"
+        },
+        "weights_bound_to_compute": {
+          "default": false,
+          "description": "Weights in compute memory are bound to compute (no read cost), as on Corsair.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "paths",
+        "tiers",
+        "compute"
+      ],
+      "type": "object"
+    },
+    "DeviceSet": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AllTag",
+          "description": "All devices (written `all`)."
+        },
+        {
+          "description": "Listed device indices.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "A set of device indices."
+    },
+    "Duplex": {
+      "description": "Link duplex mode.",
+      "oneOf": [
+        {
+          "const": "half",
+          "description": "Reads and writes share one budget.",
+          "type": "string"
+        },
+        {
+          "const": "full",
+          "description": "Separate read and write budgets.",
+          "type": "string"
+        }
+      ]
+    },
+    "Efficiency": {
+      "additionalProperties": false,
+      "description": "Per-kind efficiencies, fraction of peak in (0, 1]. Calibration overrides these defaults.",
+      "properties": {
+        "attention": {
+          "description": "Attention.",
+          "format": "double",
+          "type": "number"
+        },
+        "decode": {
+          "description": "Decode GEMMs.",
+          "format": "double",
+          "type": "number"
+        },
+        "prefill": {
+          "description": "Prefill GEMMs.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "decode",
+        "prefill",
+        "attention"
+      ],
+      "type": "object"
+    },
+    "FlopsPerS": {
+      "description": "A quantity in flops/s. A plain number >= 0.",
+      "minimum": 0,
+      "type": "number"
+    },
+    "MoveWindows": {
+      "additionalProperties": false,
+      "description": "Static move windows: moves start only at multiples of the period.",
+      "properties": {
+        "period_ns": {
+          "$ref": "#/$defs/Nanos",
+          "description": "Window period."
+        }
+      },
+      "required": [
+        "period_ns"
+      ],
+      "type": "object"
+    },
+    "Nanos": {
+      "description": "A quantity in ns: a number >= 0 in the base unit, or a string with an exact unit suffix.",
+      "oneOf": [
+        {
+          "minimum": 0,
+          "type": "number"
+        },
+        {
+          "pattern": "^[0-9]+(\\.[0-9]+)?([eE][+-]?[0-9]+)? ?(ns|us|ms|s)$",
+          "type": "string"
+        }
+      ]
+    },
+    "NumFormat": {
+      "description": "Number formats for weights, KV and compute.",
+      "oneOf": [
+        {
+          "const": "fp32",
+          "description": "IEEE float32.",
+          "type": "string"
+        },
+        {
+          "const": "tf32",
+          "description": "TensorFloat-32.",
+          "type": "string"
+        },
+        {
+          "const": "bf16",
+          "description": "bfloat16.",
+          "type": "string"
+        },
+        {
+          "const": "fp16",
+          "description": "IEEE float16.",
+          "type": "string"
+        },
+        {
+          "const": "fp8",
+          "description": "8-bit float (E4M3/E5M2).",
+          "type": "string"
+        },
+        {
+          "const": "fp4",
+          "description": "4-bit float.",
+          "type": "string"
+        },
+        {
+          "const": "int8",
+          "description": "8-bit integer.",
+          "type": "string"
+        },
+        {
+          "const": "int4",
+          "description": "4-bit integer.",
+          "type": "string"
+        },
+        {
+          "const": "mxint8",
+          "description": "Block-scaled 8-bit integer (OCP MX).",
+          "type": "string"
+        },
+        {
+          "const": "mxint4",
+          "description": "Block-scaled 4-bit integer (OCP MX).",
+          "type": "string"
+        },
+        {
+          "const": "mxfp8",
+          "description": "Block-scaled 8-bit float (OCP MX).",
+          "type": "string"
+        },
+        {
+          "const": "mxfp4",
+          "description": "Block-scaled 4-bit float (OCP MX).",
+          "type": "string"
+        },
+        {
+          "const": "nvfp4",
+          "description": "NVIDIA block-scaled 4-bit float.",
+          "type": "string"
+        }
+      ]
+    },
+    "SchemaTag": {
+      "description": "Schema tag; only `machine-v1` is accepted.",
+      "oneOf": [
+        {
+          "const": "machine-v1",
+          "description": "Version 1.",
+          "type": "string"
+        }
+      ]
+    },
+    "ShapeBucket": {
+      "additionalProperties": false,
+      "description": "A compiled batch × sequence shape.",
+      "properties": {
+        "batch": {
+          "description": "Batch size.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "seq": {
+          "description": "Sequence length.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "batch",
+        "seq"
+      ],
+      "type": "object"
+    },
+    "SharedNode": {
+      "additionalProperties": false,
+      "description": "A node that caps the combined traffic of the devices using it.",
+      "properties": {
+        "bytes_per_s": {
+          "$ref": "#/$defs/BytesPerS",
+          "description": "Total bandwidth."
+        },
+        "devices": {
+          "$ref": "#/$defs/DeviceSet",
+          "description": "Devices behind it."
+        },
+        "id": {
+          "description": "Identifier referenced by paths' `via`.",
+          "type": "string"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Source"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Source of these figures."
+        }
+      },
+      "required": [
+        "id",
+        "bytes_per_s",
+        "devices"
+      ],
+      "type": "object"
+    },
+    "SharedStore": {
+      "additionalProperties": false,
+      "description": "A remote KV store (e.g. a Mooncake or LMCache server).",
+      "properties": {
+        "capacity_bytes": {
+          "$ref": "#/$defs/Bytes",
+          "description": "Capacity."
+        },
+        "id": {
+          "description": "Identifier.",
+          "type": "string"
+        },
+        "latency_ns": {
+          "$ref": "#/$defs/Nanos",
+          "default": 0.0,
+          "description": "Access latency."
+        },
+        "read_bytes_per_s": {
+          "$ref": "#/$defs/BytesPerS",
+          "description": "Read bandwidth per device."
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Source"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Source of these figures."
+        },
+        "via": {
+          "default": [],
+          "description": "Shared nodes on the way.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "write_bytes_per_s": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BytesPerS"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Write bandwidth per device; defaults to the read bandwidth."
+        }
+      },
+      "required": [
+        "id",
+        "capacity_bytes",
+        "read_bytes_per_s"
+      ],
+      "type": "object"
+    },
+    "Source": {
+      "additionalProperties": false,
+      "description": "The source of a figure.",
+      "properties": {
+        "confidence": {
+          "$ref": "#/$defs/Confidence",
+          "description": "Trust level."
+        },
+        "ref": {
+          "description": "Citation: document, page or URL, plus any caveat.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref",
+        "confidence"
+      ],
+      "type": "object"
+    },
+    "Tier": {
+      "additionalProperties": false,
+      "description": "A memory tier of one device.",
+      "properties": {
+        "capacity_bytes": {
+          "$ref": "#/$defs/Bytes",
+          "description": "Usable capacity per device."
+        },
+        "kind": {
+          "$ref": "#/$defs/TierKind",
+          "description": "Memory technology."
+        },
+        "kv_formats": {
+          "default": [],
+          "description": "KV formats this tier can store.",
+          "items": {
+            "$ref": "#/$defs/NumFormat"
+          },
+          "type": "array"
+        },
+        "kv_page_tokens": {
+          "description": "KV page size in tokens, if the tier pages KV.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "min_move_bytes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bytes"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Smallest efficient transfer."
+        },
+        "name": {
+          "description": "Unique name.",
+          "type": "string"
+        },
+        "page_bytes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bytes"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Allocation page size."
+        },
+        "path": {
+          "description": "Access path id.",
+          "type": "string"
+        },
+        "read_bytes_per_s": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BytesPerS"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Own read-bandwidth cap, if lower than the path's (e.g. NVMe behind PCIe)."
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Source"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Source of these figures."
+        },
+        "uses": {
+          "description": "What the tier may hold; non-empty.",
+          "items": {
+            "$ref": "#/$defs/Use"
+          },
+          "type": "array"
+        },
+        "write_bytes_per_s": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BytesPerS"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Own write-bandwidth cap."
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "path",
+        "capacity_bytes",
+        "uses"
+      ],
+      "type": "object"
+    },
+    "TierKind": {
+      "description": "Memory technology of a tier.",
+      "oneOf": [
+        {
+          "const": "sram",
+          "description": "On-chip SRAM.",
+          "type": "string"
+        },
+        {
+          "const": "hbm",
+          "description": "High-bandwidth memory.",
+          "type": "string"
+        },
+        {
+          "const": "gddr",
+          "description": "GDDR.",
+          "type": "string"
+        },
+        {
+          "const": "lpddr",
+          "description": "LPDDR.",
+          "type": "string"
+        },
+        {
+          "const": "ddr",
+          "description": "DDR attached to the accelerator.",
+          "type": "string"
+        },
+        {
+          "const": "stacked_dram",
+          "description": "Stacked DRAM bonded to the die.",
+          "type": "string"
+        },
+        {
+          "const": "host",
+          "description": "Host memory.",
+          "type": "string"
+        },
+        {
+          "const": "nvme",
+          "description": "Local NVMe.",
+          "type": "string"
+        },
+        {
+          "const": "remote_store",
+          "description": "A remote store over the network.",
+          "type": "string"
+        }
+      ]
+    },
+    "TierTotals": {
+      "additionalProperties": false,
+      "description": "Totals for one tier.",
+      "properties": {
+        "capacity_bytes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bytes"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Total capacity."
+        },
+        "read_bytes_per_s": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BytesPerS"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Total read bandwidth."
+        }
+      },
+      "type": "object"
+    },
+    "TopologyLevel": {
+      "additionalProperties": false,
+      "description": "One interconnect level.",
+      "properties": {
+        "bytes_per_s": {
+          "$ref": "#/$defs/BytesPerS",
+          "description": "Bandwidth per device at this level, per direction."
+        },
+        "devices": {
+          "description": "Units of the level below grouped into one unit of this level.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hop_ns": {
+          "$ref": "#/$defs/Nanos",
+          "description": "Latency of one hop."
+        },
+        "level": {
+          "description": "Level name (e.g. `package`, `card`, `node`).",
+          "type": "string"
+        },
+        "shared": {
+          "default": false,
+          "description": "Whether the level's bandwidth is shared by all devices crossing it (e.g. one bridge).",
+          "type": "boolean"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Source"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Source of these figures."
+        }
+      },
+      "required": [
+        "level",
+        "devices",
+        "bytes_per_s",
+        "hop_ns"
+      ],
+      "type": "object"
+    },
+    "Use": {
+      "description": "What a tier may hold.",
+      "oneOf": [
+        {
+          "const": "weights",
+          "description": "Model weights.",
+          "type": "string"
+        },
+        {
+          "const": "kv",
+          "description": "KV cache.",
+          "type": "string"
+        },
+        {
+          "const": "scratch",
+          "description": "Activations and workspace.",
+          "type": "string"
+        }
+      ]
+    },
+    "VendorRule": {
+      "additionalProperties": false,
+      "description": "A vendor's own placement or split rule (baseline B1).",
+      "properties": {
+        "rule": {
+          "description": "The rule in words, and in machine-readable form where the baseline needs it.",
+          "type": "string"
+        },
+        "source": {
+          "description": "Where it comes from.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rule",
+        "source"
+      ],
+      "type": "object"
+    },
+    "VendorTotals": {
+      "additionalProperties": false,
+      "description": "Vendor-published totals per some topology unit (e.g. per card).",
+      "properties": {
+        "peak_flops_per_s": {
+          "additionalProperties": {
+            "$ref": "#/$defs/FlopsPerS"
+          },
+          "default": {},
+          "description": "Peak compute per number format.",
+          "type": "object"
+        },
+        "per": {
+          "description": "Topology level the totals are for (`device`, a level name, or `machine`).",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/Source",
+          "description": "Where the totals come from."
+        },
+        "tiers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/TierTotals"
+          },
+          "default": {},
+          "description": "Per tier name.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "per",
+        "source"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A machine: devices of one type, and their topology.",
+  "properties": {
+    "capabilities": {
+      "$ref": "#/$defs/Capabilities",
+      "default": {
+        "decode_from_host": false,
+        "hal_level": 0
+      },
+      "description": "What the target can realise (HAL `describe()` overrides these)."
+    },
+    "cost_kind": {
+      "$ref": "#/$defs/CostKind",
+      "description": "Step model."
+    },
+    "description": {
+      "description": "Free text.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "device": {
+      "$ref": "#/$defs/Device",
+      "description": "One device (the unit of `topology[0]`)."
+    },
+    "device_count": {
+      "description": "Total devices; must equal the product of the topology level counts.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "name": {
+      "description": "Unique name, matching the file name.",
+      "type": "string"
+    },
+    "schema": {
+      "$ref": "#/$defs/SchemaTag",
+      "description": "Always `machine-v1`."
+    },
+    "shared_nodes": {
+      "default": [],
+      "description": "Nodes that cap the combined traffic of several devices (host DRAM, PCIe switch, NIC).",
+      "items": {
+        "$ref": "#/$defs/SharedNode"
+      },
+      "type": "array"
+    },
+    "shared_stores": {
+      "default": [],
+      "description": "Remote KV stores reachable by all devices.",
+      "items": {
+        "$ref": "#/$defs/SharedStore"
+      },
+      "type": "array"
+    },
+    "source": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Source"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Default source for figures that don't name their own."
+    },
+    "topology": {
+      "description": "Interconnect levels, innermost first.",
+      "items": {
+        "$ref": "#/$defs/TopologyLevel"
+      },
+      "type": "array"
+    },
+    "vendor_rules": {
+      "default": [],
+      "description": "The vendor's own placement and split rules (baseline B1), each with a source.",
+      "items": {
+        "$ref": "#/$defs/VendorRule"
+      },
+      "type": "array"
+    },
+    "vendor_totals": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/VendorTotals"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Vendor-published totals, checked against devices × per-device figures."
+    }
+  },
+  "required": [
+    "schema",
+    "name",
+    "cost_kind",
+    "device_count",
+    "device",
+    "topology"
+  ],
+  "title": "Machine",
+  "type": "object"
+}

@@ -1,0 +1,73 @@
+# d-Matrix Corsair, 4 cards on a PCIe switch (32 chiplets).
+# Figures are per chiplet (= one device) = per-card totals / 8. The totals check in
+# vendor_totals reproduces the published per-card figures.
+# SRAM: 2 GB per card is the only sourced figure (product brief, Hot Chips 2025). The 1.28 GB
+# variant in headroom-test.md M1 has no source and is run only as a sensitivity case.
+schema: machine-v1
+name: corsair-4card
+description: "d-Matrix Corsair, 4 cards on a PCIe switch (32 chiplets)"
+cost_kind: in_memory_compute
+device_count: 32
+vendor_totals:
+  per: card
+  tiers:
+    sram: {capacity_bytes: 2GB, read_bytes_per_s: 150TB/s}
+    lpddr: {capacity_bytes: 256GB, read_bytes_per_s: 400GB/s}
+  peak_flops_per_s: {mxint8: 2.4e15, mxint4: 9.6e15}
+  source: {ref: "d-Matrix, Hot Chips 2025 Corsair slides", confidence: vendor_doc}
+device:
+  paths:
+    - id: local
+      read_bytes_per_s: 18.75TB/s
+      latency_ns: 10
+      source: {ref: "150 TB/s per card / 8 chiplets (Hot Chips 2025)", confidence: vendor_doc}
+    - id: lpddr_bus
+      read_bytes_per_s: 50GB/s
+      latency_ns: 120
+      source: {ref: "400 GB/s per card / 8 (Hot Chips 2025); slide 17: 2 interfaces x 25.6 GB/s per chiplet = 51.2 GB/s. Latency assumed", confidence: vendor_doc}
+  tiers:
+    - name: sram
+      kind: sram
+      path: local
+      capacity_bytes: 250MB
+      page_bytes: 64
+      min_move_bytes: 4KiB
+      kv_formats: [bf16, fp8]
+      uses: [weights, kv, scratch]
+      source: {ref: "2 GB per card / 8 (Hot Chips 2025); page and move sizes assumed", confidence: vendor_doc}
+    - name: lpddr
+      kind: lpddr
+      path: lpddr_bus
+      capacity_bytes: 32GB
+      page_bytes: 4KiB
+      kv_formats: [bf16, fp8]
+      uses: [weights, kv]
+      source: {ref: "256 GB per card / 8 (Hot Chips 2025)", confidence: vendor_doc}
+  compute:
+    peak_flops_per_s: {mxint8: 3.0e14, mxint4: 1.2e15}
+    efficiency: {decode: 0.7, prefill: 0.8, attention: 0.6}
+    source: {ref: "Peaks: per-card / 8 (Hot Chips 2025). Efficiencies are defaults until calibrated", confidence: vendor_doc}
+  weights_bound_to_compute: true
+topology:                       # innermost first
+  - level: package
+    devices: 4
+    bytes_per_s: 128GB/s
+    hop_ns: 115
+    source: {ref: "DMX Link D2D: 128 GB/s pairwise, 115 ns (Hot Chips 2025 slides 19-20)", confidence: vendor_doc}
+  - level: card
+    devices: 2
+    bytes_per_s: 128GB/s
+    hop_ns: 115
+    source: {ref: "Package-to-package link on a card not published; D2D figures reused", confidence: assumed}
+  - level: server
+    devices: 4
+    bytes_per_s: 8GB/s
+    hop_ns: 650
+    source: {ref: "PCIe Gen5 x16 per card (128 GB/s bidirectional = 64 GB/s per direction) / 8 chiplets; switched PCIe latency 650 ns (Hot Chips 2025 slides 6, 9, 21)", confidence: vendor_doc}
+
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+vendor_rules:
+  - {rule: "tensor parallel inside a card, pipeline parallel across cards", source: "d-Matrix Aviator documentation"}
+  - {rule: "weights in SRAM first, then LPDDR", source: "d-Matrix public material (Hot Chips 2025)"}

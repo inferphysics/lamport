@@ -1,0 +1,44 @@
+[build-system]
+requires = ["maturin>=1.16,<2"]
+build-backend = "maturin"
+
+[project]
+name = "lamport"
+description = "Planning, sizing and orchestration for LLM inference on memory-centric accelerators and GPUs"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+dynamic = ["version"]
+dependencies = ["numpy>=2.0", "pyyaml>=6.0.2"]
+classifiers = [
+  "Programming Language :: Rust",
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: Apache Software License",
+]
+
+[project.scripts]
+lamport = "lamport.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.8", "mypy>=1.13", "maturin>=1.16,<2", "jsonschema>=4.23", "types-pyyaml", "types-jsonschema"]
+
+[tool.maturin]
+python-source = "python"
+module-name = "lamport._core"
+manifest-path = "crates/lamport-py/Cargo.toml"
+features = []
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "N", "SIM", "RUF", "PL", "NPY"]
+ignore = ["PLR0913", "PLR2004"]
+
+[tool.mypy]
+strict = true
+files = ["python/lamport", "tests/python"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/python"]

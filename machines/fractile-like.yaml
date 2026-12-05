@@ -1,0 +1,32 @@
+# A Fractile-like chip: logic with DRAM stacked on the die (headroom M3). WHAT-IF ONLY.
+# Public statements (SiliconANGLE 2026-11-11; Lightspeed) say stacked DRAM with bandwidth "far
+# higher than HBM" and no off-chip HBM, but give no capacity, bandwidth or compute figures.
+# Every number below is assumed, and results on this machine are labelled as a what-if.
+schema: machine-v1
+name: fractile-like
+description: "Stacked-DRAM inference chip, assumed parameters (what-if)"
+cost_kind: layerwise
+device_count: 8
+source: {ref: "Assumed parameters for a stacked-DRAM what-if; no vendor figures published", confidence: assumed}
+device:
+  paths:
+    - {id: sram, read_bytes_per_s: 64TB/s, latency_ns: 5}
+    - {id: stack, read_bytes_per_s: 16TB/s, latency_ns: 100}
+    - {id: host_link, read_bytes_per_s: 64GB/s, write_bytes_per_s: 64GB/s, duplex: full, latency_ns: 1000, via: [host_dram]}
+  tiers:
+    - {name: sram, kind: sram, path: sram, capacity_bytes: 256MB, kv_formats: [bf16, fp8], uses: [weights, kv, scratch]}
+    - {name: stacked_dram, kind: stacked_dram, path: stack, capacity_bytes: 32GB, kv_formats: [bf16, fp8], uses: [weights, kv, scratch]}
+    - {name: host, kind: host, path: host_link, capacity_bytes: 128GB, kv_formats: [bf16, fp8], uses: [weights, kv]}
+  compute:
+    peak_flops_per_s: {bf16: 500e12, fp8: 1000e12}
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+topology:
+  - {level: card, devices: 4, bytes_per_s: 200GB/s, hop_ns: 200}
+  - {level: node, devices: 2, bytes_per_s: 100GB/s, hop_ns: 1000}
+shared_nodes:
+  - {id: host_dram, bytes_per_s: 307.2GB/s, devices: all}
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+vendor_rules:
+  - {rule: "none published; baseline B1 uses the even-split rule", source: "no public material"}

@@ -1,0 +1,22 @@
+[package]
+name = "lamport-py"
+description = "Python bindings for lamport-core (module lamport._core)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+lamport-core = { path = "../lamport-core" }
+pyo3.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,61 @@
+# One H100 SXM5 80GB in a host with DDR5 and a Gen4 NVMe drive (headroom M4).
+# H100 dense peaks are the datasheet's sparse figures halved.
+schema: machine-v1
+name: h100-host
+description: "1x H100 SXM5 80GB + host DRAM + NVMe"
+cost_kind: layerwise
+device_count: 1
+device:
+  paths:
+    - id: hbm
+      read_bytes_per_s: 3.35TB/s
+      latency_ns: 600
+      source: {ref: "NVIDIA H100 datasheet; latency assumed", confidence: vendor_doc}
+    - id: pcie
+      read_bytes_per_s: 50GB/s
+      write_bytes_per_s: 50GB/s
+      duplex: full
+      latency_ns: 1000
+      via: [host_dram]
+      source: {ref: "PCIe Gen5 x16 is 64 GB/s per direction theoretical (datasheet); ~50 GB/s achieved is assumed until measured", confidence: assumed}
+  tiers:
+    - name: hbm
+      kind: hbm
+      path: hbm
+      capacity_bytes: 80GB
+      kv_page_tokens: 16
+      kv_formats: [bf16, fp8]
+      uses: [weights, kv, scratch]
+      source: {ref: "NVIDIA H100 datasheet", confidence: vendor_doc}
+    - name: host
+      kind: host
+      path: pcie
+      capacity_bytes: 512GB
+      kv_formats: [bf16, fp8]
+      uses: [weights, kv]
+      source: {ref: "Host DRAM size assumed for a single-GPU server", confidence: assumed}
+    - name: nvme
+      kind: nvme
+      path: pcie
+      capacity_bytes: 3.84TB
+      read_bytes_per_s: 6.95GB/s
+      write_bytes_per_s: 4.1GB/s
+      kv_formats: [bf16, fp8]
+      uses: [kv]
+      source: {ref: "Samsung PM9A3 Gen4 U.2 3.84 TB sequential read (vendor claim); write assumed", confidence: vendor_claim}
+  compute:
+    peak_flops_per_s: {bf16: 989.5e12, fp16: 989.5e12, fp8: 1979e12}
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+    source: {ref: "NVIDIA H100 datasheet (sparse / 2). Efficiencies are defaults until calibrated", confidence: vendor_doc}
+topology:
+  - {level: node, devices: 1, bytes_per_s: 0, hop_ns: 0, source: {ref: "single device", confidence: measured}}
+shared_nodes:
+  - id: host_dram
+    bytes_per_s: 307.2GB/s
+    devices: all
+    source: {ref: "One Sapphire Rapids socket, 8 channels DDR5-4800, theoretical", confidence: vendor_doc}
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+vendor_rules:
+  - {rule: "vLLM defaults: KV in GPU memory, no offload", source: "vLLM documentation"}

@@ -1,0 +1,65 @@
+# SambaNova SN40L, 16 sockets (RDUs). Figures are per socket from the SN40L paper
+# (Prabhakar et al., arXiv 2405.07518v2, Table II). Hot Chips 2024 slide 3 figures are 16-socket
+# totals and its 1.6 TB/s HBM figure conflicts with the paper's 1.8 TB/s; the paper is used.
+schema: machine-v1
+name: sn40l-16
+description: "SambaNova SN40L, 16 sockets"
+cost_kind: dataflow
+device_count: 16
+device:
+  paths:
+    - id: pmu
+      read_bytes_per_s: 200TB/s
+      latency_ns: 5
+      source: {ref: "Paper Sec I says only 'hundreds of TBps' of on-chip bandwidth; 200 TB/s assumed", confidence: assumed}
+    - id: hbm
+      read_bytes_per_s: 1.8TB/s
+      latency_ns: 300
+      source: {ref: "arXiv 2405.07518v2 Table II (Sec IV says about 2 TB/s); latency assumed", confidence: paper}
+    - id: ddr
+      read_bytes_per_s: 200GB/s
+      latency_ns: 500
+      source: {ref: "arXiv 2405.07518v2 Table II; latency assumed", confidence: paper}
+  tiers:
+    - name: sram
+      kind: sram
+      path: pmu
+      capacity_bytes: 520MB
+      kv_formats: [bf16]
+      uses: [weights, kv, scratch]
+      source: {ref: "arXiv 2405.07518v2 Table II (Sec I says 520 MiB)", confidence: paper}
+    - name: hbm
+      kind: hbm
+      path: hbm
+      capacity_bytes: 64GB
+      kv_formats: [bf16]
+      uses: [weights, kv, scratch]
+      source: {ref: "arXiv 2405.07518v2 Table II", confidence: paper}
+    - name: ddr
+      kind: ddr
+      path: ddr
+      capacity_bytes: 1.5TB
+      kv_formats: [bf16]
+      uses: [weights, kv]
+      source: {ref: "arXiv 2405.07518v2 Table II", confidence: paper}
+  compute:
+    peak_flops_per_s: {bf16: 638e12}
+    efficiency: {decode: 0.6, prefill: 0.7, attention: 0.5}
+    source: {ref: "Peak: arXiv 2405.07518v2 Table II. Efficiencies are defaults until calibrated", confidence: paper}
+topology:
+  - level: node
+    devices: 8
+    bytes_per_s: 25GB/s
+    hop_ns: 150
+    source: {ref: "Socket-to-socket bandwidth not published; DFModel (arXiv 2412.16432 Sec VI) modelling inputs", confidence: assumed}
+  - level: pair
+    devices: 2
+    bytes_per_s: 25GB/s
+    hop_ns: 150
+    source: {ref: "Inter-node link not published; DFModel (arXiv 2412.16432 Sec VI) torus inputs reused", confidence: assumed}
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+vendor_rules:
+  - {rule: "KV cache always in HBM", source: "arXiv 2405.07518v2"}
+  - {rule: "weights of the active model in HBM, other models in DDR (composition of experts)", source: "arXiv 2405.07518v2"}

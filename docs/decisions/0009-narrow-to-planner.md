@@ -19,6 +19,7 @@
   - The engine CPU-tier KV policy (GDSF, `kv-policy.md` §2) and the upstream `req_context.tags` PR that served it. The code moved to `experiments/headroom/gdsf.py` so the results reproduce.
   - HAL L2 (moves, collectives, migrate) and runtime moves (`hal.md` §1, `kv-policy.md` §6).
   - Claims of gain from dense-model memory-budget placement.
+  - Machine-file `move_windows` and the cost model's restore-vs-recompute choice: both only serve runtime moves (requirements P1, P19).
 - **Not removed:** the cost model's static modelling of cold-expert tiers, KV in slower tiers and restore costs. It's part of evaluating a static plan, and the MoE results depend on it.
 - **What would reopen a dropped part.** Each needs a new pre-registered test that passes its bar:
   - Runtime re-planning: a vendor workload with large, slow batch swings on an SRAM-scarce chip (the one direction that reached 1.06×).

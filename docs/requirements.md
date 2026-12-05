@@ -52,7 +52,7 @@ Version 4, 2026-12-05. Revised after two independent design reviews (F1–F30, R
 ### Inputs
 | ID | Requirement |
 |---|---|
-| P1 | MUST accept a **machine file** (`design/machine-file.md`), including `cost_kind` (layerwise / dataflow / in-memory compute), shared nodes, shape buckets, move windows, and `vendor_totals` with a consistency check. [v0.1] |
+| P1 | MUST accept a **machine file** (`design/machine-file.md`), including `cost_kind` (layerwise / dataflow / in-memory compute), shared nodes, shape buckets, and `vendor_totals` (*move windows dropped by decision 0009: they only constrain runtime moves, which static plans don't make*) with a consistency check. [v0.1] |
 | P2 | MUST auto-generate the machine file for GPU hosts. [v0.2] |
 | P3 | MUST derive the model from a Hugging Face config with state-dependent reads: MoE (touched experts across DP ranks; slowest EP device), sliding windows, sparse attention (with index reads), MLA, speculative/MTP decode. [v0.1] |
 | P4 | MUST accept a workload (`workload-v1`, `schemas/workload-v1.json`): concurrency, prompt and output length distributions (fixed, lognormal, trace samples, or paired requests), expert skew, TPOT target. The planner uses the steady-state batch: requests weighted by output length, each at a uniform point of its decode. *Arrivals, sessions, prefix reuse, priority bands and route classes were runtime inputs, dropped by decision 0009; routing correlation stays a calibration parameter.* [v0.1] |
@@ -78,7 +78,7 @@ Version 4, 2026-12-05. Revised after two independent design reviews (F1–F30, R
 | P16 | MUST report the gap to lower bounds defined at a stated state (`cost-model.md` §10). [v0.1] |
 | P17 | MUST treat plans within the **paired** model error as ties (10% until measured), broken by robustness, then simplicity. [v0.1] |
 | P18 | MUST place MoE experts by access-weighted bytes. On GPUs: EP degree and hot-expert replication only (*implemented 2026-12-05: `redundant_experts`, EPLB-style balanced placement, mapped to vLLM/SGLang EPLB*). Cold-expert tiering only in HAL mode, with miss latency on the critical path. [v0.1 model, v0.2 runtime] |
-| P19 | MUST provide the **memory-centric cost kinds**: in-memory compute (weights in compute memory have no read cost), dataflow pipelines (stage-concurrent, with reconfiguration cost), shape-bucket padding, static move windows. [v0.1] |
+| P19 | MUST provide the **memory-centric cost kinds**: in-memory compute (weights in compute memory have no read cost), dataflow pipelines (stage-concurrent, with reconfiguration cost), shape-bucket padding. *Static move windows dropped by decision 0009 (no runtime moves to constrain).* [v0.1] |
 | P20 | MUST provide a **vendor calibration kit**: a measurement list and fitting tool a vendor runs privately (`machine-file.md` §5). [v0.1] |
 
 ---

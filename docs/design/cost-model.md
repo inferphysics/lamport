@@ -81,7 +81,7 @@ The machine file's `cost_kind` selects the step model.
 
 These are added to every kind:
 - **Shape buckets and padding:** if the machine declares `shape_buckets` (compiled batch × sequence shapes), every state is rounded up to its bucket. Time is computed at the padded shape, and admission uses buckets. Waste from padding is reported.
-- **Static move windows:** if `move_windows` are declared, moves can only start at window boundaries. The cost model delays them to the next window.
+- **Static move windows:** *dropped by decision 0009.* They constrained when runtime moves start; static plans make none.
 - **Multi-model residency** (SN40L's main use case): switching models costs `load_bytes/bw + reconfig_ns`. It is used by pool sizing when several models share devices. [v0.2]
 
 ## 5. Step, pipeline and speculative decode
@@ -226,4 +226,4 @@ The NumPy reference (`python/lamport/reference/costmodel.py`) settles these poin
   - The CLI reports ties as no difference.
 - **Uneven pipeline stages** (P13, `balance_stages`): every placed candidate with `pp > 1` is rebalanced from its own per-layer times, with the LM head on the last stage, by an exact min–max contiguous partition (dynamic programming, O(pp·L²)), then re-placed; up to three rounds; kept only if TPOT drops. It's a refinement after placement: the exact-pruning guarantee (check D) covers even splits, and pruned splits aren't refined. Measured on six Phase 1 cells: partitions move by a layer or two, gain < 0.1% (15+ layers per stage dwarf the head). `--even-stages` turns it off.
 - **Plan analysis** (`analysis.rs`, P6/P7): the breakdown is of the slowest stage; unloaded TTFT is one prompt of the workload's mean context prefilled alone in 2,048-token chunks; goodput is the throughput if TPOT meets the target, else 0 (a static model has no per-request distribution). p50/p99 TTFT under load need the trace simulator (P9).
-- **Not yet implemented:** move windows (§4, used by HAL moves in the simulator) and restore vs recompute (§7). Bounds (§8, §10) and a trace simulator exist in the reference and the experiment.
+- **Dropped by decision 0009:** move windows (§4) and restore vs recompute (§7), both runtime decisions. Bounds (§8, §10) and a trace simulator exist in the reference and the experiment.

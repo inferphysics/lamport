@@ -98,14 +98,30 @@ pub struct Inventory {
 }
 
 fn attention_tensors(a: &Attention, h: u64, out: &mut Vec<Tensor>) -> (u64, u32, u64, u64) {
-    let t = |class, params, shard| Tensor { class, params, shard, count: 1 };
+    let t = |class, params, shard| Tensor {
+        class,
+        params,
+        shard,
+        count: 1,
+    };
     match *a {
-        Attention::Gqa { heads, kv_heads, head_dim, qkv_bias, out_bias, qk_norm } => {
+        Attention::Gqa {
+            heads,
+            kv_heads,
+            head_dim,
+            qkv_bias,
+            out_bias,
+            qk_norm,
+        } => {
             let (q, kv, d) = (u64::from(heads), u64::from(kv_heads), u64::from(head_dim));
             let qb = if qkv_bias { q * d } else { 0 };
             let kvb = if qkv_bias { 2 * kv * d } else { 0 };
             out.push(t(TensorClass::AttnQkv, h * q * d + qb, Shard::Heads));
-            out.push(t(TensorClass::AttnQkv, h * 2 * kv * d + kvb, Shard::KvHeads));
+            out.push(t(
+                TensorClass::AttnQkv,
+                h * 2 * kv * d + kvb,
+                Shard::KvHeads,
+            ));
             out.push(t(TensorClass::AttnOut, q * d * h, Shard::Heads));
             if out_bias {
                 out.push(t(TensorClass::AttnOut, h, Shard::Replicate));
@@ -134,15 +150,28 @@ fn attention_tensors(a: &Attention, h: u64, out: &mut Vec<Tensor>) -> (u64, u32,
                 let r = u64::from(r);
                 out.push(t(TensorClass::AttnQkv, h * r, Shard::Replicate));
                 out.push(t(TensorClass::Norm, r, Shard::Replicate));
-                out.push(t(TensorClass::AttnQkv, r * nh * (nope + rope), Shard::Heads));
+                out.push(t(
+                    TensorClass::AttnQkv,
+                    r * nh * (nope + rope),
+                    Shard::Heads,
+                ));
             } else {
-                out.push(t(TensorClass::AttnQkv, h * nh * (nope + rope), Shard::Heads));
+                out.push(t(
+                    TensorClass::AttnQkv,
+                    h * nh * (nope + rope),
+                    Shard::Heads,
+                ));
             }
             out.push(t(TensorClass::AttnQkv, h * (kvl + rope), Shard::Replicate));
             out.push(t(TensorClass::Norm, kvl, Shard::Replicate));
             out.push(t(TensorClass::AttnQkv, kvl * nh * (nope + v), Shard::Heads));
             out.push(t(TensorClass::AttnOut, nh * v * h, Shard::Heads));
-            (kvl + rope, 0, 2 * nh * (2 * kvl + rope), 2 * nh * (nope + rope + v))
+            (
+                kvl + rope,
+                0,
+                2 * nh * (2 * kvl + rope),
+                2 * nh * (nope + rope + v),
+            )
         }
     }
 }
@@ -160,10 +189,21 @@ fn ffn_tensors(f: &Ffn, h: u64, out: &mut Vec<Tensor>) -> Option<MoeShape> {
             });
             None
         }
-        Ffn::Moe { experts, top_k, expert_intermediate, shared_intermediate, router_bias } => {
+        Ffn::Moe {
+            experts,
+            top_k,
+            expert_intermediate,
+            shared_intermediate,
+            router_bias,
+        } => {
             let e = u64::from(experts);
             let per = 3 * h * u64::from(expert_intermediate);
-            out.push(Tensor { class: TensorClass::Expert, params: per, shard: Shard::Expert, count: e });
+            out.push(Tensor {
+                class: TensorClass::Expert,
+                params: per,
+                shard: Shard::Expert,
+                count: e,
+            });
             out.push(Tensor {
                 class: TensorClass::Router,
                 params: h * e,
@@ -172,7 +212,12 @@ fn ffn_tensors(f: &Ffn, h: u64, out: &mut Vec<Tensor>) -> Option<MoeShape> {
             });
             if router_bias {
                 // A vector, not a matmul: costed with norms.
-                out.push(Tensor { class: TensorClass::Norm, params: e, shard: Shard::Replicate, count: 1 });
+                out.push(Tensor {
+                    class: TensorClass::Norm,
+                    params: e,
+                    shard: Shard::Replicate,
+                    count: 1,
+                });
             }
             if shared_intermediate > 0 {
                 out.push(Tensor {
@@ -182,7 +227,11 @@ fn ffn_tensors(f: &Ffn, h: u64, out: &mut Vec<Tensor>) -> Option<MoeShape> {
                     count: 1,
                 });
             }
-            Some(MoeShape { experts, top_k, params_per_expert: per })
+            Some(MoeShape {
+                experts,
+                top_k,
+                params_per_expert: per,
+            })
         }
     }
 }
@@ -198,7 +247,12 @@ impl Inventory {
                 let mut tensors = Vec::new();
                 let (kv, kv_heads, dec, pre) = attention_tensors(&g.attention, h, &mut tensors);
                 let moe = ffn_tensors(&g.ffn, h, &mut tensors);
-                let norm = |params| Tensor { class: TensorClass::Norm, params, shard: Shard::Replicate, count: 1 };
+                let norm = |params| Tensor {
+                    class: TensorClass::Norm,
+                    params,
+                    shard: Shard::Replicate,
+                    count: 1,
+                };
                 tensors.push(norm(2 * h));
                 if g.role == LayerRole::Mtp {
                     tensors.push(norm(3 * h));
@@ -224,6 +278,12 @@ impl Inventory {
                 }
             }
         }
-        Self { hidden: h, vocab: u64::from(spec.vocab), tied: spec.tied_embeddings, layers, mtp_layers }
+        Self {
+            hidden: h,
+            vocab: u64::from(spec.vocab),
+            tied: spec.tied_embeddings,
+            layers,
+            mtp_layers,
+        }
     }
 }

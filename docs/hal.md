@@ -1,8 +1,11 @@
 # Lamport HAL specification
 
-Version 0.2 (draft), 2026-12-05. Fixes the first review's F20 and F21, and the second review's R2-21 and R2-23.
+Version 0.3 (draft), 2026-12-06. Fixes the first review's F20 and F21, and the second review's R2-21 and R2-23. Version 0.3 adds the executable spec and the conformance suite, and reserves L2.
 
-- **Status:** a Python reference spec with a full semantic model. The C ABI (PJRT-style) is **frozen only after the first vendor pilot**. Until then, the Python spec and conformance tests are normative.
+- **Status:** the C ABI (PJRT-style) is **frozen only after the first vendor pilot**. Until then the normative spec is executable:
+  - the interface: `python/lamport/hal/api.py`;
+  - a reference backend that implements L0 and L1 over a machine file: `python/lamport/hal/sim.py`;
+  - the conformance suite (§6): `python/lamport/hal/conformance.py`, run with `lamport hal-conformance module:function`.
 
 ## 1. Purpose and levels
 
@@ -48,33 +51,24 @@ class Backend(Protocol):
     def run(self, loaded: Loaded, step: StepInput, blocks: BlockTable | None,
             wait_for: list[Event]) -> PendingOutput: ...
         # PendingOutput carries an Event; its StepOutput is readable only after the event completes
-    # L2
-    def move(self, blocks: list[BlockMove], priority: Priority, deadline: Timestamp | None,
-             wait_for: list[Event]) -> Event: ...
-        # BlockMove = (src_device, src_region, src_offset, dst_device, dst_region, dst_offset, nbytes)
-    def collective(self, op: CollectiveOp, group: list[DeviceId], buf: list[BufRef],
-                   wait_for: list[Event]) -> Event: ...
-    def migrate(self, from_plan: Plan, to_plan: Plan) -> Event: ...   # semantics TBD after the first pilot
+    # L2 (move, collective, migrate): reserved names; dropped by decision 0009
 ```
 
-**Counting honestly:** 12 calls in 9 groups:
-- L0: `describe`, `metrics`, `estimate`;
-- L1: `reserve`, `release`, `compile`, `load`, `run`;
-- L2: `move`, `collective`, `migrate`.
+The exact signatures, return shapes and per-call errors are in `api.py`; this block is a summary.
 
-The infrastructure (`open`/`close`, `destroy` per object type, event `wait`/`poll`/`cancel`, error access) is listed separately in §5. A5 limits the **operations a vendor must implement per level**: L0 = 2 (+1 optional), L1 = +5, L2 = +3.
+**Counting honestly:** 8 calls:
+- L0: `describe`, `metrics`, `estimate`;
+- L1: `reserve`, `release`, `compile`, `load`, `run`.
+
+The infrastructure (`close`, `unload`, `destroy` for executables and events, event `wait`/`poll`/`cancel`/`error`/`times`) is listed separately in §5. A5 limits the **operations a vendor must implement per level**: L0 = 2 (+1 optional), L1 = +5.
 
 **`estimate` at L0 is optional.** Static-compile chips may not be able to estimate without compiling for hours, so `estimate` may return `Unavailable`. Lamport then uses the machine file and calibration.
 
 ## 4. Semantics
 
 **Ordering:**
-- Every async op takes `wait_for` events and starts only after they complete. There is no implicit ordering between ops.
-- A `run` that reads blocks must list the events of the moves that wrote them.
-
-**Deadlines and priority:**
-- `move` accepts a priority (`demand`, `prefetch`, `best_effort`) and an optional deadline.
-- A backend may defer best-effort moves to free slots (static-schedule chips). The completion `Event` reports the actual start and end times.
+- Every async op (`run`) takes `wait_for` events and starts only after they all complete successfully. There is no implicit ordering between ops.
+- A completed event reports its actual start and end times on the backend's monotonic clock.
 
 **Thread safety:**
 - All calls are thread-safe on distinct objects.
@@ -92,17 +86,16 @@ The infrastructure (`open`/`close`, `destroy` per object type, event `wait`/`pol
 - `compile` treats the budget as a **hint**.
 - It must report whether the result fits, and the bytes actually used per device and tier. Lamport prunes infeasible plans.
 
-**`migrate`:** what is drained and what happens to in-flight KV are **to be defined with the first pilot**. Until then, `migrate` is reserved, and plan changes on HAL backends use drain + reload.
+**Plan changes** on HAL backends use drain + reload (`migrate` was dropped with L2).
 
 **Capabilities** (in `describe`):
 - `hal_level`;
 - `page_tokens` per tier;
-- `min_move_bytes`;
 - `decode_from_host`;
 - `shape_buckets`;
 - `weights_bound_to_compute`;
 - `supports_block_table`;
-- `move_windows`.
+- (`min_move_bytes` and `move_windows` went with L2.)
 
 ## 5. Versioning and ABI (after the pilot)
 - C header `lamport_hal.h`, modelled on PJRT:
@@ -114,13 +107,30 @@ The infrastructure (`open`/`close`, `destroy` per object type, event `wait`/`pol
 - **Out-of-process mode:** the same operations over a local socket (gRPC), for isolation (`security.md`).
 
 ## 6. Conformance tests
-- Every operation's contract, including errors.
-- Ordering: moves with and without `wait_for`.
-- Concurrency: parallel moves and runs on distinct objects.
-- Cancellation, timeouts and failure propagation through event chains.
-- Lifetimes: releasing an in-use region fails; destroy after wait.
-- Budget reporting: `bytes_used` within the reported budget or `Infeasible`.
-- Level checks: an L0 backend passes all L0 tests and rejects L1 calls with `Unavailable`.
+A vendor provides a **fixture**, a `module:function` returning:
+- `backend`: an open backend;
+- `piece`, `plan`: something that compiles and runs on it, or that `estimate` accepts;
+- `step`: a valid `run` input;
+- `slow_step` (optional): a `run` input that takes at least about 0.1 s. It lets the suite hold an event pending. Without it, the pending-event checks are reported as **skipped, not passed**.
+
+`lamport hal-conformance vendor_module:fixture -o results.json` runs 12 checks. A backend conforms at its level when none fails:
+
+| Check | Rule |
+|---|---|
+| describe | `hal_level` 0 or 1; unique devices; the machine document passes `lamport check`, and its device count and HAL level match |
+| metrics | counters are monotonic totals; timestamps don't go backwards |
+| estimate | finite and positive, or `Unavailable`; no side effects |
+| typed errors | failures are `HalError`s with a code, never other exceptions |
+| level gates | an L0 backend rejects every L1 call with `Unavailable` |
+| reserve/release | region contract; double release, zero bytes, unknown tier or use are `InvalidArgument`; beyond capacity is `ResourceExhausted`; after release the whole tier can be reserved (no leaks) |
+| budget reporting | `bytes_used` names described devices and tiers; a budget equal to the unconstrained use fits; a tight budget either fits or is infeasible with a reason |
+| lifetimes | releasing a bound region and destroying a loaded executable fail; events are destroyed once, after completion |
+| pending output and timeouts | `result` before completion and destroying a pending event fail; `wait` with a timeout raises `DeadlineExceeded` |
+| ordering | a step starts only after its `wait_for` events end, by the reported times |
+| failure propagation | a cancelled step fails with `Cancelled`; a step waiting on it fails without running; its own dependency is unaffected |
+| concurrency | runs on two loaded executables and reserve/release churn from four threads succeed, and accounting stays exact |
+
+The reference backend passes at L0 and L1. The tests check that each kind of violation is caught by its check, using deliberately broken backends: releasing a bound region, ignoring `wait_for`, ignoring the budget, leaking capacity, untyped errors, and an L0 backend serving L1 calls.
 
 ## 7. Vendor-neutral plan export (R2-21)
 Vendor compilers don't consume Shardy or DTensor. So Lamport defines an export any compiler team can map in a few hundred lines.

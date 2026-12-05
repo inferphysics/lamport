@@ -156,7 +156,7 @@ flowchart LR
 | [Architecture](docs/architecture.md) | Components, data flow, interfaces |
 | [Cost model](docs/design/cost-model.md) | Every formula, and the interpretations the reference fixes |
 | [Machine files](docs/design/machine-file.md) | Format, units, sources, calibration |
-| [HAL](docs/hal.md) | How accelerator vendors connect (levels L0/L1) |
+| [HAL](docs/hal.md) | How accelerator vendors connect (levels L0/L1), with a reference backend and `lamport hal-conformance` |
 | [Engine and vendor translation](docs/design/export-translation-notes.md) | vLLM, SGLang, Corsair, SN40L mappings |
 | [Requirements](docs/requirements.md) · [Decisions](docs/decisions/) · [Principles](docs/engineering-principles.md) | Why things are the way they are |
 

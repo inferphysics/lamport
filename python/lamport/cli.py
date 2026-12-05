@@ -379,6 +379,27 @@ def _bench_dispatch(args: argparse.Namespace) -> int:
     return _bench(args)
 
 
+def _hal_conformance(args: argparse.Namespace) -> int:
+    from lamport.hal import conformance  # noqa: PLC0415 - only this command needs it
+
+    try:
+        fx = conformance.load_fixture(args.fixture)
+    except (ImportError, AttributeError, ValueError, TypeError) as e:
+        print(f"lamport hal-conformance: {e}", file=sys.stderr)
+        return 2
+    try:
+        level = int(fx["backend"].describe()["hal_level"])
+        results = conformance.run(fx)
+    finally:
+        fx["backend"].close()
+    print(conformance.report(results, level))
+    if args.output:
+        _write_json(args.output, {"schema": "hal-conformance-v1", "fixture": args.fixture,
+                                  "hal_level": level,
+                                  "results": [r.__dict__ for r in results]})  # fmt: skip
+    return 1 if any(r.status == "fail" for r in results) else 0
+
+
 def _add_detect_parser(sub: Any) -> None:
     p = sub.add_parser(
         "detect", help="generate a machine file for this GPU host (nvidia-smi or amd-smi)"
@@ -476,6 +497,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     _add_serve_parser(sub)
     _add_detect_parser(sub)
     _add_bench_parser(sub)
+    p = sub.add_parser(
+        "hal-conformance", help="run the HAL conformance suite against a backend (docs/hal.md)"
+    )
+    p.add_argument("fixture", help="module:function returning the fixture, "
+                   "e.g. lamport.hal.sim:fixture")  # fmt: skip
+    p.add_argument("-o", "--output", help="write the results as JSON")
+    p.set_defaults(func=_hal_conformance)
 
     p = sub.add_parser("size", help="pre-silicon sizing: vary one machine parameter")
     p.add_argument("--model", required=True)

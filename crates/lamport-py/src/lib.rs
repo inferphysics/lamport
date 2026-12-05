@@ -97,6 +97,57 @@ fn step(
     json(&r)
 }
 
+/// A cost model loaded once and evaluated many times (simulators, searches).
+#[pyclass(name = "CostModel", module = "lamport._core", frozen)]
+struct PyCostModel {
+    inv: Inventory,
+    machine: Machine,
+    calib: Calib,
+}
+
+#[pymethods]
+impl PyCostModel {
+    #[new]
+    #[pyo3(signature = (config_path, machine_path, calib_json = "{}"))]
+    fn new(config_path: &str, machine_path: &str, calib_json: &str) -> PyResult<Self> {
+        let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
+        let spec = ModelSpec::from_hf_config_path(config_path).map_err(|e| bad(&e))?;
+        let machine = Machine::load(machine_path)
+            .map_err(|e| to_py_err(&e))?
+            .machine;
+        let calib: Calib = serde_json::from_str(calib_json).map_err(|e| bad(&e))?;
+        Ok(Self {
+            inv: Inventory::from_spec(&spec),
+            machine,
+            calib,
+        })
+    }
+
+    /// One step; plan and state as JSON (reference field names). Returns the result as JSON.
+    #[pyo3(signature = (plan_json, state_json, hal = false))]
+    fn step(&self, plan_json: &str, state_json: &str, hal: bool) -> PyResult<String> {
+        let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
+        let plan: Plan = serde_json::from_str(plan_json).map_err(|e| bad(&e))?;
+        let state: State = serde_json::from_str(state_json).map_err(|e| bad(&e))?;
+        let r = CostModel::new(&self.inv, &self.machine, self.calib.clone())
+            .step(&plan, &state, hal)
+            .map_err(|e| bad(&e))?;
+        json(&r)
+    }
+
+    /// Pipeline cycle time of one step, seconds (no JSON result: for simulators' inner loops).
+    #[pyo3(signature = (plan_json, state_json, hal = false))]
+    fn cycle(&self, plan_json: &str, state_json: &str, hal: bool) -> PyResult<f64> {
+        let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
+        let plan: Plan = serde_json::from_str(plan_json).map_err(|e| bad(&e))?;
+        let state: State = serde_json::from_str(state_json).map_err(|e| bad(&e))?;
+        let r = CostModel::new(&self.inv, &self.machine, self.calib.clone())
+            .step(&plan, &state, hal)
+            .map_err(|e| bad(&e))?;
+        Ok(r.cycle)
+    }
+}
+
 /// Native core of the `lamport` package.
 #[pymodule]
 #[pyo3(name = "_core")]
@@ -108,5 +159,6 @@ fn core_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(parse_quantity, m)?)?;
     m.add_function(wrap_pyfunction!(model_spec, m)?)?;
     m.add_function(wrap_pyfunction!(step, m)?)?;
+    m.add_class::<PyCostModel>()?;
     Ok(())
 }

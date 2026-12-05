@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from cells import FORMATS
 from common import RESULTS, ROOT, load_machine, load_model, provenance
 from contenders import b3, family
+from fast import RustStepper
 from lamport.reference.costmodel import Calib, CostModel, State, fmt_bytes
 from sim import _placement, _stages, load_trace, simulate
 
@@ -56,7 +57,13 @@ def kv_capacity_tokens(cm: CostModel, pl: Any) -> float:
 
 
 def capacity(
-    cm: CostModel, plan: Any, trace: list[Any], span: float, kv_cap: float, guess: float
+    cm: CostModel,
+    plan: Any,
+    trace: list[Any],
+    span: float,
+    kv_cap: float,
+    guess: float,
+    stepper: Any = None,
 ) -> float:
     """Highest arrival rate (req/s) at which static B3 keeps >= 90% of requests within the TPOT
     target (§12, as amended):
@@ -66,7 +73,13 @@ def capacity(
     def ok(r: float) -> bool:
         scaled = [dataclasses.replace(q, arrival=q.arrival * rate / r) for q in trace]
         m = simulate(
-            cm, plan, scaled, "static", max_batch=MAX_BATCH, kv_capacity_tokens=kv_cap
+            cm,
+            plan,
+            scaled,
+            "static",
+            max_batch=MAX_BATCH,
+            kv_capacity_tokens=kv_cap,
+            stepper=stepper,
         ).metrics(TPOT_TARGET)
         return m["completed"] == len(trace) and m["attainment"] >= ATTAINMENT
 
@@ -113,7 +126,12 @@ def main(quick: bool = False) -> int:
             kv_cap = kv_capacity_tokens(cm, _placement(cm, plan, State(contexts=np.ones(1))))
             span = max(r.arrival for r in trace) or 1.0
             guess = b_star / ((mean_out + mean_prompt / 2048) * step.tpot)
-            cap_rate = capacity(cm, plan, trace, span, kv_cap, guess)
+            stepper = RustStepper(
+                ROOT / "models" / model_name / "config.json",
+                ROOT / "machines" / f"{mname}.yaml",
+                calib,
+            )
+            cap_rate = capacity(cm, plan, trace, span, kv_cap, guess, stepper)
             if cap_rate <= 0:
                 out.append(
                     {
@@ -144,6 +162,7 @@ def main(quick: bool = False) -> int:
                         arm,
                         max_batch=MAX_BATCH,  # type: ignore[arg-type]
                         kv_capacity_tokens=kv_cap,
+                        stepper=stepper,
                     )
                     row[arm] = res.metrics(TPOT_TARGET)
                 s, d = row["static"]["goodput_tok_s"], row["dynamic"]["goodput_tok_s"]

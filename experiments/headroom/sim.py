@@ -21,7 +21,7 @@ import json
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 from lamport.reference.costmodel import CostModel, Plan, State, fmt_bytes
@@ -166,7 +166,15 @@ def simulate(
     prefill_budget: int = 2048,
     replan_s: float = 1.0,
     kv_capacity_tokens: float,
+    stepper: Any = None,
 ) -> SimResult:
+    """``stepper`` (e.g. ``fast.RustStepper``) replaces ``cm.step`` for the per-step cost."""
+
+    def cycle(plan: Plan, st: State) -> float:
+        if stepper is not None:
+            return float(stepper.cycle(plan, st))
+        return cm.step(plan, st).cycle
+
     reqs = [dataclasses.replace(r) for r in trace]
     pending = deque(sorted(reqs, key=lambda r: r.arrival))
     prefill_q: deque[Request] = deque()
@@ -203,15 +211,15 @@ def simulate(
             cand = solve(cm, dataclasses.replace(static_plan, layer_placement={}), state, "hal")
             if cand is not None and cand.step.feasible:
                 new = _placement(cm, cand.plan, state)
-                cur = cm.step(_with_kv(cm, pl, state), state).cycle
-                nxt = cm.step(_with_kv(cm, new, state), state).cycle
+                cur = cycle(_with_kv(cm, pl, state), state)
+                nxt = cycle(_with_kv(cm, new, state), state)
                 move = sum(abs(new.weight_bytes[k] - pl.weight_bytes[k])
                            for k in pl.weight_bytes) / 2  # fmt: skip
                 if (cur - nxt) * (replan_s / max(cur, 1e-9)) > move / slow_bw:
                     pl, extra = new, extra + move / slow_bw
                     moved += move
                     replans += 1
-        dt = cm.step(_with_kv(cm, pl, state), state).cycle + extra
+        dt = cycle(_with_kv(cm, pl, state), state) + extra
         extra = 0.0
         t += dt
         steps += 1

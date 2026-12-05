@@ -10,7 +10,7 @@ Status: **in progress** (Phase 1 due 2026-12-26). Spec: `headroom-test.md`. Repr
 | L-static vs B1 (vendor rules) | 1.58× median; ≥ 1.3× in 100% of sensitivity samples | — | automatic split selection pays |
 | Q2: B3 vs B0 | 1.01× | — | — |
 | Phase 2 static (GPU) | 1.00×, except Qwen3-30B-A3B on 8× H100 1.76–2.06× (EP/DP vs TP=8) | — | split choice for MoE only |
-| Q3-HAL (runtime re-planning, memory-centric chips) | 1.00–1.03× at valid loads | 1.15× | fails |
+| Q3-HAL (runtime re-planning, memory-centric chips) | 1.00–1.06× at valid loads | 1.15× | fails |
 | Q3-GPU (routing + CPU-tier KV, PCIe host) | capacity 0.06× / 0.34× / 1.00× | 1.3× (N9) | fails |
 
 What holds up: automatic split and card-count selection against vendor rules, MoE expert placement, and pre-silicon sizing. What doesn't: runtime tiering, both on-chip and over PCIe. GPU numbers are uncalibrated (checks C-70B and C-MoE fail).
@@ -193,12 +193,22 @@ Requested after Phase 1. Run at commit `2cd918a`; data in `results/headroom/dens
 | Corsair, SN40L-16; Fractile-like (conversation) | | Mooncake | — | B3 can't meet the rule at any load |
 | SN40L-16 | Llama-70B | Azure code | — | B3 can't meet the rule at any load |
 
-**Every valid row is 1.00–1.03×. By the §8 rule (Q3-HAL ≥ 15% to build L2), Q3-HAL fails.**
+**Every valid row is 1.00–1.06×** (Mooncake rows below). By the §8 rule (Q3-HAL ≥ 15% to build L2), Q3-HAL fails.**
 - The 16–21% Corsair gain in the first run was an artefact: it measured saturated throughput, with static TTFT medians of 10–55 s. At loads where the queue is stable, dynamic re-planning adds 0–3%.
 - At a stable load the batch rarely grows enough for a different weight/KV split to pay, and moves cost bandwidth the decode needs.
 - Fractile-like: 32 GB stacked DRAM holds weights and KV, so there is nothing to manage.
 
-**Mooncake rows.** Mooncake timestamps are burst-quantised, so time-scaling can't set the load (§13.1). A Poisson-arrival rerun of the Mooncake rows is `q3_hal.py --poisson --mooncake-only` (`results/headroom/q3_hal_poisson.json`). Mooncake prompts are long, though, and the fixed 5 s p99 TTFT may stay unattainable on 2-card Corsair whatever the arrivals.
+**Mooncake rows with Poisson arrivals** (`q3_hal.py --poisson --mooncake-only`, run at `86bd943`; `results/headroom/q3_hal_poisson.json`). Mooncake timestamps are burst-quantised, so time-scaling couldn't set the load (§13.1).
+
+| Machine | Trace | Capacity | Gain at 50% / 90% |
+|---|---|---|---|
+| Corsair 2 cards | Mooncake conversation | 0.42 req/s | 1.00× / 1.02× |
+| Corsair 2 cards | Mooncake tool-agent | 0.63 req/s | 1.01× / **1.06×** |
+| Fractile-like | Mooncake conversation | 5.1 req/s | 1.00× / 1.00× |
+| Fractile-like | Mooncake tool-agent | 8.0 req/s | 1.00× / 1.00× |
+| SN40L-16 | both | — | B3 can't meet the rule at any load |
+
+The largest gain in Q3-HAL is 1.06×: Corsair, long-prompt agent traffic, at 90% load. That's the direction where runtime moves could matter (SRAM-scarce chip, long contexts, high load), but it's still far below 15%.
 
 **Reading.** L2 (runtime re-planning on the chip) isn't worth building on this evidence. Static planning, i.e. choosing the split, the card count and the MoE placement, carries the value. Runtime moves are a pilot question only if a vendor has a workload with large, slow batch swings.
 

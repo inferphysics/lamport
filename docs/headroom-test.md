@@ -154,3 +154,40 @@ The core that must remain:
 - Non-GPU numbers are model predictions: they show ranking and headroom, not absolute speed.
 - Vendor fixed rules come from public material and may be weaker than real practice. B3 is the fairer bar.
 - Simplifications in adapters are listed in the report. Skewed MoE cases are **not** optional.
+
+## 12. Q3-HAL method detail (pre-registered 2026-12-05, before any Q3 result)
+
+**Question.** On M1–M3, does runtime KV and weight management through HAL L2 beat the best static budget (B3) on traces?
+
+**Common to both arms:**
+- the same split (B3's split, so only runtime management differs);
+- the same formats, machine, calibration defaults and trace;
+- the same admission: FIFO while the KV of admitted requests fits in all KV-capable device tiers, with a cap on the decode batch;
+- the same chunked prefill: a per-step token budget, with prefill tokens costed in the step;
+- the same request-level metrics.
+
+**Arms:**
+
+| Arm | Placement over time |
+|---|---|
+| B3 (static) | One placement for the whole trace: B3's best weight and KV budgets for the trace's mean state. KV beyond the fast-tier KV budget goes to the next tier |
+| L-dynamic-HAL | Re-planned every `Δ` = 1 s from the state of the last second (smoothed). The placement MILP runs in HAL mode with the current batch. Moves between plans are **charged**: bytes moved ÷ the slower path's bandwidth, as best-effort traffic that slows the steps it overlaps (`cost-model.md` §7). A re-plan is applied only if its predicted gain over the next `Δ` exceeds its move cost |
+| Oracle (bound only) | Re-planned every step at zero move cost. Reported as the ceiling, not a contender |
+
+**Load.** Trace arrivals are time-scaled to 50% and 90% of B3's capacity, where capacity is the highest arrival rate at which B3 keeps p99 TPOT within target.
+
+**Traces:**
+- Mooncake conversation and tool-agent (long prompts, prefix reuse);
+- Azure 2023 conversation and code (short prompts).
+
+**Metrics:**
+- goodput (tokens/s of requests whose own mean TPOT ≤ target);
+- SLO attainment;
+- p50/p99 TPOT and TTFT;
+- bytes moved per second.
+
+**Step evaluation.** The simulator uses a vectorised step evaluator derived from the reference cost model. A test requires it to match `CostModel.step` within 1e-6 relative on sampled states before any Q3 run.
+
+**Decision rule (from §8):**
+- Q3-HAL ≥ 15% median goodput gain, robust → build HAL L2 runtime management;
+- otherwise HAL stays at L0/L1.

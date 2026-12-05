@@ -77,7 +77,7 @@ impl Machine {
         options.budget = Some(budget);
         options.reject_unsupported_tags = true;
         options.reject_tagged_field_names = true;
-        options.reject_non_finite_typeless_float = true;
+        options.non_finite_float_policy = serde_saphyr::options::NonFiniteFloatPolicy::Reject;
         let machine: Machine = serde_saphyr::from_str_with_options(text, options)
             .map_err(|e| LoadError::Parse(e.to_string()))?;
         Ok(machine)

@@ -11,6 +11,7 @@ parallelism on, routed experts are split as whole experts across the ``tp * dp``
 from __future__ import annotations
 
 import dataclasses
+import json
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -82,6 +83,22 @@ class Plan:
     def devices(self) -> int:
         return self.tp * self.dp * self.pp
 
+    def to_json(self) -> str:
+        """The plan in the Rust core's JSON form (``lamport_core::cost::Plan``)."""
+        return json.dumps({
+            "tp": self.tp, "pp": self.pp, "dp": self.dp, "expert_parallel": self.expert_parallel,
+            "stage_layers": None if self.stage_layers is None else list(self.stage_layers),
+            "weight_format": self.weight_format, "kv_format": self.kv_format,
+            "act_format": self.act_format, "compute_format": self.compute_format,
+            "placement": {k: dict(v) for k, v in self.placement.items()},
+            "default_placement": None if self.default_placement is None
+            else dict(self.default_placement),
+            "expert_tiers": None if self.expert_tiers is None else list(self.expert_tiers),
+            "groups_in_flight": self.groups_in_flight,
+            "layer_placement": {str(k): {c: dict(f) for c, f in v.items()}
+                                for k, v in self.layer_placement.items()},
+        })  # fmt: skip
+
     def stages(self, n_layers: int) -> tuple[int, ...]:
         """Layers per stage; even split with the remainder on the first stages by default."""
         if self.stage_layers is not None:
@@ -110,6 +127,18 @@ class State:
     @property
     def batch(self) -> int:
         return len(self.contexts)
+
+    def to_json(self) -> str:
+        """The state in the Rust core's JSON form (``lamport_core::cost::State``)."""
+        pop = self.expert_popularity
+        return json.dumps({
+            "contexts": [float(x) for x in self.contexts],
+            "prefill_tokens": int(self.prefill_tokens),
+            "prefill_context": int(self.prefill_context),
+            "spec_k": int(self.spec_k),
+            "acceptance": [float(a) for a in self.acceptance],
+            "expert_popularity": None if pop is None else [float(x) for x in pop],
+        })  # fmt: skip
 
     def tokens_per_step(self) -> float:
         """§5: 1 + sum_j prod_{i<=j} a_i."""

@@ -4,13 +4,11 @@ and its placed plan evaluates to the same TPOT."""
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
-
 from lamport import _core
 from lamport.reference import layers
 from lamport.reference import machine as ref_machine
@@ -18,8 +16,6 @@ from lamport.reference.costmodel import CostModel, Plan, State
 from lamport.reference.placement import solve
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "experiments" / "headroom"))
-from fast import _plan_json, _state_json  # noqa: E402
 
 
 def zipf(e: int, k: int, s: float) -> np.ndarray:
@@ -55,7 +51,7 @@ def test_rust_milp_matches_reference(
     )
     ref = solve(cm, plan, state, mode)  # type: ignore[arg-type]
     out = _core.CostModel(str(cfg_path), str(mach_path)).place(
-        _plan_json(plan), _state_json(state), mode
+        plan.to_json(), state.to_json(), mode
     )
     if ref is None:
         assert out is None

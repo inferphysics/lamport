@@ -60,6 +60,7 @@ class Plan:
     fractions; classes not listed default to ``default_placement``. ``expert_tiers`` optionally
     assigns each routed expert (by index) to a tier, overriding the ``expert`` fractions; with
     tiers below the first this is cold-expert tiering (§2), realisable only in HAL mode.
+    ``layer_placement`` overrides the class placement for individual layers (by layer index).
     """
 
     tp: int = 1
@@ -75,6 +76,7 @@ class Plan:
     default_placement: Mapping[str, float] | None = None
     expert_tiers: Sequence[str] | None = None
     groups_in_flight: int = 1
+    layer_placement: Mapping[int, Mapping[str, Mapping[str, float]]] = field(default_factory=dict)
 
     @property
     def devices(self) -> int:
@@ -254,8 +256,11 @@ class CostModel:
 
     # ---- placement ------------------------------------------------------------------------
 
-    def _fractions(self, plan: Plan, cls: str) -> dict[str, float]:
-        frac = plan.placement.get(cls) or plan.default_placement
+    def _fractions(self, plan: Plan, cls: str, layer: int | None = None) -> dict[str, float]:
+        frac = None
+        if layer is not None and layer in plan.layer_placement:
+            frac = plan.layer_placement[layer].get(cls)
+        frac = frac or plan.placement.get(cls) or plan.default_placement
         if frac is None:
             frac = {self.mv.tier_order[0]: 1.0}
         total = sum(frac.values())
@@ -283,7 +288,7 @@ class CostModel:
             if t.shard == "expert":
                 continue
             b = t.params * t.count * shard_factor(t, layer, plan.tp) * wb
-            for tier, f in self._fractions(plan, t.cls).items():
+            for tier, f in self._fractions(plan, t.cls, layer.index).items():
                 out.setdefault(tier, {}).setdefault(t.cls, 0.0)
                 out[tier][t.cls] += b * f
         return out
@@ -355,7 +360,7 @@ class CostModel:
         tokens = float(np.sum(ctx)) + (state.prefill_context if prefill else 0.0)
         kv = tokens * layer.kv_elements_per_token * fmt_bytes(plan.kv_format)
         kv *= self._kv_share(layer, plan)
-        for tier, f in self._fractions(plan, "kv").items():
+        for tier, f in self._fractions(plan, "kv", layer.index).items():
             reads[tier] = reads.get(tier, 0.0) + kv * f
         return reads
 
@@ -391,7 +396,7 @@ class CostModel:
         if tier_of is None:
             # Every expert is split across tiers in the same proportions.
             emax = slowest(np.ones(moe.experts))
-            for tier, f in self._fractions(plan, "expert").items():
+            for tier, f in self._fractions(plan, "expert", layer.index).items():
                 if not (bound and tier == first):
                     reads[tier] = reads.get(tier, 0.0) + emax * f
             return 0.0, False
@@ -527,7 +532,7 @@ class CostModel:
         for t in layer.tensors:
             if t.shard != "expert":
                 b = t.params * t.count * shard_factor(t, layer, plan.tp) * wb
-                for tier, f in self._fractions(plan, t.cls).items():
+                for tier, f in self._fractions(plan, t.cls, layer.index).items():
                     used[tier] += b * f
                 continue
             assert layer.moe is not None
@@ -536,7 +541,7 @@ class CostModel:
             per_expert = t.params * wb * (1.0 if ep > 1 else 1.0 / plan.tp)
             tiers = self._expert_tier_list(plan, layer.moe.experts)
             if tiers is None:
-                for tier, f in self._fractions(plan, "expert").items():
+                for tier, f in self._fractions(plan, "expert", layer.index).items():
                     used[tier] += len(local) * per_expert * f
             else:
                 for e in local:
@@ -570,7 +575,7 @@ class CostModel:
                     used[tier] += b
                 kv = plan.groups_in_flight * ctx_tokens * layer.kv_elements_per_token * kvb
                 kv *= self._kv_share(layer, plan)
-                for tier, f in self._fractions(plan, "kv").items():
+                for tier, f in self._fractions(plan, "kv", layer.index).items():
                     used[tier] += kv * f
             heads = (["embedding"] if s == 0 else []) + (
                 ["lm_head"] if s == last and not (self.model.tied and plan.pp == 1) else []
@@ -620,7 +625,11 @@ class CostModel:
         for s, stage in enumerate(by_stage):
             total = 0.0
             for layer in stage:
-                key = dataclasses.replace(layer, index=0)
+                key = (
+                    layer
+                    if layer.index in plan.layer_placement
+                    else dataclasses.replace(layer, index=0)
+                )
                 if key not in cache:
                     cache[key] = self._layer_cost(layer, plan, state, hal)
                 c, cold_not_ok = cache[key]

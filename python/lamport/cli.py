@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from lamport import __version__, _core, machine, planner, sizing
+from lamport import __version__, _core, machine, planner, serve, sizing
 
 
 def _check(args: argparse.Namespace) -> int:
@@ -197,6 +197,65 @@ def _schema(args: argparse.Namespace) -> int:
     return 0
 
 
+def _serve(args: argparse.Namespace) -> int:
+    try:
+        launch = serve.load(args.launch)
+        if not launch["realisable"] and not args.force:
+            for u in launch["unrealised"]:
+                print(f"  ! {u}", file=sys.stderr)
+            print(
+                "lamport serve: the engine can't run this plan as planned (--force to run anyway)",
+                file=sys.stderr,
+            )
+            return 2
+        cmds = serve.commands(
+            launch,
+            args.model,
+            args.extra,
+            replica=args.replica,
+            port=args.port,
+            engine_bin=args.engine_bin,
+            allow_override=args.allow_override,
+        )
+        for a in launch["approximations"]:
+            print(f"  ~ {a}", file=sys.stderr)
+        if args.dry_run or len(cmds) > 1:
+            for c in cmds:
+                print(serve.describe(c))
+            if len(cmds) > 1 and not args.dry_run:
+                print(
+                    f"lamport serve: the plan has {len(cmds)} replicas; start each with "
+                    "--replica N (commands above)",
+                    file=sys.stderr,
+                )
+                return 2
+            return 0
+        return serve.run(cmds[0])
+    except serve.LaunchError as e:
+        print(f"lamport serve: {e}", file=sys.stderr)
+        return 2
+
+
+def _add_serve_parser(sub: Any) -> None:
+    p = sub.add_parser(
+        "serve",
+        help="run vLLM or SGLang with a plan's launch settings (from 'lamport plan --engine')",
+    )
+    p.add_argument("launch", help="engine-launch-v1 file, e.g. plan.vllm.json")
+    p.add_argument("--model", required=True, help="model to serve (Hugging Face id or path)")
+    p.add_argument("--replica", type=int, help="replica to start (plans with several replicas)")
+    p.add_argument("--port", type=int, help="port of replica 0; replica i uses port + i")
+    p.add_argument("--engine-bin", help="engine executable (default: vllm, or this Python)")
+    p.add_argument("--dry-run", action="store_true", help="print the command(s), don't run")
+    p.add_argument(
+        "--allow-override",
+        action="store_true",
+        help="let engine arguments after -- override planned flags",
+    )
+    p.add_argument("--force", action="store_true", help="run a plan marked not realisable")
+    p.set_defaults(func=_serve, extra=[])
+
+
 def _add_plan_parser(sub: Any) -> None:
     p = sub.add_parser("plan", help="search splits and placement; write the plan IR")
     p.add_argument("--model", required=True, help="HF config.json or its directory")
@@ -246,6 +305,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.set_defaults(func=_check)
 
     _add_plan_parser(sub)
+    _add_serve_parser(sub)
 
     p = sub.add_parser("size", help="pre-silicon sizing: vary one machine parameter")
     p.add_argument("--model", required=True)
@@ -274,7 +334,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     p = sub.add_parser("schema", help="print the machine file JSON Schema")
     p.set_defaults(func=_schema)
 
+    argv = list(sys.argv[1:] if argv is None else argv)
+    extra: list[str] = []
+    if argv and argv[0] == "serve" and "--" in argv:
+        cut = argv.index("--")
+        argv, extra = argv[:cut], argv[cut + 1 :]
     args = parser.parse_args(argv)
+    if extra:
+        args.extra = extra
     code: int = args.func(args)
     return code
 

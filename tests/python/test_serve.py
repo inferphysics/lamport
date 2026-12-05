@@ -1,0 +1,163 @@
+"""``lamport serve``: allow-listed flags and environment, value checks, replicas, overrides,
+and the plan -> launch file -> engine command round trip (security.md §4, §9)."""
+
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from lamport import planner, serve
+from lamport.cli import main
+
+ROOT = Path(__file__).resolve().parents[2]
+WORKLOAD = ROOT / "workloads" / "azure-conv-2023.yaml"
+
+VLLM: dict[str, Any] = {
+    "schema": "engine-launch-v1",
+    "engine": "vllm",
+    "verified_against": "vLLM v0.34.0",
+    "replicas": 2,
+    "devices_per_replica": 4,
+    "args": ["--tensor-parallel-size", "2", "--pipeline-parallel-size", "2",
+             "--max-num-seqs", "16", "--dtype", "bfloat16", "--kv-cache-dtype", "fp8_e4m3",
+             "--cpu-offload-gb", "3.25"],
+    "env": {"VLLM_PP_LAYER_PARTITION": "15,17"},
+    "realisable": True,
+    "approximations": [],
+    "unrealised": [],
+    "provenance": {},
+}  # fmt: skip
+
+
+def test_commands_per_replica() -> None:
+    cmds = serve.commands(VLLM, "meta-llama/Llama-3.1-8B-Instruct", base_env={})
+    assert [c.replica for c in cmds] == [0, 1]
+    assert cmds[0].argv[:3] == ["vllm", "serve", "meta-llama/Llama-3.1-8B-Instruct"]
+    assert cmds[0].env == {"VLLM_PP_LAYER_PARTITION": "15,17", "CUDA_VISIBLE_DEVICES": "0,1,2,3"}
+    assert cmds[1].env["CUDA_VISIBLE_DEVICES"] == "4,5,6,7"
+    assert cmds[0].argv[-2:] == ["--port", "8000"] and cmds[1].argv[-2:] == ["--port", "8001"]
+    one = serve.commands(VLLM, "m", replica=1, port=9000, base_env={})
+    assert len(one) == 1 and one[0].argv[-2:] == ["--port", "9001"]
+
+
+def test_sglang_command_uses_python_module() -> None:
+    launch = {**VLLM, "engine": "sglang", "replicas": 1, "devices_per_replica": 8,
+              "args": ["--tp-size", "8", "--attn-dp-size", "2", "--ep-size", "8"],
+              "env": {}}  # fmt: skip
+    (c,) = serve.commands(launch, "Qwen/Qwen3-30B-A3B", base_env={})
+    assert c.argv[1:5] == ["-m", "sglang.launch_server", "--model-path", "Qwen/Qwen3-30B-A3B"]
+    assert c.argv[-2:] == ["--port", "30000"]
+
+
+@pytest.mark.parametrize(
+    ("path", "value", "match"),
+    [
+        (("args",), ["--trust-remote-code"], "allow-listed"),
+        (("args",), ["--tensor-parallel-size", "0"], "invalid value"),
+        (("args",), ["--tensor-parallel-size", "2; rm -rf /"], "invalid value"),
+        (("args",), ["--cpu-offload-gb", "inf"], "invalid value"),
+        (("args",), ["--dtype", "bfloat16", "--dtype", "float16"], "twice"),
+        (("args",), ["--enable-eplb", "--eplb-config", '{"num_redundant_experts": 8, "x": 1}'],
+         "invalid value"),
+        (("env",), {"LD_PRELOAD": "/tmp/x.so"}, "allow-listed"),
+        (("env",), {"VLLM_PP_LAYER_PARTITION": "16,$(id)"}, "invalid value"),
+        (("schema",), "engine-launch-v2", "engine-launch-v1"),
+        (("replicas",), 0, "replicas"),
+    ],
+)  # fmt: skip
+def test_rejects_tampered_launch_files(path: tuple[str, ...], value: Any, match: str) -> None:
+    bad = copy.deepcopy(VLLM)
+    bad[path[0]] = value
+    with pytest.raises(serve.LaunchError, match=match):
+        serve.validate(bad)
+
+
+def test_extra_args_may_not_silently_override_the_plan() -> None:
+    with pytest.raises(serve.LaunchError, match="override"):
+        serve.commands(VLLM, "m", ["--max-num-seqs=64"], base_env={})
+    (c, _) = serve.commands(VLLM, "m", ["--max-num-seqs", "64"], allow_override=True, base_env={})
+    assert c.argv[-2:] == ["--max-num-seqs", "64"]
+    # Flags the plan doesn't set pass through.
+    (c, _) = serve.commands(VLLM, "m", ["--api-key", "k"], base_env={})
+    assert c.argv[-2:] == ["--api-key", "k"]
+
+
+def test_preset_visible_devices_need_a_replica() -> None:
+    env = {"CUDA_VISIBLE_DEVICES": "2,3,4,5"}
+    with pytest.raises(serve.LaunchError, match="--replica"):
+        serve.commands(VLLM, "m", base_env=env)
+    (c,) = serve.commands(VLLM, "m", replica=0, base_env=env)
+    assert "CUDA_VISIBLE_DEVICES" not in c.env
+
+
+def test_plan_to_serve_round_trip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "plan.json"
+    code = main([
+        "plan", "--model", str(ROOT / "models" / "qwen3-30b-a3b"),
+        "--machine", str(ROOT / "machines" / "h100x8-nvlink.yaml"),
+        "--concurrency", "32", "--context", "4096", "--engine", "vllm", "--engine", "sglang",
+        "-o", str(out),
+    ])  # fmt: skip
+    assert code == 0
+    ran: list[serve.Command] = []
+
+    def fake_run(c: serve.Command) -> int:
+        ran.append(c)
+        return 0
+
+    monkeypatch.setattr(serve, "run", fake_run)
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    for engine in ("vllm", "sglang"):
+        launch = tmp_path / f"plan.{engine}.json"
+        serve.load(launch)  # what the planner writes passes the allow-list
+        code = main(["serve", str(launch), "--model", "Qwen/Qwen3-30B-A3B", "--", "--api-key", "k"])
+        assert code == 0
+    assert len(ran) == 2
+    assert ran[0].argv[:2] == ["vllm", "serve"] and ran[0].argv[-2:] == ["--api-key", "k"]
+    capsys.readouterr()
+    assert main(["serve", str(tmp_path / "plan.vllm.json"), "--model", "m", "--dry-run"]) == 0
+    assert "vllm serve m" in capsys.readouterr().out
+
+
+def test_unrealisable_plans_are_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    launch = {**VLLM, "replicas": 1, "realisable": False, "unrealised": ["KV in host memory"]}
+    p = tmp_path / "l.json"
+    p.write_text(json.dumps(launch), encoding="utf-8")
+    monkeypatch.setattr(serve, "run", lambda c: 0)
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    assert main(["serve", str(p), "--model", "m"]) == 2
+    assert main(["serve", str(p), "--model", "m", "--force"]) == 0
+
+
+@pytest.mark.parametrize(
+    ("model", "machine", "kwargs"),
+    [
+        ("llama-3.1-70b", "h100-host", {"concurrency": 4, "context": 2048}),  # weight offload
+        ("llama-3.1-70b", "h100x8-nvlink", {"concurrency": 64, "context": 4096,
+                                            "groups": (1, 2, 4)}),  # pipeline, partition
+        ("llama-3.1-8b", "h100x8-nvlink", {"concurrency": 256, "context": 2048}),  # replicas
+        ("qwen3-30b-a3b", "h100x8-nvlink", {"workload": str(WORKLOAD),
+                                            "redundant_per_rank": (0, 1, 2)}),  # EP, EPLB
+    ],
+)  # fmt: skip
+def test_planner_output_passes_the_allow_list(
+    model: str, machine: str, kwargs: dict[str, Any]
+) -> None:
+    r = planner.plan(
+        ROOT / "models" / model,
+        ROOT / "machines" / f"{machine}.yaml",
+        mode="engine",
+        engines=["vllm", "sglang"],
+        weight_format="fp8" if model == "llama-3.1-70b" and machine == "h100-host" else "bf16",
+        **kwargs,
+    )
+    assert r is not None
+    for launch in r["launch"].values():
+        serve.validate(launch)
+        for c in serve.commands(launch, "m", base_env={}):
+            assert len(c.devices) == launch["devices_per_replica"]

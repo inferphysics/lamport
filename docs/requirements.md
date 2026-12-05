@@ -31,7 +31,7 @@ Version 4, 2026-12-05. Revised after two independent design reviews (F1–F30, R
 
 | ID | Requirement |
 |---|---|
-| A1 | MUST install with `pip install lamport` and run an engine with **one command**: `lamport serve --plan plan.json -- <engine args>`. It generates the engine's official config (vLLM `--config` YAML, `kv_transfer_config`, environment) and execs the engine. No changes to model code. [v0.2] |
+| A1 | MUST run an engine with **one command**: `lamport serve plan.<engine>.json --model M -- <engine args>`, from the plan's `engine-launch-v1` settings (allow-listed CLI flags and environment, not a config file), and exec the engine. No changes to model code. *Implemented 2026-12-05 (`python/lamport/serve.py`); install is from source (no PyPI by decision).* [v0.2] |
 | A2 | MUST be **measured not worse than the engine default**. Launch settings: an offline `lamport bench` A/B before they are applied. Live policies: a session-randomised, equal-capacity canary with request-level outcomes (S3), or a switchback with washout (S1). Automatic fallback, with reasons. [v0.2] |
 | A3 | MUST work on NVIDIA and AMD GPUs; memory-centric accelerators through the HAL. [v0.2 GPU, v0.1 sizing for accelerators, v0.3+ HAL pilots] |
 | A4 | MUST use only **documented extension points**: vLLM config files, `kv_transfer_config`, `CachePolicy`; SGLang HiCache backends; llm-d filter/scorer plugins and GIE flow control. MUST NOT use `scheduler_cls`, monkey-patching or dev-mode endpoints. Engine-side changes SHOULD go upstream, starting with request metadata for cache policies. [v0.2] |

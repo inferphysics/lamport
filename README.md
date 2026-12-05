@@ -57,6 +57,12 @@ sglang (realisable; verified against SGLang v1.0.0 (168f85b3)), 1 x 8 devices:
   python -m sglang.launch_server --model-path models/qwen3-30b-a3b --tp-size 8 --attn-dp-size 2 --ep-size 8 --max-running-requests 64 --context-length 32768 --dtype bfloat16 --kv-cache-dtype bfloat16
 ```
 
+Then run it. `lamport serve` executes only allow-listed, range-checked flags, with no shell, and starts each replica on its own GPUs and port:
+
+```sh
+uv run lamport serve plan.vllm.json --model Qwen/Qwen3-30B-A3B -- --api-key "$KEY"
+```
+
 The same plan maps to different flags on each engine. In SGLang 1.0, attention data parallelism sits *inside* the tensor-parallel group; in vLLM, the expert-parallel group is TP × DP. Lamport maps each engine from the plan, not flag for flag, using flags read from each engine's source.
 
 **Size hardware before it exists.** How fast is Llama-3.1-70B on a 2-card Corsair as on-chip SRAM grows?
@@ -81,7 +87,7 @@ Once the weights fit in SRAM, the bottleneck moves from LPDDR to compute and the
 |---|---|
 | **Plan** | `lamport plan` searches TP/DP/PP/EP splits and in-flight groups, with lower-bound pruning that provably keeps the best split. It places weights, experts and KV across memory tiers optimally (a MILP on [HiGHS](https://highs.dev)), rebalances uneven pipeline stages, and replicates hot MoE experts with balanced placement. Plans whose predictions differ by less than the model's error band are reported as ties, not as a winner. |
 | **Explain** | Every plan carries its analysis: the slowest stage's time by cause (memory, compute, sync, host), the gap to a proven lower bound, streaming bounds per slow memory path, unloaded TTFT, goodput at a TPOT target and $ per million tokens. |
-| **Deploy** | `--engine vllm\|sglang` writes the launch arguments and environment, including uneven pipeline partitions, expert parallelism, EPLB redundant experts and weight offload. Anything an engine rounds or can't express is listed, never dropped silently. |
+| **Deploy** | `--engine vllm\|sglang` writes the launch arguments and environment, including uneven pipeline partitions, expert parallelism, EPLB redundant experts and weight offload. Anything an engine rounds or can't express is listed, never dropped silently. `lamport serve` runs it: allow-listed flags only, one GPU slice and port per replica, and plans an engine can't realise are refused. |
 | **Size** | `lamport size` sweeps a machine parameter (tier capacity or bandwidth, link bandwidth or latency, peak compute, efficiency) and shows how the best plan and its bottleneck move. |
 | **Calibrate** | `lamport calibrate kit` lists the measurements a vendor runs privately; `fit` turns them into a calibration file with 95% confidence intervals, which `lamport plan --calibration` uses. |
 | **Export** | A vendor-neutral plan export with per-layer-group memory budgets, and [translation notes](docs/design/export-translation-notes.md) to documented controls on Corsair, SN40L and a Fractile-like design. |

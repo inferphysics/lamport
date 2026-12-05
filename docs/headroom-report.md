@@ -136,3 +136,31 @@ The data supports this narrower claim: **automatic split selection is worth ~1.6
 - the gain over a generous best-split baseline stays near 10% in every sample.
 
 The conclusion of the Q1/Q2 section doesn't depend on uncertain machine parameters. These core cases don't include DeepSeek-V3.
+
+## Why the dense gain is small: diagnosis
+
+Requested after Phase 1. Run at commit `2cd918a`; data in `results/headroom/dense_diagnosis.json`.
+- Dense models: Llama-3.1-8B and 70B on M1–M3.
+- Concurrency 1, 2, 4, …, 256 (finer than Phase 1's four points).
+- Adds **B2 read literally**: one fixed even split (the largest TP the KV heads allow, PP over the rest, one group), tiers filled fastest-first.
+
+| Comparison | n | Median | IQR | Max |
+|---|---|---|---|---|
+| L-static vs generous B2 (best split anywhere) | 50 | **1.01×** | 1.00–1.10× | 1.18× |
+| L-static vs **literal B2** (one fixed even split) | 50 | **1.64×** | 1.11–2.25× | 4.47× |
+| L-static vs B1 (vendor rules) | 38 | 1.37× | 1.11–2.05× | 2.82× |
+| Generous B2 vs literal B2 (the value of choosing the split alone) | 50 | 1.58× | 1.03–2.07× | 4.47× |
+
+**Findings:**
+1. **It's not the algorithm.** L-static is exact within the cost model: the MILP matches brute force, the Rust and Python solvers agree, and pruned search equals unpruned. Nothing can beat it within the model.
+2. **It's not the coarse grid.** With 9 concurrency points instead of 4, the gain over generous B2 is unchanged (1.01×).
+3. **It's physics.** 96–100% of layers in L-static's dense plans are bound by memory reads, not compute. When every byte of every identical layer is read every step, time ≈ bytes ÷ bandwidth, and "fill the fastest tier first, spread the rest evenly" is already optimal. MoE differs because experts are read with probability < 1, so placement by access probability pays (1.2–2.4×).
+4. **The whole dense gain is choosing the split.**
+   - **Against one fixed even split**, the spec's literal B2, it is **1.64× (median), robust above 30%**.
+   - **Against a baseline that already searches every split**, it is ~1%.
+
+**What the model can't rule out:** on in-memory-compute chips, splitting one layer's weights between SRAM and LPDDR may cost more on real hardware than the model's free split. That could favour whole-layer placement, and only vendor calibration (`machine-file.md` §5) can show it.
+
+**Bearing on the verdict:**
+- **Dense models:** the product value is *automatic split selection*. It is clearly above 30% against a fixed even split or vendor rules, and ~0% against someone who already sweeps every split with naive placement.
+- **MoE models:** placement adds value beyond that.

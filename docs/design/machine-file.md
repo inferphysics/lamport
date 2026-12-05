@@ -150,3 +150,9 @@ A list of measurements a vendor runs on their own hardware, privately, to fill `
 
 ## 7. Safety
 - Files are loaded with a safe parser (no YAML tags), size-limited and schema-validated before use (`security.md`).
+
+## Generated machine files (`lamport detect`)
+On an NVIDIA host, `lamport detect -o FILE` writes a machine file from `nvidia-smi --query-gpu` (model, count, memory, PCIe link) and `nvidia-smi topo -m` (full NVLink, NVLink pairs, or PCIe only), plus datasheet figures from `python/lamport/gpu_specs.py`, matched by the exact name `nvidia-smi` reports. `--from GPUS_CSV TOPO_TXT` does the same from saved outputs of a remote host.
+- **Confidence:** memory capacity and link widths are `measured`; bandwidth and peak FLOPS are `vendor_doc` (dense; sparse datasheet figures halved per NVIDIA's footnote); latencies, achieved PCIe (80% of theoretical) and host DRAM bandwidth are `assumed` until `lamport calibrate`.
+- **Refusals, not guesses:** mixed GPU models, NVLink groups that aren't complete and equal, and GPUs without a primary-sourced datasheet entry are errors. `--gpu NAME` picks the entry when the reported name differs (e.g. a bare `NVIDIA H100`).
+

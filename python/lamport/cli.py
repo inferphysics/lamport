@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from lamport import __version__, _core, machine, planner, serve, sizing
+from lamport import __version__, _core, detect, machine, planner, serve, sizing
 
 
 def _check(args: argparse.Namespace) -> int:
@@ -236,6 +236,47 @@ def _serve(args: argparse.Namespace) -> int:
         return 2
 
 
+def _detect(args: argparse.Namespace) -> int:
+    try:
+        if args.from_files:
+            gpus_csv = Path(args.from_files[0]).read_text(encoding="utf-8")
+            topo = Path(args.from_files[1]).read_text(encoding="utf-8")
+            doc = detect.machine(
+                detect.parse_gpus(gpus_csv), topo, name=args.name,
+                host_memory_bytes=args.host_memory_bytes, gpu=args.gpu,
+            )  # fmt: skip
+        else:
+            doc = detect.detect(args.name, gpu=args.gpu)
+    except (detect.DetectError, OSError) as e:
+        print(f"lamport detect: {e}", file=sys.stderr)
+        return 2
+    text = detect.to_yaml(doc)
+    if args.output:
+        Path(args.output).write_text(text, encoding="utf-8")
+        r = machine.check(args.output)
+        print(f"wrote {args.output}: {r}")
+        return 0 if r.ok else 1
+    print(text, end="")
+    return 0
+
+
+def _add_detect_parser(sub: Any) -> None:
+    p = sub.add_parser("detect", help="generate a machine file for this GPU host (nvidia-smi)")
+    p.add_argument("-o", "--output", help="write the machine file here and validate it")
+    p.add_argument("--name", default="this-host", help="machine name")
+    p.add_argument(
+        "--from",
+        dest="from_files",
+        nargs=2,
+        metavar=("GPUS_CSV", "TOPO_TXT"),
+        help="saved 'nvidia-smi --query-gpu=" + detect.QUERY + " --format=csv,noheader,nounits'"
+        " and 'nvidia-smi topo -m' outputs (e.g. from a remote host)",
+    )
+    p.add_argument("--gpu", help="datasheet entry to use when the reported name isn't listed")
+    p.add_argument("--host-memory-bytes", type=int, help="host memory (with --from)")
+    p.set_defaults(func=_detect)
+
+
 def _add_serve_parser(sub: Any) -> None:
     p = sub.add_parser(
         "serve",
@@ -306,6 +347,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     _add_plan_parser(sub)
     _add_serve_parser(sub)
+    _add_detect_parser(sub)
 
     p = sub.add_parser("size", help="pre-silicon sizing: vary one machine parameter")
     p.add_argument("--model", required=True)

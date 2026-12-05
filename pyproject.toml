@@ -43,6 +43,8 @@ ignore = ["PLR0913", "PLR2004"]
 [tool.ruff.lint.per-file-ignores]
 # pytest passes parametrized cases positionally
 "tests/**" = ["PLR0917"]
+# Experiments are throwaway (engineering-principles.md section 6): complexity lints only
+"experiments/**" = ["PLR0912", "PLR0915", "PLR0917", "PLC0415"]
 
 [tool.mypy]
 strict = true

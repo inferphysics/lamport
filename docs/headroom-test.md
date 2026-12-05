@@ -191,3 +191,12 @@ The core that must remain:
 **Decision rule (from §8):**
 - Q3-HAL ≥ 15% median goodput gain, robust → build HAL L2 runtime management;
 - otherwise HAL stays at L0/L1.
+
+### 12.1 Amendments (with reasons)
+
+**2026-12-05, after a smoke run (300 requests, one machine and trace), before any full Q3 run:**
+- **Capacity:** the highest arrival rate at which static B3 keeps **≥ 90% of requests** within the target, measured on per-request mean TPOT.
+  - *Why:* p99 TPOT within target is unattainable **at any load** on long-tail traces. On Mooncake, Llama-8B on 2 Corsair cards gives a static p99 of 61 ms at near-zero load against a 50 ms target, so capacity was undefined.
+  - Pairs where B3 can't reach 90% at any load are reported as such, not dropped.
+- **Model per machine:** the largest of Llama-3.1-70B and Llama-3.1-8B that B3 can serve at the target with one group in flight. The simulator models one in-flight group, so B3 is restricted to G = 1.
+- **B3 includes B1's own placement** on the same split. A budget sweep only adds options; the earlier sweep omitted B1's layer-ordered placement. This also corrects Phase 1's Q2, which is recomputed from the saved rows.

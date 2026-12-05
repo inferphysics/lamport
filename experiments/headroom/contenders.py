@@ -77,16 +77,18 @@ def _fill_layers_in_order(cm: CostModel, plan: Plan, state: State, kv_fast: bool
     )  # fmt: skip
 
 
-def b1_plans(cm: CostModel, base: Plan, state: State) -> list[Plan]:
+def b1_plans(
+    cm: CostModel, base: Plan, state: State, groups: tuple[int, ...] = (1, 2, 4, 8)
+) -> list[Plan]:
     """Vendor fixed rules, with their sources in the machine files' ``vendor_rules``."""
     m = cm.mv.m
     n = int(m["device_count"])
     fam = family(m)
-    groups = [g for g in (1, 2, 4, 8) if state.batch % g == 0]
+    gs = [g for g in groups if state.batch % g == 0]
     if fam == "corsair":  # TP inside a card (8 chiplets), PP across cards; SRAM first, then LPDDR
         tp, pp = min(8, n), max(1, n // 8)
         plans = [dataclasses.replace(base, tp=tp, pp=pp, groups_in_flight=g)
-                 for g in groups if g <= pp]  # fmt: skip
+                 for g in gs if g <= pp]  # fmt: skip
         return [_fill_layers_in_order(cm, p, state, kv_fast=True) for p in plans]
     if fam == "sn40l":  # TP over the chips; weights and KV in HBM (spill weights to DDR)
         plan = dataclasses.replace(base, tp=n, pp=1)
@@ -118,10 +120,10 @@ def b2(cm: CostModel, base: Plan, state: State) -> Outcome:
     return _best(cm, plans, state)
 
 
-def b3(cm: CostModel, base: Plan, state: State) -> Outcome:
+def b3(cm: CostModel, base: Plan, state: State, groups: tuple[int, ...] = (1, 2, 4, 8)) -> Outcome:
     """B1's split + a 10%-step sweep of weight and KV budgets in the fast tier (what a vendor can
     find alone). Uses B2's best split where B1 is not defined."""
-    splits = b1_plans(cm, base, state)
+    splits = b1_plans(cm, base, state, groups)
     if not splits:
         r = b2(cm, base, state)
         splits = [r[0]] if r else []
@@ -136,7 +138,8 @@ def b3(cm: CostModel, base: Plan, state: State) -> Outcome:
             split, layer_placement={}, default_placement=wf,
             placement={"kv": kf, "lm_head": {fast: 1.0}, "embedding": {slow: 1.0}},
         ))  # fmt: skip
-    return _best(cm, plans, state)
+    # B3 includes B1's own placement: sweeping budgets can only add options on the same split.
+    return _best(cm, plans + b1_plans(cm, base, state, groups), state)
 
 
 def l_static(cm: CostModel, base: Plan, state: State) -> Outcome:

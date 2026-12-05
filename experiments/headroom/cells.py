@@ -119,7 +119,8 @@ def summarise(rows: list[dict[str, Any]]) -> dict[str, Any]:
         base = max(tp.get("B1", 0.0), tp.get("B2", 0.0))
         lam = tp.get("L-static", 0.0)
         g1 = lam / base if base > 0 else None
-        g2 = tp.get("B3", 0.0) / tp["B1"] if tp.get("B1") else None
+        # B3 is B1's split with a budget sweep that includes B1's own placement, so B3 >= B1.
+        g2 = max(tp.get("B3", 0.0), tp["B1"]) / tp["B1"] if tp.get("B1") else None
         gb1 = lam / tp["B1"] if tp.get("B1") else None
         if gb1 is not None:
             vs_b1.append(gb1)
@@ -145,5 +146,28 @@ def summarise(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "table": table}  # fmt: skip
 
 
+def resummarise() -> int:
+    """Recompute the summary from ``cells.csv`` without re-running the cells."""
+    with open(RESULTS / "cells.csv", encoding="utf-8") as f:
+        rows: list[dict[str, Any]] = []
+        for r in csv.DictReader(f):
+            row: dict[str, Any] = dict(r)
+            row["feasible"] = r["feasible"] == "True"
+            for k in ("context", "concurrency"):
+                row[k] = int(r[k])
+            for k in ("tpot_ms", "throughput"):
+                row[k] = float(r[k]) if r.get(k) else None
+            rows.append(row)
+    old = json.loads((RESULTS / "phase1_summary.json").read_text(encoding="utf-8"))
+    summary = summarise(rows)
+    summary["provenance"] = old.get("provenance")
+    summary["resummarised"] = provenance(Calib())
+    (RESULTS / "phase1_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    print(json.dumps(summary["gains"], indent=2))
+    return 0
+
+
 if __name__ == "__main__":
+    if "--resummarise" in sys.argv:
+        sys.exit(resummarise())
     sys.exit(main(quick="--quick" in sys.argv))

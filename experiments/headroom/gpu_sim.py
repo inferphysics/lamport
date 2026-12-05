@@ -130,11 +130,21 @@ def _rendezvous(key: Hashable, n: int) -> list[int]:
     return sorted(range(n), key=w, reverse=True)
 
 
-def simulate(trace: list[Req], n: int, setup: Setup, arm: Arm, seed: int = 0) -> dict[str, Any]:
+def simulate(
+    trace: list[Req],
+    n: int,
+    setup: Setup,
+    arm: Arm,
+    seed: int = 0,
+    cpu: Literal["arc", "gdsf"] | None = None,
+) -> dict[str, Any]:
+    """``cpu`` overrides the arm's CPU-tier policy (diagnostics only; ``None`` keeps the
+    pre-registered pairing: GDSF for the Lamport arms, ARC for the baseline)."""
     rng = random.Random(seed)
     reqs = [dataclasses.replace(r, blocks=list(r.blocks)) for r in trace]
     lam = arm in ("lamport", "lamport-prefix")
-    cpu_policy = (lambda c: GDSFCache(c, setup.saving)) if lam else ARCCache
+    use_gdsf = lam if cpu is None else cpu == "gdsf"
+    cpu_policy = (lambda c: GDSFCache(c, setup.saving)) if use_gdsf else ARCCache
     insts = [
         Instance(
             i, setup.gpu_kv_blocks, LRUCache(setup.gpu_kv_blocks), cpu_policy(setup.cpu_kv_blocks)

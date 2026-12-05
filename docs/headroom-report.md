@@ -192,6 +192,45 @@ Run at commit `f88a97e` (Rust-backed simulator; timelines identical to the refer
 
 **Fix before any rerun (amendment to §12.1):** capacity is the highest rate at which ≥ 90% of requests meet the TPOT target **and** p99 TTFT stays ≤ 5 s, i.e. a stable queue. Long-prompt traces such as Mooncake need a larger instance (more cards) for B3 to be servable at all.
 
+## Q3-GPU: KV tiering and routing on a PCIe-class GPU host (§13)
+
+Setup: Llama-3.1-8B BF16, 4 instances on `h100-host`, 833 GPU KV blocks and 7,629 CPU KV blocks per instance, PCIe 50 GB/s, 2,000 requests per trace, Poisson arrivals, slowdown TTFT SLO (§13.1). Primary metric is the capacity ratio (§13.2). Run at `7a5ce7b` (the simulator is unchanged at `0d1f495`). Data in `results/headroom/q3_gpu.json`; the exploratory arm is in `q3_gpu_prefix.json`.
+
+- **Baseline:** least-loaded routing, GPU LRU, CPU ARC.
+- **Lamport (pre-registered):** rendezvous hash of the first block with bounded load (2 candidates), a TPOT admission filter, GPU LRU, and CPU GDSF.
+- **Lamport-prefix (exploratory, added after the quick runs):** longest cached prefix among the instances within the load bound, then the same filter and GDSF.
+
+| Trace | Baseline capacity | Lamport ratio | Lamport-prefix ratio (exploratory) | Goodput at 0.9× baseline capacity |
+|---|---|---|---|---|
+| Mooncake conversation | 1.03 req/s | **0.06×** | 0.50× | 0.96× / 0.98× |
+| Mooncake tool-agent | 1.96 req/s | **0.34×** | 1.24× | 0.97× / 0.99× |
+| Azure conversation | 47.4 req/s | **1.00×** | 1.00× | 1.00× / 1.00× |
+
+**By the §8 rule (Q3-GPU ≥ 1.3× capacity, N9), Q3-GPU fails.** The pre-registered arm loses capacity on both Mooncake traces and ties on Azure. The exploratory arm doesn't reach 1.3× either; its 1.24× on tool-agent is post hoc and would need a pre-registered rerun before it could be claimed.
+
+**Why the capacity ratios collapse while goodput barely moves.** Capacity requires 99% of requests within the TTFT SLO. On Mooncake conversation, the Lamport arm sits exactly at that line (0.990) at 0.06 req/s and falls to 0.95–0.98 above it, so the bisection ends near its lower bracket. It rejects nothing: the admission filter never fired. The cliff makes the ratio sensitive, but the direction is consistent at every rate.
+
+### Diagnosis: routing vs CPU-tier policy (exploratory)
+The pre-registered arm changes two things at once, so a 3 × 2 factorial separates them (`experiments/headroom/q3_gpu_diag.py`, run at `0d1f495`+ the `cpu=` override; `results/headroom/q3_gpu_diag.json`). Shown: Mooncake conversation at 0.9 req/s (the other three trace and rate cells agree in direction).
+
+| Routing | CPU policy | Within TTFT SLO | p99 TTFT | CPU-tier hit rate |
+|---|---|---|---|---|
+| least-loaded | ARC (baseline) | 0.994 | 5.97 s | 0.077 |
+| least-loaded | GDSF | 0.992 | 5.92 s | 0.059 |
+| first-block hash | ARC | 0.955 | 7.26 s | 0.092 |
+| first-block hash | GDSF (pre-registered arm) | 0.951 | 7.50 s | 0.049 |
+| prefix-aware | ARC | 0.979 | 5.95 s | **0.210** |
+| prefix-aware | GDSF | 0.978 | 6.00 s | 0.147 |
+
+- **Routing is what costs TTFT.** First-block hashing loses 1–4 points of SLO attainment against least-loaded under either cache policy. One likely cause is that the load bound counts requests, not prefill tokens, so with Mooncake's long prompts an affinity instance can build a queue of long prefills while staying within `1.25 × average + 1` requests. This is a hypothesis and hasn't been tested. The simulator also prefers the affinity candidate strictly, which is stricter than the design's "predicted TPOT with a prefix-hit bonus" (`kv-policy.md` §4).
+- **GDSF never beats ARC on the CPU tier here.** It has fewer CPU hits in all 12 trace × rate × routing cells, 11–54% fewer, at roughly equal TTFT. Its position-weighted saving favours early prefix blocks, but on these traces most reuse is in conversation history. The design already said the gain from this policy would be "reported as measured, not promised" (§3), and the measurement is negative.
+- **Prefix-aware routing with ARC** gives the most CPU hits (2–3× the baseline's) and the lowest p99 TTFT, but its SLO attainment on the conversation trace is still below the baseline at 0.9 req/s. Affinity still concentrates load.
+
+**Design consequences (`kv-policy.md`):**
+- §4: bound affinity load by predicted prefill work (tokens), not by request count, and score candidates by predicted TTFT and TPOT with a prefix-hit bonus. Don't prefer affinity strictly.
+- §2: ARC is the CPU-tier default. GDSF stays behind a flag until a cost table, or a trace where reuse sits at prefix heads, shows a measured gain.
+- Neither change is claimed as a gain until a pre-registered rerun shows one.
+
 ## Trust checks C and C-MoE (GPU)
 Run at `experiments/headroom/checks_gpu.py`. Sources are in `research_notes/Lamport GPU trust checks/benchmarks.md`. The vLLM performance dashboard was not readable (HTTP 403), so the batch-1 references come from NVIDIA NIM docs, whose engine isn't stated.
 
@@ -228,7 +267,7 @@ Run at `85b1895` (`experiments/headroom/phase2.py`). Data in `results/headroom/p
 - **Static placement adds nothing on GPUs,** as expected under decision 0003 (PCIe physics, KV pinned to HBM).
 - **The GPU value of static planning is choosing the split for MoE** (EP/DP vs TP=all), ~2× on 8× H100.
 - These are **uncalibrated** predictions (checks C and C-MoE fail). Collective latency in particular is underestimated, which changes the TP-vs-EP trade-off, so the 2× needs the GPU validation run.
-- Q3-GPU (pools, admission and the KV policy on traces) is the open Phase 2 question and needs the event simulator with engine scheduling rules (§10).
+- Q3-GPU (routing, admission and the KV policy on traces) is answered in its own section above: it fails N9.
 
 ## Is the split gain an artefact of optimistic link latency?
 Trust check C-70B implies collective latency ~10× higher than the machine files assume. That could make the model overvalue wide TP, which is where many split gains come from. `experiments/headroom/latency_stress.py` reruns the core comparison with every topology level's hop latency multiplied (Corsair 2 and 4 cards, SN40L-16 × Llama-8B/70B, Qwen3-30B-A3B × 32k × concurrency 1/8/32; n = 14 cells).

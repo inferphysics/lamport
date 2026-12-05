@@ -54,6 +54,7 @@ All requests in a decode batch wait for the same step. So the runtime levers are
 - On public traces (Azure, BurstGPT, Mooncake) and synthetic multi-turn traces.
 - Against vLLM LRU, ARC, LMCache defaults and an offline size-aware Belady oracle.
 - **The gain from the CPU-tier policy alone is reported as measured, not promised.** N9's PCIe gain is expected mainly from admission, pools and sizing (§3–5).
+- **Measured (Q3-GPU, `docs/headroom-report.md`):** GDSF had 11–54% fewer CPU-tier hits than ARC in all 12 Mooncake cells, at roughly equal TTFT. **ARC is the CPU-tier default; GDSF stays behind a flag** until a measured gain exists.
 
 ## 3. Admission and priority (R2-13, R2-15)
 
@@ -100,6 +101,7 @@ For deployments without a gateway. Admission across router replicas uses **lease
 **Instance choice across many router or scheduler replicas:**
 - **Rendezvous hashing with bounded load** over (tenant, first prefix chunk) gives the same affinity candidate on every replica. No shared prefix tree is needed.
 - Candidates = that instance + `d` random instances. Choose by predicted TPOT with a prefix-hit bonus. Instances over `(1+ε)×` average load are skipped.
+- **Measured (Q3-GPU):** strict first-block affinity with a request-count bound cost 1–4 points of TTFT-SLO attainment on Mooncake and failed N9. The load bound must count **predicted prefill tokens**, not requests. Candidates are scored by predicted TTFT and TPOT; affinity is a bonus, never a strict preference. Prefix-aware choice (longest cached prefix within the bound) had 2–3× the CPU hits but is unvalidated (post hoc).
 - In S3, llm-d's own prefix scorer can be used instead. Lamport's TPOT scorer is combined with it by profile weights.
 
 **Sessions:**

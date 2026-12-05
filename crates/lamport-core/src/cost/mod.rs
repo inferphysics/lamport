@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize};
 use crate::machine::NumFormat;
 pub use inventory::{Inventory, Layer, Shard, Tensor};
 pub use machine_view::MachineView;
-pub use step::CostModel;
+pub use step::{CostModel, LayerTerms, TierMap};
+pub mod placement;
 
 /// Tier fractions for one class: tier name → fraction (sums to 1).
 pub type Fractions = BTreeMap<String, f64>;

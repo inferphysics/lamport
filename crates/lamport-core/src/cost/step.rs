@@ -14,7 +14,7 @@ use super::inventory::{Inventory, Layer, Shard};
 use super::stats::{expected_max_normal, touched_probability};
 use super::{Calib, CostError, Fractions, LayerCost, MachineView, Plan, State, StepResult};
 
-fn class_name(c: TensorClass) -> &'static str {
+pub(super) fn class_name(c: TensorClass) -> &'static str {
     match c {
         TensorClass::Embedding => "embedding",
         TensorClass::LmHead => "lm_head",
@@ -707,6 +707,103 @@ impl<'a> CostModel<'a> {
         out
     }
 
+    /// Placement-independent terms of one layer on the busiest device (`placement.rs` uses
+    /// them as MILP coefficients). Matches the reference `layer_terms`.
+    ///
+    /// # Errors
+    /// If the state is inconsistent with the model (expert popularity).
+    #[allow(clippy::cast_precision_loss)]
+    pub fn layer_terms(
+        &self,
+        layer: &Layer,
+        plan: &Plan,
+        state: &State,
+    ) -> Result<LayerTerms, CostError> {
+        let load = Self::slow_rank(state, plan);
+        let dense: f64 = layer
+            .tensors
+            .iter()
+            .filter(|t| t.shard != Shard::Expert)
+            .map(|t| {
+                (t.params * t.count) as f64
+                    * layer.shard_factor(t, plan.tp)
+                    * fmt_bytes(plan.weight_format)
+            })
+            .sum();
+        let kvb = fmt_bytes(plan.kv_format);
+        let share = layer.kv_share(plan.tp);
+        let per = f64::from(1 + state.spec_k);
+        let prefill = load.tokens > load.contexts.len() as f64 * per;
+        let kv_tokens = load.contexts.iter().sum::<f64>()
+            + if prefill {
+                state.prefill_context as f64
+            } else {
+                0.0
+            };
+        let kv_elems = layer.kv_elements_per_token as f64;
+        let kv_read = kv_tokens * kv_elems * kvb * share;
+        let stored_tokens = Self::rank_contexts(state, plan)
+            .iter()
+            .map(|r| r.iter().sum::<f64>())
+            .fold(f64::NEG_INFINITY, f64::max)
+            + (state.prefill_context + state.prefill_tokens) as f64;
+        let kv_stored = f64::from(plan.groups_in_flight) * stored_tokens * kv_elems * kvb * share;
+        let (mut e_read, mut e_stored) = (0.0, 0.0);
+        if let Some(moe) = layer.moe {
+            let p = Self::popularity(layer, state)?;
+            let ep = Self::ep_size(plan);
+            let per_e = moe.params_per_expert as f64
+                * fmt_bytes(plan.weight_format)
+                * if ep > 1 {
+                    1.0
+                } else {
+                    1.0 / f64::from(plan.tp)
+                };
+            let pt: Vec<f64> = p
+                .iter()
+                .map(|&x| touched_probability(x, load.ep_tokens, self.calib.rho))
+                .collect();
+            let groups = Self::expert_devices(moe.experts, ep);
+            let mu: Vec<f64> = groups
+                .iter()
+                .map(|g| pt[g.clone()].iter().sum::<f64>() * per_e)
+                .collect();
+            let var: Vec<f64> = groups
+                .iter()
+                .map(|g| pt[g.clone()].iter().map(|x| x * (1.0 - x)).sum::<f64>() * per_e * per_e)
+                .collect();
+            e_read = expected_max_normal(&mu, &var);
+            e_stored = groups[0].len() as f64 * per_e;
+        }
+        let t_comp = self.compute_time(layer, plan, state, &load)?;
+        let overhead = if self.mv.m.cost_kind == CostKind::Dataflow {
+            0.0
+        } else {
+            self.calib.overhead_layer_s
+        };
+        let t_const = self.sync_time(layer, plan, state, &load)? + overhead;
+        Ok(LayerTerms {
+            read: [dense, e_read, kv_read],
+            stored: [dense, e_stored, kv_stored],
+            t_comp,
+            t_const,
+        })
+    }
+
+    /// LM head terms: `(bytes per device, compute seconds, max query tokens on a rank)`.
+    #[allow(clippy::cast_precision_loss)]
+    pub fn head_terms(&self, plan: &Plan, state: &State) -> (f64, f64, f64) {
+        let (v, h) = (self.model.vocab as f64, self.model.hidden as f64);
+        let bytes = v * h * fmt_bytes(plan.weight_format) / f64::from(plan.tp);
+        let (toks, _) = Self::tokens(state, plan);
+        let max_tok = toks.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let flops = 2.0 * max_tok * v * h / f64::from(plan.tp);
+        let comp = flops
+            / (self.mv.peak(self.compute_format(plan))
+                * self.mv.m.device.compute.efficiency.decode);
+        (bytes, comp, max_tok)
+    }
+
     /// Speculative / MTP drafts (§5): `k_s` sequential passes of the MTP layers plus the head.
     fn draft_time(&self, plan: &Plan, state: &State, hal: bool) -> Result<f64, CostError> {
         if state.spec_k == 0 {
@@ -726,7 +823,10 @@ impl<'a> CostModel<'a> {
     }
 
     /// Pipeline hop time between stages (§5), zero without PP.
-    fn hop_time(&self, plan: &Plan, state: &State) -> Result<f64, CostError> {
+    ///
+    /// # Errors
+    /// If the stage group is larger than the machine.
+    pub fn hop_time(&self, plan: &Plan, state: &State) -> Result<f64, CostError> {
         if plan.pp <= 1 {
             return Ok(0.0);
         }
@@ -831,6 +931,19 @@ impl<'a> CostModel<'a> {
             realisable_engine: engine_ok,
         })
     }
+}
+
+/// Placement-independent terms of one layer; classes are `[weights, expert, kv]`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayerTerms {
+    /// Bytes read per step, per class.
+    pub read: [f64; 3],
+    /// Bytes stored per device, per class.
+    pub stored: [f64; 3],
+    /// Compute time, seconds.
+    pub t_comp: f64,
+    /// Sync plus per-layer overhead, seconds.
+    pub t_const: f64,
 }
 
 /// Bytes per tier, by name.

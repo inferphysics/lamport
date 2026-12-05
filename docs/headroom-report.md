@@ -2,6 +2,19 @@
 
 Status: **in progress** (Phase 1 due 2026-12-26). Spec: `headroom-test.md`. Reproduce with `uv run python experiments/headroom/checks.py`.
 
+## Summary (2026-12-05)
+
+| Question | Result | §8 threshold | Verdict |
+|---|---|---|---|
+| Q1: L-static vs best of B1 and generous B2 | 1.09× median (MoE 1.18–2.40×, dense 1.01×) | 1.15× | fails for dense; passes for MoE |
+| L-static vs B1 (vendor rules) | 1.58× median; ≥ 1.3× in 100% of sensitivity samples | — | automatic split selection pays |
+| Q2: B3 vs B0 | 1.01× | — | — |
+| Phase 2 static (GPU) | 1.00×, except Qwen3-30B-A3B on 8× H100 1.76–2.06× (EP/DP vs TP=8) | — | split choice for MoE only |
+| Q3-HAL (runtime re-planning, memory-centric chips) | 1.00–1.03× at valid loads | 1.15× | fails |
+| Q3-GPU (routing + CPU-tier KV, PCIe host) | capacity 0.06× / 0.34× / 1.00× | 1.3× (N9) | fails |
+
+What holds up: automatic split and card-count selection against vendor rules, MoE expert placement, and pre-silicon sizing. What doesn't: runtime tiering, both on-chip and over PCIe. GPU numbers are uncalibrated (checks C-70B and C-MoE fail).
+
 All numbers are predictions of the uncalibrated NumPy reference model (`cost-model.md` §14 lists its defaults). Nothing here was tuned to make a check pass.
 
 ## Trust checks (§3)
@@ -167,30 +180,27 @@ Requested after Phase 1. Run at commit `2cd918a`; data in `results/headroom/dens
 
 ## Q3-HAL: runtime management on memory-centric chips (§12)
 
-Run at commit `f88a97e` (Rust-backed simulator; timelines identical to the reference). 600 requests per trace. Data in `results/headroom/q3_hal.json`.
+**Rerun with the amended capacity rule** (§12.1, second amendment: ≥ 90% TPOT attainment **and** p99 TTFT ≤ 5 s). Run at `64cb796`, 2,000 requests per trace, trace timestamps time-scaled. Data in `results/headroom/q3_hal.json`. Goodput gain = dynamic re-planning over the static plan.
 
-| Machine | Model | Trace | Goodput gain (dynamic / static) | Load valid? |
+| Machine | Model | Trace | Capacity | Gain at 50% / 90% |
 |---|---|---|---|---|
-| Corsair 2 cards | Llama-8B | Azure conversation | 1.16× / 1.17× | **no** (saturated) |
-| Corsair 2 cards | Llama-8B | Azure code | 1.21× / 1.20× | **no** (saturated) |
-| Corsair 2 cards | Llama-8B | Mooncake (both) | — | B3 can't reach 90% attainment at any load |
-| SN40L-16 | Llama-70B | Azure conversation | 1.00× (50%), 1.02× (90%) | yes |
-| SN40L-16 | Llama-70B | Azure code, Mooncake | — | B3 can't reach 90% attainment |
-| Fractile-like | Llama-8B | all four | 1.00× | **no** (saturated) |
+| Corsair 2 cards | Llama-8B | Azure conversation | 7.0 req/s | 1.01× / 1.03× |
+| Corsair 2 cards | Llama-8B | Azure code | 3.5 req/s | 1.00× / 1.00× |
+| SN40L-16 | Llama-70B | Azure conversation | 2.4 req/s | 1.00× / 1.02× |
+| Fractile-like | Llama-8B | Azure conversation | 135 req/s | 1.00× / 1.00× |
+| Fractile-like | Llama-8B | Azure code | 16 req/s | 1.00× / 1.00× |
+| Fractile-like | Llama-8B | Mooncake tool-agent | 6.6 req/s | 1.00× / 1.00× |
+| Corsair, SN40L-16; Fractile-like (conversation) | | Mooncake | — | B3 can't meet the rule at any load |
+| SN40L-16 | Llama-70B | Azure code | — | B3 can't meet the rule at any load |
 
-**The capacity definition was flawed, and most load levels aren't valid.**
-- §12.1 defined capacity as the highest rate at which ≥ 90% of requests meet the **TPOT** target. It didn't constrain queueing delay.
-- Admission caps the decode batch, so extra load waits in the queue without hurting TPOT, and the bisection ran to its upper bracket.
-- Static TTFT shows the saturation: median 10–55 s on Corsair and Fractile-like.
-- Those rows therefore compare **saturated throughput** (static vs dynamic), not goodput at 50% and 90% of capacity. Only SN40L-16 on the Azure conversation trace ran at a valid load (TTFT p50 0.2–0.3 s).
+**Every valid row is 1.00–1.03×. By the §8 rule (Q3-HAL ≥ 15% to build L2), Q3-HAL fails.**
+- The 16–21% Corsair gain in the first run was an artefact: it measured saturated throughput, with static TTFT medians of 10–55 s. At loads where the queue is stable, dynamic re-planning adds 0–3%.
+- At a stable load the batch rarely grows enough for a different weight/KV split to pay, and moves cost bandwidth the decode needs.
+- Fractile-like: 32 GB stacked DRAM holds weights and KV, so there is nothing to manage.
 
-**Reading what is valid:**
-- **Corsair:** dynamic re-planning raises saturated throughput by **16–21%**. This is the one case where moving weights in and out of SRAM as the batch changes pays. Moves cost 3–8 MB/s.
-- **SN40L-16 at valid load:** **0–2%**.
-- **Fractile-like:** **0%.** Its 32 GB stacked DRAM holds weights and KV, so there is nothing to manage.
-- **Median over all completed rows:** about 1.00×. **By the §8 rule (Q3-HAL ≥ 15% to build L2), Q3-HAL does not pass.** The Corsair result is the exception worth a pilot conversation, not a reason to build L2 now.
+**Mooncake rows.** Mooncake timestamps are burst-quantised, so time-scaling can't set the load (§13.1). A Poisson-arrival rerun of the Mooncake rows is `q3_hal.py --poisson --mooncake-only` (`results/headroom/q3_hal_poisson.json`). Mooncake prompts are long, though, and the fixed 5 s p99 TTFT may stay unattainable on 2-card Corsair whatever the arrivals.
 
-**Fix before any rerun (amendment to §12.1):** capacity is the highest rate at which ≥ 90% of requests meet the TPOT target **and** p99 TTFT stays ≤ 5 s, i.e. a stable queue. Long-prompt traces such as Mooncake need a larger instance (more cards) for B3 to be servable at all.
+**Reading.** L2 (runtime re-planning on the chip) isn't worth building on this evidence. Static planning, i.e. choosing the split, the card count and the MoE placement, carries the value. Runtime moves are a pilot question only if a vendor has a workload with large, slow batch swings.
 
 ## Q3-GPU: KV tiering and routing on a PCIe-class GPU host (§13)
 

@@ -24,8 +24,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
+from gdsf import GDSFCache
 from kvcache import ARCCache, LRUCache
-from lamport.policies.gdsf import GDSFCache
 from lamport.reference.costmodel import Plan, State
 
 BLOCK = 512

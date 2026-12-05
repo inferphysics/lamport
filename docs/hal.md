@@ -12,7 +12,7 @@ The HAL is how Lamport talks to a hardware backend that isn't driven through vLL
 |---|---|---|---|
 | **L0** | Pre-silicon and customer sizing; the vendor-neutral plan export (§7); validation of predictions | `describe`, `metrics`; `estimate` optional (may return `Unavailable`) | ≤ 1 engineer-week |
 | **L1** | Lamport-planned tier budgets applied by their compiler (as hints with a reported result) | + `reserve`/`release`, `compile`, `load`/`run` | depends on their compiler; scoped in the pilot |
-| **L2** | Lamport manages KV placement and moves | + `move`, `collective`, `migrate` | only if the pilot shows the vendor wants it |
+| **L2** | *Dropped by decision 0009* (Q3-HAL: runtime moves gain 1.00–1.06×). Reopened only by a pre-registered test that passes | — | — |
 
 **Vendor execution story (F20):**
 - The vendor keeps serving through **their own engine plugin** (e.g. their vLLM platform plugin).

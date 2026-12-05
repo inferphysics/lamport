@@ -1,5 +1,7 @@
 # Runtime KV policy, admission and workload estimation
 
+> **Dropped by decision 0009 (2026-12-05).** Q3-GPU measured routing, admission and the CPU-tier policy against vLLM-style baselines and they failed (capacity 0.06× / 0.34× / 1.00×; GDSF had fewer hits than ARC); Q3-HAL measured runtime moves at 1.00–1.06×. Nothing in this document is built. It stays as the record of what was designed and tested, and of what would reopen it (decision 0009).
+
 Version 3, 2026-12-05. Rewritten against the **verified** engine and llm-d interfaces (second review R2-11, R2-13, R2-15, R2-17, R2-18, R2-20).
 
 ## 1. What matters at runtime

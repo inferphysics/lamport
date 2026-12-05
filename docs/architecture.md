@@ -6,9 +6,9 @@ Version 4, 2026-12-05. Revised after two independent design reviews (F1–F30, R
 - **Rules for every choice:** `engineering-principles.md`.
 - **Decisions:** `decisions/`.
 
-Lamport is a memory-aware **planning, sizing and orchestration layer** for LLM inference under vLLM and SGLang:
-- **Offline**, it decides what lives where (weights and KV across memory tiers), how the model is split across devices, and how many instances of each plan to run.
-- **At runtime**, it keeps those decisions right as traffic changes: KV cache policy, admission, routing across pools, pool sizes.
+Lamport is a memory-aware **deployment planner and sizer** for LLM inference on memory-centric accelerators and on GPUs under vLLM and SGLang. Given a model, a machine and a workload, it chooses the split across devices, the card count and the expert placement, places weights and KV across memory tiers, sizes hardware before silicon, and exports the plan as engine or vendor settings.
+
+> **Scope narrowed by decision 0009 (2026-12-05).** The headroom test (`headroom-report.md`) found the runtime layer (KV policy, admission, routing, pools, runtime moves) failed its bars, while split, card-count and expert-placement selection passed. Runtime sections below are kept as the design record and marked dropped.
 
 It never compiles and never changes model math. Kernel work is limited to an attention-merge kernel, plus one v0.3 experiment.
 
@@ -19,7 +19,7 @@ It never compiles and never changes model math. Kernel work is limited to an att
 - a calibration kit;
 - a vendor-neutral plan export (decision 0005).
 
-**GPUs under vLLM/SGLang** are where Lamport is validated and adopted first. There, its value is capacity tiering, admission, pools and sizing (decision 0003).
+**GPUs under vLLM/SGLang** are where Lamport is validated and adopted first. There, its value is choosing the split for MoE models (EP/DP vs TP, ~2× on 8× H100, uncalibrated) and sizing; runtime tiering, admission and pools were dropped (decision 0009).
 
 ---
 
@@ -108,6 +108,8 @@ It never compiles and never changes model math. Kernel work is limited to an att
   HAL MODE: lamport-worker ─▶ HAL ─▶ GPU validation backend · simulator · vendor runtime
 ```
 
+*Decision 0009:* the RUNTIME half of this diagram (controller, llm-d plugins / router, CPU-tier policy) is dropped. What remains is the offline planner, `lamport serve` as a launcher, and HAL mode for validation and vendor pilots.
+
 ---
 
 ## 4. Components
@@ -180,12 +182,13 @@ Versioned JSON (`schemas/plan-v1.json`):
   - for external compilers (`lower_to`) it is advisory.
 
 ### 4.5 Runtime
+*Dropped by decision 0009* except `lamport serve` as a launcher. The documents below are the design record.
 - **KV policy, admission, pools, sessions, workload estimation:** `design/kv-policy.md`.
 - **Processes, router, controller, HA, safety, upgrades:** `design/runtime-deployment.md`.
 - **Security:** `design/security.md`.
 
 ### 4.6 Execution modes
-**Engine mode (GPUs, v0.2).** What Lamport controls, and how:
+**Engine mode (GPUs, v0.2).** What Lamport controls, and how. *Decision 0009 keeps the split, weight-tier and static batch-cap rows; the inactive-KV policy and the pools/admission/affinity rows are dropped.*
 
 | Lamport decision | How it is applied |
 |---|---|
@@ -205,7 +208,7 @@ Versioned JSON (`schemas/plan-v1.json`):
 3. New plans for new or standby instances only.
 
 **Gain claims by interconnect class** (decision 0003):
-- On PCIe GPUs, Lamport's value is admission, pools, sizing and capacity tiering. The CPU-tier eviction policy's own gain is reported as measured.
+- On PCIe GPUs, Lamport's value is the split choice (MoE) and sizing. Admission, pools and capacity tiering were measured and dropped (decision 0009).
 - Streaming decode from host memory is for NVLink-C2C and sparse attention (`cost-model.md` §7).
 
 **HAL mode** (GPU validation backend in v0.2; vendor pilots from v0.3):
@@ -291,8 +294,8 @@ machines/  golden/  docs/  tests/
 ## 7. Releases
 See `decisions/0005-rebalance-to-memory-centric.md`:
 - **v0.1:** planner, sizing and vendor deliverables.
-- **v0.2:** GPU integration (S1 + llm-d).
-- **v0.3+:** standalone router, vendor pilot, streaming decode on C2C, C ABI.
+- **v0.2:** GPU integration, rescoped by decision 0009: `lamport serve` applying plans, and GPU validation of the cost model and the MoE split gain. No llm-d plugins or runtime policy.
+- **v0.3+:** vendor pilot, streaming decode on C2C, C ABI. (The standalone router was dropped by 0009.)
 
 ## 8. Risks
 

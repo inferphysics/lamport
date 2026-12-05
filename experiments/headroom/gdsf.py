@@ -1,4 +1,7 @@
-"""GDSF eviction for an engine's CPU KV tier (``kv-policy.md`` §2).
+"""GDSF eviction for an engine's CPU KV tier (``kv-policy.md`` §2). Experiment only.
+
+Moved out of the product by decision 0009: Q3-GPU measured 11-54% fewer CPU-tier hits than ARC
+(``docs/headroom-report.md``). Kept so the Q3-GPU results reproduce.
 
 Each cached block ``g`` gets a priority ``H(g) = L + f(g) * S(g) / size(g)``:
 

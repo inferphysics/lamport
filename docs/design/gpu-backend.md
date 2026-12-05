@@ -7,7 +7,7 @@ Version 2, 2026-12-05. Fixes review findings F2, F22 and F24 (contradiction 3).
 - **Its three jobs:**
   1. **Validate the cost model:** run plans exactly as specified on real GPUs and measure the error (N4).
   2. **Reference HAL implementation:** a worked example for vendors and the conformance tests.
-  3. **Streaming decode** where physics allows: NVLink-C2C (GH200/GB200) and sparse attention (`cost-model.md` §7). On PCIe GPUs it validates capacity tiering and measures the bound; it doesn't claim streaming gains.
+  3. **Streaming decode** where physics allows: NVLink-C2C (GH200/GB200) and sparse attention (`cost-model.md` §7). On PCIe GPUs it measures the bound and doesn't claim streaming gains. (Runtime capacity tiering was dropped by decision 0009.)
 - **Scope:** a decode and prefill executor with static or simple batching. There is no OpenAI server; the validation harness drives it directly. Continuous batching, sampling options and API serving stay in the engines.
 - **Size budget:** ≤ 4k lines plus reused kernels.
 

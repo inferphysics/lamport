@@ -2,7 +2,7 @@
 
 Version 4, 2026-12-05. Revised after two independent design reviews (F1–F30, R2-1–R2-25).
 
-**Goal:** be the planning, sizing and orchestration layer for **memory-centric accelerators**, and the default memory/placement layer under vLLM and SGLang on GPUs, where Lamport is validated and adopted first.
+**Goal:** be the deployment planner and sizer for **memory-centric accelerators** and for GPUs under vLLM and SGLang: choose the split, the card count and the expert placement, size hardware before silicon, and export the plan as engine or vendor settings. The runtime orchestration requirements (§3 except O1) were **dropped by decision 0009** after the headroom test.
 
 - **MUST / SHOULD / MAY** mark how strict each requirement is.
 - Brackets give the release:
@@ -85,6 +85,8 @@ Version 4, 2026-12-05. Revised after two independent design reviews (F1–F30, R
 
 ## 3. Orchestration (runtime)
 
+> **Dropped by decision 0009 (2026-12-05).** Only **O1** (apply plans through `lamport serve` or the HAL, as static launch settings) is kept. O2–O8, O10 and O11 are not built: Q3-GPU and Q3-HAL failed their bars (`headroom-report.md`). O9 is moot without a request path.
+
 | ID | Requirement |
 |---|---|
 | O1 | MUST apply plans through `lamport serve` (engine mode) or the HAL (backend mode). [v0.2] |
@@ -159,5 +161,5 @@ Vendor engagement starts at L0 + sizing + the vendor-neutral export + the calibr
 | Release | Accepted when |
 |---|---|
 | **v0.1 Planner, sizing, vendor deliverables** | P1, P3–P8, P10–P20 met. Corsair and SN40L consistency checks pass. GPU validation ≤ 15% (dense + MoE). Headroom Phase 1 and 2 published. Calibration kit and vendor-neutral export with translation notes for Corsair, SN40L, Fractile-like. N2 met |
-| **v0.2 GPU integration** | A1–A5, A7–A13; O1–O6, O9, O10; N3, N7, N9 (PCIe class), N10, N16. S1 (`lamport serve` + policy) and S3 (llm-d plugins) running Llama-3.1-70B and one MoE model on a 4× PCIe box and an 8× H100 node. Upstream PRs submitted |
-| **v0.3+** | Standalone router (O11, N15). Vendor pilot at L0/L1. Streaming decode on GH200/GB200 or sparse attention meets N9. C ABI frozen after the pilot |
+| **v0.2 GPU integration** | *Rescoped by decision 0009:* `lamport serve` (O1) applying plans for Llama-3.1-70B and one MoE model on a 4× PCIe box and an 8× H100 node, with GPU validation of the predicted split gains. No runtime policy, plugins or router |
+| **v0.3+** | Vendor pilot at L0/L1. (Standalone router dropped by 0009.) Streaming decode on GH200/GB200 or sparse attention meets N9. C ABI frozen after the pilot |

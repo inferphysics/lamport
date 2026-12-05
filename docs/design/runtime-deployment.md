@@ -1,5 +1,7 @@
 # Runtime deployment, controller and safety
 
+> **Dropped by decision 0009 (2026-12-05).** Only `lamport serve` survives, as a launcher that writes engine config from a plan. The engine KV policy, the controller and the llm-d plugins are not built (Q3-GPU and Q3-HAL failed their bars; `headroom-report.md`).
+
 Version 3, 2026-12-05. Fixes the second review's R2-12, R2-13, R2-15, R2-16, R2-17, R2-19, R2-20 and R2-22. Security is in `security.md`; KV, admission and pools are in `kv-policy.md`.
 
 ## 1. Components

@@ -183,14 +183,21 @@ class MachineView:
         return float(peaks.get("bf16", min(peaks.values())))
 
     def level_for(self, n: int) -> tuple[float, float]:
-        """(alpha_s, beta_bytes_per_s) for a group of n consecutive devices (innermost first)."""
+        """(alpha_s, beta_bytes_per_s) for a group of n consecutive devices (innermost first).
+        On a mesh level (``link_bytes_per_s``) the group uses its k - 1 direct links to the other
+        k units it spans."""
         if n <= 1:
             return 0.0, math.inf
         cum, alpha, beta = 1, 0.0, math.inf
         for lvl in self.m["topology"]:
             if lvl["devices"] > 1:
                 alpha = max(alpha, float(lvl["hop_ns"]) * 1e-9)
-                beta = min(beta, float(lvl["bytes_per_s"]))
+                b = float(lvl["bytes_per_s"])
+                link = lvl.get("link_bytes_per_s")
+                if link is not None:
+                    k = min(-(-n // cum), lvl["devices"])
+                    b = min(b, (k - 1) * float(link))
+                beta = min(beta, b)
             cum *= lvl["devices"]
             if cum >= n:
                 return alpha, beta

@@ -312,6 +312,12 @@ pub struct TopologyLevel {
     /// Whether the level's bandwidth is shared by all devices crossing it (e.g. one bridge).
     #[serde(default)]
     pub shared: bool,
+    /// Point-to-point mesh (e.g. AMD Infinity Fabric): bandwidth of the direct link to each
+    /// peer, per direction. A group spanning `k` units of this level gets
+    /// `min(bytes_per_s, (k - 1) * link_bytes_per_s)`; absent = switched, every group gets
+    /// `bytes_per_s`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_bytes_per_s: Option<BytesPerS>,
     /// Source of these figures.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Source>,

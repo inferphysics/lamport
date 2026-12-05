@@ -1,9 +1,14 @@
 """``lamport detect``: generate a machine file for this GPU host (requirement P2).
 
-``nvidia-smi`` reports the GPU model, count, memory and links, but not bandwidth or peak FLOPS,
-so those come from the sourced datasheet table in :mod:`lamport.gpu_specs`, matched by the exact
-name ``nvidia-smi`` reports. Parsing is separate from running the tools, so a machine file can
-be generated from saved outputs (``--from``) for a remote host.
+``nvidia-smi`` (NVIDIA) and ``amd-smi`` (AMD Instinct) report the GPU model, count, memory and
+links, but not bandwidth or peak FLOPS, so those come from the sourced datasheet table in
+:mod:`lamport.gpu_specs`, matched by the reported name. Parsing is separate from running the
+tools, so a machine file can be generated from saved outputs (``--from``) for a remote host.
+
+``amd-smi`` JSON differs by ROCm release: a bare list up to 6.4, ``{"gpu_data": [...]}`` from
+7.0; ``max_pcie_lanes``/plain numbers/``vram_size_mb`` in 6.0, ``max_pcie_width``/
+``{"value", "unit"}``/``vram.size`` from 6.1; topology as per-GPU maps up to 6.1.0 and as
+``links`` lists from 6.1.1. All of these are accepted.
 
 Every figure carries a source and confidence: ``measured`` for what this host reported,
 ``vendor_doc`` for datasheet figures, ``assumed`` for the rest (latencies, achieved PCIe and host
@@ -12,6 +17,7 @@ DRAM bandwidth), to be replaced by ``lamport calibrate``.
 
 from __future__ import annotations
 
+import json
 import platform
 import re
 import shutil
@@ -77,11 +83,16 @@ def parse_topology(text: str, n: int) -> list[list[str]]:
     return [rows[i] for i in range(n)]
 
 
-def _nvlink_groups(matrix: list[list[str]]) -> int:
-    """Size of the NVLink-connected groups: n if all pairs are NVLink, else the size of the
-    (equal) cliques, 1 if none. Raises if the NVLink graph isn't a set of equal cliques."""
+def _nvlink_matrix(matrix: list[list[str]]) -> list[list[bool]]:
     n = len(matrix)
-    nv = [[i != j and matrix[i][j].startswith("NV") for j in range(n)] for i in range(n)]
+    return [[i != j and matrix[i][j].startswith("NV") for j in range(n)] for i in range(n)]
+
+
+def link_groups(nv: list[list[bool]], fabric: str = "NVLink") -> int:
+    """Size of the groups joined by the GPU fabric (``nv[i][j]``: a direct fabric link): n if
+    all pairs are linked, else the size of the (equal) cliques, 1 if none. Raises if the graph
+    isn't a set of equal cliques."""
+    n = len(nv)
     seen: set[int] = set()
     sizes = []
     for i in range(n):
@@ -89,12 +100,142 @@ def _nvlink_groups(matrix: list[list[str]]) -> int:
             continue
         group = {i} | {j for j in range(n) if nv[i][j]}
         if any(nv[a][b] != (a != b) for a in group for b in group):
-            raise DetectError("NVLink connections don't form complete groups")
+            raise DetectError(f"{fabric} connections don't form complete groups")
         seen |= group
         sizes.append(len(group))
     if len(set(sizes)) != 1:
-        raise DetectError(f"NVLink groups of different sizes: {sorted(sizes)}")
+        raise DetectError(f"{fabric} groups of different sizes: {sorted(sizes)}")
     return sizes[0]
+
+
+# ---------------------------------------------------------------------------------------- AMD
+
+AMD_STATIC = ["static", "--asic", "--bus", "--vram", "--json"]
+AMD_TOPOLOGY = ["topology", "--json"]
+PCIE_GEN_BY_GTS = {8: 3, 16: 4, 32: 5, 64: 6}
+
+
+def amd_name(market_name: str) -> str:
+    """``AMD Instinct MI<nnn><X>`` from an ``amd-smi`` market name (``AMD Instinct MI300X``,
+    ``MI300X-O``, ``AMD Instinct Mi325X VF``). SR-IOV ``VF`` names map to the GPU; other
+    variants (``HF``, ``MI250X / MI250``) are kept so the datasheet lookup refuses them."""
+    m = re.fullmatch(r"(?:AMD\s+)?(?:Instinct\s+)?MI(\d{2,3})([A-Z]?)(?:-O)?(\s+VF)?",
+                     market_name.strip(), flags=re.IGNORECASE)  # fmt: skip
+    if m is None:
+        return market_name.strip()
+    return f"AMD Instinct MI{m.group(1)}{m.group(2).upper()}"
+
+
+def _amd_list(text: str, what: str) -> list[dict[str, Any]]:
+    try:
+        doc = json.loads(text)
+    except ValueError as e:
+        raise DetectError(f"amd-smi {what} output is not JSON: {e}") from e
+    if isinstance(doc, dict):
+        doc = doc.get("gpu_data")
+    if not isinstance(doc, list) or not doc or not all(isinstance(g, dict) for g in doc):
+        raise DetectError(f"amd-smi {what} output lists no GPUs")
+    return doc
+
+
+def _value(v: Any) -> Any:
+    """``{"value": x, "unit": u}`` (ROCm 6.1+) or a bare value (6.0); ``None`` for ``N/A``."""
+    if isinstance(v, dict):
+        v = v.get("value")
+    return None if v in (None, "N/A") else v
+
+
+def _amd_gpu(g: dict[str, Any]) -> Gpu:
+    asic, bus, vram = g.get("asic") or {}, g.get("bus") or {}, g.get("vram") or {}
+    name = asic.get("market_name")
+    mib = _value(vram.get("size", vram.get("vram_size_mb")))
+    width = _value(bus.get("max_pcie_width", bus.get("max_pcie_lanes")))
+    gen_raw = _value(bus.get("pcie_interface_version"))
+    speed = _value(bus.get("max_pcie_speed"))
+    gen = None
+    if isinstance(gen_raw, int) or (isinstance(gen_raw, str) and gen_raw.isdigit()):
+        gen = int(gen_raw)
+    elif isinstance(gen_raw, str) and (m := re.fullmatch(r"Gen\s*(\d)", gen_raw.strip())):
+        gen = int(m.group(1))
+    elif isinstance(speed, int | float):
+        gen = PCIE_GEN_BY_GTS.get(round(speed))
+    if not isinstance(name, str) or not isinstance(mib, int | float) or gen is None:
+        raise DetectError(f"amd-smi GPU {g.get('gpu')}: missing name, memory or PCIe link")
+    if not isinstance(width, int | float):
+        raise DetectError(
+            f"amd-smi GPU {g.get('gpu')}: no PCIe width (an SR-IOV guest? use a bare-metal host)"
+        )
+    return Gpu(int(g["gpu"]), amd_name(name), int(mib), gen, int(width))
+
+
+def parse_amd_static(text: str) -> list[Gpu]:
+    """Parse ``amd-smi static --asic --bus --vram --json`` (any ROCm 6.x/7.x format).
+
+    Refuses partitioned GPUs (e.g. MI300X in CPX mode, several logical GPUs per package, which
+    share the package's serial number): the datasheet figures are per package."""
+    rows = _amd_list(text, "static")
+    serials = [(r.get("asic") or {}).get("asic_serial") for r in rows]
+    known = [x for x in serials if x not in (None, "N/A", "")]
+    if len(set(known)) < len(known):
+        raise DetectError(
+            "several GPUs share one package serial: the GPUs are partitioned (e.g. CPX mode); "
+            "set SPX/NPS1 or write the machine file by hand"
+        )
+    try:
+        return [_amd_gpu(g) for g in rows]
+    except (KeyError, TypeError, ValueError) as e:
+        if isinstance(e, DetectError):
+            raise
+        raise DetectError(f"unexpected amd-smi static output: {e}") from e
+
+
+def parse_amd_topology(text: str, gpus: list[Gpu]) -> list[list[bool]]:
+    """The direct-xGMI matrix (rows and columns in ``gpus`` order) from
+    ``amd-smi topology --json``."""
+    pos = {g.index: i for i, g in enumerate(gpus)}
+    n = len(gpus)
+    xgmi = [[False] * n for _ in range(n)]
+    seen = set()
+    for row in _amd_list(text, "topology"):
+        g = row.get("gpu")
+        src = pos.get(g) if isinstance(g, int) else None
+        if src is None:
+            raise DetectError(f"topology lists GPU {g}, which static doesn't")
+        seen.add(src)
+        if isinstance(row.get("links"), list):  # ROCm 6.1.1+
+            pairs = [(lk.get("gpu"), lk.get("link_type"), lk.get("num_hops", 1))
+                     for lk in row["links"]]  # fmt: skip
+        else:  # ROCm 6.0 - 6.1.0: {"link_type": {"gpu_1": "XGMI"}, "hops": {...}}
+            types, hops = row.get("link_type") or {}, row.get("hops") or {}
+            pairs = [(int(k.removeprefix("gpu_")), t, hops.get(k, 1)) for k, t in types.items()]
+        for dst_gpu, kind, hop in pairs:
+            dst = pos.get(dst_gpu)
+            if dst is not None and dst != src and kind == "XGMI" and hop == 1:
+                xgmi[src][dst] = True
+    if len(seen) != n:
+        raise DetectError(f"amd-smi topology lists {len(seen)} of {n} GPUs")
+    if any(xgmi[i][j] != xgmi[j][i] for i in range(n) for j in range(n)):
+        raise DetectError("amd-smi topology reports one-way xGMI links")
+    return xgmi
+
+
+def run_amd_tools() -> tuple[str, str]:
+    """``(static json, topology json)`` from this host's ``amd-smi``."""
+    exe = shutil.which("amd-smi")
+    if exe is None:
+        raise DetectError("amd-smi not found: no ROCm on this host (use --from)")
+    static = subprocess.run([exe, *AMD_STATIC], capture_output=True, text=True, check=True)
+    topo = subprocess.run([exe, *AMD_TOPOLOGY], capture_output=True, text=True, check=True)
+    return static.stdout, topo.stdout
+
+
+def machine_amd(
+    static_json: str, topology_json: str, *, name: str, **kwargs: Any
+) -> dict[str, Any]:
+    """A ``machine-v1`` document from saved ``amd-smi`` outputs."""
+    gpus = parse_amd_static(static_json)
+    links = parse_amd_topology(topology_json, gpus) if len(gpus) > 1 else [[False]]
+    return machine(gpus, links, name=name, fabric="xgmi", **kwargs)
 
 
 def _host_memory_bytes() -> int | None:
@@ -141,17 +282,24 @@ def run_tools() -> tuple[str, str]:
     return gpus, topo
 
 
+FABRIC = {"nvlink": ("NVLink", "nvidia-smi"), "xgmi": ("xGMI", "amd-smi")}
+
+
 def machine(
     gpus: list[Gpu],
-    topology: str,
+    topology: str | list[list[bool]],
     *,
     name: str,
     host_memory_bytes: int | None = None,
     host_share: float = 0.5,
     gpu: str | None = None,
+    fabric: str = "nvlink",
 ) -> dict[str, Any]:
-    """A ``machine-v1`` document for these GPUs. ``host_share`` of host memory is offered to
-    the GPUs as a weight/KV tier (split evenly), the rest is left to the OS and engine."""
+    """A ``machine-v1`` document for these GPUs. ``topology`` is ``nvidia-smi topo -m`` text, or
+    the matrix of direct fabric links (``fabric``: ``nvlink`` or ``xgmi``). ``host_share`` of
+    host memory is offered to the GPUs as a weight/KV tier (split evenly), the rest is left to
+    the OS and engine."""
+    fabric_name, tool = FABRIC[fabric]
     names = {g.name for g in gpus}
     if len(names) != 1:
         raise DetectError(f"mixed GPU models are not supported: {sorted(names)}")
@@ -162,13 +310,20 @@ def machine(
             f"no datasheet entry for {gname!r} (pass --gpu with one of: {', '.join(sorted(SPECS))})"
         )
     n = len(gpus)
-    group = _nvlink_groups(parse_topology(topology, n)) if n > 1 else 1
+    group = 1
+    if n > 1:
+        links = (
+            _nvlink_matrix(parse_topology(topology, n)) if isinstance(topology, str) else topology
+        )
+        if len(links) != n or any(len(row) != n for row in links):
+            raise DetectError(f"topology is not {n} x {n}")
+        group = link_groups(links, fabric_name)
     g0 = gpus[0]
     pcie_theory = PCIE_LANE.get(g0.pcie_gen, 0.0) * g0.pcie_width
     if pcie_theory <= 0:
         raise DetectError(f"unknown PCIe link: gen {g0.pcie_gen} x{g0.pcie_width}")
     pcie = pcie_theory * PCIE_ACHIEVED
-    measured = {"ref": "reported by nvidia-smi on this host", "confidence": "measured"}
+    measured = {"ref": f"reported by {tool} on this host", "confidence": "measured"}
     doc = {"ref": spec.source, "confidence": "vendor_doc"}
     host_ref = "this host's memory"
     host_bytes = host_memory_bytes
@@ -182,14 +337,17 @@ def machine(
         )
     else:
         if group > 1:
-            if spec.nvlink_bytes_per_s is None:
-                raise DetectError(f"{gname} reports NVLink but has no NVLink figure")
-            topo_levels.append({
-                "level": "nvlink", "devices": group, "bytes_per_s": spec.nvlink_bytes_per_s,
+            if spec.link_bytes_per_s is None:
+                raise DetectError(f"{gname} reports {fabric_name} but has no {fabric_name} figure")
+            level: dict[str, Any] = {
+                "level": fabric, "devices": group, "bytes_per_s": spec.link_bytes_per_s,
                 "hop_ns": 2000,
-                "source": {"ref": f"{spec.nvlink_source}; hop latency assumed",
-                           "confidence": "vendor_doc"},
-            })  # fmt: skip
+                "source": {"ref": f"{spec.link_source}; per direction (halved); "
+                                  "hop latency assumed", "confidence": "vendor_doc"},
+            }  # fmt: skip
+            if spec.link_peer_bytes_per_s is not None:
+                level["link_bytes_per_s"] = spec.link_peer_bytes_per_s
+            topo_levels.append(level)
         if n // group > 1:
             topo_levels.append({
                 "level": "pcie", "devices": n // group, "bytes_per_s": pcie, "hop_ns": 5000,
@@ -209,7 +367,7 @@ def machine(
                  "source": {"ref": f"{spec.source}; latency assumed", "confidence": "vendor_doc"}},
                 {"id": "pcie", "read_bytes_per_s": pcie, "write_bytes_per_s": pcie,
                  "duplex": "full", "latency_ns": 1000, "via": ["host_dram"],
-                 "source": {"ref": f"PCIe Gen{g0.pcie_gen} x{g0.pcie_width} (nvidia-smi), "
+                 "source": {"ref": f"PCIe Gen{g0.pcie_gen} x{g0.pcie_width} ({tool}), "
                                    f"{PCIE_ACHIEVED:.0%} of theoretical assumed",
                             "confidence": "assumed"}},
             ],
@@ -249,11 +407,14 @@ def machine(
 
 
 def detect(name: str = "this-host", gpu: str | None = None) -> dict[str, Any]:
-    """A machine document for the host this runs on."""
+    """A machine document for the host this runs on (NVIDIA if ``nvidia-smi`` is present,
+    else AMD through ``amd-smi``)."""
+    host = _host_memory_bytes()
+    if shutil.which("nvidia-smi") is None and shutil.which("amd-smi") is not None:
+        static, topo = run_amd_tools()
+        return machine_amd(static, topo, name=name, host_memory_bytes=host, gpu=gpu)
     gpus_csv, topo = run_tools()
-    return machine(
-        parse_gpus(gpus_csv), topo, name=name, host_memory_bytes=_host_memory_bytes(), gpu=gpu
-    )
+    return machine(parse_gpus(gpus_csv), topo, name=name, host_memory_bytes=host, gpu=gpu)
 
 
 def to_yaml(doc: dict[str, Any]) -> str:

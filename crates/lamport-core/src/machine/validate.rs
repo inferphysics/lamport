@@ -128,6 +128,9 @@ pub fn validate(m: &Machine) -> Report {
                 "must be > 0 for a level with more than one unit",
             );
         }
+        if l.link_bytes_per_s.is_some_and(|b| b.get() <= 0.0) {
+            c.error(format!("topology[{i}].link_bytes_per_s"), "must be > 0");
+        }
     }
     let levels: Vec<&str> = m.topology.iter().map(|l| l.level.as_str()).collect();
     if levels.iter().collect::<HashSet<_>>().len() != levels.len() {

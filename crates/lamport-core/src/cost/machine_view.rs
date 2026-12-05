@@ -96,7 +96,8 @@ impl<'m> MachineView<'m> {
         self.m.cost_kind == CostKind::InMemoryCompute && self.m.device.weights_bound_to_compute
     }
 
-    /// `(α seconds, β bytes/s)` for a group of `n` consecutive devices, innermost first.
+    /// `(α seconds, β bytes/s)` for a group of `n` consecutive devices, innermost first. On a
+    /// mesh level the group uses its `k - 1` direct links to the other `k` units it spans.
     ///
     /// # Errors
     /// If the group is larger than the machine.
@@ -108,7 +109,14 @@ impl<'m> MachineView<'m> {
         for lvl in &self.m.topology {
             if lvl.devices > 1 {
                 alpha = alpha.max(lvl.hop_ns.get() * 1e-9);
-                beta = beta.min(lvl.bytes_per_s.get());
+                let mut b = lvl.bytes_per_s.get();
+                if let Some(link) = lvl.link_bytes_per_s {
+                    let k = u64::from(n).div_ceil(cum).min(u64::from(lvl.devices));
+                    #[allow(clippy::cast_precision_loss)]
+                    let peers = (k - 1) as f64;
+                    b = b.min(peers * link.get());
+                }
+                beta = beta.min(b);
             }
             cum *= u64::from(lvl.devices);
             if cum >= u64::from(n) {

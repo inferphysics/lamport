@@ -783,6 +783,17 @@
           "description": "Level name (e.g. `package`, `card`, `node`).",
           "type": "string"
         },
+        "link_bytes_per_s": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BytesPerS"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Point-to-point mesh (e.g. AMD Infinity Fabric): bandwidth of the direct link to each\npeer, per direction. A group spanning `k` units of this level gets\n`min(bytes_per_s, (k - 1) * link_bytes_per_s)`; absent = switched, every group gets\n`bytes_per_s`."
+        },
         "shared": {
           "default": false,
           "description": "Whether the level's bandwidth is shared by all devices crossing it (e.g. one bridge).",

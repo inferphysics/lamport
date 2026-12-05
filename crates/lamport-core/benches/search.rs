@@ -38,6 +38,7 @@ fn scaled(machine: &str, nodes: u32) -> Machine {
         bytes_per_s: BytesPerS(50e9),
         hop_ns: Nanos(5000.0),
         shared: false,
+        link_bytes_per_s: None,
         source: None,
     });
     m.device_count *= nodes;

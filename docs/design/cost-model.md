@@ -200,7 +200,7 @@ Every bound is stated at a defined state and recorded in the plan IR's provenanc
 
 ## 14. Interpretations fixed by the reference implementation (v0.1)
 The NumPy reference (`python/lamport/reference/costmodel.py`) settles these points. The Rust core must match them.
-- **Device layout:** TP innermost, then attention-DP, then PP outermost. A group of `n` consecutive devices uses the innermost topology level that holds `n`: α = the largest hop latency crossed, β = the lowest per-device bandwidth crossed.
+- **Device layout:** TP innermost, then attention-DP, then PP outermost. A group of `n` consecutive devices uses the innermost topology level that holds `n`: α = the largest hop latency crossed, β = the lowest per-device bandwidth crossed. On a mesh level (`link_bytes_per_s`), the level's bandwidth for a group spanning `k` of its units is `min(bytes_per_s, (k − 1) · link_bytes_per_s)`.
 - **Sharding** (`reference/layers.py`):
   - query heads, MLP intermediate and the LM head split by `tp`;
   - KV heads split by `tp` and are replicated once `tp` exceeds the KV-head count;

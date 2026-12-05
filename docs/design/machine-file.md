@@ -80,6 +80,12 @@ capabilities:                            # HAL describe() overrides
 vendor_rules:                            # baseline B1, each with its source
   - {rule: "tp inside card, pp across cards", source: "d-Matrix Aviator docs"}
 ```
+**Switched vs mesh levels.** `bytes_per_s` is per device, per direction. On a switched fabric (NVLink with NVSwitch) every group inside the level gets it. On a point-to-point mesh (AMD Infinity Fabric), each pair of devices has its own link: set `link_bytes_per_s` to one link's bandwidth, and a group spanning `k` units of the level gets `min(bytes_per_s, (k − 1) · link_bytes_per_s)`. For 8×MI300X that is 64 GB/s for a TP-2 pair and 448 GB/s for TP-8:
+```yaml
+topology:
+  - {level: xgmi, devices: 8, bytes_per_s: 448GB/s, link_bytes_per_s: 64GB/s, hop_ns: 2000}
+```
+
 The figures shown here are illustrative; the maintained files are in `machines/` with a source on every figure. There, the D2D (128 GB/s, 115 ns) and DMX Bridge (512 GB/s per bridge, 400 ns) figures come from the Hot Chips 2025 slides; the package-to-package link on a card is still `assumed`.
 
 **GPU host** (shared nodes in use):
@@ -152,7 +158,9 @@ A list of measurements a vendor runs on their own hardware, privately, to fill `
 - Files are loaded with a safe parser (no YAML tags), size-limited and schema-validated before use (`security.md`).
 
 ## Generated machine files (`lamport detect`)
-On an NVIDIA host, `lamport detect -o FILE` writes a machine file from `nvidia-smi --query-gpu` (model, count, memory, PCIe link) and `nvidia-smi topo -m` (full NVLink, NVLink pairs, or PCIe only), plus datasheet figures from `python/lamport/gpu_specs.py`, matched by the exact name `nvidia-smi` reports. `--from GPUS_CSV TOPO_TXT` does the same from saved outputs of a remote host.
+On an NVIDIA host, `lamport detect -o FILE` writes a machine file from `nvidia-smi --query-gpu` (model, count, memory, PCIe link) and `nvidia-smi topo -m` (full NVLink, NVLink pairs, or PCIe only), plus datasheet figures from `python/lamport/gpu_specs.py`, matched by the exact name `nvidia-smi` reports. `--from GPUS TOPOLOGY` does the same from saved outputs of a remote host.
+
+On an AMD Instinct host (no `nvidia-smi`, `amd-smi` present) it uses `amd-smi static --asic --bus --vram --json` and `amd-smi topology --json`; `--from` recognises their JSON. Every ROCm 6.x and 7.x output shape is accepted (bare list or `gpu_data` wrapper; legacy and current field names; both topology layouts). Direct xGMI links become a mesh level (`link_bytes_per_s`). Supported: MI300X, MI325X, MI350X, MI355X, MI210. Refused: MI300A (CPU and GPU share HBM; AMD's peer figures disagree), MI250X/MI250 (two GCDs per package with unequal in-package and external links), MI100 (two BF16 rates in AMD's documents), MI308X and HF variants (no public data sheet), partitioned GPUs (CPX mode) and SR-IOV guests without PCIe details. The AMD fixtures follow a real 8×MI300X capture; no other AMD output was available to test against.
 - **Confidence:** memory capacity and link widths are `measured`; bandwidth and peak FLOPS are `vendor_doc` (dense; sparse datasheet figures halved per NVIDIA's footnote); latencies, achieved PCIe (80% of theoretical) and host DRAM bandwidth are `assumed` until `lamport calibrate`.
 - **Refusals, not guesses:** mixed GPU models, NVLink groups that aren't complete and equal, and GPUs without a primary-sourced datasheet entry are errors. `--gpu NAME` picks the entry when the reported name differs (e.g. a bare `NVIDIA H100`).
 

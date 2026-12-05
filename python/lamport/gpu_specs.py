@@ -1,5 +1,7 @@
-"""Datasheet figures for GPUs ``lamport detect`` recognises, keyed by the exact name
-``nvidia-smi --query-gpu=name`` reports (NVIDIA driver 580.95.05 supported-chips list).
+"""Datasheet figures for GPUs ``lamport detect`` recognises. NVIDIA entries are keyed by the
+exact name ``nvidia-smi --query-gpu=name`` reports (NVIDIA driver 580.95.05 supported-chips
+list); AMD entries by the ``amd-smi`` market name normalised by ``detect.amd_name`` (the names
+in libdrm's ``amdgpu.ids``, which ``amd-smi`` reports).
 
 All FLOPS are **dense**: where NVIDIA prints a sparse figure, it is halved per NVIDIA's own
 footnote ("Dense is 1/2 sparse spec shown"). Memory bandwidth is the datasheet value (decimal
@@ -8,9 +10,16 @@ FP32-accumulate tensor rate, which LLM matmuls use. B200 and GB200 per-GPU figur
 8-GPU (HGX) and 2-GPU (Superchip) figures divided by the GPU count, as NVIDIA publishes no
 per-GPU numbers.
 
+AMD figures are the dense rows of AMD's data sheets. AMD prints fabric bandwidth as
+bidirectional; it is halved here. Infinity Fabric is a point-to-point mesh, so AMD entries also
+give the per-peer link (``link_peer_bytes_per_s``): a group of k GPUs uses k - 1 links.
+
 Only SKUs with primary sources are listed; anything else is an error in ``lamport detect``,
 not a guess. Not listed for that reason: A10G (no NVIDIA/AWS tensor figures), RTX 6000 Ada
-(dense rates not published).
+(dense rates not published), MI300A (APU sharing HBM with the CPU; AMD's peer bandwidth figures
+disagree), MI250X/MI250 (two GCDs per package with an in-package link plus external links, not
+one uniform level; MI250 link count unclear), MI100 (AMD documents give two BF16 rates),
+MI308X and the HF/VF variants (no public data sheet).
 """
 
 from __future__ import annotations
@@ -30,9 +39,10 @@ class GpuSpec:
     memory_kind: str  # machine-file tier kind: hbm or gddr
     peak_flops_per_s: Mapping[str, float]  # dense, by number format
     kv_formats: list[str]
-    nvlink_bytes_per_s: float | None  # per direction, per GPU; None if no NVLink
+    link_bytes_per_s: float | None  # GPU-to-GPU fabric (NVLink, xGMI), per direction, per GPU
     source: str
-    nvlink_source: str = ""
+    link_source: str = ""
+    link_peer_bytes_per_s: float | None = None  # mesh fabrics: the direct link to each peer
 
 
 _HOPPER_KV = ["bf16", "fp8"]
@@ -49,6 +59,20 @@ L40S_PAGE = "NVIDIA L40S product page (dense column)"
 ADA_WP = "NVIDIA Ada GPU architecture whitepaper v2.1, appendices (FP32-accumulate rates)"
 BW_WP = "NVIDIA RTX Blackwell GPU architecture whitepaper, Table 3 (FP32-accumulate rates)"
 A10_PAGE = "NVIDIA A10 product page (dense|sparse pairs)"
+MI300X_DS = "AMD Instinct MI300X data sheet, AI peak theoretical performance (dense row)"
+MI325X_DS = "AMD Instinct MI325X data sheet (dense row)"
+MI350X_DS = "AMD Instinct MI350X GPU data sheet LE-92701-00 (matrix, dense)"
+MI355X_DS = "AMD Instinct MI355X GPU data sheet LE-92703-00 (matrix, dense)"
+MI210_BR = "AMD Instinct MI210 brochure (2022)"
+_CDNA3_KV = ["bf16", "fp8"]
+_IF128 = (
+    "7 Infinity Fabric links, 128 GB/s bidirectional to each peer, fully connected "
+    "8-GPU platform (MI300X/MI325X data sheets and platform data sheets)"
+)
+_IF144 = (
+    "7 Infinity Fabric links, 144 GB/s bidirectional between each GPU pair "
+    "(MI350X/MI355X data sheets); aggregate = 7 x 144 GB/s"
+)
 
 SPECS: dict[str, GpuSpec] = {
     "NVIDIA H100 80GB HBM3": GpuSpec(
@@ -104,4 +128,23 @@ SPECS: dict[str, GpuSpec] = {
         1792 * G, "gddr",
         {"bf16": 209.5 * T, "fp16": 209.5 * T, "fp8": 419 * T, "fp4": 1676 * T}, _HOPPER_KV,
         None, BW_WP),
+    "AMD Instinct MI300X": GpuSpec(
+        5.3 * T, "hbm", {"bf16": 1307.4 * T, "fp16": 1307.4 * T, "fp8": 2614.9 * T}, _CDNA3_KV,
+        448 * G, MI300X_DS, _IF128, 64 * G),
+    "AMD Instinct MI325X": GpuSpec(
+        6.0 * T, "hbm", {"bf16": 1307.4 * T, "fp16": 1307.4 * T, "fp8": 2614.9 * T}, _CDNA3_KV,
+        448 * G, MI325X_DS, _IF128, 64 * G),
+    "AMD Instinct MI350X": GpuSpec(
+        8.0 * T, "hbm",
+        {"bf16": 2309.6 * T, "fp16": 2309.6 * T, "fp8": 4614 * T, "fp4": 9227.5 * T}, _CDNA3_KV,
+        504 * G, MI350X_DS, _IF144, 72 * G),
+    "AMD Instinct MI355X": GpuSpec(
+        8.0 * T, "hbm",
+        {"bf16": 2516.6 * T, "fp16": 2516.6 * T, "fp8": 5033.2 * T, "fp4": 10066.3 * T},
+        _CDNA3_KV, 504 * G, MI355X_DS, _IF144, 72 * G),
+    "AMD Instinct MI210": GpuSpec(
+        1.6 * T, "hbm", {"bf16": 181 * T, "fp16": 181 * T}, _AMPERE_KV,
+        150 * G, MI210_BR,
+        "3 Infinity Fabric links, up to 300 GB/s P2P per GPU in a 4-GPU hive (MI210 brochure)",
+        50 * G),
 }  # fmt: skip

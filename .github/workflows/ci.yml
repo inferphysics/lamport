@@ -45,3 +45,17 @@ jobs:
       - run: uv run --no-sync lamport check machines/*.yaml
         shell: bash
       - run: uv run --no-sync python experiments/headroom/checks.py
+
+  bench:
+    # Tracked from day one; a >5% regression fails the build from v0.2 on
+    # (engineering-principles.md section 3). Until then results are uploaded, not gated.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo bench -p lamport-core --bench step -- --output-format bencher | tee bench.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-${{ github.sha }}
+          path: bench.txt

@@ -19,6 +19,11 @@ libm.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+criterion.workspace = true
+
+[[bench]]
+name = "step"
+harness = false
 
 [lints]
 workspace = true

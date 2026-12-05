@@ -5,7 +5,7 @@
 //! expected-maximum grid, plus O(layers × tiers) for capacity. Identical layers with identical
 //! placement are costed once.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::machine::{CostKind, Machine, NumFormat};
 use crate::model::TensorClass;
@@ -57,6 +57,8 @@ struct RankLoad {
 /// The cost model for one (model, machine) pair.
 #[derive(Debug)]
 pub struct CostModel<'a> {
+    /// The first tier alone (default placement).
+    first_only: Fractions,
     /// The model.
     pub model: &'a Inventory,
     /// The machine.
@@ -68,41 +70,61 @@ pub struct CostModel<'a> {
 impl<'a> CostModel<'a> {
     /// Build a cost model.
     pub fn new(model: &'a Inventory, machine: &'a Machine, calib: Calib) -> Self {
+        let mv = MachineView::new(machine);
+        let first_only = [(mv.first_tier().to_owned(), 1.0)].into_iter().collect();
         Self {
+            first_only,
             model,
-            mv: MachineView::new(machine),
+            mv,
             calib,
         }
     }
 
-    fn fractions(
-        &self,
-        plan: &Plan,
-        class: &str,
-        layer: Option<u32>,
-    ) -> Result<Fractions, CostError> {
-        let from_layer = layer
-            .and_then(|l| plan.layer_placement.get(&l.to_string()))
-            .and_then(|lp| lp.get(class));
-        let frac = from_layer
+    /// Tier fractions for a class: the layer override, else the class placement, else the
+    /// default, else the first tier. Borrowed, not cloned: plans are validated once per step.
+    fn fractions<'p>(&'p self, plan: &'p Plan, class: &str, layer: Option<u32>) -> &'p Fractions {
+        let from_layer = match layer {
+            Some(l) if !plan.layer_placement.is_empty() => plan
+                .layer_placement
+                .get(&l.to_string())
+                .and_then(|lp| lp.get(class)),
+            _ => None,
+        };
+        from_layer
             .or_else(|| plan.placement.get(class))
             .or(plan.default_placement.as_ref())
-            .cloned()
-            .unwrap_or_else(|| {
-                [(self.mv.first_tier().to_owned(), 1.0)]
-                    .into_iter()
-                    .collect()
-            });
-        let total: f64 = frac.values().sum();
-        if (total - 1.0).abs() > 1e-9 {
-            return Err(CostError::Plan(format!(
-                "placement of {class:?} sums to {total}, not 1"
-            )));
+            .unwrap_or(&self.first_only)
+    }
+
+    /// Check every placement map once: fractions sum to 1 and name known tiers.
+    fn validate_plan(&self, plan: &Plan) -> Result<(), CostError> {
+        let check = |what: &str, f: &Fractions| -> Result<(), CostError> {
+            let total: f64 = f.values().sum();
+            if (total - 1.0).abs() > 1e-9 {
+                return Err(CostError::Plan(format!(
+                    "placement of {what:?} sums to {total}, not 1"
+                )));
+            }
+            for t in f.keys() {
+                self.mv.tier(t)?;
+            }
+            Ok(())
+        };
+        for (c, f) in &plan.placement {
+            check(c, f)?;
         }
-        for t in frac.keys() {
+        if let Some(f) = &plan.default_placement {
+            check("default", f)?;
+        }
+        for lp in plan.layer_placement.values() {
+            for (c, f) in lp {
+                check(c, f)?;
+            }
+        }
+        for t in plan.expert_tiers.iter().flatten() {
             self.mv.tier(t)?;
         }
-        Ok(frac)
+        Ok(())
     }
 
     fn ep_size(plan: &Plan) -> u32 {
@@ -199,7 +221,7 @@ impl<'a> CostModel<'a> {
         }
     }
 
-    fn dense_bytes(&self, layer: &Layer, plan: &Plan) -> Result<Ordered, CostError> {
+    fn dense_bytes(&self, layer: &Layer, plan: &Plan) -> Ordered {
         let wb = fmt_bytes(plan.weight_format);
         let mut out = Ordered::default();
         for t in &layer.tensors {
@@ -208,11 +230,11 @@ impl<'a> CostModel<'a> {
             }
             #[allow(clippy::cast_precision_loss)]
             let b = (t.params * t.count) as f64 * layer.shard_factor(t, plan.tp) * wb;
-            for (tier, f) in self.fractions(plan, class_name(t.class), Some(layer.index))? {
-                out.add(&tier, b * f);
+            for (tier, f) in self.fractions(plan, class_name(t.class), Some(layer.index)) {
+                out.add(tier, b * f);
             }
         }
-        Ok(out)
+        out
     }
 
     fn dense_and_kv_reads(
@@ -222,11 +244,11 @@ impl<'a> CostModel<'a> {
         state: &State,
         ctx: &[f64],
         prefill: bool,
-    ) -> Result<Ordered, CostError> {
+    ) -> Ordered {
         let first = self.mv.first_tier();
         let bound = self.mv.weights_bound();
         let mut reads = Ordered::default();
-        for (tier, b) in self.dense_bytes(layer, plan)?.0 {
+        for (tier, b) in self.dense_bytes(layer, plan).0 {
             if !(bound && tier == first) {
                 reads.add(&tier, b);
             }
@@ -243,10 +265,10 @@ impl<'a> CostModel<'a> {
             * layer.kv_elements_per_token as f64
             * fmt_bytes(plan.kv_format)
             * layer.kv_share(plan.tp);
-        for (tier, f) in self.fractions(plan, "kv", Some(layer.index))? {
-            reads.add(&tier, kv * f);
+        for (tier, f) in self.fractions(plan, "kv", Some(layer.index)) {
+            reads.add(tier, kv * f);
         }
-        Ok(reads)
+        reads
     }
 
     /// Adds expected expert reads of the slowest EP device; returns `(t_cold, uses_cold)`.
@@ -293,9 +315,9 @@ impl<'a> CostModel<'a> {
         };
         let Some(tier_of) = &plan.expert_tiers else {
             let emax = slowest(&|_| true);
-            for (tier, f) in self.fractions(plan, "expert", Some(layer.index))? {
+            for (tier, f) in self.fractions(plan, "expert", Some(layer.index)) {
                 if !(bound && tier == first) {
-                    reads.add(&tier, emax * f);
+                    reads.add(tier, emax * f);
                 }
             }
             return Ok((0.0, false));
@@ -470,7 +492,7 @@ impl<'a> CostModel<'a> {
         let load = Self::slow_rank(state, plan);
         #[allow(clippy::cast_precision_loss)]
         let prefill = load.tokens > load.contexts.len() as f64 * f64::from(1 + state.spec_k);
-        let mut reads = self.dense_and_kv_reads(layer, plan, state, &load.contexts, prefill)?;
+        let mut reads = self.dense_and_kv_reads(layer, plan, state, &load.contexts, prefill);
         let (mut t_cold, mut cold) = (0.0, false);
         if layer.moe.is_some() {
             (t_cold, cold) = self.expert_reads(layer, plan, state, load.ep_tokens, &mut reads)?;
@@ -504,19 +526,14 @@ impl<'a> CostModel<'a> {
         ))
     }
 
-    fn layer_weight_bytes(
-        &self,
-        layer: &Layer,
-        plan: &Plan,
-        used: &mut HashMap<String, f64>,
-    ) -> Result<(), CostError> {
+    fn layer_weight_bytes(&self, layer: &Layer, plan: &Plan, used: &mut HashMap<String, f64>) {
         let wb = fmt_bytes(plan.weight_format);
         for t in &layer.tensors {
             if t.shard != Shard::Expert {
                 #[allow(clippy::cast_precision_loss)]
                 let b = (t.params * t.count) as f64 * layer.shard_factor(t, plan.tp) * wb;
-                for (tier, f) in self.fractions(plan, class_name(t.class), Some(layer.index))? {
-                    *used.entry(tier).or_insert(0.0) += b * f;
+                for (tier, f) in self.fractions(plan, class_name(t.class), Some(layer.index)) {
+                    *used.get_mut(tier.as_str()).expect("validated tier") += b * f;
                 }
                 continue;
             }
@@ -533,29 +550,23 @@ impl<'a> CostModel<'a> {
                 };
             match &plan.expert_tiers {
                 None => {
-                    for (tier, f) in self.fractions(plan, "expert", Some(layer.index))? {
+                    for (tier, f) in self.fractions(plan, "expert", Some(layer.index)) {
                         #[allow(clippy::cast_precision_loss)]
                         let n = local.len() as f64;
-                        *used.entry(tier).or_insert(0.0) += n * per * f;
+                        *used.get_mut(tier.as_str()).expect("validated tier") += n * per * f;
                     }
                 }
                 Some(tiers) => {
                     for e in local {
-                        *used.entry(tiers[e].clone()).or_insert(0.0) += per;
+                        *used.get_mut(tiers[e].as_str()).expect("validated tier") += per;
                     }
                 }
             }
         }
-        Ok(())
     }
 
-    #[allow(clippy::type_complexity)]
-    fn capacity(
-        &self,
-        plan: &Plan,
-        state: &State,
-        stages: &[&[Layer]],
-    ) -> Result<(Vec<(String, f64)>, Vec<(String, f64)>), CostError> {
+    /// Bytes per device per tier on the fullest stage, and the usable limit per tier.
+    fn capacity(&self, plan: &Plan, state: &State, stages: &[&[Layer]]) -> (TierBytes, TierBytes) {
         let names: Vec<&str> = self.mv.tier_order().collect();
         let limit: Vec<(String, f64)> = self
             .mv
@@ -594,15 +605,15 @@ impl<'a> CostModel<'a> {
             let mut used: HashMap<String, f64> =
                 names.iter().map(|n| ((*n).to_owned(), 0.0)).collect();
             for layer in *layers {
-                self.layer_weight_bytes(layer, plan, &mut used)?;
+                self.layer_weight_bytes(layer, plan, &mut used);
                 #[allow(clippy::cast_precision_loss)]
                 let kv = f64::from(plan.groups_in_flight)
                     * ctx_tokens
                     * layer.kv_elements_per_token as f64
                     * kvb
                     * layer.kv_share(plan.tp);
-                for (tier, f) in self.fractions(plan, "kv", Some(layer.index))? {
-                    *used.entry(tier).or_insert(0.0) += kv * f;
+                for (tier, f) in self.fractions(plan, "kv", Some(layer.index)) {
+                    *used.get_mut(tier.as_str()).expect("validated tier") += kv * f;
                 }
             }
             let mut heads = Vec::new();
@@ -613,8 +624,8 @@ impl<'a> CostModel<'a> {
                 heads.push("lm_head");
             }
             for class in heads {
-                for (tier, f) in self.fractions(plan, class, None)? {
-                    *used.entry(tier).or_insert(0.0) += emb * f;
+                for (tier, f) in self.fractions(plan, class, None) {
+                    *used.get_mut(tier.as_str()).expect("validated tier") += emb * f;
                 }
             }
             for (tier, b) in used {
@@ -623,7 +634,7 @@ impl<'a> CostModel<'a> {
             }
         }
         let used = names.iter().map(|n| ((*n).to_owned(), worst[*n])).collect();
-        Ok((used, limit))
+        (used, limit)
     }
 
     fn head_time(&self, plan: &Plan, state: &State) -> Result<f64, CostError> {
@@ -631,11 +642,11 @@ impl<'a> CostModel<'a> {
         let (v, h) = (self.model.vocab as f64, self.model.hidden as f64);
         let b = v * h * fmt_bytes(plan.weight_format) / f64::from(plan.tp);
         let mut t_read = 0.0;
-        for (tier, f) in self.fractions(plan, "lm_head", None)? {
+        for (tier, f) in self.fractions(plan, "lm_head", None) {
             if self.mv.m.cost_kind == CostKind::InMemoryCompute && tier == self.mv.first_tier() {
                 continue;
             }
-            t_read += b * f / self.mv.tier_bw(self.mv.tier(&tier)?);
+            t_read += b * f / self.mv.tier_bw(self.mv.tier(tier)?);
         }
         let (toks, _) = Self::tokens(state, plan);
         let max_tok = toks.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -680,6 +691,7 @@ impl<'a> CostModel<'a> {
     /// # Errors
     /// [`CostError`] if the plan or state is inconsistent with the model or machine.
     pub fn step(&self, plan: &Plan, state: &State, hal: bool) -> Result<StepResult, CostError> {
+        self.validate_plan(plan)?;
         if plan.devices() > self.mv.m.device_count {
             return Err(CostError::Plan(format!(
                 "plan uses {} devices; machine has {}",
@@ -695,7 +707,7 @@ impl<'a> CostModel<'a> {
             stages.push(&self.model.layers[i..i + n as usize]);
             i += n as usize;
         }
-        let mut cache: HashMap<(Layer, String), (LayerCost, bool)> = HashMap::new();
+        let mut cache: LayerCache = HashMap::new();
         let mut costs = Vec::with_capacity(self.model.layers.len());
         let mut engine_ok = true;
         let mut stage_times = Vec::with_capacity(stages.len());
@@ -707,7 +719,7 @@ impl<'a> CostModel<'a> {
                     ..layer.clone()
                 };
                 let lp = plan.layer_placement.get(&layer.index.to_string());
-                let key = (key_layer, lp.map(|v| format!("{v:?}")).unwrap_or_default());
+                let key = (key_layer, lp.map(placement_key));
                 if !cache.contains_key(&key) {
                     let v = self.layer_cost(layer, plan, state, hal)?;
                     cache.insert(key.clone(), v);
@@ -745,7 +757,7 @@ impl<'a> CostModel<'a> {
             .fold(f64::NEG_INFINITY, f64::max);
         let cycle = (g * max_stage).max(g * t_cpu).max(loop_t);
         let tps = state.tokens_per_step()?;
-        let (used, limit) = self.capacity(plan, state, &stages)?;
+        let (used, limit) = self.capacity(plan, state, &stages);
         let feasible = used
             .iter()
             .zip(&limit)
@@ -767,6 +779,22 @@ impl<'a> CostModel<'a> {
             realisable_engine: engine_ok,
         })
     }
+}
+
+/// Bytes per tier, in tier order.
+type TierBytes = Vec<(String, f64)>;
+
+/// Layer costs keyed by (structure, placement).
+type LayerCache = HashMap<(Layer, Option<Vec<(String, String, u64)>>), (LayerCost, bool)>;
+
+/// Hashable, exact form of one layer's placement (fractions by their bit patterns).
+fn placement_key(lp: &BTreeMap<String, Fractions>) -> Vec<(String, String, u64)> {
+    lp.iter()
+        .flat_map(|(c, f)| {
+            f.iter()
+                .map(move |(t, v)| (c.clone(), t.clone(), v.to_bits()))
+        })
+        .collect()
 }
 
 /// Best of ring and one-shot all-reduce (§6).

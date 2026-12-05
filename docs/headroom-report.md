@@ -59,7 +59,7 @@ Week 2 (with the placement solver and split search).
 
 ## Phase 1: Q1 and Q2 (fixed cells, M1–M3)
 
-**Run:** rerun on the fixed solver (`8ef2135`; see "Solver fix" below), after the B3 fix (§12.1). The numbers are identical to the first run for these models. The data is in `results/headroom/cells.csv` and `phase1_summary.json`.
+**Run:** rerun on the fixed solver (`f1ce8d8`; see "Solver fix" below), after the B3 fix (§12.1). The numbers are identical to the first run for these models. The data is in `results/headroom/cells.csv` and `phase1_summary.json`.
 - **Cells:** contexts 4k/32k/128k × concurrency 1/8/32/128, output 512, TPOT targets 20/50 ms.
 - **Models:** Llama-3.1-8B/70B and Qwen3-30B-A3B, with uniform and skewed (Zipf 0.8, assumed) expert popularity.
 - **Formats:** MXINT8 weights with FP8 KV on Corsair; BF16 on SN40L; FP8 on Fractile-like.
@@ -112,7 +112,7 @@ D4 was first cut (cut order 2) and was added back because it is the flagship lar
 ### Solver fix
 A first run showed one D4 cell where L-static was worse than B2 (0.77×), which can't happen because L-static searches a superset of B2.
 - **Cause:** capacity rows in bytes (~1e12) sat next to time rows in microseconds. HiGHS failed with a solve error on some splits, and the code treated that as "infeasible", silently dropping those splits.
-- **Fix** (`8ef2135`): capacity rows are normalised to tier limits, and solver errors now raise.
+- **Fix** (`f1ce8d8`): capacity rows are normalised to tier limits, and solver errors now raise.
 - **Regression test:** the MILP must solve, and be no worse, whenever the uniform placement fits.
 - After the fix there are no cells where L-static is below the best baseline.
 
@@ -137,7 +137,7 @@ The data supports this narrower claim: **automatic split selection is worth ~1.6
 **Setup.**
 - Core cases: Corsair 2 cards and SN40L-16 × Llama-3.1-70B and Qwen3-30B-A3B × 32k/128k context × concurrency 1/8/32.
 - 20 joint samples. Each draws slow-tier bandwidth, link latency, link bandwidth, compute efficiency and SRAM size in [0.7, 1.3], and ρ in [0.7, 1.0].
-- Started at commit `8ef2135`, after the solver fix. The file records `3d0d8e2`, the HEAD when the run ended; that provenance bug is fixed in `632e27f`, and the reference and experiment code are identical between the two commits. Data in `results/headroom/sensitivity.json`.
+- Started at commit `f1ce8d8`, after the solver fix. The file records `d04392d`, the HEAD when the run ended; that provenance bug is fixed in `0e99489`, and the reference and experiment code are identical between the two commits. Data in `results/headroom/sensitivity.json`.
 
 | Gain | Median of sample medians | Range over samples | Samples ≥ 15% | Samples ≥ 30% |
 |---|---|---|---|---|
@@ -152,7 +152,7 @@ The conclusion of the Q1/Q2 section doesn't depend on uncertain machine paramete
 
 ## Why the dense gain is small: diagnosis
 
-Requested after Phase 1. Run at commit `2cd918a`; data in `results/headroom/dense_diagnosis.json`.
+Requested after Phase 1. Run at commit `ff484a9`; data in `results/headroom/dense_diagnosis.json`.
 - Dense models: Llama-3.1-8B and 70B on M1–M3.
 - Concurrency 1, 2, 4, …, 256 (finer than Phase 1's four points).
 - Adds **B2 read literally**: one fixed even split (the largest TP the KV heads allow, PP over the rest, one group), tiers filled fastest-first.
@@ -180,7 +180,7 @@ Requested after Phase 1. Run at commit `2cd918a`; data in `results/headroom/dens
 
 ## Q3-HAL: runtime management on memory-centric chips (§12)
 
-**Rerun with the amended capacity rule** (§12.1, second amendment: ≥ 90% TPOT attainment **and** p99 TTFT ≤ 5 s). Run at `64cb796`, 2,000 requests per trace, trace timestamps time-scaled. Data in `results/headroom/q3_hal.json`. Goodput gain = dynamic re-planning over the static plan.
+**Rerun with the amended capacity rule** (§12.1, second amendment: ≥ 90% TPOT attainment **and** p99 TTFT ≤ 5 s). Run at `fd0e146`, 2,000 requests per trace, trace timestamps time-scaled. Data in `results/headroom/q3_hal.json`. Goodput gain = dynamic re-planning over the static plan.
 
 | Machine | Model | Trace | Capacity | Gain at 50% / 90% |
 |---|---|---|---|---|
@@ -198,7 +198,7 @@ Requested after Phase 1. Run at commit `2cd918a`; data in `results/headroom/dens
 - At a stable load the batch rarely grows enough for a different weight/KV split to pay, and moves cost bandwidth the decode needs.
 - Fractile-like: 32 GB stacked DRAM holds weights and KV, so there is nothing to manage.
 
-**Mooncake rows with Poisson arrivals** (`q3_hal.py --poisson --mooncake-only`, run at `86bd943`; `results/headroom/q3_hal_poisson.json`). Mooncake timestamps are burst-quantised, so time-scaling couldn't set the load (§13.1).
+**Mooncake rows with Poisson arrivals** (`q3_hal.py --poisson --mooncake-only`, run at `5d7a172`; `results/headroom/q3_hal_poisson.json`). Mooncake timestamps are burst-quantised, so time-scaling couldn't set the load (§13.1).
 
 | Machine | Trace | Capacity | Gain at 50% / 90% |
 |---|---|---|---|
@@ -214,7 +214,7 @@ The largest gain in Q3-HAL is 1.06×: Corsair, long-prompt agent traffic, at 90%
 
 ## Q3-GPU: KV tiering and routing on a PCIe-class GPU host (§13)
 
-Setup: Llama-3.1-8B BF16, 4 instances on `h100-host`, 833 GPU KV blocks and 7,629 CPU KV blocks per instance, PCIe 50 GB/s, 2,000 requests per trace, Poisson arrivals, slowdown TTFT SLO (§13.1). Primary metric is the capacity ratio (§13.2). Run at `7a5ce7b` (the simulator is unchanged at `0d1f495`). Data in `results/headroom/q3_gpu.json`; the exploratory arm is in `q3_gpu_prefix.json`.
+Setup: Llama-3.1-8B BF16, 4 instances on `h100-host`, 833 GPU KV blocks and 7,629 CPU KV blocks per instance, PCIe 50 GB/s, 2,000 requests per trace, Poisson arrivals, slowdown TTFT SLO (§13.1). Primary metric is the capacity ratio (§13.2). Run at `e4f0232` (the simulator is unchanged at `2c4d3e2`). Data in `results/headroom/q3_gpu.json`; the exploratory arm is in `q3_gpu_prefix.json`.
 
 - **Baseline:** least-loaded routing, GPU LRU, CPU ARC.
 - **Lamport (pre-registered):** rendezvous hash of the first block with bounded load (2 candidates), a TPOT admission filter, GPU LRU, and CPU GDSF.
@@ -231,7 +231,7 @@ Setup: Llama-3.1-8B BF16, 4 instances on `h100-host`, 833 GPU KV blocks and 7,62
 **Why the capacity ratios collapse while goodput barely moves.** Capacity requires 99% of requests within the TTFT SLO. On Mooncake conversation, the Lamport arm sits exactly at that line (0.990) at 0.06 req/s and falls to 0.95–0.98 above it, so the bisection ends near its lower bracket. It rejects nothing: the admission filter never fired. The cliff makes the ratio sensitive, but the direction is consistent at every rate.
 
 ### Diagnosis: routing vs CPU-tier policy (exploratory)
-The pre-registered arm changes two things at once, so a 3 × 2 factorial separates them (`experiments/headroom/q3_gpu_diag.py`, run at `0d1f495`+ the `cpu=` override; `results/headroom/q3_gpu_diag.json`). Shown: Mooncake conversation at 0.9 req/s (the other three trace and rate cells agree in direction).
+The pre-registered arm changes two things at once, so a 3 × 2 factorial separates them (`experiments/headroom/q3_gpu_diag.py`, run at `2c4d3e2`+ the `cpu=` override; `results/headroom/q3_gpu_diag.json`). Shown: Mooncake conversation at 0.9 req/s (the other three trace and rate cells agree in direction).
 
 | Routing | CPU policy | Within TTFT SLO | p99 TTFT | CPU-tier hit rate |
 |---|---|---|---|---|
@@ -269,7 +269,7 @@ Run at `experiments/headroom/checks_gpu.py`. Sources are in `research_notes/Lamp
 - **This bears on Phase 1.** If link latency is underestimated by this much, the model overvalues wide TP. Lamport's split gains over vendor rules on Corsair and SN40L often use wide TP. See the next section.
 
 ## Phase 2 (GPU), fixed cells: static planning
-Run at `85b1895` (`experiments/headroom/phase2.py`). Data in `results/headroom/phase2_*`.
+Run at `6d26896` (`experiments/headroom/phase2.py`). Data in `results/headroom/phase2_*`.
 - Machines: M4 (1× H100 + host + NVMe), M5 (4× RTX 4090, PCIe), M6 (8× H100, NVLink).
 - Models: Llama-3.1-8B/70B and Qwen3-30B-A3B. BF16 throughout.
 - Every contender keeps active KV in GPU memory, because vLLM can't decode from host-resident KV. Only weights may be offloaded.

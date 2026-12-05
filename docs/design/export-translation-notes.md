@@ -18,7 +18,7 @@ Version 1, 2026-12-05. These notes show how `plan-export-v1` (`hal.md` §7) maps
 
 1. **The split and the shapes are realisable today** on Corsair and SN40L, through documented controls. They are the part of a Lamport plan a vendor team can apply without new interfaces.
 2. **Memory budgets and KV layout have no public counterpart** at any of the three vendors. In the export they are **advisory**: inputs for a pilot conversation with the vendor's compiler team, not settings anyone can apply today.
-   - This confirms the business plan's risk ("no vendor compiler accepts an external memory budget") and the open question "will a vendor compiler accept a budget hint?".
+   - So no vendor compiler is known to accept an external memory budget, and whether one would accept a budget hint is an open question.
    - It is the main thing to ask in the first technical call.
 3. **MoE placement**, where the headroom test shows the largest gains (1.2–2.4×), sits on the side that isn't controllable today. On SN40L it is runtime LRU. Realising it needs a pilot integration (HAL L1), or the vendor exposing a budget hint.
 4. **No vendor publishes a vLLM or SGLang hardware plugin** [1][5][8]. So, for now, the HAL L0 path (describe + metrics) plus this export is how Lamport plugs in.

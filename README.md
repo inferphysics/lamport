@@ -8,7 +8,7 @@ Lamport's primary target is **memory-centric accelerators**: chips whose speed i
 
 Lamport never compiles and never changes model math.
 
-**Status: v0.1 in development**, covering the planner, sizing and vendor deliverables. Every prediction comes from an **uncalibrated** cost model until it is validated on hardware: use it to rank options, not as a promise of absolute speed.
+**Status: v0.1.0**, covering the planner, sizing and vendor deliverables (scope in `docs/decisions/0009-narrow-to-planner.md`; evidence in `docs/headroom-report.md`). Every prediction comes from an **uncalibrated** cost model until it is validated on hardware: use it to rank options, not as a promise of absolute speed.
 
 | Command | What it does |
 |---|---|

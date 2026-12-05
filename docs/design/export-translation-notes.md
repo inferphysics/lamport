@@ -1,0 +1,65 @@
+# Translation notes: vendor-neutral export → vendor controls
+
+Version 1, 2026-12-05. These notes show how `plan-export-v1` (`hal.md` §7) maps onto each vendor's **publicly documented** controls. Every mapping cites its source. Where a control isn't public, it says so: nothing here is inferred.
+
+## Summary
+
+| Export field | d-Matrix Corsair | SambaNova SN40L | Fractile |
+|---|---|---|---|
+| TP / PP / EP degree per stage | **Maps:** card count and "parallelism type/degree" in Aviator's distributed inference config [1]. TP for scale-up, PP/EP for scale-out [2] | **Maps (partly):** `--tensor-parallel batch\|weight`, up to 8 RDUs per node [5] (from search summaries; re-verify). No public PP/EP control | No public controls [8] |
+| Devices used | **Maps:** number of cards [1] | **Maps:** node and replica counts in SambaStack deployment configurations [6] | Not public |
+| Compiled shapes (batch × sequence) | Batch size in the generation config [1]. Autoregression runs on device with "no recompilation" [1] | **Maps:** the PEF (compiled artifact) name encodes static shapes, e.g. `ss8192-bs1` [6] | Not public |
+| Per-layer-group byte budgets per tier | **No public control.** "Performance mode" (SRAM) vs "capacity mode" (LPDDR) appears in the product brief, but not how a user selects it [3] | **No user control:** HBM/DDR placement is compiler-managed and "transparent to the application developer" (SN40L paper §V-A) [4] | Not public |
+| KV format and page size per tier | **No public control.** The engine has paged attention and dynamic cache management, but no settings are documented [2] | **No user control.** The only description is a research paper's fixed-length static cache [7] | Not public |
+| Expert placement (MoE) | Not public | CoE runtime copies experts DDR→HBM with LRU eviction; not user-set [4] | Not public |
+| Predicted stage times | For the vendor's own comparison | Same | Same |
+
+## What this means
+
+1. **The split and the shapes are realisable today** on Corsair and SN40L, through documented controls. They are the part of a Lamport plan a vendor team can apply without new interfaces.
+2. **Memory budgets and KV layout have no public counterpart** at any of the three vendors. In the export they are **advisory**: inputs for a pilot conversation with the vendor's compiler team, not settings anyone can apply today.
+   - This confirms the business plan's risk ("no vendor compiler accepts an external memory budget") and the open question "will a vendor compiler accept a budget hint?".
+   - It is the main thing to ask in the first technical call.
+3. **MoE placement**, where the headroom test shows the largest gains (1.2–2.4×), sits on the side that isn't controllable today. On SN40L it is runtime LRU. Realising it needs a pilot integration (HAL L1), or the vendor exposing a budget hint.
+4. **No vendor publishes a vLLM or SGLang hardware plugin** [1][5][8]. So, for now, the HAL L0 path (describe + metrics) plus this export is how Lamport plugs in.
+
+## Per-vendor notes
+
+### d-Matrix Corsair
+- **Software stack:** Aviator, with an MLIR-based compiler (not open source) [1].
+- **Documented user surface:** a Python distributed-inference config with card count, parallelism type and degree, plus a generation config with batch size [1].
+- **Engine:** paged attention, continuous batching and dynamic cache management [2].
+- **Export → Aviator:**
+  - `split.stages` → card count and PP degree;
+  - `split.tp` → TP degree within a card;
+  - `groups` → no counterpart; budgets are advisory.
+- **Not public:** flag names, limits, how SRAM vs LPDDR mode is selected [3], and any KV setting.
+
+### SambaNova SN40L
+- **Documented surface:**
+  - SambaStack deployment configurations (ModelProfile/PEF). The PEF name encodes static sequence length and batch size, and the configs cover node and replica counts and ACB vs DCB disaggregation [6].
+  - SambaFlow `--tensor-parallel` [5]. This comes from search-result summaries because the page returned 404; re-verify it in a browser.
+- **Placement:** compiler-managed; HBM by default when everything fits; experts paged DDR→HBM by the CoE runtime [4].
+- **Export → SambaNova:**
+  - `split.tp` → tensor-parallel degree;
+  - devices → RDU, node and replica counts;
+  - shape buckets → the PEF's static `ss`/`bs`;
+  - budgets and expert placement → advisory.
+
+### Fractile
+- **No public SDK, documentation or programming model** [8].
+- Reports of a PyTorch/vLLM/SGLang integration and a QEMU simulator come only from a third-party site [9] and are unverified.
+- The export can't be mapped until Fractile publishes controls or a pilot provides them. `machines/fractile-like.yaml` stays a what-if.
+
+## Sources
+1. d-Matrix, LLVM Developers' Meeting 2025 quick talk (Aviator stack slide): https://llvm.org/devmtg/2025-10/slides/quick_talks/jain_srivastava.pdf — and github.com/d-matrix-ai (no vLLM plugin).
+2. d-Matrix, Hot Chips 2025: https://hc2025.hotchips.org/assets/program/conference/day2/24_dMatrix_Bhoja_final.pdf
+3. d-Matrix Corsair product brief: https://d-matrix.ai/pdf/d-Matrix-Corsair-Product-Brief-FINAL.pdf
+4. Prabhakar et al., "SambaNova SN40L", arXiv 2405.07518, §V-A, §V-B: https://arxiv.org/abs/2405.07518
+5. SambaNova developer docs, tensor parallel: https://docs.sambanova.ai/developer/latest/tensor-parallel.html (re-verify; 404 to an automated fetch).
+6. SambaStack deployment configurations: https://docs.sambanova.ai/docs/en/v2.0.2/sambastack/service-administration/model-deployment/deployment-configurations
+7. SnapStream (SambaNova KV cache research): https://arxiv.org/html/2511.03092v5
+8. Fractile: https://fractile.com/
+9. Sacra on Fractile (third-party, unverified): https://sacra.com/c/fractile/
+
+Not reachable for this version: https://docs.alcf.anl.gov/ai-testbed/sn40l_inference/ (worth a manual look for more SN40L compile and serve controls).

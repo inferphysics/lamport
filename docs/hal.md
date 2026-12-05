@@ -136,4 +136,6 @@ Vendor compilers don't consume Shardy or DTensor. So Lamport defines an export a
 
 **Implemented (v0.1):** `lamport_core::plan::PlanExport`, derived from the plan IR (`PlanIr`, `schemas/plan-v1.json`). The JSON Schema is `schemas/plan-export-v1.json`. Budgets are per device per layer, so a stage's total is the sum over its layer groups plus the head and embedding on the end stages; a test checks this against the cost model's capacity accounting.
 
-For each public chip (Corsair, SN40L, Fractile-like), a worked **translation note** shows how the export maps onto that vendor's published controls. For example, d-Matrix's "number of cards, parallelism type and degree" plus memory budgets as compiler hints. The notes are validated in pilots.
+For each public chip (Corsair, SN40L, Fractile), `design/export-translation-notes.md` maps the export onto that vendor's **documented** controls.
+- The split, device count and compiled shapes map today.
+- Per-tier memory budgets and KV layout have no public counterpart at any vendor, so they are advisory until a pilot.

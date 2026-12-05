@@ -17,7 +17,7 @@ License: Apache 2.0.
 
 ## Development
 
-Requirements: Rust (stable, ≥ 1.89), [uv](https://docs.astral.sh/uv/), CMake, and libclang (LLVM) for the HiGHS solver bindings. On Windows: `winget install LLVM.LLVM` and, if it isn't found automatically, set `LIBCLANG_PATH=C:\Program Files\LLVMin`.
+Requirements: Rust (stable, ≥ 1.89), [uv](https://docs.astral.sh/uv/), CMake, and libclang (LLVM) for the HiGHS solver bindings. On Windows: `winget install LLVM.LLVM` and, if it isn't found automatically, set `LIBCLANG_PATH=C:\Program Files\LLVM\bin`.
 
 ```sh
 uv sync                                  # Python environment and dev tools

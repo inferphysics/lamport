@@ -8,10 +8,25 @@ Lamport's primary target is **memory-centric accelerators**: chips whose speed i
 
 Lamport never compiles and never changes model math.
 
-Status: design phase. Start with:
+**Status: v0.1 in development**, covering the planner, sizing and vendor deliverables. Every prediction comes from an **uncalibrated** cost model until it is validated on hardware: use it to rank options, not as a promise of absolute speed.
+
+| Command | What it does |
+|---|---|
+| `lamport check machines/*.yaml` | Validate machine files: exact units, vendor totals within 1%, sources on every figure |
+| `lamport plan --model M --machine F --concurrency B --context C [-o plan.json] [--export export.json]` | Search splits (TP/DP/PP/EP, in-flight groups) and place weights, experts and KV across memory tiers optimally. Writes the plan IR (`schemas/plan-v1.json`) and, optionally, the vendor-neutral export (`schemas/plan-export-v1.json`). Reports ties within the model's error band |
+| `lamport size --model M --machine F --vary tier.sram.capacity_bytes=250MB,1GB,... ...` | Pre-silicon sizing: how the best plan changes as one machine parameter varies |
+| `lamport calibrate kit F` / `lamport calibrate fit RESULTS` | Vendor calibration kit: the measurements to run privately, and the fit to `<name>.calib.yaml`. Use it with `lamport plan --calibration` |
+
+Example:
+```sh
+lamport plan --model models/deepseek-v3 --machine machines/sn40l-16.yaml   --concurrency 8 --context 32768 -o plan.json --export export.json
+```
+
+Design and evidence:
 - [docs/architecture.md](docs/architecture.md)
 - [docs/requirements.md](docs/requirements.md)
 - [docs/engineering-principles.md](docs/engineering-principles.md)
+- [docs/headroom-report.md](docs/headroom-report.md): what the planner gains, and where it doesn't
 
 License: Apache 2.0.
 

@@ -6,6 +6,7 @@
 //! the golden vectors.
 
 pub mod machine;
+pub mod model;
 pub mod provenance;
 pub mod units;
 

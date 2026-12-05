@@ -1,0 +1,460 @@
+//! Model specs: a transformer described as layer groups of tensor classes (`architecture.md` §4.1).
+//!
+//! A spec is built from a Hugging Face `config.json` by an adapter chosen from `model_type`
+//! ([`hf`]). It holds structure only — parameter counts, KV elements and FLOPs per token — and no
+//! number formats: bytes are decided by the plan (weights and KV formats are plan variables).
+//!
+//! Every count here is exact integer arithmetic; the tests check totals against the checkpoint
+//! sizes published in each model's `model.safetensors.index.json`.
+
+pub mod hf;
+
+use std::collections::BTreeMap;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// What a group of weights is, for placement and sharding.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TensorClass {
+    /// Token embedding table (a lookup, not a matmul).
+    Embedding,
+    /// Output projection to the vocabulary.
+    LmHead,
+    /// Query/key/value projections, including MLA down/up projections.
+    AttnQkv,
+    /// Attention output projection.
+    AttnOut,
+    /// Dense feed-forward (gate, up, down).
+    Mlp,
+    /// Routed MoE experts (all experts of the layer).
+    Expert,
+    /// Shared (always-active) MoE experts.
+    SharedExpert,
+    /// MoE router (gate) and its bias.
+    Router,
+    /// Norm weights and other per-channel vectors.
+    Norm,
+    /// MTP-specific projections (e.g. DeepSeek `eh_proj`).
+    MtpProj,
+}
+
+/// Attention variant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum Attention {
+    /// Grouped-query attention (MHA and MQA are special cases).
+    Gqa {
+        /// Query heads.
+        heads: u32,
+        /// Key/value heads.
+        kv_heads: u32,
+        /// Head dimension.
+        head_dim: u32,
+        /// Biases on q, k, v.
+        qkv_bias: bool,
+        /// Bias on the output projection.
+        out_bias: bool,
+        /// Per-head RMSNorm on q and k (Qwen3).
+        qk_norm: bool,
+    },
+    /// Multi-head latent attention (DeepSeek-V2/V3).
+    Mla {
+        /// Heads.
+        heads: u32,
+        /// Query low-rank dimension; `None` means a full query projection.
+        q_lora_rank: Option<u32>,
+        /// Latent KV dimension (the cached part, with the rope key).
+        kv_lora_rank: u32,
+        /// Non-rotary query/key dimension per head.
+        qk_nope_head_dim: u32,
+        /// Rotary query/key dimension per head (shared across heads for the key).
+        qk_rope_head_dim: u32,
+        /// Value dimension per head.
+        v_head_dim: u32,
+    },
+}
+
+/// Feed-forward variant. All are gated (SwiGLU-style: gate, up and down matrices).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum Ffn {
+    /// Dense gated MLP.
+    Dense {
+        /// Intermediate size.
+        intermediate: u32,
+        /// Biases on the three projections.
+        bias: bool,
+    },
+    /// Mixture of experts.
+    Moe {
+        /// Routed experts.
+        experts: u32,
+        /// Experts selected per token.
+        top_k: u32,
+        /// Intermediate size of one routed expert.
+        expert_intermediate: u32,
+        /// Total intermediate size of the shared experts (0 if none).
+        shared_intermediate: u32,
+        /// The router has a per-expert bias vector (DeepSeek-V3 `e_score_correction_bias`).
+        router_bias: bool,
+    },
+}
+
+/// What a layer group is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LayerRole {
+    /// A decoder layer of the main model.
+    Decoder,
+    /// A multi-token-prediction module layer (used for speculative decode).
+    Mtp,
+}
+
+/// Consecutive identical layers `[start, end)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LayerGroup {
+    /// First layer index.
+    pub start: u32,
+    /// One past the last layer index.
+    pub end: u32,
+    /// Decoder or MTP.
+    pub role: LayerRole,
+    /// Attention.
+    pub attention: Attention,
+    /// Feed-forward.
+    pub ffn: Ffn,
+}
+
+/// Where a spec came from (N13 provenance).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelSource {
+    /// `model_type` from the config.
+    pub model_type: String,
+    /// SHA-256 of the config file bytes.
+    pub config_sha256: String,
+}
+
+/// A model, as layer groups.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelSpec {
+    /// Name.
+    pub name: String,
+    /// Hidden size.
+    pub hidden: u32,
+    /// Vocabulary size.
+    pub vocab: u32,
+    /// Input embedding and LM head share one matrix.
+    pub tied_embeddings: bool,
+    /// Layer groups, main decoder first, then MTP layers.
+    pub groups: Vec<LayerGroup>,
+    /// Provenance.
+    pub source: ModelSource,
+}
+
+/// Parameter counts per tensor class.
+pub type ParamCounts = BTreeMap<TensorClass, u64>;
+
+fn add(counts: &mut ParamCounts, class: TensorClass, n: u64) {
+    if n > 0 {
+        *counts.entry(class).or_insert(0) += n;
+    }
+}
+
+impl Attention {
+    /// Weight parameters of one layer's attention, per class. O(1).
+    pub fn params(&self, hidden: u64, out: &mut ParamCounts) {
+        match *self {
+            Attention::Gqa {
+                heads,
+                kv_heads,
+                head_dim,
+                qkv_bias,
+                out_bias,
+                qk_norm,
+            } => {
+                let (q, kv, d) = (u64::from(heads), u64::from(kv_heads), u64::from(head_dim));
+                add(out, TensorClass::AttnQkv, hidden * (q + 2 * kv) * d);
+                add(out, TensorClass::AttnOut, q * d * hidden);
+                if qkv_bias {
+                    add(out, TensorClass::AttnQkv, (q + 2 * kv) * d);
+                }
+                if out_bias {
+                    add(out, TensorClass::AttnOut, hidden);
+                }
+                if qk_norm {
+                    add(out, TensorClass::Norm, 2 * d);
+                }
+            }
+            Attention::Mla {
+                heads,
+                q_lora_rank,
+                kv_lora_rank,
+                qk_nope_head_dim,
+                qk_rope_head_dim,
+                v_head_dim,
+            } => {
+                let h = u64::from(heads);
+                let (nope, rope, v) = (
+                    u64::from(qk_nope_head_dim),
+                    u64::from(qk_rope_head_dim),
+                    u64::from(v_head_dim),
+                );
+                let kvl = u64::from(kv_lora_rank);
+                let q_full = h * (nope + rope);
+                match q_lora_rank {
+                    Some(r) => {
+                        let r = u64::from(r);
+                        add(out, TensorClass::AttnQkv, hidden * r + r * q_full);
+                        add(out, TensorClass::Norm, r);
+                    }
+                    None => add(out, TensorClass::AttnQkv, hidden * q_full),
+                }
+                add(
+                    out,
+                    TensorClass::AttnQkv,
+                    hidden * (kvl + rope) + kvl * h * (nope + v),
+                );
+                add(out, TensorClass::Norm, kvl);
+                add(out, TensorClass::AttnOut, h * v * hidden);
+            }
+        }
+    }
+
+    /// KV-cache elements stored per token for one layer (MLA caches the latent plus the rope key).
+    pub fn kv_elements_per_token(&self) -> u64 {
+        match *self {
+            Attention::Gqa {
+                kv_heads, head_dim, ..
+            } => 2 * u64::from(kv_heads) * u64::from(head_dim),
+            Attention::Mla {
+                kv_lora_rank,
+                qk_rope_head_dim,
+                ..
+            } => u64::from(kv_lora_rank) + u64::from(qk_rope_head_dim),
+        }
+    }
+
+    /// Attention FLOPs (QKᵀ and PV) per query token per context token, for one layer.
+    ///
+    /// Decode uses the weight-absorbed form for MLA (attention runs in the latent space, as vLLM
+    /// and SGLang do); prefill uses the expanded form.
+    pub fn flops_per_context_token(&self, mode: AttnMode) -> u64 {
+        match *self {
+            Attention::Gqa {
+                heads, head_dim, ..
+            } => 4 * u64::from(heads) * u64::from(head_dim),
+            Attention::Mla {
+                heads,
+                kv_lora_rank,
+                qk_nope_head_dim,
+                qk_rope_head_dim,
+                v_head_dim,
+                ..
+            } => {
+                let h = u64::from(heads);
+                match mode {
+                    AttnMode::Decode => {
+                        2 * h * (2 * u64::from(kv_lora_rank) + u64::from(qk_rope_head_dim))
+                    }
+                    AttnMode::Prefill => {
+                        2 * h
+                            * (u64::from(qk_nope_head_dim)
+                                + u64::from(qk_rope_head_dim)
+                                + u64::from(v_head_dim))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Which attention formulation is being costed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AttnMode {
+    /// Token-by-token decode.
+    Decode,
+    /// Prompt processing.
+    Prefill,
+}
+
+impl Ffn {
+    /// Weight parameters of one layer's feed-forward, per class. O(1).
+    pub fn params(&self, hidden: u64, out: &mut ParamCounts) {
+        match *self {
+            Ffn::Dense { intermediate, bias } => {
+                let i = u64::from(intermediate);
+                add(out, TensorClass::Mlp, 3 * hidden * i);
+                if bias {
+                    add(out, TensorClass::Mlp, 2 * i + hidden);
+                }
+            }
+            Ffn::Moe {
+                experts,
+                expert_intermediate,
+                shared_intermediate,
+                router_bias,
+                ..
+            } => {
+                let e = u64::from(experts);
+                add(
+                    out,
+                    TensorClass::Expert,
+                    e * 3 * hidden * u64::from(expert_intermediate),
+                );
+                add(
+                    out,
+                    TensorClass::SharedExpert,
+                    3 * hidden * u64::from(shared_intermediate),
+                );
+                add(
+                    out,
+                    TensorClass::Router,
+                    hidden * e + if router_bias { e } else { 0 },
+                );
+            }
+        }
+    }
+
+    /// Parameters one token multiplies against (routed experts counted `top_k` times). O(1).
+    pub fn active_params(&self, hidden: u64) -> u64 {
+        match *self {
+            Ffn::Dense { .. } => {
+                let mut c = ParamCounts::new();
+                self.params(hidden, &mut c);
+                c.values().sum()
+            }
+            Ffn::Moe {
+                experts,
+                top_k,
+                expert_intermediate,
+                shared_intermediate,
+                ..
+            } => {
+                3 * hidden
+                    * (u64::from(top_k) * u64::from(expert_intermediate)
+                        + u64::from(shared_intermediate))
+                    + hidden * u64::from(experts)
+            }
+        }
+    }
+
+    /// Parameters of one routed expert (0 for a dense FFN).
+    pub fn params_per_expert(&self, hidden: u64) -> u64 {
+        match *self {
+            Ffn::Dense { .. } => 0,
+            Ffn::Moe {
+                expert_intermediate,
+                ..
+            } => 3 * hidden * u64::from(expert_intermediate),
+        }
+    }
+}
+
+impl LayerGroup {
+    /// Layers in the group.
+    pub fn len(&self) -> u32 {
+        self.end - self.start
+    }
+
+    /// True if the group has no layers.
+    pub fn is_empty(&self) -> bool {
+        self.end <= self.start
+    }
+
+    /// Parameters of one layer of the group, per class (two norms per layer included).
+    pub fn layer_params(&self, hidden: u64) -> ParamCounts {
+        let mut c = ParamCounts::new();
+        self.attention.params(hidden, &mut c);
+        self.ffn.params(hidden, &mut c);
+        add(&mut c, TensorClass::Norm, 2 * hidden);
+        if self.role == LayerRole::Mtp {
+            // DeepSeek MTP: enorm, hnorm, the final norm of the shared head, and eh_proj (2h -> h).
+            add(&mut c, TensorClass::Norm, 3 * hidden);
+            add(&mut c, TensorClass::MtpProj, 2 * hidden * hidden);
+        }
+        c
+    }
+}
+
+/// Summary figures of a spec.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Summary {
+    /// All parameters of the main model (MTP excluded).
+    pub total_params: u64,
+    /// MTP module parameters, excluding embedding and LM head (engines share those).
+    pub mtp_params: u64,
+    /// Parameters per class over the main model.
+    pub params_by_class: ParamCounts,
+    /// Matmul parameters one decode token uses (embedding lookup excluded, LM head included).
+    pub active_matmul_params: u64,
+    /// KV-cache elements per token summed over the main model's layers.
+    pub kv_elements_per_token: u64,
+    /// Main-model decoder layers.
+    pub layers: u32,
+}
+
+impl ModelSpec {
+    /// Main-model groups (MTP excluded).
+    pub fn decoder_groups(&self) -> impl Iterator<Item = &LayerGroup> {
+        self.groups.iter().filter(|g| g.role == LayerRole::Decoder)
+    }
+
+    /// Parameters per class over the main model. O(groups).
+    pub fn params_by_class(&self) -> ParamCounts {
+        let h = u64::from(self.hidden);
+        let v = u64::from(self.vocab);
+        let mut c = ParamCounts::new();
+        add(&mut c, TensorClass::Embedding, v * h);
+        if !self.tied_embeddings {
+            add(&mut c, TensorClass::LmHead, v * h);
+        }
+        add(&mut c, TensorClass::Norm, h); // final norm
+        for g in self.decoder_groups() {
+            for (class, n) in g.layer_params(h) {
+                add(&mut c, class, n * u64::from(g.len()));
+            }
+        }
+        c
+    }
+
+    /// Summary figures. O(groups).
+    pub fn summary(&self) -> Summary {
+        let h = u64::from(self.hidden);
+        let by_class = self.params_by_class();
+        let mut active = u64::from(self.vocab) * h; // LM head (tied or not)
+        let mut kv = 0;
+        let mut layers = 0;
+        for g in self.decoder_groups() {
+            let n = u64::from(g.len());
+            let mut attn = ParamCounts::new();
+            g.attention.params(h, &mut attn);
+            let attn_mm: u64 = attn
+                .iter()
+                .filter(|(c, _)| **c != TensorClass::Norm)
+                .map(|(_, n)| n)
+                .sum();
+            active += n * (attn_mm + g.ffn.active_params(h));
+            kv += n * g.attention.kv_elements_per_token();
+            layers += g.len();
+        }
+        let mtp_params = self
+            .groups
+            .iter()
+            .filter(|g| g.role == LayerRole::Mtp)
+            .map(|g| u64::from(g.len()) * g.layer_params(h).values().sum::<u64>())
+            .sum();
+        Summary {
+            total_params: by_class.values().sum(),
+            mtp_params,
+            params_by_class: by_class,
+            active_matmul_params: active,
+            kv_elements_per_token: kv,
+            layers,
+        }
+    }
+}

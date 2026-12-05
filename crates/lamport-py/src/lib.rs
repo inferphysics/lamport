@@ -4,6 +4,7 @@
 //! exchanges JSON, never per-element calls (engineering principles §2).
 
 use lamport_core::machine::{self, Machine};
+use lamport_core::model::ModelSpec;
 use lamport_core::units;
 use pyo3::exceptions::{PyOSError, PyValueError};
 use pyo3::prelude::*;
@@ -58,6 +59,16 @@ fn parse_quantity(dim: &str, text: &str) -> PyResult<f64> {
     units::parse_str(dim, text).map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
+/// Build a model spec from a Hugging Face `config.json`. Returns `(spec_json, summary_json)`.
+#[pyfunction]
+fn model_spec(config_path: &str) -> PyResult<(String, String)> {
+    let spec = ModelSpec::from_hf_config_path(config_path).map_err(|e| match e {
+        lamport_core::model::hf::SpecError::Io { .. } => PyOSError::new_err(e.to_string()),
+        _ => PyValueError::new_err(e.to_string()),
+    })?;
+    Ok((json(&spec)?, json(&spec.summary())?))
+}
+
 /// Native core of the `lamport` package.
 #[pymodule]
 #[pyo3(name = "_core")]
@@ -67,5 +78,6 @@ fn core_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(check_machine, m)?)?;
     m.add_function(wrap_pyfunction!(machine_schema, m)?)?;
     m.add_function(wrap_pyfunction!(parse_quantity, m)?)?;
+    m.add_function(wrap_pyfunction!(model_spec, m)?)?;
     Ok(())
 }

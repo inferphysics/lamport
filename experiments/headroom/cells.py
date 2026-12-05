@@ -49,12 +49,17 @@ def popularity(experts: int, top_k: int, skew: float) -> np.ndarray:
     return np.asarray(p * top_k / p.sum())
 
 
-def main(quick: bool = False) -> int:
+def main(
+    quick: bool = False,
+    machines: list[str] | None = None,
+    models: list[str] | None = None,
+    tag: str = "",
+) -> int:
     calib = Calib()
     RESULTS.mkdir(parents=True, exist_ok=True)
     rows: list[dict[str, Any]] = []
-    machines = MACHINES[:2] if quick else MACHINES
-    models = MODELS[:1] if quick else MODELS
+    machines = machines or (MACHINES[:2] if quick else MACHINES)
+    models = models or (MODELS[:1] if quick else MODELS)
     t0 = time.time()
     for mname in machines:
         machine, hprov = load_machine(mname)
@@ -90,7 +95,7 @@ def main(quick: bool = False) -> int:
                       flush=True)  # fmt: skip
     keys = sorted({k for r in rows for k in r}, key=lambda k: list(rows[0]).index(k)
                   if k in rows[0] else 99)  # fmt: skip
-    with open(RESULTS / "cells.csv", "w", newline="", encoding="utf-8") as f:
+    with open(RESULTS / f"cells{tag}.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=keys)
         w.writeheader()
         w.writerows(rows)
@@ -99,7 +104,9 @@ def main(quick: bool = False) -> int:
                                        formats={k: dataclasses.asdict(v)
                                                 for k, v in FORMATS.items()},
                                        skew=SKEW, output=OUTPUT)  # fmt: skip
-    (RESULTS / "phase1_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    (RESULTS / f"phase1_summary{tag}.json").write_text(
+        json.dumps(summary, indent=2), encoding="utf-8"
+    )
     print(json.dumps(summary["gains"], indent=2))
     return 0
 
@@ -170,4 +177,16 @@ def resummarise() -> int:
 if __name__ == "__main__":
     if "--resummarise" in sys.argv:
         sys.exit(resummarise())
-    sys.exit(main(quick="--quick" in sys.argv))
+    args = sys.argv[1:]
+
+    def opt(name: str) -> list[str] | None:
+        return args[args.index(name) + 1].split(",") if name in args else None
+
+    sys.exit(
+        main(
+            quick="--quick" in args,
+            machines=opt("--machines"),
+            models=opt("--models"),
+            tag=(opt("--tag") or [""])[0],
+        )
+    )

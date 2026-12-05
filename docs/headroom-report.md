@@ -124,7 +124,7 @@ The data supports this narrower claim: **automatic split selection is worth ~1.6
 **Setup.**
 - Core cases: Corsair 2 cards and SN40L-16 × Llama-3.1-70B and Qwen3-30B-A3B × 32k/128k context × concurrency 1/8/32.
 - 20 joint samples. Each draws slow-tier bandwidth, link latency, link bandwidth, compute efficiency and SRAM size in [0.7, 1.3], and ρ in [0.7, 1.0].
-- Started at commit `8ef2135`, after the solver fix. The file records `3d0d8e2`, the HEAD when the run ended; that provenance bug is fixed in `632e27f`, and the reference and experiment code are identical between the two commits. data in `results/headroom/sensitivity.json`.
+- Started at commit `8ef2135`, after the solver fix. The file records `3d0d8e2`, the HEAD when the run ended; that provenance bug is fixed in `632e27f`, and the reference and experiment code are identical between the two commits. Data in `results/headroom/sensitivity.json`.
 
 | Gain | Median of sample medians | Range over samples | Samples ≥ 15% | Samples ≥ 30% |
 |---|---|---|---|---|

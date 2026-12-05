@@ -108,6 +108,10 @@ POISSON = "--poisson" in sys.argv
 timestamps are burst-quantised, so time-scaling can't set load)."""
 
 
+MOONCAKE_ONLY = "--mooncake-only" in sys.argv
+"""Rerun only the Mooncake traces (the rows that time-scaling could not load)."""
+
+
 def poisson_arrivals(trace: list[Any], rate: float, seed: int = 0) -> list[Any]:
     gaps = np.random.default_rng(seed).exponential(1.0 / rate, size=len(trace))
     times = np.cumsum(gaps) - gaps[0]
@@ -122,7 +126,8 @@ def main(quick: bool = False) -> int:
     for mname in MACHINES[:1] if quick else MACHINES:
         machine, _ = load_machine(mname)
         base = FORMATS[family(machine)]
-        for tname in TRACES[:1] if quick else TRACES:
+        traces = [t for t in TRACES if not MOONCAKE_ONLY or t.startswith("mooncake")]
+        for tname in traces[:1] if quick else traces:
             trace = load_trace(ROOT / "data" / "traces" / tname, limit)
             mean_ctx = float(np.mean([r.prompt + r.output / 2 for r in trace]))
             mean_out = float(np.mean([r.output for r in trace]))

@@ -19,7 +19,7 @@ Lamport never compiles and never changes model math.
 
 Example:
 ```sh
-lamport plan --model models/deepseek-v3 --machine machines/sn40l-16.yaml   --concurrency 8 --context 32768 -o plan.json --export export.json
+lamport plan --model models/deepseek-v3 --machine machines/sn40l-16.yaml --concurrency 8 --context 32768 -o plan.json --export export.json
 ```
 
 Design and evidence:

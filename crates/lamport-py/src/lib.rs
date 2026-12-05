@@ -105,6 +105,9 @@ struct PyCostModel {
     inv: Inventory,
     machine: Machine,
     calib: Calib,
+    machine_sha256: String,
+    model_name: String,
+    config_sha256: String,
 }
 
 #[pymethods]
@@ -114,14 +117,23 @@ impl PyCostModel {
     fn new(config_path: &str, machine_path: &str, calib_json: &str) -> PyResult<Self> {
         let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
         let spec = ModelSpec::from_hf_config_path(config_path).map_err(|e| bad(&e))?;
-        let machine = Machine::load(machine_path)
-            .map_err(|e| to_py_err(&e))?
-            .machine;
+        let loaded = Machine::load(machine_path).map_err(|e| to_py_err(&e))?;
+        let report = lamport_core::machine::validate::validate(&loaded.machine);
+        if !report.ok() {
+            let errs: Vec<String> = report.issues.iter().map(ToString::to_string).collect();
+            return Err(PyValueError::new_err(format!(
+                "invalid machine: {}",
+                errs.join("; ")
+            )));
+        }
         let calib: Calib = serde_json::from_str(calib_json).map_err(|e| bad(&e))?;
         Ok(Self {
             inv: Inventory::from_spec(&spec),
-            machine,
+            machine: loaded.machine,
             calib,
+            machine_sha256: loaded.sha256,
+            model_name: spec.name.clone(),
+            config_sha256: spec.source.config_sha256.clone(),
         })
     }
 
@@ -197,6 +209,89 @@ impl PyCostModel {
         json(&serde_json::json!({
             "best": best, "candidates": r.candidates, "placed": r.placed, "pruned": r.pruned
         }))
+    }
+
+    /// Plan: search the split space, place optimally, and return the plan IR (and, if asked,
+    /// the vendor-neutral export) as JSON `{"ir", "export"?, "search"}`; `None` if nothing fits.
+    #[pyo3(signature = (base_plan_json, state_json, devices, groups = vec![1], mode = "hal",
+                        tpot_target_s = None, with_export = false, calibration = "uncalibrated"))]
+    #[allow(clippy::too_many_arguments)]
+    fn plan(
+        &self,
+        base_plan_json: &str,
+        state_json: &str,
+        devices: u32,
+        groups: Vec<u32>,
+        mode: &str,
+        tpot_target_s: Option<f64>,
+        with_export: bool,
+        calibration: &str,
+    ) -> PyResult<Option<String>> {
+        use lamport_core::plan::{PlanExport, PlanIr, Provenance, Workload};
+        let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
+        let base: Plan = serde_json::from_str(base_plan_json).map_err(|e| bad(&e))?;
+        let state: State = serde_json::from_str(state_json).map_err(|e| bad(&e))?;
+        let mode_v = match mode {
+            "hal" => Mode::Hal,
+            "engine" => Mode::Engine,
+            other => return Err(PyValueError::new_err(format!("unknown mode {other:?}"))),
+        };
+        let space_desc = format!(
+            "tp x dp x pp over {devices} devices, EP allowed for MoE, G in {groups:?}, mode {mode}"
+        );
+        let space = SplitSpace {
+            groups,
+            ..SplitSpace::new(devices)
+        };
+        let cm = CostModel::new(&self.inv, &self.machine, self.calib.clone());
+        let r = cm
+            .search(&base, &state, &space, mode_v, true)
+            .map_err(|e| bad(&e))?;
+        let Some(best) = r.best else { return Ok(None) };
+        let n = state.contexts.len();
+        #[allow(clippy::cast_precision_loss)]
+        let mean_context = if n == 0 {
+            0.0
+        } else {
+            state.contexts.iter().sum::<f64>() / n as f64
+        };
+        // The tighter of the cheap bound and the capacity-aware LP relaxation.
+        let cheap = cm.split_bound(&best.plan, &state).map_err(|e| bad(&e))?;
+        let lp = cm
+            .lp_bound(&best.plan, &state, mode_v)
+            .map_err(|e| bad(&e))?;
+        let bound = lp.map_or(cheap, |b| b.max(cheap));
+        let provenance = Provenance {
+            lamport_version: lamport_core::VERSION.to_owned(),
+            machine: self.machine.name.clone(),
+            machine_sha256: self.machine_sha256.clone(),
+            model: self.model_name.clone(),
+            config_sha256: self.config_sha256.clone(),
+            calibration: calibration.to_owned(),
+            engine: None,
+            workload: Workload {
+                concurrency: u32::try_from(n).unwrap_or(u32::MAX),
+                mean_context,
+                tpot_target_s,
+            },
+            split_space: Some(space_desc),
+            bound: Some(lamport_core::plan::BoundGap {
+                tpot_bound_s: bound,
+                gap: best.step.tpot / bound,
+            }),
+        };
+        let ir = PlanIr::build(&cm, &best.plan, &best.step, provenance).map_err(|e| bad(&e))?;
+        let export = if with_export {
+            let gs = lamport_core::cost::search::group_state(&state, &best.plan);
+            Some(PlanExport::from_ir(&cm, &ir, &best.plan, &gs).map_err(|e| bad(&e))?)
+        } else {
+            None
+        };
+        json(&serde_json::json!({
+            "ir": ir, "export": export,
+            "search": {"candidates": r.candidates, "placed": r.placed, "pruned": r.pruned}
+        }))
+        .map(Some)
     }
 
     /// Pipeline cycle time of one step, seconds (no JSON result: for simulators' inner loops).

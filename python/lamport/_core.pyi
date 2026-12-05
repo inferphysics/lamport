@@ -28,3 +28,14 @@ class CostModel:
         mode: str = ...,
         prune: bool = ...,
     ) -> str: ...
+    def plan(
+        self,
+        base_plan_json: str,
+        state_json: str,
+        devices: int,
+        groups: list[int] = ...,
+        mode: str = ...,
+        tpot_target_s: float | None = ...,
+        with_export: bool = ...,
+        calibration: str = ...,
+    ) -> str | None: ...

@@ -6,8 +6,9 @@ import argparse
 import json
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
-from lamport import __version__, machine
+from lamport import __version__, machine, planner
 
 
 def _check(args: argparse.Namespace) -> int:
@@ -29,6 +30,44 @@ def _check(args: argparse.Namespace) -> int:
     return status
 
 
+def _plan(args: argparse.Namespace) -> int:
+    result = planner.plan(
+        args.model,
+        args.machine,
+        concurrency=args.concurrency,
+        context=args.context,
+        devices=args.devices,
+        weight_format=args.weights,
+        kv_format=args.kv,
+        compute_format=args.compute,
+        groups=[int(g) for g in args.groups.split(",")],
+        mode=args.mode,
+        tpot_target_s=args.tpot_target_ms / 1e3 if args.tpot_target_ms else None,
+        export=args.export is not None,
+    )
+    if result is None:
+        print("no feasible plan: the model and KV do not fit this machine", file=sys.stderr)
+        return 1
+    ir = result["ir"]
+    split, pred, prov = ir["split"], ir["prediction"], ir["provenance"]
+    print(
+        f"split: tp={split['tp']} dp={split['dp']} pp={split['pp']} "
+        f"ep={split['expert_parallel']} groups={split['groups_in_flight']}"
+    )
+    print(
+        f"predicted: {pred['tpot_s'] * 1e3:.3f} ms/token, {pred['throughput_tok_s']:.0f} tok/s, "
+        f"{prov['bound']['gap']:.2f}x its split's lower bound (uncalibrated model)"
+    )
+    s = result["search"]
+    print(f"search: {s['candidates']} splits, {s['placed']} placed, {s['pruned']} pruned")
+    Path(args.output).write_text(json.dumps(ir, indent=2), encoding="utf-8")
+    print(f"wrote {args.output}")
+    if args.export:
+        Path(args.export).write_text(json.dumps(result["export"], indent=2), encoding="utf-8")
+        print(f"wrote {args.export}")
+    return 0
+
+
 def _schema(args: argparse.Namespace) -> int:
     print(json.dumps(machine.schema(), indent=2))
     return 0
@@ -43,6 +82,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     p = sub.add_parser("check", help="validate machine files")
     p.add_argument("files", nargs="+")
     p.set_defaults(func=_check)
+
+    p = sub.add_parser("plan", help="search splits and placement; write the plan IR")
+    p.add_argument("--model", required=True, help="HF config.json or its directory")
+    p.add_argument("--machine", required=True, help="machine file")
+    p.add_argument("--concurrency", type=int, required=True)
+    p.add_argument("--context", type=float, required=True, help="tokens per request")
+    p.add_argument("--devices", type=int, help="devices to use (default: all)")
+    p.add_argument("--weights", default="bf16", help="weight format")
+    p.add_argument("--kv", default="bf16", help="KV format")
+    p.add_argument("--compute", help="compute format (default: weight format if supported)")
+    p.add_argument("--groups", default="1", help="in-flight groups to consider, e.g. 1,2,4")
+    p.add_argument("--mode", choices=["hal", "engine"], default="hal")
+    p.add_argument("--tpot-target-ms", type=float)
+    p.add_argument("-o", "--output", default="plan.json")
+    p.add_argument("--export", help="also write the vendor-neutral export here")
+    p.set_defaults(func=_plan)
 
     p = sub.add_parser("schema", help="print the machine file JSON Schema")
     p.set_defaults(func=_schema)

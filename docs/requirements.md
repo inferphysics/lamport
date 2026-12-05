@@ -42,7 +42,7 @@ Version 4, 2026-12-05. Revised after two independent design reviews (F1–F30, R
 | A9 | MUST be **safe**: never changes model math (beyond the bit-level variation any engine config change causes); never loses an **admitted** request (rejection at admission is allowed and counted); live policies can be turned off **locally**, without the controller and without a restart. Launch settings revert at the next restart and are guarded by A2's offline A/B. [v0.2] |
 | A10 | MUST keep a compatibility matrix and CI against the current and previous minor releases of vLLM and SGLang, across key configurations. CI hardware is budgeted (decision 0005). [v0.2] |
 | A11 | MUST run fully offline and private: no telemetry; private machine and calibration files never leave the machine. [v0.1] |
-| A12 | MUST provide `lamport bench`: the user's gain vs the default on their hardware. It is also A2's launch-settings guard. [v0.2] |
+| A12 | MUST provide `lamport bench`: the user's gain vs the default on their hardware. It is also A2's launch-settings guard. [v0.2] **Built:** `lamport bench ab` (baseline = TP over all devices with the plan's formats, or a given launch file), `run` and `compare`; seeded workload requests, forced output lengths, 95% bootstrap CIs; tested against a mock engine, not yet on GPUs. |
 | A13 | MUST be secure by default (`design/security.md`). [v0.2] |
 
 ---

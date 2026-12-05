@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from lamport import __version__, _core, detect, machine, planner, serve, sizing
+from lamport import __version__, _core, bench, detect, machine, planner, serve, sizing
 
 
 def _check(args: argparse.Namespace) -> int:
@@ -260,6 +260,124 @@ def _detect(args: argparse.Namespace) -> int:
     return 0
 
 
+def _bench_requests(
+    args: argparse.Namespace, max_model_len: int | None
+) -> tuple[list[bench.Request], dict[str, Any], int]:
+    _, info = bench.requests_from(
+        0, args.seed, workload=args.workload, prompt_tokens=args.prompt_tokens,
+        output_tokens=args.output_tokens, max_model_len=max_model_len,
+    )  # fmt: skip
+    concurrency = args.concurrency or info.get("concurrency")
+    if not concurrency:
+        raise bench.BenchError("give --concurrency (or a workload file)")
+    n = args.requests or max(100, 5 * concurrency)
+    reqs, _ = bench.requests_from(
+        n + concurrency, args.seed, workload=args.workload, prompt_tokens=args.prompt_tokens,
+        output_tokens=args.output_tokens, max_model_len=max_model_len,
+    )  # fmt: skip
+    return reqs, info, concurrency
+
+
+def _write_json(path: str, doc: Any) -> None:
+    Path(path).write_text(json.dumps(bench.finite(doc), indent=2) + "\n", encoding="utf-8")
+
+
+def _bench(args: argparse.Namespace) -> int:
+    try:
+        return _bench_checked(args)
+    except (bench.BenchError, serve.LaunchError, ValueError, OSError) as e:
+        print(f"lamport bench: {e}", file=sys.stderr)
+        return 2
+
+
+def _bench_checked(args: argparse.Namespace) -> int:
+    if args.action == "compare":
+        base, plan = (json.loads(Path(p).read_text(encoding="utf-8")) for p in args.results)
+        cmp = bench.compare(base, plan, seed=args.seed)
+        print(bench.report(cmp))
+        if args.output:
+            _write_json(args.output, cmp)
+        return 0
+    if args.action == "run":
+        reqs, info, conc = _bench_requests(args, args.max_model_len)
+        result = bench.measure(args.url, args.model, reqs, conc, seed=args.seed,
+                               api_key=args.api_key)  # fmt: skip
+        result["requests_from"] = info
+        s = result["summary"]
+        tpot_ms, ttft_ms = s["tpot_s"]["mean"] * 1e3, s["ttft_s"]["p50"] * 1e3
+        print(f"{s['requests']} requests ({s['errors']} failed) in {s['duration_s']:.1f} s: "
+              f"{s['output_tok_s']:,.0f} output tok/s, mean TPOT {tpot_ms:.1f} ms, "
+              f"median TTFT {ttft_ms:.0f} ms")  # fmt: skip
+        _write_json(args.output, result)
+        print(f"wrote {args.output}")
+        return 0
+    launch = serve.load(args.launch)
+    if not launch["realisable"]:
+        raise bench.BenchError("the engine can't run this plan as planned (see 'lamport serve')")
+    baseline = serve.load(args.baseline) if args.baseline else None
+    a = launch["args"]
+    limit = next((int(a[i + 1]) for i, f in enumerate(a)
+                  if f in ("--max-model-len", "--context-length")), None)  # fmt: skip
+    reqs, info, conc = _bench_requests(args, limit)
+    out = Path(args.output)
+    result = bench.ab(
+        launch, args.model, reqs, conc, out_prefix=out.with_suffix(""), baseline=baseline,
+        extra=args.extra, port=args.port, engine_bin=args.engine_bin, seed=args.seed,
+        startup_timeout=args.startup_timeout,
+    )  # fmt: skip
+    result["requests_from"] = info
+    print(bench.report(result["comparison"]))
+    _write_json(args.output, result)
+    print(f"wrote {args.output}")
+    return 0
+
+
+def _add_bench_parser(sub: Any) -> None:
+    p = sub.add_parser(
+        "bench",
+        help="measure on your hardware: 'ab LAUNCH' (plan vs engine defaults), "
+        "'run' (one endpoint), 'compare BASE PLAN'",
+    )
+    p.add_argument("action", choices=["ab", "run", "compare"])
+    p.add_argument("paths", nargs="*", help="ab: the launch file; compare: two result files")
+    p.add_argument("--model", help="model name/path (as served)")
+    p.add_argument("--url", action="append", help="run: endpoint, one per replica (repeatable)")
+    p.add_argument("--api-key", help="run: bearer token for the endpoint")
+    p.add_argument("--workload", help="workload-v1 file to draw requests from")
+    p.add_argument("--prompt-tokens", type=int, help="fixed prompt length (no workload)")
+    p.add_argument("--output-tokens", type=int, help="fixed output length (no workload)")
+    p.add_argument("--concurrency", type=int, help="clients (default: the workload's)")
+    p.add_argument("--requests", type=int, help="measured requests (default: 5x concurrency)")
+    p.add_argument("--max-model-len", type=int, help="run: redraw requests longer than this")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--baseline", help="ab: baseline launch file (default: TP over all devices)")
+    p.add_argument("--engine-bin", help="ab: engine executable")
+    p.add_argument("--port", type=int, help="ab: port of replica 0")
+    p.add_argument("--startup-timeout", type=float, default=1800.0, help="ab: seconds")
+    p.add_argument("-o", "--output", help="write the result JSON here")
+    p.set_defaults(func=_bench_dispatch, extra=[])
+
+
+def _bench_dispatch(args: argparse.Namespace) -> int:
+    need = {"ab": 1, "compare": 2, "run": 0}[args.action]
+    if len(args.paths) != need:
+        print(f"lamport bench {args.action}: expected {need} path(s)", file=sys.stderr)
+        return 2
+    if args.action == "ab":
+        args.launch = args.paths[0]
+    if args.action == "compare":
+        args.results = args.paths
+    if args.action != "compare" and not args.model:
+        print("lamport bench: --model is required", file=sys.stderr)
+        return 2
+    if args.action == "run" and not args.url:
+        print("lamport bench run: give --url", file=sys.stderr)
+        return 2
+    if args.action != "compare" and not args.output:
+        args.output = f"bench-{args.action}.json"
+    return _bench(args)
+
+
 def _add_detect_parser(sub: Any) -> None:
     p = sub.add_parser("detect", help="generate a machine file for this GPU host (nvidia-smi)")
     p.add_argument("-o", "--output", help="write the machine file here and validate it")
@@ -348,6 +466,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     _add_plan_parser(sub)
     _add_serve_parser(sub)
     _add_detect_parser(sub)
+    _add_bench_parser(sub)
 
     p = sub.add_parser("size", help="pre-silicon sizing: vary one machine parameter")
     p.add_argument("--model", required=True)
@@ -378,7 +497,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     argv = list(sys.argv[1:] if argv is None else argv)
     extra: list[str] = []
-    if argv and argv[0] == "serve" and "--" in argv:
+    if argv and argv[0] in ("serve", "bench") and "--" in argv:
         cut = argv.index("--")
         argv, extra = argv[:cut], argv[cut + 1 :]
     args = parser.parse_args(argv)

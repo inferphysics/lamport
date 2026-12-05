@@ -30,6 +30,14 @@ fn load_machine(path: &str) -> PyResult<(String, String)> {
     Ok((json(&loaded.machine)?, loaded.sha256))
 }
 
+/// Load and validate a `workload-v1` file. Returns `(workload_json, sha256)`.
+#[pyfunction]
+fn load_workload(path: &str) -> PyResult<(String, String)> {
+    let loaded = lamport_core::workload::Workload::load(path)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    Ok((json(&loaded.workload)?, loaded.sha256))
+}
+
 /// Load and validate a machine file. Returns `(normalized_json, sha256, report_json)`.
 #[pyfunction]
 fn check_machine(path: &str) -> PyResult<(String, String, String)> {
@@ -496,6 +504,7 @@ fn core_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", lamport_core::VERSION)?;
     m.add_function(wrap_pyfunction!(load_machine, m)?)?;
     m.add_function(wrap_pyfunction!(check_machine, m)?)?;
+    m.add_function(wrap_pyfunction!(load_workload, m)?)?;
     m.add_function(wrap_pyfunction!(machine_schema, m)?)?;
     m.add_function(wrap_pyfunction!(parse_quantity, m)?)?;
     m.add_function(wrap_pyfunction!(model_spec, m)?)?;

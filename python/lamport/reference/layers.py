@@ -122,8 +122,10 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[list[Tensor], Moe | Non
         e, ie = c["n_routed_experts"], c["moe_intermediate_size"]
         shared = (c.get("n_shared_experts") or 0) * ie
     per = 3 * h * ie
-    router = h * e + (e if c.get("topk_method") == "noaux_tc" else 0)
-    t = [Tensor("expert", per, "expert", count=e), Tensor("router", router, "replicate")]
+    t = [Tensor("expert", per, "expert", count=e), Tensor("router", h * e, "replicate")]
+    if c.get("topk_method") == "noaux_tc":
+        # Per-expert score bias: a vector, not a matmul (counted with norms for compute).
+        t.append(Tensor("norm", e, "replicate"))
     if shared:
         t.append(Tensor("shared_expert", 3 * h * shared, "intermediate"))
     return t, Moe(e, c["num_experts_per_tok"], per, 3 * h * shared)

@@ -242,11 +242,20 @@ impl PlanIr {
                 .cloned()
                 .unwrap_or_else(|| [(cm.mv.first_tier().to_owned(), 1.0)].into_iter().collect())
         };
+        // Engines decode only from device-resident KV (no decode from host memory), and can't
+        // tier experts individually.
+        let fast = cm.mv.first_tier();
+        let kv_on_device = placement.iter().all(|g| {
+            g.classes
+                .get("kv")
+                .is_none_or(|f| f.iter().all(|(t, v)| t == fast || *v == 0.0))
+        });
+        let engine_ok = step.realisable_engine && kv_on_device;
         let mut realisable = BTreeMap::new();
         realisable.insert("hal_l1".to_owned(), Realisation::Exact);
         realisable.insert(
             "vllm".to_owned(),
-            if step.realisable_engine {
+            if engine_ok {
                 Realisation::Layer
             } else {
                 Realisation::None
@@ -254,7 +263,7 @@ impl PlanIr {
         );
         realisable.insert(
             "sglang".to_owned(),
-            if step.realisable_engine {
+            if engine_ok {
                 Realisation::Layer
             } else {
                 Realisation::None

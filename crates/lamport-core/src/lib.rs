@@ -7,6 +7,7 @@
 
 pub mod calibrate;
 pub mod cost;
+pub mod engine;
 pub mod machine;
 pub mod model;
 pub mod plan;

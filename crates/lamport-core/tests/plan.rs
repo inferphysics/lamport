@@ -130,6 +130,10 @@ fn schemas_are_up_to_date() {
         ("schemas/plan-v1.json", PlanIr::json_schema()),
         ("schemas/plan-export-v1.json", PlanExport::json_schema()),
         (
+            "schemas/engine-launch-v1.json",
+            lamport_core::engine::EngineLaunch::json_schema(),
+        ),
+        (
             "schemas/calib-measurements-v1.json",
             to_json(
                 settings

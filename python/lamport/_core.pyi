@@ -49,4 +49,6 @@ class CostModel:
         mode: str = ...,
         tpot_target_s: float | None = ...,
         with_export: bool = ...,
+        engines: list[str] = ...,
+        max_model_len: int | None = ...,
     ) -> str | None: ...

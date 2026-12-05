@@ -44,3 +44,38 @@ def test_plan_returns_none_when_nothing_fits() -> None:
         context=1024,
     )
     assert r is None
+
+
+def test_plan_with_engine_launch(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out = tmp_path / "plan.json"
+    code = main([
+        "plan", "--model", str(ROOT / "models" / "qwen3-30b-a3b"),
+        "--machine", str(ROOT / "machines" / "h100x8-nvlink.yaml"),
+        "--concurrency", "64", "--context", "4096", "--engine", "vllm", "--engine", "sglang",
+        "--max-model-len", "32768", "-o", str(out),
+    ])  # fmt: skip
+    assert code == 0
+    ir = json.loads(out.read_text())
+    devices = ir["split"]["tp"] * ir["split"]["dp"] * ir["split"]["pp"]
+    for engine in ["vllm", "sglang"]:
+        launch = json.loads((tmp_path / f"plan.{engine}.json").read_text())
+        jsonschema.validate(launch, _schema("engine-launch-v1.json"))
+        assert launch["engine"] == engine
+        assert launch["realisable"]
+        assert launch["replicas"] * launch["devices_per_replica"] == devices
+        assert launch["provenance"] == ir["provenance"]
+    printed = capsys.readouterr().out
+    assert "vllm serve" in printed and "sglang.launch_server" in printed
+
+
+def test_engine_mode_is_the_default_with_an_engine() -> None:
+    r = planner.plan(
+        ROOT / "models" / "llama-3.1-8b",
+        ROOT / "machines" / "h100-host.yaml",
+        concurrency=4,
+        context=2048,
+        mode="engine",
+        engines=["vllm"],
+    )
+    assert r is not None
+    assert r["launch"]["vllm"]["args"][:2] == ["--tensor-parallel-size", "1"]

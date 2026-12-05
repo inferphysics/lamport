@@ -51,6 +51,22 @@ Version 1, 2026-12-05. These notes show how `plan-export-v1` (`hal.md` §7) maps
 - Reports of a PyTorch/vLLM/SGLang integration and a QEMU simulator come only from a third-party site [9] and are unverified.
 - The export can't be mapped until Fractile publishes controls or a pilot provides them. `machines/fractile-like.yaml` stays a what-if.
 
+## GPU engines: vLLM and SGLang (`engine-launch-v1`)
+`lamport plan --engine vllm|sglang` writes launch settings (`crates/lamport-core/src/engine.rs`). The mapping was read from source at **vLLM v0.34.0** and **SGLang v1.0.0**; the flag reference with file and line numbers is in `research_notes/Lamport engine flags/flags.md` (private notes). The two engines use the same words for different things, so each is mapped from the plan, not flag-for-flag.
+
+| Plan | vLLM | SGLang |
+|---|---|---|
+| `dp` ranks, no EP | `dp` replicas of a `tp × pp` instance | same |
+| `tp`, `dp`, EP | `--tensor-parallel-size tp --data-parallel-size dp --enable-expert-parallel` (EP group = TP × DP) | `--tp-size tp·dp --attn-dp-size dp --ep-size tp·dp` (attention DP sits inside TP and adds no GPUs) |
+| `pp` and stage layer counts | `--pipeline-parallel-size`, `VLLM_PP_LAYER_PARTITION` | `--pp-size`, `SGLANG_PP_LAYER_PARTITION` |
+| In-flight groups `G` | no flag (approximation noted) | `--pp-max-micro-batch-size ⌈B/G⌉`, `--pp-async-batch-depth G−pp` if `G > pp` |
+| Concurrency `B` | `--max-num-seqs` per DP rank | `--max-running-requests` per instance |
+| Weights BF16 / FP16 / FP8 | `--dtype bfloat16` / `float16` / `--quantization fp8` | same |
+| KV BF16 / FP8 | `--kv-cache-dtype bfloat16` / `fp8_e4m3` | same (SGLang has no bare `fp8`) |
+| Weights outside HBM | `--cpu-offload-gb` (GiB per GPU, fullest stage) | `--cpu-offload-gb` (integer, rounded up) |
+
+**Not expressible, reported in `unrealised`:** KV outside device memory (neither engine decodes from host KV), per-expert tiers, and weight formats with no flag (MX/INT formats need a pre-quantized checkpoint). Placement is realised only as an offload amount; the engine chooses which parameters, so it's listed under `approximations`. Always set the partition variable when `pp > 1`: the engines' default remainder rules differ from each other (vLLM fills the stages before the last; SGLang the last ones).
+
 ## Sources
 1. d-Matrix, LLVM Developers' Meeting 2025 quick talk (Aviator stack slide): https://llvm.org/devmtg/2025-10/slides/quick_talks/jain_srivastava.pdf — and github.com/d-matrix-ai (no vLLM plugin).
 2. d-Matrix, Hot Chips 2025: https://hc2025.hotchips.org/assets/program/conference/day2/24_dMatrix_Bhoja_final.pdf

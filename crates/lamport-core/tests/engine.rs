@@ -1,0 +1,244 @@
+//! Engine launch settings (`engine-launch-v1`): split mapping per engine, uneven stages, batch
+//! caps, offload sizing, and refusal of what engines can't express.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use lamport_core::cost::{Calib, CostModel, Inventory, Plan, State};
+use lamport_core::engine::{Engine, EngineLaunch, LaunchOptions};
+use lamport_core::machine::{Machine, NumFormat};
+use lamport_core::model::ModelSpec;
+use lamport_core::plan::{PlanIr, Provenance, Workload};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn fr(p: &[(&str, f64)]) -> BTreeMap<String, f64> {
+    p.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect()
+}
+
+fn load(model: &str, machine: &str) -> (Inventory, Machine) {
+    let spec =
+        ModelSpec::from_hf_config_path(root().join("models").join(model).join("config.json"))
+            .unwrap();
+    let m = Machine::load(root().join("machines").join(format!("{machine}.yaml"))).unwrap();
+    (Inventory::from_spec(&spec), m.machine)
+}
+
+fn provenance(concurrency: u32) -> Provenance {
+    Provenance {
+        lamport_version: lamport_core::VERSION.into(),
+        machine: "test".into(),
+        machine_sha256: "test".into(),
+        model: "test".into(),
+        config_sha256: "test".into(),
+        calibration: "uncalibrated".into(),
+        engine: None,
+        workload: Workload {
+            concurrency,
+            mean_context: 2048.0,
+            tpot_target_s: None,
+        },
+        split_space: None,
+        bound: None,
+    }
+}
+
+fn launch(cm: &CostModel<'_>, plan: &Plan, b: u32, engine: Engine) -> EngineLaunch {
+    let state = State {
+        contexts: vec![2048.0; b as usize],
+        ..State::default()
+    };
+    let step = cm.step(plan, &state, false).unwrap();
+    let ir = PlanIr::build(cm, plan, &step, provenance(b)).unwrap();
+    let opts = LaunchOptions {
+        max_model_len: Some(8192),
+    };
+    EngineLaunch::build(cm, plan, &ir, engine, &opts).unwrap()
+}
+
+fn flag<'a>(l: &'a EngineLaunch, name: &str) -> Option<&'a str> {
+    l.args
+        .iter()
+        .position(|a| a == name)
+        .and_then(|i| l.args.get(i + 1))
+        .map(String::as_str)
+}
+
+fn hbm_only() -> Plan {
+    Plan {
+        default_placement: Some(fr(&[("hbm", 1.0)])),
+        placement: [("kv".to_owned(), fr(&[("hbm", 1.0)]))]
+            .into_iter()
+            .collect(),
+        ..Plan::default()
+    }
+}
+
+#[test]
+fn dense_dp_becomes_replicas() {
+    let (inv, m) = load("llama-3.1-8b", "h100x8-nvlink");
+    let cm = CostModel::new(&inv, &m, Calib::default());
+    let plan = Plan {
+        tp: 2,
+        dp: 4,
+        ..hbm_only()
+    };
+    for e in [Engine::Vllm, Engine::Sglang] {
+        let l = launch(&cm, &plan, 32, e);
+        assert_eq!((l.replicas, l.devices_per_replica), (4, 2));
+        assert!(l.realisable, "{:?}", l.unrealised);
+        assert!(l.env.is_empty());
+        assert!(
+            !l.args
+                .iter()
+                .any(|a| a.contains("data-parallel") || a.contains("dp-size"))
+        );
+    }
+    let v = launch(&cm, &plan, 32, Engine::Vllm);
+    assert_eq!(flag(&v, "--tensor-parallel-size"), Some("2"));
+    assert_eq!(flag(&v, "--max-num-seqs"), Some("8"));
+    assert_eq!(flag(&v, "--max-model-len"), Some("8192"));
+    assert_eq!(flag(&v, "--dtype"), Some("bfloat16"));
+    let s = launch(&cm, &plan, 32, Engine::Sglang);
+    assert_eq!(flag(&s, "--tp-size"), Some("2"));
+    assert_eq!(flag(&s, "--max-running-requests"), Some("8"));
+    assert_eq!(flag(&s, "--context-length"), Some("8192"));
+}
+
+#[test]
+fn uneven_stages_set_the_partition_variable() {
+    let (inv, m) = load("llama-3.1-70b", "h100x8-nvlink");
+    let cm = CostModel::new(&inv, &m, Calib::default());
+    let plan = Plan {
+        tp: 2,
+        pp: 4,
+        groups_in_flight: 2,
+        stage_layers: Some(vec![19, 20, 20, 21]),
+        ..hbm_only()
+    };
+    let v = launch(&cm, &plan, 16, Engine::Vllm);
+    assert_eq!(v.env["VLLM_PP_LAYER_PARTITION"], "19,20,20,21");
+    assert_eq!(flag(&v, "--pipeline-parallel-size"), Some("4"));
+    assert!(v.approximations.iter().any(|a| a.contains("in-flight")));
+    let s = launch(&cm, &plan, 16, Engine::Sglang);
+    assert_eq!(s.env["SGLANG_PP_LAYER_PARTITION"], "19,20,20,21");
+    assert_eq!(flag(&s, "--pp-size"), Some("4"));
+    // 16 requests in 2 groups in flight.
+    assert_eq!(flag(&s, "--pp-max-micro-batch-size"), Some("8"));
+}
+
+#[test]
+fn expert_parallel_maps_per_engine() {
+    let (inv, m) = load("qwen3-30b-a3b", "h100x8-nvlink");
+    let cm = CostModel::new(&inv, &m, Calib::default());
+    let plan = Plan {
+        tp: 2,
+        dp: 4,
+        expert_parallel: true,
+        ..hbm_only()
+    };
+    let v = launch(&cm, &plan, 64, Engine::Vllm);
+    assert_eq!((v.replicas, v.devices_per_replica), (1, 8));
+    assert_eq!(flag(&v, "--tensor-parallel-size"), Some("2"));
+    assert_eq!(flag(&v, "--data-parallel-size"), Some("4"));
+    assert!(v.args.iter().any(|a| a == "--enable-expert-parallel"));
+    // vLLM's max_num_seqs is per DP rank.
+    assert_eq!(flag(&v, "--max-num-seqs"), Some("16"));
+    let s = launch(&cm, &plan, 64, Engine::Sglang);
+    assert_eq!((s.replicas, s.devices_per_replica), (1, 8));
+    assert_eq!(flag(&s, "--tp-size"), Some("8"));
+    assert_eq!(flag(&s, "--attn-dp-size"), Some("4"));
+    assert_eq!(flag(&s, "--ep-size"), Some("8"));
+    assert_eq!(flag(&s, "--max-running-requests"), Some("64"));
+}
+
+#[test]
+fn offload_is_the_fullest_stage_outside_hbm() {
+    let (inv, m) = load("llama-3.1-70b", "h100x8-nvlink");
+    let cm = CostModel::new(&inv, &m, Calib::default());
+    let plan = Plan {
+        tp: 2,
+        pp: 2,
+        default_placement: Some(fr(&[("hbm", 0.7), ("host", 0.3)])),
+        placement: [("kv".to_owned(), fr(&[("hbm", 1.0)]))]
+            .into_iter()
+            .collect(),
+        ..Plan::default()
+    };
+    let want = cm
+        .stage_weight_bytes(&plan)
+        .unwrap()
+        .iter()
+        .map(|t| t["host"])
+        .fold(0.0, f64::max)
+        / (1024.0 * 1024.0 * 1024.0);
+    let v = launch(&cm, &plan, 8, Engine::Vllm);
+    let got: f64 = flag(&v, "--cpu-offload-gb").unwrap().parse().unwrap();
+    assert!((got - want).abs() < 0.01, "{got} vs {want}");
+    // 70B BF16 = 141 GB; 30% over 4 devices is roughly 10.6 GB per device (heads included).
+    assert!((9.0..12.0).contains(&got), "{got}");
+    let s = launch(&cm, &plan, 8, Engine::Sglang);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let ceil = want.ceil() as u64;
+    assert_eq!(
+        flag(&s, "--cpu-offload-gb"),
+        Some(ceil.to_string().as_str())
+    );
+    assert!(v.realisable && s.realisable);
+}
+
+#[test]
+fn refuses_what_engines_cannot_express() {
+    let (inv, m) = load("llama-3.1-8b", "h100x8-nvlink");
+    let cm = CostModel::new(&inv, &m, Calib::default());
+    let host_kv = Plan {
+        tp: 8,
+        default_placement: Some(fr(&[("hbm", 1.0)])),
+        placement: [("kv".to_owned(), fr(&[("host", 1.0)]))]
+            .into_iter()
+            .collect(),
+        ..Plan::default()
+    };
+    let l = launch(&cm, &host_kv, 8, Engine::Vllm);
+    assert!(!l.realisable && !l.unrealised.is_empty());
+    let int4 = Plan {
+        tp: 8,
+        weight_format: NumFormat::Int4,
+        compute_format: Some(NumFormat::Bf16),
+        ..hbm_only()
+    };
+    let l = launch(&cm, &int4, 8, Engine::Sglang);
+    assert!(!l.realisable);
+    assert!(l.unrealised.iter().any(|u| u.contains("Int4")));
+}
+
+#[test]
+fn every_split_accounts_for_all_devices() {
+    let (inv, m) = load("qwen3-30b-a3b", "h100x8-nvlink");
+    let cm = CostModel::new(&inv, &m, Calib::default());
+    for (tp, dp, pp, ep) in [
+        (1, 8, 1, true),
+        (2, 2, 2, true),
+        (4, 1, 2, false),
+        (1, 4, 2, false),
+        (8, 1, 1, true),
+    ] {
+        let plan = Plan {
+            tp,
+            dp,
+            pp,
+            expert_parallel: ep,
+            ..hbm_only()
+        };
+        for e in [Engine::Vllm, Engine::Sglang] {
+            let l = launch(&cm, &plan, 16, e);
+            assert_eq!(
+                l.replicas * l.devices_per_replica,
+                plan.devices(),
+                "{tp} {dp} {pp} {ep} {e:?}"
+            );
+        }
+    }
+}

@@ -301,9 +301,11 @@ impl PyCostModel {
     }
 
     /// Plan: search the split space, place optimally, and return the plan IR (and, if asked,
-    /// the vendor-neutral export) as JSON `{"ir", "export"?, "search"}`; `None` if nothing fits.
+    /// the vendor-neutral export, and engine launch settings per engine) as JSON
+    /// `{"ir", "export"?, "launch": {engine: engine-launch-v1}, "search"}`; `None` if nothing fits.
     #[pyo3(signature = (base_plan_json, state_json, devices, groups = vec![1], mode = "hal",
-                        tpot_target_s = None, with_export = false))]
+                        tpot_target_s = None, with_export = false, engines = vec![],
+                        max_model_len = None))]
     #[allow(clippy::too_many_arguments)]
     fn plan(
         &self,
@@ -314,6 +316,8 @@ impl PyCostModel {
         mode: &str,
         tpot_target_s: Option<f64>,
         with_export: bool,
+        engines: Vec<String>,
+        max_model_len: Option<u32>,
     ) -> PyResult<Option<String>> {
         use lamport_core::plan::{PlanExport, PlanIr, Provenance, Workload};
         let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
@@ -387,8 +391,16 @@ impl PyCostModel {
         } else {
             None
         };
+        let opts = lamport_core::engine::LaunchOptions { max_model_len };
+        let mut launch = serde_json::Map::new();
+        for e in engines {
+            let engine = lamport_core::engine::Engine::parse(&e).map_err(|e| bad(&e))?;
+            let l = lamport_core::engine::EngineLaunch::build(&cm, &best.plan, &ir, engine, &opts)
+                .map_err(|e| bad(&e))?;
+            launch.insert(e, serde_json::to_value(l).map_err(|e| bad(&e))?);
+        }
         json(&serde_json::json!({
-            "ir": ir, "export": export,
+            "ir": ir, "export": export, "launch": launch,
             "search": {"candidates": r.candidates, "placed": r.placed, "pruned": r.pruned},
             "ties": {"band": DEFAULT_TIE_BAND, "plans": ties}
         }))

@@ -41,10 +41,12 @@ def _plan(args: argparse.Namespace) -> int:
         kv_format=args.kv,
         compute_format=args.compute,
         groups=[int(g) for g in args.groups.split(",")],
-        mode=args.mode,
+        mode=args.mode or ("engine" if args.engine else "hal"),
         tpot_target_s=args.tpot_target_ms / 1e3 if args.tpot_target_ms else None,
         export=args.export is not None,
         calibration=args.calibration,
+        engines=args.engine or [],
+        max_model_len=args.max_model_len,
     )
     if result is None:
         print("no feasible plan: the model and KV do not fit this machine", file=sys.stderr)
@@ -74,6 +76,27 @@ def _plan(args: argparse.Namespace) -> int:
     if args.export:
         Path(args.export).write_text(json.dumps(result["export"], indent=2), encoding="utf-8")
         print(f"wrote {args.export}")
+    for name, launch in result["launch"].items():
+        out = Path(args.output)
+        path = out.with_name(f"{out.stem}.{name}.json")
+        path.write_text(json.dumps(launch, indent=2), encoding="utf-8")
+        env = " ".join(f"{k}={v}" for k, v in launch["env"].items())
+        cmd = (
+            f"vllm serve {args.model}"
+            if name == "vllm"
+            else f"python -m sglang.launch_server --model-path {args.model}"
+        )
+        status = "realisable" if launch["realisable"] else "NOT realisable"
+        print(
+            f"{name} ({status}; verified against {launch['verified_against']}), "
+            f"{launch['replicas']} x {launch['devices_per_replica']} devices:"
+        )
+        print(f"  {(env + ' ') if env else ''}{cmd} {' '.join(launch['args'])}")
+        for a in launch["approximations"]:
+            print(f"  ~ {a}")
+        for u in launch["unrealised"]:
+            print(f"  ! {u}")
+        print(f"wrote {path}")
     return 0
 
 
@@ -150,11 +173,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--kv", default="bf16", help="KV format")
     p.add_argument("--compute", help="compute format (default: weight format if supported)")
     p.add_argument("--groups", default="1", help="in-flight groups to consider, e.g. 1,2,4")
-    p.add_argument("--mode", choices=["hal", "engine"], default="hal")
+    p.add_argument(
+        "--mode", choices=["hal", "engine"], help="default: engine with --engine, else hal"
+    )
     p.add_argument("--tpot-target-ms", type=float)
     p.add_argument("-o", "--output", default="plan.json")
     p.add_argument("--export", help="also write the vendor-neutral export here")
     p.add_argument("--calibration", help="<name>.calib.yaml from 'lamport calibrate fit'")
+    p.add_argument(
+        "--engine",
+        action="append",
+        choices=["vllm", "sglang"],
+        help="also write launch settings for this engine (repeatable): <output>.<engine>.json",
+    )
+    p.add_argument("--max-model-len", type=int, help="longest request to accept (tokens)")
     p.set_defaults(func=_plan)
 
     p = sub.add_parser("size", help="pre-silicon sizing: vary one machine parameter")

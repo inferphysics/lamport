@@ -192,7 +192,7 @@ Versioned JSON (`schemas/plan-v1.json`):
 
 | Lamport decision | How it is applied |
 |---|---|
-| Split | `lamport serve` writes the engine config. One TP size per instance; uneven PP via `VLLM_PP_LAYER_PARTITION` (the SGLang equivalent is to be verified); only combinations in the tested matrix (A10) |
+| Split | `lamport serve` writes the engine config. One TP size per instance; uneven PP via `VLLM_PP_LAYER_PARTITION` / `SGLANG_PP_LAYER_PARTITION` (verified in source, `export-translation-notes.md`); only combinations in the tested matrix (A10) |
 | Weight tiers | The engine's prefetch offloader settings (group size, number in group, prefetch step, named params). The plan is rounded to what these can express |
 | Inactive KV | Offloading connector settings from the plan, plus Lamport's **CPU-tier eviction order** (vLLM `CachePolicy`, which has no request metadata until the upstream PR lands; SGLang HiCache). The cost model charges restore before compute |
 | Batch caps, token budget | Static launch settings from the plan (S1); runtime admission is done before the engine (S2/S3) |

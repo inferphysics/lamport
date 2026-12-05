@@ -1,0 +1,225 @@
+{
+  "$defs": {
+    "BoundGap": {
+      "description": "A bound and the plan's gap to it.",
+      "properties": {
+        "gap": {
+          "description": "`prediction / bound`.",
+          "format": "double",
+          "type": "number"
+        },
+        "tpot_bound_s": {
+          "description": "Lower bound on TPOT, seconds.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "tpot_bound_s",
+        "gap"
+      ],
+      "type": "object"
+    },
+    "Engine": {
+      "description": "A serving engine.",
+      "oneOf": [
+        {
+          "const": "vllm",
+          "description": "vLLM (`vllm serve <model> ARGS`).",
+          "type": "string"
+        },
+        {
+          "const": "sglang",
+          "description": "SGLang (`python -m sglang.launch_server --model-path <model> ARGS`).",
+          "type": "string"
+        }
+      ]
+    },
+    "LaunchSchema": {
+      "description": "Schema tag of the launch settings.",
+      "oneOf": [
+        {
+          "const": "engine-launch-v1",
+          "description": "Version 1.",
+          "type": "string"
+        }
+      ]
+    },
+    "Provenance": {
+      "description": "Where a plan came from (N13).",
+      "properties": {
+        "bound": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoundGap"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Lower bound on TPOT at the same state, seconds, and the gap to the prediction."
+        },
+        "calibration": {
+          "description": "Calibration file hash, or `uncalibrated`.",
+          "type": "string"
+        },
+        "config_sha256": {
+          "description": "SHA-256 of the model config.",
+          "type": "string"
+        },
+        "engine": {
+          "description": "Engine name and version, if planned for an engine.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lamport_version": {
+          "description": "Lamport version.",
+          "type": "string"
+        },
+        "machine": {
+          "description": "Machine name.",
+          "type": "string"
+        },
+        "machine_sha256": {
+          "description": "SHA-256 of the machine file.",
+          "type": "string"
+        },
+        "model": {
+          "description": "Model name.",
+          "type": "string"
+        },
+        "split_space": {
+          "description": "The declared split space, in words (e.g. `tp x dp x pp over 16 devices, G in {1,2,4}`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workload": {
+          "$ref": "#/$defs/Workload",
+          "description": "Workload the plan was optimised for."
+        }
+      },
+      "required": [
+        "lamport_version",
+        "machine",
+        "machine_sha256",
+        "model",
+        "config_sha256",
+        "calibration",
+        "workload"
+      ],
+      "type": "object"
+    },
+    "Workload": {
+      "description": "The workload cell a plan is for.",
+      "properties": {
+        "concurrency": {
+          "description": "Concurrent requests (all groups).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mean_context": {
+          "description": "Mean context of those requests, tokens.",
+          "format": "double",
+          "type": "number"
+        },
+        "tpot_target_s": {
+          "description": "TPOT target, seconds, if any.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "concurrency",
+        "mean_context"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Launch settings for one engine (`engine-launch-v1`).",
+  "properties": {
+    "approximations": {
+      "description": "What the engine rounds (realised, but not exactly as planned).",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "args": {
+      "description": "Arguments after the model (`vllm serve <model> ...`; SGLang: after `--model-path <model>`).",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "devices_per_replica": {
+      "description": "Devices per instance.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "engine": {
+      "$ref": "#/$defs/Engine",
+      "description": "Target engine."
+    },
+    "env": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Environment for every worker of the instance.",
+      "type": "object"
+    },
+    "provenance": {
+      "$ref": "#/$defs/Provenance",
+      "description": "Plan IR provenance, unchanged."
+    },
+    "realisable": {
+      "description": "Whether the engine can run the plan as planned (possibly rounded, see `approximations`).",
+      "type": "boolean"
+    },
+    "replicas": {
+      "description": "Identical instances to launch (each with `args` and `env`), behind one router.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "schema": {
+      "$ref": "#/$defs/LaunchSchema",
+      "description": "Always `engine-launch-v1`."
+    },
+    "unrealised": {
+      "description": "What the engine cannot express. Non-empty means `realisable` may be false.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "verified_against": {
+      "description": "Engine version the flag mapping was verified against.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "engine",
+    "verified_against",
+    "replicas",
+    "devices_per_replica",
+    "args",
+    "env",
+    "realisable",
+    "approximations",
+    "unrealised",
+    "provenance"
+  ],
+  "title": "EngineLaunch",
+  "type": "object"
+}

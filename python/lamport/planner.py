@@ -33,6 +33,8 @@ def plan(
     tpot_target_s: float | None = None,
     export: bool = False,
     calibration: str | Path | None = None,
+    engines: Sequence[str] = (),
+    max_model_len: int | None = None,
 ) -> dict[str, Any] | None:
     """Best plan for ``concurrency`` requests at ``context`` tokens; ``None`` if nothing fits.
 
@@ -51,7 +53,17 @@ def plan(
     base = {"weight_format": weight_format, "kv_format": kv_format,
             "compute_format": compute_format}  # fmt: skip
     state = {"contexts": [float(context)] * concurrency}
-    out = cm.plan(json.dumps(base), json.dumps(state), n, list(groups), mode, tpot_target_s, export)
+    out = cm.plan(
+        json.dumps(base),
+        json.dumps(state),
+        n,
+        list(groups),
+        mode,
+        tpot_target_s,
+        export,
+        list(engines),
+        max_model_len,
+    )
     if out is None:
         return None
     result: dict[str, Any] = json.loads(out)

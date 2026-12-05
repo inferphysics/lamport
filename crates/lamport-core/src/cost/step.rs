@@ -565,6 +565,50 @@ impl<'a> CostModel<'a> {
         }
     }
 
+    /// Weight bytes one device holds per tier, for each pipeline stage (heads included on the
+    /// first and last stage, as in the capacity check). Used to size engine weight offload.
+    /// O(layers × tensors).
+    ///
+    /// # Errors
+    /// If the plan is invalid for this model or machine.
+    ///
+    /// # Panics
+    /// Never: tiers are validated first.
+    pub fn stage_weight_bytes(&self, plan: &Plan) -> Result<Vec<TierMap>, CostError> {
+        self.validate_plan(plan)?;
+        #[allow(clippy::cast_possible_truncation)]
+        let sizes = plan.stages(self.model.layers.len() as u32)?;
+        #[allow(clippy::cast_precision_loss)]
+        let emb = (self.model.vocab * self.model.hidden) as f64 * fmt_bytes(plan.weight_format)
+            / f64::from(plan.tp);
+        let names: Vec<&str> = self.mv.tier_order().collect();
+        let last = sizes.len() - 1;
+        let mut out = Vec::with_capacity(sizes.len());
+        let mut start = 0usize;
+        for (s, n) in sizes.iter().enumerate() {
+            let mut used: HashMap<String, f64> =
+                names.iter().map(|t| ((*t).to_owned(), 0.0)).collect();
+            for layer in &self.model.layers[start..start + *n as usize] {
+                self.layer_weight_bytes(layer, plan, &mut used);
+            }
+            start += *n as usize;
+            let mut heads = Vec::new();
+            if s == 0 {
+                heads.push("embedding");
+            }
+            if s == last && !(self.model.tied && plan.pp == 1) {
+                heads.push("lm_head");
+            }
+            for class in heads {
+                for (tier, f) in self.fractions(plan, class, None) {
+                    *used.get_mut(tier.as_str()).expect("validated tier") += emb * f;
+                }
+            }
+            out.push(used.into_iter().collect());
+        }
+        Ok(out)
+    }
+
     /// Bytes per device per tier on the fullest stage, and the usable limit per tier.
     fn capacity(&self, plan: &Plan, state: &State, stages: &[&[Layer]]) -> (TierBytes, TierBytes) {
         let names: Vec<&str> = self.mv.tier_order().collect();

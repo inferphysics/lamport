@@ -12,7 +12,6 @@ from typing import Any
 
 import numpy as np
 import pytest
-
 from lamport.reference import layers
 from lamport.reference import machine as ref_machine
 from lamport.reference.costmodel import CostModel, Plan, State

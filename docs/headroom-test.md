@@ -200,3 +200,7 @@ The core that must remain:
   - Pairs where B3 can't reach 90% at any load are reported as such, not dropped.
 - **Model per machine:** the largest of Llama-3.1-70B and Llama-3.1-8B that B3 can serve at the target with one group in flight. The simulator models one in-flight group, so B3 is restricted to G = 1.
 - **B3 includes B1's own placement** on the same split. A budget sweep only adds options; the earlier sweep omitted B1's layer-ordered placement. This also corrects Phase 1's Q2, which is recomputed from the saved rows.
+
+**2026-12-05, after the first full Q3 run (second amendment):**
+- **Capacity** also requires **p99 TTFT ≤ 5 s**, i.e. a stable queue.
+- *Why:* with a TPOT-only criterion, admission capping the decode batch let excess load queue without hurting TPOT. Capacity bisection then ran to its upper bracket, so the 50% and 90% load levels were both saturated (TTFT p50 10–55 s). That run's results are reported as saturated throughput, not as goodput at load.

@@ -36,6 +36,7 @@ TPOT_TARGET = 0.050
 MAX_BATCH = 64
 LOADS = (0.5, 0.9)
 ATTAINMENT = 0.90  # §12 amendment: p99 is unattainable at any load on long-tail traces
+TTFT_P99_S = 5.0  # §12.1 second amendment: a stable queue (TPOT-only capacity saturated)
 
 
 def kv_capacity_tokens(cm: CostModel, pl: Any) -> float:
@@ -66,7 +67,7 @@ def capacity(
     stepper: Any = None,
 ) -> float:
     """Highest arrival rate (req/s) at which static B3 keeps >= 90% of requests within the TPOT
-    target (§12, as amended):
+    target and p99 TTFT <= 5 s (§12.1, as amended twice):
     geometric bisection over 6 static simulations, starting from a bracket around ``guess``."""
     rate = len(trace) / span
 
@@ -81,7 +82,11 @@ def capacity(
             kv_capacity_tokens=kv_cap,
             stepper=stepper,
         ).metrics(TPOT_TARGET)
-        return m["completed"] == len(trace) and m["attainment"] >= ATTAINMENT
+        return (
+            m["completed"] == len(trace)
+            and m["attainment"] >= ATTAINMENT
+            and m["ttft_p99_s"] <= TTFT_P99_S
+        )
 
     lo, hi = guess / 16, guess * 4
     while not ok(lo):
@@ -138,7 +143,7 @@ def main(quick: bool = False) -> int:
                         "machine": mname,
                         "trace": tname,
                         "model": model_name,
-                        "result": "B3 cannot reach 90% attainment at any load",
+                        "result": "B3 cannot reach 90% attainment with p99 TTFT <= 5 s at any load",
                     }
                 )
                 continue

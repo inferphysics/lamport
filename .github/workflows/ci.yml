@@ -1,9 +1,18 @@
 name: ci
 
+# Cost: every push and PR runs Linux only (rust + python). macOS (10x minutes on private repos),
+# Windows (2x) and the benchmarks run weekly, on release tags, and on demand (Actions tab ->
+# ci -> Run workflow). Docs-only changes don't trigger CI.
 on:
   push:
     branches: [main]
+    tags: ["v*"]
+    paths-ignore: ["docs/**", "**/*.md"]
   pull_request:
+    paths-ignore: ["docs/**", "**/*.md"]
+  schedule:
+    - cron: "0 3 * * 1" # Mondays 03:00 UTC
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -30,7 +39,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2022, macos-15]
+        # Linux on every push/PR; all three OSes weekly, on tags and on demand.
+        os: ${{ fromJSON(((github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')) || github.event_name == 'pull_request') && '["ubuntu-24.04"]' || '["ubuntu-24.04", "windows-2022", "macos-15"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -47,6 +57,7 @@ jobs:
       - run: uv run --no-sync python experiments/headroom/checks.py
 
   bench:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
     # Tracked from day one; a >5% regression fails the build from v0.2 on
     # (engineering-principles.md section 3). Until then results are uploaded, not gated.
     runs-on: ubuntu-24.04

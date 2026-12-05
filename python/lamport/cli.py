@@ -8,7 +8,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from lamport import __version__, _core, machine, planner
+from lamport import __version__, _core, machine, planner, sizing
 
 
 def _check(args: argparse.Namespace) -> int:
@@ -82,6 +82,41 @@ def _calibrate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _size(args: argparse.Namespace) -> int:
+    param, _, raw = args.vary.partition("=")
+    values = [sizing.parse_value(param, v) for v in raw.split(",")]
+    rows = sizing.size(
+        args.model,
+        args.machine,
+        param,
+        values,
+        concurrency=args.concurrency,
+        context=args.context,
+        weight_format=args.weights,
+        kv_format=args.kv,
+        compute_format=args.compute,
+        groups=[int(g) for g in args.groups.split(",")],
+        mode=args.mode,
+    )
+    print(f"{param:>32s}  {'ms/token':>9s}  {'tok/s':>9s}  split            bottleneck")
+    for text, r in zip(raw.split(","), rows, strict=True):
+        if not r.feasible or r.split is None or r.tpot_s is None:
+            print(f"{text:>32s}  {'does not fit':>20s}")
+            continue
+        s = r.split
+        split = f"tp{s['tp']} dp{s['dp']} pp{s['pp']}" + (" ep" if s["expert_parallel"] else "")
+        top = max(r.bottlenecks, key=lambda k: r.bottlenecks[k])
+        print(
+            f"{text:>32s}  {r.tpot_s * 1e3:9.3f}  {r.throughput_tok_s or 0:9.0f}  "
+            f"{split:<15s}  {top}"
+        )
+    if args.output:
+        data = [r.__dict__ for r in rows]
+        Path(args.output).write_text(json.dumps(data, indent=2), encoding="utf-8")
+        print(f"wrote {args.output}")
+    return 0
+
+
 def _schema(args: argparse.Namespace) -> int:
     print(json.dumps(machine.schema(), indent=2))
     return 0
@@ -113,6 +148,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--export", help="also write the vendor-neutral export here")
     p.add_argument("--calibration", help="<name>.calib.yaml from 'lamport calibrate fit'")
     p.set_defaults(func=_plan)
+
+    p = sub.add_parser("size", help="pre-silicon sizing: vary one machine parameter")
+    p.add_argument("--model", required=True)
+    p.add_argument("--machine", required=True)
+    p.add_argument(
+        "--vary", required=True, help="PARAM=V1,V2,... e.g. tier.sram.capacity_bytes=128MB,256MB"
+    )
+    p.add_argument("--concurrency", type=int, required=True)
+    p.add_argument("--context", type=float, required=True)
+    p.add_argument("--weights", default="bf16")
+    p.add_argument("--kv", default="bf16")
+    p.add_argument("--compute")
+    p.add_argument("--groups", default="1")
+    p.add_argument("--mode", choices=["hal", "engine"], default="hal")
+    p.add_argument("-o", "--output", help="write rows as JSON")
+    p.set_defaults(func=_size)
 
     p = sub.add_parser(
         "calibrate", help="vendor calibration kit: 'kit MACHINE' or 'fit MEASUREMENTS'"

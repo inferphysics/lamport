@@ -142,6 +142,38 @@ fn hex_sha256(bytes: &[u8]) -> String {
 
 #[pymethods]
 impl PyCostModel {
+    /// A cost model on a machine given as normalized JSON (as `load_machine` returns), for
+    /// what-if sizing. The machine is validated; its hash is of the JSON text.
+    #[staticmethod]
+    #[pyo3(signature = (config_path, machine_json, calib_json = "{}"))]
+    fn from_machine_json(
+        config_path: &str,
+        machine_json: &str,
+        calib_json: &str,
+    ) -> PyResult<Self> {
+        let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
+        let spec = ModelSpec::from_hf_config_path(config_path).map_err(|e| bad(&e))?;
+        let machine: Machine = serde_json::from_str(machine_json).map_err(|e| bad(&e))?;
+        let report = lamport_core::machine::validate::validate(&machine);
+        if !report.ok() {
+            let errs: Vec<String> = report.issues.iter().map(ToString::to_string).collect();
+            return Err(PyValueError::new_err(format!(
+                "invalid machine: {}",
+                errs.join("; ")
+            )));
+        }
+        let calib: Calib = serde_json::from_str(calib_json).map_err(|e| bad(&e))?;
+        Ok(Self {
+            calibration: "uncalibrated".into(),
+            inv: Inventory::from_spec(&spec),
+            machine,
+            calib,
+            machine_sha256: hex_sha256(machine_json.as_bytes()),
+            model_name: spec.name.clone(),
+            config_sha256: spec.source.config_sha256.clone(),
+        })
+    }
+
     #[new]
     #[pyo3(signature = (config_path, machine_path, calib_json = "{}", calibration_path = None))]
     fn new(

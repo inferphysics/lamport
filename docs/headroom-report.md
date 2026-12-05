@@ -191,3 +191,20 @@ Run at commit `f88a97e` (Rust-backed simulator; timelines identical to the refer
 - **Median over all completed rows:** about 1.00×. **By the §8 rule (Q3-HAL ≥ 15% to build L2), Q3-HAL does not pass.** The Corsair result is the exception worth a pilot conversation, not a reason to build L2 now.
 
 **Fix before any rerun (amendment to §12.1):** capacity is the highest rate at which ≥ 90% of requests meet the TPOT target **and** p99 TTFT stays ≤ 5 s, i.e. a stable queue. Long-prompt traces such as Mooncake need a larger instance (more cards) for B3 to be servable at all.
+
+## Trust checks C and C-MoE (GPU)
+Run at `experiments/headroom/checks_gpu.py`. Sources are in `research_notes/Lamport GPU trust checks/benchmarks.md`. The vLLM performance dashboard was not readable (HTTP 403), so the batch-1 references come from NVIDIA NIM docs, whose engine isn't stated.
+
+| Check | Configuration | Predicted | Published | Error | ±20% |
+|---|---|---|---|---|---|
+| C-8B | Llama-3.1-8B BF16, 1× H100, batch 1, 1000/1000 tokens | 5.22 ms | 6.52 ms (NIM 1.8.0, primary) | −20% | pass (borderline) |
+| C-70B | Llama-70B BF16, 8× H100, TP8, batch 1, 1000/1000 tokens | 6.52 ms | 10.25 ms (NIM, Llama-3.3-70B, primary) | −36% | **fail** |
+| C-MoE | Qwen3-30B-A3B BF16, 2× H100, TP2, concurrency 60 | 10.53 ms | 15.35 ms (Jarvis Labs blog, vLLM, third party) | −31% | **fail** |
+
+**Reading.**
+- **The uncalibrated model is systematically optimistic on GPUs.** Two likely causes:
+  1. Peak HBM bandwidth is assumed, where real decode kernels reach roughly 80–90%.
+  2. Collective latency is far too low. The 70B gap (~3.7 ms per token over 160 all-reduces) implies roughly 20 µs per small all-reduce, against the 2 µs hop assumed.
+- C-MoE also includes prefill interference under continuous batching, which the static step excludes. Its assumed 300-token ShareGPT prompt adds uncertainty.
+- **By §3, GPU dense-TP and MoE results are marked "uncalibrated".** Nothing was tuned to pass. These are exactly the parameters the calibration kit fits (`calibrate fit`: path bandwidth, α/β per level, overheads), and the GPU validation run (2027-01-31) is now required before any GPU claim.
+- **This bears on Phase 1.** If link latency is underestimated by this much, the model overvalues wide TP. Lamport's split gains over vendor rules on Corsair and SN40L often use wide TP. See the next section.

@@ -43,3 +43,58 @@ Week 2 (with the placement solver and split search).
 
 ### E. Machine files
 **Pass.** All 9 files reproduce their vendor totals and pass validation. Every file has at least one `assumed` figure, and reports show this as the weakest source.
+
+## Phase 1: Q1 and Q2 (fixed cells, M1–M3)
+
+**Run:** commit `8343daa` (cells), resummarised at `d1d458d` after the B3 fix (§12.1). The data is in `results/headroom/cells.csv` and `phase1_summary.json`.
+- **Cells:** contexts 4k/32k/128k × concurrency 1/8/32/128, output 512, TPOT targets 20/50 ms.
+- **Models:** Llama-3.1-8B/70B and Qwen3-30B-A3B, with uniform and skewed (Zipf 0.8, assumed) expert popularity.
+- **Formats:** MXINT8 weights with FP8 KV on Corsair; BF16 on SN40L; FP8 on Fractile-like.
+- **Metric:** throughput at each TPOT target (best concurrency that meets it). Comparisons count only where both sides meet the target.
+
+### Headline
+
+| Comparison | n | Median | IQR | Max |
+|---|---|---|---|---|
+| **Q1:** L-static vs best of B1 and B2 | 116 | **1.09×** | 1.01–1.12× | 6.8× |
+| Q1, long context only (32k, 128k) | 74 | 1.10× | 1.01–1.14× | 6.8× |
+| L-static vs **B1 (vendor rules) only** | 92 | **1.58×** | 1.18–2.36× | 6.8× |
+| **Q2:** B3 (vendor's own budget sweep) vs B1 | 92 | 1.01× | 1.00–1.06× | 4.9× |
+
+### By machine and model (medians)
+
+| Machine | Model | Q1 | vs B1 | Q2 |
+|---|---|---|---|---|
+| Corsair 1 card | Llama-8B | 1.01 | 1.05 | 1.02 |
+| Corsair 1 card | Qwen3-30B-A3B | 1.18 | 1.18 | 1.04 |
+| Corsair 2 cards | Llama-8B | 1.01 | 1.30 | 1.07 |
+| Corsair 2 cards | Qwen3-30B-A3B | **1.31** | 1.61 | 1.09 |
+| Corsair 4 cards | Llama-8B | 1.00 | 1.82 | 1.76 |
+| Corsair 4 cards | Qwen3-30B-A3B | **1.68** | 2.68 | 1.04 |
+| SN40L 8 | Llama-8B / 70B / Qwen3 | 1.10 / 1.08 / 1.09 | 1.11 / 1.16 / 1.76 | ≈1.0 |
+| SN40L 16 | Llama-8B / 70B / Qwen3 | 1.11 / 1.09 / 1.10 | 2.38 / 1.31 / 3.83 | ≈1.0 |
+| Fractile-like | all | 1.00 | (no vendor rules) | — |
+
+Llama-70B doesn't meet 20 or 50 ms on Corsair up to 4 cards with any contender, so it has no Corsair rows.
+
+### Where the gain comes from
+1. **Choosing the split.** The vendor rules (TP inside a card, PP across cards on Corsair; TP over all chips on SN40L) leave bandwidth unused. A better split is most of the 1.58× over B1.
+   - B2 as implemented is generous: the best split in the whole space, with naive fastest-first placement. So it already contains this gain, and **Q1 against B2 is small (1.09×)**.
+2. **Placement, mainly for MoE.** Against B2 the gain is concentrated in Qwen3-30B-A3B on Corsair (1.18–1.68×). There, choosing which tier holds experts versus KV (and in-memory-compute residency) matters. On dense models placement adds ≤ 1–3%.
+3. **A vendor sweeping memory budgets alone (Q2) gains almost nothing** (median 1.01×). The exceptions, up to 4.9×, are cases where the vendor's split is badly memory-bound.
+
+### Reading against the pre-registered rule (§8)
+The rule compares Q1 on M1–M3 with 15% / 30%. The outcome depends on what B2 is:
+
+| B2 read as | Q1 median | Verdict by §8 |
+|---|---|---|
+| The best split anywhere, naive placement (as implemented, "generous to the baseline") | 1.09× | **< 15% → stop the planner direction** |
+| A fixed even split (one uniform TP/PP, no search), i.e. vendor rules are the real practice | ≈ 1.58× (vs B1) | **≥ 30% → go** |
+
+The data supports this narrower claim: **automatic split selection is worth ~1.6× over today's vendor rules, and joint placement adds 1.2–1.7× more on MoE**. But a competent team sweeping splits by hand would recover most of the dense-model gain. **The founder must decide which reading sets the verdict.** Sensitivity (§7) is in the next section.
+
+### Known limits of this run
+- The model is uncalibrated; trust checks A and B are "consistency only" / "uncalibrated".
+- Skewed popularity uses an assumed Zipf 0.8, not EPLB data.
+- DeepSeek-V3 (D4) wasn't run (cut order 2).
+- The 90% load traces and the Q3-HAL dynamic runs are reported separately.

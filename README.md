@@ -1,45 +1,167 @@
+<div align="center">
+
 # Lamport
 
-The memory-aware deployment planner and sizer for LLM inference.
+**A memory-aware deployment planner and sizer for LLM inference.**
 
-Given a model, a machine and a workload, Lamport chooses **how to deploy it**: the split across devices (TP/DP/PP/EP), the card count, where experts, weights and KV cache live across memory tiers, and what hardware to build or buy. It exports the plan as settings for vLLM, SGLang or a vendor's own stack. It works on GPUs and, through a small hardware abstraction layer (HAL), on memory-centric accelerators.
+Choose the split, the card count and where every byte lives. Then get the exact launch command.
 
-Lamport's primary target is **memory-centric accelerators**: chips whose speed is set by where bytes live across on-package memory tiers. GPUs under vLLM/SGLang are where it is validated and adopted first.
+[![CI](https://img.shields.io/github/actions/workflow/status/inferphysics/lamport/ci.yml?branch=main&label=CI)](https://github.com/inferphysics/lamport/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/inferphysics/lamport)](https://github.com/inferphysics/lamport/releases)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+![Rust](https://img.shields.io/badge/core-Rust-orange)
+![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+
+[Quickstart](#quickstart) · [What it does](#what-it-does) · [Evidence](#evidence) · [How it works](#how-it-works) · [Docs](#documentation)
+
+</div>
+
+---
+
+Serving a model well comes down to decisions that are usually made by rule of thumb: how to split it across devices (TP, DP, PP, EP), how many cards to use, which memory tier holds which weights, experts and KV cache, and which configuration flags express all of that. On memory-centric accelerators such as d-Matrix Corsair, SambaNova SN40L or Fractile, where speed is set by *where bytes live*, those choices decide whether a model is fast or slow.
+
+Lamport makes those decisions from first principles. Give it a Hugging Face config, a machine file and a workload. It searches the split space with exact pruning, places weights, experts and KV with a MILP, and returns the plan, what it's predicted to do, why, and the `vllm serve` or SGLang command that runs it.
 
 Lamport never compiles and never changes model math.
 
-**Status: v0.1.0**, covering the planner, sizing and vendor deliverables (scope in `docs/decisions/0009-narrow-to-planner.md`; evidence in `docs/headroom-report.md`). Every prediction comes from an **uncalibrated** cost model until it is validated on hardware: use it to rank options, not as a promise of absolute speed.
+## Quickstart
 
-| Command | What it does |
-|---|---|
-| `lamport check machines/*.yaml` | Validate machine files: exact units, vendor totals within 1%, sources on every figure |
-| `lamport plan --model M --machine F --concurrency B --context C [-o plan.json] [--export export.json]` | Search splits (TP/DP/PP/EP, in-flight groups) and place weights, experts and KV across memory tiers optimally. Writes the plan IR (`schemas/plan-v1.json`) and, optionally, the vendor-neutral export (`schemas/plan-export-v1.json`). Reports ties within the model's error band, and an analysis: bottleneck breakdown, streaming bounds per slow path, unloaded TTFT, goodput at `--tpot-target-ms`, and $ per million tokens with `--usd-per-device-hour` |
-| `lamport plan ... --engine vllm --engine sglang [--max-model-len N]` | Also write engine launch settings (`schemas/engine-launch-v1.json`): the exact `vllm serve` / SGLang arguments and environment for the plan, plus what the engine rounds or can't express |
-| `lamport plan --workload workloads/azure-conv-2023.yaml ...` | Plan for a workload file (`schemas/workload-v1.json`) instead of one concurrency and context: length distributions, expert skew, TPOT target. `workloads/` has fits to public traces |
-| `lamport size --model M --machine F --vary tier.sram.capacity_bytes=250MB,1GB,... ...` | Pre-silicon sizing: how the best plan changes as one machine parameter varies |
-| `lamport calibrate kit F` / `lamport calibrate fit RESULTS` | Vendor calibration kit: the measurements to run privately, and the fit to `<name>.calib.yaml`. Use it with `lamport plan --calibration` |
+Lamport builds from source (it isn't on PyPI). You need Rust ≥ 1.89, [uv](https://docs.astral.sh/uv/), CMake and LLVM/libclang ([details](#development)).
 
-Example:
 ```sh
-lamport plan --model models/deepseek-v3 --machine machines/sn40l-16.yaml --concurrency 8 --context 32768 -o plan.json --export export.json
+git clone https://github.com/inferphysics/lamport && cd lamport
+uv sync && uv run maturin develop --uv --release
 ```
 
-Design and evidence:
-- [docs/architecture.md](docs/architecture.md)
-- [docs/requirements.md](docs/requirements.md)
-- [docs/engineering-principles.md](docs/engineering-principles.md)
-- [docs/headroom-report.md](docs/headroom-report.md): what the planner gains, and where it doesn't
+**Plan a MoE model on an 8×H100 node for a real traffic mix, and get the launch commands:**
 
-License: Apache 2.0.
+```sh
+uv run lamport plan --model models/qwen3-30b-a3b --machine machines/h100x8-nvlink.yaml \
+  --workload workloads/azure-conv-2023.yaml --tpot-target-ms 20 \
+  --engine vllm --engine sglang --max-model-len 32768 --usd-per-device-hour 2.5
+```
+```text
+split: tp=4 dp=2 pp=1 ep=True groups=1
+predicted: 4.213 ms/token, 15189 tok/s, 1.01x its split's lower bound (uncalibrated model)
+stage 0 time: memory 65%, sync 9%, overhead 6%, head 1%, host 19%; layers limited by read:hbm 48
+unloaded TTFT (1357-token prompt): 0.006 s; goodput at target 15189 tok/s; $0.366 per million tokens
+streaming from pcie at 20.00 ms/token: 955.5 MB/step overlapped, 789.3 MB/step serial
+search: 19 splits, 4 placed, 15 pruned
+ties (within the 10% paired-error band, count as no difference):
+  tp=2 dp=4 pp=1 ep=True groups=1: 1.041x
+  tp=8 dp=1 pp=1 ep=False groups=1: 1.078x
+  tp=8 dp=1 pp=1 ep=True groups=1: 1.089x
+vllm (realisable; verified against vLLM v0.34.0 (62d4bc3c)), 1 x 8 devices:
+  vllm serve models/qwen3-30b-a3b --tensor-parallel-size 4 --data-parallel-size 2 --enable-expert-parallel --max-num-seqs 32 --max-model-len 32768 --dtype bfloat16 --kv-cache-dtype bfloat16
+sglang (realisable; verified against SGLang v1.0.0 (168f85b3)), 1 x 8 devices:
+  python -m sglang.launch_server --model-path models/qwen3-30b-a3b --tp-size 8 --attn-dp-size 2 --ep-size 8 --max-running-requests 64 --context-length 32768 --dtype bfloat16 --kv-cache-dtype bfloat16
+```
+
+The same plan maps to different flags on each engine. In SGLang 1.0, attention data parallelism sits *inside* the tensor-parallel group; in vLLM, the expert-parallel group is TP × DP. Lamport maps each engine from the plan, not flag for flag, using flags read from each engine's source.
+
+**Size hardware before it exists.** How fast is Llama-3.1-70B on a 2-card Corsair as on-chip SRAM grows?
+
+```sh
+uv run lamport size --model models/llama-3.1-70b --machine machines/corsair-2card-bridged.yaml \
+  --vary tier.sram.capacity_bytes=1GB,2GB,4GB,8GB --concurrency 8 --context 4096 --weights mxint4 --kv fp8
+```
+```text
+        tier.sram.capacity_bytes   ms/token      tok/s  split            bottleneck
+                             1GB     44.964        178  tp16 dp1 pp1     read:lpddr_bus
+                             2GB     25.965        308  tp16 dp1 pp1     read:lpddr_bus
+                             4GB      1.662       4815  tp4 dp1 pp4      compute
+                             8GB      1.662       4815  tp4 dp1 pp4      compute
+```
+
+Once the weights fit in SRAM, the bottleneck moves from LPDDR to compute and the best split changes with it. That cliff is what a hardware team needs to see before tape-out.
+
+## What it does
+
+| | |
+|---|---|
+| **Plan** | `lamport plan` searches TP/DP/PP/EP splits and in-flight groups, with lower-bound pruning that provably keeps the best split. It places weights, experts and KV across memory tiers optimally (a MILP on [HiGHS](https://highs.dev)), rebalances uneven pipeline stages, and replicates hot MoE experts with balanced placement. Plans whose predictions differ by less than the model's error band are reported as ties, not as a winner. |
+| **Explain** | Every plan carries its analysis: the slowest stage's time by cause (memory, compute, sync, host), the gap to a proven lower bound, streaming bounds per slow memory path, unloaded TTFT, goodput at a TPOT target and $ per million tokens. |
+| **Deploy** | `--engine vllm\|sglang` writes the launch arguments and environment, including uneven pipeline partitions, expert parallelism, EPLB redundant experts and weight offload. Anything an engine rounds or can't express is listed, never dropped silently. |
+| **Size** | `lamport size` sweeps a machine parameter (tier capacity or bandwidth, link bandwidth or latency, peak compute, efficiency) and shows how the best plan and its bottleneck move. |
+| **Calibrate** | `lamport calibrate kit` lists the measurements a vendor runs privately; `fit` turns them into a calibration file with 95% confidence intervals, which `lamport plan --calibration` uses. |
+| **Export** | A vendor-neutral plan export with per-layer-group memory budgets, and [translation notes](docs/design/export-translation-notes.md) to documented controls on Corsair, SN40L and a Fractile-like design. |
+
+**Inputs, all strictly validated:**
+
+- **Machines** (`machines/`, [format](docs/design/machine-file.md)): d-Matrix Corsair (1, 2 and 4 cards), SambaNova SN40L (8 and 16 sockets), a Fractile-like design, H100 PCIe host, 8×H100 NVLink, 4×RTX 4090. Exact units and a source on every figure.
+- **Models** (`models/`): any Hugging Face config of type llama, mistral, qwen2, qwen3, qwen3_moe, mixtral, deepseek_v2/v3 or kimi_k2, including MLA, MoE and MTP. Parameter counts match the published checkpoints exactly. Pinned configs ship for Llama 3.1 8B/70B/405B, Qwen3-30B-A3B, DeepSeek-V3 and Kimi-K2.
+- **Workloads** (`workloads/`, `schemas/workload-v1.json`): length distributions, trace samples, expert skew and a TPOT target. Fits to the public Azure 2023 and Mooncake traces are included.
+
+All outputs are versioned JSON with a schema in [`schemas/`](schemas/) and provenance (model, machine, workload and calibration hashes).
+
+## Evidence
+
+Before building the product, we tested whether planning is worth it, in a [pre-registered experiment](docs/headroom-test.md) with stated thresholds and strong baselines. [Full report](docs/headroom-report.md).
+
+| Question | Result (median, uncalibrated model) |
+|---|---|
+| Lamport's static plan vs the vendor's own rules | **1.58×** (≥ 1.3× in every sensitivity sample; grows with link latency) |
+| MoE expert placement on memory-centric chips | **1.2–2.4×** (DeepSeek-V3 on SN40L: 2.4×) |
+| MoE split choice on 8×H100 (EP/DP vs TP=8) | 1.8–2.1× |
+| Dense models, vs the best uniform split | 1.01×: the gain is the split, not tier placement |
+| Runtime re-planning / KV tiering | 1.00–1.06×: below the bar, so it was **not built** ([decision 0009](docs/decisions/0009-narrow-to-planner.md)) |
+
+We publish what didn't work alongside what did. Results are reproducible from `experiments/headroom/`.
+
+## How it works
+
+```mermaid
+flowchart LR
+    A[HF config] --> S[Model spec]
+    B[Machine file] --> C
+    W[Workload] --> T[Steady-state batch]
+    S --> C[Cost model<br/>layerwise · dataflow · in-memory compute]
+    T --> C
+    C --> X[Split search<br/>bounds + LP pruning]
+    X --> P[Placement MILP<br/>HiGHS]
+    P --> R[Plan IR + analysis]
+    R --> E1[vLLM / SGLang launch]
+    R --> E2[Vendor-neutral export]
+    R --> E3[Sizing sweeps]
+```
+
+- **One analytic cost model** ([spec](docs/design/cost-model.md)) for three kinds of hardware: layer-by-layer GPUs, dataflow pipelines (SN40L) and in-memory compute (Corsair). It models expected touched experts under skewed routing, the slowest expert-parallel device, pipeline micro-batches, speculative and MTP decoding, shape buckets and per-path contention.
+- **A Rust core with a NumPy reference.** Every change is checked against golden vectors and randomised parity tests to 1e-9. One cost-model step takes about 90 µs for a dense model.
+- **Fast search.** Planning Llama-3.1-405B on 64 devices takes about 1 s; Kimi-K2 (1T parameters, MoE) on 1,024 GPUs about 3 s on a laptop CPU. Both are tracked in CI benchmarks.
+
+## Status and limits
+
+**v0.1.0.** Lamport is a planner, not a runtime: plans are applied as launch settings.
+
+- **Predictions are uncalibrated.** Use them to rank options, not as promises of absolute speed. GPU trust checks against published numbers are −20% (Llama-3.1-8B), −36% (70B) and −31% (Qwen3 MoE); [calibration](docs/design/machine-file.md) on your hardware closes that gap.
+- **Not modelled yet:** p50/p99 TTFT under load (needs a trace simulator), and memory budgets on vendor compilers. No vendor documents such a control yet, so budgets are advisory in the export.
+- **Not on PyPI yet.** Build from source.
+
+## Documentation
+
+| | |
+|---|---|
+| [Architecture](docs/architecture.md) | Components, data flow, interfaces |
+| [Cost model](docs/design/cost-model.md) | Every formula, and the interpretations the reference fixes |
+| [Machine files](docs/design/machine-file.md) | Format, units, sources, calibration |
+| [HAL](docs/hal.md) | How accelerator vendors connect (levels L0/L1) |
+| [Engine and vendor translation](docs/design/export-translation-notes.md) | vLLM, SGLang, Corsair, SN40L mappings |
+| [Requirements](docs/requirements.md) · [Decisions](docs/decisions/) · [Principles](docs/engineering-principles.md) | Why things are the way they are |
 
 ## Development
 
-Requirements: Rust (stable, ≥ 1.89), [uv](https://docs.astral.sh/uv/), CMake, and libclang (LLVM) for the HiGHS solver bindings. On Windows: `winget install LLVM.LLVM` and, if it isn't found automatically, set `LIBCLANG_PATH=C:\Program Files\LLVM\bin`.
+Requirements: Rust (stable, ≥ 1.89), [uv](https://docs.astral.sh/uv/), CMake, and libclang (LLVM) for the HiGHS bindings. On Windows: `winget install LLVM.LLVM`, and if it isn't found automatically, set `LIBCLANG_PATH=C:\Program Files\LLVM\bin`.
 
 ```sh
 uv sync                                  # Python environment and dev tools
-uv run maturin develop --uv              # build the Rust core into the environment
+uv run maturin develop --uv --release    # build the Rust core into the environment
 cargo test --workspace                   # Rust tests
 uv run pytest                            # Python tests, including Rust/reference parity
-uv run lamport check machines/*.yaml     # validate the public machine files
+uv run lamport check machines/*.yaml     # validate the machine files
 ```
+
+Issues and pull requests are welcome. Changes to the cost model need a reference implementation, golden or parity tests, and a note in [`cost-model.md`](docs/design/cost-model.md) §14.
+
+## License
+
+[Apache 2.0](LICENSE).

@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "lamport"
-description = "Planning, sizing and orchestration for LLM inference on memory-centric accelerators and GPUs"
+description = "Memory-aware deployment planner and sizer for LLM inference on memory-centric accelerators and GPUs"
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.10"

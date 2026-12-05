@@ -61,6 +61,14 @@ def _plan(args: argparse.Namespace) -> int:
     )
     s = result["search"]
     print(f"search: {s['candidates']} splits, {s['placed']} placed, {s['pruned']} pruned")
+    ties = result["ties"]
+    if ties["plans"]:
+        print(f"ties (within the {ties['band']:.0%} paired-error band, count as no difference):")
+        for t in ties["plans"]:
+            print(
+                f"  tp={t['tp']} dp={t['dp']} pp={t['pp']} ep={t['expert_parallel']} "
+                f"groups={t['groups_in_flight']}: {t['tpot_s'] / pred['tpot_s']:.3f}x"
+            )
     Path(args.output).write_text(json.dumps(ir, indent=2), encoding="utf-8")
     print(f"wrote {args.output}")
     if args.export:

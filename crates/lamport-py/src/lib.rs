@@ -4,7 +4,7 @@
 //! exchanges JSON, never per-element calls (engineering principles §2).
 
 use lamport_core::cost::placement::Mode;
-use lamport_core::cost::search::SplitSpace;
+use lamport_core::cost::search::{DEFAULT_TIE_BAND, SplitSpace};
 use lamport_core::cost::{Calib, CostModel, Inventory, Plan, State};
 use lamport_core::machine::{self, Machine};
 use lamport_core::model::ModelSpec;
@@ -333,8 +333,20 @@ impl PyCostModel {
         };
         let cm = CostModel::new(&self.inv, &self.machine, self.calib.clone());
         let r = cm
-            .search(&base, &state, &space, mode_v, true)
+            .search_with_ties(&base, &state, &space, mode_v, true, DEFAULT_TIE_BAND)
             .map_err(|e| bad(&e))?;
+        let ties: Vec<serde_json::Value> = r
+            .ties
+            .iter()
+            .map(|t| {
+                serde_json::json!({
+                    "tp": t.plan.tp, "dp": t.plan.dp, "pp": t.plan.pp,
+                    "expert_parallel": t.plan.expert_parallel,
+                    "groups_in_flight": t.plan.groups_in_flight,
+                    "tpot_s": t.step.tpot,
+                })
+            })
+            .collect();
         let Some(best) = r.best else { return Ok(None) };
         let n = state.contexts.len();
         #[allow(clippy::cast_precision_loss)]
@@ -377,7 +389,8 @@ impl PyCostModel {
         };
         json(&serde_json::json!({
             "ir": ir, "export": export,
-            "search": {"candidates": r.candidates, "placed": r.placed, "pruned": r.pruned}
+            "search": {"candidates": r.candidates, "placed": r.placed, "pruned": r.pruned},
+            "ties": {"band": DEFAULT_TIE_BAND, "plans": ties}
         }))
         .map(Some)
     }

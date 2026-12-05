@@ -38,11 +38,18 @@ impl SplitSpace {
     }
 }
 
+/// Paired-error band within which two plans' predictions are a tie (`cost-model.md` §12):
+/// 10% until the paired error is measured.
+pub const DEFAULT_TIE_BAND: f64 = 0.10;
+
 /// Best plan plus search statistics.
 #[derive(Clone, Debug)]
 pub struct SearchResult {
     /// Best feasible placed plan, if any.
     pub best: Option<Placed>,
+    /// Other feasible plans within the tie band of the best (`tpot ≤ best·(1 + band)`), best
+    /// first. Differences inside the band count as no difference (P17).
+    pub ties: Vec<Placed>,
     /// Candidate splits.
     pub candidates: usize,
     /// Splits placed with the MILP.
@@ -237,6 +244,23 @@ impl CostModel<'_> {
         mode: Mode,
         prune: bool,
     ) -> Result<SearchResult, CostError> {
+        self.search_with_ties(base, state, space, mode, prune, 0.0)
+    }
+
+    /// As [`CostModel::search`], also returning every plan within `tie_band` of the best.
+    /// Pruning compares bounds with `best·(1 + tie_band)`, so tied splits are not skipped.
+    ///
+    /// # Errors
+    /// If the solver fails.
+    pub fn search_with_ties(
+        &self,
+        base: &Plan,
+        state: &State,
+        space: &SplitSpace,
+        mode: Mode,
+        prune: bool,
+        tie_band: f64,
+    ) -> Result<SearchResult, CostError> {
         let cands = candidates(self.model, base, space, state.batch());
         let mut scored: Vec<(f64, usize, Plan)> = Vec::with_capacity(cands.len());
         for (i, p) in cands.into_iter().enumerate() {
@@ -249,9 +273,10 @@ impl CostModel<'_> {
         let n = scored.len();
         scored.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         let (mut best, mut placed, mut pruned): (Option<Placed>, usize, usize) = (None, 0, 0);
+        let mut feasible: Vec<Placed> = Vec::new();
         for (bound, _, plan) in scored {
             if let (true, Some(b)) = (prune, &best) {
-                let inc = b.step.tpot * (1.0 - 1e-9);
+                let inc = b.step.tpot * (1.0 + tie_band) * (1.0 - 1e-9);
                 if bound >= inc {
                     pruned += 1;
                     continue;
@@ -270,15 +295,29 @@ impl CostModel<'_> {
                 Err(e) => return Err(e),
             };
             placed += 1;
-            if let Some(r) = r
-                && r.step.feasible
-                && best.as_ref().is_none_or(|b| r.step.tpot < b.step.tpot)
-            {
-                best = Some(r);
+            let Some(r) = r.filter(|r| r.step.feasible) else {
+                continue;
+            };
+            if best.as_ref().is_none_or(|b| r.step.tpot < b.step.tpot) {
+                if let Some(old) = best.replace(r) {
+                    feasible.push(old);
+                }
+            } else if tie_band > 0.0 {
+                feasible.push(r);
             }
+        }
+        let mut ties = Vec::new();
+        if let Some(b) = &best {
+            let limit = b.step.tpot * (1.0 + tie_band);
+            ties = feasible
+                .into_iter()
+                .filter(|p| p.step.tpot <= limit)
+                .collect();
+            ties.sort_by(|a, b| a.step.tpot.total_cmp(&b.step.tpot));
         }
         Ok(SearchResult {
             best,
+            ties,
             candidates: n,
             placed,
             pruned,

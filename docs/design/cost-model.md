@@ -218,4 +218,8 @@ The NumPy reference (`python/lamport/reference/costmodel.py`) settles these poin
   - Throughput counts only real requests. Host time is charged at the padded batch (conservative).
   - `padding_waste` is the padded share of token positions.
   - Prefill chunks are not bucketed in v0.1.
-- **Not yet implemented:** move windows (§4, used by HAL moves in the simulator), restore vs recompute (§7), and paired-error ties (§12). Bounds (§8, §10) and a trace simulator exist in the reference and the experiment.
+- **Ties (§12), as implemented:**
+  - `lamport plan` returns every plan whose prediction is within the paired-error band (10% until measured) of the best.
+  - Pruning compares bounds with `best·(1 + band)` so tied splits aren't skipped.
+  - The CLI reports ties as no difference.
+- **Not yet implemented:** move windows (§4, used by HAL moves in the simulator) and restore vs recompute (§7). Bounds (§8, §10) and a trace simulator exist in the reference and the experiment.

@@ -193,7 +193,7 @@ Requested after Phase 1. Run at commit `2cd918a`; data in `results/headroom/dens
 | Corsair, SN40L-16; Fractile-like (conversation) | | Mooncake | — | B3 can't meet the rule at any load |
 | SN40L-16 | Llama-70B | Azure code | — | B3 can't meet the rule at any load |
 
-**Every valid row is 1.00–1.06×** (Mooncake rows below). By the §8 rule (Q3-HAL ≥ 15% to build L2), Q3-HAL fails.**
+**Every valid row is 1.00–1.06× (Mooncake rows below). By the §8 rule (Q3-HAL ≥ 15% to build L2), Q3-HAL fails.**
 - The 16–21% Corsair gain in the first run was an artefact: it measured saturated throughput, with static TTFT medians of 10–55 s. At loads where the queue is stable, dynamic re-planning adds 0–3%.
 - At a stable load the batch rarely grows enough for a different weight/KV split to pay, and moves cost bandwidth the decode needs.
 - Fractile-like: 32 GB stacked DRAM holds weights and KV, so there is nothing to manage.

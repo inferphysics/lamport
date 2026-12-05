@@ -143,7 +143,7 @@ flowchart LR
 
 ## Status and limits
 
-**v0.1.0.** Lamport is a planner, not a runtime: plans are applied as launch settings.
+**v0.2.0.** Lamport is a planner, not a runtime: plans are applied as launch settings (`lamport serve`) and checked on your hardware (`lamport bench`).
 
 - **Predictions are uncalibrated.** Use them to rank options, not as promises of absolute speed. GPU trust checks against published numbers are −20% (Llama-3.1-8B), −36% (70B) and −31% (Qwen3 MoE); [calibration](docs/design/machine-file.md) on your hardware closes that gap.
 - **Not modelled yet:** p50/p99 TTFT under load (needs a trace simulator), and memory budgets on vendor compilers. No vendor documents such a control yet, so budgets are advisory in the export.

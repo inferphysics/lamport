@@ -4,6 +4,7 @@
 //! exchanges JSON, never per-element calls (engineering principles §2).
 
 use lamport_core::cost::placement::Mode;
+use lamport_core::cost::search::SplitSpace;
 use lamport_core::cost::{Calib, CostModel, Inventory, Plan, State};
 use lamport_core::machine::{self, Machine};
 use lamport_core::model::ModelSpec;
@@ -157,6 +158,45 @@ impl PyCostModel {
                 }))
             })
             .transpose()
+    }
+
+    /// Search the split space of `devices` for the lowest-TPOT plan with optimal placement.
+    /// Returns JSON `{"best": {"plan","step","objective_s"} | null, "candidates", "placed",
+    /// "pruned"}`.
+    #[pyo3(signature = (base_plan_json, state_json, devices, groups = vec![1], mode = "hal", prune = true))]
+    fn search(
+        &self,
+        base_plan_json: &str,
+        state_json: &str,
+        devices: u32,
+        groups: Vec<u32>,
+        mode: &str,
+        prune: bool,
+    ) -> PyResult<String> {
+        let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
+        let base: Plan = serde_json::from_str(base_plan_json).map_err(|e| bad(&e))?;
+        let state: State = serde_json::from_str(state_json).map_err(|e| bad(&e))?;
+        let mode = match mode {
+            "hal" => Mode::Hal,
+            "engine" => Mode::Engine,
+            other => return Err(PyValueError::new_err(format!("unknown mode {other:?}"))),
+        };
+        let space = SplitSpace {
+            groups,
+            ..SplitSpace::new(devices)
+        };
+        let cm = CostModel::new(&self.inv, &self.machine, self.calib.clone());
+        let r = cm
+            .search(&base, &state, &space, mode, prune)
+            .map_err(|e| bad(&e))?;
+        let best = r.best.map(|p| {
+            serde_json::json!({
+                "plan": p.plan, "step": p.step, "objective_s": p.objective_s
+            })
+        });
+        json(&serde_json::json!({
+            "best": best, "candidates": r.candidates, "placed": r.placed, "pruned": r.pruned
+        }))
     }
 
     /// Pipeline cycle time of one step, seconds (no JSON result: for simulators' inner loops).

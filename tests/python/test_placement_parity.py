@@ -14,6 +14,7 @@ from lamport.reference import layers
 from lamport.reference import machine as ref_machine
 from lamport.reference.costmodel import CostModel, Plan, State
 from lamport.reference.placement import solve
+from lamport.reference.search import SplitSpace, search
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -61,3 +62,34 @@ def test_rust_milp_matches_reference(
     assert rust["objective_s"] == pytest.approx(ref.objective_s, rel=2e-6)
     assert rust["step"]["tpot"] == pytest.approx(ref.step.tpot, rel=2e-6)
     assert rust["step"]["feasible"] and ref.step.feasible
+
+
+SEARCH_CASES = [
+    ("llama-3.1-70b", "h100x8-nvlink", Plan(), 8, 4096, 8, [1, 2]),
+    ("qwen3-30b-a3b", "h100x8-nvlink", Plan(), 32, 4096, 8, [1]),
+    ("llama-3.1-70b", "corsair-2card-bridged",
+     Plan(weight_format="mxint4", compute_format="mxint4", kv_format="fp8"), 8, 4096, 16,
+     [1, 2, 4]),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("model", "machine", "base", "b", "c", "devices", "groups"), SEARCH_CASES)
+def test_rust_search_matches_reference(
+    model: str, machine: str, base: Plan, b: int, c: int, devices: int, groups: list[int]
+) -> None:
+    cfg_path = ROOT / "models" / model / "config.json"
+    mach_path = ROOT / "machines" / f"{machine}.yaml"
+    cm = CostModel(
+        layers.from_config(model, json.loads(cfg_path.read_text(encoding="utf-8"))),
+        ref_machine.load(mach_path),
+    )
+    state = State(contexts=np.full(b, float(c)))
+    ref = search(cm, base, state, SplitSpace(devices, groups=tuple(groups)))
+    rc = _core.CostModel(str(cfg_path), str(mach_path))
+    pruned = json.loads(rc.search(base.to_json(), state.to_json(), devices, groups))
+    full = json.loads(rc.search(base.to_json(), state.to_json(), devices, groups, "hal", False))
+    assert ref.best is not None and pruned["best"] is not None
+    assert pruned["best"]["step"]["tpot"] == pytest.approx(ref.best.step.tpot, rel=2e-6)
+    assert full["best"]["step"]["tpot"] == pytest.approx(pruned["best"]["step"]["tpot"], rel=1e-9)
+    assert pruned["candidates"] == ref.candidates
+    assert pruned["placed"] <= full["placed"]

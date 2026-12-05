@@ -18,6 +18,7 @@ pub use inventory::{Inventory, Layer, Shard, Tensor};
 pub use machine_view::MachineView;
 pub use step::{CostModel, LayerTerms, TierMap};
 pub mod placement;
+pub mod search;
 
 /// Tier fractions for one class: tier name → fraction (sums to 1).
 pub type Fractions = BTreeMap<String, f64>;
@@ -238,4 +239,7 @@ pub enum CostError {
     /// The state is inconsistent with the model.
     #[error("state: {0}")]
     State(String),
+    /// The placement solver failed (never treated as "infeasible").
+    #[error("solver: {0}")]
+    Solver(String),
 }

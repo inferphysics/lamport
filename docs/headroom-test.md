@@ -204,3 +204,39 @@ The core that must remain:
 **2026-12-05, after the first full Q3 run (second amendment):**
 - **Capacity** also requires **p99 TTFT ≤ 5 s**, i.e. a stable queue.
 - *Why:* with a TPOT-only criterion, admission capping the decode batch let excess load queue without hurting TPOT. Capacity bisection then ran to its upper bracket, so the 50% and 90% load levels were both saturated (TTFT p50 10–55 s). That run's results are reported as saturated throughput, not as goodput at load.
+
+## 13. Q3-GPU method detail (pre-registered 2026-12-05, before any Q3-GPU result)
+
+**Question.** On GPUs, do context pools, SLO admission and Lamport's KV eviction beat a tuned single-pool baseline on traces, at the same instance count?
+
+**Common to both arms:**
+- the same instances: `N` = 4 × (1× H100 + host DRAM), each running Llama-3.1-8B BF16, with the split L-static picks in engine mode;
+- the same calibration defaults;
+- the same per-instance engine model: continuous batching, chunked prefill with a 2,048-token budget, a decode batch cap, step time from the Rust cost model;
+- **prefix caching in two tiers:** GPU blocks (512 tokens, the Mooncake hash granularity) and a CPU offload tier (host DRAM);
+  - a request's cached prefix is found by its `hash_ids`;
+  - a GPU hit skips that prefill;
+  - a CPU hit restores over PCIe at `bytes / pcie_bw` before prefill continues (cost-model §7);
+  - a miss is recomputed.
+
+**Arms:**
+
+| Arm | Routing | Admission | CPU-tier eviction | Pools |
+|---|---|---|---|---|
+| B3-GPU (baseline) | least outstanding requests | engine default (FIFO, KV capacity) | ARC (the best of vLLM's built-in policies) | one |
+| L-dynamic-GPU | rendezvous affinity on (session, first prefix block) with bounded load, then power-of-2 choices on predicted TPOT | SLO filter: reject (counted as not good) when no instance has p99 TPOT headroom | GDSF on prefix paths, `H = L + λ·S/size`, `S` from the cost model (`kv-policy.md` §2) | two context pools (split at the trace's 75th-percentile context, instances divided by load share), only if it beats one pool in the same run; otherwise one pool |
+| O-KV (bound only) | as L-dynamic | as L-dynamic | offline size-aware Belady | as L-dynamic |
+
+**Traces:** Mooncake conversation and tool-agent (they carry `hash_ids`, hence prefix reuse) and Azure 2023 conversation (no prefix data: no reuse). The first 2,000 requests each.
+
+**Load:** the §12.1 capacity rule (≥ 90% TPOT attainment **and** p99 TTFT ≤ 5 s) applied to B3-GPU; runs at 50% and 90% of that capacity.
+
+**Metrics:**
+- **goodput:** tokens/s of requests that complete with mean TPOT ≤ 50 ms **and** TTFT ≤ 5 s; rejected requests count as not good;
+- also attainment, p50/p99 TTFT and TPOT, GPU/CPU hit rates, PCIe restore bytes.
+
+**Step evaluation:** the Rust cost model through `CostModel.cycle`, already verified equal to the reference.
+
+**Decision (§8):**
+- Q3-GPU ≥ 1.3× goodput (N9 PCIe class) → keep the v0.2 GPU claims;
+- otherwise, restate GPU claims as measured.

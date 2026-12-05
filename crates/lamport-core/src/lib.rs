@@ -8,6 +8,7 @@
 pub mod cost;
 pub mod machine;
 pub mod model;
+pub mod plan;
 pub mod provenance;
 pub mod units;
 

@@ -655,6 +655,58 @@ impl<'a> CostModel<'a> {
         Ok(t_read.max(flops / (peak * self.mv.m.device.compute.efficiency.decode)))
     }
 
+    /// Bytes one device holds for one layer, per tier: `(weights, kv)`, with KV for all
+    /// in-flight groups at the busiest DP rank (as in the capacity check). O(tensors + tiers).
+    ///
+    /// # Errors
+    /// If the plan's placement is invalid.
+    ///
+    /// # Panics
+    /// Never: tiers are validated first.
+    pub fn layer_bytes(
+        &self,
+        layer: &Layer,
+        plan: &Plan,
+        state: &State,
+    ) -> Result<(TierMap, TierMap), CostError> {
+        self.validate_plan(plan)?;
+        let names: Vec<&str> = self.mv.tier_order().collect();
+        let mut w: HashMap<String, f64> = names.iter().map(|n| ((*n).to_owned(), 0.0)).collect();
+        self.layer_weight_bytes(layer, plan, &mut w);
+        let ctx = Self::rank_contexts(state, plan)
+            .iter()
+            .map(|r| r.iter().sum::<f64>())
+            .fold(0.0, f64::max);
+        #[allow(clippy::cast_precision_loss)]
+        let tokens = ctx + (state.prefill_context + state.prefill_tokens) as f64;
+        #[allow(clippy::cast_precision_loss)]
+        let kv = f64::from(plan.groups_in_flight)
+            * tokens
+            * layer.kv_elements_per_token as f64
+            * fmt_bytes(plan.kv_format)
+            * layer.kv_share(plan.tp);
+        let mut k: BTreeMap<String, f64> = names.iter().map(|n| ((*n).to_owned(), 0.0)).collect();
+        for (tier, f) in self.fractions(plan, "kv", Some(layer.index)) {
+            *k.get_mut(tier.as_str()).expect("validated tier") += kv * f;
+        }
+        Ok((w.into_iter().collect(), k))
+    }
+
+    /// The effective placement of one layer: class → tier fractions for every class present.
+    pub fn layer_placement(&self, layer: &Layer, plan: &Plan) -> BTreeMap<String, Fractions> {
+        let mut out = BTreeMap::new();
+        for t in &layer.tensors {
+            let c = class_name(t.class);
+            out.entry(c.to_owned())
+                .or_insert_with(|| self.fractions(plan, c, Some(layer.index)).clone());
+        }
+        out.insert(
+            "kv".into(),
+            self.fractions(plan, "kv", Some(layer.index)).clone(),
+        );
+        out
+    }
+
     /// Speculative / MTP drafts (§5): `k_s` sequential passes of the MTP layers plus the head.
     fn draft_time(&self, plan: &Plan, state: &State, hal: bool) -> Result<f64, CostError> {
         if state.spec_k == 0 {
@@ -780,6 +832,9 @@ impl<'a> CostModel<'a> {
         })
     }
 }
+
+/// Bytes per tier, by name.
+pub type TierMap = BTreeMap<String, f64>;
 
 /// Bytes per tier, in tier order.
 type TierBytes = Vec<(String, f64)>;

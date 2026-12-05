@@ -1,0 +1,447 @@
+{
+  "$defs": {
+    "BoundGap": {
+      "description": "A bound and the plan's gap to it.",
+      "properties": {
+        "gap": {
+          "description": "`prediction / bound`.",
+          "format": "double",
+          "type": "number"
+        },
+        "tpot_bound_s": {
+          "description": "Lower bound on TPOT, seconds.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "tpot_bound_s",
+        "gap"
+      ],
+      "type": "object"
+    },
+    "Budget": {
+      "description": "Per-tier budget of one layer group, per device.",
+      "properties": {
+        "kv_bytes": {
+          "additionalProperties": {
+            "format": "double",
+            "type": "number"
+          },
+          "description": "KV bytes per tier (all in-flight groups at the planned concurrency).",
+          "type": "object"
+        },
+        "weights_bytes": {
+          "additionalProperties": {
+            "format": "double",
+            "type": "number"
+          },
+          "description": "Weight bytes per tier.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "weights_bytes",
+        "kv_bytes"
+      ],
+      "type": "object"
+    },
+    "ExportGroup": {
+      "description": "One layer group in the export.",
+      "properties": {
+        "layers": {
+          "$ref": "#/$defs/Range",
+          "description": "Layers."
+        },
+        "per_layer": {
+          "$ref": "#/$defs/Budget",
+          "description": "Budget per device for one layer of the group."
+        },
+        "stage": {
+          "description": "Stage the group belongs to (first stage if it spans several).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "layers",
+        "stage",
+        "per_layer"
+      ],
+      "type": "object"
+    },
+    "ExportSchema": {
+      "description": "Schema tag of the vendor-neutral export.",
+      "oneOf": [
+        {
+          "const": "plan-export-v1",
+          "description": "Version 1.",
+          "type": "string"
+        }
+      ]
+    },
+    "KvTier": {
+      "description": "KV storage on one tier.",
+      "properties": {
+        "format": {
+          "$ref": "#/$defs/NumFormat",
+          "description": "KV format."
+        },
+        "page_tokens": {
+          "description": "Page size in tokens, if the tier pages KV.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tier": {
+          "description": "Tier name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tier",
+        "format"
+      ],
+      "type": "object"
+    },
+    "NumFormat": {
+      "description": "Number formats for weights, KV and compute.",
+      "oneOf": [
+        {
+          "const": "fp32",
+          "description": "IEEE float32.",
+          "type": "string"
+        },
+        {
+          "const": "tf32",
+          "description": "TensorFloat-32.",
+          "type": "string"
+        },
+        {
+          "const": "bf16",
+          "description": "bfloat16.",
+          "type": "string"
+        },
+        {
+          "const": "fp16",
+          "description": "IEEE float16.",
+          "type": "string"
+        },
+        {
+          "const": "fp8",
+          "description": "8-bit float (E4M3/E5M2).",
+          "type": "string"
+        },
+        {
+          "const": "fp4",
+          "description": "4-bit float.",
+          "type": "string"
+        },
+        {
+          "const": "int8",
+          "description": "8-bit integer.",
+          "type": "string"
+        },
+        {
+          "const": "int4",
+          "description": "4-bit integer.",
+          "type": "string"
+        },
+        {
+          "const": "mxint8",
+          "description": "Block-scaled 8-bit integer (OCP MX).",
+          "type": "string"
+        },
+        {
+          "const": "mxint4",
+          "description": "Block-scaled 4-bit integer (OCP MX).",
+          "type": "string"
+        },
+        {
+          "const": "mxfp8",
+          "description": "Block-scaled 8-bit float (OCP MX).",
+          "type": "string"
+        },
+        {
+          "const": "mxfp4",
+          "description": "Block-scaled 4-bit float (OCP MX).",
+          "type": "string"
+        },
+        {
+          "const": "nvfp4",
+          "description": "NVIDIA block-scaled 4-bit float.",
+          "type": "string"
+        }
+      ]
+    },
+    "Provenance": {
+      "description": "Where a plan came from (N13).",
+      "properties": {
+        "bound": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoundGap"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Lower bound on TPOT at the same state, seconds, and the gap to the prediction."
+        },
+        "calibration": {
+          "description": "Calibration file hash, or `uncalibrated`.",
+          "type": "string"
+        },
+        "config_sha256": {
+          "description": "SHA-256 of the model config.",
+          "type": "string"
+        },
+        "engine": {
+          "description": "Engine name and version, if planned for an engine.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lamport_version": {
+          "description": "Lamport version.",
+          "type": "string"
+        },
+        "machine": {
+          "description": "Machine name.",
+          "type": "string"
+        },
+        "machine_sha256": {
+          "description": "SHA-256 of the machine file.",
+          "type": "string"
+        },
+        "model": {
+          "description": "Model name.",
+          "type": "string"
+        },
+        "split_space": {
+          "description": "The declared split space, in words (e.g. `tp x dp x pp over 16 devices, G in {1,2,4}`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workload": {
+          "$ref": "#/$defs/Workload",
+          "description": "Workload the plan was optimised for."
+        }
+      },
+      "required": [
+        "lamport_version",
+        "machine",
+        "machine_sha256",
+        "model",
+        "config_sha256",
+        "calibration",
+        "workload"
+      ],
+      "type": "object"
+    },
+    "Range": {
+      "description": "A half-open range `[start, end)`.",
+      "properties": {
+        "end": {
+          "description": "One past the last index.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "description": "First index.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
+    "Split": {
+      "description": "The split.",
+      "properties": {
+        "dp": {
+          "description": "Attention data-parallel ranks per stage.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "expert_parallel": {
+          "description": "Expert parallel over the `tp·dp` devices of a stage.",
+          "type": "boolean"
+        },
+        "groups_in_flight": {
+          "description": "In-flight groups.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pp": {
+          "description": "Pipeline stages.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stages": {
+          "description": "Stages.",
+          "items": {
+            "$ref": "#/$defs/Stage"
+          },
+          "type": "array"
+        },
+        "tp": {
+          "description": "Tensor parallel degree.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "tp",
+        "dp",
+        "pp",
+        "expert_parallel",
+        "groups_in_flight",
+        "stages"
+      ],
+      "type": "object"
+    },
+    "Stage": {
+      "description": "One pipeline stage.",
+      "properties": {
+        "devices": {
+          "$ref": "#/$defs/Range",
+          "description": "Global device indices of the stage (TP innermost, then DP)."
+        },
+        "layers": {
+          "$ref": "#/$defs/Range",
+          "description": "Decoder layers of the stage."
+        }
+      },
+      "required": [
+        "layers",
+        "devices"
+      ],
+      "type": "object"
+    },
+    "Workload": {
+      "description": "The workload cell a plan is for.",
+      "properties": {
+        "concurrency": {
+          "description": "Concurrent requests (all groups).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mean_context": {
+          "description": "Mean context of those requests, tokens.",
+          "format": "double",
+          "type": "number"
+        },
+        "tpot_target_s": {
+          "description": "TPOT target, seconds, if any.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "concurrency",
+        "mean_context"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The vendor-neutral export (`hal.md` §7).",
+  "properties": {
+    "devices": {
+      "description": "Devices used.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "expert_tiers": {
+      "description": "Routed expert → tier, if tiered individually.",
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "groups": {
+      "description": "Per-layer-group memory budgets.",
+      "items": {
+        "$ref": "#/$defs/ExportGroup"
+      },
+      "type": "array"
+    },
+    "kv": {
+      "description": "KV format and paging per tier holding KV.",
+      "items": {
+        "$ref": "#/$defs/KvTier"
+      },
+      "type": "array"
+    },
+    "machine": {
+      "description": "Machine and device count used.",
+      "type": "string"
+    },
+    "predicted_stage_times_s": {
+      "description": "Predicted time per stage, seconds, for comparison with the vendor's own estimate.",
+      "items": {
+        "format": "double",
+        "type": "number"
+      },
+      "type": "array"
+    },
+    "provenance": {
+      "$ref": "#/$defs/Provenance",
+      "description": "Plan IR provenance, unchanged."
+    },
+    "schema": {
+      "$ref": "#/$defs/ExportSchema",
+      "description": "Always `plan-export-v1`."
+    },
+    "scratch_bytes": {
+      "additionalProperties": {
+        "format": "double",
+        "type": "number"
+      },
+      "description": "Scratch reserved per tier (bytes per device), from the calibration's reserve.",
+      "type": "object"
+    },
+    "split": {
+      "$ref": "#/$defs/Split",
+      "description": "Parallelism per level and the stages."
+    }
+  },
+  "required": [
+    "schema",
+    "machine",
+    "devices",
+    "split",
+    "groups",
+    "scratch_bytes",
+    "kv",
+    "predicted_stage_times_s",
+    "provenance"
+  ],
+  "title": "PlanExport",
+  "type": "object"
+}

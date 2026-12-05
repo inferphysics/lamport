@@ -1,0 +1,491 @@
+{
+  "$defs": {
+    "BoundGap": {
+      "description": "A bound and the plan's gap to it.",
+      "properties": {
+        "gap": {
+          "description": "`prediction / bound`.",
+          "format": "double",
+          "type": "number"
+        },
+        "tpot_bound_s": {
+          "description": "Lower bound on TPOT, seconds.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "tpot_bound_s",
+        "gap"
+      ],
+      "type": "object"
+    },
+    "Formats": {
+      "description": "Formats.",
+      "properties": {
+        "activations": {
+          "$ref": "#/$defs/NumFormat",
+          "description": "Activations."
+        },
+        "compute": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NumFormat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Compute."
+        },
+        "kv": {
+          "$ref": "#/$defs/NumFormat",
+          "description": "KV cache."
+        },
+        "weights": {
+          "$ref": "#/$defs/NumFormat",
+          "description": "Weights."
+        }
+      },
+      "required": [
+        "weights",
+        "kv",
+        "activations"
+      ],
+      "type": "object"
+    },
+    "GroupPlacement": {
+      "description": "Placement of a run of consecutive layers with identical placement.",
+      "properties": {
+        "classes": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "object"
+          },
+          "description": "Tensor class (`attn_qkv`, `mlp`, `expert`, `kv`, ...) → tier → fraction.",
+          "type": "object"
+        },
+        "layers": {
+          "$ref": "#/$defs/Range",
+          "description": "Layers."
+        }
+      },
+      "required": [
+        "layers",
+        "classes"
+      ],
+      "type": "object"
+    },
+    "NumFormat": {
+      "description": "Number formats for weights, KV and compute.",
+      "oneOf": [
+        {
+          "const": "fp32",
+          "description": "IEEE float32.",
+          "type": "string"
+        },
+        {
+          "const": "tf32",
+          "description": "TensorFloat-32.",
+          "type": "string"
+        },
+        {
+          "const": "bf16",
+          "description": "bfloat16.",
+          "type": "string"
+        },
+        {
+          "const": "fp16",
+          "description": "IEEE float16.",
+          "type": "string"
+        },
+        {
+          "const": "fp8",
+          "description": "8-bit float (E4M3/E5M2).",
+          "type": "string"
+        },
+        {
+          "const": "fp4",
+          "description": "4-bit float.",
+          "type": "string"
+        },
+        {
+          "const": "int8",
+          "description": "8-bit integer.",
+          "type": "string"
+        },
+        {
+          "const": "int4",
+          "description": "4-bit integer.",
+          "type": "string"
+        },
+        {
+          "const": "mxint8",
+          "description": "Block-scaled 8-bit integer (OCP MX).",
+          "type": "string"
+        },
+        {
+          "const": "mxint4",
+          "description": "Block-scaled 4-bit integer (OCP MX).",
+          "type": "string"
+        },
+        {
+          "const": "mxfp8",
+          "description": "Block-scaled 8-bit float (OCP MX).",
+          "type": "string"
+        },
+        {
+          "const": "mxfp4",
+          "description": "Block-scaled 4-bit float (OCP MX).",
+          "type": "string"
+        },
+        {
+          "const": "nvfp4",
+          "description": "NVIDIA block-scaled 4-bit float.",
+          "type": "string"
+        }
+      ]
+    },
+    "PlanSchema": {
+      "description": "Schema tag of the plan IR.",
+      "oneOf": [
+        {
+          "const": "plan-v1",
+          "description": "Version 1.",
+          "type": "string"
+        }
+      ]
+    },
+    "Prediction": {
+      "description": "The cost model's prediction for the plan.",
+      "properties": {
+        "cycle_s": {
+          "description": "Pipeline cycle, seconds.",
+          "format": "double",
+          "type": "number"
+        },
+        "feasible": {
+          "description": "Fits every tier.",
+          "type": "boolean"
+        },
+        "stage_times_s": {
+          "description": "Time per stage, seconds.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": "array"
+        },
+        "throughput_tok_s": {
+          "description": "Tokens per second over all groups.",
+          "format": "double",
+          "type": "number"
+        },
+        "tpot_s": {
+          "description": "Time per output token, seconds.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "tpot_s",
+        "cycle_s",
+        "throughput_tok_s",
+        "stage_times_s",
+        "feasible"
+      ],
+      "type": "object"
+    },
+    "Provenance": {
+      "description": "Where a plan came from (N13).",
+      "properties": {
+        "bound": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoundGap"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Lower bound on TPOT at the same state, seconds, and the gap to the prediction."
+        },
+        "calibration": {
+          "description": "Calibration file hash, or `uncalibrated`.",
+          "type": "string"
+        },
+        "config_sha256": {
+          "description": "SHA-256 of the model config.",
+          "type": "string"
+        },
+        "engine": {
+          "description": "Engine name and version, if planned for an engine.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lamport_version": {
+          "description": "Lamport version.",
+          "type": "string"
+        },
+        "machine": {
+          "description": "Machine name.",
+          "type": "string"
+        },
+        "machine_sha256": {
+          "description": "SHA-256 of the machine file.",
+          "type": "string"
+        },
+        "model": {
+          "description": "Model name.",
+          "type": "string"
+        },
+        "split_space": {
+          "description": "The declared split space, in words (e.g. `tp x dp x pp over 16 devices, G in {1,2,4}`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workload": {
+          "$ref": "#/$defs/Workload",
+          "description": "Workload the plan was optimised for."
+        }
+      },
+      "required": [
+        "lamport_version",
+        "machine",
+        "machine_sha256",
+        "model",
+        "config_sha256",
+        "calibration",
+        "workload"
+      ],
+      "type": "object"
+    },
+    "Range": {
+      "description": "A half-open range `[start, end)`.",
+      "properties": {
+        "end": {
+          "description": "One past the last index.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "description": "First index.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
+    "Realisation": {
+      "description": "How a target can realise a placement.",
+      "oneOf": [
+        {
+          "const": "exact",
+          "description": "Exactly as planned (HAL L1+).",
+          "type": "string"
+        },
+        {
+          "const": "layer",
+          "description": "Rounded to whole layers or named parameters (engines' offload controls).",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "Not realisable on this target (e.g. cold-expert tiering under vLLM/SGLang).",
+          "type": "string"
+        },
+        {
+          "const": "advisory",
+          "description": "Advisory only (external compilers via `lower_to`).",
+          "type": "string"
+        }
+      ]
+    },
+    "Split": {
+      "description": "The split.",
+      "properties": {
+        "dp": {
+          "description": "Attention data-parallel ranks per stage.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "expert_parallel": {
+          "description": "Expert parallel over the `tp·dp` devices of a stage.",
+          "type": "boolean"
+        },
+        "groups_in_flight": {
+          "description": "In-flight groups.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pp": {
+          "description": "Pipeline stages.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stages": {
+          "description": "Stages.",
+          "items": {
+            "$ref": "#/$defs/Stage"
+          },
+          "type": "array"
+        },
+        "tp": {
+          "description": "Tensor parallel degree.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "tp",
+        "dp",
+        "pp",
+        "expert_parallel",
+        "groups_in_flight",
+        "stages"
+      ],
+      "type": "object"
+    },
+    "Stage": {
+      "description": "One pipeline stage.",
+      "properties": {
+        "devices": {
+          "$ref": "#/$defs/Range",
+          "description": "Global device indices of the stage (TP innermost, then DP)."
+        },
+        "layers": {
+          "$ref": "#/$defs/Range",
+          "description": "Decoder layers of the stage."
+        }
+      },
+      "required": [
+        "layers",
+        "devices"
+      ],
+      "type": "object"
+    },
+    "Workload": {
+      "description": "The workload cell a plan is for.",
+      "properties": {
+        "concurrency": {
+          "description": "Concurrent requests (all groups).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mean_context": {
+          "description": "Mean context of those requests, tokens.",
+          "format": "double",
+          "type": "number"
+        },
+        "tpot_target_s": {
+          "description": "TPOT target, seconds, if any.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "concurrency",
+        "mean_context"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The plan IR.",
+  "properties": {
+    "embedding": {
+      "additionalProperties": {
+        "format": "double",
+        "type": "number"
+      },
+      "description": "Embedding tier fractions.",
+      "type": "object"
+    },
+    "expert_tiers": {
+      "description": "Routed expert → tier, if experts are tiered individually (HAL only).",
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "formats": {
+      "$ref": "#/$defs/Formats",
+      "description": "Formats."
+    },
+    "lm_head": {
+      "additionalProperties": {
+        "format": "double",
+        "type": "number"
+      },
+      "description": "LM head tier fractions.",
+      "type": "object"
+    },
+    "placement": {
+      "description": "Placement per layer group, plus the LM head and embedding.",
+      "items": {
+        "$ref": "#/$defs/GroupPlacement"
+      },
+      "type": "array"
+    },
+    "prediction": {
+      "$ref": "#/$defs/Prediction",
+      "description": "Prediction."
+    },
+    "provenance": {
+      "$ref": "#/$defs/Provenance",
+      "description": "Provenance."
+    },
+    "realisable": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Realisation"
+      },
+      "description": "How each target realises the placement.",
+      "type": "object"
+    },
+    "schema": {
+      "$ref": "#/$defs/PlanSchema",
+      "description": "Always `plan-v1`."
+    },
+    "split": {
+      "$ref": "#/$defs/Split",
+      "description": "Split; binding on every target."
+    }
+  },
+  "required": [
+    "schema",
+    "provenance",
+    "formats",
+    "split",
+    "placement",
+    "lm_head",
+    "embedding",
+    "realisable",
+    "prediction"
+  ],
+  "title": "PlanIr",
+  "type": "object"
+}

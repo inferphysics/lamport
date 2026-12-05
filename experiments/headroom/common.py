@@ -47,13 +47,30 @@ def scale_out(machine: dict[str, Any], level: dict[str, Any], name: str) -> dict
     return m
 
 
-def provenance(calib: Calib, **inputs: Any) -> dict[str, Any]:
+def _git_state() -> str:
+    """Commit (plus "+dirty" if the tree has changes), read once at import: a long run must
+    record the code it started with, not whatever HEAD is when it finishes."""
     try:
-        commit = subprocess.run(
+        head = subprocess.run(
             ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True
         ).stdout.strip()
+        dirty = subprocess.run(
+            ["git", "status", "--porcelain", "--", "python", "experiments"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
-        commit = "unknown"
+        return "unknown"
+    return head + ("+dirty" if dirty else "")
+
+
+GIT_STATE = _git_state()
+
+
+def provenance(calib: Calib, **inputs: Any) -> dict[str, Any]:
+    commit = GIT_STATE
     return {
         "lamport_version": lamport.__version__,
         "git_commit": commit,

@@ -164,3 +164,30 @@ Requested after Phase 1. Run at commit `2cd918a`; data in `results/headroom/dens
 **Bearing on the verdict:**
 - **Dense models:** the product value is *automatic split selection*. It is clearly above 30% against a fixed even split or vendor rules, and ~0% against someone who already sweeps every split with naive placement.
 - **MoE models:** placement adds value beyond that.
+
+## Q3-HAL: runtime management on memory-centric chips (§12)
+
+Run at commit `f88a97e` (Rust-backed simulator; timelines identical to the reference). 600 requests per trace. Data in `results/headroom/q3_hal.json`.
+
+| Machine | Model | Trace | Goodput gain (dynamic / static) | Load valid? |
+|---|---|---|---|---|
+| Corsair 2 cards | Llama-8B | Azure conversation | 1.16× / 1.17× | **no** (saturated) |
+| Corsair 2 cards | Llama-8B | Azure code | 1.21× / 1.20× | **no** (saturated) |
+| Corsair 2 cards | Llama-8B | Mooncake (both) | — | B3 can't reach 90% attainment at any load |
+| SN40L-16 | Llama-70B | Azure conversation | 1.00× (50%), 1.02× (90%) | yes |
+| SN40L-16 | Llama-70B | Azure code, Mooncake | — | B3 can't reach 90% attainment |
+| Fractile-like | Llama-8B | all four | 1.00× | **no** (saturated) |
+
+**The capacity definition was flawed, and most load levels aren't valid.**
+- §12.1 defined capacity as the highest rate at which ≥ 90% of requests meet the **TPOT** target. It didn't constrain queueing delay.
+- Admission caps the decode batch, so extra load waits in the queue without hurting TPOT, and the bisection ran to its upper bracket.
+- Static TTFT shows the saturation: median 10–55 s on Corsair and Fractile-like.
+- Those rows therefore compare **saturated throughput** (static vs dynamic), not goodput at 50% and 90% of capacity. Only SN40L-16 on the Azure conversation trace ran at a valid load (TTFT p50 0.2–0.3 s).
+
+**Reading what is valid:**
+- **Corsair:** dynamic re-planning raises saturated throughput by **16–21%**. This is the one case where moving weights in and out of SRAM as the batch changes pays. Moves cost 3–8 MB/s.
+- **SN40L-16 at valid load:** **0–2%**.
+- **Fractile-like:** **0%.** Its 32 GB stacked DRAM holds weights and KV, so there is nothing to manage.
+- **Median over all completed rows:** about 1.00×. **By the §8 rule (Q3-HAL ≥ 15% to build L2), Q3-HAL does not pass.** The Corsair result is the exception worth a pilot conversation, not a reason to build L2 now.
+
+**Fix before any rerun (amendment to §12.1):** capacity is the highest rate at which ≥ 90% of requests meet the TPOT target **and** p99 TTFT stays ≤ 5 s, i.e. a stable queue. Long-prompt traces such as Mooncake need a larger instance (more cards) for B3 to be servable at all.

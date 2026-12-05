@@ -240,3 +240,12 @@ The core that must remain:
 **Decision (§8):**
 - Q3-GPU ≥ 1.3× goodput (N9 PCIe class) → keep the v0.2 GPU claims;
 - otherwise, restate GPU claims as measured.
+
+### 13.1 Amendment (2026-12-05, after a smoke test of the baseline alone, before any arm comparison)
+- **TTFT SLO** is slowdown-based: a request is within its TTFT SLO if TTFT ≤ 3 × its unloaded TTFT + 0.5 s. Unloaded TTFT is the prefill of that prompt alone in 2,048-token chunks.
+- **Capacity:** ≥ 90% TPOT attainment **and** ≥ 99% within the TTFT SLO.
+- **Goodput** counts requests within both SLOs.
+- *Why:* Mooncake prompts reach ~100k tokens, so prefilling one *alone* takes seconds. A fixed "p99 TTFT ≤ 5 s" was unattainable at any load. A slowdown SLO bounds queueing delay relative to the request's own work, as SLOs scaled to request size do in the serving literature.
+- **Arrivals:** Poisson at the target rate, keeping each trace's request order and contents (as vLLM's `benchmark_serving` does).
+  - *Why:* Mooncake timestamps are quantised to seconds and bursty (the first 2,000 conversation requests have 224 distinct timestamps, up to 19 at once). Time-scaling keeps every burst intact, so load can't be set by scaling.
+  - *Consequence for Q3-HAL:* its Mooncake rows ("not servable") may be this burst artefact. Its Azure rows are unaffected (distinct timestamps).

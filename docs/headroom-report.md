@@ -208,3 +208,24 @@ Run at `experiments/headroom/checks_gpu.py`. Sources are in `research_notes/Lamp
 - C-MoE also includes prefill interference under continuous batching, which the static step excludes. Its assumed 300-token ShareGPT prompt adds uncertainty.
 - **By §3, GPU dense-TP and MoE results are marked "uncalibrated".** Nothing was tuned to pass. These are exactly the parameters the calibration kit fits (`calibrate fit`: path bandwidth, α/β per level, overheads), and the GPU validation run (2027-01-31) is now required before any GPU claim.
 - **This bears on Phase 1.** If link latency is underestimated by this much, the model overvalues wide TP. Lamport's split gains over vendor rules on Corsair and SN40L often use wide TP. See the next section.
+
+## Phase 2 (GPU), fixed cells: static planning
+Run at `85b1895` (`experiments/headroom/phase2.py`). Data in `results/headroom/phase2_*`.
+- Machines: M4 (1× H100 + host + NVMe), M5 (4× RTX 4090, PCIe), M6 (8× H100, NVLink).
+- Models: Llama-3.1-8B/70B and Qwen3-30B-A3B. BF16 throughout.
+- Every contender keeps active KV in GPU memory, because vLLM can't decode from host-resident KV. Only weights may be offloaded.
+- B0 is common vLLM practice (TP over all GPUs) and plays B1's role. L-static runs in engine mode.
+
+| Comparison | n | Median | IQR | Max |
+|---|---|---|---|---|
+| Q1: L-static vs best of B0 and B2 | 56 | **1.00×** | 1.00–1.00× | 2.16× |
+| L-static vs B0 (vLLM practice) | 56 | 1.00× | 1.00–1.35× | 2.26× |
+| Q2: B3 vs B0 | 56 | 1.00× | — | 1.46× |
+
+**Where it moves:** only Qwen3-30B-A3B on 8× H100, at **1.76× (skewed) to 2.06× (uniform) over TP=8**. Lamport picks expert-parallel / data-parallel layouts that B2's split search also finds. Everything else is 1.00×: on GPUs the weights and KV fit HBM, or the KV must stay there.
+
+**Reading.**
+- **Static placement adds nothing on GPUs,** as expected under decision 0003 (PCIe physics, KV pinned to HBM).
+- **The GPU value of static planning is choosing the split for MoE** (EP/DP vs TP=all), ~2× on 8× H100.
+- These are **uncalibrated** predictions (checks C and C-MoE fail). Collective latency in particular is underestimated, which changes the TP-vs-EP trade-off, so the 2× needs the GPU validation run.
+- Q3-GPU (pools, admission and the KV policy on traces) is the open Phase 2 question and needs the event simulator with engine scheduling rules (§10).

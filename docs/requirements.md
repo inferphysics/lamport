@@ -57,32 +57,32 @@ Lamport is not on the request path and runs nothing while the engine serves.
 |---|---|
 | P1 | MUST accept a **machine file** (`design/machine-file.md`), including `cost_kind` (layerwise / dataflow / in-memory compute), shared nodes, shape buckets, and `vendor_totals` (*move windows dropped by decision 0009: they only constrain runtime moves, which static plans don't make*) with a consistency check. [v0.1] |
 | P2 | MUST auto-generate the machine file for GPU hosts. *Implemented 2026-12-05/06: `lamport detect` (`python/lamport/detect.py`, datasheet table `gpu_specs.py`) for NVIDIA (`nvidia-smi`) and AMD Instinct (`amd-smi`, xGMI as a mesh level).* [v0.2] |
-| P3 | MUST derive the model from a Hugging Face config with state-dependent reads: MoE (touched experts across DP ranks; slowest EP device), sliding windows, sparse attention (with index reads), MLA, speculative/MTP decode. [v0.1] |
+| P3 | MUST derive the model from a Hugging Face config with state-dependent reads: MoE (touched experts across DP ranks; slowest EP device), sliding windows, sparse attention (with index reads), MLA, speculative/MTP decode. [v0.1] *Met (v0.1); sliding windows added 2026-12-06. Open: sparse attention.* |
 | P4 | MUST accept a workload (`workload-v1`, `schemas/workload-v1.json`): concurrency, prompt and output length distributions (fixed, lognormal, trace samples, or paired requests), expert skew, TPOT target. The planner uses the steady-state batch: requests weighted by output length, each at a uniform point of its decode. *Arrivals, sessions, prefix reuse, priority bands and route classes were runtime inputs, dropped by decision 0009; routing correlation stays a calibration parameter.* [v0.1] |
-| P5 | MUST take number formats as given, including the KV format per tier. [v0.1] |
+| P5 | MUST take number formats as given, including the KV format per tier. [v0.1] *Met (v0.1).* |
 
 ### Outputs
 | ID | Requirement |
 |---|---|
-| P6 | MUST predict mean TPOT, p99 inter-token latency, TTFT (p50, p99 from simulation), throughput and goodput at target, devices, $/token. [v0.1] |
-| P7 | MUST give a bottleneck breakdown and **both streaming bounds** (`X_max^overlap`, `X_max^serial`). [v0.1] |
-| P8 | MUST output plans in the plan IR, with realisability per field per target (cold-expert tiering is HAL-only). [v0.1] |
-| P9 | MUST size pools (instances per plan, prefill:decode ratio) with the simulator and a processor-sharing approximation; regret against a per-cell oracle. [v0.2] |
-| P10 | MUST include baselines: common engine practice, vendor rules, even split, best static budget. [v0.1] |
-| P11 | MUST support what-if sweeps and multi-chip comparison (pre-silicon sizing). [v0.1] |
-| P12 | MUST export plans as versioned JSON with provenance; a **vendor-neutral plan export** with per-layer-group budgets and translation notes for public chips (`hal.md` §7); plus Shardy/DTensor/engine-flag exports. [v0.1] |
+| P6 | MUST predict mean TPOT, p99 inter-token latency, TTFT (p50, p99 from simulation), throughput and goodput at target, devices, $/token. [v0.1] *Met (v0.1) except p50/p99 TTFT under load, which needs the trace simulator.* |
+| P7 | MUST give a bottleneck breakdown and **both streaming bounds** (`X_max^overlap`, `X_max^serial`). [v0.1] *Met (v0.1).* |
+| P8 | MUST output plans in the plan IR, with realisability per field per target (cold-expert tiering is HAL-only). [v0.1] *Met (v0.1).* |
+| P9 | MUST size pools (instances per plan, prefill:decode ratio) with the simulator and a processor-sharing approximation; regret against a per-cell oracle. [v0.2] *Open.* |
+| P10 | MUST include baselines: common engine practice, vendor rules, even split, best static budget. [v0.1] *Met (v0.1).* |
+| P11 | MUST support what-if sweeps and multi-chip comparison (pre-silicon sizing). [v0.1] *Met (v0.1).* |
+| P12 | MUST export plans as versioned JSON with provenance; a **vendor-neutral plan export** with per-layer-group budgets and translation notes for public chips (`hal.md` §7); plus Shardy/DTensor/engine-flag exports. [v0.1] *Met (v0.1) except the Shardy/DTensor exports.* |
 
 ### Behaviour
 | ID | Requirement |
 |---|---|
-| P13 | MUST search the declared split space (per-level TP/PP/EP/DP, DP-attention + EP, uneven PP — *a post-placement refinement, `cost-model.md` §14* —, P/D pools) with **pruning by lower bounds**: closed-form continuous placement for all candidates, MILP only for the top candidates, and memoised stage costs. The complexity is stated. [v0.1; P/D in v0.2] |
-| P14 | MUST model contention on per-device paths and shared nodes with deadline priorities. [v0.1] |
-| P15 | MUST respect capacity, rules, shape buckets and targets, and explain infeasibility. [v0.1] |
-| P16 | MUST report the gap to lower bounds defined at a stated state (`cost-model.md` §10). [v0.1] |
-| P17 | MUST treat plans within the **paired** model error as ties (10% until measured), broken by robustness, then simplicity. [v0.1] |
+| P13 | MUST search the declared split space (per-level TP/PP/EP/DP, DP-attention + EP, uneven PP — *a post-placement refinement, `cost-model.md` §14* —, P/D pools) with **pruning by lower bounds**: closed-form continuous placement for all candidates, MILP only for the top candidates, and memoised stage costs. The complexity is stated. [v0.1; P/D in v0.2] *Met (v0.1) except P/D pools.* |
+| P14 | MUST model contention on per-device paths and shared nodes with deadline priorities. [v0.1] *Met (v0.1).* |
+| P15 | MUST respect capacity, rules, shape buckets and targets, and explain infeasibility. [v0.1] *Met (v0.1).* |
+| P16 | MUST report the gap to lower bounds defined at a stated state (`cost-model.md` §10). [v0.1] *Met (v0.1).* |
+| P17 | MUST treat plans within the **paired** model error as ties (10% until measured), broken by robustness, then simplicity. [v0.1] *Met (v0.1).* |
 | P18 | MUST place MoE experts by access-weighted bytes. On GPUs: EP degree and hot-expert replication only (*implemented 2026-12-05: `redundant_experts`, EPLB-style balanced placement, mapped to vLLM/SGLang EPLB*). Cold-expert tiering only in HAL mode, with miss latency on the critical path. [v0.1 model, v0.2 runtime] |
 | P19 | MUST provide the **memory-centric cost kinds**: in-memory compute (weights in compute memory have no read cost), dataflow pipelines (stage-concurrent, with reconfiguration cost), shape-bucket padding. *Static move windows dropped by decision 0009 (no runtime moves to constrain).* [v0.1] |
-| P20 | MUST provide a **vendor calibration kit**: a measurement list and fitting tool a vendor runs privately (`machine-file.md` §5). [v0.1] |
+| P20 | MUST provide a **vendor calibration kit**: a measurement list and fitting tool a vendor runs privately (`machine-file.md` §5). [v0.1] *Met (v0.1).* |
 
 ---
 
@@ -123,7 +123,7 @@ Vendor engagement starts at L0 + sizing + the vendor-neutral export + the calibr
 
 | ID | Requirement |
 |---|---|
-| C1 | Models: dense GQA, MoE, MLA, MTP/spec decode [v0.1]; sliding window [v0.2]; hybrid SSM, LoRA, multimodal [v0.3]. |
+| C1 | Models: dense GQA, MoE, MLA, MTP/spec decode [v0.1]; sliding window [v0.2, built 2026-12-06]; hybrid SSM, LoRA, multimodal [v0.3]. |
 | C2 | Machines: Corsair (per-chiplet with totals check; 1 card, bridged pair, 4 cards), SN40L (dataflow), Fractile-like (assumed), H100/H200/B200, GH200/GB200, MI300X, 4× consumer PCIe [v0.1]. |
 | C3 | A new chip needs only a file (and a cost kind if new); a model family needs one adapter. |
 

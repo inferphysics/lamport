@@ -15,7 +15,7 @@ from lamport.reference import machine as ref_machine
 from lamport.reference.costmodel import CostModel, Plan, State
 
 ROOT = Path(__file__).resolve().parents[2]
-MODELS = ["llama-3.1-8b", "llama-3.1-70b", "qwen3-30b-a3b", "deepseek-v3"]
+MODELS = ["llama-3.1-8b", "llama-3.1-70b", "qwen3-30b-a3b", "deepseek-v3", "mistral-7b-v0.1"]
 MACHINES = sorted(p.stem for p in (ROOT / "machines").glob("*.yaml"))
 N_CASES = 150
 
@@ -110,7 +110,7 @@ def _rust(c: dict[str, Any]) -> dict[str, Any] | str:
     try:
         out: dict[str, Any] = json.loads(
             _core.step(
-                str(ROOT / "models" / c["model"] / "config.json"),
+                str(c.get("config_path") or ROOT / "models" / c["model"] / "config.json"),
                 str(ROOT / "machines" / f"{c['machine']}.yaml"),
                 json.dumps(c["plan"]),
                 json.dumps(c["state"]),
@@ -188,3 +188,39 @@ def test_redundant_experts_parity(seed: int) -> None:
         assert isinstance(ref, str) and isinstance(rust, str), (ref, rust)
         return
     _close(rust, ref, "step")
+
+
+ALTERNATING = {
+    "model_type": "qwen2", "hidden_size": 2048, "vocab_size": 32000, "num_hidden_layers": 8,
+    "num_attention_heads": 16, "num_key_value_heads": 4, "intermediate_size": 5632,
+    "sliding_window": 1024, "layer_types": ["sliding_attention", "full_attention"] * 4,
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("prefill_context", [0, 600, 1500])
+@pytest.mark.parametrize("model", ["mistral-7b-v0.1", "alternating"])
+def test_windowed_parity(tmp_path: Path, model: str, prefill_context: int) -> None:
+    """Sliding windows: contexts and prefill chunks below, across and beyond the window (all
+    three cases of the prefill integral), with mixed windowed/full layers."""
+    if model == "alternating":
+        cfg, path = ALTERNATING, tmp_path / "config.json"
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+        scale = 1.0
+    else:
+        path = ROOT / "models" / model / "config.json"
+        cfg = json.loads(path.read_text(encoding="utf-8"))
+        scale = 4.0  # window 4096 vs 1024
+    for machine, plan in [
+        ("h100x8-nvlink", {"tp": 2, "pp": 2, "groups_in_flight": 2}),
+        ("h100-host", {"default_placement": {"hbm": 0.7, "host": 0.3}}),
+    ]:
+        c = {
+            "model": model, "machine": machine, "cfg": cfg, "plan": plan, "hal": False,
+            "config_path": str(path),
+            "state": {"contexts": [x * scale for x in (100.0, 900.0, 3000.0, 20000.0)],
+                      "prefill_tokens": int(800 * scale),
+                      "prefill_context": int(prefill_context * scale)},
+        }  # fmt: skip
+        ref, rust = _reference(c), _rust(c)
+        assert not isinstance(ref, str) and not isinstance(rust, str), (ref, rust)
+        _close(rust, ref, f"{model} {machine}")

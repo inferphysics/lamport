@@ -85,6 +85,11 @@ struct HfConfig {
     v_head_dim: Option<u32>,
     topk_method: Option<String>,
     num_nextn_predict_layers: Option<u32>,
+    // Sliding-window attention
+    sliding_window: Option<u32>,
+    use_sliding_window: Option<bool>,
+    max_window_layers: Option<u32>,
+    layer_types: Option<Vec<String>>,
 }
 
 fn req(v: Option<u32>, field: &'static str) -> Result<u32, SpecError> {
@@ -117,10 +122,78 @@ fn group_layers(
                 role,
                 attention,
                 ffn,
+                window: None,
             }),
         }
     }
     groups
+}
+
+/// Each decoder layer's sliding window. `layer_types` (current HF configs) decides when present;
+/// otherwise Mistral/Mixtral window every layer by `sliding_window`, and Qwen2/Qwen3 window
+/// layers `>= max_window_layers` only when `use_sliding_window` is set (HF's own rule).
+fn windows(c: &HfConfig, mt: &str, n: u32) -> Result<Vec<Option<u32>>, SpecError> {
+    let width = || req(c.sliding_window, "sliding_window");
+    if let Some(types) = &c.layer_types {
+        if types.len() != n as usize {
+            return Err(SpecError::Field {
+                field: "layer_types",
+                message: format!("{} entries for {n} layers", types.len()),
+            });
+        }
+        return types
+            .iter()
+            .map(|t| match t.as_str() {
+                "full_attention" => Ok(None),
+                "sliding_attention" => width().map(Some),
+                other => Err(SpecError::Field {
+                    field: "layer_types",
+                    message: format!("unsupported layer type {other:?}"),
+                }),
+            })
+            .collect();
+    }
+    let all = |w: Option<u32>| vec![w; n as usize];
+    Ok(match mt {
+        "mistral" | "mixtral" => all(c.sliding_window.filter(|&w| w > 0)),
+        "qwen2" | "qwen3" | "qwen3_moe" if c.use_sliding_window == Some(true) => {
+            let (w, from) = (width()?, c.max_window_layers.unwrap_or(0));
+            (0..n).map(|i| (i >= from).then_some(w)).collect()
+        }
+        _ => all(None),
+    })
+}
+
+/// Give decoder layers their windows, splitting groups where windows differ.
+fn with_windows(groups: Vec<LayerGroup>, w: &[Option<u32>]) -> Vec<LayerGroup> {
+    let mut out: Vec<LayerGroup> = Vec::new();
+    for g in groups {
+        for i in g.start..g.end {
+            let window = if g.role == LayerRole::Decoder {
+                w[i as usize]
+            } else {
+                g.window
+            };
+            match out.last_mut() {
+                Some(p)
+                    if p.role == g.role
+                        && p.attention == g.attention
+                        && p.ffn == g.ffn
+                        && p.window == window
+                        && p.end == i =>
+                {
+                    p.end = i + 1;
+                }
+                _ => out.push(LayerGroup {
+                    start: i,
+                    end: i + 1,
+                    window,
+                    ..g
+                }),
+            }
+        }
+    }
+    out
 }
 
 /// An adapter: builds layer groups and says whether embeddings are tied by default.
@@ -296,6 +369,7 @@ impl ModelSpec {
         let common = Common::from_config(&c)?;
         let (hidden, vocab) = (common.hidden, req(c.vocab_size, "vocab_size")?);
         let (groups, tied_default) = adapter(&c, &model_type, &common)?;
+        let groups = with_windows(groups, &windows(&c, &model_type, common.n_layers)?);
 
         Ok(ModelSpec {
             name: name.to_owned(),

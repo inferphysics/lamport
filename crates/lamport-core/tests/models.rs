@@ -26,6 +26,7 @@ fn dense_and_moe_totals_are_exact() {
         ("qwen3-30b-a3b", 61_064_245_248),
         // Hermes-3 fine-tune: identical architecture to Llama-3.1-405B (Meta's repo is gated).
         ("llama-3.1-405b", 811_706_777_600),
+        ("mistral-7b-v0.1", 14_483_464_192),
     ] {
         let s = spec(name).summary();
         assert_eq!(s.total_params, total_size_bytes / 2, "{name}");
@@ -126,4 +127,65 @@ fn rejects_unsupported_and_incomplete_configs() {
         .to_string();
     assert!(err.contains("intermediate_size"), "{err}");
     assert!(ModelSpec::from_hf_config_str("x", "not json").is_err());
+}
+
+/// Sliding windows follow HF's own rules (`layer_types`; Mistral's `sliding_window`; Qwen's
+/// `use_sliding_window` + `max_window_layers`) and split layer groups where they change.
+#[test]
+fn sliding_windows() {
+    let m = spec("mistral-7b-v0.1");
+    assert_eq!(m.groups.len(), 1);
+    assert_eq!(m.groups[0].window, Some(4096));
+    assert!(
+        spec("llama-3.1-8b")
+            .groups
+            .iter()
+            .all(|g| g.window.is_none())
+    );
+    assert!(
+        spec("qwen3-30b-a3b")
+            .groups
+            .iter()
+            .all(|g| g.window.is_none())
+    );
+
+    let qwen = |extra: &str| {
+        let text = format!(
+            r#"{{"model_type": "qwen2", "hidden_size": 64, "vocab_size": 10,
+            "num_hidden_layers": 4, "num_attention_heads": 4, "intermediate_size": 128,
+            "sliding_window": 1024, "max_window_layers": 2{extra}}}"#
+        );
+        ModelSpec::from_hf_config_str("q", &text).unwrap()
+    };
+    // Qwen2.5 ships sliding_window with use_sliding_window false: no windows.
+    assert!(qwen("").groups.iter().all(|g| g.window.is_none()));
+    let on = qwen(r#", "use_sliding_window": true"#);
+    let spans: Vec<_> = on
+        .groups
+        .iter()
+        .map(|g| (g.start, g.end, g.window))
+        .collect();
+    assert_eq!(spans, [(0, 2, None), (2, 4, Some(1024))]);
+
+    let alt = qwen(
+        r#", "layer_types": ["sliding_attention", "full_attention",
+        "sliding_attention", "full_attention"]"#,
+    );
+    let w: Vec<_> = alt.groups.iter().map(|g| g.window).collect();
+    assert_eq!(w, [Some(1024), None, Some(1024), None]);
+
+    let bad = |extra: &str| {
+        let text = format!(
+            r#"{{"model_type": "llama", "hidden_size": 64, "vocab_size": 10,
+            "num_hidden_layers": 2, "num_attention_heads": 4, "intermediate_size": 128{extra}}}"#
+        );
+        ModelSpec::from_hf_config_str("b", &text)
+            .unwrap_err()
+            .to_string()
+    };
+    assert!(bad(r#", "layer_types": ["full_attention"]"#).contains("1 entries for 2"));
+    let chunked = r#", "layer_types": ["chunked_attention", "full_attention"]"#;
+    assert!(bad(chunked).contains("unsupported layer type"));
+    let no_width = r#", "layer_types": ["sliding_attention", "full_attention"]"#;
+    assert!(bad(no_width).contains("sliding_window"));
 }

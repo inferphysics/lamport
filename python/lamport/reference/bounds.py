@@ -45,6 +45,20 @@ class ModelTotals:
     active_matmul_params: int  # per token (routed experts at top_k)
     attn_flops_per_ctx_token: int  # decode, summed over layers
     moe_layers: tuple[tuple[int, int, int], ...]  # (experts, top_k, params per expert)
+    windowed: tuple[tuple[int, int, int], ...] = ()  # (kv elements, attn FLOPs, window) per
+    # sliding-window layer; the two totals above count these layers at full context
+
+    def kv_elements(self, context: float) -> float:
+        """KV elements of one request at ``context`` tokens (windowed layers capped)."""
+        return context * self.kv_elements_per_token - sum(
+            kv * max(0.0, context - w) for kv, _, w in self.windowed
+        )
+
+    def attn_flops(self, context: float) -> float:
+        """Decode attention FLOPs per query token at ``context`` (windowed layers capped)."""
+        return context * self.attn_flops_per_ctx_token - sum(
+            a * max(0.0, context - w) for _, a, w in self.windowed
+        )
 
 
 def totals(model: ModelLayers) -> ModelTotals:
@@ -54,7 +68,10 @@ def totals(model: ModelLayers) -> ModelTotals:
     dense = v * h + h  # LM head is read every step; the embedding is a lookup
     kv = active = attn = 0
     moe: list[tuple[int, int, int]] = []
+    windowed: list[tuple[int, int, int]] = []
     for layer in model.layers:
+        if layer.window is not None:
+            windowed.append((layer.kv_elements_per_token, layer.attn_flops_decode, layer.window))
         for t in layer.tensors:
             n = t.params * t.count
             weights += n
@@ -68,7 +85,7 @@ def totals(model: ModelLayers) -> ModelTotals:
             m = layer.moe
             active += m.top_k * m.params_per_expert
             moe.append((m.experts, m.top_k, m.params_per_expert))
-    return ModelTotals(weights, dense, kv, active + v * h, attn, tuple(moe))
+    return ModelTotals(weights, dense, kv, active + v * h, attn, tuple(moe), tuple(windowed))
 
 
 def _touched_expert_params(t: ModelTotals, tokens: float, rho: float) -> float:
@@ -105,7 +122,7 @@ def throughput_bound(
     wb, kvb = fmt_bytes(fmts.weight), fmt_bytes(fmts.kv)
     cap = n * sum(float(x["capacity_bytes"]) for x in mv.tiers.values())
     weight_bytes = t.weight_params * wb
-    kv_req = context * t.kv_elements_per_token * kvb
+    kv_req = t.kv_elements(context) * kvb
     b_max = math.floor((cap - weight_bytes) / kv_req) if kv_req > 0 else 0
     if b_max < 1:
         return ThroughputBound(0, context, 0.0, "capacity")
@@ -115,7 +132,7 @@ def throughput_bound(
         read = max(0.0, read - n * float(mv.tiers[mv.tier_order[0]]["capacity_bytes"]))
     read += b_max * kv_req
     bw = n * sum(float(p["read_bytes_per_s"]) for p in mv.paths.values())
-    flops = 2.0 * tokens * t.active_matmul_params + b_max * context * t.attn_flops_per_ctx_token
+    flops = 2.0 * tokens * t.active_matmul_params + b_max * t.attn_flops(context)
     t_read, t_comp = read / bw, flops / (n * mv.peak(fmts.compute))
     step = max(t_read, t_comp)
     return ThroughputBound(
@@ -156,12 +173,10 @@ def latency_bound(
     cap_dev = sum(float(mv.tiers[x]["capacity_bytes"]) for x in tiers)
     paths = {mv.tiers[x]["path"] for x in tiers}
     bw_dev = sum(float(mv.paths[p]["read_bytes_per_s"]) for p in paths)
-    kv = concurrency * context * t.kv_elements_per_token * kvb
+    kv = concurrency * t.kv_elements(context) * kvb
     tokens = concurrency * tokens_per_step
     read_w = (t.dense_read_params + _touched_expert_params(t, tokens, rho)) * wb
-    flops = (
-        2.0 * tokens * t.active_matmul_params + concurrency * context * t.attn_flops_per_ctx_token
-    )
+    flops = 2.0 * tokens * t.active_matmul_params + concurrency * t.attn_flops(context)
     alpha = min(
         (float(lvl["hop_ns"]) * 1e-9 for lvl in machine["topology"] if lvl["devices"] > 1),
         default=0.0,
@@ -217,7 +232,7 @@ def streaming_bounds(
 
 def kv_bytes_per_request(model: ModelLayers, context: float, kv_format: str) -> float:
     """KV bytes of one request at ``context`` tokens, stored once."""
-    return context * totals(model).kv_elements_per_token * fmt_bytes(kv_format)
+    return totals(model).kv_elements(context) * fmt_bytes(kv_format)
 
 
 __all__ = [

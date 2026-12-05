@@ -43,7 +43,7 @@ from lamport.reference.costmodel import (
     expected_max_normal,
     fmt_bytes,
 )
-from lamport.reference.layers import Layer
+from lamport.reference.layers import Layer, eff_tokens, stored_tokens
 
 Mode = Literal["hal", "engine"]
 CLASSES = ("weights", "expert", "kv")
@@ -86,13 +86,13 @@ def layer_terms(cm: CostModel, layer: Layer, plan: Plan, state: State) -> LayerT
     share = cm._kv_share(layer, plan)
     kvb = fmt_bytes(plan.kv_format)
     prefill = t_dev > len(ctx) * (1 + state.spec_k)
-    kv_tokens = float(np.sum(ctx)) + (state.prefill_context if prefill else 0.0)
+    kv_tokens = eff_tokens(layer, ctx) + (
+        eff_tokens(layer, [state.prefill_context]) if prefill else 0.0
+    )
     kv_read = kv_tokens * layer.kv_elements_per_token * kvb * share
     ranks = cm._rank_contexts(state, plan)
-    stored_tokens = (
-        max(float(np.sum(r)) for r in ranks) + state.prefill_context + state.prefill_tokens
-    )
-    kv_stored = plan.groups_in_flight * stored_tokens * layer.kv_elements_per_token * kvb * share
+    stored = stored_tokens(layer, ranks, state)
+    kv_stored = plan.groups_in_flight * stored * layer.kv_elements_per_token * kvb * share
     e_read = e_stored = 0.0
     if layer.moe is not None:
         moe = layer.moe

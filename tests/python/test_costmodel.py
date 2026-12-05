@@ -196,3 +196,23 @@ def test_fill_fastest_first_spills_in_order() -> None:
         lc.bottleneck.startswith("read:pcie") or lc.bottleneck.startswith("node:")
         for lc in r.layers
     )
+
+
+def test_sliding_window_caps_kv_and_attention() -> None:
+    """Mistral-7B-v0.1 (4096-token window on every layer): beyond the window, TPOT and KV stop
+    growing with context; without the window they keep growing."""
+    from lamport.reference.bounds import kv_bytes_per_request  # noqa: PLC0415
+
+    cfg = json.loads(
+        (ROOT / "models" / "mistral-7b-v0.1" / "config.json").read_text(encoding="utf-8")
+    )
+    win = layers.from_config("m", cfg)
+    full = layers.from_config("m", {k: v for k, v in cfg.items() if k != "sliding_window"})
+    assert {la.window for la in win.layers} == {4096}
+    assert {la.window for la in full.layers} == {None}
+    m = machine("h100-host")
+    t = [CostModel(x, m).step(Plan(), ctx(8, c)).tpot for x in (win, full) for c in (4096, 32768)]
+    assert t[0] == pytest.approx(t[1])  # windowed: same TPOT at 4k and 32k
+    assert t[2] == pytest.approx(t[0]) and t[3] > 1.2 * t[2]  # full attention keeps growing
+    assert kv_bytes_per_request(win, 32768, "bf16") == kv_bytes_per_request(win, 4096, "bf16")
+    assert kv_bytes_per_request(full, 32768, "bf16") == 8 * kv_bytes_per_request(full, 4096, "bf16")

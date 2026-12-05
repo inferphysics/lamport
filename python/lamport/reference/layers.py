@@ -15,8 +15,11 @@ across a tensor-parallel group of size ``tp``:
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
+
+import numpy as np
 
 from lamport.reference.model import MODEL_TYPE_ALIASES, _is_moe
 
@@ -55,6 +58,34 @@ class Layer:
     attn_flops_prefill: int
     moe: Moe | None
     mtp: bool = False
+    window: int | None = None  # sliding attention window, tokens (None = full attention)
+
+
+def eff_tokens(layer: Layer, ctx: Any) -> float:
+    """Total tokens ``layer`` stores and attends to for requests at contexts ``ctx``."""
+    c = np.asarray(ctx, dtype=float)
+    if layer.window is not None:
+        c = np.minimum(c, float(layer.window))
+    return float(np.sum(c))
+
+
+def stored_tokens(layer: Layer, ranks: Sequence[Any], state: Any) -> float:
+    """KV tokens ``layer`` stores on the busiest DP rank: its requests' (windowed) contexts
+    plus the prefill in progress."""
+    prefill = eff_tokens(layer, [state.prefill_context + state.prefill_tokens])
+    return max(eff_tokens(layer, r) for r in ranks) + prefill
+
+
+def prefill_pairs(layer: Layer, n: float, c0: float) -> float:
+    """Query-key pairs of a prefill chunk of ``n`` tokens after ``c0`` cached ones: the integral
+    of ``min(c0 + x, w)`` over ``x`` in ``[0, n]``."""
+    if layer.window is None or c0 + n <= layer.window:
+        return n * c0 + n * n / 2.0
+    w = float(layer.window)
+    if c0 >= w:
+        return n * w
+    a = w - c0
+    return a * c0 + a * a / 2.0 + (n - a) * w
 
 
 @dataclass(frozen=True)
@@ -131,21 +162,51 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[list[Tensor], Moe | Non
     return t, Moe(e, c["num_experts_per_tok"], per, 3 * h * shared)
 
 
-def _layer(c: dict[str, Any], mt: str, i: int, moe: bool, mtp: bool) -> Layer:
+def windows(c: dict[str, Any], mt: str) -> list[int | None]:
+    """Each decoder layer's sliding window, by the rule HF's own model code applies:
+    ``layer_types`` when present; else Mistral/Mixtral window every layer by ``sliding_window``,
+    and Qwen2/Qwen3 window layers ``>= max_window_layers`` only with ``use_sliding_window``."""
+    n = c["num_hidden_layers"]
+    types = c.get("layer_types")
+    if types is not None:
+        if len(types) != n:
+            raise ValueError(f"layer_types: {len(types)} entries for {n} layers")
+        out: list[int | None] = []
+        for t in types:
+            if t == "full_attention":
+                out.append(None)
+            elif t == "sliding_attention":
+                out.append(int(c["sliding_window"]))
+            else:
+                raise ValueError(f"unsupported layer type {t!r}")
+        return out
+    if mt in ("mistral", "mixtral"):
+        w = c.get("sliding_window") or None
+        return [w] * n
+    if mt in ("qwen2", "qwen3", "qwen3_moe") and c.get("use_sliding_window"):
+        first = c.get("max_window_layers") or 0
+        return [int(c["sliding_window"]) if i >= first else None for i in range(n)]
+    return [None] * n
+
+
+def _layer(
+    c: dict[str, Any], mt: str, i: int, moe: bool, mtp: bool, *, window: int | None = None
+) -> Layer:
     h = c["hidden_size"]
     at, kv, kvh, dec, pre = _attention(c, mt)
     ft, m = _ffn(c, mt, moe)
     extra = [Tensor("norm", 2 * h, "replicate")]
     if mtp:
         extra += [Tensor("norm", 3 * h, "replicate"), Tensor("mtp_proj", 2 * h * h, "replicate")]
-    return Layer(i, tuple(at + ft + extra), kv, kvh, dec, pre, m, mtp)
+    return Layer(i, tuple(at + ft + extra), kv, kvh, dec, pre, m, mtp, window)
 
 
 def from_config(name: str, c: dict[str, Any]) -> ModelLayers:
     """Build the layer inventory from a HF config dict."""
     mt = MODEL_TYPE_ALIASES.get(c["model_type"], c["model_type"])
     n = c["num_hidden_layers"]
-    layers = tuple(_layer(c, mt, i, _is_moe(c, mt, i), False) for i in range(n))
+    win = windows(c, mt)
+    layers = tuple(_layer(c, mt, i, _is_moe(c, mt, i), False, window=win[i]) for i in range(n))
     mtp = tuple(
         _layer(c, mt, n + j, True, True) for j in range(c.get("num_nextn_predict_layers") or 0)
     )

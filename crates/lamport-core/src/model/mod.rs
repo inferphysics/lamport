@@ -127,6 +127,10 @@ pub struct LayerGroup {
     pub attention: Attention,
     /// Feed-forward.
     pub ffn: Ffn,
+    /// Sliding attention window, tokens: the layer stores and attends to at most the last
+    /// `window` tokens of a request. `None` = full attention.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<u32>,
 }
 
 /// Where a spec came from (N13 provenance).

@@ -21,7 +21,15 @@ import numpy as np
 import numpy.typing as npt
 from scipy import special  # type: ignore[import-untyped]
 
-from lamport.reference.layers import Layer, ModelLayers, Tensor, shard_factor
+from lamport.reference.layers import (
+    Layer,
+    ModelLayers,
+    Tensor,
+    eff_tokens,
+    prefill_pairs,
+    shard_factor,
+    stored_tokens,
+)
 
 FloatArray = npt.NDArray[np.float64]
 
@@ -482,7 +490,9 @@ class CostModel:
             if bound and tier == compute_tier:
                 continue  # in-memory compute: resident weights have no read cost (§4)
             reads[tier] = reads.get(tier, 0.0) + sum(by_cls.values())
-        tokens = float(np.sum(ctx)) + (state.prefill_context if prefill else 0.0)
+        tokens = eff_tokens(layer, ctx) + (
+            eff_tokens(layer, [state.prefill_context]) if prefill else 0.0
+        )
         kv = tokens * layer.kv_elements_per_token * fmt_bytes(plan.kv_format)
         kv *= self._kv_share(layer, plan)
         for tier, f in self._fractions(plan, "kv", layer.index).items():
@@ -591,10 +601,10 @@ class CostModel:
                 expert_flops = 2.0 * t_dev * moe.top_k * moe.params_per_expert / plan.tp
         n_decode = len(ctx) * (1 + state.spec_k)
         prefill = state.prefill_tokens if t_dev > n_decode else 0
-        attn = float(np.sum(ctx)) * (1 + state.spec_k) * layer.attn_flops_decode
+        attn = eff_tokens(layer, ctx) * (1 + state.spec_k) * layer.attn_flops_decode
         if prefill:
             n, c0 = prefill, state.prefill_context
-            attn += (n * c0 + n * n / 2.0) * layer.attn_flops_prefill
+            attn += prefill_pairs(layer, n, c0) * layer.attn_flops_prefill
         attn /= plan.tp
         gemm = 2.0 * t_dev * mm_params + expert_flops
         dec = n_decode / max(t_dev, 1.0)
@@ -687,8 +697,6 @@ class CostModel:
             for t in mv.tier_order
         }
         ranks = self._rank_contexts(state, plan)
-        ctx_tokens = max(float(np.sum(r)) for r in ranks)
-        ctx_tokens += state.prefill_context + state.prefill_tokens
         kvb = fmt_bytes(plan.kv_format)
         emb = self.model.vocab * self.model.hidden * fmt_bytes(plan.weight_format) / plan.tp
         worst = {t: 0.0 for t in mv.tier_order}
@@ -698,7 +706,8 @@ class CostModel:
             for layer in layers:
                 for tier, b in self._layer_weight_bytes(layer, plan).items():
                     used[tier] += b
-                kv = plan.groups_in_flight * ctx_tokens * layer.kv_elements_per_token * kvb
+                kv = plan.groups_in_flight * stored_tokens(layer, ranks, state)
+                kv *= layer.kv_elements_per_token * kvb
                 kv *= self._kv_share(layer, plan)
                 for tier, f in self._fractions(plan, "kv", layer.index).items():
                     used[tier] += kv * f

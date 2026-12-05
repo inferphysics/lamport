@@ -60,9 +60,30 @@ pub struct Layer {
     pub attn_flops_prefill: u64,
     /// MoE shape, if any.
     pub moe: Option<MoeShape>,
+    /// Sliding attention window, tokens (`None` = full attention).
+    pub window: Option<u32>,
 }
 
 impl Layer {
+    /// Tokens this layer stores and attends to for a request at context `c`.
+    pub fn eff(&self, c: f64) -> f64 {
+        self.window.map_or(c, |w| c.min(f64::from(w)))
+    }
+
+    /// Query-key pairs of a prefill chunk of `n` tokens after `c0` cached ones:
+    /// `∫₀ⁿ min(c0 + x, w) dx` (`n·c0 + n²/2` without a window).
+    pub fn prefill_pairs(&self, n: f64, c0: f64) -> f64 {
+        match self.window.map(f64::from) {
+            None => n * c0 + n * n / 2.0,
+            Some(w) if c0 + n <= w => n * c0 + n * n / 2.0,
+            Some(w) if c0 >= w => n * w,
+            Some(w) => {
+                let a = w - c0;
+                a * c0 + a * a / 2.0 + (n - a) * w
+            }
+        }
+    }
+
     /// Fraction of a non-expert tensor one device of a TP group holds.
     pub fn shard_factor(&self, t: &Tensor, tp: u32) -> f64 {
         match t.shard {
@@ -271,6 +292,7 @@ impl Inventory {
                     attn_flops_decode: dec,
                     attn_flops_prefill: pre,
                     moe,
+                    window: g.window,
                 };
                 match g.role {
                     LayerRole::Decoder => layers.push(layer),

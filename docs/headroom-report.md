@@ -229,3 +229,14 @@ Run at `85b1895` (`experiments/headroom/phase2.py`). Data in `results/headroom/p
 - **The GPU value of static planning is choosing the split for MoE** (EP/DP vs TP=all), ~2× on 8× H100.
 - These are **uncalibrated** predictions (checks C and C-MoE fail). Collective latency in particular is underestimated, which changes the TP-vs-EP trade-off, so the 2× needs the GPU validation run.
 - Q3-GPU (pools, admission and the KV policy on traces) is the open Phase 2 question and needs the event simulator with engine scheduling rules (§10).
+
+## Is the split gain an artefact of optimistic link latency?
+Trust check C-70B implies collective latency ~10× higher than the machine files assume. That could make the model overvalue wide TP, which is where many split gains come from. `experiments/headroom/latency_stress.py` reruns the core comparison with every topology level's hop latency multiplied (Corsair 2 and 4 cards, SN40L-16 × Llama-8B/70B, Qwen3-30B-A3B × 32k × concurrency 1/8/32; n = 14 cells).
+
+| Hop latency | L-static vs B1 (vendor rules), median | IQR | Q1 (vs best of B1 and B2), median |
+|---|---|---|---|
+| ×1 (as assumed) | 1.92× | 1.68–2.78× | 1.09× |
+| ×5 | 1.97× | 1.68–2.98× | 1.09× |
+| ×10 | **2.33×** | 1.70–3.90× | 1.09× |
+
+**The gain over vendor rules does not shrink. It grows with latency.** The planner adapts the split (narrower TP, more pipelining, or groups in flight) while the vendor rules stay fixed and pay the latency. The central Phase 1 finding is robust to the error that check C-70B exposed.

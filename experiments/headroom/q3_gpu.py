@@ -86,12 +86,12 @@ def poisson(trace: list[Any], rate: float, seed: int = 0) -> list[Any]:
     return [dataclasses.replace(r, arrival=float(t)) for r, t in zip(trace, times, strict=True)]
 
 
-def capacity(trace: list[Any], setup: Setup) -> float:
+def capacity(trace: list[Any], setup: Setup, arm: str = "baseline") -> float:
     """§13.1: highest rate with >= 90% TPOT attainment and >= 99% of requests within the
     slowdown-based TTFT SLO (3 x unloaded TTFT + 0.5 s), on the baseline."""
 
     def ok(r: float) -> bool:
-        m = simulate(poisson(trace, r), N, setup, "baseline")
+        m = simulate(poisson(trace, r), N, setup, arm)  # type: ignore[arg-type]
         return m["tpot_attainment"] >= 0.9 and m["ttft_attainment"] >= 0.99
 
     lo, hi = 0.05, 50.0
@@ -103,7 +103,9 @@ def capacity(trace: list[Any], setup: Setup) -> float:
     return lo
 
 
-def main(quick: bool = False) -> int:
+def main(
+    quick: bool = False, arms: tuple[str, ...] = ("baseline", "lamport"), tag: str = ""
+) -> int:
     calib = Calib()
     setup = make_setup(calib)
     limit = 300 if quick else 2000
@@ -120,11 +122,28 @@ def main(quick: bool = False) -> int:
                 continue
             scaled = poisson(trace, load * cap)
             row: dict[str, Any] = {"trace": tname, "load": load, "capacity_req_s": cap}
-            for arm in ("baseline", "lamport"):
+            for arm in arms:
                 row[arm] = simulate(scaled, N, setup, arm)  # type: ignore[arg-type]
-            b, lm = row["baseline"]["goodput_tok_s"], row["lamport"]["goodput_tok_s"]
+            b, lm = row["baseline"]["goodput_tok_s"], row[arms[1]]["goodput_tok_s"]
             row["goodput_gain"] = lm / b if b else None
             rows.append(row)
+        # §13.2 (primary): sustainable capacity of each arm under the same rule, as a ratio.
+        if cap > 0:
+            cap_l = capacity(trace, setup, arms[1])
+            rows.append(
+                {
+                    "trace": tname,
+                    "metric": "capacity",
+                    "baseline_req_s": cap,
+                    f"{arms[1]}_req_s": cap_l,
+                    "capacity_ratio": cap_l / cap,
+                }
+            )
+            print(
+                f"[{time.time() - t0:5.0f}s] {tname} capacity baseline={cap:.3f}/s "
+                f"{arms[1]}={cap_l:.3f}/s ratio={cap_l / cap:.3f}",
+                flush=True,
+            )
             print(
                 f"[{time.time() - t0:5.0f}s] {tname} load={load} cap={cap:.2f}/s baseline={b:.0f} "
                 f"lamport={lm:.0f} gain={row['goodput_gain']}",
@@ -142,11 +161,13 @@ def main(quick: bool = False) -> int:
         "setup": setup_info,
         "provenance": provenance(calib, model=MODEL, machine=MACHINE, limit=limit),
     }
-    (RESULTS / ("q3_gpu_quick.json" if quick else "q3_gpu.json")).write_text(
+    (RESULTS / (("q3_gpu_quick" if quick else "q3_gpu") + tag + ".json")).write_text(
         json.dumps(out, indent=2, default=str), encoding="utf-8"
     )
     return 0
 
 
 if __name__ == "__main__":
+    if "--prefix-routing" in sys.argv:  # exploratory variant, separate results file
+        sys.exit(main("--quick" in sys.argv, ("baseline", "lamport-prefix"), "_prefix"))
     sys.exit(main(quick="--quick" in sys.argv))

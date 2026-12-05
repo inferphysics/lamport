@@ -29,7 +29,7 @@ from lamport.policies.gdsf import GDSFCache
 from lamport.reference.costmodel import Plan, State
 
 BLOCK = 512
-Arm = Literal["baseline", "lamport"]
+Arm = Literal["baseline", "lamport", "lamport-prefix"]
 
 
 @dataclass
@@ -133,7 +133,8 @@ def _rendezvous(key: Hashable, n: int) -> list[int]:
 def simulate(trace: list[Req], n: int, setup: Setup, arm: Arm, seed: int = 0) -> dict[str, Any]:
     rng = random.Random(seed)
     reqs = [dataclasses.replace(r, blocks=list(r.blocks)) for r in trace]
-    cpu_policy = (lambda c: GDSFCache(c, setup.saving)) if arm == "lamport" else ARCCache
+    lam = arm in ("lamport", "lamport-prefix")
+    cpu_policy = (lambda c: GDSFCache(c, setup.saving)) if lam else ARCCache
     insts = [
         Instance(
             i, setup.gpu_kv_blocks, LRUCache(setup.gpu_kv_blocks), cpu_policy(setup.cpu_kv_blocks)
@@ -159,9 +160,31 @@ def simulate(trace: list[Req], n: int, setup: Setup, arm: Arm, seed: int = 0) ->
             return 0.0
         return setup.cycle(State(contexts=np.array(ctx, dtype=np.float64)))
 
+    def cached_prefix(inst: Instance, r: Req) -> int:
+        n_hit = 0
+        for b in r.blocks:
+            if b in inst.gpu or b in inst.cpu:
+                n_hit += 1
+            else:
+                break
+        return n_hit
+
     def route(r: Req) -> Instance | None:
         if arm == "baseline":
             return min(insts, key=lambda x: (x.outstanding(), x.idx))
+        if arm == "lamport-prefix":
+            # Exploratory (not pre-registered): longest cached prefix among instances within the
+            # load bound, ties by load; then the SLO filter.
+            avg = sum(x.outstanding() for x in insts) / n
+            bound = 1.25 * avg + 1
+            ranked = sorted(
+                insts,
+                key=lambda x: (x.outstanding() > bound, -cached_prefix(x, r), x.outstanding()),
+            )
+            for x in ranked:
+                if predicted_tpot(x, r) <= setup.tpot_target:
+                    return x
+            return None
         avg = sum(x.outstanding() for x in insts) / n
         order = _rendezvous(r.blocks[0] if r.blocks else r.rid, n)
         cands = [insts[order[0]], insts[rng.randrange(n)]]

@@ -249,3 +249,8 @@ The core that must remain:
 - **Arrivals:** Poisson at the target rate, keeping each trace's request order and contents (as vLLM's `benchmark_serving` does).
   - *Why:* Mooncake timestamps are quantised to seconds and bursty (the first 2,000 conversation requests have 224 distinct timestamps, up to 19 at once). Time-scaling keeps every burst intact, so load can't be set by scaling.
   - *Consequence for Q3-HAL:* its Mooncake rows ("not servable") may be this burst artefact. Its Azure rows are unaffected (distinct timestamps).
+
+### 13.2 Amendment (2026-12-05, after the quick runs, before the full results)
+- **Primary metric: sustainable capacity ratio.** For each arm, the highest Poisson arrival rate at which it meets the §13.1 rule, and the ratio Lamport / baseline. The 1.3× threshold (N9) applies to this ratio.
+- *Why:* at 50% and 90% of the *baseline's* capacity the baseline already serves ~99% of requests within SLO, and goodput can't exceed the offered load. So the pre-registered goodput comparison caps any gain at ~1.01× by construction and can't test N9.
+- The 50%/90% goodput rows are still reported, as secondary.

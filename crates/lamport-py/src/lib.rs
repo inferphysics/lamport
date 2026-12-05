@@ -305,7 +305,8 @@ impl PyCostModel {
     /// `{"ir", "export"?, "launch": {engine: engine-launch-v1}, "search"}`; `None` if nothing fits.
     #[pyo3(signature = (base_plan_json, state_json, devices, groups = vec![1], mode = "hal",
                         tpot_target_s = None, with_export = false, engines = vec![],
-                        max_model_len = None, usd_per_device_hour = None))]
+                        max_model_len = None, usd_per_device_hour = None,
+                        workload_sha256 = None))]
     #[allow(clippy::too_many_arguments)]
     fn plan(
         &self,
@@ -319,6 +320,7 @@ impl PyCostModel {
         engines: Vec<String>,
         max_model_len: Option<u32>,
         usd_per_device_hour: Option<f64>,
+        workload_sha256: Option<String>,
     ) -> PyResult<Option<String>> {
         use lamport_core::plan::{PlanExport, PlanIr, Provenance, Workload};
         let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
@@ -378,6 +380,7 @@ impl PyCostModel {
                 concurrency: u32::try_from(n).unwrap_or(u32::MAX),
                 mean_context,
                 tpot_target_s,
+                file_sha256: workload_sha256,
             },
             split_space: Some(space_desc),
             bound: Some(lamport_core::plan::BoundGap {
@@ -418,6 +421,24 @@ impl PyCostModel {
             "ties": {"band": DEFAULT_TIE_BAND, "plans": ties}
         }))
         .map(Some)
+    }
+
+    /// The planner state for a `workload-v1` file and this model, as JSON
+    /// `{"state", "sha256", "tpot_target_s"}` (`workload.rs`).
+    fn workload_state(&self, path: &str) -> PyResult<String> {
+        let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
+        let loaded = lamport_core::workload::Workload::load(path).map_err(|e| bad(&e))?;
+        let moe = self
+            .inv
+            .layers
+            .iter()
+            .find_map(|l| l.moe.as_ref().map(|m| (m.experts, m.top_k)));
+        let state = loaded.workload.state(moe).map_err(|e| bad(&e))?;
+        json(&serde_json::json!({
+            "state": state,
+            "sha256": loaded.sha256,
+            "tpot_target_s": loaded.workload.tpot_target_ms.map(|t| t / 1e3),
+        }))
     }
 
     /// Analysis of one plan at one state (`analysis.rs`): bottleneck breakdown, streaming

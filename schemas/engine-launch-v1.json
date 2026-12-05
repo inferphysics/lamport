@@ -122,6 +122,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "file_sha256": {
+          "description": "SHA-256 of the workload file the state came from, if any (`workload-v1`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "mean_context": {
           "description": "Mean context of those requests, tokens.",
           "format": "double",

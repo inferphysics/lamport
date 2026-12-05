@@ -22,8 +22,9 @@ def plan(
     model: str | Path,
     machine_path: str | Path,
     *,
-    concurrency: int,
-    context: float,
+    concurrency: int | None = None,
+    context: float | None = None,
+    workload: str | Path | None = None,
     devices: int | None = None,
     weight_format: str = "bf16",
     kv_format: str = "bf16",
@@ -37,7 +38,9 @@ def plan(
     max_model_len: int | None = None,
     usd_per_device_hour: float | None = None,
 ) -> dict[str, Any] | None:
-    """Best plan for ``concurrency`` requests at ``context`` tokens; ``None`` if nothing fits.
+    """Best plan for ``concurrency`` requests at ``context`` tokens, or for a ``workload-v1``
+    file (steady-state batch contexts, expert skew, TPOT target); ``None`` if nothing fits.
+    An explicit ``tpot_target_s`` overrides the workload's.
 
     Returns ``{"ir": plan-v1, "export": plan-export-v1 | None, "search": statistics}``.
     ``calibration`` is a ``<name>.calib.yaml`` from ``lamport calibrate fit``; its hash is
@@ -53,7 +56,19 @@ def plan(
     )
     base = {"weight_format": weight_format, "kv_format": kv_format,
             "compute_format": compute_format}  # fmt: skip
-    state = {"contexts": [float(context)] * concurrency}
+    workload_sha256 = None
+    if workload is not None:
+        if concurrency is not None or context is not None:
+            raise ValueError("give a workload file or concurrency and context, not both")
+        ws = json.loads(cm.workload_state(str(workload)))
+        state = ws["state"]
+        workload_sha256 = ws["sha256"]
+        if tpot_target_s is None:
+            tpot_target_s = ws["tpot_target_s"]
+    elif concurrency is None or context is None:
+        raise ValueError("give a workload file, or both concurrency and context")
+    else:
+        state = {"contexts": [float(context)] * concurrency}
     out = cm.plan(
         json.dumps(base),
         json.dumps(state),
@@ -65,6 +80,7 @@ def plan(
         list(engines),
         max_model_len,
         usd_per_device_hour,
+        workload_sha256,
     )
     if out is None:
         return None

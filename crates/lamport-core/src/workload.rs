@@ -1,0 +1,406 @@
+//! Workload files (`workload-v1`, requirement P4): what the planner plans for.
+//!
+//! A workload gives the concurrency, prompt and output length distributions, routed-expert skew
+//! and a TPOT target. The planner needs the **decode contexts of a batch in steady state**, which
+//! are not the trace's lengths: a request occupies a batch slot for as long as it decodes, so the
+//! requests in a batch are sampled in proportion to their output length (length-biased), each at
+//! a uniformly random point of its decode. [`Workload::contexts`] computes that distribution
+//! deterministically (equal-mass bins with exact conditional moments, no random sampling) and
+//! returns `B` stratified quantiles; their mean is exact.
+//!
+//! Arrivals, sessions, prefix reuse, priorities and route classes were runtime inputs and were
+//! dropped with the runtime layer (decision 0009).
+
+use std::fs;
+use std::path::Path;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::cost::State;
+
+/// Largest workload file accepted, bytes (trace samples can be long).
+pub const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+/// Equal-mass quantiles per length distribution.
+pub const GRID: usize = 128;
+/// Positions through each decode.
+pub const POSITIONS: usize = 16;
+/// Standard normal 99th percentile.
+const Z99: f64 = 2.326_347_874_040_841;
+
+/// Errors loading or expanding a workload.
+#[derive(Debug, thiserror::Error)]
+pub enum WorkloadError {
+    /// File could not be read.
+    #[error("{path}: {source}")]
+    Io {
+        /// Path.
+        path: String,
+        /// Cause.
+        source: std::io::Error,
+    },
+    /// Parse or schema error.
+    #[error("{0}")]
+    Parse(String),
+    /// Values that parse but make no sense.
+    #[error("invalid workload: {0}")]
+    Invalid(String),
+}
+
+/// Schema tag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum WorkloadSchema {
+    /// Version 1.
+    #[serde(rename = "workload-v1")]
+    WorkloadV1,
+}
+
+/// A length distribution, tokens.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Lengths {
+    /// Every request has this length.
+    Fixed(u32),
+    /// Lognormal with this median and 99th percentile.
+    Lognormal {
+        /// Median, tokens.
+        median: f64,
+        /// 99th percentile, tokens (>= median).
+        p99: f64,
+    },
+    /// Observed lengths (e.g. from a trace); used through their quantiles.
+    Samples(Vec<u32>),
+}
+
+/// A workload (`workload-v1`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Workload {
+    /// Always `workload-v1`.
+    pub schema: WorkloadSchema,
+    /// What the workload is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Where the numbers come from (trace name and revision, or "assumed").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// Requests decoding concurrently (the batch `B` to plan for).
+    pub concurrency: u32,
+    /// Prompt lengths (with `output_tokens`; independent of each other).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_tokens: Option<Lengths>,
+    /// Output lengths.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<Lengths>,
+    /// Observed `[prompt, output]` pairs, instead of the two distributions (keeps their
+    /// correlation).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests: Option<Vec<[u32; 2]>>,
+    /// Routed-expert skew: Zipf exponent over experts (0 = uniform). Absent = uniform.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expert_skew: Option<f64>,
+    /// TPOT target, milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tpot_target_ms: Option<f64>,
+}
+
+/// A loaded workload and the SHA-256 of its file.
+#[derive(Clone, Debug)]
+pub struct LoadedWorkload {
+    /// The workload.
+    pub workload: Workload,
+    /// SHA-256 of the file bytes (provenance).
+    pub sha256: String,
+}
+
+/// Inverse standard normal CDF by bisection on `erfc` (|error| < 1e-12 in `p`).
+fn norm_ppf(p: f64) -> f64 {
+    let (mut lo, mut hi) = (-40.0_f64, 40.0_f64);
+    for _ in 0..200 {
+        let mid = f64::midpoint(lo, hi);
+        if 0.5 * libm::erfc(-mid / std::f64::consts::SQRT_2) < p {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    f64::midpoint(lo, hi)
+}
+
+impl Lengths {
+    /// Probability bins `(mass, E[x | bin], E[x^2 | bin])`: `GRID` equal-mass bins, or one bin
+    /// per sample when there are fewer samples. The exact conditional moments (closed form for
+    /// the lognormal) keep the length-biased mean context exact, however heavy the tail.
+    #[allow(clippy::cast_precision_loss)]
+    fn bins(&self) -> Vec<(f64, f64, f64)> {
+        let g = GRID as f64;
+        match self {
+            Self::Fixed(n) => {
+                let x = f64::from(*n);
+                vec![(1.0, x, x * x)]
+            }
+            Self::Lognormal { median, p99 } => {
+                let sigma = (p99 / median).ln() / Z99;
+                let cdf = |z: f64| 0.5 * libm::erfc(-z / std::f64::consts::SQRT_2);
+                let edge = |k: usize| match k {
+                    0 => f64::NEG_INFINITY,
+                    k if k == GRID => f64::INFINITY,
+                    k => norm_ppf(k as f64 / g),
+                };
+                // E[X^j; a < Z < b] = m^j exp(j^2 s^2 / 2) (Phi(b - j s) - Phi(a - j s)).
+                let partial = |j: f64, a: f64, b: f64| {
+                    median.powf(j)
+                        * (0.5 * j * j * sigma * sigma).exp()
+                        * (cdf(b - j * sigma) - cdf(a - j * sigma))
+                };
+                (0..GRID)
+                    .map(|k| {
+                        let (a, b) = (edge(k), edge(k + 1));
+                        (1.0 / g, partial(1.0, a, b) * g, partial(2.0, a, b) * g)
+                    })
+                    .collect()
+            }
+            Self::Samples(v) => {
+                let mut s: Vec<f64> = v.iter().map(|&x| f64::from(x)).collect();
+                s.sort_by(f64::total_cmp);
+                let n = s.len();
+                let bins = n.min(GRID);
+                (0..bins)
+                    .filter_map(|k| {
+                        let (a, b) = (k * n / bins, (k + 1) * n / bins);
+                        let c = &s[a..b];
+                        (!c.is_empty()).then(|| {
+                            let m = c.len() as f64;
+                            (
+                                m / n as f64,
+                                c.iter().sum::<f64>() / m,
+                                c.iter().map(|x| x * x).sum::<f64>() / m,
+                            )
+                        })
+                    })
+                    .collect()
+            }
+        }
+    }
+
+    fn validate(&self, what: &str) -> Result<(), WorkloadError> {
+        let bad = |m: String| Err(WorkloadError::Invalid(format!("{what}: {m}")));
+        match self {
+            Self::Lognormal { median, p99 } => {
+                if !(median.is_finite() && *median > 0.0 && p99.is_finite() && p99 >= median) {
+                    return bad(format!(
+                        "lognormal needs 0 < median <= p99 (got {median}, {p99})"
+                    ));
+                }
+                Ok(())
+            }
+            Self::Samples(v) if v.is_empty() => bad("samples is empty".into()),
+            Self::Fixed(_) | Self::Samples(_) => Ok(()),
+        }
+    }
+}
+
+impl Workload {
+    /// Parse and validate a workload from YAML (strict: unknown fields, tags and anchors are
+    /// rejected).
+    ///
+    /// # Errors
+    /// On a parse error or invalid values.
+    pub fn from_yaml_str(text: &str) -> Result<Self, WorkloadError> {
+        if text.len() as u64 > MAX_FILE_BYTES {
+            return Err(WorkloadError::Parse(format!(
+                "workload is larger than {MAX_FILE_BYTES} bytes"
+            )));
+        }
+        let mut budget = serde_saphyr::Budget::default();
+        budget.max_reader_input_bytes = usize::try_from(MAX_FILE_BYTES).ok();
+        budget.max_depth = 8;
+        budget.max_nodes = 4_000_000;
+        budget.max_aliases = 0;
+        budget.max_anchors = 0;
+        budget.max_documents = 1;
+        let mut options = serde_saphyr::Options::default();
+        options.budget = Some(budget);
+        options.reject_unsupported_tags = true;
+        options.reject_tagged_field_names = true;
+        options.non_finite_float_policy = serde_saphyr::options::NonFiniteFloatPolicy::Reject;
+        let w: Self = serde_saphyr::from_str_with_options(text, options)
+            .map_err(|e| WorkloadError::Parse(e.to_string()))?;
+        w.validate()?;
+        Ok(w)
+    }
+
+    /// Load a workload file.
+    ///
+    /// # Errors
+    /// On I/O, parse or validation errors.
+    pub fn load(path: impl AsRef<Path>) -> Result<LoadedWorkload, WorkloadError> {
+        let path = path.as_ref();
+        let shown = path.display().to_string();
+        let io = |source| WorkloadError::Io {
+            path: shown.clone(),
+            source,
+        };
+        if fs::metadata(path).map_err(io)?.len() > MAX_FILE_BYTES {
+            return Err(WorkloadError::Parse(format!(
+                "{shown}: larger than {MAX_FILE_BYTES} bytes"
+            )));
+        }
+        let bytes = fs::read(path).map_err(io)?;
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|e| WorkloadError::Parse(format!("{shown}: not UTF-8: {e}")))?;
+        let workload =
+            Self::from_yaml_str(text).map_err(|e| WorkloadError::Parse(format!("{shown}: {e}")))?;
+        Ok(LoadedWorkload {
+            workload,
+            sha256: hex::encode(Sha256::digest(&bytes)),
+        })
+    }
+
+    fn validate(&self) -> Result<(), WorkloadError> {
+        let bad = |m: &str| Err(WorkloadError::Invalid(m.to_owned()));
+        if self.concurrency == 0 {
+            return bad("concurrency must be >= 1");
+        }
+        match (&self.prompt_tokens, &self.output_tokens, &self.requests) {
+            (Some(p), Some(o), None) => {
+                p.validate("prompt_tokens")?;
+                o.validate("output_tokens")?;
+            }
+            (None, None, Some(r)) => {
+                if r.is_empty() {
+                    return bad("requests is empty");
+                }
+            }
+            _ => return bad("give either prompt_tokens and output_tokens, or requests"),
+        }
+        if let Some(s) = self.expert_skew
+            && !(s.is_finite() && s >= 0.0)
+        {
+            return bad("expert_skew must be >= 0");
+        }
+        if let Some(t) = self.tpot_target_ms
+            && !(t.is_finite() && t > 0.0)
+        {
+            return bad("tpot_target_ms must be > 0");
+        }
+        Ok(())
+    }
+
+    /// Request classes `(prompt, representative output, slot-time weight)`: requests occupy a
+    /// batch slot in proportion to their output length.
+    fn classes(&self) -> Vec<(f64, f64, f64)> {
+        match (&self.prompt_tokens, &self.output_tokens, &self.requests) {
+            (Some(p), Some(o), _) => {
+                let (pb, ob) = (p.bins(), o.bins());
+                let mut out = Vec::with_capacity(pb.len() * ob.len());
+                for &(pm, p1, _) in &pb {
+                    for &(om, o1, o2) in &ob {
+                        if o1 > 0.0 {
+                            out.push((p1, o2 / o1, pm * om * o1));
+                        }
+                    }
+                }
+                out
+            }
+            (_, _, Some(r)) => r
+                .iter()
+                .filter(|[_, o]| *o > 0)
+                .map(|[p, o]| (f64::from(*p), f64::from(*o), f64::from(*o)))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The `concurrency` decode contexts of a steady-state batch, sorted ascending: stratified
+    /// quantiles of `prompt + u · output`, with requests weighted by output length and `u`
+    /// uniform over the decode. Contexts are at least 1 token. O(n log n) in the grid size.
+    ///
+    /// # Errors
+    /// If every output length is zero (nothing ever decodes).
+    #[allow(clippy::cast_precision_loss)]
+    pub fn contexts(&self) -> Result<Vec<f64>, WorkloadError> {
+        let mut pts: Vec<(f64, f64)> = Vec::new();
+        for (p, o, weight) in self.classes() {
+            for m in 0..POSITIONS {
+                let u = (m as f64 + 0.5) / POSITIONS as f64;
+                pts.push(((p + u * o).max(1.0), weight));
+            }
+        }
+        if pts.is_empty() {
+            return Err(WorkloadError::Invalid(
+                "every output length is zero".to_owned(),
+            ));
+        }
+        pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let total: f64 = pts.iter().map(|x| x.1).sum();
+        let b = self.concurrency as usize;
+        let mut out = Vec::with_capacity(b);
+        let (mut acc, mut i) = (0.0, 0);
+        for k in 0..b {
+            let target = (k as f64 + 0.5) / b as f64 * total;
+            while i + 1 < pts.len() && acc + pts[i].1 < target {
+                acc += pts[i].1;
+                i += 1;
+            }
+            out.push(pts[i].0);
+        }
+        Ok(out)
+    }
+
+    /// Per-expert selection probabilities for `experts` routed experts at `top_k` per token:
+    /// Zipf weights `1 / rank^skew`, scaled to sum to `top_k` with no expert above 1 (water
+    /// filling). `None` when no skew is given (the cost model's uniform default).
+    #[must_use]
+    pub fn expert_popularity(&self, experts: u32, top_k: u32) -> Option<Vec<f64>> {
+        let skew = self.expert_skew?;
+        let w: Vec<f64> = (1..=experts)
+            .map(|r| 1.0 / f64::from(r).powf(skew))
+            .collect();
+        let k = f64::from(top_k.min(experts));
+        let mut p = vec![0.0; w.len()];
+        let mut capped = vec![false; w.len()];
+        loop {
+            let free_mass: f64 = (0..w.len()).filter(|&i| !capped[i]).map(|i| w[i]).sum();
+            let fixed = capped.iter().filter(|&&c| c).count();
+            #[allow(clippy::cast_precision_loss)]
+            let scale = (k - fixed as f64) / free_mass;
+            let mut changed = false;
+            for i in 0..w.len() {
+                if capped[i] {
+                    p[i] = 1.0;
+                } else {
+                    p[i] = w[i] * scale;
+                    if p[i] > 1.0 {
+                        capped[i] = true;
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                return Some(p);
+            }
+        }
+    }
+
+    /// The planner state for a model whose first MoE layer has `moe = (experts, top_k)`.
+    ///
+    /// # Errors
+    /// As [`Workload::contexts`].
+    pub fn state(&self, moe: Option<(u32, u32)>) -> Result<State, WorkloadError> {
+        Ok(State {
+            contexts: self.contexts()?,
+            expert_popularity: moe.and_then(|(e, k)| self.expert_popularity(e, k)),
+            ..State::default()
+        })
+    }
+
+    /// The JSON Schema of workload files.
+    pub fn json_schema() -> serde_json::Value {
+        let s = schemars::generate::SchemaSettings::draft2020_12()
+            .into_generator()
+            .into_root_schema_for::<Self>();
+        serde_json::to_value(s).unwrap_or(serde_json::Value::Null)
+    }
+}

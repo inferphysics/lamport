@@ -14,6 +14,7 @@ pub mod model;
 pub mod plan;
 pub mod provenance;
 pub mod units;
+pub mod workload;
 
 /// Crate version, recorded in every result's provenance (N13).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

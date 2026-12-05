@@ -37,6 +37,7 @@ fn provenance(sha: String) -> Provenance {
             concurrency: 8,
             mean_context: 4096.0,
             tpot_target_s: Some(0.05),
+            file_sha256: None,
         },
         split_space: None,
         bound: None,
@@ -129,6 +130,10 @@ fn schemas_are_up_to_date() {
     for (file, schema) in [
         ("schemas/plan-v1.json", PlanIr::json_schema()),
         ("schemas/plan-export-v1.json", PlanExport::json_schema()),
+        (
+            "schemas/workload-v1.json",
+            lamport_core::workload::Workload::json_schema(),
+        ),
         (
             "schemas/engine-launch-v1.json",
             lamport_core::engine::EngineLaunch::json_schema(),

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import jsonschema
 import pytest
+import yaml
 from lamport import planner
 from lamport.cli import main
 
@@ -79,3 +80,39 @@ def test_engine_mode_is_the_default_with_an_engine() -> None:
     )
     assert r is not None
     assert r["launch"]["vllm"]["args"][:2] == ["--tensor-parallel-size", "1"]
+
+
+def test_plan_from_workload_file(tmp_path: Path) -> None:
+    wl = ROOT / "workloads" / "azure-conv-2023.yaml"
+    out = tmp_path / "plan.json"
+    code = main([
+        "plan", "--model", str(ROOT / "models" / "llama-3.1-8b"),
+        "--machine", str(ROOT / "machines" / "h100-host.yaml"),
+        "--workload", str(wl), "--tpot-target-ms", "40", "-o", str(out),
+    ])  # fmt: skip
+    assert code == 0
+    ir = json.loads(out.read_text())
+    jsonschema.validate(ir, _schema("plan-v1.json"))
+    w = ir["provenance"]["workload"]
+    assert w["concurrency"] == 64
+    assert len(w["file_sha256"]) == 64
+    assert w["tpot_target_s"] == 0.04
+    # Length-biased: above the median prompt plus half the median output.
+    assert w["mean_context"] > 1020 + 129 / 2
+
+
+def test_workload_and_explicit_lengths_are_exclusive(capsys: pytest.CaptureFixture[str]) -> None:
+    code = main([
+        "plan", "--model", str(ROOT / "models" / "llama-3.1-8b"),
+        "--machine", str(ROOT / "machines" / "h100-host.yaml"),
+        "--workload", str(ROOT / "workloads" / "azure-conv-2023.yaml"), "--concurrency", "8",
+    ])  # fmt: skip
+    assert code == 2
+    assert "not both" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", ["azure-conv-2023", "azure-code-2023", "mooncake-conversation",
+                                  "mooncake-toolagent"])  # fmt: skip
+def test_shipped_workloads_validate(name: str) -> None:
+    doc = yaml.safe_load((ROOT / "workloads" / f"{name}.yaml").read_text(encoding="utf-8"))
+    jsonschema.validate(doc, _schema("workload-v1.json"))

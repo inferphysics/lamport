@@ -31,11 +31,20 @@ def _check(args: argparse.Namespace) -> int:
 
 
 def _plan(args: argparse.Namespace) -> int:
+    try:
+        return _plan_checked(args)
+    except ValueError as e:
+        print(f"lamport plan: {e}", file=sys.stderr)
+        return 2
+
+
+def _plan_checked(args: argparse.Namespace) -> int:
     result = planner.plan(
         args.model,
         args.machine,
         concurrency=args.concurrency,
         context=args.context,
+        workload=args.workload,
         devices=args.devices,
         weight_format=args.weights,
         kv_format=args.kv,
@@ -193,8 +202,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     p = sub.add_parser("plan", help="search splits and placement; write the plan IR")
     p.add_argument("--model", required=True, help="HF config.json or its directory")
     p.add_argument("--machine", required=True, help="machine file")
-    p.add_argument("--concurrency", type=int, required=True)
-    p.add_argument("--context", type=float, required=True, help="tokens per request")
+    p.add_argument("--concurrency", type=int)
+    p.add_argument("--context", type=float, help="tokens per request")
+    p.add_argument("--workload", help="workload-v1 file (instead of --concurrency and --context)")
     p.add_argument("--devices", type=int, help="devices to use (default: all)")
     p.add_argument("--weights", default="bf16", help="weight format")
     p.add_argument("--kv", default="bf16", help="KV format")

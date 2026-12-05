@@ -39,6 +39,7 @@ fn provenance(concurrency: u32) -> Provenance {
             concurrency,
             mean_context: 2048.0,
             tpot_target_s: None,
+            file_sha256: None,
         },
         split_space: None,
         bound: None,

@@ -91,6 +91,9 @@ pub struct Workload {
     /// TPOT target, seconds, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tpot_target_s: Option<f64>,
+    /// SHA-256 of the workload file the state came from, if any (`workload-v1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_sha256: Option<String>,
 }
 
 /// A bound and the plan's gap to it.

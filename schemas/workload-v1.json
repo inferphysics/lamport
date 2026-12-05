@@ -1,0 +1,172 @@
+{
+  "$defs": {
+    "Lengths": {
+      "description": "A length distribution, tokens.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Every request has this length.",
+          "properties": {
+            "fixed": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "fixed"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Lognormal with this median and 99th percentile.",
+          "properties": {
+            "lognormal": {
+              "additionalProperties": false,
+              "properties": {
+                "median": {
+                  "description": "Median, tokens.",
+                  "format": "double",
+                  "type": "number"
+                },
+                "p99": {
+                  "description": "99th percentile, tokens (>= median).",
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "median",
+                "p99"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "lognormal"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Observed lengths (e.g. from a trace); used through their quantiles.",
+          "properties": {
+            "samples": {
+              "items": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "samples"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WorkloadSchema": {
+      "description": "Schema tag.",
+      "oneOf": [
+        {
+          "const": "workload-v1",
+          "description": "Version 1.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A workload (`workload-v1`).",
+  "properties": {
+    "concurrency": {
+      "description": "Requests decoding concurrently (the batch `B` to plan for).",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "description": {
+      "description": "What the workload is.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expert_skew": {
+      "description": "Routed-expert skew: Zipf exponent over experts (0 = uniform). Absent = uniform.",
+      "format": "double",
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "output_tokens": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Lengths"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Output lengths."
+    },
+    "prompt_tokens": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Lengths"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Prompt lengths (with `output_tokens`; independent of each other)."
+    },
+    "requests": {
+      "description": "Observed `[prompt, output]` pairs, instead of the two distributions (keeps their\ncorrelation).",
+      "items": {
+        "items": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxItems": 2,
+        "minItems": 2,
+        "type": "array"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "schema": {
+      "$ref": "#/$defs/WorkloadSchema",
+      "description": "Always `workload-v1`."
+    },
+    "source": {
+      "description": "Where the numbers come from (trace name and revision, or \"assumed\").",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "tpot_target_ms": {
+      "description": "TPOT target, milliseconds.",
+      "format": "double",
+      "type": [
+        "number",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "concurrency"
+  ],
+  "title": "Workload",
+  "type": "object"
+}

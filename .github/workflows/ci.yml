@@ -55,6 +55,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo bench -p lamport-core --bench step -- --output-format bencher | tee bench.txt
+      # N2: plan search at scale (405B on 64 devices < 10 s; 1T MoE on 1,024 devices < 60 s).
+      - run: cargo bench -p lamport-core --bench search -- --output-format bencher | tee -a bench.txt
       - uses: actions/upload-artifact@v4
         with:
           name: bench-${{ github.sha }}

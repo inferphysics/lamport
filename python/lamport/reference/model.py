@@ -9,6 +9,9 @@ from collections import Counter
 from typing import Any
 
 
+MODEL_TYPE_ALIASES = {"kimi_k2": "deepseek_v3"}
+"""Model types that reuse another architecture unchanged (Kimi-K2 is DeepseekV3ForCausalLM)."""
+
 def _attention(c: dict[str, Any], mt: str) -> tuple[Counter[str], int, int]:
     """(params per layer by class, KV elements per token, attention matmul params) for one layer."""
     h = c["hidden_size"]
@@ -85,7 +88,7 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[Counter[str], int]:
 
 def summary(c: dict[str, Any]) -> dict[str, Any]:
     """Parameter and KV summary in the same shape as the Rust ``Summary``."""
-    mt = c["model_type"]
+    mt = MODEL_TYPE_ALIASES.get(c["model_type"], c["model_type"])
     h, v, n = c["hidden_size"], c["vocab_size"], c["num_hidden_layers"]
     tied = c.get("tie_word_embeddings", mt in ("qwen2", "qwen3"))
     total: Counter[str] = Counter({"embedding": v * h, "norm": h})

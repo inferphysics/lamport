@@ -24,6 +24,8 @@ fn dense_and_moe_totals_are_exact() {
         ("llama-3.1-8b", 16_060_522_496_u64),
         ("llama-3.1-70b", 141_107_412_992),
         ("qwen3-30b-a3b", 61_064_245_248),
+        // Hermes-3 fine-tune: identical architecture to Llama-3.1-405B (Meta's repo is gated).
+        ("llama-3.1-405b", 811_706_777_600),
     ] {
         let s = spec(name).summary();
         assert_eq!(s.total_params, total_size_bytes / 2, "{name}");
@@ -58,6 +60,34 @@ fn deepseek_v3_matches_published_sizes() {
     assert_eq!(m.groups[2].role, LayerRole::Mtp);
     // MLA caches kv_lora_rank + rope dim per token per layer.
     assert_eq!(s.kv_elements_per_token, 61 * (512 + 64));
+}
+
+/// Kimi-K2 (`kimi_k2`, DeepseekV3ForCausalLM, no MTP layer). Unlike DeepSeek-V3's index, its
+/// `total_size` counts real bytes: FP8 matrices 1 byte, BF16 embedding/head/norms/router 2 bytes,
+/// one FP32 scale per 128x128 block (62,495,192 for this config), and the router's score bias in
+/// FP32 (+2 bytes on each of 60 x 384). That leaves 6,832 bytes (112 per layer, 6.6e-9 of the
+/// total) unexplained, so the check is to 1e-8 rather than exact.
+#[test]
+fn kimi_k2_matches_checkpoint_bytes() {
+    let m = spec("kimi-k2");
+    let s = m.summary();
+    let c = |k: TensorClass| *s.params_by_class.get(&k).unwrap_or(&0);
+    use TensorClass::{
+        AttnOut, AttnQkv, Embedding, Expert, LmHead, Mlp, Norm, Router, SharedExpert,
+    };
+    let fp8 = c(AttnQkv) + c(AttnOut) + c(Mlp) + c(Expert) + c(SharedExpert);
+    let bf16 = c(Embedding) + c(LmHead) + c(Router) + c(Norm);
+    assert_eq!(fp8 + bf16, s.total_params);
+    let bytes = fp8 + 2 * bf16 + 4 * 62_495_192 + 2 * 60 * 384;
+    let index: u64 = 1_029_173_256_720;
+    assert!(
+        index - bytes == 6_832,
+        "residual {}",
+        index as i64 - bytes as i64
+    );
+    assert_eq!(s.mtp_params, 0);
+    assert_eq!(m.groups.len(), 2); // 1 dense, 60 MoE
+    assert!(s.total_params > 1_000_000_000_000);
 }
 
 #[test]

@@ -18,7 +18,7 @@ import math
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from lamport.reference.model import _is_moe
+from lamport.reference.model import MODEL_TYPE_ALIASES, _is_moe
 
 Shard = Literal["heads", "kv_heads", "intermediate", "replicate", "expert"]
 
@@ -143,7 +143,7 @@ def _layer(c: dict[str, Any], mt: str, i: int, moe: bool, mtp: bool) -> Layer:
 
 def from_config(name: str, c: dict[str, Any]) -> ModelLayers:
     """Build the layer inventory from a HF config dict."""
-    mt = c["model_type"]
+    mt = MODEL_TYPE_ALIASES.get(c["model_type"], c["model_type"])
     n = c["num_hidden_layers"]
     layers = tuple(_layer(c, mt, i, _is_moe(c, mt, i), False) for i in range(n))
     mtp = tuple(

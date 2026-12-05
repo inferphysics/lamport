@@ -7,7 +7,7 @@
 //! |---|---|
 //! | dense GQA | `llama`, `mistral`, `qwen2`, `qwen3` |
 //! | MoE | `qwen3_moe`, `mixtral` |
-//! | MLA + MoE + MTP | `deepseek_v2`, `deepseek_v3` |
+//! | MLA + MoE + MTP | `deepseek_v2`, `deepseek_v3`, `kimi_k2` (DeepseekV3ForCausalLM) |
 
 use std::path::Path;
 
@@ -47,7 +47,7 @@ pub enum SpecError {
 }
 
 const SUPPORTED: &str =
-    "llama, mistral, qwen2, qwen3, qwen3_moe, mixtral, deepseek_v2, deepseek_v3";
+    "llama, mistral, qwen2, qwen3, qwen3_moe, mixtral, deepseek_v2, deepseek_v3, kimi_k2";
 
 /// The subset of HF config fields the adapters read.
 #[derive(Debug, Default, Deserialize)]
@@ -290,7 +290,7 @@ impl ModelSpec {
         let adapter: Adapter = match model_type.as_str() {
             "llama" | "mistral" | "qwen2" | "qwen3" => dense_gqa,
             "qwen3_moe" | "mixtral" => moe_gqa,
-            "deepseek_v2" | "deepseek_v3" => mla_moe,
+            "deepseek_v2" | "deepseek_v3" | "kimi_k2" => mla_moe,
             _ => return Err(SpecError::Unsupported(model_type)),
         };
         let common = Common::from_config(&c)?;

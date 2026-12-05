@@ -15,6 +15,7 @@ fn w(prompt: Lengths, output: Lengths, b: u32) -> Workload {
         requests: None,
         expert_skew: None,
         tpot_target_ms: None,
+        ttft_target_ms: None,
     }
 }
 

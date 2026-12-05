@@ -161,6 +161,14 @@
         "number",
         "null"
       ]
+    },
+    "ttft_target_ms": {
+      "description": "Mean time-to-first-token target, milliseconds (prefill/decode pool sizing).",
+      "format": "double",
+      "type": [
+        "number",
+        "null"
+      ]
     }
   },
   "required": [

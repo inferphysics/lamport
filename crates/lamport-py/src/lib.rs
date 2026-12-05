@@ -429,7 +429,7 @@ impl PyCostModel {
             launch.insert(e, serde_json::to_value(l).map_err(|e| bad(&e))?);
         }
         json(&serde_json::json!({
-            "ir": ir, "export": export, "launch": launch,
+            "ir": ir, "export": export, "launch": launch, "plan": best.plan,
             "search": {"candidates": r.candidates, "placed": r.placed, "pruned": r.pruned},
             "ties": {"band": DEFAULT_TIE_BAND, "plans": ties}
         }))

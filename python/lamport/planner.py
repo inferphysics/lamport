@@ -45,7 +45,8 @@ def plan(
     file (steady-state batch contexts, expert skew, TPOT target); ``None`` if nothing fits.
     An explicit ``tpot_target_s`` overrides the workload's.
 
-    Returns ``{"ir": plan-v1, "export": plan-export-v1 | None, "search": statistics}``.
+    Returns ``{"ir": plan-v1, "export": plan-export-v1 | None, "search": statistics,
+    "plan": the cost-model plan}``.
     ``calibration`` is a ``<name>.calib.yaml`` from ``lamport calibrate fit``; its hash is
     recorded in the plan's provenance.
     """
@@ -74,6 +75,35 @@ def plan(
         raise ValueError("give a workload file, or both concurrency and context")
     else:
         state = {"contexts": [float(context)] * concurrency}
+    return search_state(
+        cm, base, state, n,
+        groups=groups, mode=mode, tpot_target_s=tpot_target_s, export=export,
+        engines=engines, max_model_len=max_model_len,
+        usd_per_device_hour=usd_per_device_hour, workload_sha256=workload_sha256,
+        redundant_per_rank=redundant_per_rank, uneven_stages=uneven_stages,
+    )  # fmt: skip
+
+
+def search_state(
+    cm: Any,
+    base: dict[str, Any],
+    state: dict[str, Any],
+    n: int,
+    *,
+    groups: Sequence[int] = (1,),
+    mode: Mode = "engine",
+    tpot_target_s: float | None = None,
+    export: bool = False,
+    engines: Sequence[str] = (),
+    max_model_len: int | None = None,
+    usd_per_device_hour: float | None = None,
+    workload_sha256: str | None = None,
+    redundant_per_rank: Sequence[int] = (0,),
+    uneven_stages: bool = True,
+) -> dict[str, Any] | None:
+    """The best plan on ``n`` devices for an explicit cost-model ``state`` (e.g. a prefill
+    chunk); ``cm`` is a ``_core.CostModel``. Same result shape as :func:`plan`, plus ``plan``
+    (the cost-model plan, for further ``cm.step`` calls)."""
     out = cm.plan(
         json.dumps(base),
         json.dumps(state),

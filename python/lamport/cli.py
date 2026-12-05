@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from lamport import __version__, _core, bench, detect, machine, planner, serve, sizing
+from lamport import __version__, _core, bench, detect, disagg, machine, planner, serve, sizing
 
 
 def _check(args: argparse.Namespace) -> int:
@@ -381,6 +381,53 @@ def _bench_dispatch(args: argparse.Namespace) -> int:
     return _bench(args)
 
 
+def _pd(args: argparse.Namespace) -> int:
+    formats: dict[str, Any] = {"weight_format": args.weights, "kv_format": args.kv}
+    if args.experts:
+        formats["expert_format"] = args.experts
+    try:
+        sizer = disagg.Sizer(
+            args.model, args.machine, args.workload,
+            ttft_target_s=args.ttft_target_ms / 1e3 if args.ttft_target_ms else None,
+            tpot_target_s=args.tpot_target_ms / 1e3 if args.tpot_target_ms else None,
+            formats=formats, chunk=args.chunk, budget=args.budget,
+            max_model_len=args.max_model_len,
+        )  # fmt: skip
+        result = sizer.run()
+    except (ValueError, bench.BenchError, OSError) as e:
+        print(f"lamport pd: {e}", file=sys.stderr)
+        return 2
+    print(disagg.report(result))
+    if args.output:
+        _write_json(args.output, result)
+        print(f"wrote {args.output}")
+    return 0
+
+
+def _add_pd_parser(sub: Any) -> None:
+    p = sub.add_parser(
+        "pd", help="size prefill and decode pools: disaggregate or colocate, and how many devices"
+    )
+    p.add_argument("--model", required=True, help="HF config.json or its directory")
+    p.add_argument("--machine", required=True, help="machine file")
+    p.add_argument("--workload", required=True, help="workload-v1 file")
+    p.add_argument("--ttft-target-ms", type=float, help="mean TTFT target (or in the workload)")
+    p.add_argument("--tpot-target-ms", type=float, help="TPOT target (or in the workload)")
+    p.add_argument("--weights", default="bf16")
+    p.add_argument("--experts", help="routed-expert weight format if different")
+    p.add_argument("--kv", default="bf16")
+    p.add_argument("--chunk", type=int, default=8192, help="prefill-instance chunk, tokens")
+    p.add_argument(
+        "--budget",
+        type=int,
+        default=2048,
+        help="colocated token budget per step (vLLM max-num-batched-tokens)",
+    )
+    p.add_argument("--max-model-len", type=int, help="drop requests longer than this")
+    p.add_argument("-o", "--output", help="write the result as JSON")
+    p.set_defaults(func=_pd)
+
+
 def _hal_conformance(args: argparse.Namespace) -> int:
     from lamport.hal import conformance  # noqa: PLC0415 - only this command needs it
 
@@ -502,6 +549,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     _add_serve_parser(sub)
     _add_detect_parser(sub)
     _add_bench_parser(sub)
+    _add_pd_parser(sub)
     p = sub.add_parser(
         "hal-conformance", help="run the HAL conformance suite against a backend (docs/hal.md)"
     )

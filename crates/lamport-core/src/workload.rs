@@ -103,6 +103,9 @@ pub struct Workload {
     /// TPOT target, milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tpot_target_ms: Option<f64>,
+    /// Mean time-to-first-token target, milliseconds (prefill/decode pool sizing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttft_target_ms: Option<f64>,
 }
 
 /// A loaded workload and the SHA-256 of its file.
@@ -284,6 +287,11 @@ impl Workload {
             && !(t.is_finite() && t > 0.0)
         {
             return bad("tpot_target_ms must be > 0");
+        }
+        if let Some(t) = self.ttft_target_ms
+            && !(t.is_finite() && t > 0.0)
+        {
+            return bad("ttft_target_ms must be > 0");
         }
         Ok(())
     }

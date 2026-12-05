@@ -1,0 +1,400 @@
+"""``lamport pd``: size prefill and decode pools on one machine (requirement P9).
+
+The question: on these ``N`` devices, for this workload and these targets, do separate prefill
+and decode instances (prefill/decode disaggregation, as vLLM, SGLang and Dynamo support) serve
+more requests per second than colocated instances with chunked prefill, and with how many
+devices on each side?
+
+Everything is costed with Lamport's own model; the queueing is analytic, not simulated:
+
+* **Decode instance** (``d`` devices): the planner's best plan for a batch of ``b`` of the
+  workload's steady-state contexts, for ``b`` = the workload's concurrency ``B``, ``B/2``,
+  ``B/4``, ... (a smaller batch may be the one that fits or meets TPOT). It completes
+  ``b / (TPOT · E[output])`` requests per second; the best ``b`` is kept.
+* **Prefill instance** (``p`` devices): the plan that minimises one prefill chunk's step. A
+  prompt of ``L`` tokens takes ``S(L)``, the sum of its chunk steps (from the cost model, at
+  equal-mass quantiles of the workload's prompt lengths). Requests arrive as a Poisson stream
+  split evenly over prefill instances, each an M/G/1 queue: mean TTFT
+  ``= E[S] + rho·E[S²] / (2·E[S]·(1 - rho)) + KV transfer``. The largest utilisation ``rho`` meeting
+  the TTFT target follows in closed form.
+* **KV transfer**: the prompt's KV crosses from the prefill to the decode instance over the
+  slowest link that spans the machine, in parallel over ``min(p, d)`` devices; not overlapped
+  with prefill (conservative).
+* **Colocated** (``d`` devices, ``N/d`` instances, batch ``b`` as above), queued the same way:
+  chunked prefill is a server whose service time ``S_c(L)`` is the sum of the mixed steps that
+  carry the prompt in chunks of the engine's token budget beside the ``b`` decodes. At prefill
+  utilisation ``rho`` a share ``rho`` of time runs mixed steps (``T_mix``, mean over chunks) and the
+  rest pure decode steps (``T_dec``), so TPOT ``= 1 / (rho/T_mix + (1 - rho)/T_dec)``; TTFT
+  has the M/G/1 wait above; and the batch must hold ``lambda·E[output]·TPOT`` requests (Little's
+  law). All three tighten as ``rho`` grows; the largest feasible ``rho`` (bisection) gives
+  ``lambda = rho / E[S_c]``.
+
+Pool sizes are searched over every ``(prefill instances x p, decode instances x d)`` that fits.
+The answer is "disaggregate" only when it beats the best colocated layout by more than the
+model's tie band (10%).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+from lamport import _core, bench, machine, planner
+
+TIE_BAND = 0.10
+QUANTILES = 64
+
+
+@dataclass(frozen=True)
+class Lengths:
+    """Prompt lengths at equal-mass quantiles, and mean prompt and output lengths."""
+
+    prompts: list[float]
+    prompt_mean: float
+    output_mean: float
+
+
+def lengths(workload: str | Path, max_model_len: int | None, seed: int = 0) -> Lengths:
+    """Seeded draws from the workload (the same sampler ``lamport bench`` uses)."""
+    reqs, _ = bench.requests_from(8192, seed, workload=workload, max_model_len=max_model_len)
+    ps = sorted(float(r.prompt_tokens) for r in reqs)
+    k = len(ps) // QUANTILES
+    grid = [sum(ps[i * k : (i + 1) * k]) / k for i in range(QUANTILES)]
+    return Lengths(grid, sum(ps) / len(ps), sum(r.output_tokens for r in reqs) / len(reqs))
+
+
+def _step(cm: Any, plan: dict[str, Any], state: dict[str, Any]) -> float:
+    r = json.loads(cm.step(json.dumps(plan), json.dumps(state)))
+    if not r["feasible"]:
+        return math.inf
+    return float(r["tpot"])
+
+
+def prefill_time(
+    cm: Any,
+    plan: dict[str, Any],
+    prompt: float,
+    chunk: int,
+    state: dict[str, Any] | None = None,
+) -> tuple[float, int]:
+    """Seconds and steps to prefill ``prompt`` tokens in chunks of ``chunk`` beside the decodes
+    of ``state`` (one token of context alone if ``None``)."""
+    base = state or {"contexts": [1.0]}
+    t, steps, done, total = 0.0, 0, 0, max(1, round(prompt))
+    while done < total:
+        n = min(chunk, total - done)
+        t += _step(cm, plan, {**base, "prefill_tokens": n, "prefill_context": done})
+        steps += 1
+        done += n
+    return t, steps
+
+
+def mg1_wait(rho: float, es: float, es2: float) -> float:
+    """Mean wait in an M/G/1 queue (Pollaczek-Khinchine) at utilisation ``rho``."""
+    return math.inf if rho >= 1 else rho * es2 / (2 * es * (1 - rho))
+
+
+@dataclass(frozen=True)
+class Pool:
+    """One instance type."""
+
+    devices: int
+    split: dict[str, Any]
+    rate: float  # requests/s one instance sustains within the targets
+    ttft_s: float | None = None
+    tpot_s: float | None = None
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class Layout:
+    """A deployment on the machine and what it sustains."""
+
+    kind: str  # colocated | disaggregated
+    requests_per_s: float
+    devices_used: int
+    instances: dict[str, int]
+    pools: dict[str, Pool]
+
+
+def _split(result: dict[str, Any]) -> dict[str, Any]:
+    s = result["ir"]["split"]
+    return {k: s[k] for k in ("tp", "dp", "pp", "expert_parallel", "groups_in_flight")}
+
+
+class Sizer:
+    """Prefill/decode sizing for one model, machine and workload."""
+
+    def __init__(
+        self,
+        model: str | Path,
+        machine_path: str | Path,
+        workload: str | Path,
+        *,
+        ttft_target_s: float | None = None,
+        tpot_target_s: float | None = None,
+        formats: dict[str, Any] | None = None,
+        chunk: int = 8192,
+        budget: int = 2048,
+        max_model_len: int | None = None,
+        mode: planner.Mode = "engine",
+    ) -> None:
+        self.model, self.machine_path, self.workload = model, machine_path, workload
+        self.cm = _core.CostModel(
+            str(planner._config_path(model)),
+            str(machine_path),
+            "{}",
+            None,
+        )
+        ws = json.loads(self.cm.workload_state(str(workload)))
+        self.state: dict[str, Any] = ws["state"]
+        text, _ = _core.load_workload(str(workload))
+        w = json.loads(text)
+        ttft = ttft_target_s or (w["ttft_target_ms"] / 1e3 if w.get("ttft_target_ms") else None)
+        if ttft is None:
+            raise ValueError(
+                "give a TTFT target (--ttft-target-ms or ttft_target_ms in the workload)"
+            )
+        self.ttft: float = float(ttft)
+        self.tpot: float | None = tpot_target_s or ws["tpot_target_s"]
+        self.base = formats or {"weight_format": "bf16", "kv_format": "bf16"}
+        self.chunk, self.budget, self.mode = chunk, budget, mode
+        self.len = lengths(workload, max_model_len)
+        self.m = machine.load(machine_path).data
+        self.n = int(self.m["device_count"])
+        _, summary = _core.model_spec(str(planner._config_path(model)))
+        kvb = {"bf16": 2.0, "fp16": 2.0, "fp8": 1.0}.get(self.base.get("kv_format", "bf16"), 2.0)
+        self.kv_bytes_per_token = float(json.loads(summary)["kv_elements_per_token"]) * kvb
+        self._decode: dict[tuple[int, int], tuple[dict[str, Any], dict[str, Any]] | None] = {}
+        self._prefill: dict[int, tuple[dict[str, Any], dict[str, Any]] | None] = {}
+
+    def sizes(self) -> list[int]:
+        return [d for d in range(1, self.n + 1) if self.n % d == 0]
+
+    def _link_bytes_per_s(self) -> float:
+        levels = [lv for lv in self.m["topology"] if lv["devices"] > 1]
+        return min((float(lv["bytes_per_s"]) for lv in levels), default=math.inf)
+
+    def batches(self) -> list[int]:
+        b, out = len(self.state["contexts"]), []
+        while b >= 1:
+            out.append(b)
+            b //= 2
+        return out
+
+    def batch_state(self, b: int) -> dict[str, Any]:
+        """``b`` of the workload's stratified steady-state contexts (every ``B/b``-th)."""
+        ctx = self.state["contexts"]
+        step = len(ctx) / b
+        return {**self.state, "contexts": [ctx[int(i * step + step / 2)] for i in range(b)]}
+
+    def decode_plan(self, d: int, b: int) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        if (d, b) not in self._decode:
+            r = planner.search_state(
+                self.cm, self.base, self.batch_state(b), d, mode=self.mode, tpot_target_s=self.tpot
+            )
+            self._decode[(d, b)] = None if r is None else (r, r["plan"])
+        return self._decode[(d, b)]
+
+    def prefill_plan(self, p: int) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        if p not in self._prefill:
+            st = {
+                "contexts": [1.0],
+                "prefill_tokens": self.chunk,
+                "prefill_context": round(self.len.prompt_mean / 2),
+            }
+            r = planner.search_state(self.cm, self.base, st, p, mode=self.mode)
+            self._prefill[p] = None if r is None else (r, r["plan"])
+        return self._prefill[p]
+
+    def decode_pool(self, d: int) -> Pool | None:
+        """The decode instance on ``d`` devices at its best batch within the TPOT target."""
+        best: Pool | None = None
+        for b in self.batches():
+            got = self.decode_plan(d, b)
+            if got is None:
+                continue
+            r, _ = got
+            tpot = float(r["ir"]["prediction"]["tpot_s"])
+            if self.tpot is not None and tpot > self.tpot:
+                continue
+            rate = b / (tpot * self.len.output_mean)
+            if best is None or rate > best.rate:
+                best = Pool(d, _split(r), rate, tpot_s=tpot, detail=f"batch {b}")
+        return best
+
+    def prefill_pool(self, p: int, d: int) -> Pool | None:
+        """A prefill instance on ``p`` devices feeding decode instances of ``d`` devices."""
+        got = self.prefill_plan(p)
+        if got is None:
+            return None
+        r, plan = got
+        s = [prefill_time(self.cm, plan, x, self.chunk)[0] for x in self.len.prompts]
+        es, es2 = sum(s) / len(s), sum(x * x for x in s) / len(s)
+        if not math.isfinite(es):
+            return None
+        xfer = (
+            self.len.prompt_mean * self.kv_bytes_per_token / (min(p, d) * self._link_bytes_per_s())
+        )
+        slack = self.ttft - es - (xfer if math.isfinite(xfer) else 0.0)
+        if slack <= 0:
+            return None
+        rho = slack / (slack + es2 / (2 * es))
+        wait = mg1_wait(rho, es, es2)
+        return Pool(
+            p,
+            _split(r),
+            rho / es,
+            ttft_s=es + wait + xfer,
+            detail=f"utilisation {rho:.2f}, mean prefill {es * 1e3:.1f} ms, "
+            f"KV transfer {xfer * 1e3:.1f} ms",
+        )
+
+    def colocated(self, d: int) -> Layout | None:
+        """``N/d`` colocated instances at their best batch and prefill load meeting both
+        targets."""
+        best: Pool | None = None
+        for b in self.batches():
+            got = self.decode_plan(d, b)
+            if got is None:
+                continue
+            r, plan = got
+            st_b = self.batch_state(b)
+            t_dec = _step(self.cm, plan, st_b)
+            room = max(1, self.budget - b)
+            runs = [prefill_time(self.cm, plan, x, room, st_b) for x in self.len.prompts]
+            s_c = [t for t, _ in runs]
+            es, es2 = sum(s_c) / len(s_c), sum(x * x for x in s_c) / len(s_c)
+            t_mix = sum(s_c) / sum(n for _, n in runs)
+            if not (math.isfinite(es) and math.isfinite(t_dec)):
+                continue
+
+            def tpot(rho: float, t_mix: float = t_mix, t_dec: float = t_dec) -> float:
+                return 1.0 / (rho / t_mix + (1 - rho) / t_dec)
+
+            def ok(rho: float, es: float = es, es2: float = es2, b: int = b) -> bool:
+                t = tpot(rho)
+                return (
+                    es + mg1_wait(rho, es, es2) <= self.ttft
+                    and (self.tpot is None or t <= self.tpot)
+                    and rho / es * self.len.output_mean * t <= b
+                )
+
+            if not ok(1e-9):
+                continue
+            lo, hi = 1e-9, 1.0 - 1e-9
+            for _ in range(60):
+                mid = (lo + hi) / 2
+                lo, hi = (mid, hi) if ok(mid) else (lo, mid)
+            rho = lo
+            rate = rho / es
+            if best is None or rate > best.rate:
+                best = Pool(
+                    d,
+                    _split(r),
+                    rate,
+                    ttft_s=es + mg1_wait(rho, es, es2),
+                    tpot_s=tpot(rho),
+                    detail=f"batch {b}, prefill utilisation {rho:.2f}, mixed step "
+                    f"{t_mix * 1e3:.1f} ms, decode step {t_dec * 1e3:.1f} ms",
+                )
+        if best is None:
+            return None
+        k = self.n // d
+        return Layout("colocated", k * best.rate, k * d, {"colocated": k}, {"colocated": best})
+
+    def disaggregated(self, p: int, d: int) -> Layout | None:
+        dec = self.decode_pool(d)
+        pre = self.prefill_pool(p, d) if dec is not None else None
+        if dec is None or pre is None:
+            return None
+        best: Layout | None = None
+        for np_ in range(1, (self.n - d) // p + 1):
+            nd = (self.n - np_ * p) // d
+            if nd < 1:
+                break
+            rate = min(np_ * pre.rate, nd * dec.rate)
+            if best is None or rate > best.requests_per_s:
+                best = Layout(
+                    "disaggregated",
+                    rate,
+                    np_ * p + nd * d,
+                    {"prefill": np_, "decode": nd},
+                    {"prefill": pre, "decode": dec},
+                )
+        return best
+
+    def run(self) -> dict[str, Any]:
+        """Best colocated and best disaggregated layouts, and the verdict."""
+        sizes = self.sizes()
+        colo = [x for d in sizes if (x := self.colocated(d)) is not None]
+        dis = [
+            x
+            for p in sizes
+            for d in sizes
+            if p + d <= self.n
+            if (x := self.disaggregated(p, d)) is not None
+        ]
+        best_c = max(colo, key=lambda x: x.requests_per_s, default=None)
+        best_d = max(dis, key=lambda x: x.requests_per_s, default=None)
+        rc = best_c.requests_per_s if best_c else 0.0
+        rd = best_d.requests_per_s if best_d else 0.0
+        if rd > rc * (1 + TIE_BAND):
+            verdict = "disaggregate"
+        elif rc > 0 or rd > 0:
+            verdict = "colocate"
+        else:
+            verdict = "neither layout meets the targets"
+        return {
+            "schema": "pd-sizing-v1",
+            "targets": {"ttft_s": self.ttft, "tpot_s": self.tpot},
+            "lengths": {"prompt_mean": self.len.prompt_mean, "output_mean": self.len.output_mean},
+            "assumptions": {
+                "prefill_chunk": self.chunk,
+                "colocated_token_budget": self.budget,
+                "tie_band": TIE_BAND,
+                "queueing": "M/G/1 per prefill instance",
+            },
+            "colocated": None if best_c is None else asdict(best_c),
+            "disaggregated": None if best_d is None else asdict(best_d),
+            "ratio": None if rc == 0 else rd / rc,
+            "verdict": verdict,
+        }
+
+
+def report(r: dict[str, Any]) -> str:
+    """Plain-text summary."""
+    out = [
+        f"targets: TTFT {r['targets']['ttft_s'] * 1e3:.0f} ms (mean), TPOT "
+        + (f"{r['targets']['tpot_s'] * 1e3:.0f} ms" if r["targets"]["tpot_s"] else "none")
+    ]
+    for kind in ("colocated", "disaggregated"):
+        lay = r[kind]
+        if lay is None:
+            out.append(f"{kind}: no layout meets the targets")
+            continue
+        inst = ", ".join(f"{n} {k}" for k, n in lay["instances"].items())
+        out.append(
+            f"{kind}: {lay['requests_per_s']:.2f} req/s on {lay['devices_used']} devices ({inst})"
+        )
+        for name, pool in lay["pools"].items():
+            s = pool["split"]
+            lat = []
+            if pool["ttft_s"] is not None:
+                lat.append(f"TTFT {pool['ttft_s'] * 1e3:.0f} ms")
+            if pool["tpot_s"] is not None:
+                lat.append(f"TPOT {pool['tpot_s'] * 1e3:.1f} ms")
+            out.append(
+                f"  {name}: {pool['devices']} devices (tp={s['tp']} dp={s['dp']} "
+                f"pp={s['pp']}), {pool['rate']:.2f} req/s each; {', '.join(lat)}; "
+                f"{pool['detail']}"
+            )
+    ratio = r["ratio"]
+    out.append(
+        f"verdict: {r['verdict']}"
+        + (f" (disaggregated / colocated = {ratio:.2f}x)" if ratio is not None else "")
+    )
+    return "\n".join(out)

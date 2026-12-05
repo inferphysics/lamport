@@ -9,18 +9,22 @@ readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.10"
 dynamic = ["version"]
-dependencies = ["numpy>=2.0", "pyyaml>=6.0.2"]
+dependencies = []
 classifiers = [
   "Programming Language :: Rust",
   "Programming Language :: Python :: 3",
   "License :: OSI Approved :: Apache Software License",
 ]
 
+[project.optional-dependencies]
+# The NumPy reference model (test oracle and experiments); the product path needs none of these.
+reference = ["numpy>=2.0", "scipy>=1.14", "pyyaml>=6.0.2"]
+
 [project.scripts]
 lamport = "lamport.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.8", "mypy>=1.13", "maturin>=1.16,<2", "jsonschema>=4.23", "types-pyyaml", "types-jsonschema"]
+dev = ["lamport[reference]", "pytest>=8", "ruff>=0.8", "mypy>=1.13", "maturin>=1.16,<2", "jsonschema>=4.23", "types-pyyaml", "types-jsonschema"]
 
 [tool.maturin]
 python-source = "python"

@@ -196,3 +196,20 @@ Every bound is stated at a defined state and recorded in the plan IR's provenanc
 - Lower bound ≤ prediction for every plan.
 - † formulas match Monte-Carlo within tolerance.
 - Rust = reference within 1e-9 relative on the golden vectors.
+
+## 14. Interpretations fixed by the reference implementation (v0.1)
+The NumPy reference (`python/lamport/reference/costmodel.py`) settles these points. The Rust core must match them.
+- **Device layout:** TP innermost, then attention-DP, then PP outermost. A group of `n` consecutive devices uses the innermost topology level that holds `n`: α = the largest hop latency crossed, β = the lowest per-device bandwidth crossed.
+- **Sharding** (`reference/layers.py`):
+  - query heads, MLP intermediate and the LM head split by `tp`;
+  - KV heads split by `tp` and are replicated once `tp` exceeds the KV-head count;
+  - MLA down-projections and latent caches are replicated across TP;
+  - with expert parallelism, whole experts split over the `tp·dp` devices of a stage; without it, each expert splits by intermediate.
+- **DP ranks:** requests are spread longest-first, round-robin. The busiest rank sets the step.
+- **Cold experts:** with per-expert tiers, experts outside the first tier are read **only** in `t_cold_miss`, on the critical path after the gate. They are not also counted in `t_read`.
+- **Dataflow kind:** for one in-flight batch the step is `Σ_layers max(t_read, t_comp)` with no per-layer overhead (fused kernels). Concurrency across batches comes from the PP/G formula (§5).
+- **Collectives:** the cheaper of ring and one-shot all-reduce. EP dispatch and combine are charged to the most-loaded device.
+- **Uncalibrated defaults** (labelled `assumed` until §11 calibration):
+  - `overhead_layer` = 5 µs; `c0` = 0.5 ms; `c1` = 5 µs per request; `ρ` = 1;
+  - capacity reserve: 10% on HBM/GDDR, 5% on SRAM and stacked DRAM.
+- **Not yet in the reference:** lower bounds (§10), streaming bounds (§8), restore vs recompute (§7), shape buckets and move windows (§4), and the event simulator (§9). They are added with the planner and the headroom experiment.

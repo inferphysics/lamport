@@ -1,0 +1,755 @@
+"""Reference cost model v3 (``docs/design/cost-model.md``): the decode step on one plan and state.
+
+Written for clarity, not speed: it is the oracle the Rust core is checked against, and the model
+the headroom experiment runs on. Section numbers in comments refer to ``cost-model.md``.
+
+Device layout of a plan: TP innermost, then attention-DP, then PP outermost. With expert
+parallelism on, routed experts are split as whole experts across the ``tp * dp`` devices of a stage
+(the EP group); otherwise each expert is split by intermediate across TP.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any, NamedTuple
+
+import numpy as np
+import numpy.typing as npt
+from scipy import special  # type: ignore[import-untyped]
+
+from lamport.reference.layers import Layer, ModelLayers, Tensor, shard_factor
+
+FloatArray = npt.NDArray[np.float64]
+
+FORMAT_BITS: dict[str, float] = {
+    "fp32": 32, "tf32": 32, "bf16": 16, "fp16": 16, "fp8": 8, "int8": 8, "fp4": 4, "int4": 4,
+    "mxint8": 8.25, "mxfp8": 8.25, "mxint4": 4.25, "mxfp4": 4.25, "nvfp4": 4.5,
+}  # fmt: skip
+
+
+def fmt_bytes(fmt: str) -> float:
+    """Bytes per element, including amortised block-scale overhead."""
+    return FORMAT_BITS[fmt] / 8.0
+
+
+# --------------------------------------------------------------------------------------------
+# Inputs
+
+
+@dataclass(frozen=True)
+class Calib:
+    """Calibrated parameters (§11). Defaults are uncalibrated assumptions."""
+
+    overhead_layer_s: float = 5e-6  # per layer: kernel launches, synchronisation
+    c0_s: float = 5e-4  # host scheduler per micro-batch
+    c1_s: float = 5e-6  # host scheduler per request
+    rho: float = 1.0  # routing correlation (§2): T_eff = rho * T
+    reserve_fraction: Mapping[str, float] = field(
+        default_factory=lambda: {"hbm": 0.10, "gddr": 0.10, "sram": 0.05, "stacked_dram": 0.05}
+    )
+
+
+@dataclass(frozen=True)
+class Plan:
+    """A split plus placement (§1).
+
+    ``placement`` maps a tensor class (``attn_qkv``, ``mlp``, ``expert``, ``kv``, ...) to tier
+    fractions; classes not listed default to ``default_placement``. ``expert_tiers`` optionally
+    assigns each routed expert (by index) to a tier, overriding the ``expert`` fractions; with
+    tiers below the first this is cold-expert tiering (§2), realisable only in HAL mode.
+    """
+
+    tp: int = 1
+    pp: int = 1
+    dp: int = 1
+    expert_parallel: bool = False
+    stage_layers: tuple[int, ...] | None = None
+    weight_format: str = "bf16"
+    kv_format: str = "bf16"
+    act_format: str = "bf16"
+    compute_format: str | None = None
+    placement: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
+    default_placement: Mapping[str, float] | None = None
+    expert_tiers: Sequence[str] | None = None
+    groups_in_flight: int = 1
+
+    @property
+    def devices(self) -> int:
+        return self.tp * self.dp * self.pp
+
+    def stages(self, n_layers: int) -> tuple[int, ...]:
+        """Layers per stage; even split with the remainder on the first stages by default."""
+        if self.stage_layers is not None:
+            if sum(self.stage_layers) != n_layers or len(self.stage_layers) != self.pp:
+                raise ValueError("stage_layers must have pp entries summing to the layer count")
+            return self.stage_layers
+        base, rem = divmod(n_layers, self.pp)
+        return tuple(base + (1 if s < rem else 0) for s in range(self.pp))
+
+
+@dataclass(frozen=True)
+class State:
+    """The decode state of one in-flight group (§1).
+
+    ``contexts`` holds one context length per request of the group (``B_g = len(contexts)``).
+    ``expert_popularity`` is ``p_e`` per expert with ``sum = top_k``; ``None`` means uniform.
+    """
+
+    contexts: FloatArray
+    prefill_tokens: int = 0
+    prefill_context: int = 0
+    spec_k: int = 0
+    acceptance: tuple[float, ...] = ()
+    expert_popularity: FloatArray | None = None
+
+    @property
+    def batch(self) -> int:
+        return len(self.contexts)
+
+    def tokens_per_step(self) -> float:
+        """§5: 1 + sum_j prod_{i<=j} a_i."""
+        if len(self.acceptance) != self.spec_k:
+            raise ValueError("acceptance must have spec_k entries")
+        return 1.0 + float(np.sum(np.cumprod(self.acceptance))) if self.spec_k else 1.0
+
+
+# --------------------------------------------------------------------------------------------
+# Machine helpers
+
+
+class MachineView:
+    """Read-only accessors over a normalized machine dict."""
+
+    def __init__(self, m: Mapping[str, Any]):
+        self.m = m
+        self.paths = {p["id"]: p for p in m["device"]["paths"]}
+        self.tiers = {t["name"]: t for t in m["device"]["tiers"]}
+        self.tier_order = [t["name"] for t in m["device"]["tiers"]]
+        self.nodes = {n["id"]: n for n in m.get("shared_nodes", [])}
+        self.cost_kind: str = m["cost_kind"]
+        self.compute = m["device"]["compute"]
+
+    def tier_bw(self, tier: str) -> float:
+        t = self.tiers[tier]
+        bw = float(self.paths[t["path"]]["read_bytes_per_s"])
+        cap = t.get("read_bytes_per_s")
+        return min(bw, float(cap)) if cap else bw
+
+    def peak(self, fmt: str) -> float:
+        peaks = self.compute["peak_flops_per_s"]
+        if fmt in peaks:
+            return float(peaks[fmt])
+        # Fall back to the fastest format no narrower than the requested one is not knowable;
+        # use the bf16 peak if present, else the smallest listed peak (conservative).
+        return float(peaks.get("bf16", min(peaks.values())))
+
+    def level_for(self, n: int) -> tuple[float, float]:
+        """(alpha_s, beta_bytes_per_s) for a group of n consecutive devices (innermost first)."""
+        if n <= 1:
+            return 0.0, math.inf
+        cum, alpha, beta = 1, 0.0, math.inf
+        for lvl in self.m["topology"]:
+            if lvl["devices"] > 1:
+                alpha = max(alpha, float(lvl["hop_ns"]) * 1e-9)
+                beta = min(beta, float(lvl["bytes_per_s"]))
+            cum *= lvl["devices"]
+            if cum >= n:
+                return alpha, beta
+        raise ValueError(f"group of {n} devices exceeds the machine ({cum})")
+
+    def node_sharers(self, node: str, plan_devices: int) -> int:
+        devs = self.nodes[node]["devices"]
+        return plan_devices if devs == "all" else min(len(devs), plan_devices)
+
+
+# --------------------------------------------------------------------------------------------
+# Expectation of the slowest device (§2)
+
+
+def touched_probability(p: FloatArray, tokens: float, rho: float) -> FloatArray:
+    """P(expert touched in a step) = 1 - (1 - p_e)^(rho * T)  (§2 †)."""
+    return np.asarray(1.0 - np.power(1.0 - np.clip(p, 0.0, 1.0), rho * tokens), dtype=np.float64)
+
+
+def expected_max_normal(mu: FloatArray, var: FloatArray) -> float:
+    """E[max_d X_d] for independent X_d ~ N(mu_d, var_d) truncated at 0 (times are >= 0).
+
+    Computed as the integral of 1 - prod_d Phi((x - mu_d) / sd_d) over x >= 0 on a fine grid.
+    Complexity O(D * G) for G = 4096 grid points.
+    """
+    mu = np.asarray(mu, dtype=np.float64)
+    sd = np.sqrt(np.maximum(np.asarray(var, dtype=np.float64), 0.0))
+    if mu.size == 0:
+        return 0.0
+    if np.all(sd == 0):
+        return float(max(mu.max(), 0.0))
+    hi = float(np.max(mu + 8.0 * sd))
+    if hi <= 0:
+        return 0.0
+    x = np.linspace(0.0, hi, 4097)
+    z = (x[None, :] - mu[:, None]) / np.where(sd > 0, sd, 1.0)[:, None]
+    cdf = np.where(sd[:, None] > 0, special.ndtr(z), (x[None, :] >= mu[:, None]).astype(float))
+    integrand = 1.0 - np.prod(cdf, axis=0)
+    return float(np.trapezoid(integrand, x))
+
+
+class RankLoad(NamedTuple):
+    """Work of the busiest DP rank in one step."""
+
+    contexts: FloatArray
+    query_tokens: float
+    ep_tokens: float
+
+
+# --------------------------------------------------------------------------------------------
+# Results
+
+
+@dataclass
+class LayerCost:
+    """Cost of one layer on the slowest device of its stage (§3)."""
+
+    index: int
+    t_read: float
+    t_comp: float
+    t_sync: float
+    t_cold: float
+    t_layer: float
+    bottleneck: str
+
+
+@dataclass
+class StepResult:
+    """Decode step of one plan and state."""
+
+    feasible: bool
+    tokens_per_step: float
+    t_cpu: float
+    stage_times: list[float]
+    cycle: float
+    tpot: float
+    throughput: float
+    t_draft: float
+    layers: list[LayerCost]
+    capacity_used: dict[str, float]  # bytes per device per tier (worst stage)
+    capacity_limit: dict[str, float]
+    realisable_engine: bool  # False if the plan uses HAL-only features (cold-expert tiering)
+    notes: list[str] = field(default_factory=list)
+
+
+# --------------------------------------------------------------------------------------------
+# The model
+
+
+class CostModel:
+    """Reference cost model for one (model, machine) pair."""
+
+    def __init__(self, model: ModelLayers, machine: Mapping[str, Any], calib: Calib | None = None):
+        self.model = model
+        self.mv = MachineView(machine)
+        self.calib = calib or Calib()
+
+    # ---- placement ------------------------------------------------------------------------
+
+    def _fractions(self, plan: Plan, cls: str) -> dict[str, float]:
+        frac = plan.placement.get(cls) or plan.default_placement
+        if frac is None:
+            frac = {self.mv.tier_order[0]: 1.0}
+        total = sum(frac.values())
+        if abs(total - 1.0) > 1e-9:
+            raise ValueError(f"placement of {cls!r} sums to {total}, not 1")
+        for t in frac:
+            if t not in self.mv.tiers:
+                raise ValueError(f"placement of {cls!r} names unknown tier {t!r}")
+        return dict(frac)
+
+    def _expert_tier_list(self, plan: Plan, n_experts: int) -> list[str] | None:
+        if plan.expert_tiers is None:
+            return None
+        if len(plan.expert_tiers) != n_experts:
+            raise ValueError("expert_tiers must name a tier for every routed expert")
+        return list(plan.expert_tiers)
+
+    # ---- per-layer pieces -----------------------------------------------------------------
+
+    def _dense_bytes(self, layer: Layer, plan: Plan) -> dict[str, dict[str, float]]:
+        """Per device: tier -> class -> bytes of non-expert weights."""
+        wb = fmt_bytes(plan.weight_format)
+        out: dict[str, dict[str, float]] = {}
+        for t in layer.tensors:
+            if t.shard == "expert":
+                continue
+            b = t.params * t.count * shard_factor(t, layer, plan.tp) * wb
+            for tier, f in self._fractions(plan, t.cls).items():
+                out.setdefault(tier, {}).setdefault(t.cls, 0.0)
+                out[tier][t.cls] += b * f
+        return out
+
+    def _ep_size(self, plan: Plan) -> int:
+        return plan.tp * plan.dp if plan.expert_parallel else 1
+
+    def _expert_devices(self, layer: Layer, plan: Plan) -> list[list[int]]:
+        """Expert indices on each EP device (contiguous blocks)."""
+        assert layer.moe is not None
+        ep = self._ep_size(plan)
+        return [list(a) for a in np.array_split(np.arange(layer.moe.experts), ep)]
+
+    def _popularity(self, layer: Layer, state: State) -> FloatArray:
+        assert layer.moe is not None
+        e, k = layer.moe.experts, layer.moe.top_k
+        if state.expert_popularity is None:
+            return np.full(e, k / e)
+        p = np.asarray(state.expert_popularity, dtype=np.float64)
+        if p.shape != (e,):
+            raise ValueError(f"expert_popularity must have {e} entries")
+        if abs(p.sum() - k) > 1e-6 * k:
+            raise ValueError(f"expert_popularity must sum to top_k = {k}")
+        return p
+
+    def _rank_contexts(self, state: State, plan: Plan) -> list[FloatArray]:
+        """Requests of the group spread over DP ranks (longest-first, round-robin)."""
+        c = np.sort(np.asarray(state.contexts, dtype=np.float64))[::-1]
+        return [c[r :: plan.dp] for r in range(plan.dp)]
+
+    def _tokens(self, state: State, plan: Plan) -> tuple[list[float], float]:
+        """(query tokens per DP rank in the step, tokens reaching the EP group)."""
+        per_tok = 1 + state.spec_k
+        ranks = self._rank_contexts(state, plan)
+        toks = [
+            len(r) * per_tok + (state.prefill_tokens if i == 0 else 0) for i, r in enumerate(ranks)
+        ]
+        return [float(t) for t in toks], float(sum(toks))
+
+    def _slow_rank(self, plan: Plan, state: State) -> tuple[FloatArray, float, float]:
+        """(contexts, query tokens, tokens reaching the EP group) of the busiest DP rank."""
+        rank_ctx = self._rank_contexts(state, plan)
+        rank_tokens, t_ep = self._tokens(state, plan)
+        r = max(range(plan.dp), key=lambda i: (rank_tokens[i], float(np.sum(rank_ctx[i]))))
+        return rank_ctx[r], rank_tokens[r], t_ep
+
+    def _weights_bound(self) -> bool:
+        return self.mv.cost_kind == "in_memory_compute" and bool(
+            self.mv.m["device"].get("weights_bound_to_compute")
+        )
+
+    def _kv_share(self, layer: Layer, plan: Plan) -> float:
+        """Fraction of a layer's KV one device holds: by KV heads; latent caches replicate."""
+        if not layer.kv_heads:
+            return 1.0
+        return math.ceil(layer.kv_heads / plan.tp) / layer.kv_heads
+
+    def _dense_and_kv_reads(
+        self, layer: Layer, plan: Plan, state: State, ctx: FloatArray, prefill: bool
+    ) -> dict[str, float]:
+        """Bytes read per tier on one device: non-expert weights and KV (§2, §4)."""
+        compute_tier = self.mv.tier_order[0]
+        bound = self._weights_bound()
+        reads: dict[str, float] = {}
+        for tier, by_cls in self._dense_bytes(layer, plan).items():
+            if bound and tier == compute_tier:
+                continue  # in-memory compute: resident weights have no read cost (§4)
+            reads[tier] = reads.get(tier, 0.0) + sum(by_cls.values())
+        tokens = float(np.sum(ctx)) + (state.prefill_context if prefill else 0.0)
+        kv = tokens * layer.kv_elements_per_token * fmt_bytes(plan.kv_format)
+        kv *= self._kv_share(layer, plan)
+        for tier, f in self._fractions(plan, "kv").items():
+            reads[tier] = reads.get(tier, 0.0) + kv * f
+        return reads
+
+    def _expert_reads(
+        self, layer: Layer, plan: Plan, state: State, t_ep: float, reads: dict[str, float]
+    ) -> tuple[float, bool]:
+        """Add expected routed-expert reads of the slowest EP device to ``reads``.
+
+        Returns ``(t_cold, uses_cold_tiering)``: with per-expert tiers, experts outside the first
+        tier are fetched after the gate runs, so their time is on the critical path (§2).
+        """
+        assert layer.moe is not None
+        moe = layer.moe
+        mv = self.mv
+        p = self._popularity(layer, state)
+        ep = self._ep_size(plan)
+        per_expert = moe.params_per_expert * fmt_bytes(plan.weight_format)
+        if ep == 1:
+            per_expert /= plan.tp
+        ptouch = touched_probability(p, t_ep, self.calib.rho)
+        groups = self._expert_devices(layer, plan)
+        first = mv.tier_order[0]
+        bound = self._weights_bound()
+
+        def slowest(mask: FloatArray) -> float:
+            mu = np.array([np.sum((ptouch * mask)[g]) * per_expert for g in groups])
+            var = np.array(
+                [np.sum((ptouch * (1 - ptouch) * mask)[g]) * per_expert**2 for g in groups]
+            )
+            return expected_max_normal(mu, var)
+
+        tier_of = self._expert_tier_list(plan, moe.experts)
+        if tier_of is None:
+            # Every expert is split across tiers in the same proportions.
+            emax = slowest(np.ones(moe.experts))
+            for tier, f in self._fractions(plan, "expert").items():
+                if not (bound and tier == first):
+                    reads[tier] = reads.get(tier, 0.0) + emax * f
+            return 0.0, False
+        t_cold, cold = 0.0, False
+        for tier in sorted(set(tier_of)):
+            mask = np.array([tier_of[e] == tier for e in range(moe.experts)], dtype=np.float64)
+            emax = slowest(mask)
+            if tier == first:
+                if not bound:
+                    reads[tier] = reads.get(tier, 0.0) + emax
+                continue
+            cold = True
+            lat = float(mv.paths[mv.tiers[tier]["path"]].get("latency_ns", 0.0)) * 1e-9
+            p_any = 1.0 - float(np.prod(1.0 - ptouch[mask > 0]))
+            t_cold += p_any * lat + emax / mv.tier_bw(tier)
+        return t_cold, cold
+
+    def _read_time(self, plan: Plan, reads: dict[str, float]) -> tuple[float, str]:
+        """§3: tiers on one path add; paths run in parallel; shared nodes cap all their users."""
+        mv = self.mv
+        path_time: dict[str, float] = {}
+        path_bytes: dict[str, float] = {}
+        for tier, nbytes in reads.items():
+            path = mv.tiers[tier]["path"]
+            path_time[path] = path_time.get(path, 0.0) + nbytes / mv.tier_bw(tier)
+            path_bytes[path] = path_bytes.get(path, 0.0) + nbytes
+        best, label = 0.0, "none"
+        node_bytes: dict[str, float] = {}
+        for path, secs in path_time.items():
+            lat = float(mv.paths[path].get("latency_ns", 0.0)) * 1e-9
+            if secs + lat > best:
+                best, label = secs + lat, f"read:{path}"
+            for node in mv.paths[path].get("via", []):
+                node_bytes[node] = node_bytes.get(node, 0.0) + path_bytes[path]
+        for node, nbytes in node_bytes.items():
+            secs = (
+                nbytes * mv.node_sharers(node, plan.devices) / float(mv.nodes[node]["bytes_per_s"])
+            )
+            if secs > best:
+                best, label = secs, f"node:{node}"
+        return best, label
+
+    def _compute_format(self, plan: Plan) -> str:
+        peaks = self.mv.compute["peak_flops_per_s"]
+        return plan.compute_format or (
+            plan.weight_format if plan.weight_format in peaks else "bf16"
+        )
+
+    def _compute_time(self, layer: Layer, plan: Plan, state: State, load: RankLoad) -> float:
+        """§3: active-parameter GEMMs plus attention, per kind and efficiency."""
+        ctx, t_dev, t_ep = load
+        mv = self.mv
+        peak = mv.peak(self._compute_format(plan))
+        eff = mv.compute["efficiency"]
+        mm_params = sum(
+            t.params * shard_factor(t, layer, plan.tp)
+            for t in layer.tensors
+            if t.shard != "expert" and t.cls != "norm"
+        )
+        expert_flops = 0.0
+        if layer.moe is not None:
+            moe = layer.moe
+            if self._ep_size(plan) > 1:
+                p = self._popularity(layer, state)
+                busiest = max(float(np.sum(p[g])) for g in self._expert_devices(layer, plan))
+                expert_flops = 2.0 * t_ep * busiest * moe.params_per_expert
+            else:
+                expert_flops = 2.0 * t_dev * moe.top_k * moe.params_per_expert / plan.tp
+        n_decode = len(ctx) * (1 + state.spec_k)
+        prefill = state.prefill_tokens if t_dev > n_decode else 0
+        attn = float(np.sum(ctx)) * (1 + state.spec_k) * layer.attn_flops_decode
+        if prefill:
+            n, c0 = prefill, state.prefill_context
+            attn += (n * c0 + n * n / 2.0) * layer.attn_flops_prefill
+        attn /= plan.tp
+        gemm = 2.0 * t_dev * mm_params + expert_flops
+        dec = n_decode / max(t_dev, 1.0)
+        return float(
+            gemm * dec / (peak * eff["decode"])
+            + gemm * (1 - dec) / (peak * eff["prefill"])
+            + attn / (peak * eff["attention"])
+        )
+
+    def _sync_time(
+        self, layer: Layer, plan: Plan, state: State, t_dev: float, t_ep: float
+    ) -> float:
+        """§6: TP all-reduces; EP dispatch and combine on the most-loaded device."""
+        mv = self.mv
+        h = self.model.hidden
+        ab = fmt_bytes(plan.act_format)
+        ep_moe = layer.moe is not None and plan.expert_parallel
+        total = 0.0
+        if plan.tp > 1:
+            alpha, beta = mv.level_for(plan.tp)
+            total += (1 if ep_moe else 2) * _allreduce(t_dev * h * ab, plan.tp, alpha, beta)
+        if ep_moe:
+            ep = self._ep_size(plan)
+            alpha, beta = mv.level_for(ep)
+            p = self._popularity(layer, state)
+            load = max(float(np.sum(p[g])) for g in self._expert_devices(layer, plan))
+            recv = t_ep * load * h * ab * (ep - 1) / ep
+            total += 2 * (alpha + recv / beta)
+        return total
+
+    def _layer_cost(
+        self, layer: Layer, plan: Plan, state: State, hal: bool
+    ) -> tuple[LayerCost, bool]:
+        """Cost of one layer on the slowest device; second value: uses HAL-only features."""
+        ctx, t_dev, t_ep = self._slow_rank(plan, state)
+        prefill = t_dev > len(ctx) * (1 + state.spec_k)
+        reads = self._dense_and_kv_reads(layer, plan, state, ctx, prefill)
+        t_cold, cold = 0.0, False
+        if layer.moe is not None:
+            t_cold, cold = self._expert_reads(layer, plan, state, t_ep, reads)
+        t_read, bottleneck = self._read_time(plan, reads)
+        t_comp = self._compute_time(layer, plan, state, RankLoad(ctx, t_dev, t_ep))
+        if t_comp > t_read:
+            bottleneck = "compute"
+        t_sync = self._sync_time(layer, plan, state, t_dev, t_ep)
+        overhead = 0.0 if self.mv.cost_kind == "dataflow" else self.calib.overhead_layer_s
+        t_layer = max(t_read, t_comp) + overhead + t_cold + t_sync
+        if t_cold > max(t_read, t_comp):
+            bottleneck = "cold_expert"
+        cost = LayerCost(layer.index, t_read, t_comp, t_sync, t_cold, t_layer, bottleneck)
+        return cost, cold and not hal
+
+    # ---- capacity -------------------------------------------------------------------------
+
+    def _layer_weight_bytes(self, layer: Layer, plan: Plan) -> dict[str, float]:
+        """Weight bytes of one layer held by one device, per tier (first EP device for experts)."""
+        wb = fmt_bytes(plan.weight_format)
+        used = {t: 0.0 for t in self.mv.tier_order}
+        for t in layer.tensors:
+            if t.shard != "expert":
+                b = t.params * t.count * shard_factor(t, layer, plan.tp) * wb
+                for tier, f in self._fractions(plan, t.cls).items():
+                    used[tier] += b * f
+                continue
+            assert layer.moe is not None
+            ep = self._ep_size(plan)
+            local = self._expert_devices(layer, plan)[0]
+            per_expert = t.params * wb * (1.0 if ep > 1 else 1.0 / plan.tp)
+            tiers = self._expert_tier_list(plan, layer.moe.experts)
+            if tiers is None:
+                for tier, f in self._fractions(plan, "expert").items():
+                    used[tier] += len(local) * per_expert * f
+            else:
+                for e in local:
+                    used[tiers[e]] += per_expert
+        return used
+
+    def _capacity(
+        self, plan: Plan, state: State, layers_by_stage: list[list[Layer]]
+    ) -> tuple[dict[str, float], dict[str, float]]:
+        """Bytes per device per tier on the fullest stage, and the usable limit per tier.
+
+        KV is counted for all ``G`` in-flight groups at the busiest DP rank's context total.
+        """
+        mv = self.mv
+        limit = {
+            t: float(mv.tiers[t]["capacity_bytes"])
+            * (1 - self.calib.reserve_fraction.get(mv.tiers[t]["kind"], 0.0))
+            for t in mv.tier_order
+        }
+        ranks = self._rank_contexts(state, plan)
+        ctx_tokens = max(float(np.sum(r)) for r in ranks)
+        ctx_tokens += state.prefill_context + state.prefill_tokens
+        kvb = fmt_bytes(plan.kv_format)
+        emb = self.model.vocab * self.model.hidden * fmt_bytes(plan.weight_format) / plan.tp
+        worst = {t: 0.0 for t in mv.tier_order}
+        last = len(layers_by_stage) - 1
+        for s, layers in enumerate(layers_by_stage):
+            used = {t: 0.0 for t in mv.tier_order}
+            for layer in layers:
+                for tier, b in self._layer_weight_bytes(layer, plan).items():
+                    used[tier] += b
+                kv = plan.groups_in_flight * ctx_tokens * layer.kv_elements_per_token * kvb
+                kv *= self._kv_share(layer, plan)
+                for tier, f in self._fractions(plan, "kv").items():
+                    used[tier] += kv * f
+            heads = (["embedding"] if s == 0 else []) + (
+                ["lm_head"] if s == last and not (self.model.tied and plan.pp == 1) else []
+            )
+            for cls in heads:
+                for tier, f in self._fractions(plan, cls).items():
+                    used[tier] += emb * f
+            for tier, b in used.items():
+                worst[tier] = max(worst[tier], b)
+        return worst, limit
+
+    # ---- step -----------------------------------------------------------------------------
+
+    def _head_time(self, plan: Plan, state: State) -> float:
+        """LM head on the last stage: read the (vocab-parallel) matrix, then the GEMM."""
+        mv = self.mv
+        wb = fmt_bytes(plan.weight_format)
+        b = self.model.vocab * self.model.hidden * wb / plan.tp
+        t_read = 0.0
+        for tier, f in self._fractions(plan, "lm_head").items():
+            if mv.cost_kind == "in_memory_compute" and tier == mv.tier_order[0]:
+                continue
+            t_read += b * f / mv.tier_bw(tier)
+        tokens, _ = self._tokens(state, plan)
+        flops = 2.0 * max(tokens) * self.model.vocab * self.model.hidden / plan.tp
+        peak = mv.peak(self._compute_format(plan))
+        return max(t_read, flops / (peak * float(mv.compute["efficiency"]["decode"])))
+
+    def step(self, plan: Plan, state: State, hal: bool = False) -> StepResult:
+        """Decode step time, TPOT and throughput (§3, §5)."""
+        if plan.devices > self.mv.m["device_count"]:
+            raise ValueError(
+                f"plan uses {plan.devices} devices; machine has {self.mv.m['device_count']}"
+            )
+        layers = list(self.model.layers)
+        sizes = plan.stages(len(layers))
+        by_stage: list[list[Layer]] = []
+        i = 0
+        for n in sizes:
+            by_stage.append(layers[i : i + n])
+            i += n
+
+        costs: list[LayerCost] = []
+        engine_ok = True
+        cache: dict[Layer, tuple[LayerCost, bool]] = {}
+        stage_times: list[float] = []
+        for s, stage in enumerate(by_stage):
+            total = 0.0
+            for layer in stage:
+                key = dataclasses.replace(layer, index=0)
+                if key not in cache:
+                    cache[key] = self._layer_cost(layer, plan, state, hal)
+                c, cold_not_ok = cache[key]
+                costs.append(
+                    LayerCost(
+                        layer.index, c.t_read, c.t_comp, c.t_sync, c.t_cold, c.t_layer, c.bottleneck
+                    )
+                )
+                engine_ok &= not cold_not_ok
+                total += c.t_layer
+            if s == len(by_stage) - 1:
+                total += self._head_time(plan, state)
+            stage_times.append(total)
+
+        # Speculative / MTP drafts (§5): k_s sequential passes of the MTP layers + head.
+        t_draft = 0.0
+        if state.spec_k:
+            draft_state = State(contexts=state.contexts, expert_popularity=state.expert_popularity)
+            per_pass = sum(
+                self._layer_cost(m, plan, draft_state, hal)[0].t_layer
+                for m in self.model.mtp_layers
+            )
+            per_pass += self._head_time(plan, draft_state)
+            t_draft = state.spec_k * per_pass
+            stage_times[-1] += t_draft
+
+        # Pipeline (§5).
+        g = plan.groups_in_flight
+        t_cpu = self.calib.c0_s + self.calib.c1_s * state.batch
+        hop = 0.0
+        if plan.pp > 1:
+            a, b = self.mv.level_for(2 * plan.tp * plan.dp)
+            tokens, _ = self._tokens(state, plan)
+            hop = a + max(tokens) * self.model.hidden * fmt_bytes(plan.act_format) / b
+        loop = sum(stage_times) + (plan.pp - 1) * hop + (hop if plan.pp > 1 else 0.0) + t_cpu
+        cycle = max(g * max(stage_times), g * t_cpu, loop)
+        tps = state.tokens_per_step()
+        used, limit = self._capacity(plan, state, by_stage)
+        feasible = all(used[t] <= limit[t] * (1 + 1e-9) for t in used)
+        notes = []
+        if not feasible:
+            notes.append(
+                "capacity exceeded: "
+                + ", ".join(
+                    f"{t} {used[t]:.3e} > {limit[t]:.3e}"
+                    for t in used
+                    if used[t] > limit[t] * (1 + 1e-9)
+                )
+            )
+        if not engine_ok:
+            notes.append("cold-expert tiering is realisable only in HAL mode")
+        return StepResult(
+            feasible=feasible,
+            tokens_per_step=tps,
+            t_cpu=t_cpu,
+            stage_times=stage_times,
+            cycle=cycle,
+            tpot=cycle / tps,
+            throughput=g * state.batch * tps / cycle,
+            t_draft=t_draft,
+            layers=costs,
+            capacity_used=used,
+            capacity_limit=limit,
+            realisable_engine=engine_ok,
+            notes=notes,
+        )
+
+
+def _allreduce(nbytes: float, n: int, alpha: float, beta: float) -> float:
+    """Best of ring and one-shot all-reduce for n devices (§6)."""
+    ring = 2 * (n - 1) * alpha + 2 * (n - 1) / n * nbytes / beta
+    one_shot = alpha + (n - 1) * nbytes / beta
+    return min(ring, one_shot)
+
+
+def fill_fastest_first(
+    model: ModelLayers,
+    machine: Mapping[str, Any],
+    plan: Plan,
+    state: State,
+    calib: Calib | None = None,
+) -> Plan:
+    """Baseline placement (B1/B2): weights fill tiers fastest first, then KV, by capacity.
+
+    Returns ``plan`` with a ``default_placement`` for weights and a ``kv`` placement.
+    """
+    cm = CostModel(model, machine, calib)
+    probe = dataclasses.replace(plan, placement={}, default_placement=None, expert_tiers=None)
+    used, limit = cm._capacity(probe, State(contexts=np.zeros(0)), _stage_split(model, probe))
+    first = cm.mv.tier_order[0]
+    weights = used[first]
+    used_all, _ = cm._capacity(probe, state, _stage_split(model, probe))
+    kv = used_all[first] - weights
+    remaining = dict(limit)
+
+    def spread(total: float) -> dict[str, float]:
+        out: dict[str, float] = {}
+        left = total
+        for t in cm.mv.tier_order:
+            if left <= 0:
+                break
+            take = min(left, max(remaining[t], 0.0))
+            if take > 0:
+                out[t] = take
+                remaining[t] -= take
+                left -= take
+        if left > 0:  # does not fit: put the rest in the last tier (capacity check will fail)
+            last = cm.mv.tier_order[-1]
+            out[last] = out.get(last, 0.0) + left
+        s = sum(out.values()) or 1.0
+        return {t: b / s for t, b in out.items()}
+
+    wfrac = spread(weights) if weights > 0 else {first: 1.0}
+    kfrac = spread(kv) if kv > 0 else {first: 1.0}
+    return dataclasses.replace(
+        plan, default_placement=wfrac, placement={**plan.placement, "kv": kfrac}
+    )
+
+
+def _stage_split(model: ModelLayers, plan: Plan) -> list[list[Layer]]:
+    layers = list(model.layers)
+    out, i = [], 0
+    for n in plan.stages(len(layers)):
+        out.append(layers[i : i + n])
+        i += n
+    return out
+
+
+__all__ = [
+    "Calib", "CostModel", "LayerCost", "Plan", "State", "StepResult", "Tensor",
+    "expected_max_normal", "fill_fastest_first", "fmt_bytes", "touched_probability",
+]  # fmt: skip

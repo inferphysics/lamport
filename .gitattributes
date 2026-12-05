@@ -1,0 +1,4 @@
+# Hashes of machine files and model configs are provenance (N13): keep bytes identical on
+# every platform.
+* text=auto eol=lf
+*.pyd binary

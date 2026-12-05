@@ -1,0 +1,198 @@
+"""Reference cost model v3: properties (cost-model.md §13) and Monte-Carlo checks of † formulas."""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+import json
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+from lamport.reference import layers
+from lamport.reference import machine as ref_machine
+from lamport.reference.costmodel import (
+    CostModel,
+    Plan,
+    State,
+    expected_max_normal,
+    fill_fastest_first,
+    touched_probability,
+)
+
+ROOT = Path(__file__).resolve().parents[2]
+RNG = np.random.default_rng(20261205)
+
+
+def model(name: str) -> layers.ModelLayers:
+    cfg = json.loads((ROOT / "models" / name / "config.json").read_text(encoding="utf-8"))
+    return layers.from_config(name, cfg)
+
+
+def machine(name: str) -> dict[str, Any]:
+    return ref_machine.load(ROOT / "machines" / f"{name}.yaml")
+
+
+def ctx(b: int, c: float) -> State:
+    return State(contexts=np.full(b, c))
+
+
+# ---- formulas -----------------------------------------------------------------------------
+
+
+def test_tokens_per_step_uses_per_position_acceptance() -> None:
+    s = State(contexts=np.ones(1), spec_k=3, acceptance=(0.8, 0.5, 0.5))
+    assert s.tokens_per_step() == pytest.approx(1 + 0.8 + 0.4 + 0.2)
+    with pytest.raises(ValueError, match="acceptance"):
+        State(contexts=np.ones(1), spec_k=2, acceptance=(0.5,)).tokens_per_step()
+
+
+def _systematic_topk(p: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Madow systematic sampling: k distinct experts with inclusion probabilities exactly p."""
+    cum = np.concatenate([[0.0], np.cumsum(p)])
+    u = rng.random() + np.arange(round(p.sum()))
+    return np.searchsorted(cum, u, side="right") - 1
+
+
+@pytest.mark.parametrize("skew", [0.0, 1.2])
+def test_touched_probability_matches_monte_carlo(skew: float) -> None:
+    e, k, tokens, trials = 64, 8, 12, 4000
+    w = 1.0 / np.arange(1, e + 1) ** skew
+    p = k * w / w.sum()
+    p = np.minimum(p, 1.0)
+    p *= k / p.sum()
+    hits = np.zeros(e)
+    for _ in range(trials):
+        touched = np.zeros(e, dtype=bool)
+        for _ in range(tokens):
+            touched[_systematic_topk(p, RNG)] = True
+        hits += touched
+    mc = hits / trials
+    formula = touched_probability(p, tokens, rho=1.0)
+    assert np.max(np.abs(mc - formula)) < 0.035
+
+
+def test_expected_max_normal_matches_monte_carlo() -> None:
+    mu = np.array([1.0, 1.2, 0.9, 1.1])
+    var = np.array([0.04, 0.09, 0.01, 0.05])
+    draws = np.maximum(RNG.normal(mu, np.sqrt(var), size=(200_000, 4)), 0).max(axis=1)
+    assert expected_max_normal(mu, var) == pytest.approx(draws.mean(), rel=5e-3)
+    assert expected_max_normal(np.array([2.0]), np.array([0.0])) == 2.0
+
+
+def test_slowest_ep_device_bytes_match_monte_carlo() -> None:
+    """E[max_d touched bytes_d] (normal approximation) vs sampled routing."""
+    e, k, tokens, ep, trials = 128, 8, 64, 8, 3000
+    w = 1.0 / np.arange(1, e + 1) ** 0.8
+    p = k * w / w.sum()
+    groups = np.array_split(np.arange(e), ep)
+    pt = touched_probability(p, tokens, 1.0)
+    mu = np.array([pt[g].sum() for g in groups])
+    var = np.array([(pt[g] * (1 - pt[g])).sum() for g in groups])
+    approx = expected_max_normal(mu, var)
+    sampled = []
+    for _ in range(trials):
+        touched = np.zeros(e, dtype=bool)
+        for _ in range(tokens):
+            touched[_systematic_topk(p, RNG)] = True
+        sampled.append(max(touched[g].sum() for g in groups))
+    assert approx == pytest.approx(np.mean(sampled), rel=0.05)
+
+
+# ---- step properties ----------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def llama8() -> layers.ModelLayers:
+    return model("llama-3.1-8b")
+
+
+def test_single_stage_reduces_to_stage_plus_cpu(llama8: layers.ModelLayers) -> None:
+    r = CostModel(llama8, machine("h100-host")).step(Plan(), ctx(8, 4096))
+    assert r.cycle == pytest.approx(r.stage_times[0] + r.t_cpu)
+    assert r.tpot == r.cycle
+    assert r.feasible
+
+
+def test_batch1_decode_is_hbm_bound_near_weight_read_time(llama8: layers.ModelLayers) -> None:
+    r = CostModel(llama8, machine("h100-host")).step(Plan(), ctx(1, 1024))
+    weight_read = 2 * 8.03e9 / 3.35e12
+    assert weight_read < r.tpot < 1.25 * weight_read
+    assert all(lc.bottleneck == "read:hbm" for lc in r.layers)
+
+
+@pytest.mark.parametrize("mach", ["h100-host", "corsair-1card", "sn40l-8"])
+def test_monotone_in_batch_context_and_slow_bytes(llama8: layers.ModelLayers, mach: str) -> None:
+    m = machine(mach)
+    cm = CostModel(llama8, m)
+    tiers = [t["name"] for t in m["device"]["tiers"]]
+    tp = 8 if m["device_count"] >= 8 else 1
+    plan = Plan(tp=tp, default_placement={tiers[0]: 0.5, tiers[1]: 0.5})
+    base = cm.step(plan, ctx(4, 2048)).tpot
+    assert cm.step(plan, ctx(8, 2048)).tpot >= base
+    assert cm.step(plan, ctx(4, 8192)).tpot >= base
+    slower = dataclasses.replace(plan, default_placement={tiers[0]: 0.3, tiers[1]: 0.7})
+    assert cm.step(slower, ctx(4, 2048)).tpot >= base
+
+
+def test_non_increasing_in_bandwidth(llama8: layers.ModelLayers) -> None:
+    m = machine("h100-host")
+    fast = copy.deepcopy(m)
+    for p in fast["device"]["paths"]:
+        p["read_bytes_per_s"] *= 2
+    plan = Plan(default_placement={"hbm": 0.8, "host": 0.2})
+    assert (
+        CostModel(llama8, fast).step(plan, ctx(4, 4096)).tpot
+        <= CostModel(llama8, m).step(plan, ctx(4, 4096)).tpot
+    )
+
+
+def test_pipeline_throughput_non_decreasing_in_groups() -> None:
+    m70 = model("llama-3.1-70b")
+    cm = CostModel(m70, machine("h100x8-nvlink"))
+    prev = 0.0
+    for g in (1, 2, 4):
+        r = cm.step(Plan(tp=2, pp=4, groups_in_flight=g), ctx(8, 2048))
+        assert r.throughput >= prev * (1 - 1e-12)
+        prev = r.throughput
+
+
+def test_in_memory_compute_resident_weights_have_no_read_cost(llama8: layers.ModelLayers) -> None:
+    cm = CostModel(llama8, machine("corsair-2card-bridged"))
+    plan = Plan(tp=16, weight_format="mxint4", compute_format="mxint4", kv_format="fp8",
+                default_placement={"sram": 1.0}, placement={"kv": {"lpddr": 1.0}})  # fmt: skip
+    r = cm.step(plan, ctx(1, 128))
+    # 8 KV heads over TP=16: each device holds one KV head (1/8 of the cache).
+    kv_time = 128 * 2 * 8 * 128 * 1.0 / 8 / 50e9  # per-device KV bytes at LPDDR speed, per layer
+    for lc in r.layers:
+        assert lc.t_read == pytest.approx(kv_time + 120e-9)  # KV read + LPDDR latency only
+    assert not r.feasible  # 4.3 GB of weights do not fit in 16 x 237.5 MB of usable SRAM
+
+
+def test_cold_expert_tiering_is_hal_only() -> None:
+    q = model("qwen3-30b-a3b")
+    m = machine("h100-host")
+    tiers = ["hbm"] * 96 + ["host"] * 32
+    plan = Plan(expert_tiers=tiers)
+    cm = CostModel(q, m)
+    engine = cm.step(plan, ctx(4, 1024))
+    hal = cm.step(plan, ctx(4, 1024), hal=True)
+    assert not engine.realisable_engine and hal.realisable_engine
+    assert any(lc.t_cold > 0 for lc in hal.layers)
+
+
+def test_fill_fastest_first_spills_in_order() -> None:
+    d = model("deepseek-v3")
+    m = machine("h100x8-nvlink")
+    st = ctx(1, 4096)
+    plan = fill_fastest_first(d, m, Plan(tp=8, weight_format="fp8", kv_format="fp8"), st)
+    assert plan.default_placement is not None
+    assert set(plan.default_placement) == {"hbm", "host"}
+    assert plan.default_placement["hbm"] > plan.default_placement["host"]
+    r = CostModel(d, m).step(plan, st)
+    assert r.feasible
+    assert any(
+        lc.bottleneck.startswith("read:pcie") or lc.bottleneck.startswith("node:")
+        for lc in r.layers
+    )

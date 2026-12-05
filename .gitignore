@@ -3,6 +3,7 @@
 __pycache__/
 *.pyc
 *.pyd
+*.pdb
 *.so
 .pytest_cache/
 .mypy_cache/

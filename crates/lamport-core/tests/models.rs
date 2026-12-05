@@ -69,12 +69,12 @@ fn deepseek_v3_matches_published_sizes() {
 /// total) unexplained, so the check is to 1e-8 rather than exact.
 #[test]
 fn kimi_k2_matches_checkpoint_bytes() {
-    let m = spec("kimi-k2");
-    let s = m.summary();
-    let c = |k: TensorClass| *s.params_by_class.get(&k).unwrap_or(&0);
     use TensorClass::{
         AttnOut, AttnQkv, Embedding, Expert, LmHead, Mlp, Norm, Router, SharedExpert,
     };
+    let m = spec("kimi-k2");
+    let s = m.summary();
+    let c = |k: TensorClass| *s.params_by_class.get(&k).unwrap_or(&0);
     let fp8 = c(AttnQkv) + c(AttnOut) + c(Mlp) + c(Expert) + c(SharedExpert);
     let bf16 = c(Embedding) + c(LmHead) + c(Router) + c(Norm);
     assert_eq!(fp8 + bf16, s.total_params);

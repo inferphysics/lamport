@@ -12,3 +12,8 @@ __pycache__/
 build/
 results/
 *.log
+
+# Downloaded datasets (see data/traces/MANIFEST.md and the fetch script)
+/data/**
+!/data/traces/
+!/data/traces/MANIFEST.md

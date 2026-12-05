@@ -1,14 +1,15 @@
 # Product requirements: Lamport
 
-Version 4, 2026-12-05. Revised after two independent design reviews (F1–F30, R2-1–R2-25).
+Version 5, 2026-12-05. Version 4 after two independent design reviews (F1–F30, R2-1–R2-25); version 5 rescopes §0–§1 to the planner (decision 0009).
 
 **Goal:** be the deployment planner and sizer for **memory-centric accelerators** and for GPUs under vLLM and SGLang: choose the split, the card count and the expert placement, size hardware before silicon, and export the plan as engine or vendor settings. The runtime orchestration requirements (§3 except O1) were **dropped by decision 0009** after the headroom test.
 
 - **MUST / SHOULD / MAY** mark how strict each requirement is.
 - Brackets give the release:
   - [v0.1] planner, sizing and vendor deliverables;
-  - [v0.2] GPU integration (single engine + llm-d);
-  - [v0.3+] standalone router, vendor pilots, streaming decode.
+  - [v0.2] GPU adoption: `lamport serve`, `detect`, `bench`;
+  - [v0.3+] vendor pilots, AMD detection, streaming decode.
+- Dropped requirements keep their IDs, marked *Dropped (0009)*, so references stay valid.
 - All requirements are subject to `engineering-principles.md`.
 
 ---
@@ -16,14 +17,16 @@ Version 4, 2026-12-05. Revised after two independent design reviews (F1–F30, R
 ## 0. Where the layer sits
 
 ```
- Gateway / cluster scheduler (Envoy, llm-d / Gateway API Inference Extension, Dynamo, KServe)
-   └─ Lamport llm-d plugins (filters, scorer, saturation signal)  |  Lamport router (v0.3, no gateway)
- Serving engine: vLLM / SGLang  (launched by `lamport serve`; Lamport CPU-tier eviction policy)
+ Gateway / cluster scheduler (unchanged: Envoy, llm-d, Dynamo, KServe, or none)
+ Serving engine: vLLM / SGLang   ← started with the plan's launch flags (`lamport serve`)
  ───────────────────────────────────────────────────────────────
- LAMPORT: planner + sizing (offline) · controller (runtime, off the request path)
+ LAMPORT (offline): detect → plan → serve settings / vendor export → bench
+                    sizing and calibration for hardware that doesn't exist yet
  ───────────────────────────────────────────────────────────────
- Backends: GPUs (through the engines) · simulator · vendor runtimes (through the HAL)
+ Hardware: GPUs (through the engines) · accelerators (machine files, vendor export)
 ```
+
+Lamport is not on the request path and runs nothing while the engine serves.
 
 ---
 
@@ -32,18 +35,18 @@ Version 4, 2026-12-05. Revised after two independent design reviews (F1–F30, R
 | ID | Requirement |
 |---|---|
 | A1 | MUST run an engine with **one command**: `lamport serve plan.<engine>.json --model M -- <engine args>`, from the plan's `engine-launch-v1` settings (allow-listed CLI flags and environment, not a config file), and exec the engine. No changes to model code. *Implemented 2026-12-05 (`python/lamport/serve.py`); install is from source (no PyPI by decision).* [v0.2] |
-| A2 | MUST be **measured not worse than the engine default**. Launch settings: an offline `lamport bench` A/B before they are applied. Live policies: a session-randomised, equal-capacity canary with request-level outcomes (S3), or a switchback with washout (S1). Automatic fallback, with reasons. [v0.2] |
-| A3 | MUST work on NVIDIA and AMD GPUs; memory-centric accelerators through the HAL. [v0.2 GPU, v0.1 sizing for accelerators, v0.3+ HAL pilots] |
-| A4 | MUST use only **documented extension points**: vLLM config files, `kv_transfer_config`, `CachePolicy`; SGLang HiCache backends; llm-d filter/scorer plugins and GIE flow control. MUST NOT use `scheduler_cls`, monkey-patching or dev-mode endpoints. Engine-side changes SHOULD go upstream, starting with request metadata for cache policies. [v0.2] |
-| A5 | The HAL MUST state, per level, the operations a vendor implements: L0 = 2 (+1 optional), L1 = +5, L2 = +3. A published spec and conformance tests. L0 ≤ 1 engineer-week. [v0.2 spec, v0.3 tests] |
+| A2 | MUST be **measured not worse than the engine default** before launch settings are applied: `lamport bench ab` (A12) on the user's hardware, with a verdict only when the confidence interval excludes no change. *Live policies, canaries and switchbacks: dropped (0009).* [v0.2] |
+| A3 | MUST plan for NVIDIA and AMD GPUs (machine files; vLLM and SGLang run on both) and for memory-centric accelerators (machine files, vendor export). Machine-file generation is NVIDIA-only for now (P2); AMD SHOULD follow. [v0.1 planning, v0.2 NVIDIA detect, v0.3 AMD detect] |
+| A4 | MUST drive engines only through their **documented launch flags and environment variables** (`engine-launch-v1`), each verified against a named engine release; no engine changes, monkey-patching or private APIs. *The runtime extension points (`kv_transfer_config`, `CachePolicy`, HiCache backends, llm-d plugins): dropped (0009).* [v0.2, built] |
+| A5 | The HAL MUST state, per level, the operations a vendor implements: L0 = 2 (+1 optional), L1 = +5. A published spec and conformance tests. L0 ≤ 1 engineer-week. *L2 (runtime moves): dropped (0009).* [v0.2 spec, v0.3 tests] |
 | A6 | MUST be Apache 2.0 with open specs; SHOULD move to neutral governance once two or more vendors adopt it. |
-| A7 | MUST **coexist** with cluster layers. v0.2: llm-d Router plugins (pool filter, SLO admitter, TPOT scorer, tenant KV accounting, optional saturation detector), compiled into a `lamport-epp` image and also shipped as a Go module. SHOULD upstream a table-driven predictor so no custom image is needed. v0.3: the standalone router; KServe; Dynamo once it has a scoring hook. [v0.2] |
-| A8 | MUST be transparent: explanations for non-default decisions, counters for all decisions, sampled logs, Prometheus/OpenTelemetry. [v0.2] |
-| A9 | MUST be **safe**: never changes model math (beyond the bit-level variation any engine config change causes); never loses an **admitted** request (rejection at admission is allowed and counted); live policies can be turned off **locally**, without the controller and without a restart. Launch settings revert at the next restart and are guarded by A2's offline A/B. [v0.2] |
-| A10 | MUST keep a compatibility matrix and CI against the current and previous minor releases of vLLM and SGLang, across key configurations. CI hardware is budgeted (decision 0005). [v0.2] |
+| A7 | MUST **coexist** with cluster layers: the output is engine launch settings, so any gateway, scheduler or operator that starts vLLM or SGLang can use a plan unchanged. *llm-d plugins, `lamport-epp`, the standalone router: dropped (0009).* [v0.2] |
+| A8 | MUST be transparent: every plan carries its analysis (bottleneck by cause, gap to a lower bound, streaming bounds, ties within the error band), and every launch file lists what the engine rounds or can't express. *Runtime counters, logs and metrics: dropped with the runtime (0009).* [v0.1, built] |
+| A9 | MUST be **safe**: never changes model math beyond the formats the user chose; changes only launch settings, which revert at the next restart; plans an engine can't realise are refused unless forced. *Admission and live-policy guarantees: dropped (0009).* [v0.2, built] |
+| A10 | MUST keep the engine flag mapping verified against named releases (now vLLM v0.34.0, SGLang v1.0.0; recorded in every launch file) and re-verify it on each new minor release. Tests pin the mapping; CI on GPUs is not run (no GPU validation by decision, 2026-12-05). [v0.2] |
 | A11 | MUST run fully offline and private: no telemetry; private machine and calibration files never leave the machine. [v0.1] |
 | A12 | MUST provide `lamport bench`: the user's gain vs the default on their hardware. It is also A2's launch-settings guard. [v0.2] **Built:** `lamport bench ab` (baseline = TP over all devices with the plan's formats, or a given launch file), `run` and `compare`; seeded workload requests, forced output lengths, 95% bootstrap CIs; tested against a mock engine, not yet on GPUs. |
-| A13 | MUST be secure by default (`design/security.md`). [v0.2] |
+| A13 | MUST be secure by default (`design/security.md`): `lamport serve` runs only allow-listed, range-checked flags and environment, as an argv array without a shell. [v0.2, built] |
 
 ---
 
@@ -120,7 +123,7 @@ Vendor engagement starts at L0 + sizing + the vendor-neutral export + the calibr
 
 | ID | Requirement |
 |---|---|
-| C1 | Models: dense GQA, MoE, MLA, MTP/spec decode [v0.1 model; v0.2 runtime]; sliding window [v0.2]; hybrid SSM, LoRA, multimodal [v0.3]. |
+| C1 | Models: dense GQA, MoE, MLA, MTP/spec decode [v0.1]; sliding window [v0.2]; hybrid SSM, LoRA, multimodal [v0.3]. |
 | C2 | Machines: Corsair (per-chiplet with totals check; 1 card, bridged pair, 4 cards), SN40L (dataflow), Fractile-like (assumed), H100/H200/B200, GH200/GB200, MI300X, 4× consumer PCIe [v0.1]. |
 | C3 | A new chip needs only a file (and a cost kind if new); a model family needs one adapter. |
 
@@ -141,17 +144,17 @@ Vendor engagement starts at L0 + sizing + the vendor-neutral export + the calibr
 | N9 | **Gain by interconnect class.** PCIe GPUs: ≥ 1.3× goodput at ≥ 32k context with KV pressure vs B3-GPU (tuned config, ARC eviction, same instance count), mainly from admission, pools and sizing; the CPU-tier policy's own gain is reported as measured. C2C / sparse attention: streaming decode, ≥ 1.3× concurrency at the same TPOT. Memory-centric: simulation, then the pilot | — |
 | N10 | Fallback overhead | ≤ 2% |
 | N11 | Platform | Linux for serving; planner wheels for Linux/macOS/Windows; Python 3.10+ API |
-| N12 | Dependencies | open source only: Rust core (tokio, hyper, PyO3, HiGHS C API), Python (NumPy for the reference model; `cryptography` in the engine policy), Go (llm-d plugins), PyTorch (GPU validation), NIXL |
+| N12 | Dependencies | open source only: Rust core (HiGHS, PyO3, serde); the Python package needs nothing beyond the standard library; NumPy, SciPy and PyYAML for the reference model and experiments only |
 | N13 | Reproducibility | inputs, versions, calibration hashes, bound definitions recorded |
 | N14 | Tests | unit, property (fixed placement), Monte-Carlo checks, regression, fault injection, config matrix, HAL conformance, isolation per deployment shape |
-| N15 | Router (v0.3) | < 1 ms p99 added excluding body; ≥ 1 GB/s bodies per 8-core replica; no tokenisation; lease-bounded admission error |
-| N16 | Controller | 1,000 instances per controller; failover < 10 s |
+| N15 | Router (v0.3) — *dropped (0009)* | < 1 ms p99 added excluding body; ≥ 1 GB/s bodies per 8-core replica; no tokenisation; lease-bounded admission error |
+| N16 | Controller — *dropped (0009)* | 1,000 instances per controller; failover < 10 s |
 
 ---
 
 ## 7. Out of scope
 - Compilers and quantization choices.
-- Kernels, except the Triton merge kernel (v0.2) and the CUDA C++/CuTe zero-copy experiment (v0.3, NVIDIA C2C only).
+- Kernels (the Triton merge kernel and the CUDA C2C zero-copy experiment went with the runtime, 0009).
 - Replacing vLLM/SGLang: serving, tokenisation and batching stay in the engines. The GPU backend is a validation executor.
 - Operating a cloud.
 - Analog-noise modelling.
@@ -161,5 +164,5 @@ Vendor engagement starts at L0 + sizing + the vendor-neutral export + the calibr
 | Release | Accepted when |
 |---|---|
 | **v0.1 Planner, sizing, vendor deliverables** | P1, P3–P8, P10–P20 met. Corsair and SN40L consistency checks pass. GPU validation ≤ 15% (dense + MoE) — *waived 2026-12-05 (no GPU validation run for now); GPU predictions ship labelled uncalibrated, and the MoE split gain on GPUs is reported as a prediction, not a claim.* Headroom Phase 1 and 2 published. Calibration kit and vendor-neutral export with translation notes for Corsair, SN40L, Fractile-like. N2 met |
-| **v0.2 GPU integration** | *Rescoped by decision 0009:* `lamport serve` (O1) applying plans for Llama-3.1-70B and one MoE model on a 4× PCIe box and an 8× H100 node, with GPU validation of the predicted split gains. No runtime policy, plugins or router |
+| **v0.2 GPU adoption** | *Rescoped by decision 0009:* `lamport serve` (A1/O1), `lamport detect` (P2) and `lamport bench` (A12) built and tested without GPUs. Measured gains on a 4× PCIe box and an 8× H100 node come from users running `lamport bench ab` (GPU validation by the project waived, 2026-12-05). No runtime policy, plugins or router |
 | **v0.3+** | Vendor pilot at L0/L1. (Standalone router dropped by 0009.) Streaming decode on GH200/GB200 or sparse attention meets N9. C ABI frozen after the pilot |

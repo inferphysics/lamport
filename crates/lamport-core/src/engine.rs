@@ -244,6 +244,13 @@ impl EngineLaunch {
                 ));
             }
         }
+        if let Some(f) = plan.expert_format.filter(|f| *f != plan.weight_format) {
+            approximations.push(format!(
+                "routed experts in {f:?}: no engine flag; {} reads them from the checkpoint's \
+                 own quantization_config, so the checkpoint must store experts in {f:?}",
+                engine.key()
+            ));
+        }
         let kv = match (engine, plan.kv_format) {
             (Engine::Vllm | Engine::Sglang, NumFormat::Bf16) => Some("bfloat16"),
             (Engine::Vllm, NumFormat::Fp16) => Some("float16"),

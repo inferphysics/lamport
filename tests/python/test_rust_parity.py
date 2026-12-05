@@ -15,9 +15,13 @@ from lamport.reference import machine as ref_machine
 from lamport.reference.costmodel import CostModel, Plan, State
 
 ROOT = Path(__file__).resolve().parents[2]
-MODELS = ["llama-3.1-8b", "llama-3.1-70b", "qwen3-30b-a3b", "deepseek-v3", "mistral-7b-v0.1"]
+MODELS = [
+    "llama-3.1-8b", "llama-3.1-70b", "qwen3-30b-a3b", "deepseek-v3", "mistral-7b-v0.1",
+    "gpt-oss-20b",
+]  # fmt: skip
 MACHINES = sorted(p.stem for p in (ROOT / "machines").glob("*.yaml"))
 N_CASES = 150
+EK = {"qwen3-30b-a3b": (128, 8), "deepseek-v3": (256, 8), "gpt-oss-20b": (32, 4)}
 
 
 def _divisors(n: int) -> list[int]:
@@ -36,7 +40,7 @@ def _case(rng: np.random.Generator) -> dict[str, Any]:
     machine = str(rng.choice(MACHINES))
     m = ref_machine.load(ROOT / "machines" / f"{machine}.yaml")
     cfg = json.loads((ROOT / "models" / model / "config.json").read_text(encoding="utf-8"))
-    moe = model in ("qwen3-30b-a3b", "deepseek-v3")
+    moe = model in ("qwen3-30b-a3b", "deepseek-v3", "gpt-oss-20b")
     n = int(rng.choice(_divisors(m["device_count"])))
     tp = int(rng.choice(_divisors(n)))
     rest = n // tp
@@ -55,6 +59,8 @@ def _case(rng: np.random.Generator) -> dict[str, Any]:
     }  # fmt: skip
     if moe:
         plan["placement"]["expert"] = _fractions(rng, tiers)
+        if rng.random() < 0.3:
+            plan["expert_format"] = str(rng.choice(["mxfp4", "fp8", "bf16"]))
     if rng.random() < 0.3:
         n_layers = cfg["num_hidden_layers"]
         plan["layer_placement"] = {
@@ -70,7 +76,7 @@ def _case(rng: np.random.Generator) -> dict[str, Any]:
         state["spec_k"] = 1
         state["acceptance"] = [float(rng.uniform(0.5, 0.95))]
     if moe and rng.random() < 0.5:
-        e, k = (128, 8) if model == "qwen3-30b-a3b" else (256, 8)
+        e, k = EK[model]
         w = 1.0 / np.arange(1, e + 1) ** rng.uniform(0.2, 1.4)
         p = np.minimum(k * w / w.sum(), 1.0)
         state["expert_popularity"] = [float(x) for x in p * k / p.sum()]
@@ -152,11 +158,11 @@ def test_rust_equals_reference(seed: int) -> None:
 
 def _redundant_case(rng: np.random.Generator) -> dict[str, Any] | None:
     """An EP plan with redundant experts and skewed routing (balanced expert placement)."""
-    model = str(rng.choice(["qwen3-30b-a3b", "deepseek-v3"]))
+    model = str(rng.choice(["qwen3-30b-a3b", "deepseek-v3", "gpt-oss-20b"]))
     machine = str(rng.choice(["h100x8-nvlink", "sn40l-16", "corsair-2card-bridged"]))
     m = ref_machine.load(ROOT / "machines" / f"{machine}.yaml")
     cfg = json.loads((ROOT / "models" / model / "config.json").read_text(encoding="utf-8"))
-    e, k = (128, 8) if model == "qwen3-30b-a3b" else (256, 8)
+    e, k = EK[model]
     n = m["device_count"]
     ep = int(rng.choice([d for d in _divisors(n) if d > 1 and e % d == 0]))
     tp = int(rng.choice(_divisors(ep)))

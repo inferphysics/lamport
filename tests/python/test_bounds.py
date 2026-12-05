@@ -35,7 +35,8 @@ def mach(name: str) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize(
-    "name", ["llama-3.1-8b", "qwen3-30b-a3b", "deepseek-v3", "mistral-7b-v0.1"]
+    "name",
+    ["llama-3.1-8b", "qwen3-30b-a3b", "deepseek-v3", "mistral-7b-v0.1", "gpt-oss-120b"],
 )
 def test_totals_match_rust_summary(name: str) -> None:
     t = totals(load(name))
@@ -68,6 +69,7 @@ CASES = [
     # Sliding window (4096): the 8192-token cases are beyond it.
     ("mistral-7b-v0.1", "h100-host", [Plan()]),
     ("mistral-7b-v0.1", "h100x8-nvlink", [Plan(tp=8), Plan(tp=4, pp=2)]),
+    ("gpt-oss-120b", "h100x8-nvlink", [Plan(tp=8), Plan(tp=2, dp=4, expert_parallel=True)]),
 ]  # fmt: skip
 
 

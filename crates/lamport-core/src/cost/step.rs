@@ -312,7 +312,7 @@ impl<'a> CostModel<'a> {
         let p = Self::popularity(layer, state)?;
         let ep = Self::ep_size(plan);
         #[allow(clippy::cast_precision_loss)]
-        let mut per_expert = moe.params_per_expert as f64 * fmt_bytes(plan.weight_format);
+        let mut per_expert = moe.params_per_expert as f64 * fmt_bytes(plan.experts_format());
         if ep == 1 {
             per_expert /= f64::from(plan.tp);
         }
@@ -556,7 +556,7 @@ impl<'a> CostModel<'a> {
             let ep = Self::ep_size(plan);
             #[allow(clippy::cast_precision_loss)]
             let per = t.params as f64
-                * wb
+                * fmt_bytes(plan.experts_format())
                 * if ep > 1 {
                     1.0
                 } else {
@@ -803,7 +803,7 @@ impl<'a> CostModel<'a> {
             let p = Self::popularity(layer, state)?;
             let ep = Self::ep_size(plan);
             let per_e = moe.params_per_expert as f64
-                * fmt_bytes(plan.weight_format)
+                * fmt_bytes(plan.experts_format())
                 * if ep > 1 {
                     1.0
                 } else {

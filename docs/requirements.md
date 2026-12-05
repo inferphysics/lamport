@@ -59,7 +59,7 @@ Lamport is not on the request path and runs nothing while the engine serves.
 | P2 | MUST auto-generate the machine file for GPU hosts. *Implemented 2026-12-05/06: `lamport detect` (`python/lamport/detect.py`, datasheet table `gpu_specs.py`) for NVIDIA (`nvidia-smi`) and AMD Instinct (`amd-smi`, xGMI as a mesh level).* [v0.2] |
 | P3 | MUST derive the model from a Hugging Face config with state-dependent reads: MoE (touched experts across DP ranks; slowest EP device), sliding windows, sparse attention (with index reads), MLA, speculative/MTP decode. [v0.1] *Met (v0.1); sliding windows added 2026-12-06. Open: sparse attention.* |
 | P4 | MUST accept a workload (`workload-v1`, `schemas/workload-v1.json`): concurrency, prompt and output length distributions (fixed, lognormal, trace samples, or paired requests), expert skew, TPOT target. The planner uses the steady-state batch: requests weighted by output length, each at a uniform point of its decode. *Arrivals, sessions, prefix reuse, priority bands and route classes were runtime inputs, dropped by decision 0009; routing correlation stays a calibration parameter.* [v0.1] |
-| P5 | MUST take number formats as given, including the KV format per tier. [v0.1] *Met (v0.1).* |
+| P5 | MUST take number formats as given, including the KV format per tier. [v0.1] *Met (v0.1); a separate routed-expert format added 2026-12-06 (gpt-oss).* |
 
 ### Outputs
 | ID | Requirement |

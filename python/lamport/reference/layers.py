@@ -135,6 +135,8 @@ def _attention(c: dict[str, Any], mt: str) -> tuple[list[Tensor], int, int, int,
         t.append(Tensor("attn_out", h, "replicate"))
     if mt in ("qwen3", "qwen3_moe"):
         t.append(Tensor("norm", 2 * d, "replicate"))
+    if mt == "gpt_oss":
+        t.insert(0, Tensor("norm", nh, "replicate"))  # attention sinks
     return t, 2 * nkv * d, nkv, 4 * nh * d, 4 * nh * d
 
 
@@ -144,7 +146,7 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[list[Tensor], Moe | Non
         i = c["intermediate_size"]
         p = 3 * h * i + ((2 * i + h) if c.get("mlp_bias") else 0)
         return [Tensor("mlp", p, "intermediate")], None
-    if mt == "mixtral":
+    if mt in ("mixtral", "gpt_oss"):
         e, ie, shared = c["num_local_experts"], c["intermediate_size"], 0
     elif mt == "qwen3_moe":
         e, ie = c["num_experts"], c["moe_intermediate_size"]
@@ -152,9 +154,9 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[list[Tensor], Moe | Non
     else:
         e, ie = c["n_routed_experts"], c["moe_intermediate_size"]
         shared = (c.get("n_shared_experts") or 0) * ie
-    per = 3 * h * ie
+    per = 3 * h * ie + ((2 * ie + h) if mt == "gpt_oss" else 0)
     t = [Tensor("expert", per, "expert", count=e), Tensor("router", h * e, "replicate")]
-    if c.get("topk_method") == "noaux_tc":
+    if c.get("topk_method") == "noaux_tc" or mt == "gpt_oss":
         # Per-expert score bias: a vector, not a matmul (counted with norms for compute).
         t.append(Tensor("norm", e, "replicate"))
     if shared:

@@ -216,3 +216,18 @@ def test_sliding_window_caps_kv_and_attention() -> None:
     assert t[2] == pytest.approx(t[0]) and t[3] > 1.2 * t[2]  # full attention keeps growing
     assert kv_bytes_per_request(win, 32768, "bf16") == kv_bytes_per_request(win, 4096, "bf16")
     assert kv_bytes_per_request(full, 32768, "bf16") == 8 * kv_bytes_per_request(full, 4096, "bf16")
+
+
+def test_expert_format_reproduces_gpt_oss_checkpoint_bytes() -> None:
+    """gpt-oss-20b with MXFP4 experts and BF16 elsewhere: the weights one device holds match the
+    checkpoint's total_size (13,761,264,768 B); the only gap is the experts' biases, which the
+    model stores in BF16 and the plan costs at the expert format (< 0.1%)."""
+    cfg = json.loads((ROOT / "models" / "gpt-oss-20b" / "config.json").read_text(encoding="utf-8"))
+    model = layers.from_config("gpt-oss-20b", cfg)
+    cm = CostModel(model, machine("h100-host"))
+    plan = Plan(expert_format="mxfp4", default_placement={"hbm": 1.0})
+    w = sum(sum(cm._layer_weight_bytes(la, plan).values()) for la in model.layers)
+    w += 2 * model.vocab * model.hidden * 2 + model.hidden * 2  # embedding, LM head, final norm
+    assert w == pytest.approx(13_761_264_768, rel=1e-3)
+    bf16 = sum(sum(cm._layer_weight_bytes(la, Plan()).values()) for la in model.layers)
+    assert bf16 > 2.8 * w  # all-BF16 layers alone: ~2.9x the whole MXFP4 checkpoint

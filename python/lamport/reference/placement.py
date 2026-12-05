@@ -100,7 +100,7 @@ def layer_terms(cm: CostModel, layer: Layer, plan: Plan, state: State) -> LayerT
         ep = cm._ep_size(plan)
         per = (
             moe.params_per_expert
-            * fmt_bytes(plan.weight_format)
+            * fmt_bytes(plan.expert_format or plan.weight_format)
             * (1.0 if ep > 1 else 1.0 / plan.tp)
         )
         groups = cm._expert_devices(layer, plan, p)

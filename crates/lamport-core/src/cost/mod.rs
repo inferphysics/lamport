@@ -76,6 +76,10 @@ pub struct Plan {
     pub stage_layers: Option<Vec<u32>>,
     /// Weight format.
     pub weight_format: NumFormat,
+    /// Routed-expert weight format when it differs (e.g. MXFP4 experts with BF16 attention, as
+    /// gpt-oss ships); the weight format when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expert_format: Option<NumFormat>,
     /// KV format.
     pub kv_format: NumFormat,
     /// Activation format (collectives).
@@ -97,6 +101,13 @@ pub struct Plan {
     pub redundant_experts: u32,
 }
 
+impl Plan {
+    /// The routed-expert weight format.
+    pub fn experts_format(&self) -> NumFormat {
+        self.expert_format.unwrap_or(self.weight_format)
+    }
+}
+
 impl Default for Plan {
     fn default() -> Self {
         Self {
@@ -106,6 +117,7 @@ impl Default for Plan {
             expert_parallel: false,
             stage_layers: None,
             weight_format: NumFormat::Bf16,
+            expert_format: None,
             kv_format: NumFormat::Bf16,
             act_format: NumFormat::Bf16,
             compute_format: None,

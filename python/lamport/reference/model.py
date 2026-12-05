@@ -43,13 +43,15 @@ def _attention(c: dict[str, Any], mt: str) -> tuple[Counter[str], int, int]:
             p["attn_out"] += h
         if mt in ("qwen3", "qwen3_moe"):
             p["norm"] += 2 * d
+        if mt == "gpt_oss":
+            p["norm"] += nh  # attention sinks, one logit per head
         kv = 2 * nkv * d
     mm = p["attn_qkv"] + p["attn_out"]
     return p, kv, mm
 
 
 def _is_moe(c: dict[str, Any], mt: str, i: int) -> bool:
-    if mt == "mixtral":
+    if mt in ("mixtral", "gpt_oss"):
         return True
     if mt == "qwen3_moe":
         step = c.get("decoder_sparse_step") or 1
@@ -70,7 +72,7 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[Counter[str], int]:
         if c.get("mlp_bias"):
             p["mlp"] += 2 * i + h
         return p, p["mlp"]
-    if mt == "mixtral":
+    if mt in ("mixtral", "gpt_oss"):
         e, ie, shared = c["num_local_experts"], c["intermediate_size"], 0
     elif mt == "qwen3_moe":
         e, ie = c["num_experts"], c["moe_intermediate_size"]
@@ -79,10 +81,12 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[Counter[str], int]:
         e, ie = c["n_routed_experts"], c["moe_intermediate_size"]
         shared = (c.get("n_shared_experts") or 0) * ie
     k = c["num_experts_per_tok"]
-    p["expert"] += e * 3 * h * ie
+    expert_bias = (2 * ie + h) if mt == "gpt_oss" else 0  # gate/up and down biases
+    p["expert"] += e * (3 * h * ie + expert_bias)
     p["shared_expert"] += 3 * h * shared
-    p["router"] += h * e + (e if c.get("topk_method") == "noaux_tc" else 0)
-    active = 3 * h * (k * ie + shared) + h * e
+    router_bias = c.get("topk_method") == "noaux_tc" or mt == "gpt_oss"
+    p["router"] += h * e + (e if router_bias else 0)
+    active = k * (3 * h * ie + expert_bias) + 3 * h * shared + h * e
     return p, active
 
 

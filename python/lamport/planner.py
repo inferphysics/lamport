@@ -29,6 +29,7 @@ def plan(
     weight_format: str = "bf16",
     kv_format: str = "bf16",
     compute_format: str | None = None,
+    expert_format: str | None = None,
     groups: Sequence[int] = (1,),
     mode: Mode = "hal",
     tpot_target_s: float | None = None,
@@ -58,6 +59,8 @@ def plan(
     )
     base = {"weight_format": weight_format, "kv_format": kv_format,
             "compute_format": compute_format}  # fmt: skip
+    if expert_format is not None:
+        base["expert_format"] = expert_format
     workload_sha256 = None
     if workload is not None:
         if concurrency is not None or context is not None:

@@ -153,6 +153,9 @@ pub struct GroupPlacement {
 pub struct Formats {
     /// Weights.
     pub weights: NumFormat,
+    /// Routed experts, when they differ from `weights`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experts: Option<NumFormat>,
     /// KV cache.
     pub kv: NumFormat,
     /// Activations.
@@ -289,6 +292,7 @@ impl PlanIr {
             provenance,
             formats: Formats {
                 weights: plan.weight_format,
+                experts: plan.expert_format.filter(|f| *f != plan.weight_format),
                 kv: plan.kv_format,
                 activations: plan.act_format,
                 compute: plan.compute_format,

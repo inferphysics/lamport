@@ -47,7 +47,7 @@ pub enum SpecError {
 }
 
 const SUPPORTED: &str =
-    "llama, mistral, qwen2, qwen3, qwen3_moe, mixtral, deepseek_v2, deepseek_v3, kimi_k2";
+    "llama, mistral, qwen2, qwen3, qwen3_moe, mixtral, gpt_oss, deepseek_v2, deepseek_v3, kimi_k2";
 
 /// The subset of HF config fields the adapters read.
 #[derive(Debug, Default, Deserialize)]
@@ -239,6 +239,7 @@ impl Common {
             qkv_bias,
             out_bias,
             qk_norm,
+            sinks: false,
         }
     }
 }
@@ -299,6 +300,7 @@ fn moe_gqa(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool)
         expert_intermediate,
         shared_intermediate: c.shared_expert_intermediate_size.unwrap_or(0),
         router_bias: false,
+        expert_bias: false,
     };
     let step = c.decoder_sparse_step.unwrap_or(1).max(1);
     let mlp_only = c.mlp_only_layers.clone().unwrap_or_default();
@@ -307,6 +309,48 @@ fn moe_gqa(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool)
         let is_moe = mixtral || (!mlp_only.contains(&i) && (i + 1) % step == 0);
         layers.push((attention, if is_moe { moe } else { dense_ffn(c, false)? }));
     }
+    Ok((group_layers(layers, LayerRole::Decoder, 0), false))
+}
+
+/// gpt-oss: GQA with biases and per-head sinks; every layer MoE with biased experts and router.
+fn gpt_oss(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
+    let attention = match k.gqa(true, true, false) {
+        Attention::Gqa {
+            heads,
+            kv_heads,
+            head_dim,
+            qkv_bias,
+            out_bias,
+            qk_norm,
+            ..
+        } => Attention::Gqa {
+            heads,
+            kv_heads,
+            head_dim,
+            qkv_bias,
+            out_bias,
+            qk_norm,
+            sinks: true,
+        },
+        mla @ Attention::Mla { .. } => mla,
+    };
+    let experts = req(c.num_local_experts, "num_local_experts")?;
+    let top_k = req(c.num_experts_per_tok, "num_experts_per_tok")?;
+    if top_k > experts {
+        return Err(SpecError::Field {
+            field: "num_experts_per_tok",
+            message: format!("{top_k} > {experts} experts"),
+        });
+    }
+    let moe = Ffn::Moe {
+        experts,
+        top_k,
+        expert_intermediate: req(c.intermediate_size, "intermediate_size")?,
+        shared_intermediate: 0,
+        router_bias: true,
+        expert_bias: true,
+    };
+    let layers = (0..k.n_layers).map(|_| (attention, moe));
     Ok((group_layers(layers, LayerRole::Decoder, 0), false))
 }
 
@@ -327,6 +371,7 @@ fn mla_moe(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool
         expert_intermediate,
         shared_intermediate: c.n_shared_experts.unwrap_or(0) * expert_intermediate,
         router_bias: c.topk_method.as_deref() == Some("noaux_tc"),
+        expert_bias: false,
     };
     let first_dense = c.first_k_dense_replace.unwrap_or(0);
     let freq = c.moe_layer_freq.unwrap_or(1).max(1);
@@ -363,6 +408,7 @@ impl ModelSpec {
         let adapter: Adapter = match model_type.as_str() {
             "llama" | "mistral" | "qwen2" | "qwen3" => dense_gqa,
             "qwen3_moe" | "mixtral" => moe_gqa,
+            "gpt_oss" => gpt_oss,
             "deepseek_v2" | "deepseek_v3" | "kimi_k2" => mla_moe,
             _ => return Err(SpecError::Unsupported(model_type)),
         };

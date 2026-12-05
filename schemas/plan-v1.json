@@ -161,6 +161,17 @@
           ],
           "description": "Compute."
         },
+        "experts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NumFormat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Routed experts, when they differ from `weights`."
+        },
         "kv": {
           "$ref": "#/$defs/NumFormat",
           "description": "KV cache."

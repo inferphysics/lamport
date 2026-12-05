@@ -189,3 +189,29 @@ fn sliding_windows() {
     let no_width = r#", "layer_types": ["sliding_attention", "full_attention"]"#;
     assert!(bad(no_width).contains("sliding_window"));
 }
+
+/// gpt-oss: `total_size` counts real bytes. Expert matrices are MXFP4 (4 bits + one 8-bit scale
+/// per 32 elements = 4.25 bits); everything else (attention, sinks, router, expert biases,
+/// embeddings, norms) is BF16. Windows alternate (128 tokens, then full).
+#[test]
+fn gpt_oss_matches_checkpoint_bytes() {
+    for (name, layers, experts, total_size_bytes) in [
+        ("gpt-oss-20b", 24_u64, 32_u64, 13_761_264_768_u64),
+        ("gpt-oss-120b", 36, 128, 65_248_815_744),
+    ] {
+        let m = spec(name);
+        let s = m.summary();
+        let (h, i) = (2880_u64, 2880_u64);
+        let mxfp4 = layers * experts * 3 * h * i;
+        let bytes = 2 * (s.total_params - mxfp4) + mxfp4 * 17 / 32; // 4.25 bits = 17/32 byte
+        assert_eq!(bytes, total_size_bytes, "{name}");
+        let w: Vec<_> = m.groups.iter().map(|g| g.window).collect();
+        assert_eq!(
+            w.len(),
+            usize::try_from(layers).unwrap(),
+            "{name}: alternating groups"
+        );
+        assert!(w.iter().step_by(2).all(|x| *x == Some(128)), "{name}");
+        assert!(w.iter().skip(1).step_by(2).all(Option::is_none), "{name}");
+    }
+}

@@ -48,6 +48,7 @@ def _plan_checked(args: argparse.Namespace) -> int:
         workload=args.workload,
         devices=args.devices,
         weight_format=args.weights,
+        expert_format=args.experts,
         kv_format=args.kv,
         compute_format=args.compute,
         groups=[int(g) for g in args.groups.split(",")],
@@ -168,6 +169,7 @@ def _size(args: argparse.Namespace) -> int:
         concurrency=args.concurrency,
         context=args.context,
         weight_format=args.weights,
+        expert_format=args.experts,
         kv_format=args.kv,
         compute_format=args.compute,
         groups=[int(g) for g in args.groups.split(",")],
@@ -454,6 +456,9 @@ def _add_plan_parser(sub: Any) -> None:
     p.add_argument("--workload", help="workload-v1 file (instead of --concurrency and --context)")
     p.add_argument("--devices", type=int, help="devices to use (default: all)")
     p.add_argument("--weights", default="bf16", help="weight format")
+    p.add_argument(
+        "--experts", help="routed-expert weight format if different, e.g. mxfp4 for gpt-oss"
+    )
     p.add_argument("--kv", default="bf16", help="KV format")
     p.add_argument("--compute", help="compute format (default: weight format if supported)")
     p.add_argument("--groups", default="1", help="in-flight groups to consider, e.g. 1,2,4")
@@ -514,6 +519,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--concurrency", type=int, required=True)
     p.add_argument("--context", type=float, required=True)
     p.add_argument("--weights", default="bf16")
+    p.add_argument("--experts", help="routed-expert weight format if different")
     p.add_argument("--kv", default="bf16")
     p.add_argument("--compute")
     p.add_argument("--groups", default="1")

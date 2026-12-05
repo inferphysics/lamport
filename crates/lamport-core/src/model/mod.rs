@@ -60,6 +60,9 @@ pub enum Attention {
         out_bias: bool,
         /// Per-head RMSNorm on q and k (Qwen3).
         qk_norm: bool,
+        /// A learned attention-sink logit per head (gpt-oss).
+        #[serde(default)]
+        sinks: bool,
     },
     /// Multi-head latent attention (DeepSeek-V2/V3).
     Mla {
@@ -101,6 +104,9 @@ pub enum Ffn {
         shared_intermediate: u32,
         /// The router has a per-expert bias vector (DeepSeek-V3 `e_score_correction_bias`).
         router_bias: bool,
+        /// Each expert has biases on its gate/up and down projections (gpt-oss).
+        #[serde(default)]
+        expert_bias: bool,
     },
 }
 
@@ -179,8 +185,12 @@ impl Attention {
                 qkv_bias,
                 out_bias,
                 qk_norm,
+                sinks,
             } => {
                 let (q, kv, d) = (u64::from(heads), u64::from(kv_heads), u64::from(head_dim));
+                if sinks {
+                    add(out, TensorClass::Norm, q);
+                }
                 add(out, TensorClass::AttnQkv, hidden * (q + 2 * kv) * d);
                 add(out, TensorClass::AttnOut, q * d * hidden);
                 if qkv_bias {
@@ -302,14 +312,13 @@ impl Ffn {
                 expert_intermediate,
                 shared_intermediate,
                 router_bias,
+                expert_bias,
                 ..
             } => {
                 let e = u64::from(experts);
-                add(
-                    out,
-                    TensorClass::Expert,
-                    e * 3 * hidden * u64::from(expert_intermediate),
-                );
+                let i = u64::from(expert_intermediate);
+                let bias = if expert_bias { 2 * i + hidden } else { 0 };
+                add(out, TensorClass::Expert, e * (3 * hidden * i + bias));
                 add(
                     out,
                     TensorClass::SharedExpert,
@@ -324,7 +333,8 @@ impl Ffn {
         }
     }
 
-    /// Parameters one token multiplies against (routed experts counted `top_k` times). O(1).
+    /// Parameters one token multiplies against (routed experts counted `top_k` times, with their
+    /// biases, as the cost model charges them). O(1).
     pub fn active_params(&self, hidden: u64) -> u64 {
         match *self {
             Ffn::Dense { .. } => {
@@ -335,13 +345,11 @@ impl Ffn {
             Ffn::Moe {
                 experts,
                 top_k,
-                expert_intermediate,
                 shared_intermediate,
                 ..
             } => {
-                3 * hidden
-                    * (u64::from(top_k) * u64::from(expert_intermediate)
-                        + u64::from(shared_intermediate))
+                u64::from(top_k) * self.params_per_expert(hidden)
+                    + 3 * hidden * u64::from(shared_intermediate)
                     + hidden * u64::from(experts)
             }
         }
@@ -353,8 +361,12 @@ impl Ffn {
             Ffn::Dense { .. } => 0,
             Ffn::Moe {
                 expert_intermediate,
+                expert_bias,
                 ..
-            } => 3 * hidden * u64::from(expert_intermediate),
+            } => {
+                let i = u64::from(expert_intermediate);
+                3 * hidden * i + if expert_bias { 2 * i + hidden } else { 0 }
+            }
         }
     }
 }

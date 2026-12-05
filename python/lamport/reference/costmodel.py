@@ -81,6 +81,7 @@ class Plan:
     expert_parallel: bool = False
     stage_layers: tuple[int, ...] | None = None
     weight_format: str = "bf16"
+    expert_format: str | None = None  # routed experts; the weight format when None
     kv_format: str = "bf16"
     act_format: str = "bf16"
     compute_format: str | None = None
@@ -101,6 +102,7 @@ class Plan:
             "tp": self.tp, "pp": self.pp, "dp": self.dp, "expert_parallel": self.expert_parallel,
             "stage_layers": None if self.stage_layers is None else list(self.stage_layers),
             "weight_format": self.weight_format, "kv_format": self.kv_format,
+            **({"expert_format": self.expert_format} if self.expert_format else {}),
             "act_format": self.act_format, "compute_format": self.compute_format,
             "placement": {k: dict(v) for k, v in self.placement.items()},
             "default_placement": None if self.default_placement is None
@@ -512,7 +514,7 @@ class CostModel:
         mv = self.mv
         p = self._popularity(layer, state)
         ep = self._ep_size(plan)
-        per_expert = moe.params_per_expert * fmt_bytes(plan.weight_format)
+        per_expert = moe.params_per_expert * fmt_bytes(plan.expert_format or plan.weight_format)
         if ep == 1:
             per_expert /= plan.tp
         ptouch = touched_probability(p, t_ep, self.calib.rho)
@@ -671,7 +673,8 @@ class CostModel:
                 continue
             assert layer.moe is not None
             ep = self._ep_size(plan)
-            per_expert = t.params * wb * (1.0 if ep > 1 else 1.0 / plan.tp)
+            eb = fmt_bytes(plan.expert_format or plan.weight_format)
+            per_expert = t.params * eb * (1.0 if ep > 1 else 1.0 / plan.tp)
             tiers = self._expert_tier_list(plan, layer.moe.experts)
             if tiers is None:
                 slots = self._expert_slots(layer, plan)

@@ -93,14 +93,18 @@ def size(
     weight_format: str = "bf16",
     kv_format: str = "bf16",
     compute_format: str | None = None,
+    expert_format: str | None = None,
     groups: Sequence[int] = (1,),
     mode: str = "hal",
 ) -> list[SizingRow]:
     """Best plan for each value of ``param``."""
     base_machine = machine.load(machine_path).data
     config = Path(model) / "config.json" if Path(model).is_dir() else Path(model)
-    plan = json.dumps({"weight_format": weight_format, "kv_format": kv_format,
-                       "compute_format": compute_format})  # fmt: skip
+    base: dict[str, object] = {"weight_format": weight_format, "kv_format": kv_format,
+                               "compute_format": compute_format}  # fmt: skip
+    if expert_format is not None:
+        base["expert_format"] = expert_format
+    plan = json.dumps(base)
     state = json.dumps({"contexts": [float(context)] * concurrency})
     rows = []
     for v in values:

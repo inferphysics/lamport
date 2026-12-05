@@ -161,3 +161,17 @@ def test_planner_output_passes_the_allow_list(
         serve.validate(launch)
         for c in serve.commands(launch, "m", base_env={}):
             assert len(c.devices) == launch["devices_per_replica"]
+
+
+def test_expert_format_is_a_note_not_a_flag() -> None:
+    r = planner.plan(
+        ROOT / "models" / "gpt-oss-20b", ROOT / "machines" / "h100x8-nvlink.yaml",
+        concurrency=16, context=4096, mode="engine", engines=["vllm", "sglang"],
+        expert_format="mxfp4",
+    )  # fmt: skip
+    assert r is not None and r["ir"]["formats"]["experts"] == "mxfp4"
+    for launch in r["launch"].values():
+        serve.validate(launch)
+        assert launch["realisable"]
+        assert any("routed experts in" in a for a in launch["approximations"])
+        assert "--quantization" not in launch["args"]

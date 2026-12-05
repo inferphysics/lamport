@@ -133,8 +133,13 @@ fn attention_tensors(a: &Attention, h: u64, out: &mut Vec<Tensor>) -> (u64, u32,
             qkv_bias,
             out_bias,
             qk_norm,
+            sinks,
         } => {
             let (q, kv, d) = (u64::from(heads), u64::from(kv_heads), u64::from(head_dim));
+            if sinks {
+                // One logit per head: a vector, costed with norms.
+                out.push(t(TensorClass::Norm, q, Shard::Replicate));
+            }
             let qb = if qkv_bias { q * d } else { 0 };
             let kvb = if qkv_bias { 2 * kv * d } else { 0 };
             out.push(t(TensorClass::AttnQkv, h * q * d + qb, Shard::Heads));
@@ -216,9 +221,11 @@ fn ffn_tensors(f: &Ffn, h: u64, out: &mut Vec<Tensor>) -> Option<MoeShape> {
             expert_intermediate,
             shared_intermediate,
             router_bias,
+            expert_bias,
         } => {
             let e = u64::from(experts);
-            let per = 3 * h * u64::from(expert_intermediate);
+            let i = u64::from(expert_intermediate);
+            let per = 3 * h * i + if expert_bias { 2 * i + h } else { 0 };
             out.push(Tensor {
                 class: TensorClass::Expert,
                 params: per,

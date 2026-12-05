@@ -356,9 +356,13 @@ class _Milp:
 def relaxed_time(cm: CostModel, plan: Plan, state: State, mode: Mode = "hal") -> float | None:
     """Lower bound on the summed layer and head time of ``plan``'s split over every placement
     (LP relaxation of the placement MILP); ``None`` if no placement fits even fractionally."""
-    return _Milp(cm, plan, state, mode).relaxation()
+    return _Milp(cm, plan, cm.padded(state), mode).relaxation()
 
 
 def solve(cm: CostModel, plan: Plan, state: State, mode: Mode = "hal") -> PlacementResult | None:
-    """Optimal per-layer placement for ``plan``'s split; ``None`` if nothing fits."""
-    return _Milp(cm, plan, state, mode).run()
+    """Optimal per-layer placement for ``plan``'s split; ``None`` if nothing fits.
+
+    Coefficients use the compiled (padded) shape; the placed plan is evaluated on ``state``."""
+    milp = _Milp(cm, plan, cm.padded(state), mode)
+    milp.state = state
+    return milp.run()

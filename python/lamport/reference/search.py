@@ -76,7 +76,7 @@ def split_bound(cm: CostModel, plan: Plan, state: State) -> float:
     """Lower bound on TPOT for any placement of ``plan``'s split. O(distinct layers)."""
     mv = cm.mv
     bw_all = sum(float(p["read_bytes_per_s"]) for p in mv.paths.values())
-    st = group_state(state, plan)
+    st = cm.padded(group_state(state, plan))
     stages = plan.stages(len(cm.model.layers))
     cache: dict[object, float] = {}
     stage_times = []

@@ -126,3 +126,18 @@ def test_milp_solves_whenever_uniform_fits() -> None:
         r = solve(cm, plan, st, "hal")
         assert r is not None and r.step.feasible, plan
         assert r.step.tpot <= uniform.tpot * (1 + 1e-6), plan
+
+
+def test_placement_with_shape_buckets_stays_consistent() -> None:
+    """Coefficients at the compiled shape, evaluation on the real state: the objective still
+    equals the evaluated cycle, and padding is reported."""
+    m, mc = load("llama-3.1-8b"), copy.deepcopy(mach("corsair-2card-bridged"))
+    mc["capabilities"]["shape_buckets"] = [{"batch": 8, "seq": 8192}, {"batch": 32, "seq": 8192}]
+    cm = CostModel(m, mc)
+    st = State(contexts=np.array([3000.0, 5000.0, 1200.0]))
+    plan = Plan(tp=16, weight_format="mxint4", compute_format="mxint4", kv_format="fp8")
+    r = solve(cm, plan, st, "hal")
+    assert r is not None and r.step.feasible
+    assert r.objective_s + r.step.t_cpu == pytest.approx(r.step.cycle, rel=1e-5)
+    assert r.step.padding_waste == pytest.approx(1 - 9200 / (8 * 8192))
+    assert r.step.throughput == pytest.approx(3 / r.step.tpot)

@@ -317,7 +317,7 @@ impl CostModel<'_> {
         state: &State,
         mode: Mode,
     ) -> Result<Option<f64>, CostError> {
-        let b = Builder::new(self, plan, state, mode)?;
+        let b = Builder::new(self, plan, &self.padded(state)?, mode)?;
         let (pb, _) = b.problem(false);
         Ok(match solve_problem(pb, false)? {
             Some((_, fun)) => Some(fun / US + b.terms.iter().map(|t| t.t_const).sum::<f64>()),
@@ -336,7 +336,8 @@ impl CostModel<'_> {
         state: &State,
         mode: Mode,
     ) -> Result<Option<Placed>, CostError> {
-        let b = Builder::new(self, plan, state, mode)?;
+        // Coefficients at the compiled (padded) shape; the placed plan is evaluated on `state`.
+        let b = Builder::new(self, plan, &self.padded(state)?, mode)?;
         let (pb, vars) = b.problem(true);
         let Some((xs, fun)) = solve_problem(pb, true)? else {
             return Ok(None);

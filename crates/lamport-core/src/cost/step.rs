@@ -862,6 +862,20 @@ impl<'a> CostModel<'a> {
         }
     }
 
+    /// `state` at its compiled shape (a copy of `state` without shape buckets).
+    ///
+    /// # Errors
+    /// If no compiled shape covers the state.
+    pub fn padded(&self, state: &State) -> Result<State, CostError> {
+        Ok(match self.bucket(state)? {
+            Some((b, sq)) => State {
+                contexts: vec![f64::from(sq); b as usize],
+                ..state.clone()
+            },
+            None => state.clone(),
+        })
+    }
+
     /// Decode step time, TPOT and throughput (§3, §5). With shape buckets (§4) the step runs at
     /// the padded shape; throughput counts real requests; `padding_waste` is the padded share of
     /// token positions. Prefill chunks are not bucketed (v0.1).

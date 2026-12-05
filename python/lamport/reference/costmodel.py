@@ -649,6 +649,13 @@ class CostModel:
         _, b, s = min(fits)
         return b, s
 
+    def padded(self, state: State) -> State:
+        """``state`` at its compiled shape (itself without shape buckets)."""
+        shape = self.bucket(state)
+        if shape is None:
+            return state
+        return dataclasses.replace(state, contexts=np.full(shape[0], float(shape[1])))
+
     def step(self, plan: Plan, state: State, hal: bool = False) -> StepResult:
         """Decode step time, TPOT and throughput (§3, §5).
 

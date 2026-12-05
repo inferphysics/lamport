@@ -167,7 +167,7 @@ impl CostModel<'_> {
             .iter()
             .map(|p| p.read_bytes_per_s.get())
             .sum();
-        let st = group_state(state, plan);
+        let st = self.padded(&group_state(state, plan))?;
         #[allow(clippy::cast_possible_truncation)]
         let sizes = plan.stages(self.model.layers.len() as u32)?;
         let bound = self.mv.weights_bound();

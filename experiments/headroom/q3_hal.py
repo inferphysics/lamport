@@ -72,7 +72,11 @@ def capacity(
     rate = len(trace) / span
 
     def ok(r: float) -> bool:
-        scaled = [dataclasses.replace(q, arrival=q.arrival * rate / r) for q in trace]
+        scaled = (
+            poisson_arrivals(trace, r)
+            if POISSON
+            else [dataclasses.replace(q, arrival=q.arrival * rate / r) for q in trace]
+        )
         m = simulate(
             cm,
             plan,
@@ -97,6 +101,17 @@ def capacity(
         mid = (lo * hi) ** 0.5
         lo, hi = (mid, hi) if ok(mid) else (lo, mid)
     return lo
+
+
+POISSON = "--poisson" in sys.argv
+"""§13.1 consequence: Poisson arrivals at the target rate, keeping request order (Mooncake
+timestamps are burst-quantised, so time-scaling can't set load)."""
+
+
+def poisson_arrivals(trace: list[Any], rate: float, seed: int = 0) -> list[Any]:
+    gaps = np.random.default_rng(seed).exponential(1.0 / rate, size=len(trace))
+    times = np.cumsum(gaps) - gaps[0]
+    return [dataclasses.replace(r, arrival=float(t)) for r, t in zip(trace, times, strict=True)]
 
 
 def main(quick: bool = False) -> int:
@@ -149,7 +164,11 @@ def main(quick: bool = False) -> int:
                 continue
             for load in LOADS:
                 scale = (len(trace) / span) / (load * cap_rate)
-                scaled = [dataclasses.replace(r, arrival=r.arrival * scale) for r in trace]
+                scaled = (
+                    poisson_arrivals(trace, load * cap_rate)
+                    if POISSON
+                    else [dataclasses.replace(r, arrival=r.arrival * scale) for r in trace]
+                )
                 row: dict[str, Any] = {
                     "machine": mname,
                     "trace": tname,
@@ -183,7 +202,8 @@ def main(quick: bool = False) -> int:
         "rows": out,
         "provenance": provenance(calib, models=MODELS, tpot_target=TPOT_TARGET, limit=limit),
     }
-    (RESULTS / ("q3_hal_quick.json" if quick else "q3_hal.json")).write_text(
+    name = ("q3_hal_quick" if quick else "q3_hal") + ("_poisson" if POISSON else "")
+    (RESULTS / (name + ".json")).write_text(
         json.dumps(result, indent=2, default=str), encoding="utf-8"
     )
     return 0

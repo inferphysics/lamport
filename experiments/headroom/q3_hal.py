@@ -60,7 +60,7 @@ def capacity(
 ) -> float:
     """Highest arrival rate (req/s) at which static B3 keeps >= 90% of requests within the TPOT
     target (§12, as amended):
-    geometric bisection over 8 static simulations, starting from a bracket around ``guess``."""
+    geometric bisection over 6 static simulations, starting from a bracket around ``guess``."""
     rate = len(trace) / span
 
     def ok(r: float) -> bool:
@@ -75,7 +75,7 @@ def capacity(
         if lo < guess / 4096:
             return 0.0  # B3 cannot serve this trace at target at any load
         lo /= 4
-    for _ in range(8):
+    for _ in range(6):
         mid = (lo * hi) ** 0.5
         lo, hi = (mid, hi) if ok(mid) else (lo, mid)
     return lo
@@ -84,7 +84,7 @@ def capacity(
 def main(quick: bool = False) -> int:
     calib = Calib()
     out: list[dict[str, Any]] = []
-    limit = 300 if quick else 2000
+    limit = 300 if quick else 600
     t0 = time.time()
     for mname in MACHINES[:1] if quick else MACHINES:
         machine, _ = load_machine(mname)

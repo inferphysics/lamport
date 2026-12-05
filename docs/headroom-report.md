@@ -118,3 +118,21 @@ The data supports this narrower claim: **automatic split selection is worth ~1.6
 - Skewed popularity uses an assumed Zipf 0.8, not EPLB data.
 - DeepSeek-V3 (D4) wasn't run (cut order 2).
 - The 90% load traces and the Q3-HAL dynamic runs are reported separately.
+
+## Sensitivity (§7)
+
+**Setup.**
+- Core cases: Corsair 2 cards and SN40L-16 × Llama-3.1-70B and Qwen3-30B-A3B × 32k/128k context × concurrency 1/8/32.
+- 20 joint samples. Each draws slow-tier bandwidth, link latency, link bandwidth, compute efficiency and SRAM size in [0.7, 1.3], and ρ in [0.7, 1.0].
+- Run at commit `3d0d8e2`, after the solver fix; data in `results/headroom/sensitivity.json`.
+
+| Gain | Median of sample medians | Range over samples | Samples ≥ 15% | Samples ≥ 30% |
+|---|---|---|---|---|
+| Q1 (vs best of B1 and generous B2) | 1.10× | 1.09–1.12× | 0% | 0% |
+| L-static vs B1 (vendor rules) | 1.96× | 1.54–2.72× | 100% | 100% |
+
+**Reading.** Both results are **robust** by the §7 definition (stable in ≥ 80% of samples), in opposite directions:
+- the gain over vendor rules stays above 30% in every sample;
+- the gain over a generous best-split baseline stays near 10% in every sample.
+
+The conclusion of the Q1/Q2 section doesn't depend on uncertain machine parameters. These core cases don't include DeepSeek-V3.

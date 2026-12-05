@@ -80,11 +80,7 @@ fn kimi_k2_matches_checkpoint_bytes() {
     assert_eq!(fp8 + bf16, s.total_params);
     let bytes = fp8 + 2 * bf16 + 4 * 62_495_192 + 2 * 60 * 384;
     let index: u64 = 1_029_173_256_720;
-    assert!(
-        index - bytes == 6_832,
-        "residual {}",
-        index as i64 - bytes as i64
-    );
+    assert_eq!(index.checked_sub(bytes), Some(6_832));
     assert_eq!(s.mtp_params, 0);
     assert_eq!(m.groups.len(), 2); // 1 dense, 60 MoE
     assert!(s.total_params > 1_000_000_000_000);

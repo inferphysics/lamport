@@ -29,8 +29,14 @@ from common import RESULTS, load_machine, load_model, provenance
 from contenders import b1, b2, family, l_static
 from lamport.reference.costmodel import Calib, CostModel, Plan, State, fill_fastest_first
 
-MACHINES = ["corsair-1card", "corsair-2card-bridged", "corsair-4card", "sn40l-8", "sn40l-16",
-            "fractile-like"]  # fmt: skip
+MACHINES = [
+    "corsair-1card",
+    "corsair-2card-bridged",
+    "corsair-4card",
+    "sn40l-8",
+    "sn40l-16",
+    "fractile-like",
+]
 MODELS = ["llama-3.1-8b", "llama-3.1-70b"]
 CONTEXTS = [4096, 32768, 131072]
 CONCURRENCY = [1, 2, 4, 8, 16, 32, 64, 128, 256]
@@ -68,26 +74,38 @@ def main() -> int:
                     state = State(contexts=np.full(b, float(c + OUTPUT)))
                     for name, fn in CONTENDERS.items():
                         out = fn(cm, base, state)
-                        row: dict[str, Any] = {"machine": mname, "model": model_name,
-                                               "context": c, "concurrency": b,
-                                               "contender": name, "feasible": out is not None}  # fmt: skip
+                        row: dict[str, Any] = {
+                            "machine": mname,
+                            "model": model_name,
+                            "context": c,
+                            "concurrency": b,
+                            "contender": name,
+                            "feasible": out is not None,
+                        }
                         if out is not None:
                             plan, r = out
                             bn: dict[str, int] = {}
                             for lc in r.layers:
                                 kind = "compute" if lc.bottleneck == "compute" else "read"
                                 bn[kind] = bn.get(kind, 0) + 1
-                            row |= {"tp": plan.tp, "pp": plan.pp, "groups": plan.groups_in_flight,
-                                    "tpot_ms": r.tpot * 1e3, "throughput": r.throughput,
-                                    "read_bound_share": bn.get("read", 0) / max(len(r.layers), 1)}  # fmt: skip
+                            row |= {
+                                "tp": plan.tp,
+                                "pp": plan.pp,
+                                "groups": plan.groups_in_flight,
+                                "tpot_ms": r.tpot * 1e3,
+                                "throughput": r.throughput,
+                                "read_bound_share": bn.get("read", 0) / max(len(r.layers), 1),
+                            }
                         rows.append(row)
                 print(f"[{time.time() - t0:5.0f}s] {mname} {model_name} c={c}", flush=True)
     summary = summarise(rows)
-    summary["provenance"] = provenance(calib, machines=MACHINES, models=MODELS,
-                                       concurrency=CONCURRENCY)  # fmt: skip
+    summary["provenance"] = provenance(
+        calib, machines=MACHINES, models=MODELS, concurrency=CONCURRENCY
+    )
     RESULTS.mkdir(parents=True, exist_ok=True)
-    (RESULTS / "dense_diagnosis.json").write_text(json.dumps({"rows": rows, **summary}, indent=2),
-                                                  encoding="utf-8")  # fmt: skip
+    (RESULTS / "dense_diagnosis.json").write_text(
+        json.dumps({"rows": rows, **summary}, indent=2), encoding="utf-8"
+    )
     print(json.dumps(summary["gains"], indent=2))
     return 0
 
@@ -108,11 +126,17 @@ def summarise(rows: list[dict[str, Any]]) -> dict[str, Any]:
         if not x:
             return None
         a = np.array(x)
-        return {"n": len(a), "median": float(np.median(a)), "p25": float(np.percentile(a, 25)),
-                "p75": float(np.percentile(a, 75)), "max": float(a.max())}  # fmt: skip
+        return {
+            "n": len(a),
+            "median": float(np.median(a)),
+            "p25": float(np.percentile(a, 25)),
+            "p75": float(np.percentile(a, 75)),
+            "max": float(a.max()),
+        }
 
-    read_share = [r["read_bound_share"] for r in rows
-                  if r["feasible"] and r["contender"] == "L-static"]  # fmt: skip
+    read_share = [
+        r["read_bound_share"] for r in rows if r["feasible"] and r["contender"] == "L-static"
+    ]
     return {
         "gains": {
             "l_static_vs_b2_generous": dist(ratios("L-static", "B2")),
@@ -126,7 +150,7 @@ def summarise(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "cells": [
             {"machine": k[0], "model": k[1], "context": k[2], "target_ms": k[3], **v}
             for k, v in sorted(best.items())
-        ],  # fmt: skip
+        ],
     }
 
 

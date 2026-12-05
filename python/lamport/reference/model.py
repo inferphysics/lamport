@@ -8,9 +8,9 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
-
 MODEL_TYPE_ALIASES = {"kimi_k2": "deepseek_v3"}
 """Model types that reuse another architecture unchanged (Kimi-K2 is DeepseekV3ForCausalLM)."""
+
 
 def _attention(c: dict[str, Any], mt: str) -> tuple[Counter[str], int, int]:
     """(params per layer by class, KV elements per token, attention matmul params) for one layer."""

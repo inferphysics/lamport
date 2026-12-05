@@ -47,6 +47,7 @@ def _plan(args: argparse.Namespace) -> int:
         calibration=args.calibration,
         engines=args.engine or [],
         max_model_len=args.max_model_len,
+        usd_per_device_hour=args.usd_per_device_hour,
     )
     if result is None:
         print("no feasible plan: the model and KV do not fit this machine", file=sys.stderr)
@@ -61,6 +62,32 @@ def _plan(args: argparse.Namespace) -> int:
         f"predicted: {pred['tpot_s'] * 1e3:.3f} ms/token, {pred['throughput_tok_s']:.0f} tok/s, "
         f"{prov['bound']['gap']:.2f}x its split's lower bound (uncalibrated model)"
     )
+    a = ir["analysis"]
+    b = a["breakdown"]
+    parts = {
+        "memory": b["memory_bound_s"], "compute": b["compute_bound_s"], "sync": b["sync_s"],
+        "cold experts": b["cold_expert_s"], "overhead": b["overhead_s"], "head": b["head_s"],
+        "host": b["host_s"],
+    }  # fmt: skip
+    total = sum(parts.values()) or 1.0
+    print(
+        f"stage {b['critical_stage']} time: "
+        + ", ".join(f"{k} {v / total:.0%}" for k, v in parts.items() if v > 0)
+        + "; layers limited by "
+        + ", ".join(f"{k} {n}" for k, n in sorted(b["bottlenecks"].items()))
+    )
+    line = f"unloaded TTFT ({a['ttft_prompt_tokens']}-token prompt): {a['ttft_unloaded_s']:.3f} s"
+    if "goodput_tok_s" in a:
+        line += f"; goodput at target {a['goodput_tok_s']:.0f} tok/s"
+    if "usd_per_mtok" in a:
+        line += f"; ${a['usd_per_mtok']:.3f} per million tokens"
+    print(line)
+    for sb in a["streaming"]:
+        print(
+            f"streaming from {sb['path']} at {a['streaming_at_tpot_s'] * 1e3:.2f} ms/token: "
+            f"{sb['overlap_bytes'] / 1e6:.1f} MB/step overlapped, "
+            f"{sb['serial_bytes'] / 1e6:.1f} MB/step serial"
+        )
     s = result["search"]
     print(f"search: {s['candidates']} splits, {s['placed']} placed, {s['pruned']} pruned")
     ties = result["ties"]
@@ -187,6 +214,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="also write launch settings for this engine (repeatable): <output>.<engine>.json",
     )
     p.add_argument("--max-model-len", type=int, help="longest request to accept (tokens)")
+    p.add_argument("--usd-per-device-hour", type=float, help="device price, for $ per token")
     p.set_defaults(func=_plan)
 
     p = sub.add_parser("size", help="pre-silicon sizing: vary one machine parameter")

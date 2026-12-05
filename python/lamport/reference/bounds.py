@@ -190,7 +190,7 @@ class StreamingBound:
 
 
 def streaming_bounds(
-    cm: CostModel, plan: Plan, state: State, tpot_target: float
+    cm: CostModel, plan: Plan, state: State, tpot_target: float, hal: bool = False
 ) -> list[StreamingBound]:
     """``X_max`` per path other than the first tier's, for ``plan``'s split and ``state``.
 
@@ -200,19 +200,17 @@ def streaming_bounds(
     mv = cm.mv
     first = mv.tier_order[0]
     fast = dataclasses.replace(
-        plan, placement={}, default_placement={first: 1.0}, expert_tiers=None
+        plan, placement={}, layer_placement={}, default_placement={first: 1.0}, expert_tiers=None
     )
-    r = cm.step(fast, state)
+    r = cm.step(fast, state, hal)
     t_fill = r.layers[0].t_layer if r.layers else 0.0
-    t_fast = sum(lc.t_read for lc in r.layers)
-    t_comp = sum(lc.t_comp for lc in r.layers)
     out = []
     for pid, path in mv.paths.items():
         if pid == mv.tiers[first]["path"]:
             continue
         bw = float(path["read_bytes_per_s"])
         overlap = bw * max(0.0, tpot_target - r.t_cpu - t_fill)
-        serial = bw * max(0.0, tpot_target - t_fast - t_comp - r.t_cpu)
+        serial = bw * max(0.0, tpot_target - r.tpot)
         out.append(StreamingBound(pid, overlap, serial))
     return out
 

@@ -1,5 +1,61 @@
 {
   "$defs": {
+    "Analysis": {
+      "description": "Analysis of a plan at its state.",
+      "properties": {
+        "breakdown": {
+          "$ref": "#/$defs/Breakdown",
+          "description": "Bottleneck breakdown of the slowest stage."
+        },
+        "goodput_tok_s": {
+          "description": "Throughput if TPOT meets the target, else 0. Present when a target is given.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "streaming": {
+          "description": "Streaming bounds for every path other than the first tier's.",
+          "items": {
+            "$ref": "#/$defs/StreamingBound"
+          },
+          "type": "array"
+        },
+        "streaming_at_tpot_s": {
+          "description": "TPOT the streaming bounds are stated at: the target if given, else the plan's TPOT.",
+          "format": "double",
+          "type": "number"
+        },
+        "ttft_prompt_tokens": {
+          "description": "Prompt length the TTFT is stated for (the workload's mean context), tokens.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ttft_unloaded_s": {
+          "description": "Time to first token for one prompt alone, prefilled in `TTFT_CHUNK_TOKENS` chunks.",
+          "format": "double",
+          "type": "number"
+        },
+        "usd_per_mtok": {
+          "description": "Dollars per million output tokens at the planned throughput. Present when a device price\nis given.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "breakdown",
+        "streaming_at_tpot_s",
+        "streaming",
+        "ttft_prompt_tokens",
+        "ttft_unloaded_s"
+      ],
+      "type": "object"
+    },
     "BoundGap": {
       "description": "A bound and the plan's gap to it.",
       "properties": {
@@ -17,6 +73,73 @@
       "required": [
         "tpot_bound_s",
         "gap"
+      ],
+      "type": "object"
+    },
+    "Breakdown": {
+      "description": "Where the slowest stage's time goes, seconds per step.",
+      "properties": {
+        "bottlenecks": {
+          "additionalProperties": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "Layers per bottleneck over the whole model (a read tier, `compute`, `cold_expert`).",
+          "type": "object"
+        },
+        "cold_expert_s": {
+          "description": "Cold-expert misses on the critical path (HAL mode).",
+          "format": "double",
+          "type": "number"
+        },
+        "compute_bound_s": {
+          "description": "Layers whose time is set by compute: their compute time.",
+          "format": "double",
+          "type": "number"
+        },
+        "critical_stage": {
+          "description": "Index of the slowest pipeline stage (it sets the cycle).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "head_s": {
+          "description": "LM head (last stage only).",
+          "format": "double",
+          "type": "number"
+        },
+        "host_s": {
+          "description": "Host time per step (scheduling, sampling).",
+          "format": "double",
+          "type": "number"
+        },
+        "memory_bound_s": {
+          "description": "Layers whose time is set by memory reads: their read time.",
+          "format": "double",
+          "type": "number"
+        },
+        "overhead_s": {
+          "description": "Fixed per-layer overhead.",
+          "format": "double",
+          "type": "number"
+        },
+        "sync_s": {
+          "description": "Collectives (TP all-reduce, EP dispatch and combine).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "critical_stage",
+        "memory_bound_s",
+        "compute_bound_s",
+        "sync_s",
+        "cold_expert_s",
+        "overhead_s",
+        "head_s",
+        "host_s",
+        "bottlenecks"
       ],
       "type": "object"
     },
@@ -381,6 +504,31 @@
       ],
       "type": "object"
     },
+    "StreamingBound": {
+      "description": "Bytes a slow path can stream per decode step and still meet a TPOT (`cost-model.md` §8).",
+      "properties": {
+        "overlap_bytes": {
+          "description": "`X_max^overlap`: streaming fully overlapped with fast reads and compute (used to prune).",
+          "format": "double",
+          "type": "number"
+        },
+        "path": {
+          "description": "Access path.",
+          "type": "string"
+        },
+        "serial_bytes": {
+          "description": "`X_max^serial`: streaming after fast reads and compute (pessimistic).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "path",
+        "overlap_bytes",
+        "serial_bytes"
+      ],
+      "type": "object"
+    },
     "Workload": {
       "description": "The workload cell a plan is for.",
       "properties": {
@@ -414,6 +562,17 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "The plan IR.",
   "properties": {
+    "analysis": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Analysis"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "What the prediction is made of (bottlenecks, streaming bounds, TTFT, goodput, cost)."
+    },
     "embedding": {
       "additionalProperties": {
         "format": "double",

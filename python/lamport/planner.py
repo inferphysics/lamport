@@ -35,6 +35,7 @@ def plan(
     calibration: str | Path | None = None,
     engines: Sequence[str] = (),
     max_model_len: int | None = None,
+    usd_per_device_hour: float | None = None,
 ) -> dict[str, Any] | None:
     """Best plan for ``concurrency`` requests at ``context`` tokens; ``None`` if nothing fits.
 
@@ -63,6 +64,7 @@ def plan(
         export,
         list(engines),
         max_model_len,
+        usd_per_device_hour,
     )
     if out is None:
         return None

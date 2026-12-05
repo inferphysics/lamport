@@ -135,9 +135,10 @@ t_sync = Σ_ops  α_level · hops(alg) + bytes_msg / β_level · factor(alg)
 Bytes a path can stream per decode step:
 ```
 X_max^overlap = bw_path · (TPOT_target − t_cpu − t_fill)     # copies overlap fast reads and compute; used for pruning
-X_max^serial  = bw_path · (TPOT_target − t_fast_reads − t_comp − t_cpu)   # no overlap; reported as the pessimistic case
+X_max^serial  = bw_path · (TPOT_target − TPOT_fast)   # no overlap; reported as the pessimistic case
 ```
 - `t_fill` is the time of the first `k` layers before the prefetch pipeline is full.
+- `TPOT_fast` is the TPOT of the same split with everything in the first tier (capacity ignored): every term streaming can't overlap with (reads, compute, sync, per-layer overhead, LM head, host). *Corrected 2026-12-05:* the earlier `t_fast_reads + t_comp + t_cpu` left out sync, overhead and the head, so on in-memory-compute chips (fast reads ≈ 0) the "pessimistic" bound exceeded the overlap bound.
 - **PCIe example:** an H100 over PCIe Gen5 (~50 GB/s per direction achieved) at a 20 ms target gives X ≤ ~1 GB per step under either bound. One Llama-3.1-8B request at 32k context has 4 GiB of KV. So streaming dense KV is infeasible at interactive targets on PCIe (decision 0003).
 - **Memory-centric chips and NVLink-C2C:** the overlap bound applies. Plans are pruned only by `X_max^overlap`.
 
@@ -222,4 +223,5 @@ The NumPy reference (`python/lamport/reference/costmodel.py`) settles these poin
   - `lamport plan` returns every plan whose prediction is within the paired-error band (10% until measured) of the best.
   - Pruning compares bounds with `best·(1 + band)` so tied splits aren't skipped.
   - The CLI reports ties as no difference.
+- **Plan analysis** (`analysis.rs`, P6/P7): the breakdown is of the slowest stage; unloaded TTFT is one prompt of the workload's mean context prefilled alone in 2,048-token chunks; goodput is the throughput if TPOT meets the target, else 0 (a static model has no per-request distribution). p50/p99 TTFT under load need the trace simulator (P9).
 - **Not yet implemented:** move windows (§4, used by HAL moves in the simulator) and restore vs recompute (§7). Bounds (§8, §10) and a trace simulator exist in the reference and the experiment.

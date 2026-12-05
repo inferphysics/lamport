@@ -40,6 +40,14 @@ class CostModel:
         mode: str = ...,
         prune: bool = ...,
     ) -> str: ...
+    def analyse(
+        self,
+        plan_json: str,
+        state_json: str,
+        hal: bool = ...,
+        tpot_target_s: float | None = ...,
+        usd_per_device_hour: float | None = ...,
+    ) -> str: ...
     def plan(
         self,
         base_plan_json: str,
@@ -51,4 +59,5 @@ class CostModel:
         with_export: bool = ...,
         engines: list[str] = ...,
         max_model_len: int | None = ...,
+        usd_per_device_hour: float | None = ...,
     ) -> str | None: ...

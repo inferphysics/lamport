@@ -305,7 +305,7 @@ impl PyCostModel {
     /// `{"ir", "export"?, "launch": {engine: engine-launch-v1}, "search"}`; `None` if nothing fits.
     #[pyo3(signature = (base_plan_json, state_json, devices, groups = vec![1], mode = "hal",
                         tpot_target_s = None, with_export = false, engines = vec![],
-                        max_model_len = None))]
+                        max_model_len = None, usd_per_device_hour = None))]
     #[allow(clippy::too_many_arguments)]
     fn plan(
         &self,
@@ -318,6 +318,7 @@ impl PyCostModel {
         with_export: bool,
         engines: Vec<String>,
         max_model_len: Option<u32>,
+        usd_per_device_hour: Option<f64>,
     ) -> PyResult<Option<String>> {
         use lamport_core::plan::{PlanExport, PlanIr, Provenance, Workload};
         let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
@@ -384,9 +385,21 @@ impl PyCostModel {
                 gap: best.step.tpot / bound,
             }),
         };
-        let ir = PlanIr::build(&cm, &best.plan, &best.step, provenance).map_err(|e| bad(&e))?;
+        let mut ir = PlanIr::build(&cm, &best.plan, &best.step, provenance).map_err(|e| bad(&e))?;
+        let gs = lamport_core::cost::search::group_state(&state, &best.plan);
+        ir.analysis = Some(
+            lamport_core::analysis::Analysis::build(
+                &cm,
+                &best.plan,
+                &gs,
+                &best.step,
+                mode_v == Mode::Hal,
+                tpot_target_s,
+                usd_per_device_hour,
+            )
+            .map_err(|e| bad(&e))?,
+        );
         let export = if with_export {
-            let gs = lamport_core::cost::search::group_state(&state, &best.plan);
             Some(PlanExport::from_ir(&cm, &ir, &best.plan, &gs).map_err(|e| bad(&e))?)
         } else {
             None
@@ -405,6 +418,36 @@ impl PyCostModel {
             "ties": {"band": DEFAULT_TIE_BAND, "plans": ties}
         }))
         .map(Some)
+    }
+
+    /// Analysis of one plan at one state (`analysis.rs`): bottleneck breakdown, streaming
+    /// bounds, unloaded TTFT, goodput and cost, as JSON.
+    #[pyo3(signature = (plan_json, state_json, hal = false, tpot_target_s = None,
+                        usd_per_device_hour = None))]
+    fn analyse(
+        &self,
+        plan_json: &str,
+        state_json: &str,
+        hal: bool,
+        tpot_target_s: Option<f64>,
+        usd_per_device_hour: Option<f64>,
+    ) -> PyResult<String> {
+        let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
+        let plan: Plan = serde_json::from_str(plan_json).map_err(|e| bad(&e))?;
+        let state: State = serde_json::from_str(state_json).map_err(|e| bad(&e))?;
+        let cm = CostModel::new(&self.inv, &self.machine, self.calib.clone());
+        let step = cm.step(&plan, &state, hal).map_err(|e| bad(&e))?;
+        let a = lamport_core::analysis::Analysis::build(
+            &cm,
+            &plan,
+            &state,
+            &step,
+            hal,
+            tpot_target_s,
+            usd_per_device_hour,
+        )
+        .map_err(|e| bad(&e))?;
+        json(&a)
     }
 
     /// Pipeline cycle time of one step, seconds (no JSON result: for simulators' inner loops).

@@ -5,6 +5,7 @@
 //! reference model in `python/lamport/reference/` is the test oracle, and the two must agree on
 //! the golden vectors.
 
+pub mod analysis;
 pub mod calibrate;
 pub mod cost;
 pub mod engine;

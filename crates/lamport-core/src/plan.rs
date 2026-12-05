@@ -189,6 +189,9 @@ pub struct PlanIr {
     pub realisable: BTreeMap<String, Realisation>,
     /// Prediction.
     pub prediction: Prediction,
+    /// What the prediction is made of (bottlenecks, streaming bounds, TTFT, goodput, cost).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analysis: Option<crate::analysis::Analysis>,
 }
 
 impl PlanIr {
@@ -299,6 +302,7 @@ impl PlanIr {
                 stage_times_s: step.stage_times.clone(),
                 feasible: step.feasible,
             },
+            analysis: None,
         })
     }
 

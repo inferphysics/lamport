@@ -263,17 +263,19 @@ class _Milp:
             for t, name in enumerate(self.tiers):
                 tier = mv.tiers[name]
                 limit = float(tier["capacity_bytes"]) * (1 - reserve.get(tier["kind"], 0.0))
+                # Rows are in units of the tier's limit (bytes would be ~1e12 next to time rows
+                # in microseconds, which breaks the solver's numerics).
                 row: dict[int, float] = {}
                 for li, lt in enumerate(self.terms):
                     if self.stage_of[li] == s:
                         for c, cls in enumerate(CLASSES):
-                            row[self.x(li, c, t)] = lt.stored[cls]
+                            row[self.x(li, c, t)] = lt.stored[cls] / limit
                 if s == last:
-                    row[self.h0 + t] = self.head_bytes
+                    row[self.h0 + t] = self.head_bytes / limit
                 if s == 0 and not tied_shared:
-                    row[self.e0 + t] = self.head_bytes
+                    row[self.e0 + t] = self.head_bytes / limit
                 # Margin for the sliver removal in decode().
-                self.add(row, -np.inf, limit * (1 - 1e-6))
+                self.add(row, -np.inf, 1 - 1e-6)
 
     def build(self) -> tuple[FloatArray, LinearConstraint, FloatArray, Bounds]:
         lo, hi, integ = self.variable_bounds()
@@ -295,8 +297,10 @@ class _Milp:
         """LP relaxation: a lower bound on the layers' and head's time over all placements."""
         cost, cons, _, bounds = self.build()
         res = milp(cost, constraints=cons, integrality=np.zeros(self.nvar), bounds=bounds)
-        if res.x is None:
+        if res.status == 2:
             return None
+        if res.x is None:
+            raise RuntimeError(f"placement LP relaxation failed: {res.message}")
         return float(res.fun) / US + sum(lt.t_const for lt in self.terms)
 
     def run(self) -> PlacementResult | None:
@@ -308,8 +312,10 @@ class _Milp:
             bounds=bounds,
             options={"mip_rel_gap": 1e-6, "time_limit": 60.0},
         )
-        if res.x is None:
+        if res.status == 2:  # infeasible: nothing fits
             return None
+        if res.x is None:
+            raise RuntimeError(f"placement MILP failed: {res.message}")
         return self.decode(np.asarray(res.x), float(res.fun), str(res.message))
 
     def frac(self, values: list[float]) -> dict[str, float]:

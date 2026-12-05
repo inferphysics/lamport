@@ -104,7 +104,7 @@ def run(case: dict[str, Any]) -> dict[str, Any]:
 
 
 def test_golden_vectors_are_current() -> None:
-    doc = {
+    doc: dict[str, Any] = {
         "schema": "golden-costmodel-v1",
         "note": "Reference outputs; the Rust core must match within 1e-9 relative.",
         "cases": [{**c, "expected": run(c)} for c in CASES],

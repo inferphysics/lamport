@@ -16,6 +16,7 @@ from lamport.reference import layers
 from lamport.reference import machine as ref_machine
 from lamport.reference.costmodel import CostModel, Plan, State, fill_fastest_first
 from lamport.reference.placement import solve
+from lamport.reference.search import SplitSpace, candidates
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -108,3 +109,20 @@ def test_optimal_against_brute_force_on_a_small_case() -> None:
     # The MILP may also give each layer its own KV split, so it can only be at least as good as
     # the enumeration; that it is not optimistic is checked by the consistency test above.
     assert milp.step.tpot <= best * (1 + 1e-6)
+
+
+def test_milp_solves_whenever_uniform_fits() -> None:
+    """Regression: capacity rows in bytes (~1e12) next to time rows in microseconds made HiGHS
+    fail with a solve error, which was treated as "infeasible" and silently dropped splits."""
+    m, mc = load("deepseek-v3"), mach("sn40l-16")
+    cm = CostModel(m, mc)
+    w = 1.0 / np.arange(1, 257) ** 0.8
+    p = np.minimum(8 * w / w.sum(), 1.0)
+    st = State(contexts=np.full(1, 4608.0), expert_popularity=p * 8 / p.sum())
+    for plan in candidates(cm, Plan(), SplitSpace(16), 1):
+        uniform = cm.step(fill_fastest_first(m, mc, plan, st), st)
+        if not uniform.feasible:
+            continue
+        r = solve(cm, plan, st, "hal")
+        assert r is not None and r.step.feasible, plan
+        assert r.step.tpot <= uniform.tpot * (1 + 1e-6), plan

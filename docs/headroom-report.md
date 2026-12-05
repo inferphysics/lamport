@@ -46,7 +46,7 @@ Week 2 (with the placement solver and split search).
 
 ## Phase 1: Q1 and Q2 (fixed cells, M1–M3)
 
-**Run:** commit `8343daa` (cells), resummarised at `d1d458d` after the B3 fix (§12.1). The data is in `results/headroom/cells.csv` and `phase1_summary.json`.
+**Run:** rerun on the fixed solver (`8ef2135`; see "Solver fix" below), after the B3 fix (§12.1). The numbers are identical to the first run for these models. The data is in `results/headroom/cells.csv` and `phase1_summary.json`.
 - **Cells:** contexts 4k/32k/128k × concurrency 1/8/32/128, output 512, TPOT targets 20/50 ms.
 - **Models:** Llama-3.1-8B/70B and Qwen3-30B-A3B, with uniform and skewed (Zipf 0.8, assumed) expert popularity.
 - **Formats:** MXINT8 weights with FP8 KV on Corsair; BF16 on SN40L; FP8 on Fractile-like.
@@ -83,6 +83,26 @@ Llama-70B doesn't meet 20 or 50 ms on Corsair up to 4 cards with any contender, 
 2. **Placement, mainly for MoE.** Against B2 the gain is concentrated in Qwen3-30B-A3B on Corsair (1.18–1.68×). There, choosing which tier holds experts versus KV (and in-memory-compute residency) matters. On dense models placement adds ≤ 1–3%.
 3. **A vendor sweeping memory budgets alone (Q2) gains almost nothing** (median 1.01×). The exceptions, up to 4.9×, are cases where the vendor's split is badly memory-bound.
 
+### DeepSeek-V3 (D4) on SN40L
+D4 was first cut (cut order 2) and was added back because it is the flagship large MoE. Only SN40L has the capacity for it. Data: `cells_d4.csv` and `phase1_summary_d4.json`.
+
+| Comparison | n | Median | Range |
+|---|---|---|---|
+| Q1: L-static vs best of B1 and B2 | 16 | **2.40×** | 1.54–3.58× |
+| Q1, long context | 10 | **2.58×** | 1.98–3.58× |
+| vs B1 only | 12 | 2.96× | 1.66–3.89× |
+| Q2 | 12 | 1.00× | — |
+
+- On SN40L-8, L-static is often the **only** contender that meets the target. B1 (TP over 8 chips, KV in HBM) doesn't fit, and B2's uniform placement misses the targets.
+- The gain is placement, not just the split: which experts, layers and KV sit in HBM versus DDR on a 671B model whose weights are 10× HBM.
+
+### Solver fix
+A first run showed one D4 cell where L-static was worse than B2 (0.77×), which can't happen because L-static searches a superset of B2.
+- **Cause:** capacity rows in bytes (~1e12) sat next to time rows in microseconds. HiGHS failed with a solve error on some splits, and the code treated that as "infeasible", silently dropping those splits.
+- **Fix** (`8ef2135`): capacity rows are normalised to tier limits, and solver errors now raise.
+- **Regression test:** the MILP must solve, and be no worse, whenever the uniform placement fits.
+- After the fix there are no cells where L-static is below the best baseline.
+
 ### Reading against the pre-registered rule (§8)
 The rule compares Q1 on M1–M3 with 15% / 30%. The outcome depends on what B2 is:
 
@@ -91,7 +111,7 @@ The rule compares Q1 on M1–M3 with 15% / 30%. The outcome depends on what B2 i
 | The best split anywhere, naive placement (as implemented, "generous to the baseline") | 1.09× | **< 15% → stop the planner direction** |
 | A fixed even split (one uniform TP/PP, no search), i.e. vendor rules are the real practice | ≈ 1.58× (vs B1) | **≥ 30% → go** |
 
-The data supports this narrower claim: **automatic split selection is worth ~1.6× over today's vendor rules, and joint placement adds 1.2–1.7× more on MoE**. But a competent team sweeping splits by hand would recover most of the dense-model gain. **The founder must decide which reading sets the verdict.** Sensitivity (§7) is in the next section.
+The data supports this narrower claim: **automatic split selection is worth ~1.6× over today's vendor rules. On MoE, joint placement adds 1.2–1.7× (Qwen3-30B-A3B on Corsair) and 2.4× (DeepSeek-V3 on SN40L) even against the generous B2.** But a competent team sweeping splits by hand would recover most of the dense-model gain. **The founder must decide which reading sets the verdict.** Sensitivity (§7) is in the next section.
 
 ### Known limits of this run
 - The model is uncalibrated; trust checks A and B are "consistency only" / "uncalibrated".

@@ -71,13 +71,27 @@ fn rust_matches_reference_golden_vectors() {
             ModelSpec::from_hf_config_path(root().join("models").join(model).join("config.json"))
                 .unwrap();
         let inv = Inventory::from_spec(&spec);
-        let machine = Machine::load(
+        let mut machine = Machine::load(
             root()
                 .join("machines")
                 .join(format!("{}.yaml", case["machine"].as_str().unwrap())),
         )
         .unwrap()
         .machine;
+        if let Some(Value::Object(overrides)) = case.get("machine_overrides") {
+            // Shallow-merge each override object into the machine (as the generator does).
+            let mut v = serde_json::to_value(&machine).unwrap();
+            let obj = v.as_object_mut().unwrap();
+            for (k, val) in overrides {
+                let slot = obj
+                    .entry(k.clone())
+                    .or_insert_with(|| Value::Object(serde_json::Map::new()));
+                for (kk, vv) in val.as_object().unwrap() {
+                    slot.as_object_mut().unwrap().insert(kk.clone(), vv.clone());
+                }
+            }
+            machine = serde_json::from_value(v).unwrap();
+        }
         let cm = CostModel::new(&inv, &machine, Calib::default());
         let plan: Plan = serde_json::from_value(case["plan"].clone())
             .unwrap_or_else(|e| panic!("{id}: plan: {e}"));

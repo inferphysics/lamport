@@ -61,6 +61,14 @@ CASES: list[dict[str, Any]] = [
     {"id": "dataflow-sn40l", "model": "llama-3.1-70b", "machine": "sn40l-8",
      "plan": {"tp": 8, "default_placement": {"sram": 0.02, "hbm": 0.98}},
      "state": {"contexts": [8192.0] * 8}},
+    {"id": "shape-buckets-corsair", "model": "llama-3.1-8b", "machine": "corsair-2card-bridged",
+     "machine_overrides": {"capabilities": {"shape_buckets": [
+         {"batch": 1, "seq": 4096}, {"batch": 8, "seq": 4096}, {"batch": 8, "seq": 16384},
+         {"batch": 32, "seq": 8192}]}},
+     "plan": {"tp": 16, "weight_format": "mxint4", "compute_format": "mxint4",
+              "kv_format": "fp8", "default_placement": {"sram": 0.5, "lpddr": 0.5},
+              "placement": {"kv": {"lpddr": 1.0}}},
+     "state": {"contexts": [3000.0, 5000.0, 1200.0]}},
     {"id": "per-layer-placement", "model": "llama-3.1-8b", "machine": "fractile-like",
      "plan": {"tp": 4, "pp": 2, "weight_format": "fp8", "kv_format": "fp8",
               "compute_format": "fp8", "default_placement": {"stacked_dram": 1.0},
@@ -72,7 +80,10 @@ CASES: list[dict[str, Any]] = [
 def run(case: dict[str, Any]) -> dict[str, Any]:
     cfg = json.loads((ROOT / "models" / case["model"] / "config.json").read_text("utf-8"))
     model = layers.from_config(case["model"], cfg)
-    cm = CostModel(model, ref_machine.load(ROOT / "machines" / f"{case['machine']}.yaml"))
+    m = ref_machine.load(ROOT / "machines" / f"{case['machine']}.yaml")
+    for key, val in case.get("machine_overrides", {}).items():
+        m[key] = {**(m.get(key) or {}), **val}
+    cm = CostModel(model, m)
     p = dict(case["plan"])
     if "layer_placement" in p:
         p["layer_placement"] = {int(k): v for k, v in p["layer_placement"].items()}
@@ -100,6 +111,7 @@ def run(case: dict[str, Any]) -> dict[str, Any]:
         "t_draft": r.t_draft,
         "layers": [dataclasses.asdict(lc) for lc in r.layers],
         "capacity_used": r.capacity_used,
+        "padding_waste": r.padding_waste,
     }
 
 

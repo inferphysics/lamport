@@ -212,4 +212,10 @@ The NumPy reference (`python/lamport/reference/costmodel.py`) settles these poin
 - **Uncalibrated defaults** (labelled `assumed` until §11 calibration):
   - `overhead_layer` = 5 µs; `c0` = 0.5 ms; `c1` = 5 µs per request; `ρ` = 1;
   - capacity reserve: 10% on HBM/GDDR, 5% on SRAM and stacked DRAM.
-- **Not yet in the reference:** lower bounds (§10), streaming bounds (§8), restore vs recompute (§7), shape buckets and move windows (§4), and the event simulator (§9). They are added with the planner and the headroom experiment.
+- **Shape buckets (§4), as implemented:**
+  - The bucket is the smallest compiled `(batch, seq)` covering the batch and the longest context (by padded tokens, then batch). No covering bucket is an error.
+  - The step runs at the padded shape: every slot at the bucket's sequence length, for time, reads and KV capacity.
+  - Throughput counts only real requests. Host time is charged at the padded batch (conservative).
+  - `padding_waste` is the padded share of token positions.
+  - Prefill chunks are not bucketed in v0.1.
+- **Not yet implemented:** move windows (§4, used by HAL moves in the simulator), restore vs recompute (§7), and paired-error ties (§12). Bounds (§8, §10) and a trace simulator exist in the reference and the experiment.

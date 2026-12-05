@@ -838,11 +838,53 @@ impl<'a> CostModel<'a> {
         Ok(a + max_tok * h * fmt_bytes(plan.act_format) / b)
     }
 
-    /// Decode step time, TPOT and throughput (§3, §5).
+    /// The smallest compiled shape `(batch, seq)` covering `state`, if the machine declares
+    /// shape buckets (§4): smallest by padded tokens, then batch.
+    ///
+    /// # Errors
+    /// If no compiled shape covers the state.
+    pub fn bucket(&self, state: &State) -> Result<Option<(u32, u32)>, CostError> {
+        let Some(buckets) = &self.mv.m.capabilities.shape_buckets else {
+            return Ok(None);
+        };
+        let need_b = state.batch();
+        let max_c = state.contexts.iter().copied().fold(0.0, f64::max);
+        let fits = buckets
+            .iter()
+            .filter(|b| b.batch as usize >= need_b && f64::from(b.seq) >= max_c.ceil())
+            .min_by_key(|b| (u64::from(b.batch) * u64::from(b.seq), b.batch, b.seq));
+        match fits {
+            Some(b) => Ok(Some((b.batch, b.seq))),
+            None => Err(CostError::State(format!(
+                "no compiled shape covers batch {need_b} x seq {}",
+                max_c.ceil()
+            ))),
+        }
+    }
+
+    /// Decode step time, TPOT and throughput (§3, §5). With shape buckets (§4) the step runs at
+    /// the padded shape; throughput counts real requests; `padding_waste` is the padded share of
+    /// token positions. Prefill chunks are not bucketed (v0.1).
     ///
     /// # Errors
     /// [`CostError`] if the plan or state is inconsistent with the model or machine.
     pub fn step(&self, plan: &Plan, state: &State, hal: bool) -> Result<StepResult, CostError> {
+        let Some((b, sq)) = self.bucket(state)? else {
+            return self.step_inner(plan, state, hal);
+        };
+        let padded = State {
+            contexts: vec![f64::from(sq); b as usize],
+            ..state.clone()
+        };
+        let mut r = self.step_inner(plan, &padded, hal)?;
+        #[allow(clippy::cast_precision_loss)]
+        let real = state.batch() as f64;
+        r.throughput = f64::from(plan.groups_in_flight) * real * r.tokens_per_step / r.cycle;
+        r.padding_waste = 1.0 - state.contexts.iter().sum::<f64>() / (f64::from(b) * f64::from(sq));
+        Ok(r)
+    }
+
+    fn step_inner(&self, plan: &Plan, state: &State, hal: bool) -> Result<StepResult, CostError> {
         self.validate_plan(plan)?;
         if plan.devices() > self.mv.m.device_count {
             return Err(CostError::Plan(format!(
@@ -929,6 +971,7 @@ impl<'a> CostModel<'a> {
             capacity_used: used.into_iter().collect(),
             capacity_limit: limit.into_iter().collect(),
             realisable_engine: engine_ok,
+            padding_waste: 0.0,
         })
     }
 }

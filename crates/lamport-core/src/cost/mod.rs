@@ -228,6 +228,9 @@ pub struct StepResult {
     pub capacity_limit: BTreeMap<String, f64>,
     /// False if the plan uses HAL-only features (cold-expert tiering).
     pub realisable_engine: bool,
+    /// Padded share of token positions under shape buckets (0 without buckets).
+    #[serde(default)]
+    pub padding_waste: f64,
 }
 
 /// Errors from the cost model.

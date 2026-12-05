@@ -269,6 +269,7 @@ class StepResult:
     capacity_limit: dict[str, float]
     realisable_engine: bool  # False if the plan uses HAL-only features (cold-expert tiering)
     notes: list[str] = field(default_factory=list)
+    padding_waste: float = 0.0
 
 
 # --------------------------------------------------------------------------------------------
@@ -633,8 +634,41 @@ class CostModel:
         peak = mv.peak(self._compute_format(plan))
         return max(t_read, flops / (peak * float(mv.compute["efficiency"]["decode"])))
 
+    def bucket(self, state: State) -> tuple[int, int] | None:
+        """The smallest compiled shape (batch, seq) covering ``state``, if the machine declares
+        shape buckets (§4); smallest by padded tokens, then by batch. Raises if none covers it."""
+        buckets = (self.mv.m.get("capabilities") or {}).get("shape_buckets")
+        if not buckets:
+            return None
+        need_b = state.batch
+        need_s = int(np.ceil(max(state.contexts))) if state.batch else 0
+        fits = [(b["batch"] * b["seq"], b["batch"], b["seq"]) for b in buckets
+                if b["batch"] >= need_b and b["seq"] >= need_s]  # fmt: skip
+        if not fits:
+            raise ValueError(f"no compiled shape covers batch {need_b} x seq {need_s}")
+        _, b, s = min(fits)
+        return b, s
+
     def step(self, plan: Plan, state: State, hal: bool = False) -> StepResult:
-        """Decode step time, TPOT and throughput (§3, §5)."""
+        """Decode step time, TPOT and throughput (§3, §5).
+
+        With shape buckets (§4) the step runs at the padded shape: every slot of the bucket's
+        batch at the bucket's sequence length (time, reads and KV capacity), while throughput
+        counts only real requests. ``padding_waste`` is the padded share of token positions.
+        Prefill chunks are not bucketed (v0.1 limit).
+        """
+        shape = self.bucket(state)
+        if shape is None:
+            return self._step(plan, state, hal)
+        b, s = shape
+        padded = dataclasses.replace(state, contexts=np.full(b, float(s)))
+        r = self._step(plan, padded, hal)
+        real_b = state.batch
+        r.throughput = plan.groups_in_flight * real_b * r.tokens_per_step / r.cycle
+        r.padding_waste = 1.0 - float(np.sum(state.contexts)) / (b * s)
+        return r
+
+    def _step(self, plan: Plan, state: State, hal: bool = False) -> StepResult:
         if plan.devices > self.mv.m["device_count"]:
             raise ValueError(
                 f"plan uses {plan.devices} devices; machine has {self.mv.m['device_count']}"

@@ -3,6 +3,7 @@
 //! The boundary is coarse: each call does a whole unit of work (load a file, run a search) and
 //! exchanges JSON, never per-element calls (engineering principles §2).
 
+use lamport_core::cost::{Calib, CostModel, Inventory, Plan, State};
 use lamport_core::machine::{self, Machine};
 use lamport_core::model::ModelSpec;
 use lamport_core::units;
@@ -69,6 +70,33 @@ fn model_spec(config_path: &str) -> PyResult<(String, String)> {
     Ok((json(&spec)?, json(&spec.summary())?))
 }
 
+/// One cost-model step. Arguments are JSON: the plan and state use the reference field names,
+/// `calib_json` may be `"{}"` for defaults. Returns the step result as JSON.
+#[pyfunction]
+#[pyo3(signature = (config_path, machine_path, plan_json, state_json, calib_json = "{}", hal = false))]
+fn step(
+    config_path: &str,
+    machine_path: &str,
+    plan_json: &str,
+    state_json: &str,
+    calib_json: &str,
+    hal: bool,
+) -> PyResult<String> {
+    let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
+    let spec = ModelSpec::from_hf_config_path(config_path).map_err(|e| bad(&e))?;
+    let inv = Inventory::from_spec(&spec);
+    let machine = Machine::load(machine_path)
+        .map_err(|e| to_py_err(&e))?
+        .machine;
+    let plan: Plan = serde_json::from_str(plan_json).map_err(|e| bad(&e))?;
+    let state: State = serde_json::from_str(state_json).map_err(|e| bad(&e))?;
+    let calib: Calib = serde_json::from_str(calib_json).map_err(|e| bad(&e))?;
+    let r = CostModel::new(&inv, &machine, calib)
+        .step(&plan, &state, hal)
+        .map_err(|e| bad(&e))?;
+    json(&r)
+}
+
 /// Native core of the `lamport` package.
 #[pymodule]
 #[pyo3(name = "_core")]
@@ -79,5 +107,6 @@ fn core_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(machine_schema, m)?)?;
     m.add_function(wrap_pyfunction!(parse_quantity, m)?)?;
     m.add_function(wrap_pyfunction!(model_spec, m)?)?;
+    m.add_function(wrap_pyfunction!(step, m)?)?;
     Ok(())
 }

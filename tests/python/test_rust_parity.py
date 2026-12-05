@@ -1,0 +1,150 @@
+"""Randomised parity: the Rust cost model (``lamport._core.step``) equals the NumPy reference on
+generated plans and states, beyond the fixed golden vectors (cost-model.md §13)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+from lamport import _core
+from lamport.reference import layers
+from lamport.reference import machine as ref_machine
+from lamport.reference.costmodel import CostModel, Plan, State
+
+ROOT = Path(__file__).resolve().parents[2]
+MODELS = ["llama-3.1-8b", "llama-3.1-70b", "qwen3-30b-a3b", "deepseek-v3"]
+MACHINES = sorted(p.stem for p in (ROOT / "machines").glob("*.yaml"))
+N_CASES = 150
+
+
+def _divisors(n: int) -> list[int]:
+    return [d for d in range(1, n + 1) if n % d == 0]
+
+
+def _fractions(rng: np.random.Generator, tiers: list[str]) -> dict[str, float]:
+    k = int(rng.integers(1, len(tiers) + 1))
+    chosen = list(rng.choice(tiers, size=k, replace=False))
+    w = rng.dirichlet(np.ones(k))
+    return {str(t): float(x) for t, x in zip(chosen, w, strict=True)}
+
+
+def _case(rng: np.random.Generator) -> dict[str, Any]:
+    model = str(rng.choice(MODELS))
+    machine = str(rng.choice(MACHINES))
+    m = ref_machine.load(ROOT / "machines" / f"{machine}.yaml")
+    cfg = json.loads((ROOT / "models" / model / "config.json").read_text(encoding="utf-8"))
+    moe = model in ("qwen3-30b-a3b", "deepseek-v3")
+    n = int(rng.choice(_divisors(m["device_count"])))
+    tp = int(rng.choice(_divisors(n)))
+    rest = n // tp
+    dp = int(rng.choice(_divisors(rest))) if moe else 1
+    pp = rest // dp
+    tiers = [t["name"] for t in m["device"]["tiers"]]
+    fmts = sorted(m["device"]["compute"]["peak_flops_per_s"])
+    plan: dict[str, Any] = {
+        "tp": tp, "dp": dp, "pp": pp,
+        "expert_parallel": bool(moe and rng.random() < 0.5),
+        "weight_format": str(rng.choice(fmts)),
+        "kv_format": str(rng.choice(["bf16", "fp8"])),
+        "groups_in_flight": int(rng.choice([g for g in (1, 2, 4) if g <= pp])),
+        "default_placement": _fractions(rng, tiers),
+        "placement": {"kv": _fractions(rng, tiers), "lm_head": _fractions(rng, tiers)},
+    }  # fmt: skip
+    if moe:
+        plan["placement"]["expert"] = _fractions(rng, tiers)
+    if rng.random() < 0.3:
+        n_layers = cfg["num_hidden_layers"]
+        plan["layer_placement"] = {
+            str(int(i)): {"mlp": _fractions(rng, tiers), "kv": _fractions(rng, tiers)}
+            for i in rng.choice(n_layers, size=3, replace=False)
+        }
+    b = int(rng.integers(1, 65))
+    state: dict[str, Any] = {"contexts": [float(x) for x in rng.integers(1, 65536, size=b)]}
+    if rng.random() < 0.3:
+        state["prefill_tokens"] = int(rng.integers(1, 4096))
+        state["prefill_context"] = int(rng.integers(0, 32768))
+    if model == "deepseek-v3" and rng.random() < 0.5:
+        state["spec_k"] = 1
+        state["acceptance"] = [float(rng.uniform(0.5, 0.95))]
+    if moe and rng.random() < 0.5:
+        e, k = (128, 8) if model == "qwen3-30b-a3b" else (256, 8)
+        w = 1.0 / np.arange(1, e + 1) ** rng.uniform(0.2, 1.4)
+        p = np.minimum(k * w / w.sum(), 1.0)
+        state["expert_popularity"] = [float(x) for x in p * k / p.sum()]
+    return {"model": model, "machine": machine, "cfg": cfg, "plan": plan, "state": state,
+            "hal": bool(rng.random() < 0.5)}  # fmt: skip
+
+
+def _reference(c: dict[str, Any]) -> dict[str, Any] | str:
+    cm = CostModel(
+        layers.from_config(c["model"], c["cfg"]),
+        ref_machine.load(ROOT / "machines" / f"{c['machine']}.yaml"),
+    )
+    p = dict(c["plan"])
+    p["layer_placement"] = {int(k): v for k, v in p.get("layer_placement", {}).items()}
+    s = dict(c["state"])
+    pop = s.pop("expert_popularity", None)
+    state = State(
+        contexts=np.array(s.pop("contexts")),
+        acceptance=tuple(s.pop("acceptance", ())),
+        expert_popularity=np.array(pop) if pop is not None else None,
+        **s,
+    )
+    try:
+        r = cm.step(Plan(**p), state, hal=c["hal"])
+    except ValueError as e:
+        return f"error: {e}"
+    return {
+        "feasible": r.feasible, "realisable_engine": r.realisable_engine, "cycle": r.cycle,
+        "tpot": r.tpot, "throughput": r.throughput, "t_draft": r.t_draft,
+        "stage_times": r.stage_times, "capacity_used": r.capacity_used,
+        "layers": [(lc.t_read, lc.t_comp, lc.t_sync, lc.t_cold, lc.t_layer, lc.bottleneck)
+                   for lc in r.layers],
+    }  # fmt: skip
+
+
+def _rust(c: dict[str, Any]) -> dict[str, Any] | str:
+    try:
+        out: dict[str, Any] = json.loads(
+            _core.step(
+                str(ROOT / "models" / c["model"] / "config.json"),
+                str(ROOT / "machines" / f"{c['machine']}.yaml"),
+                json.dumps(c["plan"]),
+                json.dumps(c["state"]),
+                "{}",
+                c["hal"],
+            )
+        )
+    except ValueError as e:
+        return f"error: {e}"
+    keys = ("t_read", "t_comp", "t_sync", "t_cold", "t_layer", "bottleneck")
+    out["layers"] = [tuple(lc[k] for k in keys) for lc in out["layers"]]
+    return out
+
+
+def _close(a: Any, b: Any, where: str) -> None:
+    if isinstance(b, dict):
+        for k in b:
+            _close(a[k], b[k], f"{where}.{k}")
+    elif isinstance(b, list | tuple):
+        assert len(a) == len(b), where
+        for i, (x, y) in enumerate(zip(a, b, strict=True)):
+            _close(x, y, f"{where}[{i}]")
+    elif isinstance(b, float):
+        assert a == pytest.approx(b, rel=1e-9, abs=1e-300), where
+    else:
+        assert a == b, where
+
+
+@pytest.mark.parametrize("seed", range(N_CASES))
+def test_rust_equals_reference(seed: int) -> None:
+    c = _case(np.random.default_rng(1000 + seed))
+    ref, rust = _reference(c), _rust(c)
+    if isinstance(ref, str) or isinstance(rust, str):
+        # Both must reject the same inputs (messages may differ).
+        assert isinstance(ref, str) and isinstance(rust, str), (ref, rust)
+        return
+    _close(rust, ref, f"seed {seed}")

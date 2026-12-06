@@ -16,6 +16,11 @@
 //!   `--tp-size tp·dp --attn-dp-size dp --ep-size tp·dp`.
 //! - **Uneven stages:** `VLLM_PP_LAYER_PARTITION` / `SGLANG_PP_LAYER_PARTITION`, always set when
 //!   `pp > 1` because the engines' default remainder rules differ from each other and from ours.
+//! - **Prefill/decode pools** (`lamport pd`): vLLM `--kv-transfer-config` with `NixlConnector`
+//!   and `kv_role` `kv_producer` / `kv_consumer` (`vllm/config/kv_transfer.py`), with
+//!   `VLLM_NIXL_SIDE_CHANNEL_PORT`; SGLang `--disaggregation-mode prefill|decode`
+//!   (`srt/arg_groups/fields/disagg.py`). Prefill instances get a token budget per step
+//!   (`--max-num-batched-tokens` / `--chunked-prefill-size`) instead of the decode batch cap.
 
 use std::collections::BTreeMap;
 
@@ -74,13 +79,58 @@ impl Engine {
     }
 }
 
+/// The side of a prefill/decode disaggregated deployment an instance serves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PdRole {
+    /// Runs prompts and sends their KV to a decode instance.
+    Prefill,
+    /// Receives KV and generates tokens.
+    Decode,
+}
+
+/// Base of `VLLM_NIXL_SIDE_CHANNEL_PORT` per role; `lamport serve` adds an offset per replica.
+pub const NIXL_SIDE_CHANNEL_PORT: [u32; 2] = [5600, 5700];
+
 /// Settings the plan doesn't fix.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
 pub struct LaunchOptions {
     /// Longest request the instance must accept, tokens (`--max-model-len` / `--context-length`).
     /// The plan only knows the mean context.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_model_len: Option<u32>,
+    /// Prefill/decode role, for disaggregated pools.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<PdRole>,
+    /// Prefill tokens per step on a prefill instance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefill_chunk: Option<u32>,
+    /// Instances of the plan to launch (a pool); each may itself be several replicas.
+    pub instances: u32,
+    /// First device of the launch (pools share a machine).
+    pub first_device: u32,
+    /// HTTP port of the first replica; the engine's default when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<u32>,
+}
+
+impl Default for LaunchOptions {
+    fn default() -> Self {
+        Self {
+            max_model_len: None,
+            role: None,
+            prefill_chunk: None,
+            instances: 1,
+            first_device: 0,
+            port: None,
+        }
+    }
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// Launch settings for one engine (`engine-launch-v1`).
@@ -96,6 +146,15 @@ pub struct EngineLaunch {
     pub replicas: u32,
     /// Devices per instance.
     pub devices_per_replica: u32,
+    /// Prefill/decode role (disaggregated pools only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<PdRole>,
+    /// Device of replica 0; replica `i` uses `[first_device + i·d, first_device + (i+1)·d)`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub first_device: u32,
+    /// HTTP port of replica 0 (replica `i` uses `port + i`); the engine's default when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u32>,
     /// Arguments after the model (`vllm serve <model> ...`; SGLang: after `--model-path <model>`).
     pub args: Vec<String>,
     /// Environment for every worker of the instance.
@@ -144,7 +203,7 @@ impl EngineLaunch {
         }
 
         // Split.
-        let (replicas, devices_per_replica) = if ep {
+        let (plan_replicas, devices_per_replica) = if ep {
             match engine {
                 Engine::Vllm => {
                     arg(&mut args, "--tensor-parallel-size", &tp);
@@ -176,6 +235,7 @@ impl EngineLaunch {
             }
             (dp, tp * pp)
         };
+        let replicas = plan_replicas * opts.instances.max(1);
         if pp > 1 {
             match engine {
                 Engine::Vllm => arg(&mut args, "--pipeline-parallel-size", &pp),
@@ -199,11 +259,65 @@ impl EngineLaunch {
         let per_rank = total.div_ceil(if ep && engine == Engine::Vllm {
             dp
         } else {
-            replicas
+            plan_replicas
         });
-        match engine {
-            Engine::Vllm => arg(&mut args, "--max-num-seqs", &per_rank),
-            Engine::Sglang => arg(&mut args, "--max-running-requests", &per_rank),
+        if opts.role == Some(PdRole::Prefill) {
+            // A prefill instance is sized by tokens per step, not by a decode batch.
+            let chunk = opts.prefill_chunk.unwrap_or(8192).max(1);
+            match engine {
+                Engine::Vllm => {
+                    arg(&mut args, "--max-num-batched-tokens", &chunk);
+                    // vLLM requires max_num_batched_tokens >= max_num_seqs.
+                    arg(&mut args, "--max-num-seqs", &chunk.min(256));
+                }
+                Engine::Sglang => {
+                    // SGLang divides the chunk by the attention-DP size (server_args hook).
+                    let attn_dp = if ep { dp } else { 1 };
+                    arg(&mut args, "--chunked-prefill-size", &(chunk * attn_dp));
+                }
+            }
+        } else {
+            match engine {
+                Engine::Vllm => arg(&mut args, "--max-num-seqs", &per_rank),
+                Engine::Sglang => arg(&mut args, "--max-running-requests", &per_rank),
+            }
+        }
+        if let Some(role) = opts.role {
+            match engine {
+                Engine::Vllm => {
+                    let kv_role = match role {
+                        PdRole::Prefill => "kv_producer",
+                        PdRole::Decode => "kv_consumer",
+                    };
+                    arg(
+                        &mut args,
+                        "--kv-transfer-config",
+                        &format!(
+                            "{{\"kv_connector\": \"NixlConnector\", \"kv_role\": \"{kv_role}\"}}"
+                        ),
+                    );
+                    let base = NIXL_SIDE_CHANNEL_PORT[usize::from(role == PdRole::Decode)];
+                    env.insert("VLLM_NIXL_SIDE_CHANNEL_PORT".to_owned(), base.to_string());
+                    approximations.push(
+                        "KV moves from prefill to decode over NIXL (UCX); vLLM has no built-in \
+                         P/D router, so requests go through a proxy that sends each to a \
+                         prefill instance and then a decode instance"
+                            .to_owned(),
+                    );
+                }
+                Engine::Sglang => {
+                    let mode = match role {
+                        PdRole::Prefill => "prefill",
+                        PdRole::Decode => "decode",
+                    };
+                    arg(&mut args, "--disaggregation-mode", &mode);
+                    approximations.push(
+                        "KV moves with SGLang's default transfer backend (mooncake); requests \
+                         go through sgl-router, which reads each server's role"
+                            .to_owned(),
+                    );
+                }
+            }
         }
         let g = plan.groups_in_flight;
         if pp > 1 {
@@ -311,7 +425,8 @@ impl EngineLaunch {
                 }
             }
             approximations.push(format!(
-                "{r} redundant experts: the engine's EPLB rebalances from observed expert load;                  the plan assumes a static balanced placement from the workload's expert skew"
+                "{r} redundant experts: the engine's EPLB rebalances from observed expert load; \
+                 the plan assumes a static balanced placement from the workload's expert skew"
             ));
         }
         if plan.expert_tiers.is_some() {
@@ -329,6 +444,9 @@ impl EngineLaunch {
             .to_owned(),
             replicas,
             devices_per_replica,
+            role: opts.role,
+            first_device: opts.first_device,
+            port: opts.port,
             args,
             env,
             realisable,

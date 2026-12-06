@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,8 @@ from typing import Any
 from lamport import _core, bench, machine, planner
 
 TIE_BAND = 0.10
+PORTS = {"prefill": 8100, "decode": 8200}  # HTTP ports of replica 0 per pool (vLLM's docs)
+ROUTER_PORT = 8000
 QUANTILES = 64
 
 
@@ -107,6 +110,7 @@ class Pool:
     ttft_s: float | None = None
     tpot_s: float | None = None
     detail: str = ""
+    batch: int | None = None  # decode/colocated: the decode batch the plan was searched for
 
 
 @dataclass(frozen=True)
@@ -141,6 +145,7 @@ class Sizer:
         budget: int = 2048,
         max_model_len: int | None = None,
         mode: planner.Mode = "engine",
+        engines: Sequence[str] = (),
     ) -> None:
         self.model, self.machine_path, self.workload = model, machine_path, workload
         self.cm = _core.CostModel(
@@ -162,6 +167,7 @@ class Sizer:
         self.tpot: float | None = tpot_target_s or ws["tpot_target_s"]
         self.base = formats or {"weight_format": "bf16", "kv_format": "bf16"}
         self.chunk, self.budget, self.mode = chunk, budget, mode
+        self.engines, self.max_model_len = list(engines), max_model_len
         self.len = lengths(workload, max_model_len)
         self.m = machine.load(machine_path).data
         self.n = int(self.m["device_count"])
@@ -223,7 +229,7 @@ class Sizer:
                 continue
             rate = b / (tpot * self.len.output_mean)
             if best is None or rate > best.rate:
-                best = Pool(d, _split(r), rate, tpot_s=tpot, detail=f"batch {b}")
+                best = Pool(d, _split(r), rate, tpot_s=tpot, detail=f"batch {b}", batch=b)
         return best
 
     def prefill_pool(self, p: int, d: int) -> Pool | None:
@@ -296,6 +302,7 @@ class Sizer:
                     d,
                     _split(r),
                     rate,
+                    batch=b,
                     ttft_s=es + mg1_wait(rho, es, es2),
                     tpot_s=tpot(rho),
                     detail=f"batch {b}, prefill utilisation {rho:.2f}, mixed step "
@@ -348,7 +355,7 @@ class Sizer:
             verdict = "colocate"
         else:
             verdict = "neither layout meets the targets"
-        return {
+        out = {
             "schema": "pd-sizing-v1",
             "targets": {"ttft_s": self.ttft, "tpot_s": self.tpot},
             "lengths": {"prompt_mean": self.len.prompt_mean, "output_mean": self.len.output_mean},
@@ -363,6 +370,85 @@ class Sizer:
             "ratio": None if rc == 0 else rd / rc,
             "verdict": verdict,
         }
+        if self.engines:
+            if verdict == "disaggregate" and best_d is not None:
+                out.update(self.pool_launches(best_d))
+            elif best_c is not None:
+                out.update(self.colocated_launches(best_c))
+        return out
+
+    def _launch(
+        self, state: dict[str, Any], devices: int, options: dict[str, Any]
+    ) -> dict[str, Any]:
+        r = planner.search_state(self.cm, self.base, state, devices, mode=self.mode,
+                                 engines=self.engines, max_model_len=self.max_model_len,
+                                 launch_options=options)  # fmt: skip
+        if r is None:  # the same search found this plan while sizing
+            raise RuntimeError("the sized plan is no longer found")
+        launch: dict[str, Any] = r["launch"]
+        return launch
+
+    def colocated_launches(self, lay: Layout) -> dict[str, Any]:
+        """Launch settings for the colocated layout: ``N/d`` instances of one plan."""
+        pool = lay.pools["colocated"]
+        assert pool.batch is not None
+        launch = self._launch(self.batch_state(pool.batch), pool.devices,
+                              {"instances": lay.instances["colocated"]})  # fmt: skip
+        return {"launch": {"colocated": launch}, "router": {}}
+
+    def pool_launches(self, lay: Layout) -> dict[str, Any]:
+        """Launch settings for both pools on disjoint devices and ports, the router command
+        per engine, and what an engine can't run (unequal attention TP with MLA)."""
+        pre, dec = lay.pools["prefill"], lay.pools["decode"]
+        n_pre, n_dec = lay.instances["prefill"], lay.instances["decode"]
+        assert dec.batch is not None
+        chunk_state = {"contexts": [1.0], "prefill_tokens": self.chunk,
+                       "prefill_context": round(self.len.prompt_mean / 2)}  # fmt: skip
+        launches = {
+            "prefill": self._launch(chunk_state, pre.devices, {
+                "role": "prefill", "prefill_chunk": self.chunk, "instances": n_pre,
+                "first_device": 0, "port": PORTS["prefill"]}),
+            "decode": self._launch(self.batch_state(dec.batch), dec.devices, {
+                "role": "decode", "instances": n_dec, "first_device": n_pre * pre.devices,
+                "port": PORTS["decode"]}),
+        }  # fmt: skip
+        if self._mla() and pre.split["tp"] != dec.split["tp"]:
+            why = (f"MLA attention with prefill TP {pre.split['tp']} and decode TP "
+                   f"{dec.split['tp']}: SGLang requires equal attention TP when the KV cache is "
+                   "sharded, and vLLM's NIXL connector doesn't split MLA heads")  # fmt: skip
+            for pool in launches.values():
+                for launch in pool.values():
+                    launch["realisable"] = False
+                    launch["unrealised"].append(why)
+        return {"launch": launches, "router": self.router(launches)}
+
+    def router(self, launches: dict[str, Any]) -> dict[str, str]:
+        """The command that fronts the pools, per engine (neither engine starts one itself)."""
+        out = {}
+        for engine in self.engines:
+            ports = {k: [PORTS[k] + i for i in range(launches[k][engine]["replicas"])]
+                     for k in ("prefill", "decode")}  # fmt: skip
+            if engine == "vllm":
+                hosts = {k: " ".join(["localhost"] * len(v)) for k, v in ports.items()}
+                out[engine] = (
+                    "python tests/v1/kv_connector/nixl_integration/toy_proxy_server.py "
+                    f"--port {ROUTER_PORT} --prefiller-hosts {hosts['prefill']} "
+                    f"--prefiller-ports {' '.join(map(str, ports['prefill']))} "
+                    f"--decoder-hosts {hosts['decode']} "
+                    f"--decoder-ports {' '.join(map(str, ports['decode']))}"
+                    "  # from the vLLM repository (a test utility)"
+                )
+            else:
+                urls = " ".join(f"http://127.0.0.1:{q}" for k in ("prefill", "decode")
+                                for q in ports[k])  # fmt: skip
+                out[engine] = (f"sgl-router --model-id <model> --no-tokenizer --worker-urls "
+                               f"{urls} --host 0.0.0.0 --port {ROUTER_PORT}")  # fmt: skip
+        return out
+
+    def _mla(self) -> bool:
+        spec, _ = _core.model_spec(str(planner._config_path(self.model)))
+        groups = json.loads(spec)["groups"]
+        return any(g["attention"]["kind"] == "mla" for g in groups)
 
 
 def report(r: dict[str, Any]) -> str:

@@ -100,6 +100,7 @@ def search_state(
     workload_sha256: str | None = None,
     redundant_per_rank: Sequence[int] = (0,),
     uneven_stages: bool = True,
+    launch_options: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """The best plan on ``n`` devices for an explicit cost-model ``state`` (e.g. a prefill
     chunk); ``cm`` is a ``_core.CostModel``. Same result shape as :func:`plan`, plus ``plan``
@@ -118,6 +119,7 @@ def search_state(
         workload_sha256,
         list(redundant_per_rank),
         uneven_stages,
+        None if launch_options is None else json.dumps(launch_options),
     )
     if out is None:
         return None

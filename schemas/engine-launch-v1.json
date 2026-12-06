@@ -45,6 +45,21 @@
         }
       ]
     },
+    "PdRole": {
+      "description": "The side of a prefill/decode disaggregated deployment an instance serves.",
+      "oneOf": [
+        {
+          "const": "prefill",
+          "description": "Runs prompts and sends their KV to a decode instance.",
+          "type": "string"
+        },
+        {
+          "const": "decode",
+          "description": "Receives KV and generates tokens.",
+          "type": "string"
+        }
+      ]
+    },
     "Provenance": {
       "description": "Where a plan came from (N13).",
       "properties": {
@@ -184,6 +199,21 @@
       "description": "Environment for every worker of the instance.",
       "type": "object"
     },
+    "first_device": {
+      "description": "Device of replica 0; replica `i` uses `[first_device + i·d, first_device + (i+1)·d)`.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "port": {
+      "description": "HTTP port of replica 0 (replica `i` uses `port + i`); the engine's default when absent.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
     "provenance": {
       "$ref": "#/$defs/Provenance",
       "description": "Plan IR provenance, unchanged."
@@ -197,6 +227,17 @@
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
+    },
+    "role": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PdRole"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Prefill/decode role (disaggregated pools only)."
     },
     "schema": {
       "$ref": "#/$defs/LaunchSchema",

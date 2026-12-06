@@ -55,6 +55,7 @@ fn launch(cm: &CostModel<'_>, plan: &Plan, b: u32, engine: Engine) -> EngineLaun
     let ir = PlanIr::build(cm, plan, &step, provenance(b)).unwrap();
     let opts = LaunchOptions {
         max_model_len: Some(8192),
+        ..LaunchOptions::default()
     };
     EngineLaunch::build(cm, plan, &ir, engine, &opts).unwrap()
 }
@@ -265,4 +266,94 @@ fn redundant_experts_enable_eplb() {
     assert_eq!(flag(&s, "--ep-num-redundant-experts"), Some("16"));
     assert!(s.args.iter().any(|a| a == "--enable-eplb"));
     assert!(v.realisable && s.realisable);
+}
+
+fn launch_opts(
+    cm: &CostModel<'_>,
+    plan: &Plan,
+    engine: Engine,
+    opts: &LaunchOptions,
+) -> EngineLaunch {
+    let state = State {
+        contexts: vec![2048.0; 16],
+        ..State::default()
+    };
+    let step = cm.step(plan, &state, false).unwrap();
+    let ir = PlanIr::build(cm, plan, &step, provenance(16)).unwrap();
+    EngineLaunch::build(cm, plan, &ir, engine, opts).unwrap()
+}
+
+/// Prefill/decode pools: each engine's role flags as read from source at the verified releases,
+/// a token budget instead of a batch cap on prefill, and the pool's devices, ports and size.
+#[test]
+fn disaggregated_roles() {
+    use lamport_core::engine::PdRole;
+    let (inv, m) = load("qwen3-30b-a3b", "h100x8-nvlink");
+    let cm = CostModel::new(&inv, &m, Calib::default());
+    let ep = Plan {
+        tp: 2,
+        dp: 2,
+        expert_parallel: true,
+        ..hbm_only()
+    };
+    let pre = LaunchOptions {
+        role: Some(PdRole::Prefill),
+        prefill_chunk: Some(4096),
+        instances: 1,
+        port: Some(8100),
+        ..LaunchOptions::default()
+    };
+    let dec = LaunchOptions {
+        role: Some(PdRole::Decode),
+        instances: 1,
+        first_device: 4,
+        port: Some(8200),
+        ..LaunchOptions::default()
+    };
+
+    let p = launch_opts(&cm, &ep, Engine::Vllm, &pre);
+    assert_eq!(
+        flag(&p, "--kv-transfer-config"),
+        Some(r#"{"kv_connector": "NixlConnector", "kv_role": "kv_producer"}"#)
+    );
+    assert_eq!(flag(&p, "--max-num-batched-tokens"), Some("4096"));
+    assert_eq!(flag(&p, "--max-num-seqs"), Some("256"));
+    assert_eq!(p.env["VLLM_NIXL_SIDE_CHANNEL_PORT"], "5600");
+    assert_eq!(
+        (p.role, p.first_device, p.port),
+        (Some(PdRole::Prefill), 0, Some(8100))
+    );
+
+    let d = launch_opts(&cm, &ep, Engine::Vllm, &dec);
+    assert!(
+        flag(&d, "--kv-transfer-config")
+            .unwrap()
+            .contains("kv_consumer")
+    );
+    assert_eq!(flag(&d, "--max-num-batched-tokens"), None);
+    assert_eq!(flag(&d, "--max-num-seqs"), Some("8")); // 16 requests over 2 DP ranks
+    assert_eq!(d.env["VLLM_NIXL_SIDE_CHANNEL_PORT"], "5700");
+    assert_eq!(d.first_device, 4);
+
+    let sp = launch_opts(&cm, &ep, Engine::Sglang, &pre);
+    assert_eq!(flag(&sp, "--disaggregation-mode"), Some("prefill"));
+    // SGLang divides the chunk by --attn-dp-size, so the per-rank chunk stays 4096.
+    assert_eq!(flag(&sp, "--chunked-prefill-size"), Some("8192"));
+    assert_eq!(flag(&sp, "--max-running-requests"), None);
+    let sd = launch_opts(&cm, &ep, Engine::Sglang, &dec);
+    assert_eq!(flag(&sd, "--disaggregation-mode"), Some("decode"));
+
+    // A pool of three instances of a 2-replica plan launches six replicas.
+    let dense = Plan {
+        tp: 2,
+        dp: 2,
+        ..hbm_only()
+    };
+    let pool = LaunchOptions {
+        instances: 3,
+        ..LaunchOptions::default()
+    };
+    let l = launch_opts(&cm, &dense, Engine::Vllm, &pool);
+    assert_eq!((l.replicas, l.devices_per_replica), (6, 2));
+    assert!(l.role.is_none() && flag(&l, "--kv-transfer-config").is_none());
 }

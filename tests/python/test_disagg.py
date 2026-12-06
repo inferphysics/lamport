@@ -71,3 +71,60 @@ def test_needs_a_ttft_target_and_cli(tmp_path: Path, capsys: pytest.CaptureFixtu
     assert json.loads(out.read_text(encoding="utf-8"))["schema"] == "pd-sizing-v1"
     assert main(["pd", "--model", str(LLAMA8), "--machine", str(H100X8),
                  "--workload", str(ROOT / "workloads" / "azure-conv-2023.yaml")]) == 2  # fmt: skip
+
+
+def test_pool_launch_files_share_the_machine(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Disaggregated pools: disjoint GPUs and ports, role flags, all within the allow-list."""
+    from lamport import serve  # noqa: PLC0415
+
+    out = tmp_path / "pd.json"
+    code = main(["pd", "--model", str(LLAMA8), "--machine", str(H100X8),
+                 "--workload", str(ROOT / "workloads" / "azure-code-2023.yaml"),
+                 "--ttft-target-ms", "300", "--tpot-target-ms", "8",
+                 "--engine", "vllm", "--engine", "sglang", "-o", str(out)])  # fmt: skip
+    assert code == 0
+    printed = capsys.readouterr().out
+    assert "verdict: disaggregate" in printed and "sgl-router" in printed
+    for engine in ("vllm", "sglang"):
+        devices: list[int] = []
+        ports: list[str] = []
+        for pool in ("prefill", "decode"):
+            launch = serve.load(tmp_path / f"pd.{pool}.{engine}.json")
+            assert launch["role"] == pool and launch["realisable"]
+            for c in serve.commands(launch, "m", base_env={}):
+                devices += c.devices
+                ports.append(c.argv[c.argv.index("--port") + 1])
+                if engine == "vllm":
+                    ports.append(c.env["VLLM_NIXL_SIDE_CHANNEL_PORT"])
+                elif pool == "prefill":
+                    ports.append(c.argv[c.argv.index("--disaggregation-bootstrap-port") + 1])
+        assert sorted(devices) == list(range(len(devices))) and len(devices) <= 8
+        assert len(set(ports)) == len(ports)
+
+
+def test_colocated_verdict_writes_one_pool(tmp_path: Path) -> None:
+    s = _sizer("azure-conv-2023", 0.5, 0.05)
+    s.engines = ["vllm"]
+    r = s.run()
+    assert r["verdict"] == "colocate" and set(r["launch"]) == {"colocated"}
+    launch = r["launch"]["colocated"]["vllm"]
+    assert "role" not in launch
+    assert launch["replicas"] * launch["devices_per_replica"] == r["colocated"]["devices_used"]
+
+
+def test_unequal_attention_tp_with_mla_is_not_realisable() -> None:
+    s = _sizer("azure-code-2023", 0.3, 0.008)
+    s.engines = ["vllm"]
+    assert not s._mla()
+    split = {"tp": 1, "dp": 1, "pp": 1, "expert_parallel": False, "groups_in_flight": 1}
+    lay = disagg.Layout("disaggregated", 1.0, 3, {"prefill": 1, "decode": 1}, {
+        "prefill": disagg.Pool(2, {**split, "tp": 2}, 1.0),
+        "decode": disagg.Pool(1, split, 1.0, batch=8),
+    })  # fmt: skip
+    assert all(x["vllm"]["realisable"] for x in s.pool_launches(lay)["launch"].values())
+    s._mla = lambda: True  # type: ignore[method-assign]
+    for pool in s.pool_launches(lay)["launch"].values():
+        assert not pool["vllm"]["realisable"]
+        assert any("MLA" in u for u in pool["vllm"]["unrealised"])

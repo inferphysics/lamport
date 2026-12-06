@@ -40,6 +40,20 @@ def _choice(*values: str) -> Check:
     return lambda v: v in values
 
 
+def _kv_transfer_config(v: str) -> bool:
+    """Exactly the prefill/decode config the planner emits (NIXL, producer or consumer)."""
+    try:
+        d = json.loads(v)
+    except ValueError:
+        return False
+    return (
+        isinstance(d, dict)
+        and set(d) == {"kv_connector", "kv_role"}
+        and d["kv_connector"] == "NixlConnector"
+        and d["kv_role"] in ("kv_producer", "kv_consumer")
+    )
+
+
 def _eplb_config(v: str) -> bool:
     try:
         d = json.loads(v)
@@ -67,7 +81,9 @@ ALLOWED_FLAGS: dict[str, dict[str, Check | None]] = {
         "--enable-eplb": None,
         "--eplb-config": _eplb_config,
         "--max-num-seqs": _int(1),
+        "--max-num-batched-tokens": _int(1),
         "--max-model-len": _int(1),
+        "--kv-transfer-config": _kv_transfer_config,
         "--dtype": _DTYPE,
         "--quantization": _QUANT,
         "--kv-cache-dtype": _KV,
@@ -83,6 +99,9 @@ ALLOWED_FLAGS: dict[str, dict[str, Check | None]] = {
         "--ep-num-redundant-experts": _int(1),
         "--enable-eplb": None,
         "--max-running-requests": _int(1),
+        "--chunked-prefill-size": _int(1),
+        "--disaggregation-mode": _choice("prefill", "decode"),
+        "--disaggregation-bootstrap-port": _int(1),
         "--context-length": _int(1),
         "--dtype": _DTYPE,
         "--quantization": _QUANT,
@@ -92,10 +111,14 @@ ALLOWED_FLAGS: dict[str, dict[str, Check | None]] = {
 }
 _PARTITION = re.compile(r"^[1-9]\d*(,[1-9]\d*)*$")
 ALLOWED_ENV: dict[str, dict[str, re.Pattern[str]]] = {
-    "vllm": {"VLLM_PP_LAYER_PARTITION": _PARTITION},
+    "vllm": {
+        "VLLM_PP_LAYER_PARTITION": _PARTITION,
+        "VLLM_NIXL_SIDE_CHANNEL_PORT": re.compile(r"^[1-9]\d{0,4}$"),
+    },
     "sglang": {"SGLANG_PP_LAYER_PARTITION": _PARTITION},
 }
 DEFAULT_PORT = {"vllm": 8000, "sglang": 30000}
+SGLANG_BOOTSTRAP_PORT = 8998  # SGLang's default --disaggregation-bootstrap-port
 
 
 class LaunchError(ValueError):
@@ -136,6 +159,15 @@ def validate(launch: Any) -> None:
             raise LaunchError(f"{key} must be an integer >= 1")
     _validate_args(engine, launch.get("args"))
     _validate_env(engine, launch.get("env"))
+    if launch.get("role") not in (None, "prefill", "decode"):
+        raise LaunchError("role must be prefill or decode")
+    first = launch.get("first_device", 0)
+    if not isinstance(first, int) or isinstance(first, bool) or first < 0:
+        raise LaunchError("first_device must be an integer >= 0")
+    port = launch.get("port")
+    if port is not None and (not isinstance(port, int) or isinstance(port, bool)
+                             or not 1 <= port <= 65535):  # fmt: skip
+        raise LaunchError("port must be an integer in [1, 65535]")
     if not isinstance(launch.get("realisable"), bool):
         raise LaunchError("realisable must be true or false")
 
@@ -189,9 +221,12 @@ def commands(
 ) -> list[Command]:
     """The engine process(es) for ``launch``: one per replica, or only ``replica`` if given.
 
-    Replica ``i`` gets devices ``[i·d, (i+1)·d)`` through ``CUDA_VISIBLE_DEVICES`` (unless the
-    environment already restricts devices, which then applies to a single replica) and port
-    ``port + i``.
+    Replica ``i`` gets devices ``[f + i·d, f + (i+1)·d)`` (``f`` = the launch's
+    ``first_device``) through ``CUDA_VISIBLE_DEVICES`` (unless the environment already restricts
+    devices, which then applies to a single replica) and port ``port + i`` (``port``: the
+    argument, else the launch file's, else the engine default). Prefill/decode pools also get a
+    distinct NIXL side-channel port (vLLM, ``base + i·d``) or bootstrap port (SGLang prefill)
+    per replica, so pools and replicas can share a host.
     """
     validate(launch)
     engine: str = launch["engine"]
@@ -213,19 +248,29 @@ def commands(
     which = range(n) if replica is None else [replica]
     if replica is not None and not 0 <= replica < n:
         raise LaunchError(f"--replica must be in [0, {n})")
-    base_port = DEFAULT_PORT[engine] if port is None else port
+    base_port = port if port is not None else launch.get("port") or DEFAULT_PORT[engine]
+    first = launch.get("first_device", 0)
     out = []
     for i in which:
-        devices = list(range(i * d, (i + 1) * d))
+        devices = list(range(first + i * d, first + (i + 1) * d))
         env = dict(launch["env"])
         if preset is None:
             env["CUDA_VISIBLE_DEVICES"] = ",".join(map(str, devices))
+        if "VLLM_NIXL_SIDE_CHANNEL_PORT" in env:
+            nixl = int(env["VLLM_NIXL_SIDE_CHANNEL_PORT"]) + i * d
+            if nixl > 65535:
+                raise LaunchError("NIXL side-channel port out of range")
+            env["VLLM_NIXL_SIDE_CHANNEL_PORT"] = str(nixl)
+        role_args: list[str] = []
+        if (engine == "sglang" and launch.get("role") == "prefill"
+                and "--disaggregation-bootstrap-port" not in _flags_in(extra)):  # fmt: skip
+            role_args = ["--disaggregation-bootstrap-port", str(SGLANG_BOOTSTRAP_PORT + i)]
         if engine == "vllm":
             head = [engine_bin or "vllm", "serve", model]
         else:
             head = [engine_bin or sys.executable, "-m", "sglang.launch_server"]
             head += ["--model-path", model]
-        argv = [*head, *launch["args"], "--port", str(base_port + i), *extra]
+        argv = [*head, *launch["args"], *role_args, "--port", str(base_port + i), *extra]
         out.append(Command(argv, env, i, devices))
     return out
 

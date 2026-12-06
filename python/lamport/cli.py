@@ -391,7 +391,7 @@ def _pd(args: argparse.Namespace) -> int:
             ttft_target_s=args.ttft_target_ms / 1e3 if args.ttft_target_ms else None,
             tpot_target_s=args.tpot_target_ms / 1e3 if args.tpot_target_ms else None,
             formats=formats, chunk=args.chunk, budget=args.budget,
-            max_model_len=args.max_model_len,
+            max_model_len=args.max_model_len, engines=args.engine or (),
         )  # fmt: skip
         result = sizer.run()
     except (ValueError, bench.BenchError, OSError) as e:
@@ -401,6 +401,17 @@ def _pd(args: argparse.Namespace) -> int:
     if args.output:
         _write_json(args.output, result)
         print(f"wrote {args.output}")
+        out = Path(args.output)
+        for pool, by_engine in result.get("launch", {}).items():
+            for engine, launch in by_engine.items():
+                path = out.with_name(f"{out.stem}.{pool}.{engine}.json")
+                _write_json(str(path), launch)
+                flag = "" if launch["realisable"] else " (not realisable, see unrealised)"
+                print(f"wrote {path}{flag}: lamport serve {path} --model <model>")
+        for engine, cmd in result.get("router", {}).items():
+            print(f"{engine} router: {cmd}")
+    elif args.engine:
+        print("lamport pd: pass -o to write the launch files", file=sys.stderr)
     return 0
 
 
@@ -424,6 +435,12 @@ def _add_pd_parser(sub: Any) -> None:
         help="colocated token budget per step (vLLM max-num-batched-tokens)",
     )
     p.add_argument("--max-model-len", type=int, help="drop requests longer than this")
+    p.add_argument(
+        "--engine",
+        action="append",
+        choices=["vllm", "sglang"],
+        help="write launch settings for the recommended layout: <output>.<pool>.<engine>.json",
+    )
     p.add_argument("-o", "--output", help="write the result as JSON")
     p.set_defaults(func=_pd)
 

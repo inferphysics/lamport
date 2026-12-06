@@ -64,5 +64,6 @@ class CostModel:
         workload_sha256: str | None = ...,
         redundant_per_rank: list[int] = ...,
         uneven_pp: bool = ...,
+        launch_options_json: str | None = ...,
     ) -> str | None: ...
     def workload_state(self, path: str) -> str: ...

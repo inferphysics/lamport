@@ -315,8 +315,8 @@ impl PyCostModel {
                         tpot_target_s = None, with_export = false, engines = vec![],
                         max_model_len = None, usd_per_device_hour = None,
                         workload_sha256 = None, redundant_per_rank = vec![0],
-                        uneven_pp = true))]
-    #[allow(clippy::too_many_arguments)]
+                        uneven_pp = true, launch_options_json = None))]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn plan(
         &self,
         base_plan_json: &str,
@@ -332,6 +332,7 @@ impl PyCostModel {
         workload_sha256: Option<String>,
         redundant_per_rank: Vec<u32>,
         uneven_pp: bool,
+        launch_options_json: Option<&str>,
     ) -> PyResult<Option<String>> {
         use lamport_core::plan::{PlanExport, PlanIr, Provenance, Workload};
         let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
@@ -420,7 +421,11 @@ impl PyCostModel {
         } else {
             None
         };
-        let opts = lamport_core::engine::LaunchOptions { max_model_len };
+        let mut opts: lamport_core::engine::LaunchOptions = match launch_options_json {
+            Some(j) => serde_json::from_str(j).map_err(|e| bad(&e))?,
+            None => lamport_core::engine::LaunchOptions::default(),
+        };
+        opts.max_model_len = opts.max_model_len.or(max_model_len);
         let mut launch = serde_json::Map::new();
         for e in engines {
             let engine = lamport_core::engine::Engine::parse(&e).map_err(|e| bad(&e))?;

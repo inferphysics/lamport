@@ -66,6 +66,18 @@ Version 1, 2026-12-05. These notes show how `plan-export-v1` (`hal.md` §7) maps
 | Redundant experts `R` | `--enable-eplb --eplb-config '{"num_redundant_experts": R}'` | `--ep-num-redundant-experts R --enable-eplb` |
 | Weights outside HBM | `--cpu-offload-gb` (GiB per GPU, fullest stage) | `--cpu-offload-gb` (integer, rounded up) |
 
+**Prefill/decode pools** (`lamport pd --engine ... -o pd.json` writes `pd.prefill.<engine>.json` and `pd.decode.<engine>.json`; read from source at the same releases):
+
+| Pool setting | vLLM | SGLang |
+|---|---|---|
+| Role | `--kv-transfer-config '{"kv_connector": "NixlConnector", "kv_role": "kv_producer"}'` (prefill) / `"kv_consumer"` (decode); `kv_role` is required with a connector (`vllm/config/kv_transfer.py`) | `--disaggregation-mode prefill` / `decode` (`srt/arg_groups/fields/disagg.py`) |
+| Prefill batch | `--max-num-batched-tokens <chunk>` and `--max-num-seqs min(chunk, 256)` (vLLM needs batched tokens ≥ seqs) | `--chunked-prefill-size <chunk·attn_dp>` (SGLang divides it by `--attn-dp-size`) |
+| Per-replica ports (`lamport serve`) | HTTP from 8100 (prefill) / 8200 (decode); `VLLM_NIXL_SIDE_CHANNEL_PORT` from 5600 / 5700, offset `i·d` per replica | HTTP as vLLM; prefill replicas get `--disaggregation-bootstrap-port 8998 + i` |
+| KV transport | NIXL over UCX (the documented default) | the engine's default backend (mooncake) |
+| Router | none built in: `tests/v1/kv_connector/nixl_integration/toy_proxy_server.py` from the vLLM repository (a test utility), command printed by `lamport pd` | `sgl-router --worker-urls ...`, which reads each server's role; command printed by `lamport pd` |
+
+Pools are placed on disjoint devices of one machine (`first_device` in the launch file). Different TP on the two sides is supported by both engines for non-MLA models; with MLA attention SGLang asserts equal attention TP when the KV cache is sharded and vLLM's NIXL connector doesn't split MLA heads, so such pairs are marked not realisable.
+
 **Not expressible, reported in `unrealised`:** KV outside device memory (neither engine decodes from host KV), per-expert tiers, and weight formats with no flag (MX/INT formats need a pre-quantized checkpoint). Both engines' EPLB rebalances from observed expert load, while the plan assumes a static balanced placement from the workload's skew (listed under `approximations`). Placement is realised only as an offload amount; the engine chooses which parameters, so it's listed under `approximations`. Always set the partition variable when `pp > 1`: the engines' default remainder rules differ from each other (vLLM fills the stages before the last; SGLang the last ones).
 
 ## Sources

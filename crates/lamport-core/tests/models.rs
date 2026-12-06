@@ -184,8 +184,8 @@ fn sliding_windows() {
             .to_string()
     };
     assert!(bad(r#", "layer_types": ["full_attention"]"#).contains("1 entries for 2"));
-    let chunked = r#", "layer_types": ["chunked_attention", "full_attention"]"#;
-    assert!(bad(chunked).contains("unsupported layer type"));
+    let unknown = r#", "layer_types": ["linear_attention", "full_attention"]"#;
+    assert!(bad(unknown).contains("unsupported layer type"));
     let no_width = r#", "layer_types": ["sliding_attention", "full_attention"]"#;
     assert!(bad(no_width).contains("sliding_window"));
 }
@@ -238,4 +238,59 @@ fn deepseek_v32_matches_checkpoint_elements() {
     let v3 = spec("deepseek-v3").summary();
     let per_layer = 8192 * 1536 + 128 * 7168 + 64 * 7168 + 2 * 128;
     assert_eq!(s.total_params - v3.total_params, 61 * per_layer);
+}
+
+/// Llama 4 Scout and Maverick (multimodal `llama4`; the language model is `text_config`). The
+/// checkpoints are BF16; `total_size / 2` is the language model plus the vision encoder and
+/// projector, whose 871,932,416 elements (summed from the safetensors headers) Lamport does not
+/// model. Scout: every layer MoE (16 experts); Maverick: alternate layers MoE (128 experts), the
+/// rest dense with `intermediate_size_mlp`. Every fourth layer is global (NoPE); the others use
+/// 8,192-token chunked attention.
+#[test]
+fn llama4_matches_checkpoint_elements() {
+    const VISION: u64 = 871_932_416;
+    for (name, total_size_bytes, moe_groups) in [
+        ("llama-4-scout", 217_283_587_072_u64, 48_usize),
+        ("llama-4-maverick", 803_167_562_752, 24),
+    ] {
+        let m = spec(name);
+        let s = m.summary();
+        assert_eq!(s.total_params + VISION, total_size_bytes / 2, "{name}");
+        assert_eq!(s.layers, 48);
+        let mut chunked = 0;
+        let mut moe = 0;
+        for g in &m.groups {
+            assert!(g.window.is_none());
+            for i in g.start..g.end {
+                assert_eq!(g.chunk.is_none(), (i + 1) % 4 == 0, "{name} layer {i}");
+                chunked += u32::from(g.chunk == Some(8192));
+                moe += usize::from(matches!(g.ffn, lamport_core::model::Ffn::Moe { .. }));
+            }
+        }
+        assert_eq!((chunked, moe), (36, moe_groups), "{name}");
+    }
+    // 17B active: one routed and one shared expert per MoE layer (LM head counted, embedding not).
+    let active = spec("llama-4-scout").summary().active_matmul_params;
+    let emb = 202_048_u64 * 5120;
+    assert!(
+        (active + emb).abs_diff(17_000_000_000) < 300_000_000,
+        "{active}"
+    );
+}
+
+/// Chunked attention outside Llama 4: `layer_types` with `chunked_attention` needs a chunk size.
+#[test]
+fn chunked_layer_types() {
+    let cfg = |extra: &str| {
+        format!(
+            r#"{{"model_type": "llama", "hidden_size": 256, "num_hidden_layers": 2,
+            "num_attention_heads": 4, "intermediate_size": 512, "vocab_size": 1000,
+            "layer_types": ["chunked_attention", "full_attention"]{extra}}}"#
+        )
+    };
+    let m = ModelSpec::from_hf_config_str("t", &cfg(r#", "attention_chunk_size": 64"#)).unwrap();
+    let c: Vec<_> = m.groups.iter().map(|g| (g.chunk, g.window)).collect();
+    assert_eq!(c, [(Some(64), None), (None, None)]);
+    let e = ModelSpec::from_hf_config_str("t", &cfg("")).unwrap_err();
+    assert!(e.to_string().contains("attention_chunk_size"), "{e}");
 }

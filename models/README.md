@@ -14,10 +14,12 @@ without network access. Each directory name is the model name used by Lamport.
 | `gpt-oss-20b` | `openai/gpt-oss-20b` (`gpt_oss`; MXFP4 experts, BF16 elsewhere; 128-token windows on alternate layers) | `6cee5e81ee83917806bbde320786a8fb61efebee` | 13,761,264,768 |
 | `gpt-oss-120b` | `openai/gpt-oss-120b` (as above, 128 experts) | `b5c939de8f754692c1647ca79fbf85e8c1e70f8a` | 65,248,815,744 |
 | `deepseek-v3.2` | `deepseek-ai/DeepSeek-V3.2` (`deepseek_v32`; DeepSeek Sparse Attention: V3 plus a lightning indexer) | `a7e62ac04ecb2c0a54d736dc46601c5606cf10a6` | 1,370,793,842,752 |
+| `llama-4-scout` | `unsloth/Llama-4-Scout-17B-16E-Instruct` (mirror of `meta-llama/Llama-4-Scout-17B-16E-Instruct`, gated; `llama4`, 16 experts, 8,192-token chunked attention on 3 of 4 layers) | `afd8e498c87bda51c7ea8ec68ea2f7c066e6340b` | 217,283,587,072 |
+| `llama-4-maverick` | `unsloth/Llama-4-Maverick-17B-128E-Instruct` (mirror of `meta-llama/Llama-4-Maverick-17B-128E-Instruct`, gated; 128 experts on alternate layers) | `86c5ecb6f2fbddf604c60120125fb202e09f2556` | 803,167,562,752 |
 | `kimi-k2` | `moonshotai/Kimi-K2-Instruct` (`kimi_k2`, DeepseekV3ForCausalLM; 1.03T parameters) | `fd1984e2b7a3350dbf7305fe73a4ede25c14de50` | 1,029,173,256,720 |
 
 `total_size` is from each revision's `model.safetensors.index.json`. The tests in
-`crates/lamport-core/tests/models.rs` check the specs against it exactly.
+`crates/lamport-core/tests/models.rs` check the specs against it exactly. The Llama 4 checkpoints also hold the vision encoder and projector (871,932,416 elements, summed from the safetensors headers), which Lamport does not model; the tests add them to the language model's count.
 
 The config files are model metadata only (no weights). The models themselves are under their own
-licences (Llama 3.1 Community License, Apache-2.0 for Qwen3, Mistral and gpt-oss, the DeepSeek model licence, a modified MIT licence for Kimi-K2).
+licences (Llama 3.1 and Llama 4 Community Licenses, Apache-2.0 for Qwen3, Mistral and gpt-oss, the DeepSeek model licence, a modified MIT licence for Kimi-K2).

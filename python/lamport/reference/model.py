@@ -8,8 +8,20 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
-MODEL_TYPE_ALIASES = {"kimi_k2": "deepseek_v3"}
-"""Model types that reuse another architecture unchanged (Kimi-K2 is DeepseekV3ForCausalLM)."""
+MODEL_TYPE_ALIASES = {"kimi_k2": "deepseek_v3", "llama4_text": "llama4"}
+"""Model types that reuse another architecture unchanged (Kimi-K2 is DeepseekV3ForCausalLM;
+``llama4_text`` is the language model of ``llama4``)."""
+
+
+def text_config(c: dict[str, Any]) -> dict[str, Any]:
+    """The language model's config: Llama 4's ``text_config`` (multimodal checkpoints; the
+    vision encoder is not modelled), else the config itself."""
+    if c.get("model_type") != "llama4":
+        return c
+    t = dict(c["text_config"])
+    t["model_type"] = "llama4"
+    t.setdefault("tie_word_embeddings", c.get("tie_word_embeddings", False))
+    return t
 
 
 def _attention(c: dict[str, Any], mt: str) -> tuple[Counter[str], int, int]:
@@ -50,7 +62,7 @@ def _attention(c: dict[str, Any], mt: str) -> tuple[Counter[str], int, int]:
             p["norm"] += 2 * d
         if mt == "gpt_oss":
             p["norm"] += nh  # attention sinks, one logit per head
-        kv = 2 * nkv * d
+        kv = 2 * nkv * d  # Llama 4's QK norm is a weightless L2 norm
     mm = p["attn_qkv"] + p["attn_out"]
     return p, kv, mm
 
@@ -58,6 +70,10 @@ def _attention(c: dict[str, Any], mt: str) -> tuple[Counter[str], int, int]:
 def _is_moe(c: dict[str, Any], mt: str, i: int) -> bool:
     if mt in ("mixtral", "gpt_oss"):
         return True
+    if mt == "llama4":
+        if c.get("moe_layers") is not None:
+            return i in c["moe_layers"]
+        return (i + 1) % (c.get("interleave_moe_layer_step") or 1) == 0
     if mt == "qwen3_moe":
         step = c.get("decoder_sparse_step") or 1
         return i not in (c.get("mlp_only_layers") or []) and (i + 1) % step == 0
@@ -72,13 +88,16 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[Counter[str], int]:
     h = c["hidden_size"]
     p: Counter[str] = Counter()
     if not moe:
-        i = c["intermediate_size"]
+        i = c["intermediate_size_mlp"] if mt == "llama4" else c["intermediate_size"]
         p["mlp"] += 3 * h * i
         if c.get("mlp_bias"):
             p["mlp"] += 2 * i + h
         return p, p["mlp"]
     if mt in ("mixtral", "gpt_oss"):
         e, ie, shared = c["num_local_experts"], c["intermediate_size"], 0
+    elif mt == "llama4":  # one shared expert, as wide as a routed one
+        e, ie = c["num_local_experts"], c["intermediate_size"]
+        shared = ie
     elif mt == "qwen3_moe":
         e, ie = c["num_experts"], c["moe_intermediate_size"]
         shared = c.get("shared_expert_intermediate_size") or 0
@@ -97,6 +116,7 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[Counter[str], int]:
 
 def summary(c: dict[str, Any]) -> dict[str, Any]:
     """Parameter and KV summary in the same shape as the Rust ``Summary``."""
+    c = text_config(c)
     mt = MODEL_TYPE_ALIASES.get(c["model_type"], c["model_type"])
     h, v, n = c["hidden_size"], c["vocab_size"], c["num_hidden_layers"]
     tied = c.get("tie_word_embeddings", mt in ("qwen2", "qwen3"))

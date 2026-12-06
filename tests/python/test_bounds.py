@@ -43,6 +43,7 @@ def mach(name: str) -> dict[str, Any]:
         "mistral-7b-v0.1",
         "gpt-oss-120b",
         "deepseek-v3.2",
+        "llama-4-maverick",
     ],
 )
 def test_totals_match_rust_summary(name: str) -> None:
@@ -79,6 +80,8 @@ CASES = [
     ("gpt-oss-120b", "h100x8-nvlink", [Plan(tp=8), Plan(tp=2, dp=4, expert_parallel=True)]),
     # Sparse attention: the 4096 and 8192 cases read only the top-2048 tokens' latent KV.
     ("deepseek-v3.2", "sn40l-16", [Plan(tp=16), Plan(tp=8, pp=2)]),
+    # Chunked attention (8192): the 8192-token cases sit at a chunk boundary, the cheapest point.
+    ("llama-4-scout", "h100x8-nvlink", [Plan(tp=8), Plan(tp=4, dp=2, expert_parallel=True)]),
 ]  # fmt: skip
 
 

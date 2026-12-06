@@ -7,6 +7,8 @@
 //! |---|---|
 //! | dense GQA | `llama`, `mistral`, `qwen2`, `qwen3` |
 //! | MoE | `qwen3_moe`, `mixtral` |
+//! | MoE + chunked attention | `llama4` (its `text_config`), `llama4_text` |
+//! | GQA + sinks + MoE | `gpt_oss` |
 //! | MLA + MoE + MTP | `deepseek_v2`, `deepseek_v3`, `kimi_k2` (DeepseekV3ForCausalLM) |
 
 use std::path::Path;
@@ -46,7 +48,7 @@ pub enum SpecError {
     },
 }
 
-const SUPPORTED: &str = "llama, mistral, qwen2, qwen3, qwen3_moe, mixtral, gpt_oss, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2";
+const SUPPORTED: &str = "llama, mistral, qwen2, qwen3, qwen3_moe, mixtral, llama4, llama4_text, gpt_oss, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2";
 
 /// The subset of HF config fields the adapters read.
 #[derive(Debug, Default, Deserialize)]
@@ -93,6 +95,21 @@ struct HfConfig {
     use_sliding_window: Option<bool>,
     max_window_layers: Option<u32>,
     layer_types: Option<Vec<String>>,
+    // Llama 4
+    text_config: Option<Box<HfConfig>>,
+    attention_chunk_size: Option<u32>,
+    no_rope_layers: Option<Vec<u32>>,
+    no_rope_layer_interval: Option<u32>,
+    interleave_moe_layer_step: Option<u32>,
+    moe_layers: Option<Vec<u32>>,
+    intermediate_size_mlp: Option<u32>,
+}
+
+/// A decoder layer's attention span: a sliding window or a chunk (never both), or neither.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Span {
+    window: Option<u32>,
+    chunk: Option<u32>,
 }
 
 fn req(v: Option<u32>, field: &'static str) -> Result<u32, SpecError> {
@@ -126,17 +143,25 @@ fn group_layers(
                 attention,
                 ffn,
                 window: None,
+                chunk: None,
             }),
         }
     }
     groups
 }
 
-/// Each decoder layer's sliding window. `layer_types` (current HF configs) decides when present;
-/// otherwise Mistral/Mixtral window every layer by `sliding_window`, and Qwen2/Qwen3 window
-/// layers `>= max_window_layers` only when `use_sliding_window` is set (HF's own rule).
-fn windows(c: &HfConfig, mt: &str, n: u32) -> Result<Vec<Option<u32>>, SpecError> {
+/// Each decoder layer's attention span. `layer_types` (current HF configs) decides when present;
+/// otherwise Mistral/Mixtral window every layer by `sliding_window`, Qwen2/Qwen3 window layers
+/// `>= max_window_layers` only when `use_sliding_window` is set, and Llama 4 chunks the RoPE
+/// layers (`no_rope_layers[i] == 1`; by default all but every `no_rope_layer_interval`-th) by
+/// `attention_chunk_size` when it is set (HF's and vLLM's own rules).
+fn spans(c: &HfConfig, mt: &str, n: u32) -> Result<Vec<Span>, SpecError> {
     let width = || req(c.sliding_window, "sliding_window");
+    let chunk = || req(c.attention_chunk_size, "attention_chunk_size");
+    let win = |w: Option<u32>| Span {
+        window: w,
+        chunk: None,
+    };
     if let Some(types) = &c.layer_types {
         if types.len() != n as usize {
             return Err(SpecError::Field {
@@ -147,8 +172,12 @@ fn windows(c: &HfConfig, mt: &str, n: u32) -> Result<Vec<Option<u32>>, SpecError
         return types
             .iter()
             .map(|t| match t.as_str() {
-                "full_attention" => Ok(None),
-                "sliding_attention" => width().map(Some),
+                "full_attention" => Ok(Span::default()),
+                "sliding_attention" => width().map(|w| win(Some(w))),
+                "chunked_attention" => chunk().map(|k| Span {
+                    window: None,
+                    chunk: Some(k),
+                }),
                 other => Err(SpecError::Field {
                     field: "layer_types",
                     message: format!("unsupported layer type {other:?}"),
@@ -156,26 +185,52 @@ fn windows(c: &HfConfig, mt: &str, n: u32) -> Result<Vec<Option<u32>>, SpecError
             })
             .collect();
     }
-    let all = |w: Option<u32>| vec![w; n as usize];
+    let all = |w: Option<u32>| vec![win(w); n as usize];
     Ok(match mt {
         "mistral" | "mixtral" => all(c.sliding_window.filter(|&w| w > 0)),
         "qwen2" | "qwen3" | "qwen3_moe" if c.use_sliding_window == Some(true) => {
             let (w, from) = (width()?, c.max_window_layers.unwrap_or(0));
-            (0..n).map(|i| (i >= from).then_some(w)).collect()
+            (0..n).map(|i| win((i >= from).then_some(w))).collect()
+        }
+        "llama4" => {
+            let Some(size) = c.attention_chunk_size.filter(|&k| k > 0) else {
+                return Ok(all(None));
+            };
+            let rope: Vec<bool> = if let Some(r) = &c.no_rope_layers {
+                if r.len() != n as usize {
+                    return Err(SpecError::Field {
+                        field: "no_rope_layers",
+                        message: format!("{} entries for {n} layers", r.len()),
+                    });
+                }
+                r.iter().map(|&x| x != 0).collect()
+            } else {
+                let every = c.no_rope_layer_interval.unwrap_or(4).max(1);
+                (0..n).map(|i| (i + 1) % every != 0).collect()
+            };
+            rope.into_iter()
+                .map(|r| Span {
+                    window: None,
+                    chunk: r.then_some(size),
+                })
+                .collect()
         }
         _ => all(None),
     })
 }
 
-/// Give decoder layers their windows, splitting groups where windows differ.
-fn with_windows(groups: Vec<LayerGroup>, w: &[Option<u32>]) -> Vec<LayerGroup> {
+/// Give decoder layers their spans, splitting groups where spans differ.
+fn with_spans(groups: Vec<LayerGroup>, w: &[Span]) -> Vec<LayerGroup> {
     let mut out: Vec<LayerGroup> = Vec::new();
     for g in groups {
         for i in g.start..g.end {
-            let window = if g.role == LayerRole::Decoder {
+            let Span { window, chunk } = if g.role == LayerRole::Decoder {
                 w[i as usize]
             } else {
-                g.window
+                Span {
+                    window: g.window,
+                    chunk: g.chunk,
+                }
             };
             match out.last_mut() {
                 Some(p)
@@ -183,6 +238,7 @@ fn with_windows(groups: Vec<LayerGroup>, w: &[Option<u32>]) -> Vec<LayerGroup> {
                         && p.attention == g.attention
                         && p.ffn == g.ffn
                         && p.window == window
+                        && p.chunk == chunk
                         && p.end == i =>
                 {
                     p.end = i + 1;
@@ -191,6 +247,7 @@ fn with_windows(groups: Vec<LayerGroup>, w: &[Option<u32>]) -> Vec<LayerGroup> {
                     start: i,
                     end: i + 1,
                     window,
+                    chunk,
                     ..g
                 }),
             }
@@ -357,6 +414,50 @@ fn gpt_oss(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool
     Ok((group_layers(layers, LayerRole::Decoder, 0), false))
 }
 
+/// Llama 4: GQA (its QK norm is a weightless L2 norm), MoE layers from `moe_layers` (else every
+/// `interleave_moe_layer_step`-th layer, HF's default) with one routed expert per token plus a
+/// shared expert of the same size, and dense layers of `intermediate_size_mlp`.
+fn llama4(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
+    let bias = c.attention_bias.unwrap_or(false);
+    let attention = k.gqa(bias, bias, false);
+    let experts = req(c.num_local_experts, "num_local_experts")?;
+    let top_k = req(c.num_experts_per_tok, "num_experts_per_tok")?;
+    if top_k > experts {
+        return Err(SpecError::Field {
+            field: "num_experts_per_tok",
+            message: format!("{top_k} > {experts} experts"),
+        });
+    }
+    let inter = req(c.intermediate_size, "intermediate_size")?;
+    let moe = Ffn::Moe {
+        experts,
+        top_k,
+        expert_intermediate: inter,
+        shared_intermediate: inter,
+        router_bias: false,
+        expert_bias: false,
+    };
+    let dense = Ffn::Dense {
+        intermediate: req(c.intermediate_size_mlp, "intermediate_size_mlp")?,
+        bias: false,
+    };
+    if let Some(bad) = c.moe_layers.iter().flatten().find(|&&i| i >= k.n_layers) {
+        return Err(SpecError::Field {
+            field: "moe_layers",
+            message: format!("layer {bad} out of range for {} layers", k.n_layers),
+        });
+    }
+    let step = c.interleave_moe_layer_step.unwrap_or(1).max(1);
+    let layers = (0..k.n_layers).map(|i| {
+        let is_moe = c
+            .moe_layers
+            .as_ref()
+            .map_or((i + 1) % step == 0, |l| l.contains(&i));
+        (attention, if is_moe { moe } else { dense })
+    });
+    Ok((group_layers(layers, LayerRole::Decoder, 0), false))
+}
+
 /// DeepSeek-V2/V3: MLA attention, dense first layers, MoE with shared experts, MTP layers.
 fn mla_moe(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
     let attention = Attention::Mla {
@@ -415,20 +516,37 @@ impl ModelSpec {
                 "config is larger than {MAX_CONFIG_BYTES} bytes"
             )));
         }
-        let c: HfConfig =
+        let mut c: HfConfig =
             serde_json::from_str(text).map_err(|e| SpecError::Parse(e.to_string()))?;
         let model_type = c.model_type.clone().unwrap_or_default();
-        let adapter: Adapter = match model_type.as_str() {
+        // Llama 4 checkpoints are multimodal: the language model is `text_config`. Only it is
+        // modelled; the vision encoder's weights are not counted (see `models/README.md`).
+        let mt = match model_type.as_str() {
+            "llama4" => {
+                let outer_tied = c.tie_word_embeddings;
+                let mut text = *c.text_config.take().ok_or(SpecError::Field {
+                    field: "text_config",
+                    message: "missing".into(),
+                })?;
+                text.tie_word_embeddings = text.tie_word_embeddings.or(outer_tied);
+                c = text;
+                "llama4"
+            }
+            "llama4_text" => "llama4",
+            other => other,
+        };
+        let adapter: Adapter = match mt {
             "llama" | "mistral" | "qwen2" | "qwen3" => dense_gqa,
             "qwen3_moe" | "mixtral" => moe_gqa,
+            "llama4" => llama4,
             "gpt_oss" => gpt_oss,
             "deepseek_v2" | "deepseek_v3" | "deepseek_v32" | "kimi_k2" => mla_moe,
             _ => return Err(SpecError::Unsupported(model_type)),
         };
         let common = Common::from_config(&c)?;
         let (hidden, vocab) = (common.hidden, req(c.vocab_size, "vocab_size")?);
-        let (groups, tied_default) = adapter(&c, &model_type, &common)?;
-        let groups = with_windows(groups, &windows(&c, &model_type, common.n_layers)?);
+        let (groups, tied_default) = adapter(&c, mt, &common)?;
+        let groups = with_spans(groups, &spans(&c, mt, common.n_layers)?);
 
         Ok(ModelSpec {
             name: name.to_owned(),

@@ -167,6 +167,11 @@ pub struct LayerGroup {
     /// `window` tokens of a request. `None` = full attention.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<u32>,
+    /// Chunked attention, tokens (Llama 4): a token attends only within its fixed-size chunk
+    /// of positions `[⌊p/chunk⌋·chunk, p]`, so a request at context `c` attends to `c mod chunk`
+    /// cached tokens. Never set together with `window`. `None` = not chunked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chunk: Option<u32>,
 }
 
 /// Where a spec came from (N13 provenance).

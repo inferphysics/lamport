@@ -17,7 +17,7 @@ from lamport.reference.costmodel import CostModel, Plan, State
 ROOT = Path(__file__).resolve().parents[2]
 MODELS = [
     "llama-3.1-8b", "llama-3.1-70b", "qwen3-30b-a3b", "deepseek-v3", "mistral-7b-v0.1",
-    "gpt-oss-20b", "deepseek-v3.2",
+    "gpt-oss-20b", "deepseek-v3.2", "llama-4-scout",
 ]  # fmt: skip
 MACHINES = sorted(p.stem for p in (ROOT / "machines").glob("*.yaml"))
 N_CASES = 150
@@ -26,6 +26,7 @@ EK = {
     "deepseek-v3": (256, 8),
     "gpt-oss-20b": (32, 4),
     "deepseek-v3.2": (256, 8),
+    "llama-4-scout": (16, 1),
 }
 
 
@@ -45,7 +46,7 @@ def _case(rng: np.random.Generator) -> dict[str, Any]:
     machine = str(rng.choice(MACHINES))
     m = ref_machine.load(ROOT / "machines" / f"{machine}.yaml")
     cfg = json.loads((ROOT / "models" / model / "config.json").read_text(encoding="utf-8"))
-    moe = model in ("qwen3-30b-a3b", "deepseek-v3", "gpt-oss-20b", "deepseek-v3.2")
+    moe = model in EK
     n = int(rng.choice(_divisors(m["device_count"])))
     tp = int(rng.choice(_divisors(n)))
     rest = n // tp
@@ -67,7 +68,7 @@ def _case(rng: np.random.Generator) -> dict[str, Any]:
         if rng.random() < 0.3:
             plan["expert_format"] = str(rng.choice(["mxfp4", "fp8", "bf16"]))
     if rng.random() < 0.3:
-        n_layers = cfg["num_hidden_layers"]
+        n_layers = cfg.get("text_config", cfg)["num_hidden_layers"]
         plan["layer_placement"] = {
             str(int(i)): {"mlp": _fractions(rng, tiers), "kv": _fractions(rng, tiers)}
             for i in rng.choice(n_layers, size=3, replace=False)
@@ -254,3 +255,37 @@ def test_sparse_attention_parity(prefill_context: int) -> None:
         ref, rust = _reference(c), _rust(c)
         assert not isinstance(ref, str) and not isinstance(rust, str), (ref, rust)
         _close(rust, ref, f"dsa {plan}")
+
+
+CHUNKED = {
+    "model_type": "llama4_text", "hidden_size": 2048, "vocab_size": 32000,
+    "num_hidden_layers": 8, "num_attention_heads": 16, "num_key_value_heads": 4,
+    "head_dim": 128, "intermediate_size": 1024, "intermediate_size_mlp": 4096,
+    "num_local_experts": 8, "num_experts_per_tok": 1, "interleave_moe_layer_step": 2,
+    "attention_chunk_size": 1024,
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("prefill_context", [0, 1000, 2048, 3500])
+@pytest.mark.parametrize("model", ["llama-4-scout", "chunked"])
+def test_chunked_attention_parity(tmp_path: Path, model: str, prefill_context: int) -> None:
+    """Chunked attention (Llama 4): contexts inside a chunk, at and past chunk boundaries, and
+    prefill chunks that start at, stay inside and span several chunks; global layers mixed in."""
+    if model == "chunked":
+        cfg, path = CHUNKED, tmp_path / "config.json"
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+        scale, machine, plan = 1.0, "h100x8-nvlink", {"tp": 2, "pp": 2, "groups_in_flight": 2}
+    else:
+        path = ROOT / "models" / model / "config.json"
+        cfg = json.loads(path.read_text(encoding="utf-8"))
+        scale, machine, plan = 8.0, "h100x8-nvlink", {"tp": 4, "dp": 2, "expert_parallel": True}
+    c = {
+        "model": model, "machine": machine, "cfg": cfg, "plan": plan, "hal": False,
+        "config_path": str(path),
+        "state": {"contexts": [x * scale for x in (100.0, 1024.0, 1500.0, 2048.0, 9000.0)],
+                  "prefill_tokens": int(2600 * scale),
+                  "prefill_context": int(prefill_context * scale)},
+    }  # fmt: skip
+    ref, rust = _reference(c), _rust(c)
+    assert not isinstance(ref, str) and not isinstance(rust, str), (ref, rust)
+    _close(rust, ref, f"{model} {plan}")

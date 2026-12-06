@@ -45,29 +45,43 @@ class ModelTotals:
     active_matmul_params: int  # per token (routed experts at top_k)
     attn_flops_per_ctx_token: int  # decode, summed over layers
     moe_layers: tuple[tuple[int, int, int], ...]  # (experts, top_k, params per expert)
-    capped: tuple[tuple[int, int, int, int, float, float], ...] = ()
-    # Per layer with a sliding window or sparse top-k: (kv elements, indexer kv elements,
-    # attention FLOPs, indexer FLOPs, window, top-k) with math.inf for "none". The totals above
-    # count these layers at full context; the indexer FLOPs are not in them.
+    capped: tuple[tuple[int, int, int, int, float, float, float], ...] = ()
+    # Per layer with a sliding window, sparse top-k or chunk: (kv elements, indexer kv elements,
+    # attention FLOPs, indexer FLOPs, window, top-k, chunk) with math.inf for "none". The totals
+    # above count these layers at full context; the indexer FLOPs are not in them.
 
     def kv_elements(self, context: float) -> float:
-        """KV elements one request stores at ``context`` tokens (windows cap storage)."""
+        """KV elements one request stores at ``context`` tokens (windows and chunks cap
+        storage)."""
         return context * self.kv_elements_per_token - sum(
-            kv * max(0.0, context - w) for kv, _, _, _, w, _ in self.capped
+            kv * max(0.0, context - min(w, ch)) for kv, _, _, _, w, _, ch in self.capped
         )
 
     def kv_read(self, context: float) -> float:
-        """KV elements read per step for one request: windows and the sparse top-k cap the main
-        KV; the indexer's keys are read for every token."""
+        """KV elements read per step for one request: windows, the sparse top-k and chunks cap
+        the main KV; the indexer's keys are read for every token."""
         return context * self.kv_elements_per_token - sum(
-            (kv - ix) * max(0.0, context - min(w, k)) for kv, ix, _, _, w, k in self.capped
+            (kv - ix) * (context - _attended(context, w, k, ch))
+            for kv, ix, _, _, w, k, ch in self.capped
         )
 
     def attn_flops(self, context: float) -> float:
         """Decode attention FLOPs per query token at ``context``, indexer scoring included."""
         return context * self.attn_flops_per_ctx_token - sum(
-            a * max(0.0, context - min(w, k)) - f * context for _, _, a, f, w, k in self.capped
+            a * (context - _attended(context, w, k, ch)) - f * context
+            for _, _, a, f, w, k, ch in self.capped
         )
+
+
+def _inf(x: int | None) -> float:
+    return math.inf if x is None else float(x)
+
+
+def _attended(context: float, window: float, topk: float, chunk: float) -> float:
+    """Tokens a capped layer attends to at ``context``."""
+    if chunk != math.inf:
+        return context % chunk
+    return min(context, window, topk)
 
 
 def totals(model: ModelLayers) -> ModelTotals:
@@ -77,14 +91,12 @@ def totals(model: ModelLayers) -> ModelTotals:
     dense = v * h + h  # LM head is read every step; the embedding is a lookup
     kv = active = attn = 0
     moe: list[tuple[int, int, int]] = []
-    capped: list[tuple[int, int, int, int, float, float]] = []
+    capped: list[tuple[int, int, int, int, float, float, float]] = []
     for layer in model.layers:
-        if layer.window is not None or layer.topk is not None:
+        if layer.window is not None or layer.topk is not None or layer.chunk is not None:
             capped.append((
                 layer.kv_elements_per_token, layer.index_kv, layer.attn_flops_decode,
-                layer.index_flops,
-                math.inf if layer.window is None else float(layer.window),
-                math.inf if layer.topk is None else float(layer.topk),
+                layer.index_flops, _inf(layer.window), _inf(layer.topk), _inf(layer.chunk),
             ))  # fmt: skip
         for t in layer.tensors:
             n = t.params * t.count

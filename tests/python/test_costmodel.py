@@ -250,3 +250,37 @@ def test_sparse_attention_reads_top_k_at_long_context() -> None:
             tpot[(name, c)] = r.tpot
     assert 1.0 < tpot[("deepseek-v3.2", 1024)] / tpot[("deepseek-v3", 1024)] < 1.2
     assert tpot[("deepseek-v3.2", 65536)] / tpot[("deepseek-v3", 65536)] < 0.5
+
+
+def test_chunked_attention_reads_the_current_chunk() -> None:
+    """Llama 4 Scout (8,192-token chunks on 36 of 48 layers) on 8 H100s: inside the first chunk
+    chunking changes nothing; past it, chunked layers read only the current chunk (the step is
+    a sawtooth over context) and store at most one chunk per request, so TPOT and KV grow 4x
+    slower than with full attention: only the 12 global layers keep growing."""
+    from lamport.reference.bounds import kv_bytes_per_request  # noqa: PLC0415
+    from lamport.reference.costmodel import fill_fastest_first  # noqa: PLC0415
+
+    cfg = json.loads((ROOT / "models" / "llama-4-scout" / "config.json").read_text("utf-8"))
+    text = {k: v for k, v in cfg["text_config"].items() if k != "attention_chunk_size"}
+    chunked = layers.from_config("scout", cfg)
+    full = layers.from_config("scout-full", {**cfg, "text_config": text})
+    assert sum(la.chunk == 8192 for la in chunked.layers) == 36
+    assert all(la.chunk is None for la in full.layers)
+    mc = machine("h100x8-nvlink")
+
+    def tpot(m: layers.ModelLayers, c: float) -> float:
+        st = ctx(8, c)  # full attention's KV still fits in HBM at 69k
+        r = CostModel(m, mc).step(fill_fastest_first(m, mc, Plan(tp=8), st), st)
+        assert r.feasible
+        return r.tpot
+
+    assert tpot(chunked, 4096) == pytest.approx(tpot(full, 4096))
+    assert tpot(chunked, 8192) < tpot(chunked, 8191)  # a new chunk starts empty
+    # Between two contexts at the same point of a chunk, only the 12 global layers grow.
+    lo, hi = 8192 + 4096, 8192 * 8 + 4096
+    growth = (tpot(chunked, hi) - tpot(chunked, lo)) / (tpot(full, hi) - tpot(full, lo))
+    assert growth == pytest.approx(12 / 48, abs=0.02)
+    assert tpot(full, hi) > 1.3 * tpot(chunked, hi)
+    kv = {c: kv_bytes_per_request(chunked, c, "bf16") for c in (8192, 65536)}
+    per_layer_token = kv_bytes_per_request(full, 1, "bf16") / 48
+    assert kv[65536] == pytest.approx(kv[8192] + 12 * per_layer_token * (65536 - 8192))

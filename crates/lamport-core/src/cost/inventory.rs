@@ -62,6 +62,8 @@ pub struct Layer {
     pub moe: Option<MoeShape>,
     /// Sliding attention window, tokens (`None` = full attention).
     pub window: Option<u32>,
+    /// Chunked attention, tokens (Llama 4); never set with `window` or `topk`.
+    pub chunk: Option<u32>,
     /// Sparse attention: tokens each query attends to (DeepSeek Sparse Attention's top-k).
     pub topk: Option<u32>,
     /// KV elements per token read in full every step (the sparse-attention indexer's keys);
@@ -72,14 +74,22 @@ pub struct Layer {
 }
 
 impl Layer {
-    /// Tokens this layer stores for a request at context `c` (window-capped).
+    /// Tokens this layer stores for a request at context `c`: window-capped; chunked layers hold
+    /// the request's peak, one full chunk (`min(c, chunk)`), which SGLang's hybrid pool keeps and
+    /// vLLM reaches every chunk before freeing the previous one.
     pub fn eff(&self, c: f64) -> f64 {
-        self.window.map_or(c, |w| c.min(f64::from(w)))
+        self.window
+            .or(self.chunk)
+            .map_or(c, |w| c.min(f64::from(w)))
     }
 
     /// Tokens of a request at context `c` whose main KV this layer reads and attends to: the
-    /// window, and with sparse attention the top-k.
+    /// window, with sparse attention the top-k, and with chunked attention the `c mod chunk`
+    /// tokens of the current chunk.
     pub fn eff_read(&self, c: f64) -> f64 {
+        if let Some(k) = self.chunk {
+            return c.rem_euclid(f64::from(k));
+        }
         let e = self.eff(c);
         self.topk.map_or(e, |k| e.min(f64::from(k)))
     }
@@ -97,8 +107,15 @@ impl Layer {
     }
 
     /// Query-key pairs of a prefill chunk of `n` tokens after `c0` cached ones:
-    /// `∫₀ⁿ min(c0 + x, cap) dx` with `cap` the window or top-k (`n·c0 + n²/2` without).
+    /// `∫₀ⁿ min(c0 + x, cap) dx` with `cap` the window or top-k (`n·c0 + n²/2` without); for
+    /// chunked attention `∫₀ⁿ ((c0 + x) mod chunk) dx`.
     pub fn prefill_pairs(&self, n: f64, c0: f64) -> f64 {
+        if let Some(k) = self.chunk {
+            // F(t) = ∫₀ᵗ (y mod k) dy = ⌊t/k⌋·k²/2 + (t mod k)²/2.
+            let k = f64::from(k);
+            let f = |t: f64| (t / k).floor() * k * k / 2.0 + t.rem_euclid(k).powi(2) / 2.0;
+            return f(c0 + n) - f(c0);
+        }
         match self.cap() {
             None => n * c0 + n * n / 2.0,
             Some(w) if c0 + n <= w => n * c0 + n * n / 2.0,
@@ -338,6 +355,7 @@ impl Inventory {
                     attn_flops_prefill: pre,
                     moe,
                     window: g.window,
+                    chunk: g.chunk,
                     topk: ix.map(|x| x.topk),
                     index_kv: ix.map_or(0, |x| u64::from(x.head_dim)),
                     index_flops: ix.map_or(0, |x| x.flops_per_context_token()),

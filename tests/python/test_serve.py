@@ -153,6 +153,7 @@ def test_unrealisable_plans_are_refused(tmp_path: Path, monkeypatch: pytest.Monk
         ("llama-3.1-8b", "h100x8-nvlink", {"concurrency": 256, "context": 2048}),  # replicas
         ("qwen3-30b-a3b", "h100x8-nvlink", {"workload": str(WORKLOAD),
                                             "redundant_per_rank": (0, 1, 2)}),  # EP, EPLB
+        ("llama-4-scout", "h100x8-nvlink", {"workload": str(WORKLOAD)}),  # chunked attention
     ],
 )  # fmt: skip
 def test_planner_output_passes_the_allow_list(

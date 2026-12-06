@@ -64,10 +64,10 @@ Lamport is not on the request path and runs nothing while the engine serves.
 ### Outputs
 | ID | Requirement |
 |---|---|
-| P6 | MUST predict mean TPOT, p99 inter-token latency, TTFT (p50, p99 from simulation), throughput and goodput at target, devices, $/token. [v0.1] *Met (v0.1) except p50/p99 TTFT under load, which needs the trace simulator.* |
+| P6 | MUST predict mean TPOT, p99 inter-token latency, TTFT (p50, p99 from simulation), throughput and goodput at target, devices, $/token. [v0.1] *Met (v0.1); TTFT under load by trace simulation added 2026-12-06 (#10).* |
 | P7 | MUST give a bottleneck breakdown and **both streaming bounds** (`X_max^overlap`, `X_max^serial`). [v0.1] *Met (v0.1).* |
 | P8 | MUST output plans in the plan IR, with realisability per field per target (cold-expert tiering is HAL-only). [v0.1] *Met (v0.1).* |
-| P9 | MUST size pools (instances per plan, prefill:decode ratio) with the simulator and a processor-sharing approximation; regret against a per-cell oracle. [v0.2] *Built 2026-12-06 as `lamport pd`, analytically (M/G/1 queueing on cost-model service times, both layouts queued alike), not with the simulator; regret against an oracle not measured.* |
+| P9 | MUST size pools (instances per plan, prefill:decode ratio) with the simulator and a processor-sharing approximation; regret against a per-cell oracle. [v0.2] *Built 2026-12-06 as `lamport pd` (analytic M/G/1, both layouts queued alike) and checked by trace simulation with `--simulate` (#11): analytic rates within -8% to +16% of simulated on the cases in `cost-model.md` §14. Regret against an oracle not measured.* |
 | P10 | MUST include baselines: common engine practice, vendor rules, even split, best static budget. [v0.1] *Met (v0.1).* |
 | P11 | MUST support what-if sweeps and multi-chip comparison (pre-silicon sizing). [v0.1] *Met (v0.1).* |
 | P12 | MUST export plans as versioned JSON with provenance; a **vendor-neutral plan export** with per-layer-group budgets and translation notes for public chips (`hal.md` §7); plus Shardy/DTensor/engine-flag exports. [v0.1] *Met (v0.1) except the Shardy/DTensor exports.* |

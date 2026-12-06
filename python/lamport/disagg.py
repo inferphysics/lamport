@@ -38,7 +38,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -146,6 +146,7 @@ class Sizer:
         max_model_len: int | None = None,
         mode: planner.Mode = "engine",
         engines: Sequence[str] = (),
+        simulate_requests: int = 0,
     ) -> None:
         self.model, self.machine_path, self.workload = model, machine_path, workload
         self.cm = _core.CostModel(
@@ -168,6 +169,7 @@ class Sizer:
         self.base = formats or {"weight_format": "bf16", "kv_format": "bf16"}
         self.chunk, self.budget, self.mode = chunk, budget, mode
         self.engines, self.max_model_len = list(engines), max_model_len
+        self.simulate_requests = simulate_requests
         self.len = lengths(workload, max_model_len)
         self.m = machine.load(machine_path).data
         self.n = int(self.m["device_count"])
@@ -349,12 +351,17 @@ class Sizer:
         best_d = max(dis, key=lambda x: x.requests_per_s, default=None)
         rc = best_c.requests_per_s if best_c else 0.0
         rd = best_d.requests_per_s if best_d else 0.0
-        if rd > rc * (1 + TIE_BAND):
-            verdict = "disaggregate"
-        elif rc > 0 or rd > 0:
-            verdict = "colocate"
-        else:
-            verdict = "neither layout meets the targets"
+        verdict = _verdict(rc, rd)
+        simulation: dict[str, Any] | None = None
+        if self.simulate_requests > 0:
+            simulation = {k: simulate_layout(self, lay, requests=self.simulate_requests)
+                          for k, lay in (("colocated", best_c), ("disaggregated", best_d))
+                          if lay is not None}  # fmt: skip
+            sc = simulation.get("colocated", {}).get("simulated_requests_per_s", 0.0)
+            sd = simulation.get("disaggregated", {}).get("simulated_requests_per_s", 0.0)
+            simulation["ratio"] = sd / sc if sc else None
+            simulation["analytic_verdict"] = verdict
+            verdict = _verdict(sc, sd)
         out = {
             "schema": "pd-sizing-v1",
             "targets": {"ttft_s": self.ttft, "tpot_s": self.tpot},
@@ -369,6 +376,7 @@ class Sizer:
             "disaggregated": None if best_d is None else asdict(best_d),
             "ratio": None if rc == 0 else rd / rc,
             "verdict": verdict,
+            "simulation": simulation,
         }
         if self.engines:
             if verdict == "disaggregate" and best_d is not None:
@@ -451,6 +459,14 @@ class Sizer:
         return any(g["attention"]["kind"] == "mla" for g in groups)
 
 
+def _verdict(colocated: float, disaggregated: float) -> str:
+    if disaggregated > colocated * (1 + TIE_BAND):
+        return "disaggregate"
+    if colocated > 0 or disaggregated > 0:
+        return "colocate"
+    return "neither layout meets the targets"
+
+
 def report(r: dict[str, Any]) -> str:
     """Plain-text summary."""
     out = [
@@ -478,9 +494,79 @@ def report(r: dict[str, Any]) -> str:
                 f"pp={s['pp']}), {pool['rate']:.2f} req/s each; {', '.join(lat)}; "
                 f"{pool['detail']}"
             )
-    ratio = r["ratio"]
+    sim = r.get("simulation")
+    if sim:
+        for kind in ("colocated", "disaggregated"):
+            if kind in sim:
+                v, a = sim[kind], sim[kind]["at_analytic_rate"]
+                out.append(
+                    f"simulated {kind}: {v['simulated_requests_per_s']:.2f} req/s meets the "
+                    f"targets ({v['ratio']:.2f}x the analytic rate); at the analytic rate TTFT "
+                    f"mean {a['ttft']['mean'] * 1e3:.0f} ms, p99 {a['ttft']['p99'] * 1e3:.0f} ms"
+                )
+        if sim["analytic_verdict"] != r["verdict"]:
+            out.append(f"analytic verdict was: {sim['analytic_verdict']}")
+    ratio = sim["ratio"] if sim else r["ratio"]
     out.append(
         f"verdict: {r['verdict']}"
         + (f" (disaggregated / colocated = {ratio:.2f}x)" if ratio is not None else "")
     )
     return "\n".join(out)
+
+
+def _instances(sizer: Sizer, lay: Layout) -> tuple[list[Any], Callable[[int], float]]:
+    """Simulator instances for a layout, and its KV transfer time per prompt."""
+    from lamport import simulate  # noqa: PLC0415
+
+    if lay.kind == "colocated":
+        pool = lay.pools["colocated"]
+        assert pool.batch is not None
+        got = sizer.decode_plan(pool.devices, pool.batch)
+        assert got is not None
+        pj = json.dumps(got[1])
+        insts = [simulate.Instance("colocated", pj, pool.batch, sizer.budget)
+                 for _ in range(lay.instances["colocated"])]  # fmt: skip
+        return insts, lambda _: 0.0
+    pre, dec = lay.pools["prefill"], lay.pools["decode"]
+    assert dec.batch is not None
+    p_plan, d_plan = sizer.prefill_plan(pre.devices), sizer.decode_plan(dec.devices, dec.batch)
+    assert p_plan is not None and d_plan is not None
+    insts = [simulate.Instance("prefill", json.dumps(p_plan[1]), 1, sizer.chunk)
+             for _ in range(lay.instances["prefill"])]  # fmt: skip
+    insts += [simulate.Instance("decode", json.dumps(d_plan[1]), dec.batch, 0)
+              for _ in range(lay.instances["decode"])]  # fmt: skip
+    bw = min(pre.devices, dec.devices) * sizer._link_bytes_per_s()
+    per_token = sizer.kv_bytes_per_token
+    return insts, lambda prompt: prompt * per_token / bw if math.isfinite(bw) else 0.0
+
+
+def simulate_layout(
+    sizer: Sizer, lay: Layout, *, requests: int = 1500, seed: int = 0, iterations: int = 7
+) -> dict[str, Any]:
+    """Check an analytic layout by simulation: its metrics at the analytic rate, and the
+    highest simulated rate (bisection) at which mean TTFT and mean TPOT meet the targets and
+    the queue stays stable."""
+    from lamport import simulate  # noqa: PLC0415
+
+    step_time = simulate.cached(sizer.cm.step_time)
+
+    def run(rate: float) -> simulate.SimResult:
+        insts, xfer = _instances(sizer, lay)
+        reqs = simulate.arrivals(str(sizer.workload), rate, requests, seed=seed,
+                                 max_model_len=sizer.max_model_len)  # fmt: skip
+        return simulate.simulate(step_time, insts, reqs, transfer_s=xfer,
+                                 ttft_target_s=sizer.ttft, tpot_target_s=sizer.tpot)  # fmt: skip
+
+    def ok(r: simulate.SimResult) -> bool:
+        return r.stable and r.ttft["mean"] <= sizer.ttft and (
+            sizer.tpot is None or r.tpot["mean"] <= sizer.tpot)  # fmt: skip
+
+    analytic = lay.requests_per_s
+    at = run(analytic)
+    lo, hi = 0.0, 2.0 * analytic
+    for _ in range(iterations):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if ok(run(mid)) else (lo, mid)
+    return {"analytic_requests_per_s": analytic, "simulated_requests_per_s": lo,
+            "ratio": lo / analytic if analytic > 0 else None,
+            "at_analytic_rate": asdict(at), "requests": requests, "seed": seed}  # fmt: skip

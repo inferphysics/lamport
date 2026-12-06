@@ -234,6 +234,19 @@ impl PyCostModel {
         })
     }
 
+    /// Seconds per output token of one step (`tpot` of [`Self::step`]), `None` if the plan is
+    /// infeasible at this state. Returns no JSON, for simulators that call it per engine step.
+    #[pyo3(signature = (plan_json, state_json, hal = false))]
+    fn step_time(&self, plan_json: &str, state_json: &str, hal: bool) -> PyResult<Option<f64>> {
+        let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
+        let plan: Plan = serde_json::from_str(plan_json).map_err(|e| bad(&e))?;
+        let state: State = serde_json::from_str(state_json).map_err(|e| bad(&e))?;
+        let r = CostModel::new(&self.inv, &self.machine, self.calib.clone())
+            .step(&plan, &state, hal)
+            .map_err(|e| bad(&e))?;
+        Ok(r.feasible.then_some(r.tpot))
+    }
+
     /// One step; plan and state as JSON (reference field names). Returns the result as JSON.
     #[pyo3(signature = (plan_json, state_json, hal = false))]
     fn step(&self, plan_json: &str, state_json: &str, hal: bool) -> PyResult<String> {

@@ -40,6 +40,7 @@ def plan(
     usd_per_device_hour: float | None = None,
     redundant_per_rank: Sequence[int] = (0,),
     uneven_stages: bool = True,
+    simulate_requests: int = 0,
 ) -> dict[str, Any] | None:
     """Best plan for ``concurrency`` requests at ``context`` tokens, or for a ``workload-v1``
     file (steady-state batch contexts, expert skew, TPOT target); ``None`` if nothing fits.
@@ -75,13 +76,26 @@ def plan(
         raise ValueError("give a workload file, or both concurrency and context")
     else:
         state = {"contexts": [float(context)] * concurrency}
-    return search_state(
+    result = search_state(
         cm, base, state, n,
         groups=groups, mode=mode, tpot_target_s=tpot_target_s, export=export,
         engines=engines, max_model_len=max_model_len,
         usd_per_device_hour=usd_per_device_hour, workload_sha256=workload_sha256,
         redundant_per_rank=redundant_per_rank, uneven_stages=uneven_stages,
     )  # fmt: skip
+    if result is not None and workload is not None and simulate_requests > 0:
+        from lamport import simulate  # noqa: PLC0415
+
+        try:
+            result["load"] = simulate.under_load(
+                cm.step_time, result["plan"], str(workload),
+                concurrency=len(state["contexts"]),
+                tpot_s=float(result["ir"]["prediction"]["tpot_s"]),
+                requests=simulate_requests, max_model_len=max_model_len,
+            )  # fmt: skip
+        except ValueError as e:
+            result["load"] = {"error": str(e)}
+    return result
 
 
 def search_state(

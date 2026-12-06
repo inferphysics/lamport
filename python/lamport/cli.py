@@ -39,6 +39,23 @@ def _plan(args: argparse.Namespace) -> int:
         return 2
 
 
+def _print_load(load: dict[str, Any] | None) -> None:
+    if not load:
+        return
+    if "error" in load:
+        print(f"TTFT under load: not simulated ({load['error']})")
+    elif load["ttft_s"] is None:
+        print("under load (simulated): the plan doesn't keep up with any arrival rate tried")
+    else:
+        t = load["ttft_s"]
+        print(
+            f"under load (simulated, Poisson): keeps up to {load['max_rate']:.2f} req/s "
+            f"(decode alone: {load['decode_only_rate']:.2f}); at {load['load']:.0%} of that, "
+            f"TTFT p50 {t['p50'] * 1e3:.0f} ms, p99 {t['p99'] * 1e3:.0f} ms, "
+            f"TPOT {load['tpot_s']['mean'] * 1e3:.1f} ms"
+        )
+
+
 def _plan_checked(args: argparse.Namespace) -> int:
     result = planner.plan(
         args.model,
@@ -61,6 +78,7 @@ def _plan_checked(args: argparse.Namespace) -> int:
         usd_per_device_hour=args.usd_per_device_hour,
         redundant_per_rank=[int(r) for r in args.redundant_experts_per_rank.split(",")],
         uneven_stages=not args.even_stages,
+        simulate_requests=args.sim_requests,
     )
     if result is None:
         print("no feasible plan: the model and KV do not fit this machine", file=sys.stderr)
@@ -100,6 +118,7 @@ def _plan_checked(args: argparse.Namespace) -> int:
     if "usd_per_mtok" in a:
         line += f"; ${a['usd_per_mtok']:.3f} per million tokens"
     print(line)
+    _print_load(result.get("load"))
     for sb in a["streaming"]:
         print(
             f"streaming from {sb['path']} at {a['streaming_at_tpot_s'] * 1e3:.2f} ms/token: "
@@ -392,6 +411,7 @@ def _pd(args: argparse.Namespace) -> int:
             tpot_target_s=args.tpot_target_ms / 1e3 if args.tpot_target_ms else None,
             formats=formats, chunk=args.chunk, budget=args.budget,
             max_model_len=args.max_model_len, engines=args.engine or (),
+            simulate_requests=args.simulate,
         )  # fmt: skip
         result = sizer.run()
     except (ValueError, bench.BenchError, OSError) as e:
@@ -435,6 +455,13 @@ def _add_pd_parser(sub: Any) -> None:
         help="colocated token budget per step (vLLM max-num-batched-tokens)",
     )
     p.add_argument("--max-model-len", type=int, help="drop requests longer than this")
+    p.add_argument(
+        "--simulate",
+        type=int,
+        default=0,
+        metavar="N",
+        help="check both layouts by simulating N requests (verdict from the simulated rates)",
+    )
     p.add_argument(
         "--engine",
         action="append",
@@ -518,6 +545,12 @@ def _add_plan_parser(sub: Any) -> None:
     p.add_argument("--concurrency", type=int)
     p.add_argument("--context", type=float, help="tokens per request")
     p.add_argument("--workload", help="workload-v1 file (instead of --concurrency and --context)")
+    p.add_argument(
+        "--sim-requests",
+        type=int,
+        default=1000,
+        help="with --workload: requests to simulate for TTFT under load (0 skips it)",
+    )
     p.add_argument("--devices", type=int, help="devices to use (default: all)")
     p.add_argument("--weights", default="bf16", help="weight format")
     p.add_argument(

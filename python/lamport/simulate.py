@@ -1,0 +1,326 @@
+"""Trace-driven simulation of serving instances (issues #10 and #11).
+
+Requests arrive (Poisson, or gamma with a given coefficient of variation for burstier traffic)
+with lengths drawn from a ``workload-v1`` file by the same seeded sampler ``lamport bench``
+uses. Each instance runs continuous batching as vLLM and SGLang do: every step decodes one token
+for each running request and prefills from the head of the queue within a token budget; the
+step's time is Lamport's cost model evaluated on that exact batch (``CostModel.step_time``).
+
+Three instance kinds:
+
+* ``colocated``: prefill and decode on the same instance (chunked prefill).
+* ``prefill``: prompts only, in chunks; a finished prompt's KV is sent to a decode instance
+  (``transfer_s(prompt)`` later).
+* ``decode``: receives requests with their KV and generates; the first token comes from its
+  first decode step.
+
+Requests go to the least-loaded instance of the right kind (outstanding tokens). The result
+gives TTFT and TPOT percentiles, throughput, and the share of requests meeting the targets.
+
+Approximations: when a step prefills pieces of several prompts, the cost model sees one prefill
+of their total tokens at the first piece's context; admission is capped by the batch size the
+plan was made for (which the planner checked fits in memory); a prompt is prefilled before
+its decode starts (no preemption).
+"""
+
+from __future__ import annotations
+
+import heapq
+import json
+import math
+import random
+from collections import deque
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from lamport import bench
+
+Kind = Literal["colocated", "prefill", "decode"]
+
+
+@dataclass
+class Req:
+    """One simulated request."""
+
+    arrival: float
+    prompt: int
+    output: int
+    prefilled: int = 0
+    generated: int = 0
+    first_token: float | None = None
+    finish: float | None = None
+
+
+@dataclass
+class Instance:
+    """One engine instance: a plan (cost-model JSON) and its limits."""
+
+    kind: Kind
+    plan_json: str
+    max_batch: int
+    budget: int  # prefill tokens per step (colocated: including the decodes)
+    queue: deque[Req] = field(default_factory=deque)
+    running: list[Req] = field(default_factory=list)
+    busy_until: float | None = None
+    steps: int = 0
+
+    def load(self) -> int:
+        """Outstanding tokens: prompts to prefill here, plus outputs still to generate."""
+        q = sum(r.prompt - r.prefilled + (0 if self.kind == "prefill" else r.output)
+                for r in self.queue)  # fmt: skip
+        if self.kind != "prefill":
+            q += sum(r.output - r.generated for r in self.running)
+        return q
+
+
+def arrivals(
+    workload: str, rate: float, n: int, *, seed: int = 0, cv: float = 1.0,
+    max_model_len: int | None = None,
+) -> list[Req]:  # fmt: skip
+    """``n`` requests at ``rate`` per second (gamma inter-arrivals with coefficient of variation
+    ``cv``; 1 is Poisson), lengths from the workload."""
+    reqs, _ = bench.requests_from(n, seed, workload=workload, max_model_len=max_model_len)
+    rng = random.Random(seed ^ 0xA77)
+    shape = 1.0 / (cv * cv)
+    t, out = 0.0, []
+    for r in reqs:
+        t += rng.gammavariate(shape, 1.0 / (shape * rate))
+        out.append(Req(t, r.prompt_tokens, max(1, r.output_tokens)))
+    return out
+
+
+StepTime = Callable[[str, str], "float | None"]
+
+
+def cached(step_time: StepTime, quantum: int = 128) -> StepTime:
+    """``step_time`` memoised on the step's shape: decodes, total decode context rounded to
+    ``quantum`` tokens, prefill tokens and prefill context rounded likewise. Neighbouring steps
+    differ by one token per request, so this changes step times by a small fraction while
+    cutting cost-model calls several-fold (``tests/python/test_simulate.py`` bounds the error).
+    ``quantum`` 0 disables it."""
+    if quantum <= 0:
+        return step_time
+    memo: dict[tuple[str, int, int, int, int], float | None] = {}
+
+    def f(plan_json: str, state_json: str) -> float | None:
+        st = json.loads(state_json)
+        ctx = st["contexts"]
+        key = (plan_json, len(ctx), round(sum(ctx) / quantum), st.get("prefill_tokens", 0),
+               round(st.get("prefill_context", 0) / quantum))  # fmt: skip
+        if key not in memo:
+            memo[key] = step_time(plan_json, state_json)
+        return memo[key]
+
+    return f
+
+
+def _batch(inst: Instance, now: float) -> tuple[dict[str, Any], list[tuple[Req, int]]]:
+    """The next step's cost-model state and the prefill pieces it carries."""
+    if inst.kind != "prefill":
+        while (
+            inst.queue
+            and len(inst.running) < inst.max_batch
+            and (inst.kind == "decode" or inst.queue[0].arrival <= now)
+        ):
+            inst.running.append(inst.queue.popleft())
+    decoding = [r for r in inst.running if r.prefilled >= r.prompt]
+    contexts = [float(r.prompt + r.generated) for r in decoding]
+    room = inst.budget - (len(decoding) if inst.kind == "colocated" else 0)
+    pieces: list[tuple[Req, int]] = []
+    source = inst.queue if inst.kind == "prefill" else [r for r in inst.running
+                                                         if r.prefilled < r.prompt]  # fmt: skip
+    for r in source:
+        if room <= 0:
+            break
+        n = min(room, r.prompt - r.prefilled)
+        pieces.append((r, n))
+        room -= n
+    state: dict[str, Any] = {"contexts": contexts or [1.0]}
+    if pieces:
+        state["prefill_tokens"] = sum(n for _, n in pieces)
+        state["prefill_context"] = pieces[0][0].prefilled
+    return state, pieces
+
+
+@dataclass
+class SimResult:
+    """Percentiles over completed requests (seconds), throughput and target attainment."""
+
+    requests: int
+    completed: int
+    duration_s: float
+    requests_per_s: float
+    ttft: dict[str, float]
+    tpot: dict[str, float]
+    met: float | None  # share meeting both targets, if given
+    stable: bool  # the queue didn't keep growing (late TTFT not far above early TTFT)
+
+
+def _pct(xs: Sequence[float], q: float) -> float:
+    return bench.percentile(xs, q) if xs else math.nan
+
+
+class _Run:
+    """Event loop state: a heap of (time, order, type, payload); type 0 = arrival, 1 = step
+    end, 2 = KV arrives at a decode instance."""
+
+    def __init__(self, step_time: StepTime, instances: list[Instance],
+                 transfer_s: Callable[[int], float]) -> None:  # fmt: skip
+        self.step_time, self.transfer_s = step_time, transfer_s
+        self.front = [i for i in instances if i.kind in ("colocated", "prefill")]
+        self.decode = [i for i in instances if i.kind == "decode"]
+        self.events: list[tuple[float, int, int, Any]] = []
+        self.order = 0
+
+    def push(self, t: float, typ: int, payload: Any) -> None:
+        heapq.heappush(self.events, (t, self.order, typ, payload))
+        self.order += 1
+
+    def start(self, inst: Instance, now: float) -> None:
+        if inst.busy_until is not None:
+            return
+        state, pieces = _batch(inst, now)
+        decoding = [r for r in inst.running if r.prefilled >= r.prompt]
+        if not pieces and not decoding:
+            return
+        t = self.step_time(inst.plan_json, json.dumps(state))
+        if t is None or not math.isfinite(t):
+            raise ValueError(f"the {inst.kind} plan is infeasible at a simulated batch")
+        inst.busy_until = now + t
+        inst.steps += 1
+        self.push(now + t, 1, (inst, pieces, decoding))
+
+    def route(self, pool: list[Instance], r: Req, now: float) -> None:
+        inst = min(pool, key=lambda i: (i.load(), id(i)))
+        inst.queue.append(r)
+        self.start(inst, now)
+
+    def step_end(self, inst: Instance, pieces: list[tuple[Req, int]], decoding: list[Req],
+                 now: float) -> None:  # fmt: skip
+        inst.busy_until = None
+        for r, n in pieces:
+            r.prefilled += n
+        for r in decoding:
+            r.generated += 1
+            if r.first_token is None:
+                r.first_token = now
+            if r.generated >= r.output:
+                r.finish = now
+        for r, _ in pieces:
+            if r.prefilled < r.prompt:
+                continue
+            if inst.kind == "colocated" and r.first_token is None:
+                r.first_token, r.generated = now, 1  # the prefill step emits token 1
+                if r.generated >= r.output:
+                    r.finish = now
+            elif inst.kind == "prefill":
+                inst.queue.remove(r)
+                self.push(now + self.transfer_s(r.prompt), 2, r)
+        inst.running = [r for r in inst.running if r.finish is None]
+        self.start(inst, now)
+
+    def run(self, reqs: list[Req], end: float) -> None:
+        for r in reqs:
+            self.push(r.arrival, 0, r)
+        while self.events:
+            now, _, typ, payload = heapq.heappop(self.events)
+            if now > end:
+                break
+            if typ == 0:
+                self.route(self.front, payload, now)
+            elif typ == 2:
+                self.route(self.decode, payload, now)
+            else:
+                inst, pieces, decoding = payload
+                self.step_end(inst, pieces, decoding, now)
+
+
+def _summary(reqs: list[Req], ttft_target_s: float | None,
+             tpot_target_s: float | None) -> SimResult:  # fmt: skip
+    done = [r for r in reqs if r.finish is not None and r.first_token is not None]
+    ttft = [r.first_token - r.arrival for r in done]  # type: ignore[operator]
+    per_tok = [(r.finish - r.first_token) / (r.output - 1) if r.output > 1 else 0.0  # type: ignore[operator]
+               for r in done]  # fmt: skip
+    tpot = [x for x, r in zip(per_tok, done, strict=True) if r.output > 1]
+    t_end = max((r.finish or 0.0 for r in done), default=0.0)
+    met = None
+    if (ttft_target_s is not None or tpot_target_s is not None) and reqs:
+        ok = sum((ttft_target_s is None or a <= ttft_target_s)
+                 and (tpot_target_s is None or b <= tpot_target_s)
+                 for a, b in zip(ttft, per_tok, strict=True))  # fmt: skip
+        met = ok / len(reqs)
+    half = len(done) // 2
+    early, late = ttft[: half // 2], ttft[-max(1, half // 2) :]
+    stable = len(done) == len(reqs) and (not early or _pct(late, 50) <= 2 * _pct(early, 50) + 0.05)
+    return SimResult(
+        requests=len(reqs),
+        completed=len(done),
+        duration_s=t_end,
+        requests_per_s=len(done) / t_end if t_end > 0 else 0.0,
+        ttft={"mean": sum(ttft) / len(ttft) if ttft else math.nan, "p50": _pct(ttft, 50),
+              "p99": _pct(ttft, 99)},
+        tpot={"mean": sum(tpot) / len(tpot) if tpot else math.nan, "p50": _pct(tpot, 50),
+              "p99": _pct(tpot, 99)},
+        met=met,
+        stable=stable,
+    )  # fmt: skip
+
+
+def simulate(
+    step_time: StepTime,
+    instances: list[Instance],
+    reqs: list[Req],
+    *,
+    transfer_s: Callable[[int], float] = lambda _: 0.0,
+    ttft_target_s: float | None = None,
+    tpot_target_s: float | None = None,
+    horizon_s: float | None = None,
+) -> SimResult:
+    """Run ``reqs`` through ``instances`` (colocated ones, or prefill and decode pools)."""
+    _Run(step_time, instances, transfer_s).run(
+        reqs, horizon_s if horizon_s is not None else math.inf
+    )
+    return _summary(reqs, ttft_target_s, tpot_target_s)
+
+
+def under_load(
+    step_time: StepTime,
+    plan: dict[str, Any],
+    workload: str,
+    *,
+    concurrency: int,
+    tpot_s: float,
+    budget: int = 2048,
+    requests: int = 1000,
+    seed: int = 0,
+    max_model_len: int | None = None,
+    iterations: int = 5,
+    load: float = 0.8,
+) -> dict[str, Any]:
+    """The highest Poisson arrival rate the plan keeps up with (bisection), and TTFT and TPOT at
+    ``load`` times that rate. ``B / (E[output] · TPOT)`` (decode alone) bounds the rate from
+    above; prefill work beside the decodes lowers it. The engine's token budget is per
+    scheduler, so it scales with the plan's DP ranks."""
+    sample = arrivals(workload, 1.0, requests, seed=seed, max_model_len=max_model_len)
+    mean_out = sum(r.output for r in sample) / len(sample)
+    ceiling = concurrency / (mean_out * tpot_s)
+    ranks = int(plan.get("dp", 1))
+    plan_json = json.dumps(plan)
+    step_time = cached(step_time)
+
+    def run(rate: float) -> SimResult:
+        reqs = arrivals(workload, rate, requests, seed=seed, max_model_len=max_model_len)
+        inst = Instance("colocated", plan_json, concurrency, budget * ranks)
+        return simulate(step_time, [inst], reqs)
+
+    lo, hi = 0.0, ceiling
+    for _ in range(iterations):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if run(mid).stable else (lo, mid)
+    at = run(load * lo) if lo > 0 else None
+    return {
+        "max_rate": lo, "decode_only_rate": ceiling, "load": load, "requests": requests,
+        "budget": budget * ranks,
+        "ttft_s": at.ttft if at else None, "tpot_s": at.tpot if at else None,
+    }  # fmt: skip

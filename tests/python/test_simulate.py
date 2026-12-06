@@ -1,0 +1,116 @@
+"""Trace-driven simulation (issues #10, #11): request and token accounting, load behaviour,
+the prefill -> decode path, the step-time cache's error, arrivals, and the plan/pd reports."""
+
+from __future__ import annotations
+
+import itertools
+import json
+import statistics
+from pathlib import Path
+from typing import Any
+
+import pytest
+from lamport import _core, disagg, planner
+from lamport import simulate as sim
+from lamport.cli import main
+
+ROOT = Path(__file__).resolve().parents[2]
+H100X8 = ROOT / "machines" / "h100x8-nvlink.yaml"
+LLAMA8 = ROOT / "models" / "llama-3.1-8b"
+CONV = str(ROOT / "workloads" / "azure-conv-2023.yaml")
+
+
+@pytest.fixture(scope="module")
+def setup() -> tuple[Any, str]:
+    cm = _core.CostModel(str(LLAMA8 / "config.json"), str(H100X8), "{}", None)
+    r = planner.search_state(cm, {"weight_format": "bf16", "kv_format": "bf16"},
+                             {"contexts": [2048.0] * 64}, 1)  # fmt: skip
+    assert r is not None
+    return cm, json.dumps(r["plan"])
+
+
+def _run(setup: tuple[Any, str], rate: float, n: int = 300, **kw: Any) -> sim.SimResult:
+    cm, pj = setup
+    reqs = sim.arrivals(CONV, rate, n, seed=3)
+    return sim.simulate(cm.step_time, [sim.Instance("colocated", pj, 64, 2048)], reqs, **kw)
+
+
+def test_every_request_completes_with_its_tokens(setup: tuple[Any, str]) -> None:
+    cm, pj = setup
+    reqs = sim.arrivals(CONV, 5.0, 200, seed=1)
+    r = sim.simulate(cm.step_time, [sim.Instance("colocated", pj, 64, 2048)], reqs)
+    assert r.completed == r.requests == 200 and r.stable
+    for q in reqs:
+        assert q.prefilled == q.prompt and q.generated == q.output
+        assert q.arrival <= q.first_token <= q.finish  # type: ignore[operator]
+
+
+def test_load_raises_ttft_and_saturation_is_flagged(setup: tuple[Any, str]) -> None:
+    light, busy, over = _run(setup, 5.0), _run(setup, 15.0), _run(setup, 60.0)
+    assert light.ttft["p50"] < busy.ttft["p50"] < over.ttft["p50"]
+    assert light.stable and busy.stable and not over.stable
+    assert over.requests_per_s < 40  # throughput saturates well below the offered load
+    met = _run(setup, 5.0, ttft_target_s=0.5, tpot_target_s=0.05).met
+    assert met is not None and met > 0.95
+
+
+def test_prefill_to_decode_pays_the_transfer(setup: tuple[Any, str]) -> None:
+    cm, pj = setup
+    reqs = sim.arrivals(CONV, 5.0, 150, seed=2)
+    insts = [sim.Instance("prefill", pj, 1, 8192), sim.Instance("decode", pj, 64, 0)]
+    r = sim.simulate(cm.step_time, insts, reqs, transfer_s=lambda prompt: 0.050)
+    assert r.completed == 150
+    assert min(q.first_token - q.arrival for q in reqs) >= 0.050  # type: ignore[operator]
+    assert insts[0].steps > 0 and insts[1].steps > 0
+
+
+def test_step_time_cache_error_is_small(setup: tuple[Any, str]) -> None:
+    cm, pj = setup
+    out = []
+    for q in (0, 128):
+        reqs = sim.arrivals(CONV, 12.0, 300, seed=4)
+        out.append(sim.simulate(sim.cached(cm.step_time, q),
+                                [sim.Instance("colocated", pj, 64, 2048)], reqs))  # fmt: skip
+    exact, fast = out
+    for k in ("p50", "p99"):
+        assert fast.ttft[k] == pytest.approx(exact.ttft[k], rel=0.02)
+    assert fast.tpot["mean"] == pytest.approx(exact.tpot["mean"], rel=0.01)
+
+
+def test_arrivals_rate_and_burstiness() -> None:
+    poisson = sim.arrivals(CONV, 10.0, 4000, seed=5)
+    gaps = [b.arrival - a.arrival for a, b in itertools.pairwise(poisson)]
+    assert statistics.mean(gaps) == pytest.approx(0.1, rel=0.05)
+    assert statistics.stdev(gaps) / statistics.mean(gaps) == pytest.approx(1.0, rel=0.1)
+    bursty = sim.arrivals(CONV, 10.0, 4000, seed=5, cv=3.0)
+    gb = [b.arrival - a.arrival for a, b in itertools.pairwise(bursty)]
+    assert statistics.stdev(gb) / statistics.mean(gb) == pytest.approx(3.0, rel=0.15)
+
+
+def test_under_load_finds_a_rate_below_decode_alone(setup: tuple[Any, str]) -> None:
+    cm, pj = setup
+    out = sim.under_load(cm.step_time, json.loads(pj), CONV, concurrency=64, tpot_s=0.009,
+                         requests=300, iterations=4)  # fmt: skip
+    assert 0 < out["max_rate"] < out["decode_only_rate"]
+    assert out["ttft_s"]["p99"] >= out["ttft_s"]["p50"] > 0
+
+
+def test_pd_simulation_checks_the_analytic_layouts() -> None:
+    s = disagg.Sizer(LLAMA8, H100X8, ROOT / "workloads" / "azure-code-2023.yaml",
+                     ttft_target_s=0.3, tpot_target_s=0.008)  # fmt: skip
+    r = s.run()
+    lay = r["disaggregated"]
+    layout = disagg.Layout(**{**lay, "pools": {k: disagg.Pool(**v)
+                                               for k, v in lay["pools"].items()}})  # fmt: skip
+    v = disagg.simulate_layout(s, layout, requests=300, iterations=4)
+    assert 0.5 < v["ratio"] < 1.5  # the analytic rate is within 2x of the simulated one
+    assert v["at_analytic_rate"]["completed"] == 300
+
+
+def test_cli_reports_load(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    code = main(["plan", "--model", str(LLAMA8), "--machine", str(H100X8), "--workload", CONV,
+                 "--sim-requests", "200", "-o", str(tmp_path / "p.json")])  # fmt: skip
+    assert code == 0
+    assert "under load (simulated, Poisson): keeps up to" in capsys.readouterr().out
+    load = json.loads((tmp_path / "p.json").read_text(encoding="utf-8"))
+    assert "load" not in load  # the plan file is the IR; the load result is printed

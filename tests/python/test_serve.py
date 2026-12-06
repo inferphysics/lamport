@@ -154,6 +154,9 @@ def test_unrealisable_plans_are_refused(tmp_path: Path, monkeypatch: pytest.Monk
         ("qwen3-30b-a3b", "h100x8-nvlink", {"workload": str(WORKLOAD),
                                             "redundant_per_rank": (0, 1, 2)}),  # EP, EPLB
         ("llama-4-scout", "h100x8-nvlink", {"workload": str(WORKLOAD)}),  # chunked attention
+        # Weight offload of a MoE: the whole-layer MILP over identical layers (timed out before
+        # symmetry breaking on the tier choice)
+        ("llama-4-scout", "h100x8-nvlink", {"concurrency": 8, "context": 4096, "devices": 2}),
         ("qwen3-next-80b-a3b", "h100x8-nvlink", {"workload": str(WORKLOAD)}),  # linear attention
     ],
 )  # fmt: skip

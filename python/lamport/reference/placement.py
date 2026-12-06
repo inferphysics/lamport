@@ -1,4 +1,4 @@
-"""Placement solver (reference): tier fractions per layer for one split (``architecture.md`` §4.3).
+"""Placement solver (reference): tier fractions per layer for one split (``architecture.md`` Â§4.3).
 
 For a fixed split and state, choose for every layer ``l`` the fraction of its dense weights,
 routed experts and KV held in each tier ``t``, minimising the decode step
@@ -8,7 +8,7 @@ routed experts and KV held in each tier ``t``, minimising the decode step
     z_l >= sharers * sum_{t via node n} bytes_{l,t} / bw_n             for every shared node n,
     per stage and tier: stored bytes <= usable capacity,
 
-with ``u_{l,p}`` binary (the path is used by layer l). This is the cost model's §3 layer time with
+with ``u_{l,p}`` binary (the path is used by layer l). This is the cost model's Â§3 layer time with
 placement as the variable, so it is exact for the model, not an approximation: the expected
 slowest-device expert bytes and the compute time do not depend on placement. It is a MILP solved
 with HiGHS; it is exact up to the solver's MIP gap (1e-6 relative).
@@ -223,18 +223,33 @@ class _Milp:
                     self.add(row, 0.0, np.inf)
 
     def symmetry_rows(self) -> None:
-        """Identical consecutive layers in one stage are interchangeable, so any solution can be
-        reordered so layers using the first slow path come first (one path only: ordering on more
-        than one path at once could exclude optimal solutions)."""
+        """Identical layers of one stage are interchangeable (every row is symmetric under
+        permuting them), so each class's members can be ordered without losing an optimum.
+
+        Engine mode orders the whole-layer tier choice, ``sum_t t*(nt*x_w + x_e)``: the
+        configuration index of the one-hot binaries. Otherwise layers using the first slow path
+        come first (one path only: ordering on more than one path at once could exclude optimal
+        solutions)."""
         mv = self.cm.mv
+        engine = self.mode == "engine"
         slow = [i for i, pid in enumerate(self.paths) if pid != mv.tiers[self.tiers[0]]["path"]]
-        if not slow:
-            return
-        for li in range(self.nl - 1):
-            a = dataclasses.replace(self.layers[li], index=0)
-            b = dataclasses.replace(self.layers[li + 1], index=0)
-            if a == b and self.stage_of[li] == self.stage_of[li + 1]:
-                self.add({self.u(li, slow[0]): 1.0, self.u(li + 1, slow[0]): -1.0}, 0.0, np.inf)
+        last: dict[tuple[Layer, int], int] = {}
+        for li in range(self.nl):
+            key = (dataclasses.replace(self.layers[li], index=0), self.stage_of[li])
+            m = last.get(key)
+            last[key] = li
+            if m is None:
+                continue
+            if engine:
+                row: dict[int, float] = {}
+                for t in range(self.nt):
+                    for li_, sign in ((li, 1.0), (m, -1.0)):
+                        if t:
+                            row[self.x(li_, 0, t)] = sign * t * self.nt
+                            row[self.x(li_, 1, t)] = sign * t
+                self.add(row, 0.0, np.inf)
+            elif slow:
+                self.add({self.u(m, slow[0]): 1.0, self.u(li, slow[0]): -1.0}, 0.0, np.inf)
 
     def head_rows(self) -> None:
         """LM head read every step on the last stage; the embedding is only stored."""
@@ -342,7 +357,7 @@ class _Milp:
         )
         step = cm.step(placed, self.state, hal=(self.mode == "hal"))
         objective = fun / US + sum(lt.t_const for lt in self.terms)
-        if plan.pp > 1:  # pipeline hops: placement-independent, part of one group's loop (§5)
+        if plan.pp > 1:  # pipeline hops: placement-independent, part of one group's loop (Â§5)
             alpha, beta = mv.level_for(2 * plan.tp * plan.dp)
             act = fmt_bytes(plan.act_format)
             objective += plan.pp * (alpha + self.max_tokens * cm.model.hidden * act / beta)

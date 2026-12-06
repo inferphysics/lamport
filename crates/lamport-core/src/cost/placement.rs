@@ -1,12 +1,12 @@
-//! Placement MILP (`architecture.md` §4.3): tier fractions per layer for one split.
+//! Placement MILP (`architecture.md` Ãƒâ€šÃ‚Â§4.3): tier fractions per layer for one split.
 //!
 //! Port of `python/lamport/reference/placement.py`; the parity test compares objectives. For a
-//! fixed split and state, minimise `Σ_l z_l + z_head` subject to
-//! `z_l ≥ t_comp_l`, `z_l ≥ Σ_{t on p} bytes_{l,t}/bw_t + lat_p·u_{l,p}` per path,
-//! `z_l ≥ sharers·Σ_{t via n} bytes_{l,t}/bw_n` per shared node, and per-stage capacity, with
+//! fixed split and state, minimise `ÃƒÅ½Ã‚Â£_l z_l + z_head` subject to
+//! `z_l ÃƒÂ¢Ã¢â‚¬Â°Ã‚Â¥ t_comp_l`, `z_l ÃƒÂ¢Ã¢â‚¬Â°Ã‚Â¥ ÃƒÅ½Ã‚Â£_{t on p} bytes_{l,t}/bw_t + lat_pÃƒâ€šÃ‚Â·u_{l,p}` per path,
+//! `z_l ÃƒÂ¢Ã¢â‚¬Â°Ã‚Â¥ sharersÃƒâ€šÃ‚Â·ÃƒÅ½Ã‚Â£_{t via n} bytes_{l,t}/bw_n` per shared node, and per-stage capacity, with
 //! binary path-use indicators `u`. Exact for the cost model up to the MIP gap (1e-6).
 //! Capacity rows are normalised to tier limits (byte-scaled rows next to microsecond rows break
-//! the solver's numerics). Classes per layer are `[weights, expert, kv]`. Size: O(L·(3T + P)) columns for L layers, T tiers, P paths.
+//! the solver's numerics). Classes per layer are `[weights, expert, kv]`. Size: O(LÃƒâ€šÃ‚Â·(3T + P)) columns for L layers, T tiers, P paths.
 
 use std::collections::BTreeMap;
 
@@ -16,7 +16,7 @@ use super::inventory::Shard;
 use super::{CostError, CostModel, Fractions, LayerTerms, Plan, State, StepResult};
 use crate::machine::{TierKind, Use};
 
-/// Seconds → microseconds, for conditioning.
+/// Seconds ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ microseconds, for conditioning.
 const US: f64 = 1e6;
 
 /// Placement mode.
@@ -29,7 +29,7 @@ pub enum Mode {
 }
 
 /// The placed plan, its evaluation, and the solver's objective (one group's loop time without
-/// host time; equals `step.cycle − step.t_cpu` with one group in flight).
+/// host time; equals `step.cycle ÃƒÂ¢Ã‹â€ Ã¢â‚¬â„¢ step.t_cpu` with one group in flight).
 #[derive(Clone, Debug)]
 pub struct Placed {
     /// Plan with per-layer placement.
@@ -202,21 +202,39 @@ impl<'c, 'a> Builder<'c, 'a> {
                 }
             }
         }
-        // Symmetry breaking on the first slow path (see the reference for why only one path).
+        // Symmetry breaking between identical layers of one stage (every row is symmetric under
+        // permuting them, so ordering each class's members loses no optimum). Engine mode orders
+        // the whole-layer tier choice, `ÃŽÂ£_t tÃ‚Â·(ntÃ‚Â·x_w + x_e)`, which is the configuration index
+        // of the one-hot binaries; otherwise the first slow path's use (see the reference).
         let first_path = &tier(0).path;
-        if let Some(p0) = self.paths.iter().position(|p| p != first_path) {
-            for l in 0..nl.saturating_sub(1) {
-                let a = super::Layer {
-                    index: 0,
-                    ..self.cm.model.layers[l].clone()
-                };
-                let b = super::Layer {
-                    index: 0,
-                    ..self.cm.model.layers[l + 1].clone()
-                };
-                if a == b && self.stage_of[l] == self.stage_of[l + 1] {
-                    pb.add_row(0.0.., [(u[l * np + p0], 1.0), (u[(l + 1) * np + p0], -1.0)]);
+        let p0 = self.paths.iter().position(|p| p != first_path);
+        let mut prev: Vec<(super::Layer, usize, usize)> = Vec::new();
+        for l in 0..nl {
+            let key = super::Layer {
+                index: 0,
+                ..self.cm.model.layers[l].clone()
+            };
+            let s = self.stage_of[l];
+            let pos = prev.iter().position(|(k, ps, _)| *ps == s && *k == key);
+            if let Some(i) = pos {
+                let m = prev[i].2;
+                if engine {
+                    let mut row = Vec::with_capacity(4 * nt);
+                    #[allow(clippy::cast_precision_loss)]
+                    for t in 1..nt {
+                        let w = t as f64;
+                        row.push((xi(l, 0, t), w * nt as f64));
+                        row.push((xi(l, 1, t), w));
+                        row.push((xi(m, 0, t), -w * nt as f64));
+                        row.push((xi(m, 1, t), -w));
+                    }
+                    pb.add_row(0.0.., &row);
+                } else if let Some(p0) = p0 {
+                    pb.add_row(0.0.., [(u[m * np + p0], 1.0), (u[l * np + p0], -1.0)]);
                 }
+                prev[i].2 = l;
+            } else {
+                prev.push((key, s, l));
             }
         }
         // LM head (read every step on the last stage) and embedding (stored on the first stage).

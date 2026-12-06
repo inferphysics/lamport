@@ -1,0 +1,104 @@
+name: release
+
+# Prebuilt wheels (issue #16): one abi3 wheel per platform (Python >= 3.10) plus the sdist,
+# each installed into a clean environment and smoke-tested, then attached to the GitHub release
+# for the tag. Not published to PyPI. Runs on version tags; on demand (Actions tab -> release ->
+# Run workflow) it builds any ref, and attaches to that tag's release only if "attach" is set.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag (or other ref) to build, e.g. v0.2.0"
+        required: true
+      attach:
+        description: "Attach the wheels to the tag's GitHub release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
+jobs:
+  wheels:
+    name: wheel (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-24.04, target: x86_64, manylinux: "2_28" }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm, target: aarch64, manylinux: "2_28" }
+          - { name: macos-arm64, os: macos-15, target: aarch64 }
+          - { name: windows-x64, os: windows-2022, target: x64 }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: build
+          target: ${{ matrix.target }}
+          args: --release --locked --out dist
+          manylinux: ${{ matrix.manylinux || 'auto' }}
+          # HiGHS is built from C++ source and its bindings need libclang.
+          before-script-linux: dnf install -y clang-devel cmake
+      - name: Smoke-test the wheel in a clean environment
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/smoke"
+          BIN="$RUNNER_TEMP/smoke/bin"; [ -d "$BIN" ] || BIN="$RUNNER_TEMP/smoke/Scripts"
+          "$BIN/python" -m pip install --quiet dist/*.whl
+          "$BIN/lamport" --version
+          "$BIN/lamport" check machines/h100-host.yaml machines/corsair-1card.yaml
+          "$BIN/lamport" plan --model models/llama-3.1-8b --machine machines/h100x8-nvlink.yaml \
+            --concurrency 8 --context 2048 --engine vllm -o "$RUNNER_TEMP/plan.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.name }}
+          path: dist/*.whl
+
+  sdist:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+
+  attach:
+    needs: [wheels, sdist]
+    if: github.event_name == 'push' || inputs.attach
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Attach to the release (a draft is created if the tag has none yet)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -l dist
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --draft --verify-tag --title "Lamport $TAG" \
+              --notes "Wheels built by the release workflow; release notes to follow."
+          fi
+          gh release upload "$TAG" dist/* --clobber

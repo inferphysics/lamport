@@ -45,19 +45,28 @@ class ModelTotals:
     active_matmul_params: int  # per token (routed experts at top_k)
     attn_flops_per_ctx_token: int  # decode, summed over layers
     moe_layers: tuple[tuple[int, int, int], ...]  # (experts, top_k, params per expert)
-    windowed: tuple[tuple[int, int, int], ...] = ()  # (kv elements, attn FLOPs, window) per
-    # sliding-window layer; the two totals above count these layers at full context
+    capped: tuple[tuple[int, int, int, int, float, float], ...] = ()
+    # Per layer with a sliding window or sparse top-k: (kv elements, indexer kv elements,
+    # attention FLOPs, indexer FLOPs, window, top-k) with math.inf for "none". The totals above
+    # count these layers at full context; the indexer FLOPs are not in them.
 
     def kv_elements(self, context: float) -> float:
-        """KV elements of one request at ``context`` tokens (windowed layers capped)."""
+        """KV elements one request stores at ``context`` tokens (windows cap storage)."""
         return context * self.kv_elements_per_token - sum(
-            kv * max(0.0, context - w) for kv, _, w in self.windowed
+            kv * max(0.0, context - w) for kv, _, _, _, w, _ in self.capped
+        )
+
+    def kv_read(self, context: float) -> float:
+        """KV elements read per step for one request: windows and the sparse top-k cap the main
+        KV; the indexer's keys are read for every token."""
+        return context * self.kv_elements_per_token - sum(
+            (kv - ix) * max(0.0, context - min(w, k)) for kv, ix, _, _, w, k in self.capped
         )
 
     def attn_flops(self, context: float) -> float:
-        """Decode attention FLOPs per query token at ``context`` (windowed layers capped)."""
+        """Decode attention FLOPs per query token at ``context``, indexer scoring included."""
         return context * self.attn_flops_per_ctx_token - sum(
-            a * max(0.0, context - w) for _, a, w in self.windowed
+            a * max(0.0, context - min(w, k)) - f * context for _, _, a, f, w, k in self.capped
         )
 
 
@@ -68,10 +77,15 @@ def totals(model: ModelLayers) -> ModelTotals:
     dense = v * h + h  # LM head is read every step; the embedding is a lookup
     kv = active = attn = 0
     moe: list[tuple[int, int, int]] = []
-    windowed: list[tuple[int, int, int]] = []
+    capped: list[tuple[int, int, int, int, float, float]] = []
     for layer in model.layers:
-        if layer.window is not None:
-            windowed.append((layer.kv_elements_per_token, layer.attn_flops_decode, layer.window))
+        if layer.window is not None or layer.topk is not None:
+            capped.append((
+                layer.kv_elements_per_token, layer.index_kv, layer.attn_flops_decode,
+                layer.index_flops,
+                math.inf if layer.window is None else float(layer.window),
+                math.inf if layer.topk is None else float(layer.topk),
+            ))  # fmt: skip
         for t in layer.tensors:
             n = t.params * t.count
             weights += n
@@ -85,7 +99,7 @@ def totals(model: ModelLayers) -> ModelTotals:
             m = layer.moe
             active += m.top_k * m.params_per_expert
             moe.append((m.experts, m.top_k, m.params_per_expert))
-    return ModelTotals(weights, dense, kv, active + v * h, attn, tuple(moe), tuple(windowed))
+    return ModelTotals(weights, dense, kv, active + v * h, attn, tuple(moe), tuple(capped))
 
 
 def _touched_expert_params(t: ModelTotals, tokens: float, rho: float) -> float:
@@ -130,7 +144,7 @@ def throughput_bound(
     read = (t.dense_read_params + _touched_expert_params(t, tokens, rho)) * wb
     if mv.cost_kind == "in_memory_compute":
         read = max(0.0, read - n * float(mv.tiers[mv.tier_order[0]]["capacity_bytes"]))
-    read += b_max * kv_req
+    read += b_max * t.kv_read(context) * kvb
     bw = n * sum(float(p["read_bytes_per_s"]) for p in mv.paths.values())
     flops = 2.0 * tokens * t.active_matmul_params + b_max * t.attn_flops(context)
     t_read, t_comp = read / bw, flops / (n * mv.peak(fmts.compute))
@@ -174,6 +188,7 @@ def latency_bound(
     paths = {mv.tiers[x]["path"] for x in tiers}
     bw_dev = sum(float(mv.paths[p]["read_bytes_per_s"]) for p in paths)
     kv = concurrency * t.kv_elements(context) * kvb
+    kv_read = concurrency * t.kv_read(context) * kvb
     tokens = concurrency * tokens_per_step
     read_w = (t.dense_read_params + _touched_expert_params(t, tokens, rho)) * wb
     flops = 2.0 * tokens * t.active_matmul_params + concurrency * t.attn_flops(context)
@@ -188,7 +203,7 @@ def latency_bound(
         read = read_w
         if mv.cost_kind == "in_memory_compute" and mv.tier_order[0] in tiers:
             read = max(0.0, read - n * float(mv.tiers[mv.tier_order[0]]["capacity_bytes"]))
-        step = max((read + kv) / (n * bw_dev), flops / (n * mv.peak(fmts.compute)))
+        step = max((read + kv_read) / (n * bw_dev), flops / (n * mv.peak(fmts.compute)))
         step += alpha if n > 1 else 0.0
         if step < best:
             best, best_n = step, n

@@ -25,8 +25,9 @@ from lamport.reference.layers import (
     Layer,
     ModelLayers,
     Tensor,
-    eff_tokens,
+    kv_read_elements,
     prefill_pairs,
+    read_tokens,
     shard_factor,
     stored_tokens,
 )
@@ -492,10 +493,10 @@ class CostModel:
             if bound and tier == compute_tier:
                 continue  # in-memory compute: resident weights have no read cost (§4)
             reads[tier] = reads.get(tier, 0.0) + sum(by_cls.values())
-        tokens = eff_tokens(layer, ctx) + (
-            eff_tokens(layer, [state.prefill_context]) if prefill else 0.0
+        elems = kv_read_elements(layer, ctx) + (
+            kv_read_elements(layer, [state.prefill_context]) if prefill else 0.0
         )
-        kv = tokens * layer.kv_elements_per_token * fmt_bytes(plan.kv_format)
+        kv = elems * fmt_bytes(plan.kv_format)
         kv *= self._kv_share(layer, plan)
         for tier, f in self._fractions(plan, "kv", layer.index).items():
             reads[tier] = reads.get(tier, 0.0) + kv * f
@@ -603,10 +604,14 @@ class CostModel:
                 expert_flops = 2.0 * t_dev * moe.top_k * moe.params_per_expert / plan.tp
         n_decode = len(ctx) * (1 + state.spec_k)
         prefill = state.prefill_tokens if t_dev > n_decode else 0
-        attn = eff_tokens(layer, ctx) * (1 + state.spec_k) * layer.attn_flops_decode
+        attn = (
+            read_tokens(layer, ctx) * layer.attn_flops_decode
+            + float(np.sum(ctx)) * layer.index_flops
+        ) * (1 + state.spec_k)
         if prefill:
             n, c0 = prefill, state.prefill_context
             attn += prefill_pairs(layer, n, c0) * layer.attn_flops_prefill
+            attn += (n * c0 + n * n / 2.0) * layer.index_flops
         attn /= plan.tp
         gemm = 2.0 * t_dev * mm_params + expert_flops
         dec = n_decode / max(t_dev, 1.0)

@@ -30,6 +30,11 @@ def _attention(c: dict[str, Any], mt: str) -> tuple[Counter[str], int, int]:
         p["norm"] += kvl
         p["attn_out"] += nh * v * h
         kv = kvl + rope
+        if c["model_type"] == "deepseek_v32":  # DSA indexer: wq_b, wk, weights_proj; k_norm
+            ih, idim = c["index_n_heads"], c["index_head_dim"]
+            p["attn_qkv"] += c["q_lora_rank"] * ih * idim + h * idim + h * ih
+            p["norm"] += 2 * idim
+            kv += idim
     else:
         nh = c["num_attention_heads"]
         nkv = c.get("num_key_value_heads") or nh

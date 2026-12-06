@@ -17,11 +17,16 @@ from lamport.reference.costmodel import CostModel, Plan, State
 ROOT = Path(__file__).resolve().parents[2]
 MODELS = [
     "llama-3.1-8b", "llama-3.1-70b", "qwen3-30b-a3b", "deepseek-v3", "mistral-7b-v0.1",
-    "gpt-oss-20b",
+    "gpt-oss-20b", "deepseek-v3.2",
 ]  # fmt: skip
 MACHINES = sorted(p.stem for p in (ROOT / "machines").glob("*.yaml"))
 N_CASES = 150
-EK = {"qwen3-30b-a3b": (128, 8), "deepseek-v3": (256, 8), "gpt-oss-20b": (32, 4)}
+EK = {
+    "qwen3-30b-a3b": (128, 8),
+    "deepseek-v3": (256, 8),
+    "gpt-oss-20b": (32, 4),
+    "deepseek-v3.2": (256, 8),
+}
 
 
 def _divisors(n: int) -> list[int]:
@@ -40,7 +45,7 @@ def _case(rng: np.random.Generator) -> dict[str, Any]:
     machine = str(rng.choice(MACHINES))
     m = ref_machine.load(ROOT / "machines" / f"{machine}.yaml")
     cfg = json.loads((ROOT / "models" / model / "config.json").read_text(encoding="utf-8"))
-    moe = model in ("qwen3-30b-a3b", "deepseek-v3", "gpt-oss-20b")
+    moe = model in ("qwen3-30b-a3b", "deepseek-v3", "gpt-oss-20b", "deepseek-v3.2")
     n = int(rng.choice(_divisors(m["device_count"])))
     tp = int(rng.choice(_divisors(n)))
     rest = n // tp
@@ -230,3 +235,22 @@ def test_windowed_parity(tmp_path: Path, model: str, prefill_context: int) -> No
         ref, rust = _reference(c), _rust(c)
         assert not isinstance(ref, str) and not isinstance(rust, str), (ref, rust)
         _close(rust, ref, f"{model} {machine}")
+
+
+@pytest.mark.parametrize("prefill_context", [0, 1500, 3000])
+def test_sparse_attention_parity(prefill_context: int) -> None:
+    """DeepSeek Sparse Attention: contexts below and above the 2,048-token top-k, prefill
+    chunks inside, across and beyond it, MTP speculative decode, on a machine that fits."""
+    path = ROOT / "models" / "deepseek-v3.2" / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    for plan in ({"tp": 16, "weight_format": "bf16"},
+                 {"tp": 8, "pp": 2, "groups_in_flight": 2, "weight_format": "bf16"}):  # fmt: skip
+        c = {
+            "model": "deepseek-v3.2", "machine": "sn40l-16", "cfg": cfg, "plan": plan,
+            "hal": False,
+            "state": {"contexts": [100.0, 1900.0, 2500.0, 40000.0], "prefill_tokens": 1000,
+                      "prefill_context": prefill_context, "spec_k": 1, "acceptance": [0.8]},
+        }  # fmt: skip
+        ref, rust = _reference(c), _rust(c)
+        assert not isinstance(ref, str) and not isinstance(rust, str), (ref, rust)
+        _close(rust, ref, f"dsa {plan}")

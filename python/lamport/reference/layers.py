@@ -59,6 +59,9 @@ class Layer:
     moe: Moe | None
     mtp: bool = False
     window: int | None = None  # sliding attention window, tokens (None = full attention)
+    topk: int | None = None  # sparse attention: tokens each query attends to (DSA top-k)
+    index_kv: int = 0  # indexer key elements per token (read in full; in kv_elements_per_token)
+    index_flops: int = 0  # indexer scoring FLOPs per query token per cached token
 
 
 def eff_tokens(layer: Layer, ctx: Any) -> float:
@@ -67,6 +70,22 @@ def eff_tokens(layer: Layer, ctx: Any) -> float:
     if layer.window is not None:
         c = np.minimum(c, float(layer.window))
     return float(np.sum(c))
+
+
+def read_tokens(layer: Layer, ctx: Any) -> float:
+    """Tokens whose main KV ``layer`` reads and attends to: window- and top-k-capped."""
+    c = np.asarray(ctx, dtype=float)
+    for cap in (layer.window, layer.topk):
+        if cap is not None:
+            c = np.minimum(c, float(cap))
+    return float(np.sum(c))
+
+
+def kv_read_elements(layer: Layer, ctx: Any) -> float:
+    """KV elements ``layer`` reads for requests at ``ctx``: the main KV of the attended
+    tokens plus the indexer keys of every token."""
+    main = layer.kv_elements_per_token - layer.index_kv
+    return read_tokens(layer, ctx) * main + float(np.sum(ctx)) * layer.index_kv
 
 
 def stored_tokens(layer: Layer, ranks: Sequence[Any], state: Any) -> float:
@@ -79,9 +98,10 @@ def stored_tokens(layer: Layer, ranks: Sequence[Any], state: Any) -> float:
 def prefill_pairs(layer: Layer, n: float, c0: float) -> float:
     """Query-key pairs of a prefill chunk of ``n`` tokens after ``c0`` cached ones: the integral
     of ``min(c0 + x, w)`` over ``x`` in ``[0, n]``."""
-    if layer.window is None or c0 + n <= layer.window:
+    caps = [x for x in (layer.window, layer.topk) if x is not None]
+    if not caps or c0 + n <= min(caps):
         return n * c0 + n * n / 2.0
-    w = float(layer.window)
+    w = float(min(caps))
     if c0 >= w:
         return n * w
     a = w - c0
@@ -121,6 +141,12 @@ def _attention(c: dict[str, Any], mt: str) -> tuple[list[Tensor], int, int, int,
         ]
         dec = 2 * nh * (2 * kvl + rope)
         pre = 2 * nh * (nope + rope + v)
+        ix = _indexer(c)
+        if ix is not None:
+            ih, idim, _ = ix
+            mm = c["q_lora_rank"] * ih * idim + h * idim + h * ih  # wq_b, wk, weights_proj
+            t = [Tensor("attn_qkv", mm, "replicate"), Tensor("norm", 2 * idim, "replicate"), *t]
+            return t, kvl + rope + idim, 0, dec, pre
         return t, kvl + rope, 0, dec, pre
     nkv = c.get("num_key_value_heads") or nh
     d = c.get("head_dim") or h // nh
@@ -191,6 +217,13 @@ def windows(c: dict[str, Any], mt: str) -> list[int | None]:
     return [None] * n
 
 
+def _indexer(c: dict[str, Any]) -> tuple[int, int, int] | None:
+    """DeepSeek Sparse Attention's indexer: (heads, head dim, top-k), if the model has one."""
+    if c["model_type"] != "deepseek_v32":
+        return None
+    return c["index_n_heads"], c["index_head_dim"], c["index_topk"]
+
+
 def _layer(
     c: dict[str, Any], mt: str, i: int, moe: bool, mtp: bool, *, window: int | None = None
 ) -> Layer:
@@ -200,7 +233,12 @@ def _layer(
     extra = [Tensor("norm", 2 * h, "replicate")]
     if mtp:
         extra += [Tensor("norm", 3 * h, "replicate"), Tensor("mtp_proj", 2 * h * h, "replicate")]
-    return Layer(i, tuple(at + ft + extra), kv, kvh, dec, pre, m, mtp, window)
+    ix = _indexer(c)
+    if ix is None:
+        return Layer(i, tuple(at + ft + extra), kv, kvh, dec, pre, m, mtp, window)
+    ih, idim, topk = ix
+    return Layer(i, tuple(at + ft + extra), kv, kvh, dec, pre, m, mtp, window,
+                 topk=topk, index_kv=idim, index_flops=2 * ih * (idim + 1))  # fmt: skip
 
 
 def from_config(name: str, c: dict[str, Any]) -> ModelLayers:

@@ -215,3 +215,27 @@ fn gpt_oss_matches_checkpoint_bytes() {
         assert!(w.iter().skip(1).step_by(2).all(Option::is_none), "{name}");
     }
 }
+
+/// DeepSeek-V3.2 (DeepSeek Sparse Attention): DeepSeek-V3 plus a lightning indexer per layer.
+/// Its index's `total_size` also counts every stored element twice, as V3's does. Per layer the
+/// indexer adds `wq_b` (FP8, 8192 x 1536), `wk` (FP8, 128 x 7168), `weights_proj` (BF16,
+/// 64 x 7168) and `k_norm` (F32 weight and bias), plus the FP8 matrices' block scales
+/// (64 x 12 and 1 x 56), read from the checkpoint's safetensors headers.
+#[test]
+fn deepseek_v32_matches_checkpoint_elements() {
+    let m = spec("deepseek-v3.2");
+    let s = m.summary();
+    let index_elements: u64 = 1_370_793_842_752 / 2;
+    let indexer_scales: u64 = 62 * (64 * 12 + 56); // 61 layers and the MTP layer
+    let block_scales: u64 = 41_540_496 + indexer_scales;
+    let emb_head = 2 * u64::from(m.vocab) * u64::from(m.hidden);
+    assert_eq!(
+        s.total_params + s.mtp_params + emb_head + block_scales,
+        index_elements
+    );
+    // The latent and rope key, plus one 128-element indexer key, per token per layer.
+    assert_eq!(s.kv_elements_per_token, 61 * (512 + 64 + 128));
+    let v3 = spec("deepseek-v3").summary();
+    let per_layer = 8192 * 1536 + 128 * 7168 + 64 * 7168 + 2 * 128;
+    assert_eq!(s.total_params - v3.total_params, 61 * per_layer);
+}

@@ -282,15 +282,15 @@ impl<'a> CostModel<'a> {
             }
         }
         #[allow(clippy::cast_precision_loss)]
-        let tokens = ctx.iter().map(|&c| layer.eff(c)).sum::<f64>()
-            + if prefill {
-                layer.eff(state.prefill_context as f64)
-            } else {
-                0.0
-            };
+        let pre = if prefill {
+            state.prefill_context as f64
+        } else {
+            0.0
+        };
+        let main = ctx.iter().map(|&c| layer.eff_read(c)).sum::<f64>() + layer.eff_read(pre);
+        let index = ctx.iter().sum::<f64>() + pre;
         #[allow(clippy::cast_precision_loss)]
-        let kv = tokens
-            * layer.kv_elements_per_token as f64
+        let kv = (main * layer.main_kv() as f64 + index * layer.index_kv as f64)
             * fmt_bytes(plan.kv_format)
             * layer.kv_share(plan.tp);
         for (tier, f) in self.fractions(plan, "kv", Some(layer.index)) {
@@ -455,12 +455,18 @@ impl<'a> CostModel<'a> {
         } else {
             0
         };
-        let mut attn = load.contexts.iter().map(|&c| layer.eff(c)).sum::<f64>()
-            * per
-            * layer.attn_flops_decode as f64;
+        let mut attn = (load
+            .contexts
+            .iter()
+            .map(|&c| layer.eff_read(c))
+            .sum::<f64>()
+            * layer.attn_flops_decode as f64
+            + load.contexts.iter().sum::<f64>() * layer.index_flops as f64)
+            * per;
         if prefill > 0 {
             let (n, c0) = (prefill as f64, state.prefill_context as f64);
-            attn += layer.prefill_pairs(n, c0) * layer.attn_flops_prefill as f64;
+            attn += layer.prefill_pairs(n, c0) * layer.attn_flops_prefill as f64
+                + (n * c0 + n * n / 2.0) * layer.index_flops as f64;
         }
         attn /= f64::from(plan.tp);
         let gemm = 2.0 * load.tokens * mm + expert_flops;
@@ -788,14 +794,20 @@ impl<'a> CostModel<'a> {
         let share = layer.kv_share(plan.tp);
         let per = f64::from(1 + state.spec_k);
         let prefill = load.tokens > load.contexts.len() as f64 * per;
-        let kv_tokens = load.contexts.iter().map(|&c| layer.eff(c)).sum::<f64>()
-            + if prefill {
-                layer.eff(state.prefill_context as f64)
-            } else {
-                0.0
-            };
+        let pre = if prefill {
+            state.prefill_context as f64
+        } else {
+            0.0
+        };
+        let main = load
+            .contexts
+            .iter()
+            .map(|&c| layer.eff_read(c))
+            .sum::<f64>()
+            + layer.eff_read(pre);
+        let index = load.contexts.iter().sum::<f64>() + pre;
         let kv_elems = layer.kv_elements_per_token as f64;
-        let kv_read = kv_tokens * kv_elems * kvb * share;
+        let kv_read = (main * layer.main_kv() as f64 + index * layer.index_kv as f64) * kvb * share;
         let stored_tokens = Self::stored_tokens(layer, &Self::rank_contexts(state, plan), state);
         let kv_stored = f64::from(plan.groups_in_flight) * stored_tokens * kv_elems * kvb * share;
         let (mut e_read, mut e_stored) = (0.0, 0.0);

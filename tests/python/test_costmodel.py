@@ -231,3 +231,22 @@ def test_expert_format_reproduces_gpt_oss_checkpoint_bytes() -> None:
     assert w == pytest.approx(13_761_264_768, rel=1e-3)
     bf16 = sum(sum(cm._layer_weight_bytes(la, Plan()).values()) for la in model.layers)
     assert bf16 > 2.8 * w  # all-BF16 layers alone: ~2.9x the whole MXFP4 checkpoint
+
+
+def test_sparse_attention_reads_top_k_at_long_context() -> None:
+    """DeepSeek-V3.2 vs V3 on 16 SN40L sockets: the indexer costs a little at short context,
+    and reading only the top-2048 tokens' latent KV wins as context grows."""
+    from lamport.reference.costmodel import fill_fastest_first  # noqa: PLC0415
+
+    mc = machine("sn40l-16")
+    tpot = {}
+    for name in ("deepseek-v3", "deepseek-v3.2"):
+        cfg = json.loads((ROOT / "models" / name / "config.json").read_text(encoding="utf-8"))
+        m = layers.from_config(name, cfg)
+        for c in (1024, 65536):
+            st = ctx(32, c)
+            r = CostModel(m, mc).step(fill_fastest_first(m, mc, Plan(tp=16), st), st)
+            assert r.feasible
+            tpot[(name, c)] = r.tpot
+    assert 1.0 < tpot[("deepseek-v3.2", 1024)] / tpot[("deepseek-v3", 1024)] < 1.2
+    assert tpot[("deepseek-v3.2", 65536)] / tpot[("deepseek-v3", 65536)] < 0.5

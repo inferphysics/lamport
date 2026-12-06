@@ -62,18 +62,44 @@ pub struct Layer {
     pub moe: Option<MoeShape>,
     /// Sliding attention window, tokens (`None` = full attention).
     pub window: Option<u32>,
+    /// Sparse attention: tokens each query attends to (DeepSeek Sparse Attention's top-k).
+    pub topk: Option<u32>,
+    /// KV elements per token read in full every step (the sparse-attention indexer's keys);
+    /// included in `kv_elements_per_token`.
+    pub index_kv: u64,
+    /// Indexer scoring FLOPs per query token per cached token.
+    pub index_flops: u64,
 }
 
 impl Layer {
-    /// Tokens this layer stores and attends to for a request at context `c`.
+    /// Tokens this layer stores for a request at context `c` (window-capped).
     pub fn eff(&self, c: f64) -> f64 {
         self.window.map_or(c, |w| c.min(f64::from(w)))
     }
 
+    /// Tokens of a request at context `c` whose main KV this layer reads and attends to: the
+    /// window, and with sparse attention the top-k.
+    pub fn eff_read(&self, c: f64) -> f64 {
+        let e = self.eff(c);
+        self.topk.map_or(e, |k| e.min(f64::from(k)))
+    }
+
+    /// Main-KV elements per token: everything except the indexer's keys.
+    pub fn main_kv(&self) -> u64 {
+        self.kv_elements_per_token - self.index_kv
+    }
+
+    fn cap(&self) -> Option<f64> {
+        match (self.window, self.topk) {
+            (Some(w), Some(k)) => Some(f64::from(w.min(k))),
+            (w, k) => w.or(k).map(f64::from),
+        }
+    }
+
     /// Query-key pairs of a prefill chunk of `n` tokens after `c0` cached ones:
-    /// `∫₀ⁿ min(c0 + x, w) dx` (`n·c0 + n²/2` without a window).
+    /// `∫₀ⁿ min(c0 + x, cap) dx` with `cap` the window or top-k (`n·c0 + n²/2` without).
     pub fn prefill_pairs(&self, n: f64, c0: f64) -> f64 {
-        match self.window.map(f64::from) {
+        match self.cap() {
             None => n * c0 + n * n / 2.0,
             Some(w) if c0 + n <= w => n * c0 + n * n / 2.0,
             Some(w) if c0 >= w => n * w,
@@ -164,8 +190,16 @@ fn attention_tensors(a: &Attention, h: u64, out: &mut Vec<Tensor>) -> (u64, u32,
             qk_nope_head_dim,
             qk_rope_head_dim,
             v_head_dim,
+            indexer,
         } => {
             let nh = u64::from(heads);
+            if let Some(ix) = indexer {
+                // Replicated across TP, like the latent projections (assumed: engines' indexer
+                // sharding not yet read from source).
+                let (mm, norm) = ix.params(h, u64::from(q_lora_rank.unwrap_or(0)));
+                out.push(t(TensorClass::AttnQkv, mm, Shard::Replicate));
+                out.push(t(TensorClass::Norm, norm, Shard::Replicate));
+            }
             let (nope, rope, v) = (
                 u64::from(qk_nope_head_dim),
                 u64::from(qk_rope_head_dim),
@@ -193,7 +227,7 @@ fn attention_tensors(a: &Attention, h: u64, out: &mut Vec<Tensor>) -> (u64, u32,
             out.push(t(TensorClass::AttnQkv, kvl * nh * (nope + v), Shard::Heads));
             out.push(t(TensorClass::AttnOut, nh * v * h, Shard::Heads));
             (
-                kvl + rope,
+                kvl + rope + indexer.map_or(0, |x| u64::from(x.head_dim)),
                 0,
                 2 * nh * (2 * kvl + rope),
                 2 * nh * (nope + rope + v),
@@ -274,6 +308,10 @@ impl Inventory {
             for index in g.start..g.end {
                 let mut tensors = Vec::new();
                 let (kv, kv_heads, dec, pre) = attention_tensors(&g.attention, h, &mut tensors);
+                let ix = match g.attention {
+                    Attention::Mla { indexer, .. } => indexer,
+                    Attention::Gqa { .. } => None,
+                };
                 let moe = ffn_tensors(&g.ffn, h, &mut tensors);
                 let norm = |params| Tensor {
                     class: TensorClass::Norm,
@@ -300,6 +338,9 @@ impl Inventory {
                     attn_flops_prefill: pre,
                     moe,
                     window: g.window,
+                    topk: ix.map(|x| x.topk),
+                    index_kv: ix.map_or(0, |x| u64::from(x.head_dim)),
+                    index_flops: ix.map_or(0, |x| x.flops_per_context_token()),
                 };
                 match g.role {
                     LayerRole::Decoder => layers.push(layer),

@@ -14,7 +14,7 @@ use std::path::Path;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use super::{Attention, Ffn, LayerGroup, LayerRole, ModelSource, ModelSpec};
+use super::{Attention, Ffn, Indexer, LayerGroup, LayerRole, ModelSource, ModelSpec};
 
 /// Largest config accepted, in bytes.
 pub const MAX_CONFIG_BYTES: u64 = 1 << 20;
@@ -46,8 +46,7 @@ pub enum SpecError {
     },
 }
 
-const SUPPORTED: &str =
-    "llama, mistral, qwen2, qwen3, qwen3_moe, mixtral, gpt_oss, deepseek_v2, deepseek_v3, kimi_k2";
+const SUPPORTED: &str = "llama, mistral, qwen2, qwen3, qwen3_moe, mixtral, gpt_oss, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2";
 
 /// The subset of HF config fields the adapters read.
 #[derive(Debug, Default, Deserialize)]
@@ -85,6 +84,10 @@ struct HfConfig {
     v_head_dim: Option<u32>,
     topk_method: Option<String>,
     num_nextn_predict_layers: Option<u32>,
+    // DeepSeek Sparse Attention (V3.2)
+    index_n_heads: Option<u32>,
+    index_head_dim: Option<u32>,
+    index_topk: Option<u32>,
     // Sliding-window attention
     sliding_window: Option<u32>,
     use_sliding_window: Option<bool>,
@@ -355,7 +358,7 @@ fn gpt_oss(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool
 }
 
 /// DeepSeek-V2/V3: MLA attention, dense first layers, MoE with shared experts, MTP layers.
-fn mla_moe(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
+fn mla_moe(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
     let attention = Attention::Mla {
         heads: k.heads,
         q_lora_rank: c.q_lora_rank,
@@ -363,6 +366,16 @@ fn mla_moe(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool
         qk_nope_head_dim: req(c.qk_nope_head_dim, "qk_nope_head_dim")?,
         qk_rope_head_dim: req(c.qk_rope_head_dim, "qk_rope_head_dim")?,
         v_head_dim: req(c.v_head_dim, "v_head_dim")?,
+        indexer: if mt == "deepseek_v32" {
+            req(c.q_lora_rank, "q_lora_rank")?; // the indexer's queries come from it
+            Some(Indexer {
+                heads: req(c.index_n_heads, "index_n_heads")?,
+                head_dim: req(c.index_head_dim, "index_head_dim")?,
+                topk: req(c.index_topk, "index_topk")?,
+            })
+        } else {
+            None
+        },
     };
     let expert_intermediate = req(c.moe_intermediate_size, "moe_intermediate_size")?;
     let moe = Ffn::Moe {
@@ -409,7 +422,7 @@ impl ModelSpec {
             "llama" | "mistral" | "qwen2" | "qwen3" => dense_gqa,
             "qwen3_moe" | "mixtral" => moe_gqa,
             "gpt_oss" => gpt_oss,
-            "deepseek_v2" | "deepseek_v3" | "kimi_k2" => mla_moe,
+            "deepseek_v2" | "deepseek_v3" | "deepseek_v32" | "kimi_k2" => mla_moe,
             _ => return Err(SpecError::Unsupported(model_type)),
         };
         let common = Common::from_config(&c)?;

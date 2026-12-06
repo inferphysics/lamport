@@ -78,7 +78,37 @@ pub enum Attention {
         qk_rope_head_dim: u32,
         /// Value dimension per head.
         v_head_dim: u32,
+        /// Lightning indexer of DeepSeek Sparse Attention (DeepSeek-V3.2): each query attends
+        /// to the `topk` tokens it scores highest, scored over all cached index keys.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        indexer: Option<Indexer>,
     },
+}
+
+/// The lightning indexer of DeepSeek Sparse Attention.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Indexer {
+    /// Indexer heads (`index_n_heads`).
+    pub heads: u32,
+    /// Indexer head dimension; one key of this size is cached per token (`index_head_dim`).
+    pub head_dim: u32,
+    /// Tokens each query attends to (`index_topk`).
+    pub topk: u32,
+}
+
+impl Indexer {
+    /// Parameters per layer: `wq_b` (from the query low rank), `wk`, `weights_proj` (matmuls)
+    /// and `k_norm` (weight and bias).
+    pub fn params(&self, hidden: u64, q_lora_rank: u64) -> (u64, u64) {
+        let (h, d) = (u64::from(self.heads), u64::from(self.head_dim));
+        (q_lora_rank * h * d + hidden * d + hidden * h, 2 * d)
+    }
+
+    /// Scoring FLOPs per query token per cached token: a dot product per head, then the
+    /// weighted sum over heads.
+    pub fn flops_per_context_token(&self) -> u64 {
+        2 * u64::from(self.heads) * (u64::from(self.head_dim) + 1)
+    }
 }
 
 /// Feed-forward variant. All are gated (SwiGLU-style: gate, up and down matrices).
@@ -210,6 +240,7 @@ impl Attention {
                 qk_nope_head_dim,
                 qk_rope_head_dim,
                 v_head_dim,
+                indexer,
             } => {
                 let h = u64::from(heads);
                 let (nope, rope, v) = (
@@ -218,6 +249,11 @@ impl Attention {
                     u64::from(v_head_dim),
                 );
                 let kvl = u64::from(kv_lora_rank);
+                if let Some(ix) = indexer {
+                    let (mm, norm) = ix.params(hidden, u64::from(q_lora_rank.unwrap_or(0)));
+                    add(out, TensorClass::AttnQkv, mm);
+                    add(out, TensorClass::Norm, norm);
+                }
                 let q_full = h * (nope + rope);
                 match q_lora_rank {
                     Some(r) => {
@@ -247,8 +283,13 @@ impl Attention {
             Attention::Mla {
                 kv_lora_rank,
                 qk_rope_head_dim,
+                indexer,
                 ..
-            } => u64::from(kv_lora_rank) + u64::from(qk_rope_head_dim),
+            } => {
+                u64::from(kv_lora_rank)
+                    + u64::from(qk_rope_head_dim)
+                    + indexer.map_or(0, |ix| u64::from(ix.head_dim))
+            }
         }
     }
 

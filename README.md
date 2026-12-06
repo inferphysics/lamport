@@ -26,12 +26,21 @@ Lamport never compiles and never changes model math.
 
 ## Quickstart
 
-Lamport builds from source (it isn't on PyPI). You need Rust ≥ 1.89, [uv](https://docs.astral.sh/uv/), CMake and LLVM/libclang ([details](#development)).
+**Install a prebuilt wheel** from the [latest release](https://github.com/inferphysics/lamport/releases/latest) (Linux x86_64 and aarch64, macOS on Apple silicon, Windows x64; Python ≥ 3.10), and clone the repository for the model, machine and workload files the examples use:
+
+```sh
+pip install https://github.com/inferphysics/lamport/releases/download/v0.2.0/lamport-0.2.0-cp310-abi3-manylinux_2_28_x86_64.whl
+git clone https://github.com/inferphysics/lamport && cd lamport
+```
+
+Pick the wheel for your platform from the release page. The wheel is the release; `main` may be ahead of it. To run `main`, or on another platform, **build from source** (Rust ≥ 1.89, [uv](https://docs.astral.sh/uv/), CMake and LLVM/libclang, [details](#development)):
 
 ```sh
 git clone https://github.com/inferphysics/lamport && cd lamport
 uv sync && uv run maturin develop --uv --release
 ```
+
+With a wheel installed, drop the `uv run` prefix from the commands below.
 
 **Plan a MoE model on an 8×H100 node for a real traffic mix, and get the launch commands:**
 
@@ -148,7 +157,7 @@ flowchart LR
 
 - **Predictions are uncalibrated.** Use them to rank options, not as promises of absolute speed. GPU trust checks against published numbers are −20% (Llama-3.1-8B), −36% (70B) and −31% (Qwen3 MoE); [calibration](docs/design/machine-file.md) on your hardware closes that gap.
 - **Not modelled yet:** p50/p99 TTFT under load (needs a trace simulator), and memory budgets on vendor compilers. No vendor documents such a control yet, so budgets are advisory in the export.
-- **Not on PyPI yet.** Build from source.
+- **Not on PyPI.** Prebuilt wheels are attached to each GitHub release; other platforms build from source.
 
 ## Documentation
 

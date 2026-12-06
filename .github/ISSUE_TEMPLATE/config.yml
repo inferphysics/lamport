@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Contributing guide
+    url: https://github.com/inferphysics/lamport/blob/main/CONTRIBUTING.md
+    about: Setup, checks and the rules for cost-model, model, hardware and engine changes.

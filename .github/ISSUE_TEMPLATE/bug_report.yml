@@ -1,0 +1,41 @@
+name: Bug report
+description: A crash, a wrong result, or a prediction that disagrees with a measurement
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what you expected, and what you got instead.
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command and output
+      description: The exact command and its full output.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: inputs
+    attributes:
+      label: Model, machine and workload
+      description: Names of shipped files, or attach your own (remove anything private).
+  - type: textarea
+    id: measured
+    attributes:
+      label: Measurement (for a wrong prediction)
+      description: What you measured, how, and with which engine and version.
+  - type: input
+    id: version
+    attributes:
+      label: Lamport version
+      description: Output of `lamport --version`, or the commit you built.
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: OS, Python version, and GPUs if relevant.

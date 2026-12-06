@@ -173,7 +173,7 @@ uv run pytest                            # Python tests, including Rust/referenc
 uv run lamport check machines/*.yaml     # validate the machine files
 ```
 
-Issues and pull requests are welcome. Changes to the cost model need a reference implementation, golden or parity tests, and a note in [`cost-model.md`](docs/design/cost-model.md) §14.
+Issues and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks and the rules for each area, and the [open issues](https://github.com/inferphysics/lamport/issues) for places to start.
 
 ## License
 

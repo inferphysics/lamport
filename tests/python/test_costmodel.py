@@ -284,3 +284,42 @@ def test_chunked_attention_reads_the_current_chunk() -> None:
     kv = {c: kv_bytes_per_request(chunked, c, "bf16") for c in (8192, 65536)}
     per_layer_token = kv_bytes_per_request(full, 1, "bf16") / 48
     assert kv[65536] == pytest.approx(kv[8192] + 12 * per_layer_token * (65536 - 8192))
+
+
+def test_recurrent_state_scales_with_batch_not_context() -> None:
+    """Qwen3-Next: its 36 Gated DeltaNet layers keep a fixed state per request (32 v-heads x
+    128 x 128 SSM state, plus the 3-step convolution state over 8,192 channels), so their memory
+    grows with the batch but not with context; the 12 full-attention layers' KV grows with
+    both. The state is read and written every step, and its format is a plan variable."""
+    from lamport.reference.costmodel import fill_fastest_first  # noqa: PLC0415
+    from lamport.reference.layers import stored_bytes  # noqa: PLC0415
+
+    cfg = json.loads((ROOT / "models" / "qwen3-next-80b-a3b" / "config.json").read_text("utf-8"))
+    m = layers.from_config("qwen3-next", cfg)
+    gdn = [la for la in m.layers if la.ssm_state]
+    full = [la for la in m.layers if la.kv_elements_per_token]
+    assert (len(gdn), len(full), len(m.mtp_layers)) == (36, 12, 1)
+    assert (gdn[0].ssm_state, gdn[0].conv_state) == (32 * 128 * 128, 8192 * 3)
+
+    def stored(layer: layers.Layer, b: int, c: float, sb: float = 2.0) -> float:
+        st = ctx(b, c)
+        return stored_bytes(layer, [st.contexts], st, 2.0, sb)
+
+    per_request = 32 * 128 * 128 * 2 + 8192 * 3 * 2
+    assert stored(gdn[0], 8, 1000) == stored(gdn[0], 8, 32000) == 8 * per_request
+    assert stored(gdn[0], 16, 1000) == 2 * stored(gdn[0], 8, 1000)
+    assert stored(gdn[0], 8, 1000, sb=4.0) == 8 * (32 * 128 * 128 * 4 + 8192 * 3 * 2)
+    assert stored(full[0], 8, 32000) == 32 * stored(full[0], 8, 1000)
+
+    mc = machine("h100x8-nvlink")
+
+    def tpot(b: int, c: float, state_format: str | None = None) -> float:
+        st = ctx(b, c)
+        plan = fill_fastest_first(m, mc, Plan(tp=8, state_format=state_format), st)
+        r = CostModel(m, mc).step(plan, st)
+        assert r.feasible
+        return r.tpot
+
+    assert tpot(64, 1000, "fp32") > tpot(64, 1000)  # twice the SSM-state bytes per step
+    # Context only grows the 12 attention layers: 32x the context costs far less than 32x.
+    assert tpot(64, 32000) < 3 * tpot(64, 1000)

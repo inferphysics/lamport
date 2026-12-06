@@ -372,6 +372,26 @@ impl EngineLaunch {
             (Engine::Vllm | Engine::Sglang, NumFormat::Nvfp4) => Some("nvfp4"),
             _ => None,
         };
+        if cm.model.layers.iter().any(|l| l.ssm_state > 0) {
+            // Linear-attention state: vLLM defaults to the model dtype, SGLang to FP32; set the
+            // plan's explicitly on both.
+            let flag = match engine {
+                Engine::Vllm => "--mamba-ssm-cache-dtype",
+                Engine::Sglang => "--mamba-ssm-dtype",
+            };
+            match plan.states_format() {
+                NumFormat::Bf16 => arg(&mut args, flag, &"bfloat16"),
+                NumFormat::Fp32 => arg(&mut args, flag, &"float32"),
+                NumFormat::Fp16 => arg(&mut args, flag, &"float16"),
+                f => {
+                    realisable = false;
+                    unrealised.push(format!(
+                        "recurrent state format {f:?} has no {} {flag} value",
+                        engine.key()
+                    ));
+                }
+            }
+        }
         if let Some(v) = kv {
             arg(&mut args, "--kv-cache-dtype", &v);
         } else {

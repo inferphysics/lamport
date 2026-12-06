@@ -71,6 +71,13 @@ pub struct Layer {
     pub index_kv: u64,
     /// Indexer scoring FLOPs per query token per cached token.
     pub index_flops: u64,
+    /// Recurrent SSM state per request, elements (Gated DeltaNet); costed in the plan's state
+    /// format, read and written every step whatever the context.
+    pub ssm_state: u64,
+    /// Short-convolution state per request, elements; costed in BF16 (engines' default).
+    pub conv_state: u64,
+    /// Recurrent FLOPs per token (state update and read-out, convolution).
+    pub state_flops: u64,
 }
 
 impl Layer {
@@ -92,6 +99,13 @@ impl Layer {
         }
         let e = self.eff(c);
         self.topk.map_or(e, |k| e.min(f64::from(k)))
+    }
+
+    /// Recurrent-state bytes one request holds in this layer, the SSM state at `ssm_bytes` per
+    /// element and the convolution state in BF16.
+    #[allow(clippy::cast_precision_loss)]
+    pub fn state_bytes(&self, ssm_bytes: f64) -> f64 {
+        self.ssm_state as f64 * ssm_bytes + self.conv_state as f64 * 2.0
     }
 
     /// Main-KV elements per token: everything except the indexer's keys.
@@ -177,6 +191,7 @@ fn attention_tensors(a: &Attention, h: u64, out: &mut Vec<Tensor>) -> (u64, u32,
             out_bias,
             qk_norm,
             sinks,
+            gate,
         } => {
             let (q, kv, d) = (u64::from(heads), u64::from(kv_heads), u64::from(head_dim));
             if sinks {
@@ -185,7 +200,8 @@ fn attention_tensors(a: &Attention, h: u64, out: &mut Vec<Tensor>) -> (u64, u32,
             }
             let qb = if qkv_bias { q * d } else { 0 };
             let kvb = if qkv_bias { 2 * kv * d } else { 0 };
-            out.push(t(TensorClass::AttnQkv, h * q * d + qb, Shard::Heads));
+            let gq = if gate { 2 * q } else { q };
+            out.push(t(TensorClass::AttnQkv, h * gq * d + qb, Shard::Heads));
             out.push(t(
                 TensorClass::AttnQkv,
                 h * 2 * kv * d + kvb,
@@ -250,7 +266,45 @@ fn attention_tensors(a: &Attention, h: u64, out: &mut Vec<Tensor>) -> (u64, u32,
                 2 * nh * (nope + rope + v),
             )
         }
+        Attention::GatedDeltaNet { .. } => gdn_tensors(a, h, out),
     }
+}
+
+/// Gated DeltaNet weights. Everything per head splits across TP (vLLM shards the projections,
+/// convolution and per-head vectors by heads); the gated norm over one head is replicated. No KV;
+/// the state shards by value heads like a KV cache by KV heads.
+fn gdn_tensors(a: &Attention, h: u64, out: &mut Vec<Tensor>) -> (u64, u32, u64, u64) {
+    let Attention::GatedDeltaNet {
+        key_heads,
+        value_heads,
+        key_head_dim,
+        value_head_dim,
+        conv_kernel,
+    } = *a
+    else {
+        return (0, 0, 0, 0);
+    };
+    let t = |class, params, shard| Tensor {
+        class,
+        params,
+        shard,
+        count: 1,
+    };
+    let (kh, vh) = (u64::from(key_heads), u64::from(value_heads));
+    let (kd, vd) = (u64::from(key_head_dim), u64::from(value_head_dim));
+    out.push(t(
+        TensorClass::AttnQkv,
+        h * (2 * kh * kd + 2 * vh * vd) + h * 2 * vh,
+        Shard::Heads,
+    ));
+    out.push(t(
+        TensorClass::Norm,
+        a.conv_channels() * u64::from(conv_kernel) + 2 * vh,
+        Shard::Heads,
+    ));
+    out.push(t(TensorClass::Norm, vd, Shard::Replicate));
+    out.push(t(TensorClass::AttnOut, vh * vd * h, Shard::Heads));
+    (0, value_heads, 0, 0)
 }
 
 fn ffn_tensors(f: &Ffn, h: u64, out: &mut Vec<Tensor>) -> Option<MoeShape> {
@@ -273,6 +327,7 @@ fn ffn_tensors(f: &Ffn, h: u64, out: &mut Vec<Tensor>) -> Option<MoeShape> {
             shared_intermediate,
             router_bias,
             expert_bias,
+            shared_gate,
         } => {
             let e = u64::from(experts);
             let i = u64::from(expert_intermediate);
@@ -294,6 +349,14 @@ fn ffn_tensors(f: &Ffn, h: u64, out: &mut Vec<Tensor>) -> Option<MoeShape> {
                 out.push(Tensor {
                     class: TensorClass::Norm,
                     params: e,
+                    shard: Shard::Replicate,
+                    count: 1,
+                });
+            }
+            if shared_gate {
+                out.push(Tensor {
+                    class: TensorClass::Router,
+                    params: h,
                     shard: Shard::Replicate,
                     count: 1,
                 });
@@ -327,8 +390,9 @@ impl Inventory {
                 let (kv, kv_heads, dec, pre) = attention_tensors(&g.attention, h, &mut tensors);
                 let ix = match g.attention {
                     Attention::Mla { indexer, .. } => indexer,
-                    Attention::Gqa { .. } => None,
+                    Attention::Gqa { .. } | Attention::GatedDeltaNet { .. } => None,
                 };
+                let (ssm_state, conv_state) = g.attention.state_elements();
                 let moe = ffn_tensors(&g.ffn, h, &mut tensors);
                 let norm = |params| Tensor {
                     class: TensorClass::Norm,
@@ -359,6 +423,9 @@ impl Inventory {
                     topk: ix.map(|x| x.topk),
                     index_kv: ix.map_or(0, |x| u64::from(x.head_dim)),
                     index_flops: ix.map_or(0, |x| x.flops_per_context_token()),
+                    ssm_state,
+                    conv_state,
+                    state_flops: g.attention.state_flops_per_token(),
                 };
                 match g.role {
                     LayerRole::Decoder => layers.push(layer),

@@ -33,6 +33,7 @@ class Formats:
     weight: str = "bf16"
     kv: str = "bf16"
     compute: str = "bf16"
+    state: str = "bf16"  # recurrent SSM state (linear attention)
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,13 @@ class ModelTotals:
     # Per layer with a sliding window, sparse top-k or chunk: (kv elements, indexer kv elements,
     # attention FLOPs, indexer FLOPs, window, top-k, chunk) with math.inf for "none". The totals
     # above count these layers at full context; the indexer FLOPs are not in them.
+    ssm_state: int = 0  # recurrent state per request, elements, summed over layers
+    conv_state: int = 0  # convolution state per request (BF16)
+    state_flops: int = 0  # recurrent FLOPs per token, summed over layers
+
+    def state_bytes(self, ssm_bytes: float) -> float:
+        """Recurrent-state bytes one request holds (stored once; read and written each step)."""
+        return self.ssm_state * ssm_bytes + self.conv_state * 2.0
 
     def kv_elements(self, context: float) -> float:
         """KV elements one request stores at ``context`` tokens (windows and chunks cap
@@ -89,7 +97,7 @@ def totals(model: ModelLayers) -> ModelTotals:
     h, v = model.hidden, model.vocab
     weights = v * h + (0 if model.tied else v * h) + h
     dense = v * h + h  # LM head is read every step; the embedding is a lookup
-    kv = active = attn = 0
+    kv = active = attn = ssm = conv = sflops = 0
     moe: list[tuple[int, int, int]] = []
     capped: list[tuple[int, int, int, int, float, float, float]] = []
     for layer in model.layers:
@@ -107,11 +115,14 @@ def totals(model: ModelLayers) -> ModelTotals:
                     active += n
         kv += layer.kv_elements_per_token
         attn += layer.attn_flops_decode
+        ssm, conv = ssm + layer.ssm_state, conv + layer.conv_state
+        sflops += layer.state_flops
         if layer.moe is not None:
             m = layer.moe
             active += m.top_k * m.params_per_expert
             moe.append((m.experts, m.top_k, m.params_per_expert))
-    return ModelTotals(weights, dense, kv, active + v * h, attn, tuple(moe), tuple(capped))
+    return ModelTotals(weights, dense, kv, active + v * h, attn, tuple(moe), tuple(capped),
+                       ssm, conv, sflops)  # fmt: skip
 
 
 def _touched_expert_params(t: ModelTotals, tokens: float, rho: float) -> float:
@@ -148,7 +159,8 @@ def throughput_bound(
     wb, kvb = fmt_bytes(fmts.weight), fmt_bytes(fmts.kv)
     cap = n * sum(float(x["capacity_bytes"]) for x in mv.tiers.values())
     weight_bytes = t.weight_params * wb
-    kv_req = t.kv_elements(context) * kvb
+    st = t.state_bytes(fmt_bytes(fmts.state))
+    kv_req = t.kv_elements(context) * kvb + st
     b_max = math.floor((cap - weight_bytes) / kv_req) if kv_req > 0 else 0
     if b_max < 1:
         return ThroughputBound(0, context, 0.0, "capacity")
@@ -156,9 +168,9 @@ def throughput_bound(
     read = (t.dense_read_params + _touched_expert_params(t, tokens, rho)) * wb
     if mv.cost_kind == "in_memory_compute":
         read = max(0.0, read - n * float(mv.tiers[mv.tier_order[0]]["capacity_bytes"]))
-    read += b_max * t.kv_read(context) * kvb
+    read += b_max * (t.kv_read(context) * kvb + 2.0 * st)
     bw = n * sum(float(p["read_bytes_per_s"]) for p in mv.paths.values())
-    flops = 2.0 * tokens * t.active_matmul_params + b_max * t.attn_flops(context)
+    flops = 2.0 * tokens * t.active_matmul_params + b_max * (t.attn_flops(context) + t.state_flops)
     t_read, t_comp = read / bw, flops / (n * mv.peak(fmts.compute))
     step = max(t_read, t_comp)
     return ThroughputBound(
@@ -199,11 +211,14 @@ def latency_bound(
     cap_dev = sum(float(mv.tiers[x]["capacity_bytes"]) for x in tiers)
     paths = {mv.tiers[x]["path"] for x in tiers}
     bw_dev = sum(float(mv.paths[p]["read_bytes_per_s"]) for p in paths)
-    kv = concurrency * t.kv_elements(context) * kvb
-    kv_read = concurrency * t.kv_read(context) * kvb
+    st = t.state_bytes(fmt_bytes(fmts.state))
+    kv = concurrency * (t.kv_elements(context) * kvb + st)
+    kv_read = concurrency * (t.kv_read(context) * kvb + 2.0 * st)
     tokens = concurrency * tokens_per_step
     read_w = (t.dense_read_params + _touched_expert_params(t, tokens, rho)) * wb
-    flops = 2.0 * tokens * t.active_matmul_params + concurrency * t.attn_flops(context)
+    flops = 2.0 * tokens * t.active_matmul_params + concurrency * (
+        t.attn_flops(context) + t.state_flops
+    )
     alpha = min(
         (float(lvl["hop_ns"]) * 1e-9 for lvl in machine["topology"] if lvl["devices"] > 1),
         default=0.0,

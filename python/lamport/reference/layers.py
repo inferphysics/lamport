@@ -21,7 +21,14 @@ from typing import Any, Literal
 
 import numpy as np
 
-from lamport.reference.model import MODEL_TYPE_ALIASES, _is_moe, text_config
+from lamport.reference.model import (
+    MODEL_TYPE_ALIASES,
+    _is_moe,
+    gdn_state,
+    is_linear,
+    mtp_layers,
+    text_config,
+)
 
 Shard = Literal["heads", "kv_heads", "intermediate", "replicate", "expert"]
 
@@ -63,6 +70,9 @@ class Layer:
     index_kv: int = 0  # indexer key elements per token (read in full; in kv_elements_per_token)
     index_flops: int = 0  # indexer scoring FLOPs per query token per cached token
     chunk: int | None = None  # chunked attention (Llama 4), tokens; never with window/topk
+    ssm_state: int = 0  # recurrent SSM state per request, elements (Gated DeltaNet)
+    conv_state: int = 0  # short-convolution state per request, elements (costed in BF16)
+    state_flops: int = 0  # recurrent FLOPs per token
 
 
 def eff_tokens(layer: Layer, ctx: Any) -> float:
@@ -94,11 +104,33 @@ def kv_read_elements(layer: Layer, ctx: Any) -> float:
     return read_tokens(layer, ctx) * main + float(np.sum(ctx)) * layer.index_kv
 
 
-def stored_tokens(layer: Layer, ranks: Sequence[Any], state: Any) -> float:
-    """KV tokens ``layer`` stores on the busiest DP rank: its requests' (windowed) contexts
-    plus the prefill in progress."""
-    prefill = eff_tokens(layer, [state.prefill_context + state.prefill_tokens])
-    return max(eff_tokens(layer, r) for r in ranks) + prefill
+def state_bytes(layer: Layer, ssm_bytes: float) -> float:
+    """Recurrent-state bytes one request holds in ``layer``: the SSM state at ``ssm_bytes`` per
+    element, the convolution state in BF16."""
+    return layer.ssm_state * ssm_bytes + layer.conv_state * 2.0
+
+
+def kv_read_bytes(
+    layer: Layer, ctx: Any, prefill_context: float | None, kvb: float, sb: float
+) -> float:
+    """KV and state bytes ``layer`` reads in a step (before the TP share) for requests at
+    ``ctx`` and, if given, the prefill chunk's cached context: the KV read, plus each request's
+    state read and written back."""
+    elems = kv_read_elements(layer, ctx)
+    n = len(ctx)
+    if prefill_context is not None:
+        elems += kv_read_elements(layer, [prefill_context])
+        n += 1
+    return elems * kvb + 2.0 * n * state_bytes(layer, sb)
+
+
+def stored_bytes(layer: Layer, ranks: Sequence[Any], state: Any, kvb: float, sb: float) -> float:
+    """KV and state bytes ``layer`` keeps on the busiest DP rank (before the TP share): its
+    requests' (windowed) KV and one state each, plus the prefill in progress."""
+    st, kv_tok = state_bytes(layer, sb), layer.kv_elements_per_token * kvb
+    busiest = max(eff_tokens(layer, r) * kv_tok + len(r) * st for r in ranks)
+    prefill = eff_tokens(layer, [state.prefill_context + state.prefill_tokens]) * kv_tok
+    return busiest + (st if state.prefill_tokens > 0 else 0.0) + prefill
 
 
 def prefill_pairs(layer: Layer, n: float, c0: float) -> float:
@@ -133,9 +165,22 @@ class ModelLayers:
     mtp_layers: tuple[Layer, ...]
 
 
-def _attention(c: dict[str, Any], mt: str) -> tuple[list[Tensor], int, int, int, int]:
+def _attention(
+    c: dict[str, Any], mt: str, linear: bool = False
+) -> tuple[list[Tensor], int, int, int, int]:
     h = c["hidden_size"]
     nh = c["num_attention_heads"]
+    if linear:  # Gated DeltaNet: per-head tensors split across TP; the state shards by v-heads
+        kh, vh = c["linear_num_key_heads"], c["linear_num_value_heads"]
+        kd, vd = c["linear_key_head_dim"], c["linear_value_head_dim"]
+        conv = (2 * kh * kd + vh * vd) * c["linear_conv_kernel_dim"]
+        gdn = [
+            Tensor("attn_qkv", h * (2 * kh * kd + 2 * vh * vd) + h * 2 * vh, "heads"),
+            Tensor("norm", conv + 2 * vh, "heads"),
+            Tensor("norm", vd, "replicate"),
+            Tensor("attn_out", vh * vd * h, "heads"),
+        ]
+        return gdn, 0, vh, 0, 0
     if mt.startswith("deepseek"):
         nope, rope, v = c["qk_nope_head_dim"], c["qk_rope_head_dim"], c["v_head_dim"]
         kvl = c["kv_lora_rank"]
@@ -165,14 +210,15 @@ def _attention(c: dict[str, Any], mt: str) -> tuple[list[Tensor], int, int, int,
     d = c.get("head_dim") or h // nh
     bias = c.get("attention_bias", False)
     qkv_bias = mt == "qwen2" or bias
+    gq = 2 * nh if mt == "qwen3_next" else nh  # gated attention: the query projection doubles
     t = [
-        Tensor("attn_qkv", h * nh * d + (nh * d if qkv_bias else 0), "heads"),
+        Tensor("attn_qkv", h * gq * d + (nh * d if qkv_bias else 0), "heads"),
         Tensor("attn_qkv", h * 2 * nkv * d + (2 * nkv * d if qkv_bias else 0), "kv_heads"),
         Tensor("attn_out", nh * d * h, "heads"),
     ]
     if bias and mt != "qwen2":
         t.append(Tensor("attn_out", h, "replicate"))
-    if mt in ("qwen3", "qwen3_moe"):  # Llama 4's QK norm has no weights
+    if mt in ("qwen3", "qwen3_moe", "qwen3_next"):  # Llama 4's QK norm has no weights
         t.append(Tensor("norm", 2 * d, "replicate"))
     if mt == "gpt_oss":
         t.insert(0, Tensor("norm", nh, "replicate"))  # attention sinks
@@ -190,7 +236,7 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[list[Tensor], Moe | Non
     elif mt == "llama4":
         e, ie = c["num_local_experts"], c["intermediate_size"]
         shared = ie
-    elif mt == "qwen3_moe":
+    elif mt in ("qwen3_moe", "qwen3_next"):
         e, ie = c["num_experts"], c["moe_intermediate_size"]
         shared = c.get("shared_expert_intermediate_size") or 0
     else:
@@ -201,6 +247,8 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[list[Tensor], Moe | Non
     if c.get("topk_method") == "noaux_tc" or mt == "gpt_oss":
         # Per-expert score bias: a vector, not a matmul (counted with norms for compute).
         t.append(Tensor("norm", e, "replicate"))
+    if mt == "qwen3_next" and shared:
+        t.append(Tensor("router", h, "replicate"))  # the shared expert's sigmoid gate
     if shared:
         t.append(Tensor("shared_expert", 3 * h * shared, "intermediate"))
     return t, Moe(e, c["num_experts_per_tok"], per, 3 * h * shared)
@@ -224,6 +272,8 @@ def spans(c: dict[str, Any], mt: str) -> list[tuple[int | None, int | None]]:
                 out.append((int(c["sliding_window"]), None))
             elif t == "chunked_attention":
                 out.append((None, int(c["attention_chunk_size"])))
+            elif t == "linear_attention" and mt == "qwen3_next":
+                out.append((None, None))
             else:
                 raise ValueError(f"unsupported layer type {t!r}")
         return out
@@ -258,16 +308,26 @@ def _layer(
     *,
     window: int | None = None,
     chunk: int | None = None,
+    linear: bool = False,
 ) -> Layer:
     h = c["hidden_size"]
-    at, kv, kvh, dec, pre = _attention(c, mt)
+    at, kv, kvh, dec, pre = _attention(c, mt, linear)
     ft, m = _ffn(c, mt, moe)
     extra = [Tensor("norm", 2 * h, "replicate")]
     if mtp:
         extra += [Tensor("norm", 3 * h, "replicate"), Tensor("mtp_proj", 2 * h * h, "replicate")]
     ix = _indexer(c)
     if ix is None:
-        return Layer(i, tuple(at + ft + extra), kv, kvh, dec, pre, m, mtp, window, chunk=chunk)
+        if not linear:
+            return Layer(i, tuple(at + ft + extra), kv, kvh, dec, pre, m, mtp, window, chunk=chunk)
+        ssm, conv = gdn_state(c)
+        channels = 2 * c["linear_num_key_heads"] * c["linear_key_head_dim"] + (
+            c["linear_num_value_heads"] * c["linear_value_head_dim"]
+        )
+        # Per state element: decay, delta-rule read-out and rank-1 update, output read-out.
+        flops = 7 * ssm + 2 * channels * c["linear_conv_kernel_dim"]
+        return Layer(i, tuple(at + ft + extra), kv, kvh, dec, pre, m, mtp, window, chunk=chunk,
+                     ssm_state=ssm, conv_state=conv, state_flops=flops)  # fmt: skip
     ih, idim, topk = ix
     return Layer(i, tuple(at + ft + extra), kv, kvh, dec, pre, m, mtp, window,
                  topk=topk, index_kv=idim, index_flops=2 * ih * (idim + 1))  # fmt: skip
@@ -280,12 +340,11 @@ def from_config(name: str, c: dict[str, Any]) -> ModelLayers:
     n = c["num_hidden_layers"]
     sp = spans(c, mt)
     layers = tuple(
-        _layer(c, mt, i, _is_moe(c, mt, i), False, window=sp[i][0], chunk=sp[i][1])
+        _layer(c, mt, i, _is_moe(c, mt, i), False, window=sp[i][0], chunk=sp[i][1],
+               linear=is_linear(c, mt, i))
         for i in range(n)
-    )
-    mtp = tuple(
-        _layer(c, mt, n + j, True, True) for j in range(c.get("num_nextn_predict_layers") or 0)
-    )
+    )  # fmt: skip
+    mtp = tuple(_layer(c, mt, n + j, True, True) for j in range(mtp_layers(c, mt)))
     return ModelLayers(
         name=name,
         hidden=c["hidden_size"],

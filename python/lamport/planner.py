@@ -30,6 +30,7 @@ def plan(
     kv_format: str = "bf16",
     compute_format: str | None = None,
     expert_format: str | None = None,
+    state_format: str | None = None,
     groups: Sequence[int] = (1,),
     mode: Mode = "hal",
     tpot_target_s: float | None = None,
@@ -63,6 +64,8 @@ def plan(
             "compute_format": compute_format}  # fmt: skip
     if expert_format is not None:
         base["expert_format"] = expert_format
+    if state_format is not None:
+        base["state_format"] = state_format
     workload_sha256 = None
     if workload is not None:
         if concurrency is not None or context is not None:

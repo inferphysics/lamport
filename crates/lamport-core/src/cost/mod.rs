@@ -82,6 +82,10 @@ pub struct Plan {
     pub expert_format: Option<NumFormat>,
     /// KV format.
     pub kv_format: NumFormat,
+    /// Recurrent SSM-state format of linear-attention layers (Gated DeltaNet); BF16 when absent,
+    /// vLLM's default (the model dtype). SGLang defaults to FP32; its launch sets the plan's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state_format: Option<NumFormat>,
     /// Activation format (collectives).
     pub act_format: NumFormat,
     /// Compute format; the weight format if the device lists it, else BF16.
@@ -106,6 +110,11 @@ impl Plan {
     pub fn experts_format(&self) -> NumFormat {
         self.expert_format.unwrap_or(self.weight_format)
     }
+
+    /// The recurrent SSM-state format.
+    pub fn states_format(&self) -> NumFormat {
+        self.state_format.unwrap_or(NumFormat::Bf16)
+    }
 }
 
 impl Default for Plan {
@@ -119,6 +128,7 @@ impl Default for Plan {
             weight_format: NumFormat::Bf16,
             expert_format: None,
             kv_format: NumFormat::Bf16,
+            state_format: None,
             act_format: NumFormat::Bf16,
             compute_format: None,
             placement: BTreeMap::new(),

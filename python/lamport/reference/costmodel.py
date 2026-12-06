@@ -25,11 +25,11 @@ from lamport.reference.layers import (
     Layer,
     ModelLayers,
     Tensor,
-    kv_read_elements,
+    kv_read_bytes,
     prefill_pairs,
     read_tokens,
     shard_factor,
-    stored_tokens,
+    stored_bytes,
 )
 
 FloatArray = npt.NDArray[np.float64]
@@ -84,6 +84,7 @@ class Plan:
     weight_format: str = "bf16"
     expert_format: str | None = None  # routed experts; the weight format when None
     kv_format: str = "bf16"
+    state_format: str | None = None  # recurrent SSM state (Gated DeltaNet); BF16 when None
     act_format: str = "bf16"
     compute_format: str | None = None
     placement: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
@@ -97,6 +98,10 @@ class Plan:
     def devices(self) -> int:
         return self.tp * self.dp * self.pp
 
+    @property
+    def states_format(self) -> str:
+        return self.state_format or "bf16"
+
     def to_json(self) -> str:
         """The plan in the Rust core's JSON form (``lamport_core::cost::Plan``)."""
         return json.dumps({
@@ -104,6 +109,7 @@ class Plan:
             "stage_layers": None if self.stage_layers is None else list(self.stage_layers),
             "weight_format": self.weight_format, "kv_format": self.kv_format,
             **({"expert_format": self.expert_format} if self.expert_format else {}),
+            **({"state_format": self.state_format} if self.state_format else {}),
             "act_format": self.act_format, "compute_format": self.compute_format,
             "placement": {k: dict(v) for k, v in self.placement.items()},
             "default_placement": None if self.default_placement is None
@@ -493,10 +499,10 @@ class CostModel:
             if bound and tier == compute_tier:
                 continue  # in-memory compute: resident weights have no read cost (§4)
             reads[tier] = reads.get(tier, 0.0) + sum(by_cls.values())
-        elems = kv_read_elements(layer, ctx) + (
-            kv_read_elements(layer, [state.prefill_context]) if prefill else 0.0
+        pre = float(state.prefill_context) if prefill else None
+        kv = kv_read_bytes(
+            layer, ctx, pre, fmt_bytes(plan.kv_format), fmt_bytes(plan.states_format)
         )
-        kv = elems * fmt_bytes(plan.kv_format)
         kv *= self._kv_share(layer, plan)
         for tier, f in self._fractions(plan, "kv", layer.index).items():
             reads[tier] = reads.get(tier, 0.0) + kv * f
@@ -612,6 +618,7 @@ class CostModel:
             n, c0 = prefill, state.prefill_context
             attn += prefill_pairs(layer, n, c0) * layer.attn_flops_prefill
             attn += (n * c0 + n * n / 2.0) * layer.index_flops
+        attn += (n_decode + prefill) * layer.state_flops
         attn /= plan.tp
         gemm = 2.0 * t_dev * mm_params + expert_flops
         dec = n_decode / max(t_dev, 1.0)
@@ -705,7 +712,7 @@ class CostModel:
             for t in mv.tier_order
         }
         ranks = self._rank_contexts(state, plan)
-        kvb = fmt_bytes(plan.kv_format)
+        kvb, sb = fmt_bytes(plan.kv_format), fmt_bytes(plan.states_format)
         emb = self.model.vocab * self.model.hidden * fmt_bytes(plan.weight_format) / plan.tp
         worst = {t: 0.0 for t in mv.tier_order}
         last = len(layers_by_stage) - 1
@@ -714,8 +721,7 @@ class CostModel:
             for layer in layers:
                 for tier, b in self._layer_weight_bytes(layer, plan).items():
                     used[tier] += b
-                kv = plan.groups_in_flight * stored_tokens(layer, ranks, state)
-                kv *= layer.kv_elements_per_token * kvb
+                kv = plan.groups_in_flight * stored_bytes(layer, ranks, state, kvb, sb)
                 kv *= self._kv_share(layer, plan)
                 for tier, f in self._fractions(plan, "kv", layer.index).items():
                     used[tier] += kv * f

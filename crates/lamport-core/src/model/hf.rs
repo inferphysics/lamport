@@ -8,6 +8,7 @@
 //! | dense GQA | `llama`, `mistral`, `qwen2`, `qwen3` |
 //! | MoE | `qwen3_moe`, `mixtral` |
 //! | MoE + chunked attention | `llama4` (its `text_config`), `llama4_text` |
+//! | Gated DeltaNet + gated attention + MoE + MTP | `qwen3_next` |
 //! | GQA + sinks + MoE | `gpt_oss` |
 //! | MLA + MoE + MTP | `deepseek_v2`, `deepseek_v3`, `kimi_k2` (DeepseekV3ForCausalLM) |
 
@@ -48,7 +49,7 @@ pub enum SpecError {
     },
 }
 
-const SUPPORTED: &str = "llama, mistral, qwen2, qwen3, qwen3_moe, mixtral, llama4, llama4_text, gpt_oss, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2";
+const SUPPORTED: &str = "llama, mistral, qwen2, qwen3, qwen3_moe, mixtral, llama4, llama4_text, qwen3_next, gpt_oss, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2";
 
 /// The subset of HF config fields the adapters read.
 #[derive(Debug, Default, Deserialize)]
@@ -103,6 +104,13 @@ struct HfConfig {
     interleave_moe_layer_step: Option<u32>,
     moe_layers: Option<Vec<u32>>,
     intermediate_size_mlp: Option<u32>,
+    // Qwen3-Next (Gated DeltaNet)
+    full_attention_interval: Option<u32>,
+    linear_num_key_heads: Option<u32>,
+    linear_num_value_heads: Option<u32>,
+    linear_key_head_dim: Option<u32>,
+    linear_value_head_dim: Option<u32>,
+    linear_conv_kernel_dim: Option<u32>,
 }
 
 /// A decoder layer's attention span: a sliding window or a chunk (never both), or neither.
@@ -173,6 +181,8 @@ fn spans(c: &HfConfig, mt: &str, n: u32) -> Result<Vec<Span>, SpecError> {
             .iter()
             .map(|t| match t.as_str() {
                 "full_attention" => Ok(Span::default()),
+                // Its own attention kind, chosen by the adapter; no window.
+                "linear_attention" if mt == "qwen3_next" => Ok(Span::default()),
                 "sliding_attention" => width().map(|w| win(Some(w))),
                 "chunked_attention" => chunk().map(|k| Span {
                     window: None,
@@ -300,6 +310,7 @@ impl Common {
             out_bias,
             qk_norm,
             sinks: false,
+            gate: false,
         }
     }
 }
@@ -361,6 +372,7 @@ fn moe_gqa(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool)
         shared_intermediate: c.shared_expert_intermediate_size.unwrap_or(0),
         router_bias: false,
         expert_bias: false,
+        shared_gate: false,
     };
     let step = c.decoder_sparse_step.unwrap_or(1).max(1);
     let mlp_only = c.mlp_only_layers.clone().unwrap_or_default();
@@ -374,26 +386,10 @@ fn moe_gqa(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool)
 
 /// gpt-oss: GQA with biases and per-head sinks; every layer MoE with biased experts and router.
 fn gpt_oss(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
-    let attention = match k.gqa(true, true, false) {
-        Attention::Gqa {
-            heads,
-            kv_heads,
-            head_dim,
-            qkv_bias,
-            out_bias,
-            qk_norm,
-            ..
-        } => Attention::Gqa {
-            heads,
-            kv_heads,
-            head_dim,
-            qkv_bias,
-            out_bias,
-            qk_norm,
-            sinks: true,
-        },
-        mla @ Attention::Mla { .. } => mla,
-    };
+    let mut attention = k.gqa(true, true, false);
+    if let Attention::Gqa { sinks, .. } = &mut attention {
+        *sinks = true;
+    }
     let experts = req(c.num_local_experts, "num_local_experts")?;
     let top_k = req(c.num_experts_per_tok, "num_experts_per_tok")?;
     if top_k > experts {
@@ -409,6 +405,7 @@ fn gpt_oss(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool
         shared_intermediate: 0,
         router_bias: true,
         expert_bias: true,
+        shared_gate: false,
     };
     let layers = (0..k.n_layers).map(|_| (attention, moe));
     Ok((group_layers(layers, LayerRole::Decoder, 0), false))
@@ -436,6 +433,7 @@ fn llama4(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool)
         shared_intermediate: inter,
         router_bias: false,
         expert_bias: false,
+        shared_gate: false,
     };
     let dense = Ffn::Dense {
         intermediate: req(c.intermediate_size_mlp, "intermediate_size_mlp")?,
@@ -456,6 +454,79 @@ fn llama4(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool)
         (attention, if is_moe { moe } else { dense })
     });
     Ok((group_layers(layers, LayerRole::Decoder, 0), false))
+}
+
+/// Qwen3-Next: Gated DeltaNet linear attention, with gated full attention (QK norm, output gate)
+/// on `layer_types`' `full_attention` layers or else every `full_attention_interval`-th layer;
+/// MoE layers as Qwen3-MoE plus a gated shared expert; MTP layers (`num_nextn_predict_layers`,
+/// default 1 as vLLM reads it; the checkpoint ships one), each a full-attention MoE layer.
+fn qwen3_next(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
+    let mut full = k.gqa(false, false, true);
+    if let Attention::Gqa { gate, .. } = &mut full {
+        *gate = true;
+    }
+    let (kh, vh) = (
+        req(c.linear_num_key_heads, "linear_num_key_heads")?,
+        req(c.linear_num_value_heads, "linear_num_value_heads")?,
+    );
+    if vh % kh != 0 {
+        return Err(SpecError::Field {
+            field: "linear_num_value_heads",
+            message: format!("{vh} is not a multiple of {kh} key heads"),
+        });
+    }
+    let linear = Attention::GatedDeltaNet {
+        key_heads: kh,
+        value_heads: vh,
+        key_head_dim: req(c.linear_key_head_dim, "linear_key_head_dim")?,
+        value_head_dim: req(c.linear_value_head_dim, "linear_value_head_dim")?,
+        conv_kernel: req(c.linear_conv_kernel_dim, "linear_conv_kernel_dim")?,
+    };
+    let is_full: Vec<bool> = if let Some(types) = &c.layer_types {
+        // Lengths and values are checked by `spans`.
+        types.iter().map(|t| t == "full_attention").collect()
+    } else {
+        let every = req(c.full_attention_interval, "full_attention_interval")?;
+        (0..k.n_layers).map(|i| (i + 1) % every == 0).collect()
+    };
+    let experts = req(c.num_experts, "num_experts")?;
+    let top_k = req(c.num_experts_per_tok, "num_experts_per_tok")?;
+    if top_k > experts {
+        return Err(SpecError::Field {
+            field: "num_experts_per_tok",
+            message: format!("{top_k} > {experts} experts"),
+        });
+    }
+    let shared = c.shared_expert_intermediate_size.unwrap_or(0);
+    let moe = Ffn::Moe {
+        experts,
+        top_k,
+        expert_intermediate: req(c.moe_intermediate_size, "moe_intermediate_size")?,
+        shared_intermediate: shared,
+        router_bias: false,
+        expert_bias: false,
+        shared_gate: shared > 0,
+    };
+    let step = c.decoder_sparse_step.unwrap_or(1).max(1);
+    let mlp_only = c.mlp_only_layers.clone().unwrap_or_default();
+    let mut layers = Vec::with_capacity(k.n_layers as usize);
+    for i in 0..k.n_layers {
+        let attention = if is_full.get(i as usize).copied().unwrap_or(false) {
+            full
+        } else {
+            linear
+        };
+        let is_moe = !mlp_only.contains(&i) && (i + 1) % step == 0;
+        layers.push((attention, if is_moe { moe } else { dense_ffn(c, false)? }));
+    }
+    let mut groups = group_layers(layers, LayerRole::Decoder, 0);
+    let mtp = c.num_nextn_predict_layers.unwrap_or(1);
+    groups.extend(group_layers(
+        (0..mtp).map(|_| (full, moe)),
+        LayerRole::Mtp,
+        k.n_layers,
+    ));
+    Ok((groups, false))
 }
 
 /// DeepSeek-V2/V3: MLA attention, dense first layers, MoE with shared experts, MTP layers.
@@ -486,6 +557,7 @@ fn mla_moe(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool)
         shared_intermediate: c.n_shared_experts.unwrap_or(0) * expert_intermediate,
         router_bias: c.topk_method.as_deref() == Some("noaux_tc"),
         expert_bias: false,
+        shared_gate: false,
     };
     let first_dense = c.first_k_dense_replace.unwrap_or(0);
     let freq = c.moe_layer_freq.unwrap_or(1).max(1);
@@ -539,6 +611,7 @@ impl ModelSpec {
             "llama" | "mistral" | "qwen2" | "qwen3" => dense_gqa,
             "qwen3_moe" | "mixtral" => moe_gqa,
             "llama4" => llama4,
+            "qwen3_next" => qwen3_next,
             "gpt_oss" => gpt_oss,
             "deepseek_v2" | "deepseek_v3" | "deepseek_v32" | "kimi_k2" => mla_moe,
             _ => return Err(SpecError::Unsupported(model_type)),

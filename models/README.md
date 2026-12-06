@@ -16,6 +16,7 @@ without network access. Each directory name is the model name used by Lamport.
 | `deepseek-v3.2` | `deepseek-ai/DeepSeek-V3.2` (`deepseek_v32`; DeepSeek Sparse Attention: V3 plus a lightning indexer) | `a7e62ac04ecb2c0a54d736dc46601c5606cf10a6` | 1,370,793,842,752 |
 | `llama-4-scout` | `unsloth/Llama-4-Scout-17B-16E-Instruct` (mirror of `meta-llama/Llama-4-Scout-17B-16E-Instruct`, gated; `llama4`, 16 experts, 8,192-token chunked attention on 3 of 4 layers) | `afd8e498c87bda51c7ea8ec68ea2f7c066e6340b` | 217,283,587,072 |
 | `llama-4-maverick` | `unsloth/Llama-4-Maverick-17B-128E-Instruct` (mirror of `meta-llama/Llama-4-Maverick-17B-128E-Instruct`, gated; 128 experts on alternate layers) | `86c5ecb6f2fbddf604c60120125fb202e09f2556` | 803,167,562,752 |
+| `qwen3-next-80b-a3b` | `Qwen/Qwen3-Next-80B-A3B-Instruct` (`qwen3_next`; Gated DeltaNet on 36 of 48 layers, gated attention on the rest, 512 experts, one MTP layer) | `9c7f2fbe84465e40164a94cc16cd30b6999b0cc7` | 162,649,725,440 |
 | `kimi-k2` | `moonshotai/Kimi-K2-Instruct` (`kimi_k2`, DeepseekV3ForCausalLM; 1.03T parameters) | `fd1984e2b7a3350dbf7305fe73a4ede25c14de50` | 1,029,173,256,720 |
 
 `total_size` is from each revision's `model.safetensors.index.json`. The tests in

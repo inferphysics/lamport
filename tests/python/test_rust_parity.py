@@ -17,7 +17,7 @@ from lamport.reference.costmodel import CostModel, Plan, State
 ROOT = Path(__file__).resolve().parents[2]
 MODELS = [
     "llama-3.1-8b", "llama-3.1-70b", "qwen3-30b-a3b", "deepseek-v3", "mistral-7b-v0.1",
-    "gpt-oss-20b", "deepseek-v3.2", "llama-4-scout",
+    "gpt-oss-20b", "deepseek-v3.2", "llama-4-scout", "qwen3-next-80b-a3b",
 ]  # fmt: skip
 MACHINES = sorted(p.stem for p in (ROOT / "machines").glob("*.yaml"))
 N_CASES = 150
@@ -27,6 +27,7 @@ EK = {
     "gpt-oss-20b": (32, 4),
     "deepseek-v3.2": (256, 8),
     "llama-4-scout": (16, 1),
+    "qwen3-next-80b-a3b": (512, 10),
 }
 
 
@@ -63,6 +64,8 @@ def _case(rng: np.random.Generator) -> dict[str, Any]:
         "default_placement": _fractions(rng, tiers),
         "placement": {"kv": _fractions(rng, tiers), "lm_head": _fractions(rng, tiers)},
     }  # fmt: skip
+    if rng.random() < 0.3:
+        plan["state_format"] = str(rng.choice(["bf16", "fp32"]))
     if moe:
         plan["placement"]["expert"] = _fractions(rng, tiers)
         if rng.random() < 0.3:
@@ -289,3 +292,41 @@ def test_chunked_attention_parity(tmp_path: Path, model: str, prefill_context: i
     ref, rust = _reference(c), _rust(c)
     assert not isinstance(ref, str) and not isinstance(rust, str), (ref, rust)
     _close(rust, ref, f"{model} {plan}")
+
+
+HYBRID = {
+    "model_type": "qwen3_next", "hidden_size": 1024, "vocab_size": 32000,
+    "num_hidden_layers": 8, "num_attention_heads": 8, "num_key_value_heads": 2,
+    "head_dim": 128, "intermediate_size": 2048, "num_experts": 16, "num_experts_per_tok": 2,
+    "moe_intermediate_size": 256, "shared_expert_intermediate_size": 256,
+    "decoder_sparse_step": 2, "full_attention_interval": 4, "linear_num_key_heads": 4,
+    "linear_num_value_heads": 8, "linear_key_head_dim": 64, "linear_value_head_dim": 64,
+    "linear_conv_kernel_dim": 4,
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("state_format", [None, "fp32"])
+@pytest.mark.parametrize("model", ["qwen3-next-80b-a3b", "hybrid"])
+def test_recurrent_state_parity(tmp_path: Path, model: str, state_format: str | None) -> None:
+    """Gated DeltaNet: per-request state read, written and stored with full-attention layers
+    mixed in, dense and MoE layers, a prefill in progress, MTP speculative decode, TP, PP and
+    DP splits, and the state format."""
+    if model == "hybrid":
+        cfg, path = HYBRID, tmp_path / "config.json"
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+    else:
+        path = ROOT / "models" / model / "config.json"
+        cfg = json.loads(path.read_text(encoding="utf-8"))
+    for split in ({"tp": 4, "dp": 2, "expert_parallel": True}, {"tp": 2, "pp": 4,
+                  "groups_in_flight": 2}, {"tp": 8}):  # fmt: skip
+        plan = {**split, "state_format": state_format} if state_format else split
+        c = {
+            "model": model, "machine": "h100x8-nvlink", "cfg": cfg, "plan": plan, "hal": False,
+            "config_path": str(path),
+            "state": {"contexts": [100.0, 3000.0, 20000.0, 40000.0, 900.0],
+                      "prefill_tokens": 2000, "prefill_context": 500, "spec_k": 1,
+                      "acceptance": [0.7]},
+        }  # fmt: skip
+        ref, rust = _reference(c), _rust(c)
+        assert not isinstance(ref, str) and not isinstance(rust, str), (ref, rust)
+        _close(rust, ref, f"{model} {plan}")

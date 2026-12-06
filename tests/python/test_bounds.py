@@ -44,6 +44,7 @@ def mach(name: str) -> dict[str, Any]:
         "gpt-oss-120b",
         "deepseek-v3.2",
         "llama-4-maverick",
+        "qwen3-next-80b-a3b",
     ],
 )
 def test_totals_match_rust_summary(name: str) -> None:
@@ -82,6 +83,9 @@ CASES = [
     ("deepseek-v3.2", "sn40l-16", [Plan(tp=16), Plan(tp=8, pp=2)]),
     # Chunked attention (8192): the 8192-token cases sit at a chunk boundary, the cheapest point.
     ("llama-4-scout", "h100x8-nvlink", [Plan(tp=8), Plan(tp=4, dp=2, expert_parallel=True)]),
+    # Gated DeltaNet: per-request recurrent state on 36 of 48 layers, in BF16 and FP32.
+    ("qwen3-next-80b-a3b", "h100x8-nvlink",
+     [Plan(tp=8), Plan(tp=4, dp=2, expert_parallel=True), Plan(tp=8, state_format="fp32")]),
 ]  # fmt: skip
 
 
@@ -95,7 +99,7 @@ def test_bounds_never_exceed_predictions(name: str, machine_name: str, plans: li
         r = cm.step(p, st)
         if not r.feasible:
             continue
-        fmts = Formats(p.weight_format, p.kv_format, p.compute_format or "bf16")
+        fmts = Formats(p.weight_format, p.kv_format, p.compute_format or "bf16", p.states_format)
         lb = latency_bound(m, mc, b, c, fmts=fmts)
         assert lb.seconds_per_token <= r.tpot, (plan, b, c)
         tb = throughput_bound(m, mc, c, fmts=fmts)

@@ -63,6 +63,25 @@ pub enum Attention {
         /// A learned attention-sink logit per head (gpt-oss).
         #[serde(default)]
         sinks: bool,
+        /// Gated attention output (Qwen3-Next): the query projection also produces a sigmoid
+        /// gate per query channel, doubling its width.
+        #[serde(default)]
+        gate: bool,
+    },
+    /// Gated DeltaNet linear attention (Qwen3-Next): no KV cache; each request keeps a fixed-size
+    /// recurrent state (`value_heads × key_head_dim × value_head_dim`) and a short-convolution
+    /// state, read and written every step whatever the context.
+    GatedDeltaNet {
+        /// Query/key heads (`linear_num_key_heads`).
+        key_heads: u32,
+        /// Value heads (`linear_num_value_heads`).
+        value_heads: u32,
+        /// Query/key head dimension.
+        key_head_dim: u32,
+        /// Value head dimension.
+        value_head_dim: u32,
+        /// Causal convolution kernel width (`linear_conv_kernel_dim`).
+        conv_kernel: u32,
     },
     /// Multi-head latent attention (DeepSeek-V2/V3).
     Mla {
@@ -137,6 +156,9 @@ pub enum Ffn {
         /// Each expert has biases on its gate/up and down projections (gpt-oss).
         #[serde(default)]
         expert_bias: bool,
+        /// A sigmoid gate (`hidden → 1`) scales the shared expert's output (Qwen3-Next).
+        #[serde(default)]
+        shared_gate: bool,
     },
 }
 
@@ -221,12 +243,14 @@ impl Attention {
                 out_bias,
                 qk_norm,
                 sinks,
+                gate,
             } => {
                 let (q, kv, d) = (u64::from(heads), u64::from(kv_heads), u64::from(head_dim));
                 if sinks {
                     add(out, TensorClass::Norm, q);
                 }
-                add(out, TensorClass::AttnQkv, hidden * (q + 2 * kv) * d);
+                let gq = if gate { 2 * q } else { q };
+                add(out, TensorClass::AttnQkv, hidden * (gq + 2 * kv) * d);
                 add(out, TensorClass::AttnOut, q * d * hidden);
                 if qkv_bias {
                     add(out, TensorClass::AttnQkv, (q + 2 * kv) * d);
@@ -276,6 +300,79 @@ impl Attention {
                 add(out, TensorClass::Norm, kvl);
                 add(out, TensorClass::AttnOut, h * v * hidden);
             }
+            Attention::GatedDeltaNet {
+                key_heads,
+                value_heads,
+                key_head_dim,
+                value_head_dim,
+                conv_kernel,
+            } => {
+                let (kh, vh) = (u64::from(key_heads), u64::from(value_heads));
+                let (kd, vd) = (u64::from(key_head_dim), u64::from(value_head_dim));
+                // in_proj_qkvz (q, k, v and the output gate z) and in_proj_ba (beta, alpha).
+                add(
+                    out,
+                    TensorClass::AttnQkv,
+                    hidden * (2 * kh * kd + 2 * vh * vd) + hidden * 2 * vh,
+                );
+                // Depthwise conv1d over q, k, v; A_log and dt_bias per value head; the gated
+                // output norm over one head.
+                add(
+                    out,
+                    TensorClass::Norm,
+                    self.conv_channels() * u64::from(conv_kernel) + 2 * vh + vd,
+                );
+                add(out, TensorClass::AttnOut, vh * vd * hidden);
+            }
+        }
+    }
+
+    /// Channels of a Gated DeltaNet layer's short convolution (q, k and v); 0 otherwise.
+    pub fn conv_channels(&self) -> u64 {
+        match *self {
+            Attention::GatedDeltaNet {
+                key_heads,
+                value_heads,
+                key_head_dim,
+                value_head_dim,
+                ..
+            } => {
+                2 * u64::from(key_heads) * u64::from(key_head_dim)
+                    + u64::from(value_heads) * u64::from(value_head_dim)
+            }
+            _ => 0,
+        }
+    }
+
+    /// Recurrent state one request keeps in this layer, in elements: `(ssm, conv)`. The SSM
+    /// state is `value_heads × key_head_dim × value_head_dim`; the convolution state the last
+    /// `conv_kernel − 1` inputs of each channel. `(0, 0)` for attention with a KV cache.
+    pub fn state_elements(&self) -> (u64, u64) {
+        match *self {
+            Attention::GatedDeltaNet {
+                value_heads,
+                key_head_dim,
+                value_head_dim,
+                conv_kernel,
+                ..
+            } => (
+                u64::from(value_heads) * u64::from(key_head_dim) * u64::from(value_head_dim),
+                self.conv_channels() * u64::from(conv_kernel.saturating_sub(1)),
+            ),
+            _ => (0, 0),
+        }
+    }
+
+    /// Recurrent FLOPs per token (Gated DeltaNet): per state element, decay (1), the delta
+    /// rule's `Sᵀk` read-out (2) and rank-1 update (2), and the output `Sᵀq` (2); plus the
+    /// depthwise convolution (`2 · channels · kernel`). Prefill is costed the same per token
+    /// (the chunked parallel form's intra-chunk terms are not modelled). 0 for attention.
+    pub fn state_flops_per_token(&self) -> u64 {
+        match *self {
+            Attention::GatedDeltaNet { conv_kernel, .. } => {
+                7 * self.state_elements().0 + 2 * self.conv_channels() * u64::from(conv_kernel)
+            }
+            _ => 0,
         }
     }
 
@@ -295,6 +392,7 @@ impl Attention {
                     + u64::from(qk_rope_head_dim)
                     + indexer.map_or(0, |ix| u64::from(ix.head_dim))
             }
+            Attention::GatedDeltaNet { .. } => 0,
         }
     }
 
@@ -328,6 +426,7 @@ impl Attention {
                     }
                 }
             }
+            Attention::GatedDeltaNet { .. } => 0,
         }
     }
 }
@@ -359,6 +458,7 @@ impl Ffn {
                 shared_intermediate,
                 router_bias,
                 expert_bias,
+                shared_gate,
                 ..
             } => {
                 let e = u64::from(experts);
@@ -373,7 +473,9 @@ impl Ffn {
                 add(
                     out,
                     TensorClass::Router,
-                    hidden * e + if router_bias { e } else { 0 },
+                    hidden * e
+                        + if router_bias { e } else { 0 }
+                        + if shared_gate { hidden } else { 0 },
                 );
             }
         }
@@ -392,11 +494,13 @@ impl Ffn {
                 experts,
                 top_k,
                 shared_intermediate,
+                shared_gate,
                 ..
             } => {
                 u64::from(top_k) * self.params_per_expert(hidden)
                     + 3 * hidden * u64::from(shared_intermediate)
                     + hidden * u64::from(experts)
+                    + if shared_gate { hidden } else { 0 }
             }
         }
     }
@@ -456,6 +560,13 @@ pub struct Summary {
     pub active_matmul_params: u64,
     /// KV-cache elements per token summed over the main model's layers.
     pub kv_elements_per_token: u64,
+    /// Recurrent SSM state per request summed over the main model's layers, elements (linear
+    /// attention; 0 without it).
+    #[serde(default)]
+    pub ssm_state_elements: u64,
+    /// Short-convolution state per request, likewise.
+    #[serde(default)]
+    pub conv_state_elements: u64,
     /// Main-model decoder layers.
     pub layers: u32,
 }
@@ -490,6 +601,7 @@ impl ModelSpec {
         let by_class = self.params_by_class();
         let mut active = u64::from(self.vocab) * h; // LM head (tied or not)
         let mut kv = 0;
+        let (mut ssm, mut conv) = (0, 0);
         let mut layers = 0;
         for g in self.decoder_groups() {
             let n = u64::from(g.len());
@@ -502,6 +614,8 @@ impl ModelSpec {
                 .sum();
             active += n * (attn_mm + g.ffn.active_params(h));
             kv += n * g.attention.kv_elements_per_token();
+            let (s, c) = g.attention.state_elements();
+            (ssm, conv) = (ssm + n * s, conv + n * c);
             layers += g.len();
         }
         let mtp_params = self
@@ -516,6 +630,8 @@ impl ModelSpec {
             params_by_class: by_class,
             active_matmul_params: active,
             kv_elements_per_token: kv,
+            ssm_state_elements: ssm,
+            conv_state_elements: conv,
             layers,
         }
     }

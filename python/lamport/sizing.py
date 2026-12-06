@@ -94,6 +94,7 @@ def size(
     kv_format: str = "bf16",
     compute_format: str | None = None,
     expert_format: str | None = None,
+    state_format: str | None = None,
     groups: Sequence[int] = (1,),
     mode: str = "hal",
 ) -> list[SizingRow]:
@@ -104,6 +105,8 @@ def size(
                                "compute_format": compute_format}  # fmt: skip
     if expert_format is not None:
         base["expert_format"] = expert_format
+    if state_format is not None:
+        base["state_format"] = state_format
     plan = json.dumps(base)
     state = json.dumps({"contexts": [float(context)] * concurrency})
     rows = []

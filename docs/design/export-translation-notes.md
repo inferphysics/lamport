@@ -63,6 +63,7 @@ Version 1, 2026-12-05. These notes show how `plan-export-v1` (`hal.md` §7) maps
 | Concurrency `B` | `--max-num-seqs` per DP rank | `--max-running-requests` per instance |
 | Weights BF16 / FP16 / FP8 | `--dtype bfloat16` / `float16` / `--quantization fp8` | same |
 | KV BF16 / FP8 | `--kv-cache-dtype bfloat16` / `fp8_e4m3` | same (SGLang has no bare `fp8`) |
+| Recurrent state BF16 / FP32 / FP16 (linear-attention models only) | `--mamba-ssm-cache-dtype bfloat16` / `float32` / `float16` (default `auto`: the model dtype, `vllm/config/cache.py`) | `--mamba-ssm-dtype` with the same values (default: the config's `mamba_ssm_dtype`, else FP32, `srt/configs/mamba_utils.py`); always set so the engine matches the plan |
 | Redundant experts `R` | `--enable-eplb --eplb-config '{"num_redundant_experts": R}'` | `--ep-num-redundant-experts R --enable-eplb` |
 | Weights outside HBM | `--cpu-offload-gb` (GiB per GPU, fullest stage) | `--cpu-offload-gb` (integer, rounded up) |
 

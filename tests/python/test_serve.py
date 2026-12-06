@@ -154,6 +154,7 @@ def test_unrealisable_plans_are_refused(tmp_path: Path, monkeypatch: pytest.Monk
         ("qwen3-30b-a3b", "h100x8-nvlink", {"workload": str(WORKLOAD),
                                             "redundant_per_rank": (0, 1, 2)}),  # EP, EPLB
         ("llama-4-scout", "h100x8-nvlink", {"workload": str(WORKLOAD)}),  # chunked attention
+        ("qwen3-next-80b-a3b", "h100x8-nvlink", {"workload": str(WORKLOAD)}),  # linear attention
     ],
 )  # fmt: skip
 def test_planner_output_passes_the_allow_list(
@@ -186,3 +187,30 @@ def test_expert_format_is_a_note_not_a_flag() -> None:
         assert launch["realisable"]
         assert any("routed experts in" in a for a in launch["approximations"])
         assert "--quantization" not in launch["args"]
+
+
+@pytest.mark.parametrize(("state_format", "value"), [(None, "bfloat16"), ("fp32", "float32")])
+def test_linear_attention_state_format_is_set_on_both_engines(
+    state_format: str | None, value: str
+) -> None:
+    """vLLM keeps Gated DeltaNet state in the model dtype and SGLang in FP32 by default: the
+    launch states the plan's format explicitly on both, and only for models that have it."""
+    flags = {"vllm": "--mamba-ssm-cache-dtype", "sglang": "--mamba-ssm-dtype"}
+    r = planner.plan(
+        ROOT / "models" / "qwen3-next-80b-a3b", ROOT / "machines" / "h100x8-nvlink.yaml",
+        concurrency=64, context=8192, mode="engine", engines=["vllm", "sglang"],
+        state_format=state_format,
+    )  # fmt: skip
+    assert r is not None
+    for launch in r["launch"].values():
+        serve.validate(launch)
+        assert launch["realisable"]
+        args = launch["args"]
+        assert args[args.index(flags[launch["engine"]]) + 1] == value
+    r = planner.plan(
+        ROOT / "models" / "llama-3.1-8b", ROOT / "machines" / "h100x8-nvlink.yaml",
+        concurrency=8, context=2048, mode="engine", engines=["vllm", "sglang"],
+    )  # fmt: skip
+    assert r is not None
+    for launch in r["launch"].values():
+        assert not set(flags.values()) & set(launch["args"])

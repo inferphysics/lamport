@@ -66,6 +66,7 @@ def _plan_checked(args: argparse.Namespace) -> int:
         devices=args.devices,
         weight_format=args.weights,
         expert_format=args.experts,
+        state_format=args.state,
         kv_format=args.kv,
         compute_format=args.compute,
         groups=[int(g) for g in args.groups.split(",")],
@@ -189,6 +190,7 @@ def _size(args: argparse.Namespace) -> int:
         context=args.context,
         weight_format=args.weights,
         expert_format=args.experts,
+        state_format=args.state,
         kv_format=args.kv,
         compute_format=args.compute,
         groups=[int(g) for g in args.groups.split(",")],
@@ -404,6 +406,8 @@ def _pd(args: argparse.Namespace) -> int:
     formats: dict[str, Any] = {"weight_format": args.weights, "kv_format": args.kv}
     if args.experts:
         formats["expert_format"] = args.experts
+    if args.state:
+        formats["state_format"] = args.state
     try:
         sizer = disagg.Sizer(
             args.model, args.machine, args.workload,
@@ -446,6 +450,9 @@ def _add_pd_parser(sub: Any) -> None:
     p.add_argument("--tpot-target-ms", type=float, help="TPOT target (or in the workload)")
     p.add_argument("--weights", default="bf16")
     p.add_argument("--experts", help="routed-expert weight format if different")
+    p.add_argument(
+        "--state", help="recurrent-state format of linear-attention layers (default bf16)"
+    )
     p.add_argument("--kv", default="bf16")
     p.add_argument("--chunk", type=int, default=8192, help="prefill-instance chunk, tokens")
     p.add_argument(
@@ -556,6 +563,9 @@ def _add_plan_parser(sub: Any) -> None:
     p.add_argument(
         "--experts", help="routed-expert weight format if different, e.g. mxfp4 for gpt-oss"
     )
+    p.add_argument(
+        "--state", help="recurrent-state format of linear-attention layers (default bf16)"
+    )
     p.add_argument("--kv", default="bf16", help="KV format")
     p.add_argument("--compute", help="compute format (default: weight format if supported)")
     p.add_argument("--groups", default="1", help="in-flight groups to consider, e.g. 1,2,4")
@@ -618,6 +628,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--context", type=float, required=True)
     p.add_argument("--weights", default="bf16")
     p.add_argument("--experts", help="routed-expert weight format if different")
+    p.add_argument(
+        "--state", help="recurrent-state format of linear-attention layers (default bf16)"
+    )
     p.add_argument("--kv", default="bf16")
     p.add_argument("--compute")
     p.add_argument("--groups", default="1")

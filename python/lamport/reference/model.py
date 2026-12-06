@@ -24,10 +24,35 @@ def text_config(c: dict[str, Any]) -> dict[str, Any]:
     return t
 
 
-def _attention(c: dict[str, Any], mt: str) -> tuple[Counter[str], int, int]:
+def is_linear(c: dict[str, Any], mt: str, i: int) -> bool:
+    """Qwen3-Next: decoder layer ``i`` is Gated DeltaNet (linear attention), not full attention."""
+    if mt != "qwen3_next":
+        return False
+    if c.get("layer_types") is not None:
+        return bool(c["layer_types"][i] == "linear_attention")
+    return bool((i + 1) % c["full_attention_interval"] != 0)
+
+
+def gdn_state(c: dict[str, Any]) -> tuple[int, int]:
+    """Gated DeltaNet state per request per layer, elements: (SSM state, convolution state)."""
+    conv = 2 * c["linear_num_key_heads"] * c["linear_key_head_dim"] + (
+        c["linear_num_value_heads"] * c["linear_value_head_dim"]
+    )
+    ssm = c["linear_num_value_heads"] * c["linear_key_head_dim"] * c["linear_value_head_dim"]
+    return ssm, conv * (c["linear_conv_kernel_dim"] - 1)
+
+
+def _attention(c: dict[str, Any], mt: str, linear: bool = False) -> tuple[Counter[str], int, int]:
     """(params per layer by class, KV elements per token, attention matmul params) for one layer."""
     h = c["hidden_size"]
     p: Counter[str] = Counter()
+    if linear:  # Gated DeltaNet: in_proj_qkvz, in_proj_ba, conv1d, A_log, dt_bias, norm, out_proj
+        kh, vh = c["linear_num_key_heads"], c["linear_num_value_heads"]
+        kd, vd = c["linear_key_head_dim"], c["linear_value_head_dim"]
+        p["attn_qkv"] += h * (2 * kh * kd + 2 * vh * vd) + h * 2 * vh
+        p["norm"] += (2 * kh * kd + vh * vd) * c["linear_conv_kernel_dim"] + 2 * vh + vd
+        p["attn_out"] += vh * vd * h
+        return p, 0, p["attn_qkv"] + p["attn_out"]
     if mt.startswith("deepseek"):
         nh = c["num_attention_heads"]
         nope, rope, v = c["qk_nope_head_dim"], c["qk_rope_head_dim"], c["v_head_dim"]
@@ -51,14 +76,15 @@ def _attention(c: dict[str, Any], mt: str) -> tuple[Counter[str], int, int]:
         nh = c["num_attention_heads"]
         nkv = c.get("num_key_value_heads") or nh
         d = c.get("head_dim") or h // nh
-        p["attn_qkv"] += h * (nh + 2 * nkv) * d
+        gq = 2 * nh if mt == "qwen3_next" else nh  # Qwen3-Next's query projection carries a gate
+        p["attn_qkv"] += h * (gq + 2 * nkv) * d
         p["attn_out"] += nh * d * h
         bias = c.get("attention_bias", False)
         if mt == "qwen2" or bias:
             p["attn_qkv"] += (nh + 2 * nkv) * d
         if bias and mt != "qwen2":
             p["attn_out"] += h
-        if mt in ("qwen3", "qwen3_moe"):
+        if mt in ("qwen3", "qwen3_moe", "qwen3_next"):
             p["norm"] += 2 * d
         if mt == "gpt_oss":
             p["norm"] += nh  # attention sinks, one logit per head
@@ -74,7 +100,7 @@ def _is_moe(c: dict[str, Any], mt: str, i: int) -> bool:
         if c.get("moe_layers") is not None:
             return i in c["moe_layers"]
         return (i + 1) % (c.get("interleave_moe_layer_step") or 1) == 0
-    if mt == "qwen3_moe":
+    if mt in ("qwen3_moe", "qwen3_next"):
         step = c.get("decoder_sparse_step") or 1
         return i not in (c.get("mlp_only_layers") or []) and (i + 1) % step == 0
     if mt.startswith("deepseek"):
@@ -98,20 +124,28 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[Counter[str], int]:
     elif mt == "llama4":  # one shared expert, as wide as a routed one
         e, ie = c["num_local_experts"], c["intermediate_size"]
         shared = ie
-    elif mt == "qwen3_moe":
+    elif mt in ("qwen3_moe", "qwen3_next"):
         e, ie = c["num_experts"], c["moe_intermediate_size"]
         shared = c.get("shared_expert_intermediate_size") or 0
     else:
         e, ie = c["n_routed_experts"], c["moe_intermediate_size"]
         shared = (c.get("n_shared_experts") or 0) * ie
     k = c["num_experts_per_tok"]
+    shared_gate = h if mt == "qwen3_next" and shared else 0  # sigmoid gate on the shared expert
     expert_bias = (2 * ie + h) if mt == "gpt_oss" else 0  # gate/up and down biases
     p["expert"] += e * (3 * h * ie + expert_bias)
     p["shared_expert"] += 3 * h * shared
     router_bias = c.get("topk_method") == "noaux_tc" or mt == "gpt_oss"
-    p["router"] += h * e + (e if router_bias else 0)
-    active = k * (3 * h * ie + expert_bias) + 3 * h * shared + h * e
+    p["router"] += h * e + (e if router_bias else 0) + shared_gate
+    active = k * (3 * h * ie + expert_bias) + 3 * h * shared + h * e + shared_gate
     return p, active
+
+
+def mtp_layers(c: dict[str, Any], mt: str) -> int:
+    """MTP layers: ``num_nextn_predict_layers``; Qwen3-Next ships one without the field (vLLM's
+    default)."""
+    n = c.get("num_nextn_predict_layers")
+    return int(n) if n is not None else (1 if mt == "qwen3_next" else 0)
 
 
 def summary(c: dict[str, Any]) -> dict[str, Any]:
@@ -123,15 +157,19 @@ def summary(c: dict[str, Any]) -> dict[str, Any]:
     total: Counter[str] = Counter({"embedding": v * h, "norm": h})
     if not tied:
         total["lm_head"] += v * h
-    active, kv = v * h, 0
+    active, kv, ssm, conv = v * h, 0, 0, 0
     for i in range(n):
-        ap, kvl, amm = _attention(c, mt)
+        linear = is_linear(c, mt, i)
+        ap, kvl, amm = _attention(c, mt, linear)
         fp, fa = _ffn(c, mt, _is_moe(c, mt, i))
         total += ap + fp + Counter({"norm": 2 * h})
         active += amm + fa
         kv += kvl
+        if linear:
+            s, cv = gdn_state(c)
+            ssm, conv = ssm + s, conv + cv
     mtp = 0
-    for _ in range(c.get("num_nextn_predict_layers") or 0):
+    for _ in range(mtp_layers(c, mt)):
         ap, _, _ = _attention(c, mt)
         fp, _ = _ffn(c, mt, True)
         mtp += sum(ap.values()) + sum(fp.values()) + 5 * h + 2 * h * h
@@ -141,5 +179,7 @@ def summary(c: dict[str, Any]) -> dict[str, Any]:
         "params_by_class": {k: val for k, val in total.items() if val},
         "active_matmul_params": active,
         "kv_elements_per_token": kv,
+        "ssm_state_elements": ssm,
+        "conv_state_elements": conv,
         "layers": n,
     }

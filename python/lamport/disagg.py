@@ -17,9 +17,9 @@ Everything is costed with Lamport's own model; the queueing is analytic, not sim
   split evenly over prefill instances, each an M/G/1 queue: mean TTFT
   ``= E[S] + rho·E[S²] / (2·E[S]·(1 - rho)) + KV transfer``. The largest utilisation ``rho`` meeting
   the TTFT target follows in closed form.
-* **KV transfer**: the prompt's KV crosses from the prefill to the decode instance over the
-  slowest link that spans the machine, in parallel over ``min(p, d)`` devices; not overlapped
-  with prefill (conservative).
+* **KV transfer**: the prompt's KV (and a linear-attention model's recurrent state) crosses
+  from the prefill to the decode instance over the slowest link that spans the machine, in
+  parallel over ``min(p, d)`` devices; not overlapped with prefill (conservative).
 * **Colocated** (``d`` devices, ``N/d`` instances, batch ``b`` as above), queued the same way:
   chunked prefill is a server whose service time ``S_c(L)`` is the sum of the mixed steps that
   carry the prompt in chunks of the engine's token budget beside the ``b`` decodes. At prefill
@@ -174,8 +174,14 @@ class Sizer:
         self.m = machine.load(machine_path).data
         self.n = int(self.m["device_count"])
         _, summary = _core.model_spec(str(planner._config_path(model)))
-        kvb = {"bf16": 2.0, "fp16": 2.0, "fp8": 1.0}.get(self.base.get("kv_format", "bf16"), 2.0)
-        self.kv_bytes_per_token = float(json.loads(summary)["kv_elements_per_token"]) * kvb
+        size = {"bf16": 2.0, "fp16": 2.0, "fp8": 1.0, "fp32": 4.0}
+        kvb = size.get(self.base.get("kv_format", "bf16"), 2.0)
+        sb = size.get(self.base.get("state_format") or "bf16", 2.0)
+        s = json.loads(summary)
+        self.kv_bytes_per_token = float(s["kv_elements_per_token"]) * kvb
+        # Linear-attention models also hand over each request's recurrent state (SSM state in
+        # the plan's state format, convolution state in BF16).
+        self.state_bytes = float(s["ssm_state_elements"]) * sb + float(s["conv_state_elements"]) * 2
         self._decode: dict[tuple[int, int], tuple[dict[str, Any], dict[str, Any]] | None] = {}
         self._prefill: dict[int, tuple[dict[str, Any], dict[str, Any]] | None] = {}
 
@@ -244,8 +250,8 @@ class Sizer:
         es, es2 = sum(s) / len(s), sum(x * x for x in s) / len(s)
         if not math.isfinite(es):
             return None
-        xfer = (
-            self.len.prompt_mean * self.kv_bytes_per_token / (min(p, d) * self._link_bytes_per_s())
+        xfer = (self.len.prompt_mean * self.kv_bytes_per_token + self.state_bytes) / (
+            min(p, d) * self._link_bytes_per_s()
         )
         slack = self.ttft - es - (xfer if math.isfinite(xfer) else 0.0)
         if slack <= 0:
@@ -536,8 +542,11 @@ def _instances(sizer: Sizer, lay: Layout) -> tuple[list[Any], Callable[[int], fl
     insts += [simulate.Instance("decode", json.dumps(d_plan[1]), dec.batch, 0)
               for _ in range(lay.instances["decode"])]  # fmt: skip
     bw = min(pre.devices, dec.devices) * sizer._link_bytes_per_s()
-    per_token = sizer.kv_bytes_per_token
-    return insts, lambda prompt: prompt * per_token / bw if math.isfinite(bw) else 0.0
+    per_token, per_request = sizer.kv_bytes_per_token, sizer.state_bytes
+    return (
+        insts,
+        lambda prompt: (prompt * per_token + per_request) / bw if math.isfinite(bw) else 0.0,
+    )
 
 
 def simulate_layout(

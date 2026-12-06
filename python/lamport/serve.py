@@ -70,6 +70,7 @@ def _eplb_config(v: str) -> bool:
 _DTYPE = _choice("bfloat16", "float16")
 _KV = _choice("bfloat16", "float16", "fp8_e4m3", "nvfp4")
 _QUANT = _choice("fp8")
+_SSM = _choice("bfloat16", "float32", "float16")
 
 # Flag -> value check (None = boolean flag without a value). Exactly the flags `engine.rs` emits.
 ALLOWED_FLAGS: dict[str, dict[str, Check | None]] = {
@@ -87,6 +88,7 @@ ALLOWED_FLAGS: dict[str, dict[str, Check | None]] = {
         "--dtype": _DTYPE,
         "--quantization": _QUANT,
         "--kv-cache-dtype": _KV,
+        "--mamba-ssm-cache-dtype": _SSM,
         "--cpu-offload-gb": _float,
     },
     "sglang": {
@@ -106,6 +108,7 @@ ALLOWED_FLAGS: dict[str, dict[str, Check | None]] = {
         "--dtype": _DTYPE,
         "--quantization": _QUANT,
         "--kv-cache-dtype": _KV,
+        "--mamba-ssm-dtype": _SSM,
         "--cpu-offload-gb": _int(0),
     },
 }

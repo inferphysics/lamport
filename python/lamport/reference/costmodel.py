@@ -142,6 +142,7 @@ class State:
     contexts: FloatArray
     prefill_tokens: int = 0
     prefill_context: int = 0
+    prefill_images: float = 0.0  # images the vision encoder processes in this step
     spec_k: int = 0
     acceptance: tuple[float, ...] = ()
     expert_popularity: FloatArray | None = None
@@ -157,6 +158,7 @@ class State:
             "contexts": [float(x) for x in self.contexts],
             "prefill_tokens": int(self.prefill_tokens),
             "prefill_context": int(self.prefill_context),
+            "prefill_images": float(self.prefill_images),
             "spec_k": int(self.spec_k),
             "acceptance": [float(a) for a in self.acceptance],
             "expert_popularity": None if pop is None else [float(x) for x in pop],
@@ -365,6 +367,7 @@ class StepResult:
     realisable_engine: bool  # False if the plan uses HAL-only features (cold-expert tiering)
     notes: list[str] = field(default_factory=list)
     padding_waste: float = 0.0
+    t_encoder: float = 0.0  # vision encoder time, in stage_times[0]
 
 
 # --------------------------------------------------------------------------------------------
@@ -729,11 +732,37 @@ class CostModel:
                 ["lm_head"] if s == last and not (self.model.tied and plan.pp == 1) else []
             )
             for cls in heads:
+                b = emb + (self.vision_bytes(plan) if cls == "embedding" else 0.0)
                 for tier, f in self._fractions(plan, cls).items():
-                    used[tier] += emb * f
+                    used[tier] += b * f
             for tier, b in used.items():
                 worst[tier] = max(worst[tier], b)
         return worst, limit
+
+    def vision_bytes(self, plan: Plan) -> float:
+        """Vision encoder and projector bytes per device, stored with the embedding: BF16,
+        matmuls split by tensor parallelism, the rest replicated."""
+        if self.model.vision is None:
+            return 0.0
+        mm, rest, _ = self.model.vision
+        return (mm / plan.tp + rest) * 2.0
+
+    def _encoder_time(self, plan: Plan, state: State) -> float:
+        """Encoding ``state.prefill_images`` images on the first stage: compute at the plan's
+        prefill peak, or one read of the encoder from the embedding's tiers."""
+        if state.prefill_images < 0 or not math.isfinite(state.prefill_images):
+            raise ValueError("prefill_images must be >= 0")
+        if self.model.vision is None or state.prefill_images == 0:
+            return 0.0
+        comp = (state.prefill_images * self.model.vision[2] / plan.tp) / (
+            self.mv.peak(self._compute_format(plan))
+            * float(self.mv.compute["efficiency"]["prefill"])
+        )
+        b = self.vision_bytes(plan)
+        read = sum(
+            b * f / self.mv.tier_bw(t) for t, f in self._fractions(plan, "embedding").items()
+        )
+        return max(comp, read)
 
     # ---- step -----------------------------------------------------------------------------
 
@@ -841,6 +870,8 @@ class CostModel:
             per_pass += self._head_time(plan, draft_state)
             t_draft = state.spec_k * per_pass
             stage_times[-1] += t_draft
+        t_encoder = self._encoder_time(plan, state)
+        stage_times[0] += t_encoder
 
         # Pipeline (§5).
         g = plan.groups_in_flight
@@ -881,6 +912,7 @@ class CostModel:
             capacity_limit=limit,
             realisable_engine=engine_ok,
             notes=notes,
+            t_encoder=t_encoder,
         )
 
 

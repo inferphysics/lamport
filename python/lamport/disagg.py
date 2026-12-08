@@ -82,14 +82,20 @@ def prefill_time(
     prompt: float,
     chunk: int,
     state: dict[str, Any] | None = None,
+    *,
+    images: float = 0.0,
 ) -> tuple[float, int]:
     """Seconds and steps to prefill ``prompt`` tokens in chunks of ``chunk`` beside the decodes
-    of ``state`` (one token of context alone if ``None``)."""
+    of ``state`` (one token of context alone if ``None``); ``images`` are encoded with the first
+    chunk (vision-language models)."""
     base = state or {"contexts": [1.0]}
     t, steps, done, total = 0.0, 0, 0, max(1, round(prompt))
     while done < total:
         n = min(chunk, total - done)
-        t += _step(cm, plan, {**base, "prefill_tokens": n, "prefill_context": done})
+        st = {**base, "prefill_tokens": n, "prefill_context": done}
+        if done == 0 and images:
+            st["prefill_images"] = images
+        t += _step(cm, plan, st)
         steps += 1
         done += n
     return t, steps
@@ -157,6 +163,7 @@ class Sizer:
         )
         ws = json.loads(self.cm.workload_state(str(workload)))
         self.state: dict[str, Any] = ws["state"]
+        self.images = float(ws.get("images_per_request", 0.0))
         text, _ = _core.load_workload(str(workload))
         w = json.loads(text)
         ttft = ttft_target_s or (w["ttft_target_ms"] / 1e3 if w.get("ttft_target_ms") else None)
@@ -246,7 +253,8 @@ class Sizer:
         if got is None:
             return None
         r, plan = got
-        s = [prefill_time(self.cm, plan, x, self.chunk)[0] for x in self.len.prompts]
+        s = [prefill_time(self.cm, plan, x, self.chunk, images=self.images)[0]
+             for x in self.len.prompts]  # fmt: skip
         es, es2 = sum(s) / len(s), sum(x * x for x in s) / len(s)
         if not math.isfinite(es):
             return None
@@ -279,7 +287,8 @@ class Sizer:
             st_b = self.batch_state(b)
             t_dec = _step(self.cm, plan, st_b)
             room = max(1, self.budget - b)
-            runs = [prefill_time(self.cm, plan, x, room, st_b) for x in self.len.prompts]
+            runs = [prefill_time(self.cm, plan, x, room, st_b, images=self.images)
+                    for x in self.len.prompts]  # fmt: skip
             s_c = [t for t, _ in runs]
             es, es2 = sum(s_c) / len(s_c), sum(x * x for x in s_c) / len(s_c)
             t_mix = sum(s_c) / sum(n for _, n in runs)
@@ -562,7 +571,8 @@ def simulate_layout(
     def run(rate: float) -> simulate.SimResult:
         insts, xfer = _instances(sizer, lay)
         reqs = simulate.arrivals(str(sizer.workload), rate, requests, seed=seed,
-                                 max_model_len=sizer.max_model_len)  # fmt: skip
+                                 max_model_len=sizer.max_model_len,
+                                 images=sizer.images)  # fmt: skip
         return simulate.simulate(step_time, insts, reqs, transfer_s=xfer,
                                  ttft_target_s=sizer.ttft, tpot_target_s=sizer.tpot)  # fmt: skip
 

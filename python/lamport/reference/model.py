@@ -34,6 +34,33 @@ def text_config(c: dict[str, Any]) -> dict[str, Any]:
     return t
 
 
+def vision(c: dict[str, Any]) -> tuple[int, int, float] | None:
+    """Gemma 3's SigLIP vision tower and projector, tensor by tensor from the checkpoint layout:
+    ``(matmul elements, other elements, FLOPs per image)``; ``None`` without a vision tower."""
+    if c.get("model_type") != "gemma3":
+        return None
+    v, h = c["vision_config"], c["text_config"]["hidden_size"]
+    d, inter, n = v["hidden_size"], v["intermediate_size"], v["num_hidden_layers"]
+    p, ch = v["patch_size"], v.get("num_channels", 3)
+    patches = (v["image_size"] // p) ** 2
+    layer_mm = {"q_proj": d * d, "k_proj": d * d, "v_proj": d * d, "out_proj": d * d,
+                "fc1": d * inter, "fc2": inter * d}  # fmt: skip
+    layer_vec = {"layer_norm1": 2 * d, "layer_norm2": 2 * d,
+                 "q_proj.bias": d, "k_proj.bias": d, "v_proj.bias": d, "out_proj.bias": d,
+                 "fc1.bias": inter, "fc2.bias": d}  # fmt: skip
+    other = {"patch_embedding": d * ch * p * p + d, "position_embedding": patches * d,
+             "post_layernorm": 2 * d, "mm_input_projection_weight": d * h,
+             "mm_soft_emb_norm": d}  # fmt: skip
+    matmul = n * sum(layer_mm.values())
+    rest = n * sum(layer_vec.values()) + sum(other.values())
+    # Conv over every patch; per layer the matmuls over every patch and full attention
+    # (scores and weighted sum, 2*T*T*d each); then the projection of the pooled tokens.
+    flops = (2 * patches * d * ch * p * p
+             + n * (2 * patches * sum(layer_mm.values()) + 4 * patches * patches * d)
+             + 2 * c["mm_tokens_per_image"] * d * h)  # fmt: skip
+    return matmul, rest, float(flops)
+
+
 def is_linear(c: dict[str, Any], mt: str, i: int) -> bool:
     """Qwen3-Next: decoder layer ``i`` is Gated DeltaNet (linear attention), not full attention."""
     if mt != "qwen3_next":
@@ -160,7 +187,7 @@ def mtp_layers(c: dict[str, Any], mt: str) -> int:
 
 def summary(c: dict[str, Any]) -> dict[str, Any]:
     """Parameter and KV summary in the same shape as the Rust ``Summary``."""
-    c = text_config(c)
+    raw, c = c, text_config(c)
     mt = MODEL_TYPE_ALIASES.get(c["model_type"], c["model_type"])
     h, v, n = c["hidden_size"], c["vocab_size"], c["num_hidden_layers"]
     tied = c.get("tie_word_embeddings", mt in TIED_BY_DEFAULT)
@@ -183,6 +210,7 @@ def summary(c: dict[str, Any]) -> dict[str, Any]:
         ap, _, _ = _attention(c, mt)
         fp, _ = _ffn(c, mt, True)
         mtp += sum(ap.values()) + sum(fp.values()) + 5 * h + 2 * h * h
+    v = vision(raw)
     return {
         "total_params": sum(total.values()),
         "mtp_params": mtp,
@@ -192,4 +220,5 @@ def summary(c: dict[str, Any]) -> dict[str, Any]:
         "ssm_state_elements": ssm,
         "conv_state_elements": conv,
         "layers": n,
+        "vision_params": 0 if v is None else v[0] + v[1],
     }

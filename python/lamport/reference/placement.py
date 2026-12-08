@@ -151,6 +151,7 @@ class _Milp:
         tokens, _ = cm._tokens(state, plan)
         self.max_tokens = max(tokens)
         self.head_bytes = cm.model.vocab * cm.model.hidden * fmt_bytes(plan.weight_format) / plan.tp
+        self.emb_bytes = self.head_bytes + cm.vision_bytes(plan)  # + the vision encoder
 
     def x(self, li: int, c: int, t: int) -> int:
         return (li * self.nc + c) * self.nt + t
@@ -284,7 +285,7 @@ class _Milp:
                 if s == last:
                     row[self.h0 + t] = self.head_bytes / limit
                 if s == 0 and not tied_shared:
-                    row[self.e0 + t] = self.head_bytes / limit
+                    row[self.e0 + t] = self.emb_bytes / limit
                 # Margin for the sliver removal in decode().
                 self.add(row, -np.inf, 1 - 1e-6)
 

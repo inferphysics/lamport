@@ -67,12 +67,14 @@ def plan(
     if state_format is not None:
         base["state_format"] = state_format
     workload_sha256 = None
+    images = 0.0
     if workload is not None:
         if concurrency is not None or context is not None:
             raise ValueError("give a workload file or concurrency and context, not both")
         ws = json.loads(cm.workload_state(str(workload)))
         state = ws["state"]
         workload_sha256 = ws["sha256"]
+        images = float(ws.get("images_per_request", 0.0))
         if tpot_target_s is None:
             tpot_target_s = ws["tpot_target_s"]
     elif concurrency is None or context is None:
@@ -85,6 +87,7 @@ def plan(
         engines=engines, max_model_len=max_model_len,
         usd_per_device_hour=usd_per_device_hour, workload_sha256=workload_sha256,
         redundant_per_rank=redundant_per_rank, uneven_stages=uneven_stages,
+        images_per_request=images,
     )  # fmt: skip
     if result is not None and workload is not None and simulate_requests > 0:
         from lamport import simulate  # noqa: PLC0415
@@ -95,6 +98,7 @@ def plan(
                 concurrency=len(state["contexts"]),
                 tpot_s=float(result["ir"]["prediction"]["tpot_s"]),
                 requests=simulate_requests, max_model_len=max_model_len,
+                images_per_request=images,
             )  # fmt: skip
         except ValueError as e:
             result["load"] = {"error": str(e)}
@@ -118,6 +122,7 @@ def search_state(
     redundant_per_rank: Sequence[int] = (0,),
     uneven_stages: bool = True,
     launch_options: dict[str, Any] | None = None,
+    images_per_request: float = 0.0,
 ) -> dict[str, Any] | None:
     """The best plan on ``n`` devices for an explicit cost-model ``state`` (e.g. a prefill
     chunk); ``cm`` is a ``_core.CostModel``. Same result shape as :func:`plan`, plus ``plan``
@@ -137,6 +142,7 @@ def search_state(
         list(redundant_per_rank),
         uneven_stages,
         None if launch_options is None else json.dumps(launch_options),
+        images_per_request,
     )
     if out is None:
         return None

@@ -82,6 +82,8 @@ def _case(rng: np.random.Generator) -> dict[str, Any]:
     if rng.random() < 0.3:
         state["prefill_tokens"] = int(rng.integers(1, 4096))
         state["prefill_context"] = int(rng.integers(0, 32768))
+    if "vision_config" in cfg and rng.random() < 0.6:
+        state["prefill_images"] = float(rng.integers(1, 5))
     if model == "deepseek-v3" and rng.random() < 0.5:
         state["spec_k"] = 1
         state["acceptance"] = [float(rng.uniform(0.5, 0.95))]
@@ -115,7 +117,7 @@ def _reference(c: dict[str, Any]) -> dict[str, Any] | str:
         return f"error: {e}"
     return {
         "feasible": r.feasible, "realisable_engine": r.realisable_engine, "cycle": r.cycle,
-        "tpot": r.tpot, "throughput": r.throughput, "t_draft": r.t_draft,
+        "tpot": r.tpot, "throughput": r.throughput, "t_draft": r.t_draft, "t_encoder": r.t_encoder,
         "stage_times": r.stage_times, "capacity_used": r.capacity_used,
         "layers": [(lc.t_read, lc.t_comp, lc.t_sync, lc.t_cold, lc.t_layer, lc.bottleneck)
                    for lc in r.layers],
@@ -331,3 +333,23 @@ def test_recurrent_state_parity(tmp_path: Path, model: str, state_format: str | 
         ref, rust = _reference(c), _rust(c)
         assert not isinstance(ref, str) and not isinstance(rust, str), (ref, rust)
         _close(rust, ref, f"{model} {plan}")
+
+
+@pytest.mark.parametrize("images", [0.0, 1.0, 3.0])
+@pytest.mark.parametrize("machine", ["h100x8-nvlink", "corsair-2card-bridged"])
+def test_vision_encoder_parity(images: float, machine: str) -> None:
+    """Gemma 3 4B: encoder weights counted with the embedding, encoder time on the first stage."""
+    cfg = json.loads((ROOT / "models" / "gemma-3-4b" / "config.json").read_text(encoding="utf-8"))
+    tiers = [
+        t["name"]
+        for t in ref_machine.load(ROOT / "machines" / f"{machine}.yaml")["device"]["tiers"]
+    ]
+    c = {"model": "gemma-3-4b", "machine": machine, "cfg": cfg, "hal": True,
+         "plan": {"tp": 2, "dp": 1, "pp": 2, "weight_format": "bf16", "kv_format": "bf16",
+                  "default_placement": {tiers[-1]: 1.0}},
+         "state": {"contexts": [4096.0] * 4, "prefill_tokens": 2048, "prefill_context": 0,
+                   "prefill_images": images}}  # fmt: skip
+    ref, rust = _reference(c), _rust(c)
+    assert isinstance(ref, dict) and isinstance(rust, dict), (ref, rust)
+    _close(rust, ref, "step")
+    assert (ref["t_encoder"] > 0) == (images > 0)

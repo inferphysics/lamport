@@ -296,13 +296,12 @@ fn chunked_layer_types() {
 }
 
 /// Gemma 2 and 3: four hidden-size norms per layer, Gemma 3's QK norm, tied embeddings. The
-/// multimodal Gemma 3 checkpoints add a SigLIP vision tower (416,866,032 elements) and a projector
-/// (`1152 x hidden` plus a 1,152-element norm), summed from the safetensors headers; Lamport models
-/// only the language model, so the test adds them. Gemma 3 1B ships one `model.safetensors` and no
-/// index: its 999,885,952 elements are summed from that file's header.
+/// multimodal Gemma 3 checkpoints add a SigLIP vision tower and a projector, modelled as the
+/// spec's `vision` (`vision_params`): with them every checkpoint matches exactly. Gemma 3 1B ships
+/// one `model.safetensors` and no index: its 999,885,952 elements are summed from that file's
+/// header. The vision tower alone is 416,866,032 elements there (also from the headers).
 #[test]
 fn gemma_matches_checkpoint_elements() {
-    const VISION: u64 = 416_866_032;
     for (name, elements, multimodal) in [
         ("gemma-2-9b", 18_483_411_968_u64 / 2, false),
         ("gemma-2-27b", 54_454_256_640 / 2, false),
@@ -312,12 +311,14 @@ fn gemma_matches_checkpoint_elements() {
     ] {
         let m = spec(name);
         assert!(m.tied_embeddings, "{name}");
-        let extra = if multimodal {
-            VISION + 1152 * u64::from(m.hidden) + 1152
-        } else {
-            0
-        };
-        assert_eq!(m.summary().total_params + extra, elements, "{name}");
+        let s = m.summary();
+        assert_eq!(s.total_params + s.vision_params, elements, "{name}");
+        assert_eq!(m.vision.is_some(), multimodal, "{name}");
+        if let Some(v) = m.vision {
+            let projector = 1152 * u64::from(m.hidden) + 1152;
+            assert_eq!(s.vision_params - projector, 416_866_032, "{name}");
+            assert_eq!((v.patches(), v.tokens_per_image), (4096, 256));
+        }
     }
 }
 

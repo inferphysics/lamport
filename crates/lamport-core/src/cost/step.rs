@@ -635,8 +635,13 @@ impl<'a> CostModel<'a> {
                 heads.push("lm_head");
             }
             for class in heads {
+                let bytes = if class == "embedding" {
+                    emb + self.vision_bytes(plan)
+                } else {
+                    emb
+                };
                 for (tier, f) in self.fractions(plan, class, None) {
-                    *used.get_mut(tier.as_str()).expect("validated tier") += emb * f;
+                    *used.get_mut(tier.as_str()).expect("validated tier") += bytes * f;
                 }
             }
             out.push(used.into_iter().collect());
@@ -693,8 +698,13 @@ impl<'a> CostModel<'a> {
                 heads.push("lm_head");
             }
             for class in heads {
+                let bytes = if class == "embedding" {
+                    emb + self.vision_bytes(plan)
+                } else {
+                    emb
+                };
                 for (tier, f) in self.fractions(plan, class, None) {
-                    *used.get_mut(tier.as_str()).expect("validated tier") += emb * f;
+                    *used.get_mut(tier.as_str()).expect("validated tier") += bytes * f;
                 }
             }
             for (tier, b) in used {
@@ -838,6 +848,42 @@ impl<'a> CostModel<'a> {
             / (self.mv.peak(self.compute_format(plan))
                 * self.mv.m.device.compute.efficiency.decode);
         (bytes, comp, max_tok)
+    }
+
+    /// Vision encoder and projector bytes per device, stored with the embedding on the first
+    /// stage: BF16 (checkpoints ship it so, and quantised checkpoints keep it so), matmul
+    /// weights split by tensor parallelism as vLLM and SGLang do, the rest replicated. 0 for a
+    /// text-only model.
+    #[allow(clippy::cast_precision_loss)]
+    pub fn vision_bytes(&self, plan: &Plan) -> f64 {
+        self.model.vision.map_or(0.0, |v| {
+            let (mm, rest) = v.params(self.model.hidden);
+            (mm as f64 / f64::from(plan.tp) + rest as f64) * 2.0
+        })
+    }
+
+    /// Encoding `state.prefill_images` images on the first stage: the encoder's FLOPs split by
+    /// tensor parallelism at the plan's compute peak and prefill efficiency, or one read of its
+    /// weights from the embedding's tiers, whichever is longer (§2, C1).
+    #[allow(clippy::cast_precision_loss)]
+    fn encoder_time(&self, plan: &Plan, state: &State) -> Result<f64, CostError> {
+        let images = state.prefill_images;
+        if !(images.is_finite() && images >= 0.0) {
+            return Err(CostError::State("prefill_images must be >= 0".into()));
+        }
+        let Some(v) = self.model.vision.filter(|_| images > 0.0) else {
+            return Ok(0.0);
+        };
+        let flops = images * v.flops_per_image(self.model.hidden) / f64::from(plan.tp);
+        let comp = flops
+            / (self.mv.peak(self.compute_format(plan))
+                * self.mv.m.device.compute.efficiency.prefill);
+        let bytes = self.vision_bytes(plan);
+        let mut read = 0.0;
+        for (tier, f) in self.fractions(plan, "embedding", None) {
+            read += bytes * f / self.mv.tier_bw(self.mv.tier(tier)?);
+        }
+        Ok(comp.max(read))
     }
 
     /// Speculative / MTP drafts (§5): `k_s` sequential passes of the MTP layers plus the head.
@@ -985,6 +1031,8 @@ impl<'a> CostModel<'a> {
         if let Some(last) = stage_times.last_mut() {
             *last += t_draft;
         }
+        let t_encoder = self.encoder_time(plan, state)?;
+        stage_times[0] += t_encoder;
         let g = f64::from(plan.groups_in_flight);
         #[allow(clippy::cast_precision_loss)]
         let t_cpu = self.calib.c0_s + self.calib.c1_s * state.batch() as f64;
@@ -1022,6 +1070,7 @@ impl<'a> CostModel<'a> {
             capacity_limit: limit.into_iter().collect(),
             realisable_engine: engine_ok,
             padding_waste: 0.0,
+            t_encoder,
         })
     }
 }

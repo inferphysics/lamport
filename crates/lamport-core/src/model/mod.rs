@@ -222,12 +222,78 @@ pub struct ModelSpec {
     pub tied_embeddings: bool,
     /// Layer groups, main decoder first, then MTP layers.
     pub groups: Vec<LayerGroup>,
+    /// Vision encoder and projector of a vision-language model; `None` for text-only models.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vision: Option<VisionEncoder>,
     /// Provenance.
     pub source: ModelSource,
 }
 
 /// Parameter counts per tensor class.
 pub type ParamCounts = BTreeMap<TensorClass, u64>;
+
+/// A ViT vision encoder (SigLIP) and the projector into the language model (Gemma 3). An image
+/// of `image_size²` pixels becomes `(image_size / patch_size)²` patch tokens, which `layers`
+/// pre-norm transformer layers with full (bidirectional) attention process; the projector pools
+/// them to `tokens_per_image` and maps them to the language model's width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct VisionEncoder {
+    /// Encoder layers.
+    pub layers: u32,
+    /// Encoder width.
+    pub hidden: u32,
+    /// Encoder MLP width.
+    pub intermediate: u32,
+    /// Image side, pixels.
+    pub image_size: u32,
+    /// Patch side, pixels.
+    pub patch_size: u32,
+    /// Colour channels.
+    pub channels: u32,
+    /// Tokens per image passed to the language model.
+    pub tokens_per_image: u32,
+}
+
+impl VisionEncoder {
+    /// Patch tokens per image.
+    pub fn patches(&self) -> u64 {
+        u64::from(self.image_size / self.patch_size).pow(2)
+    }
+
+    /// `(matmul weights split by tensor parallelism, everything else)`, elements, for a
+    /// language model of width `lm_hidden`. Per layer: two layer norms (weight and bias),
+    /// q/k/v/o with biases, and a biased MLP; plus the patch convolution (with bias), learned
+    /// position embeddings, the post-layer norm, and the projector (`hidden x lm_hidden` and an
+    /// RMS norm of `hidden`). O(1).
+    pub fn params(&self, lm_hidden: u64) -> (u64, u64) {
+        let (d, i) = (u64::from(self.hidden), u64::from(self.intermediate));
+        let p = u64::from(self.patch_size);
+        let matmul = u64::from(self.layers) * (4 * d * d + 2 * d * i);
+        let per_layer_vectors = 4 * d + 4 * d + i + d; // norms, attention biases, MLP biases
+        let rest = u64::from(self.layers) * per_layer_vectors
+            + d * u64::from(self.channels) * p * p
+            + d
+            + self.patches() * d
+            + 2 * d
+            + d * lm_hidden
+            + d;
+        (matmul, rest)
+    }
+
+    /// FLOPs to encode one image and project it: the patch convolution, `layers` x (matmuls
+    /// over every patch + full attention `4·T²·d`), and the projection of `tokens_per_image`
+    /// tokens. O(1).
+    #[allow(clippy::cast_precision_loss)]
+    pub fn flops_per_image(&self, lm_hidden: u64) -> f64 {
+        let t = self.patches() as f64;
+        let (d, i) = (f64::from(self.hidden), f64::from(self.intermediate));
+        let p = f64::from(self.patch_size);
+        let conv = 2.0 * t * d * f64::from(self.channels) * p * p;
+        let per_layer = 2.0 * t * (4.0 * d * d + 2.0 * d * i) + 4.0 * t * t * d;
+        let proj = 2.0 * f64::from(self.tokens_per_image) * d * lm_hidden as f64;
+        conv + f64::from(self.layers) * per_layer + proj
+    }
+}
 
 fn add(counts: &mut ParamCounts, class: TensorClass, n: u64) {
     if n > 0 {
@@ -578,6 +644,10 @@ pub struct Summary {
     pub conv_state_elements: u64,
     /// Main-model decoder layers.
     pub layers: u32,
+    /// Vision encoder and projector parameters (0 for a text-only model); not in
+    /// `total_params`, which is the language model's.
+    #[serde(default)]
+    pub vision_params: u64,
 }
 
 impl ModelSpec {
@@ -642,6 +712,10 @@ impl ModelSpec {
             ssm_state_elements: ssm,
             conv_state_elements: conv,
             layers,
+            vision_params: self.vision.map_or(0, |v| {
+                let (a, b) = v.params(h);
+                a + b
+            }),
         }
     }
 }

@@ -104,6 +104,14 @@
         "null"
       ]
     },
+    "images_per_request": {
+      "description": "Mean images per request, for vision-language models: each is encoded once, with the\nrequest's first prefill chunk. Prompt lengths count the image tokens, as engines do.",
+      "format": "double",
+      "type": [
+        "number",
+        "null"
+      ]
+    },
     "output_tokens": {
       "anyOf": [
         {

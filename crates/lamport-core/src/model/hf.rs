@@ -18,7 +18,9 @@ use std::path::Path;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use super::{Attention, Ffn, Indexer, LayerGroup, LayerRole, ModelSource, ModelSpec};
+use super::{
+    Attention, Ffn, Indexer, LayerGroup, LayerRole, ModelSource, ModelSpec, VisionEncoder,
+};
 
 /// Largest config accepted, in bytes.
 pub const MAX_CONFIG_BYTES: u64 = 1 << 20;
@@ -113,6 +115,55 @@ struct HfConfig {
     linear_key_head_dim: Option<u32>,
     linear_value_head_dim: Option<u32>,
     linear_conv_kernel_dim: Option<u32>,
+    // Vision-language models
+    vision_config: Option<VisionConfig>,
+    mm_tokens_per_image: Option<u32>,
+}
+
+/// The vision tower fields of a Gemma 3 config (`vision_config`, a SigLIP model).
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct VisionConfig {
+    model_type: Option<String>,
+    hidden_size: Option<u32>,
+    intermediate_size: Option<u32>,
+    num_hidden_layers: Option<u32>,
+    image_size: Option<u32>,
+    patch_size: Option<u32>,
+    num_channels: Option<u32>,
+    vision_use_head: Option<bool>,
+}
+
+/// Gemma 3's SigLIP encoder and projector. A pooling head (`vision_use_head`) isn't modelled.
+fn gemma3_vision(v: &VisionConfig, tokens: Option<u32>) -> Result<VisionEncoder, SpecError> {
+    if v.model_type.as_deref() != Some("siglip_vision_model") {
+        return Err(SpecError::Field {
+            field: "vision_config",
+            message: format!("unsupported vision model {:?}", v.model_type),
+        });
+    }
+    if v.vision_use_head == Some(true) {
+        return Err(SpecError::Field {
+            field: "vision_config.vision_use_head",
+            message: "a SigLIP pooling head isn't modelled".into(),
+        });
+    }
+    let enc = VisionEncoder {
+        layers: req(v.num_hidden_layers, "vision_config.num_hidden_layers")?,
+        hidden: req(v.hidden_size, "vision_config.hidden_size")?,
+        intermediate: req(v.intermediate_size, "vision_config.intermediate_size")?,
+        image_size: req(v.image_size, "vision_config.image_size")?,
+        patch_size: req(v.patch_size, "vision_config.patch_size")?,
+        channels: v.num_channels.unwrap_or(3),
+        tokens_per_image: req(tokens, "mm_tokens_per_image")?,
+    };
+    if !enc.image_size.is_multiple_of(enc.patch_size) {
+        return Err(SpecError::Field {
+            field: "vision_config.patch_size",
+            message: "must divide image_size".into(),
+        });
+    }
+    Ok(enc)
 }
 
 /// A decoder layer's attention span: a sliding window or a chunk (never both), or neither.
@@ -624,6 +675,7 @@ impl ModelSpec {
         let mut c: HfConfig =
             serde_json::from_str(text).map_err(|e| SpecError::Parse(e.to_string()))?;
         let model_type = c.model_type.clone().unwrap_or_default();
+        let mut vision = None;
         // Llama 4 checkpoints are multimodal: the language model is `text_config`. Only it is
         // modelled; the vision encoder's weights are not counted (see `models/README.md`).
         let mt = match model_type.as_str() {
@@ -641,6 +693,11 @@ impl ModelSpec {
             // Gemma 3 4B and larger are multimodal: likewise only `text_config` is modelled.
             "gemma3" => {
                 let outer_tied = c.tie_word_embeddings;
+                let v = c.vision_config.take().ok_or(SpecError::Field {
+                    field: "vision_config",
+                    message: "missing".into(),
+                })?;
+                vision = Some(gemma3_vision(&v, c.mm_tokens_per_image)?);
                 let mut text = *c.text_config.take().ok_or(SpecError::Field {
                     field: "text_config",
                     message: "missing".into(),
@@ -672,6 +729,7 @@ impl ModelSpec {
             vocab,
             tied_embeddings: c.tie_word_embeddings.unwrap_or(tied_default),
             groups,
+            vision,
             source: ModelSource {
                 model_type,
                 config_sha256: hex::encode(Sha256::digest(text.as_bytes())),

@@ -146,7 +146,9 @@ def _plan_checked(args: argparse.Namespace) -> int:
         + "; layers limited by "
         + ", ".join(f"{k} {n}" for k, n in sorted(b["bottlenecks"].items()))
     )
-    line = f"unloaded TTFT ({a['ttft_prompt_tokens']}-token prompt): {a['ttft_unloaded_s']:.3f} s"
+    images = f", {a['ttft_images']:g} images" if a.get("ttft_images") else ""
+    line = (f"unloaded TTFT ({a['ttft_prompt_tokens']}-token prompt{images}): "
+            f"{a['ttft_unloaded_s']:.3f} s")  # fmt: skip
     if "goodput_tok_s" in a:
         line += f"; goodput at target {a['goodput_tok_s']:.0f} tok/s"
     if "usd_per_mtok" in a:

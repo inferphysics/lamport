@@ -173,6 +173,8 @@ pub struct Inventory {
     pub layers: Vec<Layer>,
     /// MTP layers.
     pub mtp_layers: Vec<Layer>,
+    /// Vision encoder and projector (vision-language models).
+    pub vision: Option<crate::model::VisionEncoder>,
 }
 
 fn attention_tensors(a: &Attention, h: u64, out: &mut Vec<Tensor>) -> (u64, u32, u64, u64) {
@@ -439,6 +441,7 @@ impl Inventory {
             tied: spec.tied_embeddings,
             layers,
             mtp_layers,
+            vision: spec.vision,
         }
     }
 }

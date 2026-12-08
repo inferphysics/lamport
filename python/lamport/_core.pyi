@@ -49,6 +49,7 @@ class CostModel:
         hal: bool = ...,
         tpot_target_s: float | None = ...,
         usd_per_device_hour: float | None = ...,
+        images_per_request: float = ...,
     ) -> str: ...
     def plan(
         self,
@@ -66,5 +67,6 @@ class CostModel:
         redundant_per_rank: list[int] = ...,
         uneven_pp: bool = ...,
         launch_options_json: str | None = ...,
+        images_per_request: float = ...,
     ) -> str | None: ...
     def workload_state(self, path: str) -> str: ...

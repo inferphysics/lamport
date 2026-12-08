@@ -175,6 +175,9 @@ pub struct State {
     pub prefill_tokens: u64,
     /// Context already processed for the prefilling request.
     pub prefill_context: u64,
+    /// Images the vision encoder processes in this step (vision-language models; normally the
+    /// prefilling request's images, encoded with its first chunk).
+    pub prefill_images: f64,
     /// Draft length.
     pub spec_k: u32,
     /// Per-position acceptance rates (`spec_k` entries).
@@ -258,6 +261,9 @@ pub struct StepResult {
     /// Padded share of token positions under shape buckets (0 without buckets).
     #[serde(default)]
     pub padding_waste: f64,
+    /// Vision encoder time in this step, on the first stage (included in `stage_times`).
+    #[serde(default)]
+    pub t_encoder: f64,
 }
 
 /// Errors from the cost model.

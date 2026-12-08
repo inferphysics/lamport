@@ -49,6 +49,8 @@ struct Builder<'c, 'a> {
     stage_of: Vec<usize>,
     terms: Vec<LayerTerms>,
     head_bytes: f64,
+    /// Embedding plus vision encoder bytes, stored on the first stage.
+    emb_bytes: f64,
     head_comp: f64,
     max_tokens: f64,
 }
@@ -94,6 +96,7 @@ impl<'c, 'a> Builder<'c, 'a> {
             stage_of,
             terms,
             head_bytes,
+            emb_bytes: head_bytes + cm.vision_bytes(plan),
             head_comp,
             max_tokens,
         })
@@ -277,7 +280,7 @@ impl<'c, 'a> Builder<'c, 'a> {
                     row.push((xh[t], self.head_bytes / limit));
                 }
                 if s == 0 && !tied_shared {
-                    row.push((xe[t], self.head_bytes / limit));
+                    row.push((xe[t], self.emb_bytes / limit));
                 }
                 pb.add_row(..=1.0 - 1e-6, &row);
             }

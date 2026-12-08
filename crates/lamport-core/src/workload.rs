@@ -106,6 +106,10 @@ pub struct Workload {
     /// Mean time-to-first-token target, milliseconds (prefill/decode pool sizing).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttft_target_ms: Option<f64>,
+    /// Mean images per request, for vision-language models: each is encoded once, with the
+    /// request's first prefill chunk. Prompt lengths count the image tokens, as engines do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images_per_request: Option<f64>,
 }
 
 /// A loaded workload and the SHA-256 of its file.
@@ -292,6 +296,11 @@ impl Workload {
             && !(t.is_finite() && t > 0.0)
         {
             return bad("ttft_target_ms must be > 0");
+        }
+        if let Some(i) = self.images_per_request
+            && !(i.is_finite() && i >= 0.0)
+        {
+            return bad("images_per_request must be >= 0");
         }
         Ok(())
     }

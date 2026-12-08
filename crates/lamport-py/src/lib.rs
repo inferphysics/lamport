@@ -328,7 +328,8 @@ impl PyCostModel {
                         tpot_target_s = None, with_export = false, engines = vec![],
                         max_model_len = None, usd_per_device_hour = None,
                         workload_sha256 = None, redundant_per_rank = vec![0],
-                        uneven_pp = true, launch_options_json = None))]
+                        uneven_pp = true, launch_options_json = None,
+                        images_per_request = 0.0))]
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn plan(
         &self,
@@ -346,6 +347,7 @@ impl PyCostModel {
         redundant_per_rank: Vec<u32>,
         uneven_pp: bool,
         launch_options_json: Option<&str>,
+        images_per_request: f64,
     ) -> PyResult<Option<String>> {
         use lamport_core::plan::{PlanExport, PlanIr, Provenance, Workload};
         let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
@@ -424,8 +426,11 @@ impl PyCostModel {
                 &gs,
                 &best.step,
                 mode_v == Mode::Hal,
-                tpot_target_s,
-                usd_per_device_hour,
+                lamport_core::analysis::Options {
+                    tpot_target_s,
+                    usd_per_device_hour,
+                    images_per_request,
+                },
             )
             .map_err(|e| bad(&e))?,
         );
@@ -469,13 +474,14 @@ impl PyCostModel {
             "state": state,
             "sha256": loaded.sha256,
             "tpot_target_s": loaded.workload.tpot_target_ms.map(|t| t / 1e3),
+            "images_per_request": loaded.workload.images_per_request.unwrap_or(0.0),
         }))
     }
 
     /// Analysis of one plan at one state (`analysis.rs`): bottleneck breakdown, streaming
     /// bounds, unloaded TTFT, goodput and cost, as JSON.
     #[pyo3(signature = (plan_json, state_json, hal = false, tpot_target_s = None,
-                        usd_per_device_hour = None))]
+                        usd_per_device_hour = None, images_per_request = 0.0))]
     fn analyse(
         &self,
         plan_json: &str,
@@ -483,6 +489,7 @@ impl PyCostModel {
         hal: bool,
         tpot_target_s: Option<f64>,
         usd_per_device_hour: Option<f64>,
+        images_per_request: f64,
     ) -> PyResult<String> {
         let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
         let plan: Plan = serde_json::from_str(plan_json).map_err(|e| bad(&e))?;
@@ -495,8 +502,11 @@ impl PyCostModel {
             &state,
             &step,
             hal,
-            tpot_target_s,
-            usd_per_device_hour,
+            lamport_core::analysis::Options {
+                tpot_target_s,
+                usd_per_device_hour,
+                images_per_request,
+            },
         )
         .map_err(|e| bad(&e))?;
         json(&a)

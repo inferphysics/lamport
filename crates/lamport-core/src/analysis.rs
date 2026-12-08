@@ -63,6 +63,10 @@ pub struct Analysis {
     pub ttft_prompt_tokens: u64,
     /// Time to first token for one prompt alone, prefilled in `TTFT_CHUNK_TOKENS` chunks.
     pub ttft_unloaded_s: f64,
+    /// Images in that prompt (the workload's `images_per_request`), encoded with its first
+    /// chunk; 0 for text-only prompts.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ttft_images: f64,
     /// Throughput if TPOT meets the target, else 0. Present when a target is given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goodput_tok_s: Option<f64>,
@@ -70,6 +74,17 @@ pub struct Analysis {
     /// is given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usd_per_mtok: Option<f64>,
+}
+
+/// What an analysis needs besides the plan and its step.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Options {
+    /// TPOT target, seconds (goodput; streaming bounds at it).
+    pub tpot_target_s: Option<f64>,
+    /// Device price, for $ per million tokens.
+    pub usd_per_device_hour: Option<f64>,
+    /// Mean images per request (vision-language models), encoded in the TTFT prompt.
+    pub images_per_request: f64,
 }
 
 impl Analysis {
@@ -85,9 +100,13 @@ impl Analysis {
         state: &State,
         step: &StepResult,
         hal: bool,
-        tpot_target_s: Option<f64>,
-        usd_per_device_hour: Option<f64>,
+        opts: Options,
     ) -> Result<Self, CostError> {
+        let Options {
+            tpot_target_s,
+            usd_per_device_hour,
+            images_per_request,
+        } = opts;
         let breakdown = breakdown(cm, plan, step)?;
         let at = tpot_target_s.unwrap_or(step.tpot);
         let streaming = streaming_bounds(cm, plan, state, hal, at)?;
@@ -95,7 +114,7 @@ impl Analysis {
         let mean = state.contexts.iter().sum::<f64>() / n;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let prompt = mean.round().max(1.0) as u64;
-        let ttft = unloaded_ttft(cm, plan, prompt, hal)?;
+        let ttft = unloaded_ttft(cm, plan, prompt, images_per_request, hal)?;
         let goodput = tpot_target_s.map(|t| if step.tpot <= t { step.throughput } else { 0.0 });
         let usd = usd_per_device_hour.map(|p| {
             if step.throughput > 0.0 {
@@ -110,6 +129,7 @@ impl Analysis {
             streaming,
             ttft_prompt_tokens: prompt,
             ttft_unloaded_s: ttft,
+            ttft_images: images_per_request,
             goodput_tok_s: goodput,
             usd_per_mtok: usd,
         })
@@ -208,7 +228,8 @@ pub fn streaming_bounds(
 }
 
 /// Prefill of one `prompt`-token request alone, in `TTFT_CHUNK_TOKENS` chunks (the same method
-/// as the Q3 experiments).
+/// as the Q3 experiments), its `images` encoded with the first chunk (vision-language models;
+/// `prompt` counts the image tokens, as engines do).
 ///
 /// # Errors
 /// If the plan is invalid for the model or machine.
@@ -216,6 +237,7 @@ pub fn unloaded_ttft(
     cm: &CostModel<'_>,
     plan: &Plan,
     prompt: u64,
+    images: f64,
     hal: bool,
 ) -> Result<f64, CostError> {
     let (mut total, mut done) = (0.0, 0);
@@ -225,10 +247,16 @@ pub fn unloaded_ttft(
             contexts: vec![1.0],
             prefill_tokens: chunk,
             prefill_context: done,
+            prefill_images: if done == 0 { images } else { 0.0 },
             ..State::default()
         };
         total += cm.step(plan, &s, hal)?.cycle;
         done += chunk;
     }
     Ok(total)
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if passes a reference
+fn is_zero(x: &f64) -> bool {
+    *x == 0.0
 }

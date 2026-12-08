@@ -46,6 +46,7 @@ class Req:
     arrival: float
     prompt: int
     output: int
+    images: float = 0.0  # encoded with the request's first prefill chunk
     prefilled: int = 0
     generated: int = 0
     first_token: float | None = None
@@ -76,17 +77,18 @@ class Instance:
 
 def arrivals(
     workload: str, rate: float, n: int, *, seed: int = 0, cv: float = 1.0,
-    max_model_len: int | None = None,
+    max_model_len: int | None = None, images: float = 0.0,
 ) -> list[Req]:  # fmt: skip
     """``n`` requests at ``rate`` per second (gamma inter-arrivals with coefficient of variation
-    ``cv``; 1 is Poisson), lengths from the workload."""
+    ``cv``; 1 is Poisson), lengths from the workload, each with ``images`` images (the
+    workload's mean ``images_per_request``)."""
     reqs, _ = bench.requests_from(n, seed, workload=workload, max_model_len=max_model_len)
     rng = random.Random(seed ^ 0xA77)
     shape = 1.0 / (cv * cv)
     t, out = 0.0, []
     for r in reqs:
         t += rng.gammavariate(shape, 1.0 / (shape * rate))
-        out.append(Req(t, r.prompt_tokens, max(1, r.output_tokens)))
+        out.append(Req(t, r.prompt_tokens, max(1, r.output_tokens), images))
     return out
 
 
@@ -101,13 +103,14 @@ def cached(step_time: StepTime, quantum: int = 128) -> StepTime:
     ``quantum`` 0 disables it."""
     if quantum <= 0:
         return step_time
-    memo: dict[tuple[str, int, int, int, int], float | None] = {}
+    memo: dict[tuple[str, int, int, int, int, float], float | None] = {}
 
     def f(plan_json: str, state_json: str) -> float | None:
         st = json.loads(state_json)
         ctx = st["contexts"]
         key = (plan_json, len(ctx), round(sum(ctx) / quantum), st.get("prefill_tokens", 0),
-               round(st.get("prefill_context", 0) / quantum))  # fmt: skip
+               round(st.get("prefill_context", 0) / quantum),
+               st.get("prefill_images", 0.0))  # fmt: skip
         if key not in memo:
             memo[key] = step_time(plan_json, state_json)
         return memo[key]
@@ -140,6 +143,9 @@ def _batch(inst: Instance, now: float) -> tuple[dict[str, Any], list[tuple[Req, 
     if pieces:
         state["prefill_tokens"] = sum(n for _, n in pieces)
         state["prefill_context"] = pieces[0][0].prefilled
+        images = sum(r.images for r, _ in pieces if r.prefilled == 0)
+        if images:
+            state["prefill_images"] = images
     return state, pieces
 
 
@@ -297,6 +303,7 @@ def under_load(
     max_model_len: int | None = None,
     iterations: int = 5,
     load: float = 0.8,
+    images_per_request: float = 0.0,
 ) -> dict[str, Any]:
     """The highest Poisson arrival rate the plan keeps up with (bisection), and TTFT and TPOT at
     ``load`` times that rate. ``B / (E[output] · TPOT)`` (decode alone) bounds the rate from
@@ -310,7 +317,8 @@ def under_load(
     step_time = cached(step_time)
 
     def run(rate: float) -> SimResult:
-        reqs = arrivals(workload, rate, requests, seed=seed, max_model_len=max_model_len)
+        reqs = arrivals(workload, rate, requests, seed=seed, max_model_len=max_model_len,
+                        images=images_per_request)  # fmt: skip
         inst = Instance("colocated", plan_json, concurrency, budget * ranks)
         return simulate(step_time, [inst], reqs)
 

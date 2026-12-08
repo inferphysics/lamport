@@ -27,6 +27,11 @@
           "format": "double",
           "type": "number"
         },
+        "ttft_images": {
+          "description": "Images in that prompt (the workload's `images_per_request`), encoded with its first\nchunk; 0 for text-only prompts.",
+          "format": "double",
+          "type": "number"
+        },
         "ttft_prompt_tokens": {
           "description": "Prompt length the TTFT is stated for (the workload's mean context), tokens.",
           "format": "uint64",

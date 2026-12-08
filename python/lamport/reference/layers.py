@@ -30,6 +30,7 @@ from lamport.reference.model import (
     is_linear,
     mtp_layers,
     text_config,
+    vision,
 )
 
 Shard = Literal["heads", "kv_heads", "intermediate", "replicate", "expert"]
@@ -165,6 +166,7 @@ class ModelLayers:
     tied: bool
     layers: tuple[Layer, ...]  # decoder layers, in order
     mtp_layers: tuple[Layer, ...]
+    vision: tuple[int, int, float] | None = None  # (matmul, other elements, FLOPs per image)
 
 
 def _attention(
@@ -354,6 +356,7 @@ def _layer(
 
 def from_config(name: str, c: dict[str, Any]) -> ModelLayers:
     """Build the layer inventory from a HF config dict."""
+    v = vision(c)
     c = text_config(c)
     mt = MODEL_TYPE_ALIASES.get(c["model_type"], c["model_type"])
     n = c["num_hidden_layers"]
@@ -371,6 +374,7 @@ def from_config(name: str, c: dict[str, Any]) -> ModelLayers:
         tied=c.get("tie_word_embeddings", mt in TIED_BY_DEFAULT),
         layers=layers,
         mtp_layers=mtp,
+        vision=v,
     )
 
 

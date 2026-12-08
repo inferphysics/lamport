@@ -234,6 +234,8 @@ def _params(spec: Mapping[str, Any], c: _Ctx) -> list[Param]:
     else:
         out.append(Param("lm_head.weight", _COL, "lm_head", None, "lm_head", "output"))
     c.note("parameters not listed (norms and other per-channel vectors) are replicated")
+    if spec.get("vision"):
+        c.note("the vision encoder and projector aren't exported (only the language model)")
     return out
 
 

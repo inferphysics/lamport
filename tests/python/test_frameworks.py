@@ -117,6 +117,7 @@ def test_tied_gemma_has_no_lm_head() -> None:
     doc = export(ir(4, layers=62), "gemma-3-27b", "jax-shardy")
     assert not any(p["name"] == "lm_head.weight" for p in doc["params"])
     assert any("tied" in n for n in doc["notes"])
+    assert any("vision encoder" in n for n in doc["notes"])
 
 
 def test_pipeline_stages_are_separate_meshes() -> None:

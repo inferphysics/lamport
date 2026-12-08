@@ -89,6 +89,37 @@ def _export_frameworks(args: argparse.Namespace, ir: Mapping[str, Any]) -> int:
     return 0
 
 
+def _print_kv_room(a: Mapping[str, Any], ir: Mapping[str, Any]) -> None:
+    room = a.get("kv_room")
+    if not room:
+        return
+    lora = ir.get("lora")
+    slots = (f", LoRA {lora['adapters']} x rank {lora['rank']} {room['lora_bytes'] / 2**30:.2f}"
+             if lora else "")  # fmt: skip
+    gib = {k: room[k] / 2**30 for k in ("weights_bytes", "kv_room_bytes", "limit_bytes")}
+    print(f"memory per device ({room['tier']}, stage {room['stage']}): weights "
+          f"{gib['weights_bytes']:.2f}{slots}, room for KV {gib['kv_room_bytes']:.2f} of "
+          f"{gib['limit_bytes']:.2f} GiB")  # fmt: skip
+
+
+def _add_lora(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--max-loras",
+        type=int,
+        metavar="N",
+        help="LoRA adapter slots to keep loaded (with --max-lora-rank)",
+    )
+    p.add_argument("--max-lora-rank", type=int, metavar="R", help="maximum LoRA rank")
+
+
+def _lora(args: argparse.Namespace) -> dict[str, int] | None:
+    if (args.max_loras is None) != (args.max_lora_rank is None):
+        raise ValueError("give --max-loras and --max-lora-rank together")
+    if args.max_loras is None:
+        return None
+    return {"adapters": args.max_loras, "rank": args.max_lora_rank}
+
+
 def _plan_checked(args: argparse.Namespace) -> int:
     result = planner.plan(
         args.model,
@@ -100,6 +131,7 @@ def _plan_checked(args: argparse.Namespace) -> int:
         weight_format=args.weights,
         expert_format=args.experts,
         state_format=args.state,
+        lora=_lora(args),
         kv_format=args.kv,
         compute_format=args.compute,
         groups=[int(g) for g in args.groups.split(",")],
@@ -154,6 +186,7 @@ def _plan_checked(args: argparse.Namespace) -> int:
     if "usd_per_mtok" in a:
         line += f"; ${a['usd_per_mtok']:.3f} per million tokens"
     print(line)
+    _print_kv_room(a, ir)
     _print_load(result.get("load"))
     for sb in a["streaming"]:
         print(
@@ -229,6 +262,7 @@ def _size(args: argparse.Namespace) -> int:
         weight_format=args.weights,
         expert_format=args.experts,
         state_format=args.state,
+        lora=_lora(args),
         kv_format=args.kv,
         compute_format=args.compute,
         groups=[int(g) for g in args.groups.split(",")],
@@ -446,6 +480,8 @@ def _pd(args: argparse.Namespace) -> int:
         formats["expert_format"] = args.experts
     if args.state:
         formats["state_format"] = args.state
+    if _lora(args):
+        formats["lora"] = _lora(args)
     try:
         sizer = disagg.Sizer(
             args.model, args.machine, args.workload,
@@ -491,6 +527,7 @@ def _add_pd_parser(sub: Any) -> None:
     p.add_argument(
         "--state", help="recurrent-state format of linear-attention layers (default bf16)"
     )
+    _add_lora(p)
     p.add_argument("--kv", default="bf16")
     p.add_argument("--chunk", type=int, default=8192, help="prefill-instance chunk, tokens")
     p.add_argument(
@@ -675,6 +712,7 @@ def _add_plan_parser(sub: Any) -> None:
     p.add_argument(
         "--state", help="recurrent-state format of linear-attention layers (default bf16)"
     )
+    _add_lora(p)
     p.add_argument("--kv", default="bf16", help="KV format")
     p.add_argument("--compute", help="compute format (default: weight format if supported)")
     p.add_argument("--groups", default="1", help="in-flight groups to consider, e.g. 1,2,4")
@@ -740,6 +778,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument(
         "--state", help="recurrent-state format of linear-attention layers (default bf16)"
     )
+    _add_lora(p)
     p.add_argument("--kv", default="bf16")
     p.add_argument("--compute")
     p.add_argument("--groups", default="1")

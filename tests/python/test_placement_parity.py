@@ -36,6 +36,8 @@ CASES: list[tuple[str, str, Plan, State]] = [
      State(contexts=np.full(1, 4608.0), expert_popularity=zipf(256, 8, 0.8))),
     ("qwen3-30b-a3b", "h100x8-nvlink", Plan(tp=2, dp=4, expert_parallel=True),
      State(contexts=np.full(32, 8192.0), expert_popularity=zipf(128, 8, 1.0))),
+    ("llama-3.1-70b", "h100-host", Plan(weight_format="fp8", lora={"adapters": 32, "rank": 64}),
+     State(contexts=np.full(16, 4096.0))),
 ]  # fmt: skip
 
 

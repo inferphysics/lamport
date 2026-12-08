@@ -103,6 +103,20 @@ pub struct Plan {
     /// Extra replicas of the hottest experts, with EP load balancing ([`experts`]); 0 keeps
     /// experts in contiguous blocks (vLLM's default `linear` placement).
     pub redundant_experts: u32,
+    /// LoRA adapter slots kept loaded (vLLM `--max-loras`) and their rank; `None` without LoRA.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lora: Option<Lora>,
+}
+
+/// LoRA serving (C1): `adapters` slots of rank `rank`, preallocated in every targeted layer
+/// (`inventory::LoraDims`), in BF16 (the model dtype engines default to).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Lora {
+    /// Adapter slots on the device (vLLM `--max-loras`).
+    pub adapters: u32,
+    /// Maximum adapter rank (vLLM and SGLang `--max-lora-rank`).
+    pub rank: u32,
 }
 
 impl Plan {
@@ -137,6 +151,7 @@ impl Default for Plan {
             groups_in_flight: 1,
             layer_placement: BTreeMap::new(),
             redundant_experts: 0,
+            lora: None,
         }
     }
 }

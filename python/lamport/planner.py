@@ -4,7 +4,7 @@ optionally, the vendor-neutral export (``plan-export-v1``)."""
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -31,6 +31,7 @@ def plan(
     compute_format: str | None = None,
     expert_format: str | None = None,
     state_format: str | None = None,
+    lora: Mapping[str, int] | None = None,
     groups: Sequence[int] = (1,),
     mode: Mode = "hal",
     tpot_target_s: float | None = None,
@@ -60,12 +61,14 @@ def plan(
         "{}",
         None if calibration is None else str(calibration),
     )
-    base = {"weight_format": weight_format, "kv_format": kv_format,
+    base: dict[str, Any] = {"weight_format": weight_format, "kv_format": kv_format,
             "compute_format": compute_format}  # fmt: skip
     if expert_format is not None:
         base["expert_format"] = expert_format
     if state_format is not None:
         base["state_format"] = state_format
+    if lora is not None:
+        base["lora"] = dict(lora)
     workload_sha256 = None
     images = 0.0
     if workload is not None:

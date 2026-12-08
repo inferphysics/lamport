@@ -169,6 +169,58 @@ pub struct EngineLaunch {
     pub provenance: Provenance,
 }
 
+/// Ranks vLLM accepts for `--max-lora-rank` (`vllm/config/lora.py`, `MaxLoRARanks`).
+pub const VLLM_LORA_RANKS: [u32; 9] = [1, 8, 16, 32, 64, 128, 256, 320, 512];
+
+/// LoRA serving flags: slots, rank and the target modules the cost model charges for
+/// (`inventory::LoraDims`). `Err` names what the engine can't express.
+fn lora_args(
+    engine: Engine,
+    l: crate::cost::Lora,
+    targets: &[&str],
+    args: &mut Vec<String>,
+    approximations: &mut Vec<String>,
+) -> Result<(), String> {
+    if targets.is_empty() {
+        return Err("LoRA: the model has no attention or MLP modules to target".to_owned());
+    }
+    args.push("--enable-lora".to_owned());
+    match engine {
+        Engine::Vllm => {
+            if !VLLM_LORA_RANKS.contains(&l.rank) {
+                return Err(format!(
+                    "LoRA rank {}: vLLM accepts --max-lora-rank in {VLLM_LORA_RANKS:?}",
+                    l.rank
+                ));
+            }
+            arg(args, "--max-loras", &l.adapters);
+        }
+        Engine::Sglang => {
+            arg(args, "--max-loras-per-batch", &l.adapters);
+            approximations.push(
+                "SGLang counts base-model requests as one of its --max-loras-per-batch slots: \
+                 with base requests in the batch, one fewer adapter is resident"
+                    .to_owned(),
+            );
+        }
+    }
+    arg(args, "--max-lora-rank", &l.rank);
+    args.push("--lora-target-modules".to_owned());
+    args.extend(targets.iter().map(|t| (*t).to_owned()));
+    approximations.push(format!(
+        "LoRA: {} adapter slots of rank {} preallocated in BF16 on the attention{} modules; \
+         the engine loads adapters at run time (--lora-modules / --lora-paths or its API)",
+        l.adapters,
+        l.rank,
+        if targets.contains(&"gate_proj") {
+            " and MLP"
+        } else {
+            ""
+        }
+    ));
+    Ok(())
+}
+
 fn arg(args: &mut Vec<String>, flag: &str, value: &dyn std::fmt::Display) {
     args.push(flag.to_owned());
     args.push(value.to_string());
@@ -391,6 +443,19 @@ impl EngineLaunch {
                     ));
                 }
             }
+        }
+        if let Some(l) = plan.lora {
+            lora_args(
+                engine,
+                l,
+                &cm.model.lora_targets,
+                &mut args,
+                &mut approximations,
+            )
+            .unwrap_or_else(|why| {
+                realisable = false;
+                unrealised.push(why);
+            });
         }
         if let Some(v) = kv {
             arg(&mut args, "--kv-cache-dtype", &v);

@@ -67,6 +67,9 @@ def _case(rng: np.random.Generator) -> dict[str, Any]:
     }  # fmt: skip
     if rng.random() < 0.3:
         plan["state_format"] = str(rng.choice(["bf16", "fp32"]))
+    if rng.random() < 0.3:
+        plan["lora"] = {"adapters": int(rng.integers(1, 65)),
+                        "rank": int(rng.choice([8, 16, 64, 256]))}  # fmt: skip
     if moe:
         plan["placement"]["expert"] = _fractions(rng, tiers)
         if rng.random() < 0.3:

@@ -123,7 +123,7 @@ Vendor engagement starts at L0 + sizing + the vendor-neutral export + the calibr
 
 | ID | Requirement |
 |---|---|
-| C1 | Models: dense GQA, MoE, MLA, MTP/spec decode [v0.1]; sliding window [v0.2, built 2026-12-06]; hybrid SSM, LoRA, multimodal [v0.3]. *Hybrid linear attention (Gated DeltaNet, Qwen3-Next, #7) built 2026-12-06; Mamba-2 (Jamba, Nemotron-H) not yet. Multimodal (#8) built 2026-12-08: Gemma 3's SigLIP encoder and projector (exact parameters, memory on the first stage, per-image encoder time with a workload's `images_per_request`); Llama 4's vision encoder not yet.* |
+| C1 | Models: dense GQA, MoE, MLA, MTP/spec decode [v0.1]; sliding window [v0.2, built 2026-12-06]; hybrid SSM, LoRA, multimodal [v0.3]. *Hybrid linear attention (Gated DeltaNet, Qwen3-Next, #7) built 2026-12-06; Mamba-2 (Jamba, Nemotron-H) not yet. Multimodal (#8) built 2026-12-08: Gemma 3's SigLIP encoder and projector (exact parameters, memory on the first stage, per-image encoder time with a workload's `images_per_request`); Llama 4's vision encoder not yet. LoRA (#9) built 2026-12-09: `--max-loras`/`--max-lora-rank` reserve preallocated adapter slots, which are read and computed per step; the plan reports the room left for KV; vLLM and SGLang flags are emitted.* |
 | C2 | Machines: Corsair (per-chiplet with totals check; 1 card, bridged pair, 4 cards), SN40L (dataflow), Fractile-like (assumed), H100/H200/B200, GH200/GB200, MI300X, 4× consumer PCIe [v0.1]. |
 | C3 | A new chip needs only a file (and a cost kind if new); a model family needs one adapter. |
 

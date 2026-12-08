@@ -78,6 +78,105 @@ pub struct Layer {
     pub conv_state: u64,
     /// Recurrent FLOPs per token (state update and read-out, convolution).
     pub state_flops: u64,
+    /// LoRA target dimensions of this layer, per unit of adapter rank.
+    pub lora: LoraDims,
+}
+
+/// A layer's LoRA targets, as elements per unit of adapter rank (`A: r x in`, `B: out x r`),
+/// by how they shard under tensor parallelism, as vLLM shards adapters: a column-parallel
+/// target keeps `A` whole and splits `B`'s output rows, a row-parallel one splits `A`'s input
+/// columns and keeps `B` whole, a replicated one keeps both.
+///
+/// Targets are the attention projections, plus the MLP in models without MoE layers (for MoE
+/// models only attention, so both engines target the same modules; routed and shared experts
+/// carry no adapter). Linear-attention (Gated DeltaNet) and MTP layers have none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct LoraDims {
+    /// Never split.
+    pub full: u64,
+    /// Split by tensor parallelism.
+    pub split: u64,
+    /// Split by KV heads (k/v outputs; replicated beyond the KV-head count).
+    pub kv: u64,
+}
+
+/// The module names [`lora_dims`] targets, in a fixed order.
+fn lora_target_names(spec: &ModelSpec, mlp: bool) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    let mut add = |names: &[&'static str]| {
+        for n in names {
+            if !out.contains(n) {
+                out.push(n);
+            }
+        }
+    };
+    for g in spec.groups.iter().filter(|g| g.role == LayerRole::Decoder) {
+        match g.attention {
+            Attention::Gqa { .. } => add(&["q_proj", "k_proj", "v_proj", "o_proj"]),
+            Attention::Mla { q_lora_rank, .. } => {
+                if q_lora_rank.is_some() {
+                    add(&["q_a_proj", "q_b_proj"]);
+                } else {
+                    add(&["q_proj"]);
+                }
+                add(&["kv_a_proj_with_mqa", "kv_b_proj", "o_proj"]);
+            }
+            Attention::GatedDeltaNet { .. } => {}
+        }
+        if mlp && matches!(g.ffn, Ffn::Dense { .. }) {
+            add(&["gate_proj", "up_proj", "down_proj"]);
+        }
+    }
+    out
+}
+
+/// LoRA dimensions of one layer (see [`LoraDims`]).
+fn lora_dims(a: &Attention, ffn: &Ffn, h: u64, mlp: bool) -> LoraDims {
+    let mut d = LoraDims::default();
+    match *a {
+        Attention::Gqa {
+            heads,
+            kv_heads,
+            head_dim,
+            gate,
+            ..
+        } => {
+            let q = u64::from(heads) * u64::from(head_dim);
+            // q, k, v read h whole; o writes h whole. q (doubled when gated) and o's input
+            // split by heads; k and v outputs by KV heads.
+            d.full += 4 * h;
+            d.split += q * if gate { 2 } else { 1 } + q;
+            d.kv += 2 * u64::from(kv_heads) * u64::from(head_dim);
+        }
+        Attention::Mla {
+            heads,
+            q_lora_rank,
+            kv_lora_rank,
+            qk_nope_head_dim,
+            qk_rope_head_dim,
+            v_head_dim,
+            ..
+        } => {
+            let nh = u64::from(heads);
+            let (kvl, rope) = (u64::from(kv_lora_rank), u64::from(qk_rope_head_dim));
+            let qk = nh * (u64::from(qk_nope_head_dim) + rope);
+            // q_a replicated and q_b reading its rank whole, or one q_proj reading h whole;
+            // either way the query heads' output splits.
+            d.full += q_lora_rank.map_or(h, |r| h + 2 * u64::from(r));
+            d.split += qk;
+            d.full += h + kvl + rope; // kv_a_proj_with_mqa, replicated
+            d.full += kvl; // kv_b reads the latent whole
+            d.split += nh * (u64::from(qk_nope_head_dim) + u64::from(v_head_dim));
+            d.split += nh * u64::from(v_head_dim); // o's input
+            d.full += h; // o's output
+        }
+        Attention::GatedDeltaNet { .. } => return d,
+    }
+    if mlp && let Ffn::Dense { intermediate, .. } = *ffn {
+        d.full += 3 * h; // gate and up read h, down writes h
+        d.split += 3 * u64::from(intermediate);
+    }
+    d
 }
 
 impl Layer {
@@ -175,6 +274,8 @@ pub struct Inventory {
     pub mtp_layers: Vec<Layer>,
     /// Vision encoder and projector (vision-language models).
     pub vision: Option<crate::model::VisionEncoder>,
+    /// Module names LoRA targets (Hugging Face / engine names; see [`LoraDims`]).
+    pub lora_targets: Vec<&'static str>,
 }
 
 fn attention_tensors(a: &Attention, h: u64, out: &mut Vec<Tensor>) -> (u64, u32, u64, u64) {
@@ -386,6 +487,7 @@ impl Inventory {
         let h = u64::from(spec.hidden);
         let mut layers = Vec::new();
         let mut mtp_layers = Vec::new();
+        let mlp_lora = !spec.groups.iter().any(|g| matches!(g.ffn, Ffn::Moe { .. }));
         for g in &spec.groups {
             for index in g.start..g.end {
                 let mut tensors = Vec::new();
@@ -412,8 +514,14 @@ impl Inventory {
                         count: 1,
                     });
                 }
+                let lora = if g.role == LayerRole::Decoder {
+                    lora_dims(&g.attention, &g.ffn, h, mlp_lora)
+                } else {
+                    LoraDims::default()
+                };
                 let layer = Layer {
                     index,
+                    lora,
                     tensors,
                     kv_elements_per_token: kv,
                     kv_heads,
@@ -442,6 +550,7 @@ impl Inventory {
             layers,
             mtp_layers,
             vision: spec.vision,
+            lora_targets: lora_target_names(spec, mlp_lora),
         }
     }
 }

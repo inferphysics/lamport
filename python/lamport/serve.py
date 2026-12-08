@@ -71,9 +71,24 @@ _DTYPE = _choice("bfloat16", "float16")
 _KV = _choice("bfloat16", "float16", "fp8_e4m3", "nvfp4")
 _QUANT = _choice("fp8")
 _SSM = _choice("bfloat16", "float32", "float16")
+_LORA_RANK_VLLM = _choice("1", "8", "16", "32", "64", "128", "256", "320", "512")
+
+
+@dataclass(frozen=True)
+class Many:
+    """A flag taking one or more values (``nargs``), each passing ``check``, none repeated."""
+
+    check: Check
+
+
+# The module names engine.rs targets with LoRA (a subset of both engines' supported targets).
+_LORA_TARGETS = Many(_choice(
+    "q_proj", "k_proj", "v_proj", "o_proj", "q_a_proj", "q_b_proj", "kv_a_proj_with_mqa",
+    "kv_b_proj", "gate_proj", "up_proj", "down_proj",
+))  # fmt: skip
 
 # Flag -> value check (None = boolean flag without a value). Exactly the flags `engine.rs` emits.
-ALLOWED_FLAGS: dict[str, dict[str, Check | None]] = {
+ALLOWED_FLAGS: dict[str, dict[str, Check | Many | None]] = {
     "vllm": {
         "--tensor-parallel-size": _int(1),
         "--data-parallel-size": _int(1),
@@ -90,6 +105,10 @@ ALLOWED_FLAGS: dict[str, dict[str, Check | None]] = {
         "--kv-cache-dtype": _KV,
         "--mamba-ssm-cache-dtype": _SSM,
         "--cpu-offload-gb": _float,
+        "--enable-lora": None,
+        "--max-loras": _int(1),
+        "--max-lora-rank": _LORA_RANK_VLLM,
+        "--lora-target-modules": _LORA_TARGETS,
     },
     "sglang": {
         "--tp-size": _int(1),
@@ -110,6 +129,10 @@ ALLOWED_FLAGS: dict[str, dict[str, Check | None]] = {
         "--kv-cache-dtype": _KV,
         "--mamba-ssm-dtype": _SSM,
         "--cpu-offload-gb": _int(0),
+        "--enable-lora": None,
+        "--max-loras-per-batch": _int(1),
+        "--max-lora-rank": _int(1),
+        "--lora-target-modules": _LORA_TARGETS,
     },
 }
 _PARTITION = re.compile(r"^[1-9]\d*(,[1-9]\d*)*$")
@@ -189,6 +212,15 @@ def _validate_args(engine: str, args: Any) -> None:
         check = allowed[flag]
         if check is None:
             i += 1
+            continue
+        if isinstance(check, Many):
+            j = i + 1
+            while j < len(args) and not args[j].startswith("--"):
+                j += 1
+            values = args[i + 1 : j]
+            if not values or len(set(values)) != len(values) or not all(map(check.check, values)):
+                raise LaunchError(f"invalid values for {flag}: {values!r}")
+            i = j
             continue
         if i + 1 >= len(args) or not check(args[i + 1]):
             got = args[i + 1] if i + 1 < len(args) else "nothing"

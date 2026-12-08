@@ -108,9 +108,11 @@ def layer_terms(cm: CostModel, layer: Layer, plan: Plan, state: State) -> LayerT
     t_comp = cm._compute_time(layer, plan, state, RankLoad(ctx, t_dev, t_ep))
     overhead = 0.0 if cm.mv.cost_kind == "dataflow" else cm.calib.overhead_layer_s
     t_const = cm._sync_time(layer, plan, state, t_dev, t_ep) + overhead
+    lora_read = cm.lora_read_bytes(layer, plan, len(ctx) + (1 if prefill else 0))
+    lora_stored = cm.lora_stored_bytes(layer, plan)
     return LayerTerms(
-        read={"weights": dense, "expert": e_read, "kv": kv_read},
-        stored={"weights": dense, "expert": e_stored, "kv": kv_stored},
+        read={"weights": dense + lora_read, "expert": e_read, "kv": kv_read},
+        stored={"weights": dense + lora_stored, "expert": e_stored, "kv": kv_stored},
         t_comp=t_comp,
         t_const=t_const,
     )

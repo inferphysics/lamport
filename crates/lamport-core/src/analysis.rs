@@ -13,6 +13,76 @@ use serde::{Deserialize, Serialize};
 
 use crate::cost::{CostError, CostModel, Plan, State, StepResult};
 
+/// Memory left for the KV cache on one device of the stage with the least room, on the tier
+/// that holds most of the KV: the tier's usable bytes less the weights (embedding, head and
+/// vision encoder included) and the preallocated LoRA slots there.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct KvRoom {
+    /// The tier.
+    pub tier: String,
+    /// Pipeline stage with the least room.
+    pub stage: u32,
+    /// Usable bytes of the tier per device.
+    pub limit_bytes: f64,
+    /// Weights there, LoRA slots excluded.
+    pub weights_bytes: f64,
+    /// Preallocated LoRA adapter slots there (0 without LoRA).
+    pub lora_bytes: f64,
+    /// What is left for the KV cache (negative: the weights alone don't fit).
+    pub kv_room_bytes: f64,
+}
+
+/// [`KvRoom`] of `plan`. O(layers x tiers).
+///
+/// # Errors
+/// If the plan is invalid for the model or machine.
+pub fn kv_room(cm: &CostModel<'_>, plan: &Plan) -> Result<KvRoom, CostError> {
+    let weights = cm.stage_weight_bytes(plan)?;
+    let tier = cm
+        .fractions(plan, "kv", None)
+        .iter()
+        .max_by(|a, b| a.1.total_cmp(b.1).then_with(|| b.0.cmp(a.0)))
+        .map(|(t, _)| t.clone())
+        .ok_or_else(|| CostError::Plan("no tier holds the KV cache".into()))?;
+    let limit = cm
+        .tier_limits()
+        .into_iter()
+        .find(|(t, _)| *t == tier)
+        .map_or(0.0, |(_, l)| l);
+    #[allow(clippy::cast_possible_truncation)]
+    let sizes = plan.stages(cm.model.layers.len() as u32)?;
+    let mut best: Option<KvRoom> = None;
+    let mut start = 0usize;
+    for (s, (n, w)) in (0u32..).zip(sizes.iter().zip(&weights)) {
+        let mut lora = 0.0;
+        for layer in &cm.model.layers[start..start + *n as usize] {
+            let f = cm
+                .fractions(plan, "attn_qkv", Some(layer.index))
+                .get(&tier)
+                .copied()
+                .unwrap_or(0.0);
+            lora += CostModel::lora_stored_bytes(layer, plan) * f;
+        }
+        start += *n as usize;
+        let used = w.get(&tier).copied().unwrap_or(0.0);
+        let room = KvRoom {
+            tier: tier.clone(),
+            stage: s,
+            limit_bytes: limit,
+            weights_bytes: used - lora,
+            lora_bytes: lora,
+            kv_room_bytes: limit - used,
+        };
+        if best
+            .as_ref()
+            .is_none_or(|b| room.kv_room_bytes < b.kv_room_bytes)
+        {
+            best = Some(room);
+        }
+    }
+    best.ok_or_else(|| CostError::Plan("plan has no stages".into()))
+}
+
 /// Prefill chunk used for unloaded TTFT, tokens (a common engine token budget).
 pub const TTFT_CHUNK_TOKENS: u64 = 2048;
 
@@ -67,6 +137,9 @@ pub struct Analysis {
     /// chunk; 0 for text-only prompts.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub ttft_images: f64,
+    /// Memory left for the KV cache after weights and LoRA slots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kv_room: Option<KvRoom>,
     /// Throughput if TPOT meets the target, else 0. Present when a target is given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goodput_tok_s: Option<f64>,
@@ -130,6 +203,7 @@ impl Analysis {
             ttft_prompt_tokens: prompt,
             ttft_unloaded_s: ttft,
             ttft_images: images_per_request,
+            kv_room: Some(kv_room(cm, plan)?),
             goodput_tok_s: goodput,
             usd_per_mtok: usd,
         })

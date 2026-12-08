@@ -83,7 +83,12 @@ impl<'a> CostModel<'a> {
 
     /// Tier fractions for a class: the layer override, else the class placement, else the
     /// default, else the first tier. Borrowed, not cloned: plans are validated once per step.
-    fn fractions<'p>(&'p self, plan: &'p Plan, class: &str, layer: Option<u32>) -> &'p Fractions {
+    pub(crate) fn fractions<'p>(
+        &'p self,
+        plan: &'p Plan,
+        class: &str,
+        layer: Option<u32>,
+    ) -> &'p Fractions {
         let from_layer = match layer {
             Some(l) if !plan.layer_placement.is_empty() => plan
                 .layer_placement
@@ -99,6 +104,13 @@ impl<'a> CostModel<'a> {
 
     /// Check every placement map once: fractions sum to 1 and name known tiers.
     fn validate_plan(&self, plan: &Plan) -> Result<(), CostError> {
+        if let Some(l) = plan.lora
+            && (l.adapters == 0 || l.rank == 0)
+        {
+            return Err(CostError::Plan(
+                "lora adapters and rank must be >= 1".into(),
+            ));
+        }
         let check = |what: &str, f: &Fractions| -> Result<(), CostError> {
             let total: f64 = f.values().sum();
             if (total - 1.0).abs() > 1e-9 {
@@ -309,7 +321,45 @@ impl<'a> CostModel<'a> {
         for (tier, f) in self.fractions(plan, "kv", Some(layer.index)) {
             reads.add(tier, kv * f);
         }
+        #[allow(clippy::cast_precision_loss)]
+        let requests = ctx.len() as f64 + if prefill { 1.0 } else { 0.0 };
+        let lora = Self::lora_read_bytes(layer, plan, requests);
+        if lora > 0.0 {
+            for (tier, f) in self.fractions(plan, "attn_qkv", Some(layer.index)) {
+                if !(bound && tier == first) {
+                    reads.add(tier, lora * f);
+                }
+            }
+        }
         reads
+    }
+
+    /// LoRA elements of one adapter slot in `layer` on one device (§2, C1; `LoraDims`).
+    #[allow(clippy::cast_precision_loss)]
+    pub fn lora_elements(layer: &Layer, plan: &Plan) -> f64 {
+        let Some(l) = plan.lora else {
+            return 0.0;
+        };
+        let d = layer.lora;
+        f64::from(l.rank)
+            * (d.full as f64
+                + d.split as f64 / f64::from(plan.tp)
+                + d.kv as f64 * layer.kv_share(plan.tp))
+    }
+
+    /// Bytes of `layer`'s preallocated LoRA slots on one device (BF16).
+    pub fn lora_stored_bytes(layer: &Layer, plan: &Plan) -> f64 {
+        plan.lora.map_or(0.0, |l| {
+            f64::from(l.adapters) * Self::lora_elements(layer, plan) * 2.0
+        })
+    }
+
+    /// LoRA bytes one step reads in `layer`: the slots of the adapters in use, at most one per
+    /// request of the rank's batch (each distinct adapter's matrices are read once per step).
+    fn lora_read_bytes(layer: &Layer, plan: &Plan, requests: f64) -> f64 {
+        plan.lora.map_or(0.0, |l| {
+            f64::from(l.adapters).min(requests) * Self::lora_elements(layer, plan) * 2.0
+        })
     }
 
     /// Adds expected expert reads of the slowest EP device; returns `(t_cold, uses_cold)`.
@@ -483,7 +533,8 @@ impl<'a> CostModel<'a> {
         }
         attn += (n_decode + prefill as f64) * layer.state_flops as f64;
         attn /= f64::from(plan.tp);
-        let gemm = 2.0 * load.tokens * mm + expert_flops;
+        // LoRA: shrink and expand, 2 FLOPs per element per token.
+        let gemm = 2.0 * load.tokens * (mm + Self::lora_elements(layer, plan)) + expert_flops;
         let dec = n_decode / load.tokens.max(1.0);
         Ok(gemm * dec / (peak * eff.decode)
             + gemm * (1.0 - dec) / (peak * eff.prefill)
@@ -563,6 +614,12 @@ impl<'a> CostModel<'a> {
 
     fn layer_weight_bytes(&self, layer: &Layer, plan: &Plan, used: &mut HashMap<String, f64>) {
         let wb = fmt_bytes(plan.weight_format);
+        let lora = Self::lora_stored_bytes(layer, plan);
+        if lora > 0.0 {
+            for (tier, f) in self.fractions(plan, "attn_qkv", Some(layer.index)) {
+                *used.get_mut(tier.as_str()).expect("validated tier") += lora * f;
+            }
+        }
         for t in &layer.tensors {
             if t.shard != Shard::Expert {
                 #[allow(clippy::cast_precision_loss)]
@@ -649,11 +706,9 @@ impl<'a> CostModel<'a> {
         Ok(out)
     }
 
-    /// Bytes per device per tier on the fullest stage, and the usable limit per tier.
-    fn capacity(&self, plan: &Plan, state: &State, stages: &[&[Layer]]) -> (TierBytes, TierBytes) {
-        let names: Vec<&str> = self.mv.tier_order().collect();
-        let limit: Vec<(String, f64)> = self
-            .mv
+    /// Usable bytes per tier (capacity less the calibrated reserve).
+    pub(crate) fn tier_limits(&self) -> Vec<(String, f64)> {
+        self.mv
             .m
             .device
             .tiers
@@ -671,7 +726,13 @@ impl<'a> CostModel<'a> {
                     .unwrap_or(0.0);
                 (t.name.clone(), t.capacity_bytes.get() * (1.0 - r))
             })
-            .collect();
+            .collect()
+    }
+
+    /// Bytes per device per tier on the fullest stage, and the usable limit per tier.
+    fn capacity(&self, plan: &Plan, state: &State, stages: &[&[Layer]]) -> (TierBytes, TierBytes) {
+        let names: Vec<&str> = self.mv.tier_order().collect();
+        let limit = self.tier_limits();
         let ranks = Self::rank_contexts(state, plan);
         #[allow(clippy::cast_precision_loss)]
         let emb = (self.model.vocab * self.model.hidden) as f64 * fmt_bytes(plan.weight_format)
@@ -828,9 +889,12 @@ impl<'a> CostModel<'a> {
             self.calib.overhead_layer_s
         };
         let t_const = self.sync_time(layer, plan, state, &load)? + overhead;
+        let requests = load.contexts.len() as f64 + if prefill { 1.0 } else { 0.0 };
+        let lora_read = Self::lora_read_bytes(layer, plan, requests);
+        let lora_stored = Self::lora_stored_bytes(layer, plan);
         Ok(LayerTerms {
-            read: [dense, e_read, kv_read],
-            stored: [dense, e_stored, kv_stored],
+            read: [dense + lora_read, e_read, kv_read],
+            stored: [dense + lora_stored, e_stored, kv_stored],
             t_comp,
             t_const,
         })

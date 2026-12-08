@@ -93,6 +93,7 @@ class Plan:
     groups_in_flight: int = 1
     layer_placement: Mapping[int, Mapping[str, Mapping[str, float]]] = field(default_factory=dict)
     redundant_experts: int = 0
+    lora: Mapping[str, int] | None = None  # {"adapters": slots, "rank": max rank}
 
     @property
     def devices(self) -> int:
@@ -119,6 +120,7 @@ class Plan:
             "layer_placement": {str(k): {c: dict(f) for c, f in v.items()}
                                 for k, v in self.layer_placement.items()},
             "redundant_experts": self.redundant_experts,
+            **({"lora": dict(self.lora)} if self.lora else {}),
         })  # fmt: skip
 
     def stages(self, n_layers: int) -> tuple[int, ...]:
@@ -491,6 +493,28 @@ class CostModel:
             return 1.0
         return math.ceil(layer.kv_heads / plan.tp) / layer.kv_heads
 
+    @staticmethod
+    def lora_elements(layer: Layer, plan: Plan) -> float:
+        """LoRA elements of one adapter slot of ``layer`` on one device: ``A`` (r x in) and
+        ``B`` (out x r), split as vLLM shards adapters."""
+        if not plan.lora:
+            return 0.0
+        tp = plan.tp
+        kv_share = math.ceil(layer.kv_heads / tp) / layer.kv_heads if layer.kv_heads else 1.0
+        per = {"col": lambda i, o: i + o / tp, "kv": lambda i, o: i + o * kv_share,
+               "row": lambda i, o: i / tp + o, "rep": lambda i, o: i + o}  # fmt: skip
+        return float(plan.lora["rank"] * sum(per[s](i, o) for i, o, s in layer.lora))
+
+    def lora_stored_bytes(self, layer: Layer, plan: Plan) -> float:
+        """The preallocated adapter slots of ``layer`` on one device (BF16)."""
+        return (plan.lora["adapters"] if plan.lora else 0) * self.lora_elements(layer, plan) * 2
+
+    def lora_read_bytes(self, layer: Layer, plan: Plan, requests: float) -> float:
+        """Adapter bytes a step reads: one slot per distinct adapter, at most one per request."""
+        if not plan.lora:
+            return 0.0
+        return min(plan.lora["adapters"], requests) * self.lora_elements(layer, plan) * 2
+
     def _dense_and_kv_reads(
         self, layer: Layer, plan: Plan, state: State, ctx: FloatArray, prefill: bool
     ) -> dict[str, float]:
@@ -509,6 +533,11 @@ class CostModel:
         kv *= self._kv_share(layer, plan)
         for tier, f in self._fractions(plan, "kv", layer.index).items():
             reads[tier] = reads.get(tier, 0.0) + kv * f
+        lora = self.lora_read_bytes(layer, plan, len(ctx) + (1 if prefill else 0))
+        if lora:
+            for tier, f in self._fractions(plan, "attn_qkv", layer.index).items():
+                if not (bound and tier == compute_tier):
+                    reads[tier] = reads.get(tier, 0.0) + lora * f
         return reads
 
     def _expert_reads(
@@ -623,7 +652,7 @@ class CostModel:
             attn += (n * c0 + n * n / 2.0) * layer.index_flops
         attn += (n_decode + prefill) * layer.state_flops
         attn /= plan.tp
-        gemm = 2.0 * t_dev * mm_params + expert_flops
+        gemm = 2.0 * t_dev * (mm_params + self.lora_elements(layer, plan)) + expert_flops
         dec = n_decode / max(t_dev, 1.0)
         return float(
             gemm * dec / (peak * eff["decode"])
@@ -680,6 +709,9 @@ class CostModel:
         """Weight bytes of one layer held by one device, per tier (first EP device for experts)."""
         wb = fmt_bytes(plan.weight_format)
         used = {t: 0.0 for t in self.mv.tier_order}
+        lora = self.lora_stored_bytes(layer, plan)
+        for tier, f in self._fractions(plan, "attn_qkv", layer.index).items():
+            used[tier] += lora * f
         for t in layer.tensors:
             if t.shard != "expert":
                 b = t.params * t.count * shard_factor(t, layer, plan.tp) * wb

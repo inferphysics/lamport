@@ -15,6 +15,17 @@
             "null"
           ]
         },
+        "kv_room": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KvRoom"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Memory left for the KV cache after weights and LoRA slots."
+        },
         "streaming": {
           "description": "Streaming bounds for every path other than the first tier's.",
           "items": {
@@ -215,6 +226,73 @@
       "required": [
         "layers",
         "classes"
+      ],
+      "type": "object"
+    },
+    "KvRoom": {
+      "description": "Memory left for the KV cache on one device of the stage with the least room, on the tier\nthat holds most of the KV: the tier's usable bytes less the weights (embedding, head and\nvision encoder included) and the preallocated LoRA slots there.",
+      "properties": {
+        "kv_room_bytes": {
+          "description": "What is left for the KV cache (negative: the weights alone don't fit).",
+          "format": "double",
+          "type": "number"
+        },
+        "limit_bytes": {
+          "description": "Usable bytes of the tier per device.",
+          "format": "double",
+          "type": "number"
+        },
+        "lora_bytes": {
+          "description": "Preallocated LoRA adapter slots there (0 without LoRA).",
+          "format": "double",
+          "type": "number"
+        },
+        "stage": {
+          "description": "Pipeline stage with the least room.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tier": {
+          "description": "The tier.",
+          "type": "string"
+        },
+        "weights_bytes": {
+          "description": "Weights there, LoRA slots excluded.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "tier",
+        "stage",
+        "limit_bytes",
+        "weights_bytes",
+        "lora_bytes",
+        "kv_room_bytes"
+      ],
+      "type": "object"
+    },
+    "Lora": {
+      "additionalProperties": false,
+      "description": "LoRA serving (C1): `adapters` slots of rank `rank`, preallocated in every targeted layer\n(`inventory::LoraDims`), in BF16 (the model dtype engines default to).",
+      "properties": {
+        "adapters": {
+          "description": "Adapter slots on the device (vLLM `--max-loras`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rank": {
+          "description": "Maximum adapter rank (vLLM and SGLang `--max-lora-rank`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "adapters",
+        "rank"
       ],
       "type": "object"
     },
@@ -631,6 +709,17 @@
       },
       "description": "LM head tier fractions.",
       "type": "object"
+    },
+    "lora": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Lora"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "LoRA adapter slots and rank the plan reserves memory for."
     },
     "placement": {
       "description": "Placement per layer group, plus the LM head and embedding.",

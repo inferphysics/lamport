@@ -14,6 +14,7 @@ across a tensor-parallel group of size ``tp``:
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -76,6 +77,9 @@ class Layer:
     ssm_state: int = 0  # recurrent SSM state per request, elements (Gated DeltaNet)
     conv_state: int = 0  # short-convolution state per request, elements (costed in BF16)
     state_flops: int = 0  # recurrent FLOPs per token
+    # LoRA targets: (in, out, sharding) per targeted linear; sharding "col" (B's output rows
+    # split by TP), "kv" (output split by KV heads), "row" (A's input split), "rep" (neither).
+    lora: tuple[tuple[int, int, str], ...] = ()
 
 
 def eff_tokens(layer: Layer, ctx: Any) -> float:
@@ -354,6 +358,36 @@ def _layer(
                  topk=topk, index_kv=idim, index_flops=2 * ih * (idim + 1))  # fmt: skip
 
 
+def lora_targets(
+    c: dict[str, Any], mt: str, linear: bool, moe: bool, mlp: bool
+) -> tuple[tuple[int, int, str], ...]:
+    """The linears one decoder layer's LoRA adapters target: attention projections, plus the
+    MLP of models without MoE layers (``mlp``); none on linear-attention layers."""
+    if linear:
+        return ()
+    h = c["hidden_size"]
+    nh = c["num_attention_heads"]
+    out: list[tuple[int, int, str]] = []
+    if mt.startswith("deepseek"):
+        nope, rope, v = c["qk_nope_head_dim"], c["qk_rope_head_dim"], c["v_head_dim"]
+        kvl = c["kv_lora_rank"]
+        if c.get("q_lora_rank"):
+            r = c["q_lora_rank"]
+            out += [(h, r, "rep"), (r, nh * (nope + rope), "col")]
+        else:
+            out.append((h, nh * (nope + rope), "col"))
+        out += [(h, kvl + rope, "rep"), (kvl, nh * (nope + v), "col"), (nh * v, h, "row")]
+    else:
+        nkv = c.get("num_key_value_heads") or nh
+        d = c.get("head_dim") or h // nh
+        gq = 2 * nh if mt == "qwen3_next" else nh
+        out += [(h, gq * d, "col"), (h, nkv * d, "kv"), (h, nkv * d, "kv"), (nh * d, h, "row")]
+    if mlp and not moe:
+        i = c["intermediate_size_mlp"] if mt == "llama4" else c["intermediate_size"]
+        out += [(h, i, "col"), (h, i, "col"), (i, h, "row")]
+    return tuple(out)
+
+
 def from_config(name: str, c: dict[str, Any]) -> ModelLayers:
     """Build the layer inventory from a HF config dict."""
     v = vision(c)
@@ -361,9 +395,13 @@ def from_config(name: str, c: dict[str, Any]) -> ModelLayers:
     mt = MODEL_TYPE_ALIASES.get(c["model_type"], c["model_type"])
     n = c["num_hidden_layers"]
     sp = spans(c, mt)
+    mlp = not any(_is_moe(c, mt, i) for i in range(n))
     layers = tuple(
-        _layer(c, mt, i, _is_moe(c, mt, i), False, window=sp[i][0], chunk=sp[i][1],
-               linear=is_linear(c, mt, i))
+        dataclasses.replace(
+            _layer(c, mt, i, _is_moe(c, mt, i), False, window=sp[i][0], chunk=sp[i][1],
+                   linear=is_linear(c, mt, i)),
+            lora=lora_targets(c, mt, is_linear(c, mt, i), _is_moe(c, mt, i), mlp),
+        )
         for i in range(n)
     )  # fmt: skip
     mtp = tuple(_layer(c, mt, n + j, True, True) for j in range(mtp_layers(c, mt)))

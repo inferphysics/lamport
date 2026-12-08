@@ -199,6 +199,9 @@ pub struct PlanIr {
     /// Routed expert → tier, if experts are tiered individually (HAL only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expert_tiers: Option<Vec<String>>,
+    /// LoRA adapter slots and rank the plan reserves memory for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lora: Option<crate::cost::Lora>,
     /// How each target realises the placement.
     pub realisable: BTreeMap<String, Realisation>,
     /// Prediction.
@@ -310,6 +313,7 @@ impl PlanIr {
             lm_head: frac("lm_head"),
             embedding: frac("embedding"),
             expert_tiers: plan.expert_tiers.clone(),
+            lora: plan.lora,
             realisable,
             prediction: Prediction {
                 tpot_s: step.tpot,

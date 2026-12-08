@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import copy
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -95,6 +95,7 @@ def size(
     compute_format: str | None = None,
     expert_format: str | None = None,
     state_format: str | None = None,
+    lora: Mapping[str, int] | None = None,
     groups: Sequence[int] = (1,),
     mode: str = "hal",
 ) -> list[SizingRow]:
@@ -107,6 +108,8 @@ def size(
         base["expert_format"] = expert_format
     if state_format is not None:
         base["state_format"] = state_format
+    if lora is not None:
+        base["lora"] = dict(lora)
     plan = json.dumps(base)
     state = json.dumps({"contexts": [float(context)] * concurrency})
     rows = []

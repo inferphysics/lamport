@@ -22,7 +22,9 @@ from typing import Any, Literal
 import numpy as np
 
 from lamport.reference.model import (
+    GEMMA,
     MODEL_TYPE_ALIASES,
+    TIED_BY_DEFAULT,
     _is_moe,
     gdn_state,
     is_linear,
@@ -218,7 +220,7 @@ def _attention(
     ]
     if bias and mt != "qwen2":
         t.append(Tensor("attn_out", h, "replicate"))
-    if mt in ("qwen3", "qwen3_moe", "qwen3_next"):  # Llama 4's QK norm has no weights
+    if mt in ("qwen3", "qwen3_moe", "qwen3_next", "gemma3_text"):  # Llama 4's has no weights
         t.append(Tensor("norm", 2 * d, "replicate"))
     if mt == "gpt_oss":
         t.insert(0, Tensor("norm", nh, "replicate"))  # attention sinks
@@ -254,42 +256,59 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[list[Tensor], Moe | Non
     return t, Moe(e, c["num_experts_per_tok"], per, 3 * h * shared)
 
 
+def _typed_spans(
+    c: dict[str, Any], mt: str, types: list[str]
+) -> list[tuple[int | None, int | None]]:
+    """Spans from ``layer_types``."""
+    n = c["num_hidden_layers"]
+    if len(types) != n:
+        raise ValueError(f"layer_types: {len(types)} entries for {n} layers")
+    out: list[tuple[int | None, int | None]] = []
+    for t in types:
+        if t == "full_attention" or (t == "linear_attention" and mt == "qwen3_next"):
+            out.append((None, None))
+        elif t == "sliding_attention":
+            out.append((int(c["sliding_window"]), None))
+        elif t == "chunked_attention":
+            out.append((None, int(c["attention_chunk_size"])))
+        else:
+            raise ValueError(f"unsupported layer type {t!r}")
+    return out
+
+
+def _windowed(c: dict[str, Any], mt: str) -> list[bool]:
+    """Which layers are windowed by ``sliding_window`` when the config has no ``layer_types``."""
+    n = c["num_hidden_layers"]
+    if mt in ("mistral", "mixtral"):
+        return [bool(c.get("sliding_window"))] * n
+    if mt in ("qwen2", "qwen3", "qwen3_moe") and c.get("use_sliding_window"):
+        first = c.get("max_window_layers") or 0
+        return [i >= first for i in range(n)]
+    if mt == "gemma2":
+        return [i % 2 == 0 for i in range(n)]
+    if mt == "gemma3_text":
+        every = c.get("sliding_window_pattern") or 6
+        return [(i + 1) % every != 0 for i in range(n)]
+    return [False] * n
+
+
 def spans(c: dict[str, Any], mt: str) -> list[tuple[int | None, int | None]]:
     """Each decoder layer's (sliding window, chunk), by the rule HF's own model code applies:
     ``layer_types`` when present; else Mistral/Mixtral window every layer by ``sliding_window``,
-    Qwen2/Qwen3 window layers ``>= max_window_layers`` only with ``use_sliding_window``, and
-    Llama 4 chunks its RoPE layers by ``attention_chunk_size`` when that is set."""
+    Qwen2/Qwen3 window layers ``>= max_window_layers`` only with ``use_sliding_window``, Gemma 2
+    windows the even layers and Gemma 3 all but every ``sliding_window_pattern``-th, and Llama 4
+    chunks its RoPE layers by ``attention_chunk_size`` when that is set."""
     n = c["num_hidden_layers"]
     types = c.get("layer_types")
     if types is not None:
-        if len(types) != n:
-            raise ValueError(f"layer_types: {len(types)} entries for {n} layers")
-        out: list[tuple[int | None, int | None]] = []
-        for t in types:
-            if t == "full_attention":
-                out.append((None, None))
-            elif t == "sliding_attention":
-                out.append((int(c["sliding_window"]), None))
-            elif t == "chunked_attention":
-                out.append((None, int(c["attention_chunk_size"])))
-            elif t == "linear_attention" and mt == "qwen3_next":
-                out.append((None, None))
-            else:
-                raise ValueError(f"unsupported layer type {t!r}")
-        return out
-    if mt in ("mistral", "mixtral"):
-        w = c.get("sliding_window") or None
-        return [(w, None)] * n
-    if mt in ("qwen2", "qwen3", "qwen3_moe") and c.get("use_sliding_window"):
-        first = c.get("max_window_layers") or 0
-        return [(int(c["sliding_window"]) if i >= first else None, None) for i in range(n)]
+        return _typed_spans(c, mt, types)
     if mt == "llama4" and c.get("attention_chunk_size"):
         every = c.get("no_rope_layer_interval") or 4
         rope = c.get("no_rope_layers") or [int((i + 1) % every != 0) for i in range(n)]
         if len(rope) != n:
             raise ValueError(f"no_rope_layers: {len(rope)} entries for {n} layers")
         return [(None, int(c["attention_chunk_size"]) if r else None) for r in rope]
-    return [(None, None)] * n
+    return [(int(c["sliding_window"]) if w else None, None) for w in _windowed(c, mt)]
 
 
 def _indexer(c: dict[str, Any]) -> tuple[int, int, int] | None:
@@ -313,7 +332,7 @@ def _layer(
     h = c["hidden_size"]
     at, kv, kvh, dec, pre = _attention(c, mt, linear)
     ft, m = _ffn(c, mt, moe)
-    extra = [Tensor("norm", 2 * h, "replicate")]
+    extra = [Tensor("norm", (4 if mt in GEMMA else 2) * h, "replicate")]
     if mtp:
         extra += [Tensor("norm", 3 * h, "replicate"), Tensor("mtp_proj", 2 * h * h, "replicate")]
     ix = _indexer(c)
@@ -349,7 +368,7 @@ def from_config(name: str, c: dict[str, Any]) -> ModelLayers:
         name=name,
         hidden=c["hidden_size"],
         vocab=c["vocab_size"],
-        tied=c.get("tie_word_embeddings", mt in ("qwen2", "qwen3")),
+        tied=c.get("tie_word_embeddings", mt in TIED_BY_DEFAULT),
         layers=layers,
         mtp_layers=mtp,
     )

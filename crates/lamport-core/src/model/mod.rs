@@ -194,6 +194,10 @@ pub struct LayerGroup {
     /// cached tokens. Never set together with `window`. `None` = not chunked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chunk: Option<u32>,
+    /// Gemma's sandwich norms: a post-attention norm and pre- and post-feedforward norms, four
+    /// hidden-size norms per layer instead of two.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub extra_norms: bool,
 }
 
 /// Where a spec came from (N13 provenance).
@@ -532,12 +536,17 @@ impl LayerGroup {
         self.end <= self.start
     }
 
-    /// Parameters of one layer of the group, per class (two norms per layer included).
+    /// Hidden-size norms per layer: two, or four with Gemma's sandwich norms.
+    pub fn norms(&self) -> u64 {
+        if self.extra_norms { 4 } else { 2 }
+    }
+
+    /// Parameters of one layer of the group, per class (its hidden-size norms included).
     pub fn layer_params(&self, hidden: u64) -> ParamCounts {
         let mut c = ParamCounts::new();
         self.attention.params(hidden, &mut c);
         self.ffn.params(hidden, &mut c);
-        add(&mut c, TensorClass::Norm, 2 * hidden);
+        add(&mut c, TensorClass::Norm, self.norms() * hidden);
         if self.role == LayerRole::Mtp {
             // DeepSeek MTP: enorm, hnorm, the final norm of the shared head, and eh_proj (2h -> h).
             add(&mut c, TensorClass::Norm, 3 * hidden);

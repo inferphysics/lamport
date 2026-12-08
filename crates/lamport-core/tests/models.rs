@@ -294,3 +294,46 @@ fn chunked_layer_types() {
     let e = ModelSpec::from_hf_config_str("t", &cfg("")).unwrap_err();
     assert!(e.to_string().contains("attention_chunk_size"), "{e}");
 }
+
+/// Gemma 2 and 3: four hidden-size norms per layer, Gemma 3's QK norm, tied embeddings. The
+/// multimodal Gemma 3 checkpoints add a SigLIP vision tower (416,866,032 elements) and a projector
+/// (`1152 x hidden` plus a 1,152-element norm), summed from the safetensors headers; Lamport models
+/// only the language model, so the test adds them. Gemma 3 1B ships one `model.safetensors` and no
+/// index: its 999,885,952 elements are summed from that file's header.
+#[test]
+fn gemma_matches_checkpoint_elements() {
+    const VISION: u64 = 416_866_032;
+    for (name, elements, multimodal) in [
+        ("gemma-2-9b", 18_483_411_968_u64 / 2, false),
+        ("gemma-2-27b", 54_454_256_640 / 2, false),
+        ("gemma-3-1b", 999_885_952, false),
+        ("gemma-3-4b", 8_600_158_944 / 2, true),
+        ("gemma-3-27b", 54_864_813_280 / 2, true),
+    ] {
+        let m = spec(name);
+        assert!(m.tied_embeddings, "{name}");
+        let extra = if multimodal {
+            VISION + 1152 * u64::from(m.hidden) + 1152
+        } else {
+            0
+        };
+        assert_eq!(m.summary().total_params + extra, elements, "{name}");
+    }
+}
+
+/// Gemma 2 windows the even layers; Gemma 3 all but every sixth.
+#[test]
+fn gemma_sliding_layers() {
+    for (name, window, global) in [
+        ("gemma-2-9b", 4096, (|i: u32| i % 2 == 1) as fn(u32) -> bool),
+        ("gemma-3-27b", 1024, |i: u32| (i + 1).is_multiple_of(6)),
+    ] {
+        let m = spec(name);
+        for g in &m.groups {
+            for i in g.start..g.end {
+                let want = if global(i) { None } else { Some(window) };
+                assert_eq!(g.window, want, "{name} layer {i}");
+            }
+        }
+    }
+}

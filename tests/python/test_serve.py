@@ -158,6 +158,8 @@ def test_unrealisable_plans_are_refused(tmp_path: Path, monkeypatch: pytest.Monk
         # symmetry breaking on the tier choice)
         ("llama-4-scout", "h100x8-nvlink", {"concurrency": 8, "context": 4096, "devices": 2}),
         ("qwen3-next-80b-a3b", "h100x8-nvlink", {"workload": str(WORKLOAD)}),  # linear attention
+        ("gemma-3-27b", "h100x8-nvlink", {"workload": str(WORKLOAD)}),  # sandwich norms, windows
+        ("gemma-2-9b", "h100-host", {"concurrency": 32, "context": 8192}),
     ],
 )  # fmt: skip
 def test_planner_output_passes_the_allow_list(

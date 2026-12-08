@@ -45,6 +45,8 @@ def mach(name: str) -> dict[str, Any]:
         "deepseek-v3.2",
         "llama-4-maverick",
         "qwen3-next-80b-a3b",
+        "gemma-2-27b",
+        "gemma-3-27b",
     ],
 )
 def test_totals_match_rust_summary(name: str) -> None:

@@ -17,10 +17,15 @@ without network access. Each directory name is the model name used by Lamport.
 | `llama-4-scout` | `unsloth/Llama-4-Scout-17B-16E-Instruct` (mirror of `meta-llama/Llama-4-Scout-17B-16E-Instruct`, gated; `llama4`, 16 experts, 8,192-token chunked attention on 3 of 4 layers) | `afd8e498c87bda51c7ea8ec68ea2f7c066e6340b` | 217,283,587,072 |
 | `llama-4-maverick` | `unsloth/Llama-4-Maverick-17B-128E-Instruct` (mirror of `meta-llama/Llama-4-Maverick-17B-128E-Instruct`, gated; 128 experts on alternate layers) | `86c5ecb6f2fbddf604c60120125fb202e09f2556` | 803,167,562,752 |
 | `qwen3-next-80b-a3b` | `Qwen/Qwen3-Next-80B-A3B-Instruct` (`qwen3_next`; Gated DeltaNet on 36 of 48 layers, gated attention on the rest, 512 experts, one MTP layer) | `9c7f2fbe84465e40164a94cc16cd30b6999b0cc7` | 162,649,725,440 |
+| `gemma-2-9b` | `unsloth/gemma-2-9b-it` (mirror of `google/gemma-2-9b-it`, gated; `gemma2`, 4,096-token windows on alternate layers) | `fc7d4737cda11c3a19af2b722319e846670b4d89` | 18,483,411,968 |
+| `gemma-2-27b` | `unsloth/gemma-2-27b-it` (mirror of `google/gemma-2-27b-it`, gated) | `c3d7bab17f14fbda4ad59f1dec764eb7562c7e55` | 54,454,256,640 |
+| `gemma-3-1b` | `unsloth/gemma-3-1b-it` (mirror of `google/gemma-3-1b-it`, gated; `gemma3_text`, text only, 512-token windows on 5 of 6 layers) | `5b11413a10db4e486ef16a20101fd028f8f2499c` | — (one `model.safetensors`, no index; 999,885,952 elements in its header) |
+| `gemma-3-4b` | `unsloth/gemma-3-4b-it` (mirror of `google/gemma-3-4b-it`, gated; `gemma3`, multimodal, 1,024-token windows on 5 of 6 layers) | `bf46152c47f5dd20b896357cb51abc4c03b8ee8c` | 8,600,158,944 |
+| `gemma-3-27b` | `unsloth/gemma-3-27b-it` (mirror of `google/gemma-3-27b-it`, gated; as 4B) | `7a5a3053dbd5d1d58e48159e87b9df2fc545a49a` | 54,864,813,280 |
 | `kimi-k2` | `moonshotai/Kimi-K2-Instruct` (`kimi_k2`, DeepseekV3ForCausalLM; 1.03T parameters) | `fd1984e2b7a3350dbf7305fe73a4ede25c14de50` | 1,029,173,256,720 |
 
 `total_size` is from each revision's `model.safetensors.index.json`. The tests in
-`crates/lamport-core/tests/models.rs` check the specs against it exactly. The Llama 4 checkpoints also hold the vision encoder and projector (871,932,416 elements, summed from the safetensors headers), which Lamport does not model; the tests add them to the language model's count.
+`crates/lamport-core/tests/models.rs` check the specs against it exactly. The Llama 4 checkpoints also hold the vision encoder and projector (871,932,416 elements, summed from the safetensors headers), which Lamport does not model; the tests add them to the language model's count. Likewise the multimodal Gemma 3 checkpoints hold a SigLIP vision tower (416,866,032 elements) and a projector (`1152 × hidden + 1152`: 2,950,272 for 4B, 6,194,304 for 27B). Plans for these checkpoints don't reserve memory for the vision weights (about 0.84 GB in BF16 for Gemma 3, 1.74 GB for Llama 4) or count image encoding.
 
 The config files are model metadata only (no weights). The models themselves are under their own
-licences (Llama 3.1 and Llama 4 Community Licenses, Apache-2.0 for Qwen3, Mistral and gpt-oss, the DeepSeek model licence, a modified MIT licence for Kimi-K2).
+licences (Llama 3.1 and Llama 4 Community Licenses, the Gemma Terms of Use, Apache-2.0 for Qwen3, Mistral and gpt-oss, the DeepSeek model licence, a modified MIT licence for Kimi-K2).

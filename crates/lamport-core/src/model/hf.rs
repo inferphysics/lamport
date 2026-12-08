@@ -6,6 +6,7 @@
 //! | Adapter | `model_type` |
 //! |---|---|
 //! | dense GQA | `llama`, `mistral`, `qwen2`, `qwen3` |
+//! | dense GQA + sandwich norms + sliding windows | `gemma2`, `gemma3_text`, `gemma3` (its `text_config`) |
 //! | MoE | `qwen3_moe`, `mixtral` |
 //! | MoE + chunked attention | `llama4` (its `text_config`), `llama4_text` |
 //! | Gated DeltaNet + gated attention + MoE + MTP | `qwen3_next` |
@@ -49,7 +50,7 @@ pub enum SpecError {
     },
 }
 
-const SUPPORTED: &str = "llama, mistral, qwen2, qwen3, qwen3_moe, mixtral, llama4, llama4_text, qwen3_next, gpt_oss, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2";
+const SUPPORTED: &str = "llama, mistral, qwen2, qwen3, gemma2, gemma3, gemma3_text, qwen3_moe, mixtral, llama4, llama4_text, qwen3_next, gpt_oss, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2";
 
 /// The subset of HF config fields the adapters read.
 #[derive(Debug, Default, Deserialize)]
@@ -96,6 +97,7 @@ struct HfConfig {
     use_sliding_window: Option<bool>,
     max_window_layers: Option<u32>,
     layer_types: Option<Vec<String>>,
+    sliding_window_pattern: Option<u32>,
     // Llama 4
     text_config: Option<Box<HfConfig>>,
     attention_chunk_size: Option<u32>,
@@ -152,6 +154,7 @@ fn group_layers(
                 ffn,
                 window: None,
                 chunk: None,
+                extra_norms: false,
             }),
         }
     }
@@ -162,7 +165,8 @@ fn group_layers(
 /// otherwise Mistral/Mixtral window every layer by `sliding_window`, Qwen2/Qwen3 window layers
 /// `>= max_window_layers` only when `use_sliding_window` is set, and Llama 4 chunks the RoPE
 /// layers (`no_rope_layers[i] == 1`; by default all but every `no_rope_layer_interval`-th) by
-/// `attention_chunk_size` when it is set (HF's and vLLM's own rules).
+/// `attention_chunk_size` when it is set, Gemma 2 windows the even layers, and Gemma 3 windows
+/// all but every `sliding_window_pattern`-th layer (HF's and vLLM's own rules).
 fn spans(c: &HfConfig, mt: &str, n: u32) -> Result<Vec<Span>, SpecError> {
     let width = || req(c.sliding_window, "sliding_window");
     let chunk = || req(c.attention_chunk_size, "attention_chunk_size");
@@ -201,6 +205,17 @@ fn spans(c: &HfConfig, mt: &str, n: u32) -> Result<Vec<Span>, SpecError> {
         "qwen2" | "qwen3" | "qwen3_moe" if c.use_sliding_window == Some(true) => {
             let (w, from) = (width()?, c.max_window_layers.unwrap_or(0));
             (0..n).map(|i| win((i >= from).then_some(w))).collect()
+        }
+        "gemma2" => {
+            let w = width()?;
+            (0..n).map(|i| win((i % 2 == 0).then_some(w))).collect()
+        }
+        "gemma3_text" => {
+            let every = c.sliding_window_pattern.unwrap_or(6).max(1);
+            let w = width()?;
+            (0..n)
+                .map(|i| win(((i + 1) % every != 0).then_some(w)))
+                .collect()
         }
         "llama4" => {
             let Some(size) = c.attention_chunk_size.filter(|&k| k > 0) else {
@@ -247,6 +262,7 @@ fn with_spans(groups: Vec<LayerGroup>, w: &[Span]) -> Vec<LayerGroup> {
                     if p.role == g.role
                         && p.attention == g.attention
                         && p.ffn == g.ffn
+                        && p.extra_norms == g.extra_norms
                         && p.window == window
                         && p.chunk == chunk
                         && p.end == i =>
@@ -336,6 +352,23 @@ fn dense_gqa(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, boo
         group_layers(layers, LayerRole::Decoder, 0),
         mt == "qwen2" || mt == "qwen3",
     ))
+}
+
+/// Gemma 2 and Gemma 3: dense GQA (Gemma 3 adds QK norm) with sandwich norms; embeddings tied
+/// by default. The embedding's √hidden scaling and the logit soft-capping have no weights.
+fn gemma(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
+    let bias = c.attention_bias.unwrap_or(false);
+    let attention = k.gqa(bias, bias, mt == "gemma3_text");
+    let ffn = dense_ffn(c, false)?;
+    let mut groups = group_layers(
+        (0..k.n_layers).map(|_| (attention, ffn)),
+        LayerRole::Decoder,
+        0,
+    );
+    for g in &mut groups {
+        g.extra_norms = true;
+    }
+    Ok((groups, true))
 }
 
 /// Qwen3-MoE and Mixtral.
@@ -605,11 +638,23 @@ impl ModelSpec {
                 "llama4"
             }
             "llama4_text" => "llama4",
+            // Gemma 3 4B and larger are multimodal: likewise only `text_config` is modelled.
+            "gemma3" => {
+                let outer_tied = c.tie_word_embeddings;
+                let mut text = *c.text_config.take().ok_or(SpecError::Field {
+                    field: "text_config",
+                    message: "missing".into(),
+                })?;
+                text.tie_word_embeddings = text.tie_word_embeddings.or(outer_tied);
+                c = text;
+                "gemma3_text"
+            }
             other => other,
         };
         let adapter: Adapter = match mt {
             "llama" | "mistral" | "qwen2" | "qwen3" => dense_gqa,
             "qwen3_moe" | "mixtral" => moe_gqa,
+            "gemma2" | "gemma3_text" => gemma,
             "llama4" => llama4,
             "qwen3_next" => qwen3_next,
             "gpt_oss" => gpt_oss,

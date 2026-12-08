@@ -13,14 +13,24 @@ MODEL_TYPE_ALIASES = {"kimi_k2": "deepseek_v3", "llama4_text": "llama4"}
 ``llama4_text`` is the language model of ``llama4``)."""
 
 
+GEMMA = ("gemma2", "gemma3_text")
+"""Gemma: sandwich norms (four hidden-size norms per layer) and tied embeddings by default."""
+
+TIED_BY_DEFAULT = ("qwen2", "qwen3", *GEMMA)
+
+
 def text_config(c: dict[str, Any]) -> dict[str, Any]:
-    """The language model's config: Llama 4's ``text_config`` (multimodal checkpoints; the
-    vision encoder is not modelled), else the config itself."""
-    if c.get("model_type") != "llama4":
+    """The language model's config: the ``text_config`` of multimodal Llama 4 and Gemma 3
+    checkpoints (their vision encoders are not modelled), else the config itself."""
+    inner = {"llama4": "llama4", "gemma3": "gemma3_text"}.get(c.get("model_type", ""))
+    if inner is None:
         return c
     t = dict(c["text_config"])
-    t["model_type"] = "llama4"
-    t.setdefault("tie_word_embeddings", c.get("tie_word_embeddings", False))
+    t["model_type"] = inner
+    if "tie_word_embeddings" in c:
+        t.setdefault("tie_word_embeddings", c["tie_word_embeddings"])
+    elif inner == "llama4":
+        t.setdefault("tie_word_embeddings", False)
     return t
 
 
@@ -84,7 +94,7 @@ def _attention(c: dict[str, Any], mt: str, linear: bool = False) -> tuple[Counte
             p["attn_qkv"] += (nh + 2 * nkv) * d
         if bias and mt != "qwen2":
             p["attn_out"] += h
-        if mt in ("qwen3", "qwen3_moe", "qwen3_next"):
+        if mt in ("qwen3", "qwen3_moe", "qwen3_next", "gemma3_text"):
             p["norm"] += 2 * d
         if mt == "gpt_oss":
             p["norm"] += nh  # attention sinks, one logit per head
@@ -153,7 +163,7 @@ def summary(c: dict[str, Any]) -> dict[str, Any]:
     c = text_config(c)
     mt = MODEL_TYPE_ALIASES.get(c["model_type"], c["model_type"])
     h, v, n = c["hidden_size"], c["vocab_size"], c["num_hidden_layers"]
-    tied = c.get("tie_word_embeddings", mt in ("qwen2", "qwen3"))
+    tied = c.get("tie_word_embeddings", mt in TIED_BY_DEFAULT)
     total: Counter[str] = Counter({"embedding": v * h, "norm": h})
     if not tied:
         total["lm_head"] += v * h
@@ -162,7 +172,7 @@ def summary(c: dict[str, Any]) -> dict[str, Any]:
         linear = is_linear(c, mt, i)
         ap, kvl, amm = _attention(c, mt, linear)
         fp, fa = _ffn(c, mt, _is_moe(c, mt, i))
-        total += ap + fp + Counter({"norm": 2 * h})
+        total += ap + fp + Counter({"norm": (4 if mt in GEMMA else 2) * h})
         active += amm + fa
         kv += kvl
         if linear:

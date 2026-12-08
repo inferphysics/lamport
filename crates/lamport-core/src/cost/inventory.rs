@@ -400,7 +400,7 @@ impl Inventory {
                     shard: Shard::Replicate,
                     count: 1,
                 };
-                tensors.push(norm(2 * h));
+                tensors.push(norm(g.norms() * h));
                 if g.role == LayerRole::Mtp {
                     tensors.push(norm(3 * h));
                     tensors.push(Tensor {

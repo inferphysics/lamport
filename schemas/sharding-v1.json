@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Sharding",
+  "description": "A plan's device mesh and per-weight shardings for JAX/Shardy or PyTorch DTensor (python/lamport/frameworks.py). Written by lamport plan --export-shardy / --export-dtensor.",
+  "type": "object",
+  "required": ["schema", "framework", "provenance", "names", "mesh", "stages", "params", "notes"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "sharding-v1"},
+    "framework": {"enum": ["jax-shardy", "torch-dtensor"]},
+    "provenance": {"type": "object", "description": "The plan IR's provenance (plan-v1)."},
+    "names": {"type": "string", "description": "Which parameter naming the names follow."},
+    "mesh": {
+      "type": "object",
+      "required": ["axes", "shape"],
+      "additionalProperties": false,
+      "properties": {
+        "axes": {"const": ["pp", "dp", "tp"]},
+        "shape": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 3, "maxItems": 3},
+        "sdy": {
+          "type": "array",
+          "description": "One Shardy mesh per pipeline stage (jax-shardy), named stage<k>.",
+          "items": {"type": "string", "pattern": "^sdy\\.mesh @stage[0-9]+ = <\\[\"dp\"=[0-9]+, \"tp\"=[0-9]+\\]>$"}
+        }
+      }
+    },
+    "stages": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["index", "layers", "devices"],
+        "additionalProperties": false,
+        "properties": {
+          "index": {"type": "integer", "minimum": 0},
+          "layers": {"$ref": "#/$defs/Range"},
+          "devices": {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 1}
+        }
+      }
+    },
+    "params": {"type": "array", "items": {"$ref": "#/$defs/Param"}},
+    "notes": {
+      "type": "array",
+      "description": "What the format can't express, and how it was handled.",
+      "items": {"type": "string"}
+    }
+  },
+  "$defs": {
+    "Range": {
+      "type": "array",
+      "description": "[start, end) layer indices.",
+      "items": {"type": "integer", "minimum": 0},
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "Axis": {
+      "description": "A dimension's mesh axes: null (replicated), one axis, or several (major to minor).",
+      "anyOf": [
+        {"type": "null"},
+        {"enum": ["dp", "tp"]},
+        {"type": "array", "items": {"enum": ["dp", "tp"]}, "minItems": 1, "uniqueItems": true}
+      ]
+    },
+    "Param": {
+      "type": "object",
+      "required": ["name", "stage", "class"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "description": "Parameter name; {i} is the layer index, over layers."},
+        "stage": {"type": "integer", "minimum": 0},
+        "class": {"type": "string", "description": "Lamport tensor class (attn_qkv, mlp, expert, ...)."},
+        "layers": {"$ref": "#/$defs/Range"},
+        "partition_spec": {"type": "array", "items": {"$ref": "#/$defs/Axis"}, "description": "jax-shardy: jax.sharding.PartitionSpec over the stage mesh (dp, tp)."},
+        "memory_kind": {"enum": ["device", "pinned_host"], "description": "jax-shardy: the tier that holds the weight."},
+        "sdy": {"type": "string", "pattern": "^#sdy\\.sharding<@stage[0-9]+, \\[.*\\]>$", "description": "jax-shardy: the Shardy sharding attribute."},
+        "placements": {
+          "type": "array",
+          "description": "torch-dtensor: placements on the stage mesh dimensions (dp, tp).",
+          "items": {"type": "string", "pattern": "^(Replicate\\(\\)|Shard\\([0-9]+\\))$"},
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "module": {"type": "string", "description": "torch-dtensor: the module the style applies to."},
+        "style": {"enum": ["colwise", "rowwise", "vocab", "output"], "description": "torch-dtensor: ParallelStyle over the tp dimension (vocab = RowwiseParallel(input_layouts=Replicate()), output = ColwiseParallel(output_layouts=Replicate()))."}
+      }
+    }
+  }
+}

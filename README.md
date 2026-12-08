@@ -106,7 +106,7 @@ Once the weights fit in SRAM, the bottleneck moves from LPDDR to compute and the
 | **Disaggregate?** | `lamport pd` sizes prefill and decode pools on a machine for a workload and TTFT/TPOT targets, and compares them with colocated instances queued the same way: disaggregate or not, and how many devices on each side. With `--engine` it writes the launch settings for each pool (KV connector, roles, disjoint GPUs and ports) and prints the router command; `--simulate N` checks both layouts by trace simulation. |
 | **Size** | `lamport size` sweeps a machine parameter (tier capacity or bandwidth, link bandwidth or latency, peak compute, efficiency) and shows how the best plan and its bottleneck move. |
 | **Calibrate** | `lamport calibrate kit` lists the measurements a vendor runs privately; `fit` turns them into a calibration file with 95% confidence intervals, which `lamport plan --calibration` uses. |
-| **Export** | A vendor-neutral plan export with per-layer-group memory budgets, and [translation notes](docs/design/export-translation-notes.md) to documented controls on Corsair, SN40L and a Fractile-like design. |
+| **Export** | A vendor-neutral plan export with per-layer-group memory budgets, and [translation notes](docs/design/export-translation-notes.md) to documented controls on Corsair, SN40L and a Fractile-like design. `--export-shardy` and `--export-dtensor` write the plan as a JAX/Shardy mesh with per-weight shardings and memory kinds, or as a PyTorch `DeviceMesh` with a tensor-parallel plan and DTensor placements. Weights use transformers' parameter names, and whatever a format can't express is listed in the file's notes. CI loads both exports into JAX and PyTorch. |
 
 **Inputs, all strictly validated:**
 

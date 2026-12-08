@@ -50,5 +50,10 @@ ignore = ["PLR0913", "PLR2004"]
 strict = true
 files = ["python/lamport", "tests/python"]
 
+[[tool.mypy.overrides]]
+# Optional frameworks, imported only by the Shardy/DTensor loaders and their tests.
+module = ["jax", "jax.*", "torch", "torch.*", "transformers", "transformers.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests/python"]

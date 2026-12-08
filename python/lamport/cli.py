@@ -10,7 +10,18 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from lamport import __version__, _core, bench, detect, disagg, machine, planner, serve, sizing
+from lamport import (
+    __version__,
+    _core,
+    bench,
+    detect,
+    disagg,
+    machine,
+    model,
+    planner,
+    serve,
+    sizing,
+)
 from lamport.hal.api import HalError
 
 
@@ -56,6 +67,26 @@ def _print_load(load: dict[str, Any] | None) -> None:
             f"TTFT p50 {t['p50'] * 1e3:.0f} ms, p99 {t['p99'] * 1e3:.0f} ms, "
             f"TPOT {load['tpot_s']['mean'] * 1e3:.1f} ms"
         )
+
+
+def _export_frameworks(args: argparse.Namespace, ir: Mapping[str, Any]) -> int:
+    targets = [(f, p) for f, p in (("jax-shardy", args.export_shardy),
+                                   ("torch-dtensor", args.export_dtensor)) if p]  # fmt: skip
+    if not targets:
+        return 0
+    from lamport import frameworks  # noqa: PLC0415 - only these flags need it
+
+    spec = model.from_hf_config(planner._config_path(args.model)).spec
+    doc_m = machine.load(args.machine).data
+    for framework, path in targets:
+        try:
+            doc = frameworks.export(ir, spec, doc_m, framework)
+        except frameworks.ExportError as e:
+            print(f"lamport plan: no {framework} export: {e}", file=sys.stderr)
+            return 1
+        _write_json(path, doc)
+        print(f"wrote {path} ({framework}; {len(doc['notes'])} notes)")
+    return 0
 
 
 def _plan_checked(args: argparse.Namespace) -> int:
@@ -143,6 +174,9 @@ def _plan_checked(args: argparse.Namespace) -> int:
     if args.export:
         Path(args.export).write_text(json.dumps(result["export"], indent=2), encoding="utf-8")
         print(f"wrote {args.export}")
+    code = _export_frameworks(args, ir)
+    if code:
+        return code
     for name, launch in result["launch"].items():
         out = Path(args.output)
         path = out.with_name(f"{out.stem}.{name}.json")
@@ -648,6 +682,12 @@ def _add_plan_parser(sub: Any) -> None:
     p.add_argument("--tpot-target-ms", type=float)
     p.add_argument("-o", "--output", default="plan.json")
     p.add_argument("--export", help="also write the vendor-neutral export here")
+    p.add_argument(
+        "--export-shardy", metavar="FILE", help="also write JAX/Shardy shardings (sharding-v1)"
+    )
+    p.add_argument(
+        "--export-dtensor", metavar="FILE", help="also write a PyTorch DTensor plan (sharding-v1)"
+    )
     p.add_argument("--calibration", help="<name>.calib.yaml from 'lamport calibrate fit'")
     p.add_argument(
         "--engine",

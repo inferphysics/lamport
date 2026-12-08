@@ -1,0 +1,6 @@
+# Test-only: CPU builds for the Shardy/DTensor export loading tests
+# (tests/python/test_framework_loading.py, CI job "frameworks"). Pinned for reproducibility.
+# torch comes from https://download.pytorch.org/whl/cpu (see .github/workflows/ci.yml).
+jax[cpu]==0.12.1
+torch==2.15.0
+transformers==5.27.0

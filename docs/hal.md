@@ -104,7 +104,11 @@ The infrastructure (`close`, `unload`, `destroy` for executables and events, eve
   - a `major.minor` version handshake at `open`;
   - an extension chain for optional features.
 - Compatibility: a minor version adds fields or extensions only; a major version is supported alongside the previous one for ≥ 2 releases.
-- **Out-of-process mode:** the same operations over a local socket (gRPC), for isolation (`security.md`).
+- **Out-of-process mode (implemented, decision 0010):** the same operations over a local socket, for isolation (`security.md` §6). The protocol is length-prefixed JSON over a Unix socket, or loopback TCP where Unix sockets are unavailable, with a version and token handshake. Its rules are in `python/lamport/hal/remote.py`.
+  - `lamport hal-serve vendor_module:fixture --listen ADDRESS` serves a backend. The token comes from `LAMPORT_HAL_TOKEN` or is written to `--token-file`.
+  - `remote.RemoteBackend(address, token)` is a client that implements `Backend`.
+  - `lamport hal-conformance vendor_module:fixture --remote` runs the suite through the socket against the backend in a child process; `--connect ADDRESS` runs it against a running server.
+  - The reference backend passes through the socket at L0 and L1.
 
 ## 6. Conformance tests
 A vendor provides a **fixture**, a `module:function` returning:
@@ -113,7 +117,7 @@ A vendor provides a **fixture**, a `module:function` returning:
 - `step`: a valid `run` input;
 - `slow_step` (optional): a `run` input that takes at least about 0.1 s. It lets the suite hold an event pending. Without it, the pending-event checks are reported as **skipped, not passed**.
 
-`lamport hal-conformance vendor_module:fixture -o results.json` runs 12 checks. A backend conforms at its level when none fails:
+`lamport hal-conformance vendor_module:fixture -o results.json` runs 12 checks, in process or, with `--remote`, through the HAL socket (§5). A backend conforms at its level when none fails:
 
 | Check | Rule |
 |---|---|

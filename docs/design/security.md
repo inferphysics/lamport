@@ -76,7 +76,12 @@ Version 2, 2026-12-05. Fixes the first review's F28, and the second review's R2-
 ## 6. Vendor HAL libraries
 - Loaded only from configured paths, with a checksum or signature check.
 - Version handshake before any call.
-- Optional **out-of-process** mode over a local socket, for libraries not trusted in-process.
+- Optional **out-of-process** mode over a local socket, for libraries not trusted in-process (decision 0010, `lamport hal-serve`):
+  - loopback or owner-only Unix sockets only;
+  - a 256-bit token checked in constant time;
+  - JSON, never pickle;
+  - bounded frames (16 MiB) and in-flight calls (256 per connection);
+  - the client treats every answer as untrusted.
 
 ## 7. Input files
 - Safe parsers (no YAML tags), size limits, schema validation and range checks before use.

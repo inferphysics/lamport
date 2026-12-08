@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from lamport import __version__, _core, bench, detect, disagg, machine, planner, serve, sizing
+from lamport.hal.api import HalError
 
 
 def _check(args: argparse.Namespace) -> int:
@@ -480,11 +482,24 @@ def _add_pd_parser(sub: Any) -> None:
 
 
 def _hal_conformance(args: argparse.Namespace) -> int:
-    from lamport.hal import conformance  # noqa: PLC0415 - only this command needs it
+    from lamport.hal import conformance, remote  # noqa: PLC0415 - only this command needs them
 
+    if (args.fixture is None) == (args.connect is None) or (args.remote and args.connect):
+        print("lamport hal-conformance: give a fixture (optionally with --remote) or --connect",
+              file=sys.stderr)  # fmt: skip
+        return 2
+    proc = None
     try:
-        fx = conformance.load_fixture(args.fixture)
-    except (ImportError, AttributeError, ValueError, TypeError) as e:
+        if args.connect:
+            token = os.environ.get(remote.TOKEN_ENV, "")
+            backend = remote.RemoteBackend(args.connect, token)
+            fx: Mapping[str, Any] = {**backend.fixture(), "backend": backend}
+        elif args.remote:
+            backend, data, proc = remote.spawn(args.fixture)
+            fx = {**data, "backend": backend}
+        else:
+            fx = conformance.load_fixture(args.fixture)
+    except (ImportError, AttributeError, ValueError, TypeError, HalError) as e:
         print(f"lamport hal-conformance: {e}", file=sys.stderr)
         return 2
     try:
@@ -492,12 +507,70 @@ def _hal_conformance(args: argparse.Namespace) -> int:
         results = conformance.run(fx)
     finally:
         fx["backend"].close()
+        if proc is not None:
+            proc.wait(30)
     print(conformance.report(results, level))
     if args.output:
-        _write_json(args.output, {"schema": "hal-conformance-v1", "fixture": args.fixture,
+        _write_json(args.output, {"schema": "hal-conformance-v1",
+                                  "fixture": args.fixture or args.connect,
+                                  "transport": "socket" if args.remote or args.connect
+                                  else "in-process",
                                   "hal_level": level,
                                   "results": [r.__dict__ for r in results]})  # fmt: skip
     return 1 if any(r.status == "fail" for r in results) else 0
+
+
+def _hal_serve(args: argparse.Namespace) -> int:
+    from lamport.hal import conformance, remote  # noqa: PLC0415 - only this command needs them
+
+    token = os.environ.get(remote.TOKEN_ENV)
+    if not token:
+        if not args.token_file:
+            print(f"lamport hal-serve: set {remote.TOKEN_ENV} or give --token-file",
+                  file=sys.stderr)  # fmt: skip
+            return 2
+        token = remote.new_token()
+        fd = os.open(args.token_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(token)
+    try:
+        fx = conformance.load_fixture(args.fixture)
+        address = (remote.default_address() if args.listen == "auto"
+                   else remote.Address.parse(args.listen))  # fmt: skip
+        data = {k: v for k, v in fx.items() if k != "backend"}
+        server = remote.Server(fx["backend"], address, token, data)
+    except (ImportError, AttributeError, ValueError, TypeError, OSError) as e:
+        print(f"lamport hal-serve: {e}", file=sys.stderr)
+        return 2
+    print(f"{remote.LISTENING}{server.address}", flush=True)
+    server.serve_forever()
+    return 0
+
+
+def _add_hal_parsers(sub: Any) -> None:
+    p = sub.add_parser(
+        "hal-conformance", help="run the HAL conformance suite against a backend (docs/hal.md)"
+    )
+    p.add_argument("fixture", nargs="?", help="module:function returning the fixture, "
+                   "e.g. lamport.hal.sim:fixture")  # fmt: skip
+    p.add_argument("--remote", action="store_true",
+                   help="serve the fixture's backend from a child process and test it through "
+                   "the HAL socket")  # fmt: skip
+    p.add_argument("--connect", metavar="ADDRESS",
+                   help="test a running 'lamport hal-serve' (unix:PATH or tcp:127.0.0.1:PORT; "
+                   "token from LAMPORT_HAL_TOKEN)")  # fmt: skip
+    p.add_argument("-o", "--output", help="write the results as JSON")
+    p.set_defaults(func=_hal_conformance)
+
+    p = sub.add_parser("hal-serve", help="serve a HAL backend over a local socket (docs/hal.md s5)")
+    p.add_argument("fixture", help="module:function returning a fixture with the backend")
+    p.add_argument("--listen", default="auto",
+                   help="unix:PATH, tcp:127.0.0.1:PORT, or auto (a fresh Unix socket, else a free "
+                   "loopback port); prints 'listening on ADDRESS'")  # fmt: skip
+    p.add_argument(
+        "--token-file", help="without LAMPORT_HAL_TOKEN: write a new token here (mode 0600)"
+    )
+    p.set_defaults(func=_hal_serve)
 
 
 def _add_detect_parser(sub: Any) -> None:
@@ -610,13 +683,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     _add_detect_parser(sub)
     _add_bench_parser(sub)
     _add_pd_parser(sub)
-    p = sub.add_parser(
-        "hal-conformance", help="run the HAL conformance suite against a backend (docs/hal.md)"
-    )
-    p.add_argument("fixture", help="module:function returning the fixture, "
-                   "e.g. lamport.hal.sim:fixture")  # fmt: skip
-    p.add_argument("-o", "--output", help="write the results as JSON")
-    p.set_defaults(func=_hal_conformance)
+    _add_hal_parsers(sub)
 
     p = sub.add_parser("size", help="pre-silicon sizing: vary one machine parameter")
     p.add_argument("--model", required=True)

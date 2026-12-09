@@ -95,6 +95,34 @@ def test_under_load_finds_a_rate_below_decode_alone(setup: tuple[Any, str]) -> N
     assert out["ttft_s"]["p99"] >= out["ttft_s"]["p50"] > 0
 
 
+def test_prefill_shrinks_to_the_kv_room(setup: tuple[Any, str]) -> None:
+    """A packed prefill step whose KV doesn't fit is retried with fewer prompt tokens, as the
+    engines' schedulers admit only what they have KV blocks for; a step that can't fit even
+    without prefill still fails."""
+    cm, pj = setup
+    reqs = sim.arrivals(CONV, 20.0, 150, seed=2)
+    room = max(q.prompt for q in reqs) + 256
+    seen: list[int] = []
+
+    def limited(plan_json: str, state_json: str) -> float | None:
+        st = json.loads(state_json)
+        kv = st.get("prefill_context", 0) + st.get("prefill_tokens", 0)
+        seen.append(kv)
+        return None if kv > room else cm.step_time(plan_json, state_json)
+
+    insts = [sim.Instance("prefill", pj, 1, 8192), sim.Instance("decode", pj, 64, 0)]
+    r = sim.simulate(limited, insts, reqs)
+    assert r.completed == 150
+    assert max(seen) > room  # some packed steps didn't fit and were shrunk
+    assert all(q.prefilled == q.prompt for q in reqs)
+
+    def never(plan_json: str, state_json: str) -> float | None:
+        return None
+
+    with pytest.raises(ValueError, match="infeasible"):
+        sim.simulate(never, [sim.Instance("colocated", pj, 64, 2048)], sim.arrivals(CONV, 5.0, 5))
+
+
 def test_pd_simulation_checks_the_analytic_layouts() -> None:
     s = disagg.Sizer(LLAMA8, H100X8, ROOT / "workloads" / "azure-code-2023.yaml",
                      ttft_target_s=0.3, tpot_target_s=0.008)  # fmt: skip

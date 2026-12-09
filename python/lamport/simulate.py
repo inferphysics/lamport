@@ -3,8 +3,9 @@
 Requests arrive (Poisson, or gamma with a given coefficient of variation for burstier traffic)
 with lengths drawn from a ``workload-v1`` file by the same seeded sampler ``lamport bench``
 uses. Each instance runs continuous batching as vLLM and SGLang do: every step decodes one token
-for each running request and prefills from the head of the queue within a token budget; the
-step's time is Lamport's cost model evaluated on that exact batch (``CostModel.step_time``).
+for each running request and prefills from the head of the queue within a token budget and
+the KV room (a step that doesn't fit is retried with half the prefill tokens); the step's
+time is Lamport's cost model evaluated on that exact batch (``CostModel.step_time``).
 
 Three instance kinds:
 
@@ -118,8 +119,10 @@ def cached(step_time: StepTime, quantum: int = 128) -> StepTime:
     return f
 
 
-def _batch(inst: Instance, now: float) -> tuple[dict[str, Any], list[tuple[Req, int]]]:
-    """The next step's cost-model state and the prefill pieces it carries."""
+def _batch(inst: Instance, now: float,
+           limit: int | None = None) -> tuple[dict[str, Any], list[tuple[Req, int]]]:  # fmt: skip
+    """The next step's cost-model state and the prefill pieces it carries, at most ``limit``
+    prefill tokens (default: the instance's budget)."""
     if inst.kind != "prefill":
         while (
             inst.queue
@@ -130,6 +133,8 @@ def _batch(inst: Instance, now: float) -> tuple[dict[str, Any], list[tuple[Req, 
     decoding = [r for r in inst.running if r.prefilled >= r.prompt]
     contexts = [float(r.prompt + r.generated) for r in decoding]
     room = inst.budget - (len(decoding) if inst.kind == "colocated" else 0)
+    if limit is not None:
+        room = min(room, limit)
     pieces: list[tuple[Req, int]] = []
     source = inst.queue if inst.kind == "prefill" else [r for r in inst.running
                                                          if r.prefilled < r.prompt]  # fmt: skip
@@ -191,6 +196,15 @@ class _Run:
         if not pieces and not decoding:
             return
         t = self.step_time(inst.plan_json, json.dumps(state))
+        # Engines schedule only the prefill tokens they have KV room for: halve the step's
+        # prefill until it fits. Without any prefill it must fit, or the plan can't run.
+        limit = int(state.get("prefill_tokens", 0))
+        while (t is None or not math.isfinite(t)) and limit > 0:
+            limit //= 2
+            state, pieces = _batch(inst, now, limit)
+            if not pieces and not decoding:
+                break
+            t = self.step_time(inst.plan_json, json.dumps(state))
         if t is None or not math.isfinite(t):
             raise ValueError(f"the {inst.kind} plan is infeasible at a simulated batch")
         inst.busy_until = now + t

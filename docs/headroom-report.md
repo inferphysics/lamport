@@ -252,7 +252,7 @@ The pre-registered arm changes two things at once, so a 3 × 2 factorial separat
 - Neither change is claimed as a gain until a pre-registered rerun shows one.
 
 ## Trust checks C and C-MoE (GPU)
-Run at `experiments/headroom/checks_gpu.py`. Sources are in `research_notes/Lamport GPU trust checks/benchmarks.md`. The vLLM performance dashboard was not readable (HTTP 403), so the batch-1 references come from NVIDIA NIM docs, whose engine isn't stated.
+Run at `experiments/headroom/checks_gpu.py`. Sources: NVIDIA NIM benchmarking docs (https://docs.nvidia.com/nim/benchmarking/llm/1.0.0/performance.html) for C-8B and C-70B, and Jarvis Labs' engine comparison (https://jarvislabs.ai/blog/vllm-sglang-trtllm-comparison, third party) for C-MoE. The vLLM performance dashboard was not readable (HTTP 403), so the batch-1 references come from NVIDIA NIM docs, whose engine isn't stated.
 
 | Check | Configuration | Predicted | Published | Error | ±20% |
 |---|---|---|---|---|---|

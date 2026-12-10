@@ -1,6 +1,6 @@
 # Lamport architecture
 
-Version 4, 2026-12-05. Revised after two independent design reviews (F1–F30, R2-1–R2-25). The status of each finding is tracked in the review reports. Open items are in §12.
+Version 4, 2026-12-05. Revised after two internal design reviews. Open items are in §12.
 
 - **Requirements:** `requirements.md`.
 - **Rules for every choice:** `engineering-principles.md`.
@@ -39,7 +39,7 @@ It never compiles and never changes model math. Kernel work is limited to an att
 
 ## 2. Design qualities
 
-### Optimal, stated precisely (F3, F6)
+### Optimal, stated precisely
 
 | Decision | Method | What is guaranteed |
 |---|---|---|
@@ -161,7 +161,7 @@ Specified in `design/cost-model.md` (v3):
 | `export` | Vendor-neutral plan export (`hal.md` §7); Shardy, DTensor; engine configs for `lamport serve` |
 | `calibrate` | Fits calibration from engine traces or the vendor calibration kit |
 
-### 4.4 Plan IR (F30)
+### 4.4 Plan IR
 Versioned JSON (`schemas/plan-v1.json`):
 - **Structured, no strings to parse:**
   - devices as (level, index ranges);

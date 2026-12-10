@@ -1,7 +1,7 @@
 # 0003: Gain claims by interconnect class
 
 - **Status:** accepted, 2026-12-05.
-- **Context (review F2):** with perfect overlap, the bytes a decode step can stream from host memory are bounded by `bw_link × (TPOT target − other step time)`.
+- **Context:** with perfect overlap, the bytes a decode step can stream from host memory are bounded by `bw_link × (TPOT target − other step time)`.
   - On PCIe Gen5 (~50 GB/s achieved) at a 20 ms target, that is ≤ ~1 GB per step per GPU.
   - One Llama-3.1-8B request at 32k context has 4 GiB of KV.
   - So streaming dense KV from host memory can't meet interactive targets on PCIe GPUs.

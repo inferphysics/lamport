@@ -1,12 +1,14 @@
 """Trust checks C and C-MoE (``docs/headroom-test.md`` §3) against published GPU numbers.
 
-Reference points (``research_notes/Lamport GPU trust checks/benchmarks.md``):
+Reference points:
 - C-8B: NVIDIA NIM 1.8.0 docs, Llama-3.1-8B BF16, 1x H100 SXM, TP1, concurrency 1, 1000 in /
   1000 out: ITL 6.52 ms. Primary source, but the engine is not stated (not necessarily vLLM).
+  https://docs.nvidia.com/nim/benchmarking/llm/1.0.0/performance.html
 - C-70B: same NIM page, Llama-3.3-70B (same architecture as 3.1-70B) BF16, 8x H100, TP8,
   concurrency 1, 1000/1000: ITL 10.25 ms.
 - C-MoE: Jarvis Labs blog 2026-05-18 (third party), Qwen3-30B-A3B BF16, 2x H100, TP2, vLLM
   (version not recorded), ShareGPT inputs, 256 out, concurrency 60: mean TPOT 15.35 ms.
+  https://jarvislabs.ai/blog/vllm-sglang-trtllm-comparison
 
 Decode context is taken at the midpoint of generation. ShareGPT's mean prompt length is assumed
 at 300 tokens (not stated in the source). The model's step excludes prefill interference, which

@@ -2,7 +2,7 @@
 
 > **Dropped by decision 0009 (2026-12-05).** Q3-GPU measured routing, admission and the CPU-tier policy against vLLM-style baselines and they failed (capacity 0.06× / 0.34× / 1.00×; GDSF had fewer hits than ARC); Q3-HAL measured runtime moves at 1.00–1.06×. Nothing in this document is built. It stays as the record of what was designed and tested, and of what would reopen it (decision 0009).
 
-Version 3, 2026-12-05. Rewritten against the **verified** engine and llm-d interfaces (second review R2-11, R2-13, R2-15, R2-17, R2-18, R2-20).
+Version 3, 2026-12-05. Rewritten against the **verified** engine and llm-d interfaces.
 
 ## 1. What matters at runtime
 
@@ -20,7 +20,7 @@ All requests in a decode batch wait for the same step. So the runtime levers are
 | Pool sizes | controller | §5 |
 | Moves and promotion | HAL worker (HAL mode) | §6 |
 
-## 2. Engine KV policy (S1 and up) (R2-11, R2-18)
+## 2. Engine KV policy (S1 and up)
 
 ### What the interface actually allows
 **vLLM** (verified 2026-12-05, `vllm/v1/kv_offload/cpu/policies/base.py`):
@@ -58,10 +58,10 @@ All requests in a decode batch wait for the same step. So the runtime levers are
 - **The gain from the CPU-tier policy alone is reported as measured, not promised.** N9's PCIe gain is expected mainly from admission, pools and sizing (§3–5).
 - **Measured (Q3-GPU, `docs/headroom-report.md`):** GDSF had 11–54% fewer CPU-tier hits than ARC in all 12 Mooncake cells, at roughly equal TTFT. **ARC is the CPU-tier default; GDSF stays behind a flag** until a measured gain exists.
 
-## 3. Admission and priority (R2-13, R2-15)
+## 3. Admission and priority
 
 ### S3: inside the llm-d Router (v0.2)
-Verified 2026-12-05 (`research_notes/.../llmd_plugin_loading.md`, decision 0006):
+Verified 2026-12-05 from the llm-d-router source and the issues cited in decision 0006:
 - The endpoint picker now lives in **`llm-d/llm-d-router`**; the Gateway API Inference Extension repo is archiving it.
 - Plugins are **compiled in** (`plugin.Register(type, stability, factory)` before `runner.NewRunner().Run`). There is no runtime or out-of-process loading.
 - Flow control is **experimental and off by default** (`featureGates: ["flowControl"]`).
@@ -91,7 +91,7 @@ For deployments without a gateway. Admission across router replicas uses **lease
 - a replica admits only within its lease.
 - The admission error is bounded by the lease size, not by R × rate × staleness. The 1,000-instance scale test checks it.
 
-## 4. Pools, sessions and affinity (R2-15, R2-20)
+## 4. Pools, sessions and affinity
 
 **Expected context** = prompt length + expected output.
 - **Prompt length:**
@@ -111,7 +111,7 @@ For deployments without a gateway. Admission across router replicas uses **lease
 - It moves to another pool only when its context passes the boundary by a hysteresis margin.
 - When it moves, its KV goes through the shared store **only if the source and destination KV layouts are compatible** (same TP, page size and format, or a store that re-lays out KV). Otherwise the prefix is recomputed and the cost is charged.
 
-## 5. Pool sizing (controller) (R2-17, R2-20)
+## 5. Pool sizing (controller)
 - **Model:** the event simulator, with a state-dependent processor-sharing approximation for fast sweeps. Continuous batching doesn't fit M/G/c.
 - Regret is reported against a per-cell oracle, and pools are always compared with one pool plus context-aware admission.
 - **Asymmetric hysteresis:**

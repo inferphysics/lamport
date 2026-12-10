@@ -1,6 +1,6 @@
 # Lamport HAL specification
 
-Version 0.3 (draft), 2026-12-06. Fixes the first review's F20 and F21, and the second review's R2-21 and R2-23. Version 0.3 adds the executable spec and the conformance suite, and reserves L2.
+Version 0.3 (draft), 2026-12-06. Version 0.3 adds the executable spec and the conformance suite, and reserves L2.
 
 - **Status:** the C ABI (PJRT-style) is **frozen only after the first vendor pilot**. Until then the normative spec is executable:
   - the interface: `python/lamport/hal/api.py`;
@@ -17,7 +17,7 @@ The HAL is how Lamport talks to a hardware backend that isn't driven through vLL
 | **L1** | Lamport-planned tier budgets applied by their compiler (as hints with a reported result) | + `reserve`/`release`, `compile`, `load`/`run` | depends on their compiler; scoped in the pilot |
 | **L2** | *Dropped by decision 0009* (Q3-HAL: runtime moves gain 1.00–1.06×). Reopened only by a pre-registered test that passes | — | — |
 
-**Vendor execution story (F20):**
+**Vendor execution story:**
 - The vendor keeps serving through **their own engine plugin** (e.g. their vLLM platform plugin).
 - Lamport connects through the HAL from inside or beside that plugin.
 - Lamport doesn't build engine ports for vendors, and doesn't promise SGLang support for HAL backends.
@@ -136,7 +136,7 @@ A vendor provides a **fixture**, a `module:function` returning:
 
 The reference backend passes at L0 and L1. The tests check that each kind of violation is caught by its check, using deliberately broken backends: releasing a bound region, ignoring `wait_for`, ignoring the budget, leaking capacity, untyped errors, and an L0 backend serving L1 calls.
 
-## 7. Vendor-neutral plan export (R2-21)
+## 7. Vendor-neutral plan export
 Vendor compilers don't consume Shardy or DTensor. So Lamport defines an export any compiler team can map in a few hundred lines.
 
 `lamport export --vendor-neutral plan.json` writes `plan-export-v1.json`:

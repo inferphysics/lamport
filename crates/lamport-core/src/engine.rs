@@ -2,8 +2,9 @@
 //! environment that make vLLM or SGLang run the planned split, formats, batch caps and weight
 //! offload, plus an explicit list of what the engine cannot express.
 //!
-//! The mapping was read from source (`research_notes/Lamport engine flags/flags.md`) for
-//! [`VLLM_VERIFIED`] and [`SGLANG_VERIFIED`]. The two engines use the same words for different
+//! The mapping was read from the engines' source at [`VLLM_VERIFIED`] (`vllm/engine/arg_utils.py`,
+//! `vllm/config/`, `vllm/envs.py`) and [`SGLANG_VERIFIED`] (`python/sglang/srt/server_args.py`
+//! and its argument groups). The two engines use the same words for different
 //! things, so each is mapped from the plan, never flag-for-flag:
 //!
 //! - **Lamport split.** Devices = `tp · dp · pp`. TP innermost; `dp` attention-DP ranks per stage;

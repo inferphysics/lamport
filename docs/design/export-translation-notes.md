@@ -52,7 +52,7 @@ Version 1, 2026-12-05. These notes show how `plan-export-v1` (`hal.md` §7) maps
 - The export can't be mapped until Fractile publishes controls or a pilot provides them. `machines/fractile-like.yaml` stays a what-if.
 
 ## GPU engines: vLLM and SGLang (`engine-launch-v1`)
-`lamport plan --engine vllm|sglang` writes launch settings (`crates/lamport-core/src/engine.rs`). The mapping was read from source at **vLLM v0.34.0** and **SGLang v1.0.0**; the flag reference with file and line numbers is in `research_notes/Lamport engine flags/flags.md` (private notes). The two engines use the same words for different things, so each is mapped from the plan, not flag-for-flag.
+`lamport plan --engine vllm|sglang` writes launch settings (`crates/lamport-core/src/engine.rs`). The mapping was read from source at **vLLM v0.34.0** and **SGLang v1.0.0**; the flags come from vLLM's `vllm/engine/arg_utils.py`, `vllm/config/` and `vllm/envs.py` at commit 62d4bc3c, and SGLang's `python/sglang/srt/server_args.py` and its argument groups at commit 168f85b3. `lamport serve` re-checks every flag against an allow-list. The two engines use the same words for different things, so each is mapped from the plan, not flag-for-flag.
 
 | Plan | vLLM | SGLang |
 |---|---|---|

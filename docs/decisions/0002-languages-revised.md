@@ -1,7 +1,7 @@
 # 0002: Language choices revised after design review
 
 - **Status:** accepted, 2026-12-05. Supersedes parts of 0001.
-- **Context:** review findings F16, F17, F21, F22, F29.
+- **Context:**
   - Operators extend the llm-d scheduler with Go plugins and won't replace it.
   - Dynamo's Rust endpoint picker has no scorer hook.
   - vLLM upstream won't take cache policies whose logic is in a Rust wheel.

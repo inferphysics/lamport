@@ -1,6 +1,6 @@
 # Security design
 
-Version 2, 2026-12-05. Fixes the first review's F28, and the second review's R2-11 (quotas), R2-14 (salt) and R2-19 (keys). Requirement A13: secure by default.
+Version 2, 2026-12-05. Requirement A13: secure by default.
 
 ## 1. Assets and trust boundaries
 
@@ -29,14 +29,14 @@ Version 2, 2026-12-05. Fixes the first review's F28, and the second review's R2-
   - header, body and idle timeouts.
 
 ## 3. Tenant isolation
-**Cache salt (R2-14):**
+**Cache salt:**
 - `salt = HMAC-SHA256(secret, tenant_id)`.
 - It is set by the **gateway**: an Envoy body mutation, or GIE body-based routing, in S3. The Lamport router sets it in S2, with a bounded body rewrite.
 - **Any client-supplied `cache_salt` is stripped.** So salts can't be guessed or forged.
 - The secret is rotated like other keys (§5).
 - **S1 has no request-path component.** Isolation there is the operator's responsibility, and the docs say so.
 
-**Per-tenant KV quotas (R2-11):**
+**Per-tenant KV quotas:**
 - Enforced at **admission** by tenant KV accounting in the llm-d filter (S3) or the router (S2). vLLM's cache policy has no tenant information, so quotas can't be enforced in the engine.
 - When the upstream request-metadata PR lands, the engine policy will also respect quotas in the CPU tier.
 
@@ -62,7 +62,7 @@ Version 2, 2026-12-05. Fixes the first review's F28, and the second review's R2-
   - plan values are type- and range-checked;
   - no shell interpolation; arguments are passed as an argv array.
 
-## 5. Key management (R2-19)
+## 5. Key management
 
 | Key | Holder | Storage | Rotation | Revocation |
 |---|---|---|---|---|

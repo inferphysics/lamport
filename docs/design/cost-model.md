@@ -1,6 +1,6 @@
 # Cost model
 
-Version 3, 2026-12-05. Fixes the second review's R2-1–R2-5, R2-7, R2-8, R2-10 and R2-21 (memory-centric semantics), on top of version 2 (F1, F2, F4, F5, F7, F8).
+Version 3, 2026-12-05.
 
 The cost model is the single source of truth for the planner, admission tables, sizing and the simulator.
 - **Production implementation:** `lamport-core` (Rust).
@@ -44,7 +44,7 @@ read(KV, MLA)              = Σ_i latent_tok · c_i
 
 **Placement weights each byte by its access probability.** The tier objective is Σ_bytes P(access)·b/bw.
 
-**Cold experts in slow tiers (R2-7):**
+**Cold experts in slow tiers:**
 - Which experts a layer needs is known only after its gate runs, so a fetch of a cold expert **can't be prefetched**.
 - Each layer adds `P(any miss in layer) · (lat_path + E[missed bytes]/bw_path)` to the critical path, where `P(any miss) = 1 − Π_{e cold}(1 − P(e touched))`.
 - Cold-expert tiering is realisable **only in HAL mode**. The plan IR marks it `realisable: false` for vLLM/SGLang. On GPUs, the planner decides EP degree and hot-expert replication only.
@@ -70,7 +70,7 @@ Attention efficiency depends on the context distribution (max c, mean c, batch).
 t_layer = max(t_read, t_comp) + overhead_layer + t_cold_miss
 ```
 
-## 4. Memory-centric semantics (R2-21)
+## 4. Memory-centric semantics
 The machine file's `cost_kind` selects the step model.
 
 | Kind | Chips | Step model |
@@ -92,7 +92,7 @@ t_stage(s, B_g) = Σ_{l in s} (t_layer(B_g) + t_sync_l(B_g))
 t_cpu(B_g)      = c0 + c1·B_g        # per micro-batch: schedule, sample, detokenise (serial in the engine)
 ```
 
-**Pipeline parallel (R2-2).** `pp` stages; `G` in-flight groups of `B_g` requests:
+**Pipeline parallel.** `pp` stages; `G` in-flight groups of `B_g` requests:
 ```
 cycle = max( G · max_s t_stage(s, B_g),                                   # device stage bottleneck
              G · t_cpu(B_g),                                              # host scheduler as its own stage
@@ -105,7 +105,7 @@ throughput = G · B_g · tokens_per_step / cycle
 - `G` and `B_g` are **decision variables**, constrained by per-stage KV capacity (each stage holds the KV of all `G·B_g` requests for its layers).
 - Property test: throughput is non-decreasing in G until the stage bound binds.
 
-**Speculative / MTP decode (R2-5).**
+**Speculative / MTP decode.**
 ```
 tokens_per_step = 1 + Σ_{j=1..k_s} Π_{i≤j} a_i          # per-position acceptance, no i.i.d. assumption
 t_draft         = k_s · t_step(draft or MTP module, B)   # k_s sequential draft passes
@@ -131,7 +131,7 @@ t_sync = Σ_ops  α_level · hops(alg) + bytes_msg / β_level · factor(alg)
 - **Format conversion** between tiers with different `kv_formats` costs `bytes / conv_rate` (calibrated), on compute or a copy engine.
 - **Restore vs recompute is a split point.** For a prefix of `c` tokens, choose `m` tokens to restore and `c − m` to recompute, minimising `max(t_move(kv(m)), t_prefill(c − m))`. The two use different resources (link vs compute), and recompute slows co-running decodes, which is charged to them.
 
-## 8. Streaming bounds (R2-3)
+## 8. Streaming bounds
 Bytes a path can stream per decode step:
 ```
 X_max^overlap = bw_path · (TPOT_target − t_cpu − t_fill)     # copies overlap fast reads and compute; used for pruning
@@ -151,7 +151,7 @@ The first token is sampled at the end of the last chunk, so there is no extra de
 - Admission tables come from simulation and include a new request's prefill interference.
 - The per-step token budget comes from TPOT slack.
 
-## 10. Lower bounds (R2-4)
+## 10. Lower bounds
 Every bound is stated at a defined state and recorded in the plan IR's provenance.
 - **Throughput bound,** at the largest batch capacity allows, weights counted once (no replication):
   ```
@@ -185,7 +185,7 @@ Every bound is stated at a defined state and recorded in the plan IR's provenanc
   - This handles real shifts such as driver upgrades.
 - **Uncertainty:** each value carries a confidence interval, used for robustness tie-breaking.
 
-## 12. Accuracy and ties (R2-10)
+## 12. Accuracy and ties
 - Absolute: TPOT ≤ 15% error (dense and MoE); TTFT ≤ 20% in v0.1, ≤ 15% in v0.2.
 - **Paired error:** the error of the *ratio* between two plans on the same machine, measured on validation pairs.
   - Ties (P17) and the headroom verdict use the paired error, which is smaller than the absolute error because bias is shared.

@@ -1,7 +1,7 @@
 # 0004: Release scope after design review
 
 - **Status:** accepted 2026-12-05; **superseded by 0005** the same day.
-- **Context (review F12, F20, F22):**
+- **Context:**
   - The v0.2 scope covered a multi-team roadmap.
   - Large-MoE deployments use prefill/decode pools and wide EP, which had been deferred to v0.3.
   - Vendors are unlikely to cede KV control before seeing value.

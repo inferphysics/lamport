@@ -1,7 +1,7 @@
 # 0005: Rebalance the releases toward memory-centric accelerators
 
 - **Status:** accepted, 2026-12-05. Supersedes 0004. Its runtime parts (v0.2 GPU integration with llm-d, v0.3 router) are **superseded by 0009**.
-- **Context (second review R2-21, R2-22, R2-11, R2-12, R2-13):**
+- **Context:**
   - The primary target is memory-centric accelerators, but v0.2 was all GPU orchestration.
   - The things vendors need were missing: correct machine files, memory-centric cost semantics, a calibration kit, and a plan export their compilers can use.
   - The GPU integration rested on assumptions that turned out false: `CachePolicy` scope, a `--lamport-config` flag, scorer-based admission.

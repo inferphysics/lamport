@@ -1,6 +1,6 @@
 # Headroom test spec
 
-Version 3, 2026-12-05. Revised after both design reviews (F1, F2, F5, F9, F22, F24, F27; R2-10, R2-21, R2-24).
+Version 3, 2026-12-05. Revised after two internal design reviews.
 Related: `design/cost-model.md` (v3), `requirements.md`, `engineering-principles.md` §6 (experiments).
 
 ## 1. Purpose
@@ -105,7 +105,7 @@ Every gain is reported as a distribution over cases (median, quartiles, max) plu
 - A gain is **robust** if it stays above threshold in ≥ 80% of varied runs.
 
 ## 8. Reading the results
-- **Ties:** differences inside the **paired** model error (10% until measured) count as no gain (R2-10).
+- **Ties:** differences inside the **paired** model error (10% until measured) count as no gain.
 - **Key cases:** long-context cells (32k, 128k) and traces.
   - **Memory-centric machines (M1–M3) decide the company-level verdict.**
   - GPU machines decide the GPU claims.

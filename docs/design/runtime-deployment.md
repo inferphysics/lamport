@@ -2,7 +2,7 @@
 
 > **Dropped by decision 0009 (2026-12-05).** Only `lamport serve` survives, as a launcher (`python/lamport/serve.py`): it runs the plan's `engine-launch-v1` settings as an argv array with allow-listed, range-checked flags and environment (`security.md` §4). The engine KV policy, the controller and the llm-d plugins are not built (Q3-GPU and Q3-HAL failed their bars; `headroom-report.md`).
 
-Version 3, 2026-12-05. Fixes the second review's R2-12, R2-13, R2-15, R2-16, R2-17, R2-19, R2-20 and R2-22. Security is in `security.md`; KV, admission and pools are in `kv-policy.md`.
+Version 3, 2026-12-05. Security is in `security.md`; KV, admission and pools are in `kv-policy.md`.
 
 ## 1. Components
 
@@ -17,7 +17,7 @@ Version 3, 2026-12-05. Fixes the second review's R2-12, R2-13, R2-15, R2-16, R2-
 
 The decision logic lives once, in `lamport-route` (Rust). The Go plugins port the table-lookup part, and the golden vectors keep them identical.
 
-## 2. Deployment shapes (R2-12, R2-22)
+## 2. Deployment shapes
 
 | Shape | Release | Components | What the user gets |
 |---|---|---|---|
@@ -33,7 +33,7 @@ The decision logic lives once, in `lamport-route` (Rust). The Go plugins port th
 - **Isolation:** every plugin entry point recovers from panics.
 - **Upstream track:** propose the table-driven predictor (and possibly the pool filter) upstream. Once accepted, operators need no custom image.
 
-## 3. Communication and realistic latencies (R2-19)
+## 3. Communication and realistic latencies
 
 | Channel | Mechanism | Update latency | On failure |
 |---|---|---|---|
@@ -48,7 +48,7 @@ The decision logic lives once, in `lamport-route` (Rust). The Go plugins port th
 - **S3:** a Kubernetes Lease; failover < 10 s.
 - **S2:** etcd-backed. A lock-file mode exists but is labelled **single-host, no HA**.
 
-## 4. Turning Lamport off (R2-17)
+## 4. Turning Lamport off
 Every component has a **local** off switch that doesn't depend on the controller:
 
 | Component | Local switch | Effect |
@@ -62,7 +62,7 @@ Every component has a **local** off switch that doesn't depend on the controller
 - Turning Lamport off doesn't revert launch settings (TP, PP, batch caps) without a restart.
 - Those settings are guarded **before** deployment by `lamport bench` (§5), not live.
 
-## 5. "Never worse than default" (A2) (R2-16)
+## 5. "Never worse than default" (A2)
 - **Launch settings** (S1 and all shapes):
   - `lamport bench` runs an offline A/B before the settings are applied: the generated config vs the engine's default config on the user's hardware and a replayed or synthetic trace.
   - The settings are applied only if Lamport wins or ties.

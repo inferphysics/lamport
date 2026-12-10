@@ -1,7 +1,7 @@
 # 0006: llm-d integration and packaging
 
 - **Status:** accepted, 2026-12-05; **superseded by 0009** the same day (no llm-d plugins: Q3-GPU failed N9).
-- **Context** (verified from llm-d-router source and docs; notes in `research_notes/`):
+- **Context** (verified from the llm-d-router source, docs and the issues cited below):
   - **Repo move:** the endpoint picker moved to `llm-d/llm-d-router`.
   - **Compile-time plugins only:** plugins are registered with `plugin.Register` before the runner starts. Out-of-process plugin proposals were closed "not planned" (llm-d-router #162 and #163, GIE #840).
   - **No panic isolation:** a plugin panic crashes the picker (#2105).

@@ -1,6 +1,6 @@
 # GPU validation backend (HAL mode)
 
-Version 2, 2026-12-05. Fixes review findings F2, F22 and F24 (contradiction 3).
+Version 2, 2026-12-05.
 
 ## 1. Purpose and limits
 - **What it is.** A **validation executor**, not a serving engine. Users serve with vLLM/SGLang.

@@ -1,6 +1,6 @@
 # Product requirements: Lamport
 
-Version 5, 2026-12-05. Version 4 after two independent design reviews (F1–F30, R2-1–R2-25); version 5 rescopes §0–§1 to the planner (decision 0009).
+Version 5, 2026-12-05. Version 4 after two internal design reviews; version 5 rescopes §0–§1 to the planner (decision 0009).
 
 **Goal:** be the deployment planner and sizer for **memory-centric accelerators** and for GPUs under vLLM and SGLang: choose the split, the card count and the expert placement, size hardware before silicon, and export the plan as engine or vendor settings. The runtime orchestration requirements (§3 except O1) were **dropped by decision 0009** after the headroom test.
 

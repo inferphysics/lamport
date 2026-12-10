@@ -10,6 +10,7 @@ Notable changes per release. Release notes with examples are on the [releases pa
   - Optional unloaded-TTFT target (`--ttft-target-ms`, `--prompt`).
   - New `prices-v1` format, and a `level.<name>.devices` parameter for card count.
 - **TTFT-limited split search** in the Rust core (`CostModel::search_within`).
+- **Calibrated sizing** (`lamport size --calibration`). Measured bandwidths carry over to what-if machines as a fraction of nominal, and prices stay nominal.
 - **Parallel inverse sizing** (`--jobs`). The Rust search releases the GIL, and the answer is the same for any number of workers.
 - **Comparison with one parameter at a time** (`experiments/sizing/one_at_a_time.py`, `results/sizing/`):
   - with the best parameter order, the baseline matches the exact cost in all 30 cases;

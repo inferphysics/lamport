@@ -232,3 +232,80 @@ def test_parallel_search_gives_the_same_answers() -> None:
         assert [(s.param, s.direction, s.binding) for s in a.steps] == [
             (s.param, s.direction, s.binding) for s in b.steps
         ]
+
+
+HOST = ROOT / "machines" / "h100-host.yaml"
+LLAMA8 = ROOT / "models" / "llama-3.1-8b"
+
+
+def _h100_calibration(tmp_path: Path) -> Path:
+    """HBM measured at 2.5 TB/s (datasheet 3.35) and decode efficiency 0.6."""
+    import yaml  # noqa: PLC0415
+
+    kit = tmp_path / "kit.yaml"
+    assert main(["calibrate", "kit", str(HOST), "-o", str(kit)]) == 0
+    m = yaml.safe_load(kit.read_text(encoding="utf-8"))
+    m["bandwidth"] = [{"tier": "hbm", "bytes": b, "seconds": b / 2.5e12} for b in (1e9, 4e9, 8e9)]
+    m["layers"] = [{"kind": "decode", "flops": f, "peak_flops_per_s": 989.5e12,
+                    "seconds": 6e-6 + f / (989.5e12 * 0.6)}
+                   for f in (1e11, 1e12, 4e12)]  # fmt: skip
+    m["steps"] = [{"batch": b, "seconds": 0.005 + 4e-6 * b, "predicted_device_seconds": 0.005}
+                  for b in (1, 4, 16)]  # fmt: skip
+    m["collectives"] = []
+    measured, calib = tmp_path / "measured.yaml", tmp_path / "h100-host.calib.yaml"
+    measured.write_text(yaml.safe_dump(m), encoding="utf-8")
+    assert main(["calibrate", "fit", str(measured), "-o", str(calib)]) == 0
+    return calib
+
+
+def test_calibrated_sizing_matches_calibrated_planning(tmp_path: Path) -> None:
+    import json  # noqa: PLC0415
+
+    from lamport import _core  # noqa: PLC0415
+
+    calib = _h100_calibration(tmp_path)
+    plan = json.dumps({"weight_format": "bf16", "kv_format": "bf16", "compute_format": None})
+    state = json.dumps({"contexts": [1024.0] * 4})
+    rust = _core.CostModel(str(LLAMA8 / "config.json"), str(HOST), "{}", str(calib))
+    want = json.loads(rust.search(plan, state, 1, [1], "hal"))["best"]["step"]["tpot"]
+    rows = sizing.size(LLAMA8, HOST, "tier.hbm.capacity_bytes", [80e9], concurrency=4,
+                       context=1024, calibration=calib)  # fmt: skip
+    assert rows[0].tpot_s == pytest.approx(want, rel=1e-12)
+    plain = sizing.size(LLAMA8, HOST, "tier.hbm.capacity_bytes", [80e9], concurrency=4,
+                        context=1024)  # fmt: skip
+    assert plain[0].tpot_s is not None and rows[0].tpot_s is not None
+    assert 1.2 < rows[0].tpot_s / plain[0].tpot_s < 1.4  # memory-bound: about 3.35 / 2.5
+
+
+def test_calibration_carries_over_as_a_fraction_of_nominal(tmp_path: Path) -> None:
+    m = machine.load(HOST).data
+    cal = sizing.load_calibration(_h100_calibration(tmp_path), m)
+    assert cal.tier_ratio["hbm"] == pytest.approx(2.5e12 / 3.35e12)
+    faster = sizing.vary(m, "tier.hbm.read_bytes_per_s", 6.7e12)
+    tiers = {t["name"]: t for t in sizing.calibrate_machine(faster, cal)["device"]["tiers"]}
+    assert tiers["hbm"]["read_bytes_per_s"] == pytest.approx(6.7e12 * 2.5 / 3.35)
+    assert sizing.calibrate_machine(faster, cal)["device"]["compute"]["efficiency"]["decode"] == (
+        pytest.approx(0.6)
+    )
+    assert "read_bytes_per_s" not in next(t for t in faster["device"]["tiers"]
+                                          if t["name"] == "hbm")  # fmt: skip
+    with pytest.raises(ValueError, match="calibration is for"):
+        sizing.load_calibration(_h100_calibration(tmp_path), machine.load(CORSAIR).data)
+
+
+def test_calibrated_inverse_sizing_is_never_cheaper_when_slower(tmp_path: Path) -> None:
+    calib = _h100_calibration(tmp_path)
+    prices = tmp_path / "p.yaml"
+    src = "{ref: test, confidence: assumed}"
+    prices.write_text(f"schema: prices-v1\ncurrency: x\nper_device: {{price: 100, source: {src}}}\n"
+                      f"prices:\n  tier.hbm.read_bytes_per_s: {{price: 10, per: 1TB/s, "
+                      f"source: {src}}}\n", encoding="utf-8")  # fmt: skip
+    book = sizing.load_prices(prices)
+    grid = {"tier.hbm.read_bytes_per_s": [2e12, 3.35e12, 5e12, 8e12]}
+    kw = {"concurrency": 4, "context": 1024.0, "workers": 1}
+    plain = sizing.cheapest(LLAMA8, HOST, grid, book, [0.006], **kw)  # type: ignore[arg-type]
+    cal = sizing.cheapest(LLAMA8, HOST, grid, book, [0.006], calibration=calib, **kw)  # type: ignore[arg-type]
+    assert cal.calibration_sha256 is not None and plain.calibration_sha256 is None
+    a, b = plain.results[0].best, cal.results[0].best
+    assert a is not None and b is not None and b.cost > a.cost  # 75% of nominal needs more
+    assert b.tpot_s is not None and b.tpot_s <= 0.006

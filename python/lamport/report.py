@@ -135,6 +135,12 @@ def _sizing_section(sz: dict[str, Any]) -> list[str]:
         f"{sz['evaluated']} planned. Costs in {sz['currency']} from the price file "
         f"(sha256 {sz.get('prices_sha256', '?')[:12]}).",
     ]
+    if sz.get("calibration_sha256"):
+        sha = sz["calibration_sha256"][:12]
+        out.append(f"Sized on the calibrated model (calibration sha256 {sha}); prices apply to "
+                   "nominal figures.")  # fmt: skip
+    else:
+        out.append("Sized on the uncalibrated model.")
     if sz.get("ttft_target_s") is not None:
         out.append(f"Every answer also meets unloaded TTFT ≤ {_ms(sz['ttft_target_s'])} for a "
                    f"{sz['prompt_tokens']}-token prompt.")  # fmt: skip

@@ -284,6 +284,7 @@ def _size_checked(args: argparse.Namespace) -> int:
         compute_format=args.compute,
         groups=[int(g) for g in args.groups.split(",")],
         mode=args.mode,
+        calibration=args.calibration,
     )
     print(f"{param:>32s}  {'ms/token':>9s}  {'tok/s':>9s}  split            bottleneck")
     for text, r in zip(raw.split(","), rows, strict=True):
@@ -338,11 +339,15 @@ def _size_inverse(args: argparse.Namespace) -> int:
         ttft_target_s=None if args.ttft_target_ms is None else args.ttft_target_ms / 1e3,
         prompt_tokens=args.prompt,
         workers=args.jobs,
+        calibration=args.calibration,
     )
     print(
         f"cheapest machine on a grid of {r.grid_size} ({r.evaluated} planned), "
         f"cost in {r.currency} from {args.prices}:"
     )
+    if r.calibration_sha256 is not None:
+        print(f"calibrated model (calibration sha256 {r.calibration_sha256[:12]}; prices on "
+              "nominal figures)")  # fmt: skip
     if r.ttft_target_s is not None:
         print(f"every plan also meets unloaded TTFT <= {r.ttft_target_s * 1e3:.1f} ms "
               f"for a {r.prompt_tokens}-token prompt")  # fmt: skip
@@ -917,6 +922,10 @@ def _add_size_parser(sub: Any) -> None:
     )
     p.add_argument(
         "--jobs", type=int, help="machines planned in parallel (default: up to 8, one per CPU)"
+    )
+    p.add_argument(
+        "--calibration",
+        help="<name>.calib.yaml from 'lamport calibrate fit': size on the calibrated model",
     )
     p.add_argument("--concurrency", type=int, required=True)
     p.add_argument("--context", type=float, required=True)

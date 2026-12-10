@@ -63,6 +63,15 @@ For each target it reports:
 
 Several targets together trace the cost/TPOT frontier.
 
+### Calibrated sizing
+
+`--calibration <name>.calib.yaml` (from `lamport calibrate fit`, for this machine file) runs every sweep or search on the calibrated model:
+- **Measured bandwidths** become a fraction of the machine file's nominal figure, and that fraction carries over to each what-if machine. A memory system measured at 75% of its datasheet bandwidth is assumed to reach 75% of a faster one's. The same goes for measured link bandwidths.
+- **Efficiencies, link latencies and overheads** are applied as measured, as `lamport plan --calibration` does.
+- **Prices** apply to the nominal figures: what you would build or buy.
+
+At the unvaried machine this matches `lamport plan --calibration` exactly (`tests/python/test_sizing.py`). Carrying a measured fraction over to a different design is an assumption, and the report says which calibration was used.
+
 ### Price files (`prices-v1`)
 
 Lamport does not know what silicon, memory or links cost; the vendor does. A price file gives:

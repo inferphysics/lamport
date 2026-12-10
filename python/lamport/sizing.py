@@ -171,17 +171,21 @@ def size(
     lora: Mapping[str, int] | None = None,
     groups: Sequence[int] = (1,),
     mode: str = "hal",
+    calibration: str | Path | None = None,
 ) -> list[SizingRow]:
-    """Best plan for each value of ``param``."""
+    """Best plan for each value of ``param`` (on the calibrated model, if a calibration is
+    given; see :class:`SizingCalibration`)."""
     base_machine = machine.load(machine_path).data
+    cal = None if calibration is None else load_calibration(calibration, base_machine)
     config = Path(model) / "config.json" if Path(model).is_dir() else Path(model)
     plan = _formats(weight_format, kv_format, compute_format, expert_format=expert_format,
                     state_format=state_format, lora=lora)  # fmt: skip
     state = json.dumps({"contexts": [float(context)] * concurrency})
     rows = []
     for v in values:
-        m = vary(base_machine, param, v)
-        cm = _core.CostModel.from_machine_json(str(config), json.dumps(m))
+        m = calibrate_machine(vary(base_machine, param, v), cal)
+        cm = _core.CostModel.from_machine_json(str(config), json.dumps(m),
+                                               cal.calib_json if cal else "{}")  # fmt: skip
         r = json.loads(cm.search(plan, state, int(m["device_count"]), list(groups), mode))
         best = r["best"]
         if best is None:
@@ -194,6 +198,76 @@ def size(
         split = {k: p[k] for k in ("tp", "dp", "pp", "expert_parallel", "groups_in_flight")}
         rows.append(SizingRow(v, True, step["tpot"], step["throughput"], split, bn))
     return rows
+
+
+# --- Calibration on hypothetical machines -----------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SizingCalibration:
+    """A ``lamport calibrate fit`` result, in a form that carries over to what-if machines.
+
+    Measured bandwidths become fractions of the machine file's nominal figures, applied to each
+    varied machine's nominal figures (a memory system that reaches 75% of its datasheet bandwidth
+    is assumed to reach 75% of a faster one's). Efficiencies, link latencies and overheads are
+    absolute, as in ``lamport plan --calibration``. Prices always apply to the nominal machine."""
+
+    tier_ratio: dict[str, float]
+    level_ratio: dict[str, float]
+    level_hop_ns: dict[str, float]
+    efficiency: dict[str, float]
+    calib_json: str
+    sha256: str
+
+
+def _tier_nominal_bw(m: dict[str, Any], tier: dict[str, Any]) -> float:
+    if tier.get("read_bytes_per_s") is not None:
+        return float(tier["read_bytes_per_s"])
+    return float(
+        next(p for p in m["device"]["paths"] if p["id"] == tier["path"])["read_bytes_per_s"]
+    )
+
+
+def load_calibration(path: str | Path, m: dict[str, Any]) -> SizingCalibration:
+    """Read a calibration for the normalized machine ``m`` (refused if it's for another)."""
+    text, sha = _core.load_calibration(str(path))
+    c = json.loads(text)
+    if c["machine"] != m["name"]:
+        raise ValueError(f"calibration is for {c['machine']!r}, machine is {m['name']!r}")
+    tier_ratio = {}
+    for name, f in c.get("tier_read_bytes_per_s", {}).items():
+        tier_ratio[name] = float(f["value"]) / _tier_nominal_bw(m, _tier(m, name))
+    level_ratio, hop = {}, {}
+    for name, f in c.get("alpha_s", {}).items():
+        hop[name] = max(0.0, float(f["value"])) * 1e9
+        b = c.get("beta_bytes_per_s", {}).get(name)
+        if b is not None:
+            level_ratio[name] = float(b["value"]) / float(_level(m, name)["bytes_per_s"])
+    eff = {k: min(1.0, max(1e-6, float(f["value"]))) for k, f in c.get("efficiency", {}).items()}
+    calib: dict[str, float] = {}
+    if c.get("overhead_layer_s"):
+        calib["overhead_layer_s"] = max(0.0, float(c["overhead_layer_s"]["value"]))
+    if c.get("c0_s") and c.get("c1_s"):
+        calib["c0_s"] = max(0.0, float(c["c0_s"]["value"]))
+        calib["c1_s"] = max(0.0, float(c["c1_s"]["value"]))
+    return SizingCalibration(tier_ratio, level_ratio, hop, eff, json.dumps(calib), sha)
+
+
+def calibrate_machine(m: dict[str, Any], cal: SizingCalibration | None) -> dict[str, Any]:
+    """``m`` (possibly varied) with the calibration applied; ``m`` itself is not changed."""
+    if cal is None:
+        return m
+    out = copy.deepcopy(m)
+    for name, r in cal.tier_ratio.items():
+        tier = _tier(out, name)
+        tier["read_bytes_per_s"] = r * _tier_nominal_bw(m, _tier(m, name))
+    for name, r in cal.level_ratio.items():
+        lv = _level(out, name)
+        lv["bytes_per_s"] = r * float(lv["bytes_per_s"])
+    for name, ns in cal.level_hop_ns.items():
+        _level(out, name)["hop_ns"] = ns
+    out["device"]["compute"]["efficiency"].update(cal.efficiency)
+    return out
 
 
 # --- Inverse sizing ---------------------------------------------------------------------------
@@ -283,6 +357,7 @@ class InverseResult:
     warnings: list[str]
     ttft_target_s: float | None = None
     prompt_tokens: int | None = None
+    calibration_sha256: str | None = None
 
 
 Idx = tuple[int, ...]
@@ -312,7 +387,8 @@ class _Inverse:
     def __init__(self, config: Path, base_machine: dict[str, Any],
                  grid: Mapping[str, Sequence[float]], prices: PriceBook, *, plan_json: str,
                  state_json: str, groups: Sequence[int], mode: str,
-                 ttft: tuple[float, int] | None = None, workers: int = 1) -> None:  # fmt: skip
+                 ttft: tuple[float, int] | None = None, workers: int = 1,
+                 calibration: SizingCalibration | None = None) -> None:  # fmt: skip
         self.config, self.base, self.prices = config, base_machine, prices
         self.plan_json, self.state_json, self.groups, self.mode = (
             plan_json,
@@ -331,6 +407,7 @@ class _Inverse:
         if any(not g or g[0] <= 0 for g in self.grids):
             raise ValueError("every grid value must be > 0")
         self.ttft = ttft  # (target seconds, prompt tokens)
+        self.calibration = calibration
         self.workers = max(1, workers)
         self.pool = ThreadPoolExecutor(self.workers) if self.workers > 1 else None
         self.memo: dict[Idx, Point] = {}
@@ -391,8 +468,11 @@ class _Inverse:
 
     def _plan(self, idx: Idx) -> Point:
         """The best plan on one grid machine (no shared state: safe in a worker thread)."""
-        m = self.machine(idx)
-        cm = _core.CostModel.from_machine_json(str(self.config), json.dumps(m))
+        m = self.machine(idx)  # nominal: what is priced
+        cal = self.calibration
+        cm = _core.CostModel.from_machine_json(str(self.config),
+                                               json.dumps(calibrate_machine(m, cal)),
+                                               cal.calib_json if cal else "{}")  # fmt: skip
         limit, prompt = self.ttft if self.ttft else (None, 0)
         r = json.loads(cm.search(self.plan_json, self.state_json, int(m["device_count"]),
                                  list(self.groups), self.mode, True, limit, prompt))  # fmt: skip
@@ -499,6 +579,7 @@ def cheapest(
     ttft_target_s: float | None = None,
     prompt_tokens: int | None = None,
     workers: int | None = None,
+    calibration: str | Path | None = None,
 ) -> InverseResult:
     """The cheapest machine on ``grid`` (every combination of the given values) whose best plan
     meets each TPOT target, exactly. With ``ttft_target_s``, the plan must also bring one
@@ -511,6 +592,9 @@ def cheapest(
     and the first machine that meets the target is the cheapest on the grid. Every varied
     parameter except a device count must be priced, so cost grows along every axis. The
     assumption is checked on every comparable pair of planned machines (``warnings``).
+
+    ``calibration`` (a ``lamport calibrate fit`` file for this machine) plans every machine on the
+    calibrated model (:class:`SizingCalibration`); prices stay on the nominal figures.
 
     ``workers`` machines are planned at a time (default: up to 8, one per CPU); the answer is
     the same for any number, and more workers may plan a few more machines."""
@@ -526,9 +610,11 @@ def cheapest(
         ttft = (float(ttft_target_s), prompt)
     if workers is None:
         workers = min(8, os.cpu_count() or 1)
-    inv = _Inverse(config, machine.load(machine_path).data, grid, prices, plan_json=plan_json,
+    base_machine = machine.load(machine_path).data
+    cal = None if calibration is None else load_calibration(calibration, base_machine)
+    inv = _Inverse(config, base_machine, grid, prices, plan_json=plan_json,
                    state_json=state, groups=groups, mode=mode, ttft=ttft,
-                   workers=workers)  # fmt: skip
+                   workers=workers, calibration=cal)  # fmt: skip
     results = []
     try:
         for target in sorted(set(map(float, tpot_targets_s)), reverse=True):
@@ -548,4 +634,5 @@ def cheapest(
         sorted(inv.warnings),
         None if ttft is None else ttft[0],
         None if ttft is None else ttft[1],
+        None if cal is None else cal.sha256,
     )

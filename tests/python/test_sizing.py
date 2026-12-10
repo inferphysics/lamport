@@ -57,7 +57,9 @@ GRID = {
 KW = {"concurrency": 4, "context": 2048.0, "weight_format": "mxint4", "kv_format": "fp8"}
 
 
-def _brute(targets: list[float]) -> dict[float, tuple[float, tuple[float, ...]] | None]:
+def _brute(
+    targets: list[float], ttft: tuple[float, int] | None = None
+) -> dict[float, tuple[float, tuple[float, ...]] | None]:
     """Plan every machine on GRID directly and take the cheapest meeting each target."""
     import itertools  # noqa: PLC0415
     import json  # noqa: PLC0415
@@ -74,7 +76,10 @@ def _brute(targets: list[float]) -> dict[float, tuple[float, tuple[float, ...]] 
         for p, v in zip(GRID, values, strict=True):
             m = sizing.vary(m, p, v)
         cm = _core.CostModel.from_machine_json(str(MODEL / "config.json"), json.dumps(m))
-        best = json.loads(cm.search(plan, state, int(m["device_count"]), [1], "hal"))["best"]
+        limit, prompt = ttft if ttft else (None, 0)
+        best = json.loads(
+            cm.search(plan, state, int(m["device_count"]), [1], "hal", True, limit, prompt)
+        )["best"]
         tpot = float("inf") if best is None else best["step"]["tpot"]
         rows.append((sizing.machine_cost(m, prices), values, tpot))
     out: dict[float, tuple[float, tuple[float, ...]] | None] = {}
@@ -168,3 +173,45 @@ def test_cli_inverse(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None
         "--vary", "level.bridge.devices=1,2", "--concurrency", "4", "--context", "2048",
     ])  # fmt: skip
     assert code != 0 and "together" in capsys.readouterr().err
+
+
+def test_cheapest_with_a_ttft_target_matches_brute_force() -> None:
+    """With a TTFT target every answer meets both targets and equals brute force; a tight TTFT
+    target makes some TPOT target dearer than without it."""
+    targets = [0.05, 0.02, 0.01]
+    prices = sizing.load_prices(PRICES)
+    free = sizing.cheapest(MODEL, CORSAIR, GRID, prices, targets, **KW)  # type: ignore[arg-type]
+    base_ttft = [c.best for c in free.results if c.best is not None]
+    assert base_ttft
+    # TTFT of each unconstrained answer, then a limit below the largest of them.
+    import json  # noqa: PLC0415
+
+    from lamport import _core  # noqa: PLC0415
+
+    plan = json.dumps({"weight_format": "mxint4", "kv_format": "fp8", "compute_format": None})
+    state = json.dumps({"contexts": [2048.0] * 4})
+    ttfts = []
+    for b in base_ttft:
+        m = machine.load(CORSAIR).data
+        for p, v in zip(GRID, b.values, strict=True):
+            m = sizing.vary(m, p, v)
+        cm = _core.CostModel.from_machine_json(str(MODEL / "config.json"), json.dumps(m))
+        r = json.loads(cm.search(plan, state, int(m["device_count"]), [1], "hal", True, 1e9, 8192))
+        ttfts.append(r["best"]["ttft_s"])
+    limit = 0.9 * max(ttfts)
+    r = sizing.cheapest(MODEL, CORSAIR, GRID, prices, targets, ttft_target_s=limit,
+                        prompt_tokens=8192, **KW)  # type: ignore[arg-type]  # fmt: skip
+    brute = _brute(targets, (limit, 8192))
+    assert r.warnings == [] and r.ttft_target_s == limit and r.prompt_tokens == 8192
+    dearer = False
+    for c, f in zip(r.results, free.results, strict=True):
+        want = brute[c.tpot_target_s]
+        if want is None:
+            assert c.best is None
+            continue
+        assert c.best is not None and c.best.ttft_s is not None and c.best.tpot_s is not None
+        assert c.best.cost == pytest.approx(want[0], rel=1e-12)
+        assert c.best.ttft_s <= limit and c.best.tpot_s <= c.tpot_target_s
+        assert f.best is not None and c.best.cost >= f.best.cost
+        dearer |= c.best.cost > f.best.cost
+    assert dearer or any(c.best is None for c in r.results)

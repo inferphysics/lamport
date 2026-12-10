@@ -233,13 +233,15 @@ def machine_cost(m: dict[str, Any], prices: PriceBook) -> float:
 @dataclass(frozen=True)
 class Point:
     """One evaluated machine: grid values (in ``InverseResult.params`` order), its cost and the
-    best plan's TPOT (``None``: no plan fits)."""
+    best plan's TPOT (``None``: no plan fits, or none meets the TTFT target) and unloaded TTFT
+    (with a TTFT target)."""
 
     values: tuple[float, ...]
     cost: float
     tpot_s: float | None
     split: dict[str, Any] | None
     bottleneck: str | None
+    ttft_s: float | None = None
 
 
 @dataclass(frozen=True)
@@ -267,6 +269,8 @@ class Cheapest:
 
 @dataclass(frozen=True)
 class InverseResult:
+    """Answers per TPOT target; ``ttft_target_s`` (with ``prompt_tokens``) applies to all."""
+
     params: list[str]
     grids: list[list[float]]
     currency: str
@@ -275,6 +279,8 @@ class InverseResult:
     results: list[Cheapest]
     points: list[Point]
     warnings: list[str]
+    ttft_target_s: float | None = None
+    prompt_tokens: int | None = None
 
 
 Idx = tuple[int, ...]
@@ -303,7 +309,8 @@ class _Inverse:
 
     def __init__(self, config: Path, base_machine: dict[str, Any],
                  grid: Mapping[str, Sequence[float]], prices: PriceBook, *, plan_json: str,
-                 state_json: str, groups: Sequence[int], mode: str) -> None:  # fmt: skip
+                 state_json: str, groups: Sequence[int], mode: str,
+                 ttft: tuple[float, int] | None = None) -> None:  # fmt: skip
         self.config, self.base, self.prices = config, base_machine, prices
         self.plan_json, self.state_json, self.groups, self.mode = (
             plan_json,
@@ -321,6 +328,7 @@ class _Inverse:
         self.grids = [sorted(set(map(float, grid[p]))) for p in self.params]
         if any(not g or g[0] <= 0 for g in self.grids):
             raise ValueError("every grid value must be > 0")
+        self.ttft = ttft  # (target seconds, prompt tokens)
         self.memo: dict[Idx, Point] = {}
         self.warnings: set[str] = set()
 
@@ -358,8 +366,9 @@ class _Inverse:
             return self.memo[idx]
         m = self.machine(idx)
         cm = _core.CostModel.from_machine_json(str(self.config), json.dumps(m))
+        limit, prompt = self.ttft if self.ttft else (None, 0)
         r = json.loads(cm.search(self.plan_json, self.state_json, int(m["device_count"]),
-                                 list(self.groups), self.mode))  # fmt: skip
+                                 list(self.groups), self.mode, True, limit, prompt))  # fmt: skip
         values = tuple(g[i] for g, i in zip(self.grids, idx, strict=True))
         best = r["best"]
         if best is None:
@@ -371,7 +380,8 @@ class _Inverse:
                 bn[lc["bottleneck"]] = bn.get(lc["bottleneck"], 0) + 1
             split = {k: p[k] for k in ("tp", "dp", "pp", "expert_parallel", "groups_in_flight")}
             top = max(bn, key=lambda k: bn[k]) if bn else None
-            pt = Point(values, machine_cost(m, self.prices), float(step["tpot"]), split, top)
+            pt = Point(values, machine_cost(m, self.prices), float(step["tpot"]), split, top,
+                       best.get("ttft_s"))  # fmt: skip
         self._check_monotone(idx, pt)
         self.memo[idx] = pt
         return pt
@@ -448,9 +458,13 @@ def cheapest(
     lora: Mapping[str, int] | None = None,
     groups: Sequence[int] = (1,),
     mode: str = "hal",
+    ttft_target_s: float | None = None,
+    prompt_tokens: int | None = None,
 ) -> InverseResult:
     """The cheapest machine on ``grid`` (every combination of the given values) whose best plan
-    meets each TPOT target, exactly.
+    meets each TPOT target, exactly. With ``ttft_target_s``, the plan must also bring one
+    ``prompt_tokens``-token request (default: the context) to its first token within it, alone
+    (unloaded TTFT); each split is then judged on its TPOT-optimal placement.
 
     Machines are visited cheapest first. The best plan's TPOT only improves as a capacity,
     bandwidth or peak grows, so a machine below one already found too slow (equal on any
@@ -462,8 +476,14 @@ def cheapest(
     plan_json = _formats(weight_format, kv_format, compute_format, expert_format=expert_format,
                          state_format=state_format, lora=lora)  # fmt: skip
     state = json.dumps({"contexts": [float(context)] * concurrency})
+    ttft = None
+    if ttft_target_s is not None:
+        prompt = max(1, round(context)) if prompt_tokens is None else int(prompt_tokens)
+        if not (ttft_target_s > 0 and prompt >= 1):
+            raise ValueError("the TTFT target must be > 0 and the prompt >= 1 token")
+        ttft = (float(ttft_target_s), prompt)
     inv = _Inverse(config, machine.load(machine_path).data, grid, prices, plan_json=plan_json,
-                   state_json=state, groups=groups, mode=mode)  # fmt: skip
+                   state_json=state, groups=groups, mode=mode, ttft=ttft)  # fmt: skip
     results = []
     for target in sorted(set(map(float, tpot_targets_s)), reverse=True):
         found = inv.search(target)
@@ -478,4 +498,6 @@ def cheapest(
         results,
         list(inv.memo.values()),
         sorted(inv.warnings),
+        None if ttft is None else ttft[0],
+        None if ttft is None else ttft[1],
     )

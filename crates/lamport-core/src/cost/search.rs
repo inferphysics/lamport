@@ -50,6 +50,19 @@ impl SplitSpace {
 /// 10% until the paired error is measured.
 pub const DEFAULT_TIE_BAND: f64 = 0.10;
 
+/// A time-to-first-token limit on [`CostModel::search_within`]: a plan is eligible only if one
+/// `prompt_tokens`-token request alone reaches its first token within `target_s`
+/// ([`crate::analysis::unloaded_ttft`], on the plan's own placement).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TtftLimit {
+    /// Prompt length, tokens.
+    pub prompt_tokens: u64,
+    /// Images encoded with the prompt (vision-language models).
+    pub images: f64,
+    /// Unloaded TTFT target, seconds.
+    pub target_s: f64,
+}
+
 /// Best plan plus search statistics.
 #[derive(Clone, Debug)]
 pub struct SearchResult {
@@ -371,6 +384,26 @@ impl CostModel<'_> {
         prune: bool,
         tie_band: f64,
     ) -> Result<SearchResult, CostError> {
+        self.search_within(base, state, space, mode, prune, tie_band, None)
+    }
+
+    /// As [`CostModel::search_with_ties`], over the plans meeting `ttft` (if given): the
+    /// lowest-TPOT plan whose unloaded TTFT is within the limit, each split on its
+    /// TPOT-optimal placement. The bounds are TPOT bounds, so pruning stays exact.
+    ///
+    /// # Errors
+    /// If the solver fails.
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_within(
+        &self,
+        base: &Plan,
+        state: &State,
+        space: &SplitSpace,
+        mode: Mode,
+        prune: bool,
+        tie_band: f64,
+        ttft: Option<TtftLimit>,
+    ) -> Result<SearchResult, CostError> {
         let cands = candidates(self.model, base, space, state.batch());
         let mut scored: Vec<(f64, usize, Plan)> = Vec::with_capacity(cands.len());
         for (i, p) in cands.into_iter().enumerate() {
@@ -410,6 +443,18 @@ impl CostModel<'_> {
             };
             if space.uneven_pp && plan.pp > 1 {
                 r = self.rebalance(&plan, r, state, mode)?;
+            }
+            if let Some(l) = ttft {
+                let t = crate::analysis::unloaded_ttft(
+                    self,
+                    &r.plan,
+                    l.prompt_tokens,
+                    l.images,
+                    mode == Mode::Hal,
+                )?;
+                if t.is_nan() || t > l.target_s {
+                    continue;
+                }
             }
             if best.as_ref().is_none_or(|b| r.step.tpot < b.step.tpot) {
                 if let Some(old) = best.replace(r) {

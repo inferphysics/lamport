@@ -42,6 +42,9 @@ class CostModel:
         groups: list[int] = ...,
         mode: str = ...,
         prune: bool = ...,
+        ttft_target_s: float | None = ...,
+        ttft_prompt_tokens: int = ...,
+        images_per_request: float = ...,
     ) -> str: ...
     def analyse(
         self,

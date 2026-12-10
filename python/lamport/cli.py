@@ -259,7 +259,7 @@ def _size(args: argparse.Namespace) -> int:
 
 
 def _size_checked(args: argparse.Namespace) -> int:
-    if args.tpot_target_ms is not None or args.prices is not None:
+    if args.tpot_target_ms is not None or args.prices is not None or args.ttft_target_ms:
         return _size_inverse(args)
     if len(args.vary) != 1:
         raise ValueError(
@@ -333,14 +333,20 @@ def _size_inverse(args: argparse.Namespace) -> int:
         compute_format=args.compute,
         groups=[int(g) for g in args.groups.split(",")],
         mode=args.mode,
+        ttft_target_s=None if args.ttft_target_ms is None else args.ttft_target_ms / 1e3,
+        prompt_tokens=args.prompt,
     )
     print(
         f"cheapest machine on a grid of {r.grid_size} ({r.evaluated} planned), "
         f"cost in {r.currency} from {args.prices}:"
     )
+    if r.ttft_target_s is not None:
+        print(f"every plan also meets unloaded TTFT <= {r.ttft_target_s * 1e3:.1f} ms "
+              f"for a {r.prompt_tokens}-token prompt")  # fmt: skip
 
     def ms(t: float | None) -> str:
-        return "no plan fits" if t is None else f"TPOT {t * 1e3:.3f} ms"
+        none = "no plan fits" if r.ttft_target_s is None else "no plan meets the TTFT target"
+        return none if t is None else f"TPOT {t * 1e3:.3f} ms"
 
     for c in r.results:
         b = c.best
@@ -356,7 +362,8 @@ def _size_inverse(args: argparse.Namespace) -> int:
         if b.split is not None:
             s = b.split
             split = f"tp{s['tp']} dp{s['dp']} pp{s['pp']}" + (" ep" if s["expert_parallel"] else "")
-            print(f"  plan: {split}, {ms(b.tpot_s)}, bottleneck {b.bottleneck}")
+            ttft = "" if b.ttft_s is None else f", TTFT {b.ttft_s * 1e3:.1f} ms"
+            print(f"  plan: {split}, {ms(b.tpot_s)}{ttft}, bottleneck {b.bottleneck}")
         binds = [f"{st.param} (at {labels[st.param][st.value]}: {ms(st.tpot_s)}, "
                  f"saves {-st.cost_delta:,.2f})" for st in c.steps if st.binding]  # fmt: skip
         print(
@@ -872,6 +879,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         "one answer per target)",
     )
     p.add_argument("--prices", help="prices-v1 file pricing the varied parameters")
+    p.add_argument(
+        "--ttft-target-ms",
+        type=float,
+        help="with --tpot-target-ms: the plan must also meet this unloaded TTFT",
+    )
+    p.add_argument(
+        "--prompt", type=int, help="prompt tokens for the TTFT target (default: the context)"
+    )
     p.add_argument("--concurrency", type=int, required=True)
     p.add_argument("--context", type=float, required=True)
     p.add_argument("--weights", default="bf16")

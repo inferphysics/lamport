@@ -290,10 +290,15 @@ impl PyCostModel {
             .transpose()
     }
 
-    /// Search the split space of `devices` for the lowest-TPOT plan with optimal placement.
-    /// Returns JSON `{"best": {"plan","step","objective_s"} | null, "candidates", "placed",
+    /// Search the split space of `devices` for the lowest-TPOT plan with optimal placement;
+    /// with `ttft_target_s`, among the plans whose unloaded TTFT for one
+    /// `ttft_prompt_tokens`-token request meets it. Returns JSON
+    /// `{"best": {"plan","step","objective_s","ttft_s"?} | null, "candidates", "placed",
     /// "pruned"}`.
-    #[pyo3(signature = (base_plan_json, state_json, devices, groups = vec![1], mode = "hal", prune = true))]
+    #[pyo3(signature = (base_plan_json, state_json, devices, groups = vec![1], mode = "hal",
+                        prune = true, ttft_target_s = None, ttft_prompt_tokens = 0,
+                        images_per_request = 0.0))]
+    #[allow(clippy::too_many_arguments)]
     fn search(
         &self,
         base_plan_json: &str,
@@ -302,6 +307,9 @@ impl PyCostModel {
         groups: Vec<u32>,
         mode: &str,
         prune: bool,
+        ttft_target_s: Option<f64>,
+        ttft_prompt_tokens: u64,
+        images_per_request: f64,
     ) -> PyResult<String> {
         let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
         let base: Plan = serde_json::from_str(base_plan_json).map_err(|e| bad(&e))?;
@@ -315,15 +323,43 @@ impl PyCostModel {
             groups,
             ..SplitSpace::new(devices)
         };
+        let ttft = match ttft_target_s {
+            Some(t) if !(t.is_finite() && t > 0.0) || ttft_prompt_tokens == 0 => {
+                return Err(PyValueError::new_err(
+                    "ttft_target_s must be > 0, with ttft_prompt_tokens >= 1",
+                ));
+            }
+            Some(t) => Some(lamport_core::cost::search::TtftLimit {
+                prompt_tokens: ttft_prompt_tokens,
+                images: images_per_request,
+                target_s: t,
+            }),
+            None => None,
+        };
         let cm = CostModel::new(&self.inv, &self.machine, self.calib.clone());
         let r = cm
-            .search(&base, &state, &space, mode, prune)
+            .search_within(&base, &state, &space, mode, prune, 0.0, ttft)
             .map_err(|e| bad(&e))?;
-        let best = r.best.map(|p| {
-            serde_json::json!({
-                "plan": p.plan, "step": p.step, "objective_s": p.objective_s
-            })
-        });
+        let best = match r.best {
+            None => None,
+            Some(p) => {
+                let mut v = serde_json::json!({
+                    "plan": p.plan, "step": p.step, "objective_s": p.objective_s
+                });
+                if let Some(l) = ttft {
+                    let t = lamport_core::analysis::unloaded_ttft(
+                        &cm,
+                        &p.plan,
+                        l.prompt_tokens,
+                        l.images,
+                        mode == Mode::Hal,
+                    )
+                    .map_err(|e| bad(&e))?;
+                    v["ttft_s"] = serde_json::json!(t);
+                }
+                Some(v)
+            }
+        };
         json(&serde_json::json!({
             "best": best, "candidates": r.candidates, "placed": r.placed, "pruned": r.pruned
         }))

@@ -43,7 +43,16 @@ lamport size --model models/llama-3.1-70b --machine machines/corsair-2card-bridg
 The command takes:
 - a **grid**, the product of the `--vary` value lists;
 - a **price file**;
-- one or more **TPOT targets**.
+- one or more **TPOT targets**;
+- optionally, a **TTFT target** (`--ttft-target-ms`, with `--prompt` tokens, default the context) that every answer must also meet.
+
+### TTFT target
+
+With a TTFT target, a machine qualifies only if some plan meets both targets. The plan has to bring one `--prompt`-token request, alone on the deployment, to its first token within the TTFT target: the same unloaded TTFT that `lamport plan` reports.
+
+The Rust split search (`CostModel::search_within`) returns the lowest-TPOT plan among those meeting the TTFT target. Each split is judged on its TPOT-optimal placement. The search's bounds are TPOT bounds, so pruning stays exact (`crates/lamport-core/tests/search.rs` checks this against enumeration).
+
+The two targets can pull apart. On the 2-card Corsair with Llama-3.1-70B, the lowest-TPOT plan is tensor parallelism over all 16 chiplets: 73 ms TPOT, 824 ms TTFT for an 8,192-token prompt. A TTFT target 10% tighter selects TP=8 with two pipeline stages instead: 99 ms TPOT, 655 ms TTFT.
 
 For each target it reports:
 - the cheapest machine on the grid whose best plan meets the target;
@@ -91,7 +100,8 @@ Plans are memoised, so several targets share work. Property 1 is checked on ever
 
 ### Limits
 
-- **Only TPOT is constrained.** TTFT is not a constraint yet, because the TPOT-best plan isn't necessarily the TTFT-best one, so TTFT feasibility isn't monotone in the same way.
+- **TTFT is unloaded.** It is one request alone, not TTFT under queueing; `lamport pd` and the trace simulator cover TTFT under load.
+- **TTFT uses each split's TPOT-optimal placement.** More resources can, in principle, move that placement to one with a slower prefill. The exactness argument then rests on the monotonicity check, which warns if this happens.
 - **The answer is the cheapest machine on the grid,** not in a continuous space. Vendors choose from discrete options (SRAM macros, memory stacks, link counts), and capacity matters in steps (weights fit or not), so a grid matches the decision.
 - **Prices are linear per device.** Volume discounts, yield and non-linear area costs need a price file per scenario.
 - **The binding report is a finite difference on the grid,** not a dual price.

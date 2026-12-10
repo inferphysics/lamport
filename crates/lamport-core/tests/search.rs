@@ -145,3 +145,78 @@ fn uneven_stages_never_lose_and_offload_the_head_stage() {
         assert_eq!(s.len(), b.plan.pp as usize);
     }
 }
+
+#[test]
+fn ttft_limited_search_equals_enumeration() {
+    use lamport_core::analysis::unloaded_ttft;
+    use lamport_core::cost::search::TtftLimit;
+
+    let spec =
+        ModelSpec::from_hf_config_path(root().join("models/llama-3.1-70b/config.json")).unwrap();
+    let inv = Inventory::from_spec(&spec);
+    let m = Machine::load(root().join("machines/corsair-2card-bridged.yaml"))
+        .unwrap()
+        .machine;
+    let cm = CostModel::new(&inv, &m, Calib::default());
+    let state = State {
+        contexts: vec![4096.0; 16],
+        ..State::default()
+    };
+    let space = SplitSpace {
+        groups: vec![1, 2],
+        ..SplitSpace::new(16)
+    };
+    // Corsair: the lowest-TPOT plan (TP over all 16 chiplets) is not the lowest-TTFT one.
+    let base: Plan =
+        serde_json::from_str(r#"{"weight_format":"mxint4","kv_format":"fp8"}"#).unwrap();
+    let prompt = 8192;
+    // Every feasible placed plan, unpruned, with its unloaded TTFT.
+    let all = cm
+        .search_within(&base, &state, &space, Mode::Hal, false, 1e12, None)
+        .unwrap();
+    let mut plans: Vec<(f64, f64)> = std::iter::once(all.best.unwrap())
+        .chain(all.ties)
+        .map(|p| {
+            let t = unloaded_ttft(&cm, &p.plan, prompt, 0.0, true).unwrap();
+            (t, p.step.tpot)
+        })
+        .collect();
+    plans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert!(plans.len() >= 3);
+    let fastest_ttft = plans[0].0;
+    let best_tpot = plans.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+    let mut traded = false;
+    for &(limit, _) in &plans {
+        let want = plans
+            .iter()
+            .filter(|(t, _)| *t <= limit)
+            .map(|(_, tpot)| *tpot)
+            .fold(f64::INFINITY, f64::min);
+        let ttft = TtftLimit {
+            prompt_tokens: prompt,
+            images: 0.0,
+            target_s: limit,
+        };
+        let got = cm
+            .search_within(&base, &state, &space, Mode::Hal, true, 0.0, Some(ttft))
+            .unwrap()
+            .best
+            .unwrap();
+        assert!(
+            (got.step.tpot - want).abs() <= 1e-12 * want,
+            "limit {limit}"
+        );
+        traded |= got.step.tpot > best_tpot * (1.0 + 1e-9);
+        assert!(unloaded_ttft(&cm, &got.plan, prompt, 0.0, true).unwrap() <= limit);
+    }
+    assert!(traded, "some limit must exclude the lowest-TPOT plan");
+    let none = TtftLimit {
+        prompt_tokens: prompt,
+        images: 0.0,
+        target_s: fastest_ttft * 0.5,
+    };
+    let r = cm
+        .search_within(&base, &state, &space, Mode::Hal, true, 0.0, Some(none))
+        .unwrap();
+    assert!(r.best.is_none());
+}

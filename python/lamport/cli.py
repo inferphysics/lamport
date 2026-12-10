@@ -22,6 +22,7 @@ from lamport import (
     planner,
     serve,
     sizing,
+    vendor,
 )
 from lamport.hal.api import HalError
 
@@ -380,6 +381,35 @@ def _size_inverse(args: argparse.Namespace) -> int:
         Path(args.output).write_text(json.dumps(out, indent=2), encoding="utf-8")
         print(f"wrote {args.output}")
     return 0
+
+
+def _vendor_init(args: argparse.Namespace) -> int:
+    try:
+        written = vendor.init(args.directory, args.name, args.template)
+    except ValueError as e:
+        print(f"lamport vendor init: {e}", file=sys.stderr)
+        return 2
+    root = Path(args.directory).resolve()
+    print(f"private workspace {root} ({len(written)} files written):")
+    for f in written:
+        print(f"  {f.relative_to(root)}")
+    print("keep it out of the public Lamport repository; see README.md in the workspace")
+    return 0
+
+
+# Arguments that name files a command reads, and files it writes (leak warnings).
+_INPUT_ARGS = ("machine", "prices", "calibration", "path", "model", "workload")
+_OUTPUT_ARGS = ("output", "export", "export_shardy", "export_dtensor")
+
+
+def _warn_leaks(args: argparse.Namespace) -> None:
+    if args.command == "vendor":
+        return
+    inputs = [getattr(args, a, None) for a in _INPUT_ARGS]
+    inputs += list(getattr(args, "files", None) or [])
+    outputs = [getattr(args, a, None) for a in _OUTPUT_ARGS]
+    for w in vendor.leak_warnings(inputs, outputs):
+        print(f"lamport: warning: {w}", file=sys.stderr)
 
 
 def _schema(args: argparse.Namespace) -> int:
@@ -843,23 +873,7 @@ def _add_plan_parser(sub: Any) -> None:
     p.set_defaults(func=_plan)
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """Entry point."""
-    parser = argparse.ArgumentParser(prog="lamport", description=__doc__)
-    parser.add_argument("--version", action="version", version=f"lamport {__version__}")
-    sub = parser.add_subparsers(dest="command", required=True)
-
-    p = sub.add_parser("check", help="validate machine files")
-    p.add_argument("files", nargs="+")
-    p.set_defaults(func=_check)
-
-    _add_plan_parser(sub)
-    _add_serve_parser(sub)
-    _add_detect_parser(sub)
-    _add_bench_parser(sub)
-    _add_pd_parser(sub)
-    _add_hal_parsers(sub)
-
+def _add_size_parser(sub: Any) -> None:
     p = sub.add_parser(
         "size",
         help="pre-silicon sizing: vary one machine parameter, or find the cheapest machine "
@@ -902,6 +916,38 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("-o", "--output", help="write rows as JSON")
     p.set_defaults(func=_size)
 
+
+def _add_vendor_parser(sub: Any) -> None:
+    p = sub.add_parser("vendor", help="private vendor workspaces")
+    vsub = p.add_subparsers(dest="action", required=True)
+    v = vsub.add_parser(
+        "init", help="create a private workspace for a vendor's machine, prices and calibration"
+    )
+    v.add_argument("directory", help="where to create it (not inside the public repository)")
+    v.add_argument("--name", required=True, help="vendor or machine name, e.g. acme-x1")
+    v.add_argument("--from", dest="template", help="machine file to start from (copied, renamed)")
+    v.set_defaults(func=_vendor_init)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Entry point."""
+    parser = argparse.ArgumentParser(prog="lamport", description=__doc__)
+    parser.add_argument("--version", action="version", version=f"lamport {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("check", help="validate machine files")
+    p.add_argument("files", nargs="+")
+    p.set_defaults(func=_check)
+
+    _add_plan_parser(sub)
+    _add_serve_parser(sub)
+    _add_detect_parser(sub)
+    _add_bench_parser(sub)
+    _add_pd_parser(sub)
+    _add_hal_parsers(sub)
+
+    _add_size_parser(sub)
+
     p = sub.add_parser(
         "calibrate", help="vendor calibration kit: 'kit MACHINE' or 'fit MEASUREMENTS'"
     )
@@ -909,6 +955,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("path", help="machine file (kit) or filled-in measurements (fit)")
     p.add_argument("-o", "--output", help="write here instead of stdout")
     p.set_defaults(func=_calibrate)
+
+    _add_vendor_parser(sub)
 
     p = sub.add_parser("schema", help="print the machine file JSON Schema")
     p.set_defaults(func=_schema)
@@ -921,6 +969,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if extra:
         args.extra = extra
+    _warn_leaks(args)
     code: int = args.func(args)
     return code
 

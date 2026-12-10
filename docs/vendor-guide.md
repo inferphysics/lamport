@@ -15,17 +15,28 @@ Read [the accuracy statement](accuracy.md) first. Lamport's search and placement
 
 ## 0. Keep your data private
 
-Lamport never uploads anything. It has no telemetry, and the planning commands open no network connection (`SECURITY.md`). The risk is a confidential file landing in a public repository, so keep your files in a **separate, private directory**, never in a clone of this repository:
+Lamport never uploads anything. It has no telemetry, and the planning commands open no network connection (`SECURITY.md`). The risk is a confidential file landing in a public repository, so keep your files in a **separate, private workspace**, never in a clone of this repository:
+
+```sh
+lamport vendor init ~/acme-lamport --name acme-x1 --from machines/fractile-like.yaml
+```
 
 ```
 acme-lamport/                 # private repository or directory
-├── machines/acme-x1.yaml     # your machine file
-├── prices/acme-x1.yaml       # your price file
+├── .lamport-private          # marks the workspace
+├── README.md
+├── machines/acme-x1.yaml     # your machine file (here, a renamed copy of the template)
+├── prices/acme-x1.yaml       # your price file (placeholders to replace)
 ├── calibration/              # kits, measurements, fitted calibrations
 └── results/                  # plans, sizing runs, exports
 ```
 
-Install Lamport from a release wheel (`pip install lamport-<version>-...whl`) and pass these paths on the command line. Models can be the configs shipped in `models/`, or any Hugging Face `config.json`. Every output records the SHA-256 of the files it used, so results stay traceable without copying the files.
+The workspace has three guards:
+- **Location.** `vendor init` refuses to create a workspace inside a clone of the public Lamport repository.
+- **Outputs.** Every command warns when it reads files from a workspace and writes its output outside that workspace.
+- **Commits.** `tools/hooks/pre-commit` refuses commits that add files from a workspace. Install it in any clone of the public repository: `cp tools/hooks/pre-commit .git/hooks/`.
+
+Install Lamport from a release wheel (`pip install lamport-<version>-...whl`) and pass the workspace paths on the command line. Models can be the configs shipped in `models/`, or any Hugging Face `config.json`. Every output records the SHA-256 of the files it used, so results stay traceable without copying the files.
 
 ## 1. Describe the machine
 

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Lamport public-repository guard: refuse commits that add files from a private vendor
+# workspace (a directory holding a .lamport-private marker; see python/lamport/vendor.py).
+# Install in a clone of the public repository: cp tools/hooks/pre-commit .git/hooks/pre-commit
+set -euo pipefail
+bad=()
+while IFS= read -r -d '' f; do
+  if [[ "$(basename "$f")" == ".lamport-private" ]]; then
+    bad+=("$f")
+    continue
+  fi
+  d=$(dirname "$f")
+  while :; do
+    if [[ -f "$d/.lamport-private" ]]; then
+      bad+=("$f")
+      break
+    fi
+    [[ "$d" == "." || "$d" == "/" ]] && break
+    d=$(dirname "$d")
+  done
+done < <(git diff --cached --name-only --diff-filter=ACMR -z)
+if (( ${#bad[@]} )); then
+  echo "lamport: refusing to commit files from a private vendor workspace:" >&2
+  printf '  %s\n' "${bad[@]}" >&2
+  echo "Keep confidential machine, price and calibration files out of the public repository." >&2
+  exit 1
+fi

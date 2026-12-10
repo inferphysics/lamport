@@ -20,6 +20,14 @@ uv run maturin develop --uv --release    # build the Rust core into the environm
 
 Rebuild with `maturin develop` after changing Rust code; the Python tests use the built extension.
 
+Install the pre-commit guard, which refuses commits that add files from a private vendor workspace (a directory holding a `.lamport-private` marker):
+
+```sh
+cp tools/hooks/pre-commit .git/hooks/pre-commit
+```
+
+Never commit vendor machine files, prices or calibration data received in confidence, even with the hook installed.
+
 ## Checks
 
 Pull requests run these on Linux; Windows and macOS run weekly and on release tags. Run them before pushing:

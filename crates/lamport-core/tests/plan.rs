@@ -135,6 +135,10 @@ fn schemas_are_up_to_date() {
             lamport_core::workload::Workload::json_schema(),
         ),
         (
+            "schemas/prices-v1.json",
+            lamport_core::prices::Prices::json_schema(),
+        ),
+        (
             "schemas/engine-launch-v1.json",
             lamport_core::engine::EngineLaunch::json_schema(),
         ),

@@ -1,0 +1,153 @@
+{
+  "$defs": {
+    "Confidence": {
+      "description": "How much a figure can be trusted. Ordered from weakest to strongest, so `min()` over a set of\nfigures gives the weakest one that influenced a result.",
+      "oneOf": [
+        {
+          "const": "assumed",
+          "description": "Assumed by us; a what-if.",
+          "type": "string"
+        },
+        {
+          "const": "vendor_claim",
+          "description": "A vendor marketing or press claim.",
+          "type": "string"
+        },
+        {
+          "const": "paper",
+          "description": "A peer-reviewed or arXiv paper (may itself be modelled, see the reference).",
+          "type": "string"
+        },
+        {
+          "const": "vendor_doc",
+          "description": "Vendor documentation or conference slides.",
+          "type": "string"
+        },
+        {
+          "const": "measured",
+          "description": "Measured on the hardware (e.g. by `lamport describe --local` or the calibration kit).",
+          "type": "string"
+        }
+      ]
+    },
+    "FixedPrice": {
+      "additionalProperties": false,
+      "description": "A fixed price per device.",
+      "properties": {
+        "price": {
+          "description": "Price per device, in the file's currency (>= 0).",
+          "format": "double",
+          "type": "number"
+        },
+        "source": {
+          "$ref": "#/$defs/Source",
+          "description": "Where the figure comes from."
+        }
+      },
+      "required": [
+        "price",
+        "source"
+      ],
+      "type": "object"
+    },
+    "Price": {
+      "additionalProperties": false,
+      "description": "A linear price for one machine parameter, per device.",
+      "properties": {
+        "per": {
+          "description": "The quantity the price is for, in the parameter's machine-file units (e.g. `1GB`,\n`1TB/s`, or a plain number of FLOPS for a peak).",
+          "type": "string"
+        },
+        "price": {
+          "description": "Price per `per` of the parameter, per device, in the file's currency (>= 0).",
+          "format": "double",
+          "type": "number"
+        },
+        "source": {
+          "$ref": "#/$defs/Source",
+          "description": "Where the figure comes from."
+        }
+      },
+      "required": [
+        "price",
+        "per",
+        "source"
+      ],
+      "type": "object"
+    },
+    "PricesSchema": {
+      "description": "Schema tag.",
+      "oneOf": [
+        {
+          "const": "prices-v1",
+          "description": "Version 1.",
+          "type": "string"
+        }
+      ]
+    },
+    "Source": {
+      "additionalProperties": false,
+      "description": "The source of a figure.",
+      "properties": {
+        "confidence": {
+          "$ref": "#/$defs/Confidence",
+          "description": "Trust level."
+        },
+        "ref": {
+          "description": "Citation: document, page or URL, plus any caveat.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref",
+        "confidence"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A price file (`prices-v1`).",
+  "properties": {
+    "currency": {
+      "description": "Unit of every price: a currency (`USD`) or a relative unit (`relative`).",
+      "type": "string"
+    },
+    "description": {
+      "description": "What the prices describe.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "per_device": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FixedPrice"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Fixed price per device (logic, packaging, board share), if any."
+    },
+    "prices": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Price"
+      },
+      "description": "Linear prices by machine parameter path, e.g. `tier.sram.capacity_bytes`,\n`tier.lpddr.read_bytes_per_s`, `level.bridge.bytes_per_s`, `peak.mxint4`.",
+      "type": "object"
+    },
+    "schema": {
+      "$ref": "#/$defs/PricesSchema",
+      "description": "Always `prices-v1`."
+    }
+  },
+  "required": [
+    "schema",
+    "currency",
+    "prices"
+  ],
+  "title": "Prices",
+  "type": "object"
+}

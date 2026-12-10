@@ -46,3 +46,125 @@ def test_cli(capsys: pytest.CaptureFixture[str]) -> None:
     assert code == 0
     out = capsys.readouterr().out
     assert "128GB/s" in out and "ms/token" in out
+
+
+PRICES = ROOT / "prices" / "illustrative-relative.yaml"
+GRID = {
+    "tier.sram.capacity_bytes": [62.5e6, 250e6, 1e9],
+    "tier.lpddr.read_bytes_per_s": [25e9, 50e9, 200e9],
+    "level.bridge.devices": [1.0, 2.0],
+}
+KW = {"concurrency": 4, "context": 2048.0, "weight_format": "mxint4", "kv_format": "fp8"}
+
+
+def _brute(targets: list[float]) -> dict[float, tuple[float, tuple[float, ...]] | None]:
+    """Plan every machine on GRID directly and take the cheapest meeting each target."""
+    import itertools  # noqa: PLC0415
+    import json  # noqa: PLC0415
+
+    from lamport import _core  # noqa: PLC0415
+
+    base = machine.load(CORSAIR).data
+    prices = sizing.load_prices(PRICES)
+    plan = json.dumps({"weight_format": "mxint4", "kv_format": "fp8", "compute_format": None})
+    state = json.dumps({"contexts": [2048.0] * 4})
+    rows = []
+    for values in itertools.product(*GRID.values()):
+        m = base
+        for p, v in zip(GRID, values, strict=True):
+            m = sizing.vary(m, p, v)
+        cm = _core.CostModel.from_machine_json(str(MODEL / "config.json"), json.dumps(m))
+        best = json.loads(cm.search(plan, state, int(m["device_count"]), [1], "hal"))["best"]
+        tpot = float("inf") if best is None else best["step"]["tpot"]
+        rows.append((sizing.machine_cost(m, prices), values, tpot))
+    out: dict[float, tuple[float, tuple[float, ...]] | None] = {}
+    for t in targets:
+        ok = sorted((c, v) for c, v, tp in rows if tp <= t)
+        out[t] = ok[0] if ok else None
+    return out
+
+
+def test_cheapest_matches_brute_force() -> None:
+    """The cost-ordered search with pruning returns the brute-force optimum on every target,
+    plans fewer machines than the grid holds, and every one-step-cheaper neighbour misses."""
+    targets = [0.05, 0.02, 0.01, 0.005, 1e-4]
+    prices = sizing.load_prices(PRICES)
+    r = sizing.cheapest(MODEL, CORSAIR, GRID, prices, targets, **KW)  # type: ignore[arg-type]
+    brute = _brute(targets)
+    assert r.warnings == []
+    assert r.grid_size == 18 and r.evaluated < r.grid_size
+    reached = 0
+    for c in r.results:
+        want = brute[c.tpot_target_s]
+        if want is None:
+            assert c.best is None
+            continue
+        reached += 1
+        assert c.best is not None and c.best.tpot_s is not None
+        assert c.best.cost == pytest.approx(want[0], rel=1e-12)
+        assert c.best.tpot_s <= c.tpot_target_s
+        downs = [s for s in c.steps if s.direction == "down"]
+        assert all(s.binding and s.cost_delta < 0 for s in downs)
+        assert {s.param for s in downs} == set(GRID) - set(c.at_floor)
+    assert reached >= 3  # the targets span the grid
+    assert brute[1e-4] is None
+
+
+def test_unreachable_target_plans_only_the_largest_machines() -> None:
+    prices = sizing.load_prices(PRICES)
+    r = sizing.cheapest(MODEL, CORSAIR, GRID, prices, [1e-6], **KW)  # type: ignore[arg-type]
+    assert r.results[0].best is None
+    assert r.evaluated == len(GRID["level.bridge.devices"])  # one per device count
+
+
+def test_device_count_parameter() -> None:
+    m = machine.load(CORSAIR).data
+    v = sizing.vary(m, "level.bridge.devices", 4.0)
+    assert v["device_count"] == 32 and m["device_count"] == 16
+    assert sizing.value_of(v, "level.bridge.devices") == 4.0
+    assert sizing.parse_value("level.bridge.devices", "3") == 3.0
+    with pytest.raises(ValueError):
+        sizing.parse_value("level.bridge.devices", "0")
+    prices = sizing.load_prices(PRICES)
+    assert sizing.machine_cost(v, prices) == pytest.approx(2 * sizing.machine_cost(m, prices))
+
+
+def test_inverse_inputs_are_checked(tmp_path: Path) -> None:
+    prices = sizing.load_prices(PRICES)
+    for unpriced in ("tier.sram.read_bytes_per_s", "peak.mxint4"):
+        with pytest.raises(ValueError, match="no positive price"):
+            sizing.cheapest(MODEL, CORSAIR, {unpriced: [1e9]}, prices, [1.0], **KW)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="inverse search varies"):
+        sizing.cheapest(MODEL, CORSAIR, {"level.bridge.hop_ns": [100.0]}, prices, [1.0],
+                        **KW)  # type: ignore[arg-type]  # fmt: skip
+    bad = tmp_path / "p.yaml"
+    src = "{ref: a, confidence: assumed}"
+    bad.write_text(f"schema: prices-v1\ncurrency: x\nprices:\n  tier.hbm.capacity_bytes: "
+                   f"{{price: 1, per: 1GB, source: {src}}}\n")  # fmt: skip
+    with pytest.raises(ValueError, match="unknown tier"):
+        sizing.cheapest(MODEL, CORSAIR, {"level.bridge.devices": [1.0]},
+                        sizing.load_prices(bad), [1.0], **KW)  # type: ignore[arg-type]  # fmt: skip
+    bad.write_text(f"schema: prices-v1\ncurrency: x\nprices:\n  level.bridge.devices: "
+                   f"{{price: 1, per: '1', source: {src}}}\n")  # fmt: skip
+    with pytest.raises(ValueError, match="only capacities"):
+        sizing.load_prices(bad)
+
+
+def test_cli_inverse(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out = tmp_path / "inv.json"
+    code = main([
+        "size", "--model", str(MODEL), "--machine", str(CORSAIR), "--prices", str(PRICES),
+        "--tpot-target-ms", "20,1e-3", "--vary", "tier.sram.capacity_bytes=62.5MB,250MB,1GB",
+        "--vary", "level.bridge.devices=1,2", "--concurrency", "4", "--context", "2048",
+        "--weights", "mxint4", "--kv", "fp8", "-o", str(out),
+    ])  # fmt: skip
+    text = capsys.readouterr().out
+    assert code == 0
+    assert "cheapest machine on a grid of 6" in text and "binding" in text
+    assert "no machine on the grid meets it" in text
+    assert out.exists() and '"prices_sha256"' in out.read_text()
+    code = main([
+        "size", "--model", str(MODEL), "--machine", str(CORSAIR), "--tpot-target-ms", "20",
+        "--vary", "level.bridge.devices=1,2", "--concurrency", "4", "--context", "2048",
+    ])  # fmt: skip
+    assert code != 0 and "together" in capsys.readouterr().err

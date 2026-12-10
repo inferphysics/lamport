@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import os
 import sys
@@ -250,7 +251,21 @@ def _calibrate(args: argparse.Namespace) -> int:
 
 
 def _size(args: argparse.Namespace) -> int:
-    param, _, raw = args.vary.partition("=")
+    try:
+        return _size_checked(args)
+    except ValueError as e:
+        print(f"lamport size: {e}", file=sys.stderr)
+        return 2
+
+
+def _size_checked(args: argparse.Namespace) -> int:
+    if args.tpot_target_ms is not None or args.prices is not None:
+        return _size_inverse(args)
+    if len(args.vary) != 1:
+        raise ValueError(
+            "give one --vary to sweep, or --tpot-target-ms and --prices to search several"
+        )
+    param, _, raw = args.vary[0].partition("=")
     values = [sizing.parse_value(param, v) for v in raw.split(",")]
     rows = sizing.size(
         args.model,
@@ -283,6 +298,79 @@ def _size(args: argparse.Namespace) -> int:
     if args.output:
         data = [r.__dict__ for r in rows]
         Path(args.output).write_text(json.dumps(data, indent=2), encoding="utf-8")
+        print(f"wrote {args.output}")
+    return 0
+
+
+def _size_inverse(args: argparse.Namespace) -> int:
+    """``lamport size --tpot-target-ms T --prices FILE --vary ...``: the cheapest machine."""
+    if args.tpot_target_ms is None or args.prices is None:
+        raise ValueError("give --tpot-target-ms and --prices together")
+    grid: dict[str, list[float]] = {}
+    labels: dict[str, dict[float, str]] = {}
+    for v in args.vary:
+        param, _, raw = v.partition("=")
+        if param in grid:
+            raise ValueError(f"{param} is varied twice")
+        texts = [t.strip() for t in raw.split(",") if t.strip()]
+        grid[param] = [sizing.parse_value(param, t) for t in texts]
+        labels[param] = dict(zip(grid[param], texts, strict=True))
+    targets = [float(t) / 1e3 for t in args.tpot_target_ms.split(",")]
+    prices = sizing.load_prices(args.prices)
+    r = sizing.cheapest(
+        args.model,
+        args.machine,
+        grid,
+        prices,
+        targets,
+        concurrency=args.concurrency,
+        context=args.context,
+        weight_format=args.weights,
+        expert_format=args.experts,
+        state_format=args.state,
+        lora=_lora(args),
+        kv_format=args.kv,
+        compute_format=args.compute,
+        groups=[int(g) for g in args.groups.split(",")],
+        mode=args.mode,
+    )
+    print(
+        f"cheapest machine on a grid of {r.grid_size} ({r.evaluated} planned), "
+        f"cost in {r.currency} from {args.prices}:"
+    )
+
+    def ms(t: float | None) -> str:
+        return "no plan fits" if t is None else f"TPOT {t * 1e3:.3f} ms"
+
+    for c in r.results:
+        b = c.best
+        if b is None:
+            print(f"TPOT <= {c.tpot_target_s * 1e3:.3f} ms: no machine on the grid meets it")
+            continue
+        print(f"TPOT <= {c.tpot_target_s * 1e3:.3f} ms: cost {b.cost:,.2f}")
+        chosen = ", ".join(
+            f"{p} {labels[p][v]}" + (" (grid floor)" if p in c.at_floor else "")
+            for p, v in zip(r.params, b.values, strict=True)
+        )
+        print(f"  machine: {chosen}")
+        if b.split is not None:
+            s = b.split
+            split = f"tp{s['tp']} dp{s['dp']} pp{s['pp']}" + (" ep" if s["expert_parallel"] else "")
+            print(f"  plan: {split}, {ms(b.tpot_s)}, bottleneck {b.bottleneck}")
+        binds = [f"{st.param} (at {labels[st.param][st.value]}: {ms(st.tpot_s)}, "
+                 f"saves {-st.cost_delta:,.2f})" for st in c.steps if st.binding]  # fmt: skip
+        print(
+            "  binding: " + ("; ".join(binds) if binds else "none (every parameter at its floor)")
+        )
+        ups = [f"{st.param} {labels[st.param][st.value]}: {ms(st.tpot_s)} for "
+               f"+{st.cost_delta:,.2f}" for st in c.steps if st.direction == "up"]  # fmt: skip
+        if ups:
+            print("  one step up: " + "; ".join(ups))
+    for w in r.warnings:
+        print(f"  ! {w}", file=sys.stderr)
+    if args.output:
+        out = dataclasses.asdict(r) | {"prices_sha256": prices.sha256}
+        Path(args.output).write_text(json.dumps(out, indent=2), encoding="utf-8")
         print(f"wrote {args.output}")
     return 0
 
@@ -765,12 +853,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     _add_pd_parser(sub)
     _add_hal_parsers(sub)
 
-    p = sub.add_parser("size", help="pre-silicon sizing: vary one machine parameter")
+    p = sub.add_parser(
+        "size",
+        help="pre-silicon sizing: vary one machine parameter, or find the cheapest machine "
+        "meeting a TPOT target (--tpot-target-ms with --prices, several --vary)",
+    )
     p.add_argument("--model", required=True)
     p.add_argument("--machine", required=True)
     p.add_argument(
-        "--vary", required=True, help="PARAM=V1,V2,... e.g. tier.sram.capacity_bytes=128MB,256MB"
+        "--vary",
+        required=True,
+        action="append",
+        help="PARAM=V1,V2,... e.g. tier.sram.capacity_bytes=128MB,256MB (repeat to search a grid)",
     )
+    p.add_argument(
+        "--tpot-target-ms",
+        help="find the cheapest machine on the --vary grid meeting this TPOT (comma list: "
+        "one answer per target)",
+    )
+    p.add_argument("--prices", help="prices-v1 file pricing the varied parameters")
     p.add_argument("--concurrency", type=int, required=True)
     p.add_argument("--context", type=float, required=True)
     p.add_argument("--weights", default="bf16")

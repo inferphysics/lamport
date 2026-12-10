@@ -1,0 +1,98 @@
+# Pre-silicon sizing
+
+`lamport size` answers two questions about hardware that may not exist yet. Both run the full planner (split search and exact placement) on what-if copies of a machine file.
+
+- **Sweep:** how do the best plan and its bottleneck change as one parameter varies?
+- **Inverse:** what is the cheapest machine whose best plan meets a TPOT target, and which resources bind?
+
+## Parameters
+
+Parameters are named by path. Their values follow the machine-file unit rules (`256MB`, `2TB/s`, or plain numbers). Every parameter is **per device**: per chiplet on Corsair, per socket on SN40L, per GPU otherwise.
+
+| Path | Meaning | Sweep | Inverse |
+|---|---|---|---|
+| `tier.<name>.capacity_bytes` | Tier capacity | yes | yes, priced |
+| `tier.<name>.read_bytes_per_s` | Bandwidth of the tier's path (shared by tiers on that path) | yes | yes, priced |
+| `level.<name>.bytes_per_s` | Link bandwidth at a topology level | yes | yes, priced |
+| `level.<name>.devices` | Units at a level, e.g. cards on a bridge; `device_count` follows | yes | yes |
+| `level.<name>.hop_ns` | Link latency | yes | no |
+| `peak.<format>` | Peak FLOPS in a format | yes | yes, priced |
+| `efficiency.<kind>` | Fraction of peak | yes | no |
+
+A varied machine is hypothetical, so its `vendor_totals` are dropped. A machine whose shared nodes list device ids can't vary `level.*.devices`, because a different device count would make those ids invalid.
+
+## Sweep
+
+```sh
+lamport size --model models/llama-3.1-70b --machine machines/corsair-2card-bridged.yaml \
+  --vary tier.sram.capacity_bytes=1GB,2GB,4GB,8GB --concurrency 8 --context 4096 --weights mxint4 --kv fp8
+```
+
+This prints the best plan's TPOT, throughput, split and bottleneck at each value.
+
+## Inverse
+
+```sh
+lamport size --model models/llama-3.1-70b --machine machines/corsair-2card-bridged.yaml \
+  --prices prices/illustrative-relative.yaml --tpot-target-ms 50,20,5 \
+  --vary tier.sram.capacity_bytes=64MB,128MB,256MB,512MB,1GB,2GB,4GB \
+  --vary tier.lpddr.read_bytes_per_s=25GB/s,50GB/s,100GB/s,200GB/s \
+  --vary level.bridge.devices=1,2,4 --concurrency 8 --context 4096 --weights mxint4 --kv fp8
+```
+
+The command takes:
+- a **grid**, the product of the `--vary` value lists;
+- a **price file**;
+- one or more **TPOT targets**.
+
+For each target it reports:
+- the cheapest machine on the grid whose best plan meets the target;
+- that machine's plan and bottleneck;
+- the **binding** parameters: stepping one of them down a grid value misses the target, and the report gives the TPOT it would reach and the cost saved;
+- what one step **up** in each parameter would buy, as TPOT and added cost;
+- the parameters left at the grid's smallest value. The grid may need to go lower for these, since a cheaper machine might exist below them.
+
+Several targets together trace the cost/TPOT frontier.
+
+### Price files (`prices-v1`)
+
+Lamport does not know what silicon, memory or links cost; the vendor does. A price file gives:
+- an optional fixed price per device;
+- a linear price per device for each priced parameter: `price` per `per`, e.g. 400 per `1GB` of SRAM.
+
+```
+machine cost = device_count × (per_device + Σ price × value / per)
+```
+
+The sum runs over every priced parameter, varied or not. Each figure carries a `source` with a confidence level, as in machine files. The file is parsed strictly in the Rust core (`crates/lamport-core/src/prices.rs`), and its schema is `schemas/prices-v1.json`. `currency` names the unit: a currency, or `relative`.
+
+`prices/illustrative-relative.yaml` is **not sourced**. Every figure in it is assumed, chosen only so that SRAM costs far more per byte than LPDDR and bandwidth isn't free. Replace it with your own costs. No public cost model covers memory IP, masks, packaging and yield.
+
+### Algorithm and exactness
+
+The search is exact on the grid. It relies on two properties:
+
+1. **The best plan's TPOT never gets worse as a capacity, bandwidth or peak grows.**
+   - More capacity only adds feasible placements.
+   - More bandwidth or compute never slows any plan.
+   - The split search and placement are exact.
+2. **Cost grows along every axis.** Every varied parameter except a device count must have a positive price, and the cost scales with the device count.
+
+The search then runs as follows:
+- **Largest machines first.** For each combination of device counts, the largest machine on the grid is planned. If none of them meets the target, the answer is "no machine on the grid" with no further planning.
+- **Cheapest first.** Machines are popped from a heap in cost order. Before planning a machine, the search checks whether a machine at least as large on every monotone axis, with the same device counts, has already missed the target. If so, the machine is skipped without planning (property 1). Otherwise it is planned.
+- **First hit is optimal.** The first machine that meets the target is returned. Every cheaper machine was either planned and missed, or ruled out by a larger one that missed.
+
+More devices aren't assumed to help, so pruning never crosses device counts.
+
+Plans are memoised, so several targets share work. Property 1 is checked on every comparable pair of planned machines. A violation, for example from solver tolerance, is reported as a warning, and the answer is then not guaranteed exact.
+
+`tests/python/test_sizing.py` compares the answer with brute force over every machine on a grid. On the 84-machine Corsair grid above, the targets 50, 20, 5 and 2 ms together plan 68 machines.
+
+### Limits
+
+- **Only TPOT is constrained.** TTFT is not a constraint yet, because the TPOT-best plan isn't necessarily the TTFT-best one, so TTFT feasibility isn't monotone in the same way.
+- **The answer is the cheapest machine on the grid,** not in a continuous space. Vendors choose from discrete options (SRAM macros, memory stacks, link counts), and capacity matters in steps (weights fit or not), so a grid matches the decision.
+- **Prices are linear per device.** Volume discounts, yield and non-linear area costs need a price file per scenario.
+- **The binding report is a finite difference on the grid,** not a dual price.
+- **Predictions are uncalibrated,** as everywhere else in Lamport. Use the answers to compare designs. Use `lamport calibrate` with measurements from the silicon to tighten them.

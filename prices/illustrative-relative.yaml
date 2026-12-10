@@ -1,0 +1,27 @@
+# Illustrative relative prices for trying inverse sizing (`lamport size --tpot-target-ms`).
+# NOT sourced: no public cost model covers memory IP, masks, packaging and yield. Every figure is
+# an assumption chosen only to make SRAM far dearer per byte than LPDDR, and bandwidth cost
+# something. Replace this file with your own costs; results are in its units.
+schema: prices-v1
+description: "Illustrative relative prices per device (assumed, not sourced)"
+currency: relative
+per_device:
+  price: 100
+  source: {ref: "Assumed: logic die, packaging and board share per device", confidence: assumed}
+prices:
+  tier.sram.capacity_bytes:
+    price: 400
+    per: 1GB
+    source: {ref: "Assumed: on-die SRAM area per GB, about 100x LPDDR per byte", confidence: assumed}
+  tier.lpddr.capacity_bytes:
+    price: 4
+    per: 1GB
+    source: {ref: "Assumed: LPDDR per GB", confidence: assumed}
+  tier.lpddr.read_bytes_per_s:
+    price: 1
+    per: 1GB/s
+    source: {ref: "Assumed: memory PHY and pins per GB/s", confidence: assumed}
+  level.bridge.bytes_per_s:
+    price: 0.5
+    per: 1GB/s
+    source: {ref: "Assumed: card-to-card link per GB/s per device", confidence: assumed}

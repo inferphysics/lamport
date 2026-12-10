@@ -69,7 +69,7 @@ Lamport is not on the request path and runs nothing while the engine serves.
 | P8 | MUST output plans in the plan IR, with realisability per field per target (cold-expert tiering is HAL-only). [v0.1] *Met (v0.1).* |
 | P9 | MUST size pools (instances per plan, prefill:decode ratio) with the simulator and a processor-sharing approximation; regret against a per-cell oracle. [v0.2] *Built 2026-12-06 as `lamport pd` (analytic M/G/1, both layouts queued alike) and checked by trace simulation with `--simulate` (#11): analytic rates within -8% to +16% of simulated on the cases in `cost-model.md` §14. Regret against an oracle not measured.* |
 | P10 | MUST include baselines: common engine practice, vendor rules, even split, best static budget. [v0.1] *Met (v0.1).* |
-| P11 | MUST support what-if sweeps and multi-chip comparison (pre-silicon sizing). [v0.1] *Met (v0.1).* |
+| P11 | MUST support what-if sweeps and multi-chip comparison (pre-silicon sizing). [v0.1] *Met (v0.1). Inverse sizing (the cheapest machine on a grid meeting a TPOT target, under a `prices-v1` file, with binding resources) added 2026-12-10; TTFT is not yet a constraint.* |
 | P12 | MUST export plans as versioned JSON with provenance; a **vendor-neutral plan export** with per-layer-group budgets and translation notes for public chips (`hal.md` §7); plus Shardy/DTensor/engine-flag exports. [v0.1] *Met (v0.1); Shardy/DTensor exports added 2026-12-08 (#14: `lamport plan --export-shardy/--export-dtensor`, `schemas/sharding-v1.json`, `lamport.frameworks`; loaded in JAX and PyTorch by the `frameworks` CI job).* |
 
 ### Behaviour

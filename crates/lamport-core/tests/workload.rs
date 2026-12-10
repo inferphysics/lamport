@@ -105,3 +105,27 @@ fn parsing_is_strict() {
     let zero = "schema: workload-v1\nconcurrency: 4\nrequests: [[10, 0]]\n";
     assert!(Workload::from_yaml_str(zero).unwrap().contexts().is_err());
 }
+
+#[test]
+fn price_files_are_strict() {
+    use lamport_core::prices::Prices;
+    let ok = "schema: prices-v1\ncurrency: relative\nper_device: {price: 10, source: {ref: assumed, confidence: assumed}}\nprices:\n  tier.sram.capacity_bytes: {price: 2, per: 1GB, source: {ref: assumed, confidence: assumed}}\n";
+    let p = Prices::from_yaml_str(ok).unwrap();
+    assert_eq!(p.prices["tier.sram.capacity_bytes"].per, "1GB");
+    for bad in [
+        // unknown field
+        "schema: prices-v1\ncurrency: x\nprices: {}\nper_device: {price: 1, source: {ref: a, confidence: assumed}}\nextra: 1\n",
+        // negative price
+        "schema: prices-v1\ncurrency: x\nprices:\n  peak.bf16: {price: -1, per: '1e12', source: {ref: a, confidence: assumed}}\n",
+        // nothing priced
+        "schema: prices-v1\ncurrency: x\nprices: {}\n",
+        // empty currency
+        "schema: prices-v1\ncurrency: ' '\nper_device: {price: 1, source: {ref: a, confidence: assumed}}\nprices: {}\n",
+        // missing source
+        "schema: prices-v1\ncurrency: x\nprices:\n  peak.bf16: {price: 1, per: '1e12'}\n",
+        // wrong schema
+        "schema: prices-v2\ncurrency: x\nper_device: {price: 1, source: {ref: a, confidence: assumed}}\nprices: {}\n",
+    ] {
+        assert!(Prices::from_yaml_str(bad).is_err(), "accepted: {bad}");
+    }
+}

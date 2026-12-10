@@ -1,0 +1,49 @@
+# FuriosaAI RNGD server: 8 RNGD cards (one chip per card) under PCIe Gen5 switches with direct
+# peer-to-peer; no dedicated chip-to-chip links. Built from public documentation (FuriosaAI
+# developer docs, rngd-server page, Hot Chips 2024 slides; read 2026-12-11). Not checked against
+# hardware: calibrate before use.
+schema: machine-v1
+name: furiosa-rngd8
+description: "8x FuriosaAI RNGD (NXT RNGD Server), PCIe Gen5 peer-to-peer through switches"
+cost_kind: layerwise
+device_count: 8
+device:
+  paths:
+    - id: sram
+      read_bytes_per_s: 384TB/s
+      latency_ns: 10
+      source: {ref: "384 TB/s on-chip bandwidth (Hot Chips 2024, FuriosaAI RNGD slides); latency assumed", confidence: vendor_doc}
+    - id: hbm
+      read_bytes_per_s: 1.5TB/s
+      latency_ns: 600
+      source: {ref: "HBM3, 1.5 TB/s per chip (developer.furiosa.ai/latest/en/overview/rngd.html); latency assumed", confidence: vendor_doc}
+  tiers:
+    - name: sram
+      kind: sram
+      path: sram
+      capacity_bytes: 256MB
+      kv_formats: [bf16, fp8]
+      uses: [weights, kv, scratch]
+      source: {ref: "256 MB on-chip SRAM (developer.furiosa.ai/latest/en/overview/rngd.html)", confidence: vendor_doc}
+    - name: hbm
+      kind: hbm
+      path: hbm
+      capacity_bytes: 48GB
+      kv_formats: [bf16, fp8]
+      uses: [weights, kv, scratch]
+      source: {ref: "48 GB HBM3, 2 stacks (developer.furiosa.ai/latest/en/overview/rngd.html)", confidence: vendor_doc}
+  compute:
+    peak_flops_per_s: {bf16: 256e12, fp8: 512e12, int8: 512e12, int4: 1024e12}
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+    source: {ref: "BF16 256 TFLOPS, FP8 512 TFLOPS, INT8 512 TOPS, INT4 1024 TOPS per chip (developer.furiosa.ai; Hot Chips 2024). Server: 4096 TFLOPS FP8 for 8 cards, so dense. Efficiencies are defaults until calibrated", confidence: vendor_doc}
+topology:
+  - level: server
+    devices: 8
+    bytes_per_s: 50GB/s
+    hop_ns: 2000
+    source: {ref: "PCIe Gen5 x16 peer-to-peer through switches (Hot Chips 2024): 63 GB/s per direction theoretical, ~50 GB/s achieved assumed; switch layout and latency not published, assumed", confidence: assumed}
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+vendor_rules:
+  - {rule: "tensor parallel within a server (Furiosa-LLM)", source: "FuriosaAI documentation; not verified per model"}

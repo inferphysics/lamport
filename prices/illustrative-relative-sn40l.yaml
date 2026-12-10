@@ -1,0 +1,27 @@
+# Illustrative relative prices for inverse sizing on the SN40L machine files.
+# NOT sourced: every figure is an assumption, in the same units as illustrative-relative.yaml,
+# chosen only so that on-chip SRAM costs far more per byte than HBM, HBM more than DDR, and
+# bandwidth costs something. Replace with your own costs.
+schema: prices-v1
+description: "Illustrative relative prices per SN40L socket (assumed, not sourced)"
+currency: relative
+per_device:
+  price: 100
+  source: {ref: "Assumed: logic die, packaging and board share per socket", confidence: assumed}
+prices:
+  tier.sram.capacity_bytes:
+    price: 400
+    per: 1GB
+    source: {ref: "Assumed: on-die SRAM per GB", confidence: assumed}
+  tier.hbm.capacity_bytes:
+    price: 15
+    per: 1GB
+    source: {ref: "Assumed: HBM per GB", confidence: assumed}
+  tier.hbm.read_bytes_per_s:
+    price: 0.5
+    per: 1GB/s
+    source: {ref: "Assumed: HBM stacks and PHY per GB/s", confidence: assumed}
+  tier.ddr.capacity_bytes:
+    price: 3
+    per: 1GB
+    source: {ref: "Assumed: DDR per GB", confidence: assumed}

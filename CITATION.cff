@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+message: "If you use Lamport in research, please cite it as below."
+type: software
+title: "Lamport: a memory-aware deployment planner and sizer for LLM inference"
+authors:
+  - name: "Lamport contributors"
+repository-code: "https://github.com/inferphysics/lamport"
+license: Apache-2.0
+version: "0.3.0"
+date-released: "2026-12-09"
+keywords:
+  - LLM inference
+  - deployment planning
+  - hardware sizing
+  - memory hierarchy
+  - accelerators

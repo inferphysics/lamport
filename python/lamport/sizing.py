@@ -24,7 +24,9 @@ import heapq
 import itertools
 import json
 import math
+import os
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -310,7 +312,7 @@ class _Inverse:
     def __init__(self, config: Path, base_machine: dict[str, Any],
                  grid: Mapping[str, Sequence[float]], prices: PriceBook, *, plan_json: str,
                  state_json: str, groups: Sequence[int], mode: str,
-                 ttft: tuple[float, int] | None = None) -> None:  # fmt: skip
+                 ttft: tuple[float, int] | None = None, workers: int = 1) -> None:  # fmt: skip
         self.config, self.base, self.prices = config, base_machine, prices
         self.plan_json, self.state_json, self.groups, self.mode = (
             plan_json,
@@ -329,6 +331,8 @@ class _Inverse:
         if any(not g or g[0] <= 0 for g in self.grids):
             raise ValueError("every grid value must be > 0")
         self.ttft = ttft  # (target seconds, prompt tokens)
+        self.workers = max(1, workers)
+        self.pool = ThreadPoolExecutor(self.workers) if self.workers > 1 else None
         self.memo: dict[Idx, Point] = {}
         self.warnings: set[str] = set()
 
@@ -362,8 +366,31 @@ class _Inverse:
         return all(a[i] <= b[i] for i in self.monotone) and all(a[i] == b[i] for i in self.devices)
 
     def evaluate(self, idx: Idx) -> Point:
-        if idx in self.memo:
-            return self.memo[idx]
+        if idx not in self.memo:
+            self._record(idx, self._plan(idx))
+        return self.memo[idx]
+
+    def evaluate_many(self, idxs: Sequence[Idx]) -> None:
+        """Plan every unplanned point, in parallel when there are workers (the Rust search
+        releases the GIL); results are recorded in the given order."""
+        todo = [i for i in dict.fromkeys(idxs) if i not in self.memo]
+        if self.pool is not None and len(todo) > 1:
+            pts = list(self.pool.map(self._plan, todo))
+        else:
+            pts = [self._plan(i) for i in todo]
+        for i, pt in zip(todo, pts, strict=True):
+            self._record(i, pt)
+
+    def close(self) -> None:
+        if self.pool is not None:
+            self.pool.shutdown()
+
+    def _record(self, idx: Idx, pt: Point) -> None:
+        self._check_monotone(idx, pt)
+        self.memo[idx] = pt
+
+    def _plan(self, idx: Idx) -> Point:
+        """The best plan on one grid machine (no shared state: safe in a worker thread)."""
         m = self.machine(idx)
         cm = _core.CostModel.from_machine_json(str(self.config), json.dumps(m))
         limit, prompt = self.ttft if self.ttft else (None, 0)
@@ -382,8 +409,6 @@ class _Inverse:
             top = max(bn, key=lambda k: bn[k]) if bn else None
             pt = Point(values, machine_cost(m, self.prices), float(step["tpot"]), split, top,
                        best.get("ttft_s"))  # fmt: skip
-        self._check_monotone(idx, pt)
-        self.memo[idx] = pt
         return pt
 
     def _check_monotone(self, idx: Idx, pt: Point) -> None:
@@ -404,30 +429,43 @@ class _Inverse:
         known to miss it."""
         # The largest machine of each device count first: if it misses the target, every
         # machine with those device counts does, and none of them needs planning.
-        tops = itertools.product(*(range(len(self.grids[i])) if i in self.devices
-                                   else (len(self.grids[i]) - 1,)
-                                   for i in range(len(self.params))))  # fmt: skip
-        if all([_tpot(self.evaluate(t)) > target for t in tops]):  # plan every one
+        tops = list(itertools.product(*(range(len(self.grids[i])) if i in self.devices
+                                        else (len(self.grids[i]) - 1,)
+                                        for i in range(len(self.params)))))  # fmt: skip
+        self.evaluate_many(tops)
+        if all(_tpot(self.memo[t]) > target for t in tops):
             return None
         start: Idx = (0,) * len(self.params)
         heap = [(self.cost(start), start)]
         seen = {start}
         while heap:
-            _, idx = heapq.heappop(heap)
-            slow = any(_tpot(q) > target and self.le(idx, i) for i, q in self.memo.items())
-            if not slow and _tpot(self.evaluate(idx)) <= target:
-                return idx
-            for k in range(len(self.params)):
-                if idx[k] + 1 < len(self.grids[k]):
-                    nb = (*idx[:k], idx[k] + 1, *idx[k + 1 :])
-                    if nb not in seen:
-                        seen.add(nb)
-                        heapq.heappush(heap, (self.cost(nb), nb))
+            # Pop the next cheapest points not already ruled out (up to one per worker), plan
+            # them together, then accept the first in cost order that meets the target: every
+            # cheaper point was popped before it and missed, so the answer is the same as one
+            # at a time.
+            batch: list[Idx] = []
+            while heap and len(batch) < self.workers:
+                _, idx = heapq.heappop(heap)
+                for k in range(len(self.params)):
+                    if idx[k] + 1 < len(self.grids[k]):
+                        nb = (*idx[:k], idx[k] + 1, *idx[k + 1 :])
+                        if nb not in seen:
+                            seen.add(nb)
+                            heapq.heappush(heap, (self.cost(nb), nb))
+                if not any(_tpot(q) > target and self.le(idx, i) for i, q in self.memo.items()):
+                    batch.append(idx)
+            self.evaluate_many(batch)
+            for idx in batch:
+                if _tpot(self.memo[idx]) <= target:
+                    return idx
         return None
 
     def explain(self, target: float, found: Idx) -> Cheapest:
         """The best point with each parameter moved one grid value down and up."""
         best = self.evaluate(found)
+        self.evaluate_many([(*found[:k], found[k] + d, *found[k + 1 :])
+                            for k in range(len(self.params)) for d in (-1, 1)
+                            if 0 <= found[k] + d < len(self.grids[k])])  # fmt: skip
         steps = []
         for k, param in enumerate(self.params):
             for d, name in ((-1, "down"), (1, "up")):
@@ -460,6 +498,7 @@ def cheapest(
     mode: str = "hal",
     ttft_target_s: float | None = None,
     prompt_tokens: int | None = None,
+    workers: int | None = None,
 ) -> InverseResult:
     """The cheapest machine on ``grid`` (every combination of the given values) whose best plan
     meets each TPOT target, exactly. With ``ttft_target_s``, the plan must also bring one
@@ -471,7 +510,10 @@ def cheapest(
     ``level.*.devices``, where more devices aren't assumed to help) is skipped without planning,
     and the first machine that meets the target is the cheapest on the grid. Every varied
     parameter except a device count must be priced, so cost grows along every axis. The
-    assumption is checked on every comparable pair of planned machines (``warnings``)."""
+    assumption is checked on every comparable pair of planned machines (``warnings``).
+
+    ``workers`` machines are planned at a time (default: up to 8, one per CPU); the answer is
+    the same for any number, and more workers may plan a few more machines."""
     config = Path(model) / "config.json" if Path(model).is_dir() else Path(model)
     plan_json = _formats(weight_format, kv_format, compute_format, expert_format=expert_format,
                          state_format=state_format, lora=lora)  # fmt: skip
@@ -482,13 +524,19 @@ def cheapest(
         if not (ttft_target_s > 0 and prompt >= 1):
             raise ValueError("the TTFT target must be > 0 and the prompt >= 1 token")
         ttft = (float(ttft_target_s), prompt)
+    if workers is None:
+        workers = min(8, os.cpu_count() or 1)
     inv = _Inverse(config, machine.load(machine_path).data, grid, prices, plan_json=plan_json,
-                   state_json=state, groups=groups, mode=mode, ttft=ttft)  # fmt: skip
+                   state_json=state, groups=groups, mode=mode, ttft=ttft,
+                   workers=workers)  # fmt: skip
     results = []
-    for target in sorted(set(map(float, tpot_targets_s)), reverse=True):
-        found = inv.search(target)
-        results.append(Cheapest(target, None, [], []) if found is None
-                       else inv.explain(target, found))  # fmt: skip
+    try:
+        for target in sorted(set(map(float, tpot_targets_s)), reverse=True):
+            found = inv.search(target)
+            results.append(Cheapest(target, None, [], []) if found is None
+                           else inv.explain(target, found))  # fmt: skip
+    finally:
+        inv.close()
     return InverseResult(
         inv.params,
         inv.grids,

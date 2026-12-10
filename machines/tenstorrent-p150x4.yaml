@@ -1,0 +1,50 @@
+# Tenstorrent Blackhole: 4 x p150 cards (one Blackhole chip per card), cabled in a ring / 2x2 mesh
+# as validated in Tenstorrent's multi-card topology docs. Built from public documentation
+# (docs.tenstorrent.com, read 2026-12-11). Not checked against hardware: calibrate before use.
+# Blackhole's BLOCKFP8 (8-bit mantissas sharing a block exponent) is written as mxint8, Lamport's
+# closest block-scaled 8-bit format; no other per-format peak is published.
+schema: machine-v1
+name: tenstorrent-p150x4
+description: "4x Tenstorrent Blackhole p150 (1 chip per card), QSFP-DD Ethernet ring / 2x2 mesh"
+cost_kind: layerwise
+device_count: 4
+device:
+  paths:
+    - id: sram
+      read_bytes_per_s: 90.6TB/s
+      latency_ns: 10
+      source: {ref: "Derived: Galaxy page 2.9 PB/s SRAM bandwidth for 32 chips (tenstorrent.com/hardware/galaxy, search summary only; no per-chip figure in the docs); latency assumed", confidence: vendor_claim}
+    - id: gddr
+      read_bytes_per_s: 512GB/s
+      latency_ns: 600
+      source: {ref: "p150a/b: GDDR6 16 GT/s, 512 GB/s per card (docs.tenstorrent.com/aibs/blackhole/); latency assumed", confidence: vendor_doc}
+  tiers:
+    - name: sram
+      kind: sram
+      path: sram
+      capacity_bytes: 180MB
+      kv_formats: [bf16, fp8]
+      uses: [weights, kv, scratch]
+      source: {ref: "120 Tensix cores x 1.5 MB = 180 MB per chip (docs.tenstorrent.com/aibs/blackhole/)", confidence: vendor_doc}
+    - name: gddr
+      kind: gddr
+      path: gddr
+      capacity_bytes: 32GB
+      kv_formats: [bf16, fp8]
+      uses: [weights, kv, scratch]
+      source: {ref: "p150a/b: 32 GB GDDR6 per card (docs.tenstorrent.com/aibs/blackhole/)", confidence: vendor_doc}
+  compute:
+    peak_flops_per_s: {mxint8: 664e12}
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+    source: {ref: "664 TFLOPS BLOCKFP8 per chip (docs.tenstorrent.com/aibs/blackhole/); dense/sparse not stated; no other per-format peak published. Efficiencies are defaults until calibrated", confidence: vendor_doc}
+topology:
+  - level: card
+    devices: 4
+    bytes_per_s: 400GB/s
+    hop_ns: 1000
+    source: {ref: "Derived: 4x QSFP-DD 800G per p150 = 3.2 Tb/s = 400 GB/s per direction (docs.tenstorrent.com/aibs/blackhole/multi-card-topologies.html); hop latency not published, assumed", confidence: assumed}
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+vendor_rules:
+  - {rule: "tensor parallel across the cards of a mesh (TT-Metalium / tt-inference-server deployments)", source: "Tenstorrent documentation; not verified per model"}

@@ -38,6 +38,17 @@ fn load_workload(path: &str) -> PyResult<(String, String)> {
     Ok((json(&loaded.workload)?, loaded.sha256))
 }
 
+/// Load a `calib-v1` file from `lamport calibrate fit`. Returns `(calibration_json, sha256)`.
+#[pyfunction]
+fn load_calibration(path: &str) -> PyResult<(String, String)> {
+    let bytes = std::fs::read(path).map_err(|e| PyOSError::new_err(format!("{path}: {e}")))?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|e| PyValueError::new_err(format!("{path}: not UTF-8: {e}")))?;
+    let c: lamport_core::calibrate::Calibration =
+        serde_saphyr::from_str(text).map_err(|e| PyValueError::new_err(format!("{path}: {e}")))?;
+    Ok((json(&c)?, hex_sha256(&bytes)))
+}
+
 /// Load and validate a `prices-v1` file. Returns `(prices_json, sha256)`.
 #[pyfunction]
 fn load_prices(path: &str) -> PyResult<(String, String)> {
@@ -301,6 +312,7 @@ impl PyCostModel {
     #[allow(clippy::too_many_arguments)]
     fn search(
         &self,
+        py: Python<'_>,
         base_plan_json: &str,
         state_json: &str,
         devices: u32,
@@ -336,33 +348,37 @@ impl PyCostModel {
             }),
             None => None,
         };
-        let cm = CostModel::new(&self.inv, &self.machine, self.calib.clone());
-        let r = cm
-            .search_within(&base, &state, &space, mode, prune, 0.0, ttft)
-            .map_err(|e| bad(&e))?;
-        let best = match r.best {
-            None => None,
-            Some(p) => {
-                let mut v = serde_json::json!({
-                    "plan": p.plan, "step": p.step, "objective_s": p.objective_s
-                });
-                if let Some(l) = ttft {
-                    let t = lamport_core::analysis::unloaded_ttft(
-                        &cm,
-                        &p.plan,
-                        l.prompt_tokens,
-                        l.images,
-                        mode == Mode::Hal,
-                    )
-                    .map_err(|e| bad(&e))?;
-                    v["ttft_s"] = serde_json::json!(t);
+        // The search is pure Rust: release the GIL so callers can plan machines in parallel.
+        let out = py.detach(|| -> Result<serde_json::Value, String> {
+            let cm = CostModel::new(&self.inv, &self.machine, self.calib.clone());
+            let r = cm
+                .search_within(&base, &state, &space, mode, prune, 0.0, ttft)
+                .map_err(|e| e.to_string())?;
+            let best = match r.best {
+                None => None,
+                Some(p) => {
+                    let mut v = serde_json::json!({
+                        "plan": p.plan, "step": p.step, "objective_s": p.objective_s
+                    });
+                    if let Some(l) = ttft {
+                        let t = lamport_core::analysis::unloaded_ttft(
+                            &cm,
+                            &p.plan,
+                            l.prompt_tokens,
+                            l.images,
+                            mode == Mode::Hal,
+                        )
+                        .map_err(|e| e.to_string())?;
+                        v["ttft_s"] = serde_json::json!(t);
+                    }
+                    Some(v)
                 }
-                Some(v)
-            }
-        };
-        json(&serde_json::json!({
-            "best": best, "candidates": r.candidates, "placed": r.placed, "pruned": r.pruned
-        }))
+            };
+            Ok(serde_json::json!({
+                "best": best, "candidates": r.candidates, "placed": r.placed, "pruned": r.pruned
+            }))
+        });
+        json(&out.map_err(|e| bad(&e))?)
     }
 
     /// Plan: search the split space, place optimally, and return the plan IR (and, if asked,
@@ -578,6 +594,7 @@ fn core_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(check_machine, m)?)?;
     m.add_function(wrap_pyfunction!(load_workload, m)?)?;
     m.add_function(wrap_pyfunction!(load_prices, m)?)?;
+    m.add_function(wrap_pyfunction!(load_calibration, m)?)?;
     m.add_function(wrap_pyfunction!(machine_schema, m)?)?;
     m.add_function(wrap_pyfunction!(parse_quantity, m)?)?;
     m.add_function(wrap_pyfunction!(model_spec, m)?)?;

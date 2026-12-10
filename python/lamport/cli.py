@@ -20,6 +20,7 @@ from lamport import (
     machine,
     model,
     planner,
+    report,
     serve,
     sizing,
     vendor,
@@ -336,6 +337,7 @@ def _size_inverse(args: argparse.Namespace) -> int:
         mode=args.mode,
         ttft_target_s=None if args.ttft_target_ms is None else args.ttft_target_ms / 1e3,
         prompt_tokens=args.prompt,
+        workers=args.jobs,
     )
     print(
         f"cheapest machine on a grid of {r.grid_size} ({r.evaluated} planned), "
@@ -383,6 +385,18 @@ def _size_inverse(args: argparse.Namespace) -> int:
     return 0
 
 
+def _report(args: argparse.Namespace) -> int:
+    try:
+        text = report.build(args.plan, sizing_path=args.sizing, calibration_path=args.calibration,
+                            machine_path=args.machine, title=args.title)  # fmt: skip
+    except (ValueError, OSError, KeyError) as e:
+        print(f"lamport report: {e}", file=sys.stderr)
+        return 2
+    Path(args.output).write_text(text, encoding="utf-8")
+    print(f"wrote {args.output}")
+    return 0
+
+
 def _vendor_init(args: argparse.Namespace) -> int:
     try:
         written = vendor.init(args.directory, args.name, args.template)
@@ -398,7 +412,7 @@ def _vendor_init(args: argparse.Namespace) -> int:
 
 
 # Arguments that name files a command reads, and files it writes (leak warnings).
-_INPUT_ARGS = ("machine", "prices", "calibration", "path", "model", "workload")
+_INPUT_ARGS = ("machine", "prices", "calibration", "path", "model", "workload", "plan", "sizing")
 _OUTPUT_ARGS = ("output", "export", "export_shardy", "export_dtensor")
 
 
@@ -901,6 +915,9 @@ def _add_size_parser(sub: Any) -> None:
     p.add_argument(
         "--prompt", type=int, help="prompt tokens for the TTFT target (default: the context)"
     )
+    p.add_argument(
+        "--jobs", type=int, help="machines planned in parallel (default: up to 8, one per CPU)"
+    )
     p.add_argument("--concurrency", type=int, required=True)
     p.add_argument("--context", type=float, required=True)
     p.add_argument("--weights", default="bf16")
@@ -915,6 +932,17 @@ def _add_size_parser(sub: Any) -> None:
     p.add_argument("--mode", choices=["hal", "engine"], default="hal")
     p.add_argument("-o", "--output", help="write rows as JSON")
     p.set_defaults(func=_size)
+
+
+def _add_report_parser(sub: Any) -> None:
+    p = sub.add_parser("report", help="one Markdown report from a plan, sizing and calibration")
+    p.add_argument("plan", help="plan from 'lamport plan -o'")
+    p.add_argument("--sizing", help="inverse sizing from 'lamport size --tpot-target-ms -o'")
+    p.add_argument("--calibration", help="<name>.calib.yaml from 'lamport calibrate fit'")
+    p.add_argument("--machine", help="the machine file, to list every assumption and its source")
+    p.add_argument("--title")
+    p.add_argument("-o", "--output", required=True, help="Markdown file to write")
+    p.set_defaults(func=_report)
 
 
 def _add_vendor_parser(sub: Any) -> None:
@@ -957,6 +985,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.set_defaults(func=_calibrate)
 
     _add_vendor_parser(sub)
+    _add_report_parser(sub)
 
     p = sub.add_parser("schema", help="print the machine file JSON Schema")
     p.set_defaults(func=_schema)

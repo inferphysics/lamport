@@ -94,7 +94,7 @@ def test_cheapest_matches_brute_force() -> None:
     plans fewer machines than the grid holds, and every one-step-cheaper neighbour misses."""
     targets = [0.05, 0.02, 0.01, 0.005, 1e-4]
     prices = sizing.load_prices(PRICES)
-    r = sizing.cheapest(MODEL, CORSAIR, GRID, prices, targets, **KW)  # type: ignore[arg-type]
+    r = sizing.cheapest(MODEL, CORSAIR, GRID, prices, targets, workers=1, **KW)  # type: ignore[arg-type]
     brute = _brute(targets)
     assert r.warnings == []
     assert r.grid_size == 18 and r.evaluated < r.grid_size
@@ -117,7 +117,7 @@ def test_cheapest_matches_brute_force() -> None:
 
 def test_unreachable_target_plans_only_the_largest_machines() -> None:
     prices = sizing.load_prices(PRICES)
-    r = sizing.cheapest(MODEL, CORSAIR, GRID, prices, [1e-6], **KW)  # type: ignore[arg-type]
+    r = sizing.cheapest(MODEL, CORSAIR, GRID, prices, [1e-6], workers=1, **KW)  # type: ignore[arg-type]
     assert r.results[0].best is None
     assert r.evaluated == len(GRID["level.bridge.devices"])  # one per device count
 
@@ -215,3 +215,20 @@ def test_cheapest_with_a_ttft_target_matches_brute_force() -> None:
         assert f.best is not None and c.best.cost >= f.best.cost
         dearer |= c.best.cost > f.best.cost
     assert dearer or any(c.best is None for c in r.results)
+
+
+def test_parallel_search_gives_the_same_answers() -> None:
+    """Planning several machines at a time changes how many are planned, never the answer."""
+    targets = [0.05, 0.02, 0.01, 0.005, 1e-4]
+    prices = sizing.load_prices(PRICES)
+    one = sizing.cheapest(MODEL, CORSAIR, GRID, prices, targets, workers=1, **KW)  # type: ignore[arg-type]
+    many = sizing.cheapest(MODEL, CORSAIR, GRID, prices, targets, workers=4, **KW)  # type: ignore[arg-type]
+    assert many.warnings == []
+    for a, b in zip(one.results, many.results, strict=True):
+        assert (a.best is None) == (b.best is None)
+        if a.best is not None and b.best is not None:
+            assert a.best.values == b.best.values and a.best.cost == b.best.cost
+            assert a.best.tpot_s == b.best.tpot_s
+        assert [(s.param, s.direction, s.binding) for s in a.steps] == [
+            (s.param, s.direction, s.binding) for s in b.steps
+        ]

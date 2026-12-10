@@ -98,6 +98,38 @@ Plans are memoised, so several targets share work. Property 1 is checked on ever
 
 `tests/python/test_sizing.py` compares the answer with brute force over every machine on a grid. On the 84-machine Corsair grid above, the targets 50, 20, 5 and 2 ms together plan 68 machines.
 
+### Compared with one parameter at a time
+
+`experiments/sizing/one_at_a_time.py` compares the exact search with sizing by hand, made as strong as possible. The baseline:
+- starts from the largest machine on the grid;
+- lowers one parameter at a time to the smallest value that still meets the target;
+- repeats until nothing changes;
+- runs in every parameter order.
+
+The setup:
+- **Models:** Llama-3.1-8B, Llama-3.1-70B and Qwen3-30B-A3B.
+- **Machines:**
+  - Corsair, 2 cards: a grid of 84 machines over SRAM size, LPDDR bandwidth and card count.
+  - SN40L: a grid of 144 machines over SRAM size, HBM size, HBM bandwidth and socket count.
+- **Targets:** five TPOT targets each, from 1.05× to 4× the largest machine's TPOT.
+- **Shared:** both methods use the same planner, grid and illustrative prices.
+
+The full table is in `results/sizing/one-at-a-time.md`.
+
+| | Cases where one-at-a-time costs more | Worst ratio |
+|---|---|---|
+| Best parameter order | **0 of 30** | 1.00× |
+| Worst parameter order | 26 of 30 | 3.27× |
+
+**Reading.**
+- **No cost gain over the best order.** On these grids, one parameter at a time finds the cheapest machine if the parameters are taken in the right order. So the exact search does not beat it on cost.
+- **The order matters, and isn't known in advance.** A wrong order costs up to 3.27× more. Finding the right one means trying every order (6 for three parameters, 24 for four), and each order plans 8–13 machines.
+- **What the exact search adds.** One run, which planned 9–57 machines here, gives:
+  - the cheapest machine with a proof that it is the cheapest on the grid;
+  - the binding resources;
+  - the other targets of the frontier from the same plans.
+- **Its value is the guarantee and the explanation, not a lower cost than a careful engineer's best order.** Grids with more parameters or interacting resources may change this; these grids don't show it.
+
 ### Limits
 
 - **TTFT is unloaded.** It is one request alone, not TTFT under queueing; `lamport pd` and the trace simulator cover TTFT under load.

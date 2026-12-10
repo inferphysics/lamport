@@ -1,0 +1,62 @@
+# Changelog
+
+Notable changes per release. Release notes with examples are on the [releases page](https://github.com/inferphysics/lamport/releases). Predictions are uncalibrated in every release ([accuracy statement](docs/accuracy.md)).
+
+## Unreleased
+
+### Added
+- **Inverse sizing.** `lamport size --tpot-target-ms --prices` finds the cheapest machine on a grid of several parameters whose best plan meets each TPOT target, exactly (checked against brute force).
+  - Reports the binding resources and what one step up in each would buy.
+  - Optional unloaded-TTFT target (`--ttft-target-ms`, `--prompt`).
+  - New `prices-v1` format, and a `level.<name>.devices` parameter for card count.
+- **TTFT-limited split search** in the Rust core (`CostModel::search_within`).
+- **Parallel inverse sizing** (`--jobs`). The Rust search releases the GIL, and the answer is the same for any number of workers.
+- **Comparison with one parameter at a time** (`experiments/sizing/one_at_a_time.py`, `results/sizing/`):
+  - with the best parameter order, the baseline matches the exact cost in all 30 cases;
+  - with the worst order, it costs up to 3.27× more.
+- **Machine files from public documentation:** Tenstorrent Blackhole (4× p150), FuriosaAI RNGD (8 cards), Rebellions Rebel100 (8 cards).
+- **Docs:** how to model common memory systems (SRAM, stacked DRAM, HBM, CXL-attached memory, host memory) in a machine file.
+- **`lamport report`**: one Markdown report from a plan, a sizing run, a calibration and the machine file's sources, with the hash of every input.
+- **`lamport vendor init`**: private vendor workspaces.
+  - Refuses to create one inside the public repository.
+  - Commands warn when outputs leave the workspace.
+  - Pre-commit hook `tools/hooks/pre-commit`.
+- **Docs:** `SECURITY.md` (private vulnerability reporting), `docs/accuracy.md`, `docs/vendor-guide.md`, `docs/pilot.md`.
+- **Release artifacts:** a CycloneDX SBOM per wheel platform (`tools/sbom.py`), and GitHub build-provenance attestations for every release file.
+- **Tests:** the planning commands are tested to open no network connection.
+
+### Fixed
+- The trace simulator retries a prefill step that doesn't fit with half the prefill tokens, as the engines' schedulers do. `lamport pd --simulate` previously failed on Llama-3.1-70B over 8 H100s.
+
+### Changed
+- Docs cite public sources instead of private notes.
+
+## 0.3.0 (2026-12-09)
+
+### Added
+- **Model families:** Gemma 2 and 3, Llama 4 (chunked attention), gpt-oss (attention sinks, MXFP4 experts), DeepSeek-V3.2 (sparse attention), Qwen3-Next (Gated DeltaNet). Sliding-window attention throughout.
+- **Gemma 3's vision encoder:** weights, plus per-image encoder time (`images_per_request`).
+- **LoRA serving:** `--max-loras`, `--max-lora-rank`.
+- **TTFT under load** from a trace simulation (`lamport plan --workload`).
+- **Prefill/decode pool sizing** (`lamport pd`), with launch settings and `--simulate`.
+- **Plan exports:** JAX/Shardy and PyTorch DTensor (`--export-shardy`, `--export-dtensor`).
+- **`lamport detect`** for AMD Instinct hosts.
+- **HAL:** a conformance suite (`lamport hal-conformance`) and out-of-process backends (`lamport hal-serve`).
+- **Releases:** prebuilt wheels for Linux x86_64/aarch64 and Windows x64. The macOS arm64 wheel is pending, waiting on GitHub runner capacity.
+
+## 0.2.0 (2026-12-05)
+
+### Added
+- `lamport detect`: a machine file from `nvidia-smi`.
+- `lamport serve`: launches vLLM or SGLang with a plan's settings, allow-listed and with no shell.
+- `lamport bench`: A/B measurement against the engine's default, with confidence intervals.
+
+## 0.1.0 (2026-12-05)
+
+First release: the planner and sizer.
+- `lamport plan`: split search, placement as a MILP and vLLM/SGLang launch settings.
+- `lamport size`: one-parameter sweeps.
+- `lamport calibrate`: the vendor calibration kit and fit.
+- The vendor-neutral export.
+- Machine files and model specs.
+- The pre-registered headroom experiment (`docs/headroom-report.md`).

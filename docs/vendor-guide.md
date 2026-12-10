@@ -10,6 +10,7 @@ How to use Lamport on your own hardware, or on hardware you haven't built yet, w
 | Make the numbers match your silicon | `lamport calibrate` | [4](#4-calibrate-against-your-silicon) |
 | Check a runtime against the HAL interface | `lamport hal-conformance` | [5](#5-optional-the-hal-interface) |
 | Hand a plan to your compiler | `lamport plan --export` | [6](#6-hand-the-plan-to-your-toolchain) |
+| Put it all in one document | `lamport report` | [7](#7-one-report) |
 
 Read [the accuracy statement](accuracy.md) first. Lamport's search and placement are exact for the model, but absolute times are not calibrated until you do step 4.
 
@@ -170,6 +171,24 @@ The vendor-neutral export (`schemas/plan-export-v1.json`) carries:
 
 [export-translation-notes.md](design/export-translation-notes.md) maps it onto the controls Corsair and SN40L document. No vendor yet documents a control for per-tier memory budgets, so budgets are advisory until your compiler exposes one.
 
+## 7. One report
+
+```sh
+lamport report results/acme-x1.plan.json --sizing results/acme-x1-sizing.json \
+  --calibration calibration/acme-x1.calib.yaml --machine machines/acme-x1.yaml \
+  --title "ACME X1: Llama-3.1-70B" -o results/acme-x1-report.md
+```
+
+The report is one Markdown file with these sections:
+- the recommended deployment and where its time goes;
+- the placement of every layer group;
+- the cheapest hardware per target, with the binding resources;
+- the fitted calibration with 95% intervals, or a plain "uncalibrated" notice;
+- every machine-file figure with its source, weakest first;
+- the SHA-256 of every input.
+
+It recomputes nothing, and it warns when the inputs don't belong together, for example a calibration the plan didn't use. It is written into your workspace, like everything else.
+
 ## Working with us
 
-Questions, missing machine-file features and bugs go in [GitHub issues](https://github.com/inferphysics/lamport/issues), but never with confidential figures. For work that involves your private data, open an issue asking for a private contact, and we'll arrange an NDA first.
+For a structured study with us on your design, see [pilot engagements](pilot.md). Questions, missing machine-file features and bugs go in [GitHub issues](https://github.com/inferphysics/lamport/issues), but never with confidential figures. For work that involves your private data, open an issue asking for a private contact, and we'll arrange an NDA first.

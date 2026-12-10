@@ -1,0 +1,279 @@
+"""``lamport report``: one Markdown file for a pilot or design review.
+
+It gathers a plan (``lamport plan -o``), optionally an inverse-sizing run (``lamport size -o``
+with ``--tpot-target-ms``), a calibration (``lamport calibrate fit``) and the machine file, and
+states every assumption with its source and confidence. Nothing is recomputed: the report shows
+what the files say, with their SHA-256 hashes, so a reader can check it against them.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+from lamport import __version__, _core, machine
+
+_CONF_ORDER = ["assumed", "vendor_claim", "paper", "vendor_doc", "measured"]
+
+
+def _ms(s: float | None) -> str:
+    return "—" if s is None else f"{s * 1e3:.3f} ms"
+
+
+def _gib(b: float) -> str:
+    return f"{b / 2**30:.2f} GiB"
+
+
+def _si(v: float, unit: str) -> str:
+    for scale, prefix in ((1e15, "P"), (1e12, "T"), (1e9, "G"), (1e6, "M"), (1e3, "k")):
+        if abs(v) >= scale:
+            return f"{v / scale:g}{prefix}{unit}"
+    return f"{v:g}{unit}"
+
+
+def _value(param: str, v: float) -> str:
+    """A grid value in machine-file units (decimal prefixes, as the files use)."""
+    field = param.rsplit(".", 1)[-1]
+    if field == "capacity_bytes":
+        return _si(v, "B")
+    if field.endswith("bytes_per_s"):
+        return _si(v, "B/s")
+    if field == "devices":
+        return str(int(v))
+    if param.startswith("peak."):
+        return _si(v, "FLOPS")
+    return f"{v:g}"
+
+
+def _workload(w: dict[str, Any]) -> str:
+    parts = [f"{w['concurrency']} concurrent requests"] if "concurrency" in w else []
+    if "mean_context" in w:
+        parts.append(f"mean context {w['mean_context']:,.0f} tokens")
+    parts += [f"{k} {v}" for k, v in w.items() if k not in ("concurrency", "mean_context")]
+    return ", ".join(parts)
+
+
+def _split(s: dict[str, Any]) -> str:
+    text = f"TP {s['tp']} x PP {s['pp']} x DP {s['dp']}"
+    if s.get("expert_parallel"):
+        text += ", expert parallel"
+    if s.get("groups_in_flight", 1) > 1:
+        text += f", {s['groups_in_flight']} groups in flight"
+    return text
+
+
+def _fractions(f: dict[str, float]) -> str:
+    return ", ".join(f"{t} {v:.1%}" for t, v in sorted(f.items(), key=lambda kv: -kv[1]) if v > 0)
+
+
+def _plan_section(ir: dict[str, Any]) -> list[str]:
+    pv, pred, an = ir["provenance"], ir["prediction"], ir["analysis"]
+    br = an["breakdown"]
+    total = sum(br[k] for k in ("memory_bound_s", "sync_s", "overhead_s", "head_s", "host_s"))
+    out = [
+        "## Recommended deployment",
+        "",
+        "| | |",
+        "|---|---|",
+        f"| Split | {_split(ir['split'])} |",
+        f"| Predicted TPOT | {_ms(pred['tpot_s'])} |",
+        f"| Throughput | {pred['throughput_tok_s']:,.0f} tokens/s |",
+        f"| Unloaded TTFT ({an['ttft_prompt_tokens']}-token prompt) "
+        f"| {_ms(an['ttft_unloaded_s'])} |",
+        f"| Gap to the split's lower bound | {pv['bound']['gap']:.3f}x |",
+        f"| Formats | weights {ir['formats']['weights']}, KV {ir['formats']['kv']} |",
+        f"| Workload | {_workload(pv['workload'])} |",
+        "",
+        "Where the critical stage's time goes:",
+        "",
+        "| Cause | Time | Share |",
+        "|---|---|---|",
+    ]
+    for key, name in (("memory_bound_s", "memory reads"), ("sync_s", "synchronisation"),
+                      ("overhead_s", "per-layer overhead"), ("head_s", "embedding and head"),
+                      ("host_s", "host per step")):  # fmt: skip
+        share = br[key] / total if total > 0 else 0.0
+        out.append(f"| {name} | {_ms(br[key])} | {share:.0%} |")
+    bn = ", ".join(f"{k} ({v} layers)" for k, v in sorted(br["bottlenecks"].items(),
+                                                          key=lambda kv: -kv[1]))  # fmt: skip
+    out += ["", f"Layers are limited by: {bn}.", ""]
+    room = an.get("kv_room")
+    if room:
+        out += [
+            f"Memory on the tightest device (tier {room['tier']}, stage {room['stage']}): "
+            f"weights {_gib(room['weights_bytes'])}, LoRA {_gib(room['lora_bytes'])}, "
+            f"room for KV {_gib(room['kv_room_bytes'])} of {_gib(room['limit_bytes'])}.",
+            "",
+        ]
+    out += [
+        "### Placement",
+        "",
+        "| Layers | Weights (attention, MLP) | KV cache |",
+        "|---|---|---|",
+    ]
+    for g in ir["placement"]:
+        c = g["classes"]
+        a, b = g["layers"]["start"], g["layers"]["end"] - 1
+        span = str(a) if a == b else f"{a}-{b}"
+        weights = f"{_fractions(c.get('attn_qkv', {}))}; {_fractions(c.get('mlp', {}))}"
+        out.append(f"| {span} | {weights} | {_fractions(c.get('kv', {}))} |")
+    out += [
+        "",
+        f"Embedding: {_fractions(ir['embedding'])}. LM head: {_fractions(ir['lm_head'])}.",
+        "",
+    ]
+    return out
+
+
+def _sizing_section(sz: dict[str, Any]) -> list[str]:
+    out = [
+        "## Cheapest hardware meeting the targets",
+        "",
+        f"Grid of {sz['grid_size']} machines over {', '.join(sz['params'])}; "
+        f"{sz['evaluated']} planned. Costs in {sz['currency']} from the price file "
+        f"(sha256 {sz.get('prices_sha256', '?')[:12]}).",
+    ]
+    if sz.get("ttft_target_s") is not None:
+        out.append(f"Every answer also meets unloaded TTFT ≤ {_ms(sz['ttft_target_s'])} for a "
+                   f"{sz['prompt_tokens']}-token prompt.")  # fmt: skip
+    out += ["", "| TPOT target | Cost | Machine | Plan | Binding |", "|---|---|---|---|---|"]
+    for r in sz["results"]:
+        b = r["best"]
+        if b is None:
+            out.append(f"| {_ms(r['tpot_target_s'])} | — | no machine on the grid meets it | | |")
+            continue
+        mach = "; ".join(f"{p} = {_value(p, v)}" + (" (floor)" if p in r["at_floor"] else "")
+                         for p, v in zip(sz["params"], b["values"], strict=True))  # fmt: skip
+        plan = f"{_split(b['split'])}, TPOT {_ms(b['tpot_s'])}" if b["split"] else "—"
+        if b.get("ttft_s") is not None:
+            plan += f", TTFT {_ms(b['ttft_s'])}"
+        binds = "; ".join(f"{s['param']} (at {_value(s['param'], s['value'])}: {_ms(s['tpot_s'])})"
+                          for s in r["steps"] if s["binding"]) or "none"  # fmt: skip
+        out.append(f"| {_ms(r['tpot_target_s'])} | {b['cost']:,.2f} | {mach} | {plan} | {binds} |")
+    if sz.get("warnings"):
+        out += ["", "Warnings: " + "; ".join(sz["warnings"])]
+    out.append("")
+    return out
+
+
+def _calibration_section(cal: dict[str, Any] | None, sha: str | None, ir_cal: str) -> list[str]:
+    out = ["## Calibration", ""]
+    if cal is None:
+        if ir_cal == "uncalibrated":
+            return [*out, "**Uncalibrated.** Predicted times come from the machine file alone and "
+                    "are not checked against this hardware. Use them to compare options; see "
+                    "Lamport's accuracy statement (`docs/accuracy.md`).", ""]  # fmt: skip
+        return [*out, f"The plan used calibration sha256 {ir_cal[:12]} (file not given).", ""]
+    if sha is not None and ir_cal not in (sha, "uncalibrated"):
+        out.append(f"**Warning:** the plan used calibration {ir_cal[:12]}, not this file "
+                   f"({sha[:12]}).")  # fmt: skip
+    elif ir_cal == "uncalibrated":
+        out.append("**Warning:** the plan was made without this calibration.")
+    out += [f"Calibration of {cal['machine']} (sha256 {(sha or '?')[:12]}; environment: "
+            f"{cal.get('environment', '?')}). Fitted values with 95% intervals:", "",
+            "| Quantity | Value | 95% interval | Points |", "|---|---|---|---|"]  # fmt: skip
+
+    def row(name: str, f: dict[str, Any] | None) -> None:
+        if not f or f.get("value") is None:
+            return
+        lo, hi = f.get("lo"), f.get("hi")
+        ci = f"{lo:.4g} - {hi:.4g}" if lo is not None and hi is not None else "not determined"
+        out.append(f"| {name} | {f['value']:.4g} | {ci} | {f['n']} |")
+
+    for group, label in (("tier_read_bytes_per_s", "read bandwidth, bytes/s"),
+                         ("efficiency", "efficiency"), ("alpha_s", "link latency, s"),
+                         ("beta_bytes_per_s", "link bandwidth, bytes/s")):  # fmt: skip
+        for k, f in sorted((cal.get(group) or {}).items()):
+            row(f"{k} {label}", f)
+    row("per-layer overhead, s", cal.get("overhead_layer_s"))
+    row("host time per step, s", cal.get("c0_s"))
+    row("host time per request, s", cal.get("c1_s"))
+    out.append("")
+    return out
+
+
+def _sources(m: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    found: list[tuple[str, dict[str, Any]]] = []
+
+    def walk(o: Any, where: str) -> None:
+        if isinstance(o, dict):
+            src = o.get("source")
+            if isinstance(src, dict) and "confidence" in src:
+                found.append((where, src))
+            for k, v in o.items():
+                if k != "source":
+                    walk(v, f"{where}.{k}" if where else k)
+        elif isinstance(o, list):
+            for i, v in enumerate(o):
+                label = v.get("id") or v.get("name") or v.get("level") if isinstance(v, dict) else i
+                walk(v, f"{where}[{label}]")
+
+    walk(m, "")
+    return found
+
+
+def _assumptions_section(m: dict[str, Any], sha: str, ir_sha: str) -> list[str]:
+    out = ["## Assumptions", ""]
+    if sha != ir_sha:
+        out.append(f"**Warning:** this machine file (sha256 {sha[:12]}) is not the one the plan "
+                   f"used ({ir_sha[:12]}).")  # fmt: skip
+    srcs = _sources(m)
+    srcs.sort(key=lambda s: _CONF_ORDER.index(s[1]["confidence"])
+              if s[1]["confidence"] in _CONF_ORDER else 99)  # fmt: skip
+    out += [f"Every figure in machine file `{m['name']}` with its source, weakest first:", "",
+            "| Figure | Confidence | Source |", "|---|---|---|"]  # fmt: skip
+    for where, s in srcs:
+        ref = str(s.get("ref", "")).replace("|", "\\|")
+        out.append(f"| `{where}` | {s['confidence']} | {ref} |")
+    out.append("")
+    return out
+
+
+def build(
+    plan_path: str | Path,
+    *,
+    sizing_path: str | Path | None = None,
+    calibration_path: str | Path | None = None,
+    machine_path: str | Path | None = None,
+    title: str | None = None,
+) -> str:
+    """The report as Markdown."""
+    ir = json.loads(Path(plan_path).read_text(encoding="utf-8"))
+    if ir.get("schema") != "plan-v1":
+        raise ValueError(f"{plan_path}: not a plan-v1 file (lamport plan -o)")
+    pv = ir["provenance"]
+    heading = title or f"{pv['model']} on {pv['machine']}"
+    lines = [
+        f"# {heading}",
+        "",
+        f"Lamport {pv['lamport_version']} plan; report by Lamport {__version__} on "
+        f"{date.today().isoformat()}. Predictions are from Lamport's analytic model "
+        "(`docs/accuracy.md`); every input is identified by its SHA-256 below.",
+        "",
+    ]
+    lines += _plan_section(ir)
+    if sizing_path is not None:
+        lines += _sizing_section(json.loads(Path(sizing_path).read_text(encoding="utf-8")))
+    cal, cal_sha = None, None
+    if calibration_path is not None:
+        text, cal_sha = _core.load_calibration(str(calibration_path))
+        cal = json.loads(text)
+    lines += _calibration_section(cal, cal_sha, pv["calibration"])
+    if machine_path is not None:
+        m = machine.load(machine_path)
+        lines += _assumptions_section(m.data, m.sha256, pv["machine_sha256"])
+    lines += [
+        "## Inputs",
+        "",
+        "| Input | SHA-256 |",
+        "|---|---|",
+        f"| model config `{pv['model']}` | `{pv['config_sha256']}` |",
+        f"| machine `{pv['machine']}` | `{pv['machine_sha256']}` |",
+        f"| calibration | `{pv['calibration']}` |",
+        "",
+        f"Search space: {pv['split_space']}.",
+        "",
+    ]
+    return "\n".join(lines)

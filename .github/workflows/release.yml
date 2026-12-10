@@ -2,7 +2,9 @@ name: release
 
 # Prebuilt wheels (issue #16): one abi3 wheel per platform (Python >= 3.10) plus the sdist,
 # each installed into a clean environment and smoke-tested, then attached to the GitHub release
-# for the tag. Not published to PyPI. Runs on version tags; on demand (Actions tab -> release ->
+# for the tag, with a CycloneDX SBOM per wheel platform (tools/sbom.py) and GitHub
+# build-provenance attestations for every file (verify: gh attestation verify FILE --repo
+# inferphysics/lamport). Not published to PyPI. Runs on version tags; on demand (Actions tab -> release ->
 # Run workflow) it builds any ref, and attaches to that tag's release only if "attach" is set.
 on:
   push:
@@ -80,17 +82,46 @@ jobs:
           name: sdist
           path: dist/*.tar.gz
 
+  sbom:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: CycloneDX SBOM per wheel platform (runtime Rust closure; no Python runtime deps)
+        shell: bash
+        run: |
+          mkdir -p dist
+          V="${TAG#v}"
+          for t in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin \
+                   x86_64-pc-windows-msvc; do
+            python tools/sbom.py --target "$t" -o "dist/lamport-$V-$t.cdx.json"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: dist/*.cdx.json
+
   attach:
-    needs: [wheels, sdist]
+    needs: [wheels, sdist, sbom]
     if: github.event_name == 'push' || inputs.attach
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+      - name: Build-provenance attestations for every file
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "dist/*"
       - name: Attach to the release (a draft is created if the tag has none yet)
         env:
           GH_TOKEN: ${{ github.token }}

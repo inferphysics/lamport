@@ -155,7 +155,7 @@ flowchart LR
 
 **v0.3.0.** Lamport is a planner, not a runtime: plans are applied as launch settings (`lamport serve`) and checked on your hardware (`lamport bench`).
 
-- **Predictions are uncalibrated.** Use them to rank options, not as promises of absolute speed. GPU trust checks against published numbers are −20% (Llama-3.1-8B), −36% (70B) and −31% (Qwen3 MoE); [calibration](docs/design/machine-file.md) on your hardware closes that gap.
+- **Predictions are uncalibrated** ([accuracy statement](docs/accuracy.md)). Use them to rank options, not as promises of absolute speed. GPU trust checks against published numbers are −20% (Llama-3.1-8B), −36% (70B) and −31% (Qwen3 MoE); [calibration](docs/design/machine-file.md) on your hardware closes that gap.
 - **Not modelled yet:** memory budgets on vendor compilers. TTFT under load comes from a trace simulation over the cost model (Poisson or bursty arrivals), not from measurements. No vendor documents such a control yet, so budgets are advisory in the export.
 - **Not on PyPI.** Prebuilt wheels are attached to each GitHub release; other platforms build from source.
 
@@ -163,6 +163,8 @@ flowchart LR
 
 | | |
 |---|---|
+| [Accuracy](docs/accuracy.md) | What is exact, what isn't calibrated yet, and what we claim |
+| [Vendor guide](docs/vendor-guide.md) | Machine files, sizing, calibration and HAL for accelerator vendors, keeping data private |
 | [Architecture](docs/architecture.md) | Components, data flow, interfaces |
 | [Cost model](docs/design/cost-model.md) | Every formula, and the interpretations the reference fixes |
 | [Machine files](docs/design/machine-file.md) | Format, units, sources, calibration |

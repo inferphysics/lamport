@@ -87,12 +87,18 @@ Version 2, 2026-12-05. Requirement A13: secure by default.
 - Safe parsers (no YAML tags), size limits, schema validation and range checks before use.
 
 ## 8. Supply chain and privacy
-- Signed releases, an SBOM per release, pinned dependencies, reproducible wheels.
-- No telemetry. Private machine files stay on user paths (A11).
+- **Built:**
+  - pinned dependencies (`Cargo.lock`, `uv.lock`, `--locked` builds);
+  - wheels built in CI from the tagged commit and smoke-tested in a clean environment;
+  - from v0.3.1, a CycloneDX SBOM per wheel platform (`tools/sbom.py`, from `cargo metadata`) and GitHub build-provenance attestations for every release file.
+- **Not yet:** bit-for-bit reproducible wheels.
+- **No telemetry.** The planning commands open no network connection (`tests/python/test_offline.py`), and the Rust core has no networking crate. Private machine files stay on user paths (A11). `SECURITY.md` lists each command's network and process behaviour.
 
 ## 9. Tests
-- Fuzzing: request parsing, table loaders, file loaders.
-- **Cross-tenant isolation, per deployment shape:** tenant B never gets prefix hits from tenant A's prompts. Client-supplied salts are stripped.
-- Forged, unsigned or old tables are rejected.
-- Unauthenticated admin calls fail.
-- The launcher rejects non-allow-listed flags.
+- **Built:**
+  - the launcher rejects flags and environment variables outside the allow-list (`tests/python/test_serve.py`);
+  - the loaders for machine, workload, price and calibration files reject unknown fields, tags, anchors and out-of-range values;
+  - the HAL socket rejects bad tokens, malformed calls, oversized frames and lost connections (`tests/python/test_hal.py`);
+  - the planning commands stay offline (`tests/python/test_offline.py`).
+- **Not yet:** fuzzing of the file loaders and the HAL wire protocol.
+- **Dropped with the runtime (decision 0009):** cross-tenant isolation, forged-table and admin-authentication tests.

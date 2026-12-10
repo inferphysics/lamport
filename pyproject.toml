@@ -48,7 +48,7 @@ ignore = ["PLR0913", "PLR2004"]
 
 [tool.mypy]
 strict = true
-files = ["python/lamport", "tests/python"]
+files = ["python/lamport", "tests/python", "tools"]
 
 [[tool.mypy.overrides]]
 # Optional frameworks, imported only by the Shardy/DTensor loaders and their tests.

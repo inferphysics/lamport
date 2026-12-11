@@ -2,7 +2,7 @@
 
 Notable changes per release. Release notes with examples are on the [releases page](https://github.com/inferphysics/lamport/releases). Predictions are uncalibrated in every release ([accuracy statement](docs/accuracy.md)).
 
-## Unreleased
+## 0.3.1 (2026-12-11)
 
 ### Added
 - **Inverse sizing.** `lamport size --tpot-target-ms --prices` finds the cheapest machine on a grid of several parameters whose best plan meets each TPOT target, exactly (checked against brute force).

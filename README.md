@@ -26,10 +26,10 @@ Lamport never compiles and never changes model math.
 
 ## Quickstart
 
-**Install a prebuilt wheel** from the [latest release](https://github.com/inferphysics/lamport/releases/latest) (Linux x86_64 and aarch64, Windows x64; Python ≥ 3.10. The v0.3.0 macOS wheel is still pending GitHub runner capacity, so build from source on macOS for now), and clone the repository for the model, machine and workload files the examples use:
+**Install a prebuilt wheel** from the [latest release](https://github.com/inferphysics/lamport/releases/latest) (Linux x86_64 and aarch64, Windows x64; Python ≥ 3.10. The macOS wheel is still pending GitHub runner capacity, so build from source on macOS for now), and clone the repository for the model, machine and workload files the examples use:
 
 ```sh
-pip install https://github.com/inferphysics/lamport/releases/download/v0.3.0/lamport-0.3.0-cp310-abi3-manylinux_2_28_x86_64.whl
+pip install https://github.com/inferphysics/lamport/releases/download/v0.3.1/lamport-0.3.1-cp310-abi3-manylinux_2_28_x86_64.whl
 git clone https://github.com/inferphysics/lamport && cd lamport
 ```
 
@@ -154,7 +154,7 @@ flowchart LR
 
 ## Status and limits
 
-**v0.3.0.** Lamport is a planner, not a runtime: plans are applied as launch settings (`lamport serve`) and checked on your hardware (`lamport bench`).
+**v0.3.1.** Lamport is a planner, not a runtime: plans are applied as launch settings (`lamport serve`) and checked on your hardware (`lamport bench`).
 
 - **Predictions are uncalibrated** ([accuracy statement](docs/accuracy.md)). Use them to rank options, not as promises of absolute speed. GPU trust checks against published numbers are −20% (Llama-3.1-8B), −36% (70B) and −31% (Qwen3 MoE); [calibration](docs/design/machine-file.md) on your hardware closes that gap.
 - **Not modelled yet:** memory budgets on vendor compilers. TTFT under load comes from a trace simulation over the cost model (Poisson or bursty arrivals), not from measurements. No vendor documents such a control yet, so budgets are advisory in the export.

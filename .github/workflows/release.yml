@@ -107,7 +107,11 @@ jobs:
 
   attach:
     needs: [wheels, sdist, sbom]
-    if: github.event_name == 'push' || inputs.attach
+    # Attach whatever built, so one platform's runner outage (e.g. macOS capacity) doesn't hold
+    # back the rest; rerunning a failed wheel job and then this job adds the missing wheel.
+    if: >-
+      always() && needs.sdist.result == 'success' && needs.sbom.result == 'success'
+      && (github.event_name == 'push' || inputs.attach)
     runs-on: ubuntu-24.04
     permissions:
       contents: write

@@ -6,8 +6,8 @@ authors:
   - name: "Lamport contributors"
 repository-code: "https://github.com/inferphysics/lamport"
 license: Apache-2.0
-version: "0.3.0"
-date-released: "2026-12-09"
+version: "0.3.1"
+date-released: "2026-12-11"
 keywords:
   - LLM inference
   - deployment planning

@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::machine::NumFormat;
-pub use inventory::{Inventory, Layer, Shard, Tensor};
+pub use inventory::{Inventory, Layer, Part, Shard, Tensor};
 pub use machine_view::MachineView;
 pub use step::{CostModel, LayerTerms, TierMap};
 pub mod placement;

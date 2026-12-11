@@ -28,6 +28,11 @@ Notable changes per release. Release notes with examples are on the [releases pa
   - Arrivals are Poisson, gamma (`--cv`), or a replayed timestamped trace (`--trace`: BurstGPT, Azure LLM inference, Mooncake, generic), with each window scaled to the rate.
   - The same random numbers are used at every rate, and prefill and decode pools are judged together.
   - Example: on 8× H100 with the Azure code trace, colocated layouts certify at about 1 req/s and disaggregated ones at 11.4, against 132 with Poisson arrivals ([tail.md](docs/design/tail.md)).
+- **Attention-FFN disaggregation** (`lamport afd`). Decode with attention instances and an FFN instance (ping-pong micro-batches), compared with colocated decode on the same machine.
+  - It also runs with attention on one machine file and the FFN on another (`--ffn-machine`, with the link between them).
+  - Both halves are costed by the unchanged model through `Inventory::part` / `CostModel.part`. Every `(attention instances, devices, FFN devices, micro-batches)` is planned exactly.
+  - On 8× H100, colocated decode wins for Qwen3-30B-A3B and Llama-3.1-8B ([afd.md](docs/design/afd.md)).
+- The cost model's tensor-parallel all-reduce count now follows from which halves a layer has; whole layers are unchanged.
 - `sizing.cheapest_with_confidence`, `sizing.frontier`, `sizing.floors`, `sizing.load_confidence` (slow or fast side), and `lamport.tdist` (Student t CDF and quantile, no new dependency).
 
 ## 0.3.1 (2026-12-11)

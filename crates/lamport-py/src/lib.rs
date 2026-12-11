@@ -5,7 +5,7 @@
 
 use lamport_core::cost::placement::Mode;
 use lamport_core::cost::search::{DEFAULT_TIE_BAND, SplitSpace};
-use lamport_core::cost::{Calib, CostModel, Inventory, Plan, State};
+use lamport_core::cost::{Calib, CostModel, Inventory, Part, Plan, State};
 use lamport_core::machine::{self, Machine};
 use lamport_core::model::ModelSpec;
 use lamport_core::units;
@@ -517,6 +517,30 @@ impl PyCostModel {
             "ties": {"band": DEFAULT_TIE_BAND, "plans": ties}
         }))
         .map(Some)
+    }
+
+    /// The same cost model on one half of every layer, for attention-FFN disaggregation:
+    /// `"attention"` (attention, norms, KV, embedding and LM head) or `"ffn"` (dense MLP,
+    /// experts and router). Every method then plans and costs that half alone.
+    fn part(&self, part: &str) -> PyResult<Self> {
+        let p = match part {
+            "attention" => Part::Attention,
+            "ffn" => Part::Ffn,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "part must be \"attention\" or \"ffn\", not {other:?}"
+                )));
+            }
+        };
+        Ok(Self {
+            inv: self.inv.part(p),
+            machine: self.machine.clone(),
+            calib: self.calib.clone(),
+            machine_sha256: self.machine_sha256.clone(),
+            model_name: format!("{}#{part}", self.model_name),
+            config_sha256: self.config_sha256.clone(),
+            calibration: self.calibration.clone(),
+        })
     }
 
     /// The planner state for a `workload-v1` file and this model, as JSON

@@ -257,6 +257,84 @@ impl Layer {
             f64::from(self.kv_heads.div_ceil(tp)) / f64::from(self.kv_heads)
         }
     }
+
+    /// The layer has attention work: projections, a KV cache or recurrent state.
+    pub fn has_attention(&self) -> bool {
+        self.kv_elements_per_token > 0
+            || self.ssm_state > 0
+            || self
+                .tensors
+                .iter()
+                .any(|t| matches!(t.class, TensorClass::AttnQkv | TensorClass::AttnOut))
+    }
+
+    /// The layer has feed-forward work: a dense MLP or experts.
+    pub fn has_ffn(&self) -> bool {
+        self.moe.is_some()
+            || self.tensors.iter().any(|t| {
+                matches!(
+                    t.class,
+                    TensorClass::Mlp | TensorClass::Expert | TensorClass::SharedExpert
+                )
+            })
+    }
+
+    /// One half of the layer for attention-FFN disaggregation ([`Part`]). LoRA targets are
+    /// dropped from both halves.
+    #[must_use]
+    pub fn part(&self, part: Part) -> Layer {
+        let keep = |c: TensorClass| {
+            let ffn = matches!(
+                c,
+                TensorClass::Mlp
+                    | TensorClass::Expert
+                    | TensorClass::SharedExpert
+                    | TensorClass::Router
+            );
+            ffn == (part == Part::Ffn)
+        };
+        let tensors = self
+            .tensors
+            .iter()
+            .copied()
+            .filter(|t| keep(t.class))
+            .collect();
+        match part {
+            Part::Attention => Layer {
+                tensors,
+                moe: None,
+                lora: LoraDims::default(),
+                ..self.clone()
+            },
+            Part::Ffn => Layer {
+                tensors,
+                kv_elements_per_token: 0,
+                attn_flops_decode: 0,
+                attn_flops_prefill: 0,
+                window: None,
+                chunk: None,
+                topk: None,
+                index_kv: 0,
+                index_flops: 0,
+                ssm_state: 0,
+                conv_state: 0,
+                state_flops: 0,
+                lora: LoraDims::default(),
+                ..self.clone()
+            },
+        }
+    }
+}
+
+/// One half of every layer, for attention-FFN disaggregation: separate instances run the
+/// attention (projections, norms, KV cache, recurrent state, and the embedding and LM head)
+/// and the feed-forward network (dense MLP, shared and routed experts, router).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// Attention, norms, KV and the embedding and LM head.
+    Attention,
+    /// Dense MLP, experts and router; no KV, no head.
+    Ffn,
 }
 
 /// A model as the cost model sees it.
@@ -482,6 +560,22 @@ fn ffn_tensors(f: &Ffn, h: u64, out: &mut Vec<Tensor>) -> Option<MoeShape> {
 }
 
 impl Inventory {
+    /// The model's attention half or feed-forward half ([`Part`]), for costing one side of
+    /// attention-FFN disaggregation with the unchanged cost model. The FFN half has no
+    /// embedding or LM head (vocabulary 0) and no vision encoder.
+    #[must_use]
+    pub fn part(&self, part: Part) -> Inventory {
+        let ffn = part == Part::Ffn;
+        Inventory {
+            vocab: if ffn { 0 } else { self.vocab },
+            tied: self.tied && !ffn,
+            layers: self.layers.iter().map(|l| l.part(part)).collect(),
+            mtp_layers: self.mtp_layers.iter().map(|l| l.part(part)).collect(),
+            vision: if ffn { None } else { self.vision },
+            ..self.clone()
+        }
+    }
+
     /// Build the inventory from a model spec. O(layers).
     pub fn from_spec(spec: &ModelSpec) -> Self {
         let h = u64::from(spec.hidden);

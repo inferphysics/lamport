@@ -14,6 +14,7 @@ from typing import Any
 from lamport import (
     __version__,
     _core,
+    afd,
     bench,
     detect,
     disagg,
@@ -906,6 +907,57 @@ def _pd(args: argparse.Namespace) -> int:
     return 0
 
 
+def _afd(args: argparse.Namespace) -> int:
+    formats: dict[str, Any] = {"weight_format": args.weights, "kv_format": args.kv}
+    if args.experts:
+        formats["expert_format"] = args.experts
+    link = None
+    if args.ffn_machine is not None:
+        if args.link_bytes_per_s is None:
+            print("lamport afd: --ffn-machine needs --link-bytes-per-s", file=sys.stderr)
+            return 2
+        link = (args.link_latency_us * 1e-6,
+                _core.parse_quantity("bytes_per_s", args.link_bytes_per_s))  # fmt: skip
+    try:
+        mbs = tuple(int(x) for x in args.microbatches.split(","))
+        result = afd.AfdPlanner(args.model, args.machine, concurrency=args.concurrency,
+                                context=args.context, formats=formats, microbatches=mbs,
+                                ffn_machine=args.ffn_machine, link=link).run()  # fmt: skip
+    except (ValueError, OSError) as e:
+        print(f"lamport afd: {e}", file=sys.stderr)
+        return 2
+    print(afd.report(result))
+    if args.output:
+        _write_json(args.output, result)
+        print(f"wrote {args.output}")
+    return 0
+
+
+def _add_afd_parser(sub: Any) -> None:
+    p = sub.add_parser(
+        "afd",
+        help="attention-FFN disaggregation against colocated decode, on one machine or "
+        "attention on one and the FFN on another",
+    )
+    p.add_argument("--model", required=True, help="HF config.json or its directory")
+    p.add_argument("--machine", required=True, help="machine file (attention, or both halves)")
+    p.add_argument("--ffn-machine", help="machine file for the FFN instance, if different")
+    p.add_argument(
+        "--link-bytes-per-s", help="per-device bandwidth between the two machines, e.g. 64GB/s"
+    )
+    p.add_argument(
+        "--link-latency-us", type=float, default=5.0, help="latency between them (default 5)"
+    )
+    p.add_argument("--concurrency", type=int, required=True, help="requests decoding together")
+    p.add_argument("--context", type=float, required=True, help="context of each, tokens")
+    p.add_argument("--microbatches", default="1,2,3,4", help="micro-batch counts to try")
+    p.add_argument("--weights", default="bf16")
+    p.add_argument("--experts", help="routed-expert weight format if different")
+    p.add_argument("--kv", default="bf16")
+    p.add_argument("-o", "--output", help="write the result as JSON")
+    p.set_defaults(func=_afd)
+
+
 def _add_pd_parser(sub: Any) -> None:
     p = sub.add_parser(
         "pd", help="size prefill and decode pools: disaggregate or colocate, and how many devices"
@@ -1284,6 +1336,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     _add_detect_parser(sub)
     _add_bench_parser(sub)
     _add_pd_parser(sub)
+    _add_afd_parser(sub)
     _add_hal_parsers(sub)
 
     _add_size_parser(sub)

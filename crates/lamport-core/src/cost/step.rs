@@ -555,7 +555,11 @@ impl<'a> CostModel<'a> {
         let mut total = 0.0;
         if plan.tp > 1 {
             let (alpha, beta) = self.mv.level_for(plan.tp)?;
-            let n = if ep_moe { 1.0 } else { 2.0 };
+            // One all-reduce after attention and one after a TP-sharded FFN (none with expert
+            // parallelism, whose all-to-all is below); a half layer (attention-FFN
+            // disaggregation) has only its own.
+            let n = f64::from(u8::from(layer.has_attention()))
+                + f64::from(u8::from(layer.has_ffn() && !ep_moe));
             total += n * allreduce(load.tokens * h * ab, plan.tp, alpha, beta);
         }
         if ep_moe {

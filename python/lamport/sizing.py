@@ -25,13 +25,14 @@ import itertools
 import json
 import math
 import os
-from collections.abc import Mapping, Sequence
+import sys
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from lamport import _core, machine
+from lamport import _core, machine, tdist
 
 _DIMS = {"capacity_bytes": "bytes", "read_bytes_per_s": "bytes_per_s",
          "bytes_per_s": "bytes_per_s", "hop_ns": "ns"}  # fmt: skip
@@ -243,6 +244,75 @@ def _pick(f: dict[str, Any], bound: Bound, higher_is_faster: bool) -> float:
     return v if end is None else float(end)
 
 
+#: How each fitted field of a ``calib-v1`` file was fitted (``calibrate.rs``): whether a higher
+#: value makes the machine faster, whether the stored value is the reciprocal of an OLS slope
+#: (efficiency = 1 / slope, bandwidth = 1 / slope), and the fit's residual degrees of freedom as
+#: ``n - offset`` (a mean: n - 1; an OLS coefficient: n - 2).
+_FIT = {
+    "tier_read_bytes_per_s": (True, False, 1),
+    "efficiency": (True, True, 2),
+    "overhead_layer_s": (False, False, 1),
+    "c0_s": (False, False, 2),
+    "c1_s": (False, False, 2),
+    "alpha_s": (False, False, 2),
+    "beta_bytes_per_s": (True, True, 2),
+}
+
+Pick = Callable[[str, dict[str, Any]], float]
+
+
+def _fitted(c: dict[str, Any]) -> list[tuple[str, str, dict[str, Any]]]:
+    """``(field, label, fitted)`` for every fitted value the sizer applies."""
+    out = []
+    for field in ("tier_read_bytes_per_s", "efficiency", "alpha_s"):
+        out += [(field, f"{field}.{k}", f) for k, f in c.get(field, {}).items()]
+    for k in c.get("alpha_s", {}):
+        b = c.get("beta_bytes_per_s", {}).get(k)
+        if b is not None:
+            out.append(("beta_bytes_per_s", f"beta_bytes_per_s.{k}", b))
+    if c.get("overhead_layer_s"):
+        out.append(("overhead_layer_s", "overhead_layer_s", c["overhead_layer_s"]))
+    if c.get("c0_s") and c.get("c1_s"):
+        out += [(k, k, c[k]) for k in ("c0_s", "c1_s")]
+    return out
+
+
+def _read_calibration(path: str | Path, m: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    text, sha = _core.load_calibration(str(path))
+    c = json.loads(text)
+    if c["machine"] != m["name"]:
+        raise ValueError(f"calibration is for {c['machine']!r}, machine is {m['name']!r}")
+    return c, sha
+
+
+def _build_calibration(c: dict[str, Any], sha: str, m: dict[str, Any],
+                       pick: Pick) -> SizingCalibration:  # fmt: skip
+    """The calibration with every fitted value chosen by ``pick(label, fitted)``."""
+    tier_ratio = {}
+    for name, f in c.get("tier_read_bytes_per_s", {}).items():
+        bw = pick(f"tier_read_bytes_per_s.{name}", f)
+        if not bw > 0:
+            raise ValueError(f"tier {name}: the bandwidth bound is {bw:.3g} B/s; its interval "
+                             "is too wide at this level (measure more)")  # fmt: skip
+        tier_ratio[name] = bw / _tier_nominal_bw(m, _tier(m, name))
+    level_ratio, hop = {}, {}
+    for name, f in c.get("alpha_s", {}).items():
+        hop[name] = max(0.0, pick(f"alpha_s.{name}", f)) * 1e9
+        b = c.get("beta_bytes_per_s", {}).get(name)
+        if b is not None:
+            level_ratio[name] = (pick(f"beta_bytes_per_s.{name}", b)
+                                 / float(_level(m, name)["bytes_per_s"]))  # fmt: skip
+    eff = {k: min(1.0, max(1e-6, pick(f"efficiency.{k}", f)))
+           for k, f in c.get("efficiency", {}).items()}  # fmt: skip
+    calib: dict[str, float] = {}
+    if c.get("overhead_layer_s"):
+        calib["overhead_layer_s"] = max(0.0, pick("overhead_layer_s", c["overhead_layer_s"]))
+    if c.get("c0_s") and c.get("c1_s"):
+        calib["c0_s"] = max(0.0, pick("c0_s", c["c0_s"]))
+        calib["c1_s"] = max(0.0, pick("c1_s", c["c1_s"]))
+    return SizingCalibration(tier_ratio, level_ratio, hop, eff, json.dumps(calib), sha)
+
+
 def load_calibration(
     path: str | Path, m: dict[str, Any], bound: Bound = "value"
 ) -> SizingCalibration:
@@ -252,28 +322,74 @@ def load_calibration(
     makes the machine slowest (``pessimistic``: low bandwidths and efficiencies, high latencies
     and overheads) or fastest (``optimistic``). TPOT is monotone in each, so the two bounds
     bracket the answer within the calibration's intervals."""
-    text, sha = _core.load_calibration(str(path))
-    c = json.loads(text)
-    if c["machine"] != m["name"]:
-        raise ValueError(f"calibration is for {c['machine']!r}, machine is {m['name']!r}")
-    tier_ratio = {}
-    for name, f in c.get("tier_read_bytes_per_s", {}).items():
-        tier_ratio[name] = _pick(f, bound, True) / _tier_nominal_bw(m, _tier(m, name))
-    level_ratio, hop = {}, {}
-    for name, f in c.get("alpha_s", {}).items():
-        hop[name] = max(0.0, _pick(f, bound, False)) * 1e9
-        b = c.get("beta_bytes_per_s", {}).get(name)
-        if b is not None:
-            level_ratio[name] = _pick(b, bound, True) / float(_level(m, name)["bytes_per_s"])
-    eff = {k: min(1.0, max(1e-6, _pick(f, bound, True)))
-           for k, f in c.get("efficiency", {}).items()}  # fmt: skip
-    calib: dict[str, float] = {}
-    if c.get("overhead_layer_s"):
-        calib["overhead_layer_s"] = max(0.0, _pick(c["overhead_layer_s"], bound, False))
-    if c.get("c0_s") and c.get("c1_s"):
-        calib["c0_s"] = max(0.0, _pick(c["c0_s"], bound, False))
-        calib["c1_s"] = max(0.0, _pick(c["c1_s"], bound, False))
-    return SizingCalibration(tier_ratio, level_ratio, hop, eff, json.dumps(calib), sha)
+    c, sha = _read_calibration(path, m)
+
+    def pick(label: str, f: dict[str, Any]) -> float:
+        return _pick(f, bound, _FIT[label.split(".", 1)[0]][0])
+
+    return _build_calibration(c, sha, m, pick)
+
+
+@dataclass(frozen=True)
+class ConfidenceBound:
+    """How a calibration was taken to a joint confidence level (:func:`load_confidence`).
+
+    Every value in ``covered`` sits at its one-sided ``per_value_level`` bound on the slow side;
+    by Bonferroni, all of them are on the fast side of their bounds at once with confidence at
+    least ``confidence``. Values in ``assumed_exact`` had no interval (too few points) and sit at
+    their estimates: the statement is conditional on them."""
+
+    confidence: float
+    per_value_level: float
+    covered: list[str]
+    assumed_exact: list[str]
+
+
+def _slow_bound(field: str, f: dict[str, Any], level: float) -> float | None:
+    """The one-sided ``level`` confidence bound of a fitted value on its slow side, from its
+    stored 95% interval (``None``: no interval was determined)."""
+    faster, inverted, offset = _FIT[field]
+    df = int(f["n"]) - offset
+    v, lo, hi = f["value"], f.get("lo"), f.get("hi")
+    t95 = tdist.t975(df)
+    if df <= 0 or lo is None or hi is None or not math.isfinite(t95):
+        return None
+    tq = tdist.quantile(level, df)
+    if inverted:
+        # The fit's interval is on the slope b = 1 / value; the slow end is the larger slope.
+        if not (v > 0 and lo > 0):
+            return None
+        b, se = 1.0 / v, (1.0 / lo - 1.0 / v) / t95
+        return float(1.0 / (b + tq * se))
+    se = (hi - v) / t95
+    return float(v - tq * se if faster else v + tq * se)
+
+
+def load_confidence(
+    path: str | Path, m: dict[str, Any], confidence: float
+) -> tuple[SizingCalibration, ConfidenceBound]:
+    """The calibration with every fitted value at the slow-side bound that makes the joint
+    statement hold: with confidence at least ``confidence``, every true value is on the fast
+    side of the one used (Bonferroni over the values with intervals, so no independence is
+    assumed). TPOT is monotone in each value, so a plan meeting a target on this calibration
+    meets it on the true values with that confidence. The intervals are the fit's Student t
+    intervals; the bound at another level is rescaled from them exactly.
+
+    This covers uncertainty in the fitted values only, not error in the model's form."""
+    if not 0.0 < confidence < 1.0:
+        raise ValueError("the confidence must be strictly between 0 and 1")
+    c, sha = _read_calibration(path, m)
+    fitted = _fitted(c)
+    covered = [label for field, label, f in fitted if _slow_bound(field, f, 0.975) is not None]
+    exact = [label for _, label, _ in fitted if label not in covered]
+    level = 1.0 - (1.0 - confidence) / max(1, len(covered))
+
+    def pick(label: str, f: dict[str, Any]) -> float:
+        b = _slow_bound(label.split(".", 1)[0], f, level) if label in covered else None
+        return float(f["value"]) if b is None else b
+
+    cal = _build_calibration(c, sha, m, pick)
+    return cal, ConfidenceBound(confidence, level, covered, exact)
 
 
 def calibrate_machine(m: dict[str, Any], cal: SizingCalibration | None) -> dict[str, Any]:
@@ -582,6 +698,70 @@ class _Inverse:
         return Cheapest(target, best, steps, floor)
 
 
+@dataclass(frozen=True)
+class _Setup:
+    config: Path
+    plan_json: str
+    state_json: str
+    ttft: tuple[float, int] | None
+    workers: int
+    base: dict[str, Any]
+
+
+def _setup(model: str | Path, machine_path: str | Path, *, concurrency: int, context: float,
+           weight_format: str, kv_format: str, compute_format: str | None,
+           expert_format: str | None, state_format: str | None,
+           lora: Mapping[str, int] | None, ttft_target_s: float | None,
+           prompt_tokens: int | None, workers: int | None) -> _Setup:  # fmt: skip
+    config = Path(model) / "config.json" if Path(model).is_dir() else Path(model)
+    plan_json = _formats(weight_format, kv_format, compute_format, expert_format=expert_format,
+                         state_format=state_format, lora=lora)  # fmt: skip
+    state = json.dumps({"contexts": [float(context)] * concurrency})
+    ttft = None
+    if ttft_target_s is not None:
+        prompt = max(1, round(context)) if prompt_tokens is None else int(prompt_tokens)
+        if not (ttft_target_s > 0 and prompt >= 1):
+            raise ValueError("the TTFT target must be > 0 and the prompt >= 1 token")
+        ttft = (float(ttft_target_s), prompt)
+    if workers is None:
+        workers = min(8, os.cpu_count() or 1)
+    return _Setup(config, plan_json, state, ttft, workers, machine.load(machine_path).data)
+
+
+def _inverse(st: _Setup, grid: Mapping[str, Sequence[float]], prices: PriceBook, *,
+             groups: Sequence[int], mode: str,
+             cal: SizingCalibration | None) -> _Inverse:  # fmt: skip
+    return _Inverse(st.config, st.base, grid, prices, plan_json=st.plan_json,
+                    state_json=st.state_json, groups=groups, mode=mode, ttft=st.ttft,
+                    workers=st.workers, calibration=cal)  # fmt: skip
+
+
+def _answers(inv: _Inverse, targets: Sequence[float]) -> list[Cheapest]:
+    results = []
+    for target in sorted(set(map(float, targets)), reverse=True):
+        found = inv.search(target)
+        results.append(Cheapest(target, None, [], []) if found is None
+                       else inv.explain(target, found))  # fmt: skip
+    return results
+
+
+def _result(inv: _Inverse, prices: PriceBook, st: _Setup, results: list[Cheapest],
+            cal: SizingCalibration | None) -> InverseResult:  # fmt: skip
+    return InverseResult(
+        inv.params,
+        inv.grids,
+        prices.currency,
+        math.prod(len(g) for g in inv.grids),
+        len(inv.memo),
+        results,
+        list(inv.memo.values()),
+        sorted(inv.warnings),
+        None if st.ttft is None else st.ttft[0],
+        None if st.ttft is None else st.ttft[1],
+        None if cal is None else cal.sha256,
+    )
+
+
 def cheapest(
     model: str | Path,
     machine_path: str | Path,
@@ -624,42 +804,250 @@ def cheapest(
 
     ``workers`` machines are planned at a time (default: up to 8, one per CPU); the answer is
     the same for any number, and more workers may plan a few more machines."""
-    config = Path(model) / "config.json" if Path(model).is_dir() else Path(model)
-    plan_json = _formats(weight_format, kv_format, compute_format, expert_format=expert_format,
-                         state_format=state_format, lora=lora)  # fmt: skip
-    state = json.dumps({"contexts": [float(context)] * concurrency})
-    ttft = None
-    if ttft_target_s is not None:
-        prompt = max(1, round(context)) if prompt_tokens is None else int(prompt_tokens)
-        if not (ttft_target_s > 0 and prompt >= 1):
-            raise ValueError("the TTFT target must be > 0 and the prompt >= 1 token")
-        ttft = (float(ttft_target_s), prompt)
-    if workers is None:
-        workers = min(8, os.cpu_count() or 1)
-    base_machine = machine.load(machine_path).data
+    st = _setup(model, machine_path, concurrency=concurrency, context=context,
+                weight_format=weight_format, kv_format=kv_format, compute_format=compute_format,
+                expert_format=expert_format, state_format=state_format, lora=lora,
+                ttft_target_s=ttft_target_s, prompt_tokens=prompt_tokens,
+                workers=workers)  # fmt: skip
     cal = (None if calibration is None
-           else load_calibration(calibration, base_machine, calibration_bound))  # fmt: skip
-    inv = _Inverse(config, base_machine, grid, prices, plan_json=plan_json,
-                   state_json=state, groups=groups, mode=mode, ttft=ttft,
-                   workers=workers, calibration=cal)  # fmt: skip
-    results = []
+           else load_calibration(calibration, st.base, calibration_bound))  # fmt: skip
+    inv = _inverse(st, grid, prices, groups=groups, mode=mode, cal=cal)
     try:
-        for target in sorted(set(map(float, tpot_targets_s)), reverse=True):
-            found = inv.search(target)
-            results.append(Cheapest(target, None, [], []) if found is None
-                           else inv.explain(target, found))  # fmt: skip
+        results = _answers(inv, tpot_targets_s)
     finally:
         inv.close()
-    return InverseResult(
-        inv.params,
-        inv.grids,
+    return _result(inv, prices, st, results, cal)
+
+
+# --- Sizing at a confidence level -------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ConfidentAnswer:
+    """One TPOT target: the cheapest machine on the calibration's estimates, the cheapest whose
+    plan meets the target at the confidence bound (``robust``; its plan and TPOT are those at
+    the bound), the cost premium of the confidence (``robust.cost / estimate.cost - 1``), and
+    the estimate's machine's TPOT at the bound (``estimate_at_bound_s``; ``None``: no plan)."""
+
+    tpot_target_s: float
+    estimate: Point | None
+    robust: Point | None
+    premium: float | None
+    estimate_at_bound_s: float | None
+
+
+@dataclass(frozen=True)
+class ConfidentResult:
+    """:func:`cheapest_with_confidence`: answers on the estimates (``estimate``) and at the
+    confidence bound (``robust``), compared per target in ``answers``."""
+
+    bound: ConfidenceBound
+    estimate: InverseResult
+    robust: InverseResult
+    answers: list[ConfidentAnswer]
+    warnings: list[str]
+
+
+def _check_calibration_monotone(est: _Inverse, rob: _Inverse) -> list[str]:
+    """The confidence statement rests on TPOT never shrinking at the slow-side bound: check
+    every machine planned on both."""
+    out = []
+    for idx in sorted(est.memo.keys() & rob.memo.keys()):
+        a, b = est.memo[idx], rob.memo[idx]
+        if _tpot(b) < _tpot(a) * (1 - 1e-9):
+            out.append(f"{a.values}: faster at the confidence bound than at the estimate, so "
+                       "the confidence statement may not hold")  # fmt: skip
+    return out
+
+
+def cheapest_with_confidence(
+    model: str | Path,
+    machine_path: str | Path,
+    grid: Mapping[str, Sequence[float]],
+    prices: PriceBook,
+    tpot_targets_s: Sequence[float],
+    *,
+    calibration: str | Path,
+    confidence: float,
+    concurrency: int,
+    context: float,
+    weight_format: str = "bf16",
+    kv_format: str = "bf16",
+    compute_format: str | None = None,
+    expert_format: str | None = None,
+    state_format: str | None = None,
+    lora: Mapping[str, int] | None = None,
+    groups: Sequence[int] = (1,),
+    mode: str = "hal",
+    ttft_target_s: float | None = None,
+    prompt_tokens: int | None = None,
+    workers: int | None = None,
+) -> ConfidentResult:
+    """The cheapest machine on ``grid`` whose best plan meets each TPOT target with confidence
+    at least ``confidence`` over the calibration's fitted values (:func:`load_confidence`), next
+    to the cheapest on the estimates, and the premium the confidence costs. Both searches are
+    exact on the grid (:func:`cheapest`); the robust answer's plan is the one to deploy."""
+    st = _setup(model, machine_path, concurrency=concurrency, context=context,
+                weight_format=weight_format, kv_format=kv_format, compute_format=compute_format,
+                expert_format=expert_format, state_format=state_format, lora=lora,
+                ttft_target_s=ttft_target_s, prompt_tokens=prompt_tokens,
+                workers=workers)  # fmt: skip
+    est_cal = load_calibration(calibration, st.base)
+    rob_cal, bound = load_confidence(calibration, st.base, confidence)
+    est = _inverse(st, grid, prices, groups=groups, mode=mode, cal=est_cal)
+    rob = _inverse(st, grid, prices, groups=groups, mode=mode, cal=rob_cal)
+    try:
+        est_res, rob_res = _answers(est, tpot_targets_s), _answers(rob, tpot_targets_s)
+        answers = []
+        for e, r in zip(est_res, rob_res, strict=True):
+            at_bound = None
+            if e.best is not None:
+                idx = tuple(g.index(v) for g, v in zip(est.grids, e.best.values, strict=True))
+                at_bound = rob.evaluate(idx).tpot_s
+            premium = (None if e.best is None or r.best is None or e.best.cost <= 0
+                       else r.best.cost / e.best.cost - 1.0)  # fmt: skip
+            answers.append(ConfidentAnswer(e.tpot_target_s, e.best, r.best, premium, at_bound))
+    finally:
+        est.close()
+        rob.close()
+    warnings = _check_calibration_monotone(est, rob)
+    warnings = sorted(set(warnings) | est.warnings | rob.warnings)
+    return ConfidentResult(bound, _result(est, prices, st, est_res, est_cal),
+                           _result(rob, prices, st, rob_res, rob_cal), answers,
+                           warnings)  # fmt: skip
+
+
+# --- The exact cost/TPOT frontier -------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FrontierPoint:
+    """One machine on the frontier. ``per_ms``: the extra cost per millisecond of TPOT saved
+    over the previous (cheaper, slower) point. With a bracket, the machine's TPOT at the slow
+    and fast ends of the calibration's intervals, and the ends at which another grid machine
+    dominates it (``fragile``; empty: on the frontier at the estimate and both ends)."""
+
+    point: Point
+    per_ms: float | None
+    pessimistic_tpot_s: float | None = None
+    optimistic_tpot_s: float | None = None
+    fragile: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class FrontierResult:
+    """:func:`frontier`: the Pareto-optimal machines on the grid, cheapest (slowest) first."""
+
+    params: list[str]
+    grids: list[list[float]]
+    currency: str
+    grid_size: int
+    evaluated: int
+    points: list[FrontierPoint]
+    warnings: list[str]
+    ttft_target_s: float | None = None
+    prompt_tokens: int | None = None
+    calibration_sha256: str | None = None
+    bracket: bool = False
+
+
+def _staircase(inv: _Inverse) -> list[Point]:
+    """Every Pareto-optimal (cost, TPOT) on the grid, by repeated exact searches each asking
+    for a strictly lower TPOT than the last answer (they share the planned machines)."""
+    pts: list[Point] = []
+    target = sys.float_info.max
+    while (found := inv.search(target)) is not None:
+        p = inv.memo[found]
+        if pts and math.isclose(pts[-1].cost, p.cost, rel_tol=1e-12):
+            pts.pop()  # same cost, faster: the earlier answer is dominated
+        pts.append(p)
+        target = math.nextafter(_tpot(p), 0.0)
+    return pts
+
+
+def _dominated(cost: float, tpot: float, front: Sequence[Point]) -> bool:
+    """Some point with a plan is as cheap and as fast, one of them strictly (a machine with no
+    plan, ``tpot`` infinite, is dominated by any point with a plan that is as cheap)."""
+    return any(q.tpot_s is not None and q.cost <= cost and q.tpot_s <= tpot
+               and (q.cost < cost or q.tpot_s < tpot) for q in front)  # fmt: skip
+
+
+def frontier(
+    model: str | Path,
+    machine_path: str | Path,
+    grid: Mapping[str, Sequence[float]],
+    prices: PriceBook,
+    *,
+    concurrency: int,
+    context: float,
+    weight_format: str = "bf16",
+    kv_format: str = "bf16",
+    compute_format: str | None = None,
+    expert_format: str | None = None,
+    state_format: str | None = None,
+    lora: Mapping[str, int] | None = None,
+    groups: Sequence[int] = (1,),
+    mode: str = "hal",
+    ttft_target_s: float | None = None,
+    prompt_tokens: int | None = None,
+    workers: int | None = None,
+    calibration: str | Path | None = None,
+    bracket: bool = False,
+) -> FrontierResult:
+    """The exact cost/TPOT frontier on ``grid``: every machine no other machine on the grid
+    matches or beats on both cost and its best plan's TPOT (one machine per such pair), from
+    the cheapest machine with any plan to the fastest. Each comes from the exact search of
+    :func:`cheapest` asking for a strictly lower TPOT than the previous, so the frontier is
+    exact on the grid under the model, with the same monotonicity check.
+
+    With ``bracket`` (needs ``calibration``) the frontier is also found at the slow and fast
+    ends of the calibration's 95% intervals, and a point is ``fragile`` at an end where another
+    machine dominates it there. The ends move every fitted value together, so this checks the
+    two corners, not every combination."""
+    if bracket and calibration is None:
+        raise ValueError("a bracketed frontier needs a calibration")
+    st = _setup(model, machine_path, concurrency=concurrency, context=context,
+                weight_format=weight_format, kv_format=kv_format, compute_format=compute_format,
+                expert_format=expert_format, state_format=state_format, lora=lora,
+                ttft_target_s=ttft_target_s, prompt_tokens=prompt_tokens,
+                workers=workers)  # fmt: skip
+    bounds: tuple[Bound, ...] = ("value", "pessimistic", "optimistic") if bracket else ("value",)
+    invs: dict[Bound, _Inverse] = {}
+    for b in bounds:
+        cal = None if calibration is None else load_calibration(calibration, st.base, b)
+        invs[b] = _inverse(st, grid, prices, groups=groups, mode=mode, cal=cal)
+    try:
+        fronts = {b: _staircase(inv) for b, inv in invs.items()}
+        est = invs["value"]
+        points: list[FrontierPoint] = []
+        for i, p in enumerate(fronts["value"]):
+            prev = fronts["value"][i - 1] if i else None
+            per_ms = (None if prev is None
+                      else (p.cost - prev.cost) / ((_tpot(prev) - _tpot(p)) * 1e3))  # fmt: skip
+            if not bracket:
+                points.append(FrontierPoint(p, per_ms))
+                continue
+            idx = tuple(g.index(v) for g, v in zip(est.grids, p.values, strict=True))
+            at = {b: invs[b].evaluate(idx) for b in ("pessimistic", "optimistic")}
+            fragile = tuple(b for b in ("pessimistic", "optimistic")
+                            if _dominated(p.cost, _tpot(at[b]), fronts[b]))  # fmt: skip
+            points.append(FrontierPoint(p, per_ms, at["pessimistic"].tpot_s,
+                                        at["optimistic"].tpot_s, fragile))  # fmt: skip
+    finally:
+        for inv in invs.values():
+            inv.close()
+    est = invs["value"]
+    warnings = set().union(*(inv.warnings for inv in invs.values()))
+    return FrontierResult(
+        est.params,
+        est.grids,
         prices.currency,
-        math.prod(len(g) for g in inv.grids),
-        len(inv.memo),
-        results,
-        list(inv.memo.values()),
-        sorted(inv.warnings),
-        None if ttft is None else ttft[0],
-        None if ttft is None else ttft[1],
-        None if cal is None else cal.sha256,
+        math.prod(len(g) for g in est.grids),
+        sum(len(inv.memo) for inv in invs.values()),
+        points,
+        sorted(warnings),
+        None if st.ttft is None else st.ttft[0],
+        None if st.ttft is None else st.ttft[1],
+        None if est.calibration is None else est.calibration.sha256,
+        bracket,
     )

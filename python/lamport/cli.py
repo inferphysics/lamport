@@ -261,7 +261,8 @@ def _size(args: argparse.Namespace) -> int:
 
 
 def _size_checked(args: argparse.Namespace) -> int:
-    if args.tpot_target_ms is not None or args.prices is not None or args.ttft_target_ms:
+    if (args.tpot_target_ms is not None or args.prices is not None or args.ttft_target_ms
+            or args.frontier or args.confidence is not None):  # fmt: skip
         return _size_inverse(args)
     if len(args.vary) != 1:
         raise ValueError(
@@ -363,16 +364,9 @@ def _print_inverse(r: sizing.InverseResult, labels: dict[str, dict[float, str]],
             print("  one step up: " + "; ".join(ups))
 
 
-def _size_inverse(args: argparse.Namespace) -> int:
-    """``lamport size --tpot-target-ms T --prices FILE --vary ...``: the cheapest machine."""
-    if args.tpot_target_ms is None or args.prices is None:
-        raise ValueError("give --tpot-target-ms and --prices together")
-    grid, labels = _parse_grid(args.vary)
-    targets = [float(t) / 1e3 for t in args.tpot_target_ms.split(",")]
-    prices = sizing.load_prices(args.prices)
-    if args.bracket and args.calibration is None:
-        raise ValueError("--bracket needs --calibration")
-    kw: dict[str, Any] = dict(
+def _size_kw(args: argparse.Namespace) -> dict[str, Any]:
+    """Keyword arguments shared by every inverse search."""
+    return dict(
         concurrency=args.concurrency,
         context=args.context,
         weight_format=args.weights,
@@ -386,8 +380,44 @@ def _size_inverse(args: argparse.Namespace) -> int:
         ttft_target_s=None if args.ttft_target_ms is None else args.ttft_target_ms / 1e3,
         prompt_tokens=args.prompt,
         workers=args.jobs,
-        calibration=args.calibration,
     )
+
+
+def _write_sizing(path: str, data: dict[str, Any], prices: sizing.PriceBook) -> None:
+    out = data | {"prices_sha256": prices.sha256}
+    Path(path).write_text(json.dumps(out, indent=2), encoding="utf-8")
+    print(f"wrote {path}")
+
+
+def _check_size_flags(args: argparse.Namespace) -> None:
+    """Refuse inverse-sizing flag combinations that don't mean anything."""
+    if args.prices is None:
+        raise ValueError("give --tpot-target-ms and --prices together (or --frontier with "
+                         "--prices)")  # fmt: skip
+    if args.bracket and args.calibration is None:
+        raise ValueError("--bracket needs --calibration")
+    if args.confidence is not None and args.calibration is None:
+        raise ValueError("--confidence needs --calibration")
+    if args.confidence is not None and args.bracket:
+        raise ValueError("give --confidence or --bracket, not both")
+    if args.frontier and (args.tpot_target_ms is not None or args.confidence is not None):
+        raise ValueError("--frontier takes no --tpot-target-ms or --confidence")
+    if not args.frontier and args.tpot_target_ms is None:
+        raise ValueError("give --tpot-target-ms and --prices together")
+
+
+def _size_inverse(args: argparse.Namespace) -> int:
+    """``lamport size --tpot-target-ms T --prices FILE --vary ...``: the cheapest machine (or,
+    with ``--frontier``, every Pareto-optimal one)."""
+    _check_size_flags(args)
+    if args.frontier:
+        return _size_frontier(args)
+    if args.confidence is not None:
+        return _size_confidence(args)
+    grid, labels = _parse_grid(args.vary)
+    targets = [float(t) / 1e3 for t in args.tpot_target_ms.split(",")]
+    prices = sizing.load_prices(args.prices)
+    kw = _size_kw(args) | {"calibration": args.calibration}
     r = sizing.cheapest(args.model, args.machine, grid, prices, targets, **kw)
     bracket = {}
     if args.bracket:
@@ -400,11 +430,109 @@ def _size_inverse(args: argparse.Namespace) -> int:
     for w in r.warnings:
         print(f"  ! {w}", file=sys.stderr)
     if args.output:
-        out = dataclasses.asdict(r) | {"prices_sha256": prices.sha256}
+        out = dataclasses.asdict(r)
         if bracket:
             out["bracket"] = {k: dataclasses.asdict(v) for k, v in bracket.items()}
-        Path(args.output).write_text(json.dumps(out, indent=2), encoding="utf-8")
-        print(f"wrote {args.output}")
+        _write_sizing(args.output, out, prices)
+    return 0
+
+
+def _machine_text(r: sizing.InverseResult | sizing.FrontierResult, p: sizing.Point,
+                  labels: dict[str, dict[float, str]]) -> str:  # fmt: skip
+    return ", ".join(f"{k} {labels[k][v]}" for k, v in zip(r.params, p.values, strict=True))
+
+
+def _split_text(p: sizing.Point) -> str:
+    s = p.split
+    if s is None:
+        return "-"
+    return f"tp{s['tp']} dp{s['dp']} pp{s['pp']}" + (" ep" if s["expert_parallel"] else "")
+
+
+def _size_confidence(args: argparse.Namespace) -> int:
+    """``--confidence P``: the cheapest machine meeting each target at the joint confidence
+    bound of the calibration's fitted values, next to the one on its estimates."""
+    grid, labels = _parse_grid(args.vary)
+    targets = [float(t) / 1e3 for t in args.tpot_target_ms.split(",")]
+    prices = sizing.load_prices(args.prices)
+    r = sizing.cheapest_with_confidence(args.model, args.machine, grid, prices, targets,
+                                        calibration=args.calibration,
+                                        confidence=args.confidence, **_size_kw(args))  # fmt: skip
+    b = r.bound
+    print(f"cheapest machine meeting each target with confidence >= {b.confidence:g} over the "
+          f"calibration's fitted values (sha256 {r.estimate.calibration_sha256 or '':.12s}), "
+          f"cost in {r.estimate.currency} from {args.prices}:")  # fmt: skip
+    print(f"  {len(b.covered)} fitted values, each at its one-sided {b.per_value_level:.4%} "
+          "bound (Bonferroni); this covers the fitted values, not error in the model's "
+          "form")  # fmt: skip
+    if b.assumed_exact:
+        print("  assumed exact (no interval): " + ", ".join(b.assumed_exact))
+    for a in r.answers:
+        head = f"TPOT <= {a.tpot_target_s * 1e3:.3f} ms:"
+        if a.robust is None:
+            est = "" if a.estimate is None else f" (estimate: cost {a.estimate.cost:,.2f})"
+            print(f"{head} no machine on the grid meets it at this confidence{est}")
+            continue
+        rb = a.robust
+        premium = ""
+        if a.estimate is not None and a.premium is not None:
+            premium = f", {a.premium:+.1%} over the estimate's {a.estimate.cost:,.2f}"
+        print(f"{head} cost {rb.cost:,.2f} at this confidence{premium}")
+        print(f"  machine: {_machine_text(r.robust, rb, labels)}")
+        print(f"  plan: {_split_text(rb)}, TPOT {(rb.tpot_s or 0) * 1e3:.3f} ms at the bound, "
+              f"bottleneck {rb.bottleneck}")  # fmt: skip
+        if a.estimate is not None:
+            at = a.estimate_at_bound_s
+            ok = at is not None and at <= a.tpot_target_s
+            tail = "no plan" if at is None else f"TPOT {at * 1e3:.3f} ms"
+            print(f"  estimate's machine [{_machine_text(r.estimate, a.estimate, labels)}] at "
+                  f"the bound: {tail}, " + ("meets it" if ok else "misses it"))  # fmt: skip
+    for w in r.warnings:
+        print(f"  ! {w}", file=sys.stderr)
+    if args.output:
+        _write_sizing(args.output, dataclasses.asdict(r), prices)
+    return 0
+
+
+def _ms_or_none(t: float | None) -> str:
+    return "no plan" if t is None else f"{t * 1e3:.3f}"
+
+
+def _size_frontier(args: argparse.Namespace) -> int:
+    """``--frontier``: every Pareto-optimal machine on the grid, cheapest first."""
+    grid, labels = _parse_grid(args.vary)
+    prices = sizing.load_prices(args.prices)
+    r = sizing.frontier(args.model, args.machine, grid, prices, calibration=args.calibration,
+                        bracket=args.bracket, **_size_kw(args))  # fmt: skip
+    planned = (f"{r.evaluated} plans over the estimate and both interval ends" if r.bracket
+               else f"{r.evaluated} planned")  # fmt: skip
+    print(f"exact cost/TPOT frontier on a grid of {r.grid_size} ({planned}), cost in "
+          f"{r.currency} from {args.prices}; no other machine on the grid is as cheap and as "
+          "fast as any point:")  # fmt: skip
+    if r.calibration_sha256 is not None:
+        print(f"calibrated model (calibration sha256 {r.calibration_sha256[:12]})")
+    if r.ttft_target_s is not None:
+        print(f"every plan also meets unloaded TTFT <= {r.ttft_target_s * 1e3:.1f} ms "
+              f"for a {r.prompt_tokens}-token prompt")  # fmt: skip
+    if not r.points:
+        print("  no machine on the grid has a plan")
+    for fp in r.points:
+        p = fp.point
+        per = "" if fp.per_ms is None else f", +{fp.per_ms:,.2f} per ms saved"
+        print(f"  cost {p.cost:,.2f}: TPOT {(p.tpot_s or 0) * 1e3:.3f} ms{per}")
+        print(f"    machine: {_machine_text(r, p, labels)}; plan {_split_text(p)}, "
+              f"bottleneck {p.bottleneck}")  # fmt: skip
+        if r.bracket:
+            verdict = "robust"
+            if fp.fragile:
+                verdict = "fragile: dominated at the " + " and ".join(fp.fragile) + " end"
+            print(f"    TPOT {_ms_or_none(fp.pessimistic_tpot_s)} to "
+                  f"{_ms_or_none(fp.optimistic_tpot_s)} ms across the calibration's intervals; "
+                  f"{verdict}")  # fmt: skip
+    for w in r.warnings:
+        print(f"  ! {w}", file=sys.stderr)
+    if args.output:
+        _write_sizing(args.output, dataclasses.asdict(r), prices)
     return 0
 
 
@@ -968,6 +1096,19 @@ def _add_size_parser(sub: Any) -> None:
         action="store_true",
         help="with --calibration: also size at the pessimistic and optimistic ends of every "
         "fitted value's 95%% interval",
+    )
+    p.add_argument(
+        "--confidence",
+        type=float,
+        help="with --calibration and --tpot-target-ms: the cheapest machine meeting each target "
+        "with at least this joint confidence over the fitted values (e.g. 0.95), and its premium",
+    )
+    p.add_argument(
+        "--frontier",
+        action="store_true",
+        help="with --prices: every machine on the grid that no other beats on both cost and "
+        "TPOT (exact), with the cost per ms saved; --bracket flags points fragile within the "
+        "calibration's intervals",
     )
     p.add_argument("--concurrency", type=int, required=True)
     p.add_argument("--context", type=float, required=True)

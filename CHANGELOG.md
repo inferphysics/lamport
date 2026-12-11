@@ -2,6 +2,18 @@
 
 Notable changes per release. Release notes with examples are on the [releases page](https://github.com/inferphysics/lamport/releases). Predictions are uncalibrated in every release ([accuracy statement](docs/accuracy.md)).
 
+## Unreleased
+
+### Added
+- **Sizing at a confidence level.** `lamport size --calibration FILE --confidence 0.95 --tpot-target-ms ...` finds the cheapest machine whose plan meets each target with confidence at least 0.95 over the calibration's fitted values.
+  - Each value sits at its one-sided Student t bound, Bonferroni over all of them, so no independence is assumed.
+  - Prints the premium over the estimate's answer and whether the estimate's machine would have been enough.
+  - Values without an interval are listed as assumed exact. Error in the model's form is not covered.
+  - Checked by a known-truth coverage simulation through the real fit, and against brute force.
+- **Exact cost/TPOT frontier.** `lamport size --frontier` lists every Pareto-optimal machine on the grid with the cost per ms of TPOT saved, equal to brute force.
+  - `--bracket` gives each point its TPOT range across the calibration's intervals, and flags it robust or fragile.
+- `sizing.cheapest_with_confidence`, `sizing.frontier`, `sizing.load_confidence`, and `lamport.tdist` (Student t CDF and quantile, no new dependency).
+
 ## 0.3.1 (2026-12-11)
 
 ### Added

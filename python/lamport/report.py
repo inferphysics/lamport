@@ -127,9 +127,17 @@ def _plan_section(ir: dict[str, Any]) -> list[str]:
     return out
 
 
-def _sizing_section(sz: dict[str, Any]) -> list[str]:
+def _machine(params: list[str], values: list[float]) -> str:
+    return "; ".join(f"{p} = {_value(p, v)}" for p, v in zip(params, values, strict=True))
+
+
+def _point_plan(b: dict[str, Any]) -> str:
+    return f"{_split(b['split'])}, TPOT {_ms(b['tpot_s'])}" if b["split"] else "—"
+
+
+def _sizing_header(sz: dict[str, Any], title: str) -> list[str]:
     out = [
-        "## Cheapest hardware meeting the targets",
+        f"## {title}",
         "",
         f"Grid of {sz['grid_size']} machines over {', '.join(sz['params'])}; "
         f"{sz['evaluated']} planned. Costs in {sz['currency']} from the price file "
@@ -144,6 +152,73 @@ def _sizing_section(sz: dict[str, Any]) -> list[str]:
     if sz.get("ttft_target_s") is not None:
         out.append(f"Every answer also meets unloaded TTFT ≤ {_ms(sz['ttft_target_s'])} for a "
                    f"{sz['prompt_tokens']}-token prompt.")  # fmt: skip
+    return out
+
+
+def _frontier_section(sz: dict[str, Any]) -> list[str]:
+    out = _sizing_header(sz, "Cost/TPOT frontier")
+    out.append("Every machine on the grid that no other matches or beats on both cost and TPOT "
+               "(exact on the grid, under the model).")  # fmt: skip
+    head = "| Cost | TPOT | Cost per ms saved | Machine | Plan |"
+    rule = "|---|---|---|---|---|"
+    if sz.get("bracket"):
+        head, rule = head + " TPOT across intervals | Within the intervals |", rule + "---|---|"
+    out += ["", head, rule]
+    for fp in sz["points"]:
+        b = fp["point"]
+        per = "—" if fp["per_ms"] is None else f"{fp['per_ms']:,.2f}"
+        row = (f"| {b['cost']:,.2f} | {_ms(b['tpot_s'])} | {per} | "
+               f"{_machine(sz['params'], b['values'])} | {_point_plan(b)} |")  # fmt: skip
+        if sz.get("bracket"):
+            verdict = ("robust" if not fp["fragile"]
+                       else "fragile at the " + " and ".join(fp["fragile"]) + " end")  # fmt: skip
+            row += (f" {_ms(fp['pessimistic_tpot_s'])} to {_ms(fp['optimistic_tpot_s'])} | "
+                    f"{verdict} |")  # fmt: skip
+        out.append(row)
+    if sz.get("warnings"):
+        out += ["", "Warnings: " + "; ".join(sz["warnings"])]
+    out.append("")
+    return out
+
+
+def _confidence_section(sz: dict[str, Any]) -> list[str]:
+    est, bd = sz["estimate"] | {"prices_sha256": sz.get("prices_sha256", "?")}, sz["bound"]
+    out = _sizing_header(est, f"Cheapest hardware meeting the targets with confidence "
+                              f"≥ {bd['confidence']:g}")  # fmt: skip
+    out.append(f"Each of {len(bd['covered'])} fitted values is at its one-sided "
+               f"{bd['per_value_level']:.4%} bound (Bonferroni). This covers uncertainty in the "
+               "fitted values, not error in the model's form.")  # fmt: skip
+    if bd["assumed_exact"]:
+        out.append("Assumed exact (no interval): " + ", ".join(bd["assumed_exact"]) + ".")
+    out += ["", "| TPOT target | Cost at this confidence | Premium | Machine | Plan at the bound "
+            "| Estimate's machine at the bound |", "|---|---|---|---|---|---|"]  # fmt: skip
+    for a in sz["answers"]:
+        r, e = a["robust"], a["estimate"]
+        if r is None:
+            out.append(f"| {_ms(a['tpot_target_s'])} | — | | no machine on the grid meets it | | |")
+            continue
+        prem = "—" if a["premium"] is None else f"{a['premium']:+.1%}"
+        at = a["estimate_at_bound_s"]
+        held = "—" if e is None else "no plan" if at is None else f"{_ms(at)}, misses it"
+        if at is not None and e is not None and at <= a["tpot_target_s"]:
+            held = f"{_ms(at)}, meets it"
+        out.append(f"| {_ms(a['tpot_target_s'])} | {r['cost']:,.2f} | {prem} | "
+                   f"{_machine(sz['estimate']['params'], r['values'])} | {_point_plan(r)} | "
+                   f"{held} |")  # fmt: skip
+    if sz.get("warnings"):
+        out += ["", "Warnings: " + "; ".join(sz["warnings"])]
+    out.append("")
+    return out
+
+
+def _sizing_section(sz: dict[str, Any]) -> list[str]:
+    # The three shapes of `lamport size -o`: a frontier, sizing at a confidence level, and the
+    # cheapest machine per target (which also lists every planned machine as "points").
+    if "answers" in sz:
+        return _confidence_section(sz)
+    if "results" not in sz:
+        return _frontier_section(sz)
+    out = _sizing_header(sz, "Cheapest hardware meeting the targets")
     out += ["", "| TPOT target | Cost | Machine | Plan | Binding |", "|---|---|---|---|---|"]
     for r in sz["results"]:
         b = r["best"]

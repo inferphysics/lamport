@@ -61,7 +61,7 @@ For each target it reports:
 - what one step **up** in each parameter would buy, as TPOT and added cost;
 - the parameters left at the grid's smallest value. The grid may need to go lower for these, since a cheaper machine might exist below them.
 
-Several targets together trace the cost/TPOT frontier.
+Several targets together trace points of the cost/TPOT frontier; `--frontier` gives all of it ([below](#exact-frontier)).
 
 ### Calibrated sizing
 
@@ -71,6 +71,8 @@ Several targets together trace the cost/TPOT frontier.
 - **Prices** apply to the nominal figures: what you would build or buy.
 
 **`--bracket`** also runs the search with every fitted value at the end of its 95% interval that makes the machine slowest (lower bandwidths and efficiencies, higher latencies and overheads), and again at the fastest end. TPOT is monotone in each value, so the two runs bracket the answer: when the pessimistic, estimated and optimistic runs pick the same machine, the answer holds within the calibration's uncertainty. When they differ, more measurements are needed before choosing. A value fitted without an interval stays at its estimate in both runs.
+
+**`--confidence P`** (with `--tpot-target-ms`) answers a different question: the cheapest machine whose plan meets each target with confidence at least `P` over the fitted values. It is described [below](#sizing-at-a-confidence-level).
 
 At the unvaried machine this matches `lamport plan --calibration` exactly (`tests/python/test_sizing.py`). Carrying a measured fraction over to a different design is an assumption, and the report says which calibration was used.
 
@@ -108,6 +110,60 @@ More devices aren't assumed to help, so pruning never crosses device counts.
 Plans are memoised, so several targets share work. Property 1 is checked on every comparable pair of planned machines. A violation, for example from solver tolerance, is reported as a warning, and the answer is then not guaranteed exact.
 
 `tests/python/test_sizing.py` compares the answer with brute force over every machine on a grid. On the 84-machine Corsair grid above, the targets 50, 20, 5 and 2 ms together plan 68 machines.
+
+### Sizing at a confidence level
+
+`lamport size --calibration FILE --confidence 0.95 --tpot-target-ms T --prices P --vary ...` gives, per target:
+- the cheapest machine on the calibration's estimates;
+- the cheapest machine whose plan meets the target **with confidence at least 0.95**, its plan, and its TPOT at the bound;
+- the premium the confidence costs (the second cost over the first, minus one);
+- the first machine's TPOT at the bound, which shows whether it would already have been enough.
+
+**The bound.**
+1. The calibration has `k` fitted values with an interval (tier bandwidths, efficiencies, overheads, host time, link latency and bandwidth).
+2. Each value is set at its one-sided bound on the slow side at level `1 − (1 − P)/k`. By Bonferroni, all `k` true values are on the fast side of their bounds at once with confidence at least `P`, whether or not the fits are independent.
+3. TPOT never shrinks as a value moves to its slow side. So the plan chosen at the bound meets the target on the true values whenever all `k` are on the fast side, and the machine meets the target with confidence at least `P`.
+
+**How the bounds are computed.**
+- The fit's intervals are Student t intervals: a mean has `n − 1` degrees of freedom, an OLS coefficient `n − 2`.
+- The bound at another level is rescaled from the stored interval with the exact t quantile (`python/lamport/tdist.py`).
+- For efficiencies and link bandwidths, which are reciprocals of a fitted slope, the rescale is done on the slope.
+- At `P = 1 − 0.025k` every bound is the slow end of the 95% interval, so the run equals the pessimistic run of `--bracket`. It differs only by the core's rounding of the t table, and the bound here is slightly further out.
+- A value with no interval (too few points) stays at its estimate. The output lists it as **assumed exact**, so the statement is conditional on it. A tier bandwidth whose bound reaches zero is refused: measure more.
+
+**What it covers.** Only uncertainty in the fitted values, under the fit's assumptions (independent, roughly Gaussian timing noise). It does not cover error in the model's form. Lamport's GPU predictions are not yet validated against measurements ([accuracy statement](../accuracy.md)), so the confidence is about the calibration, not about the model.
+
+**Checks** (`tests/python/test_sizing_guarantees.py`):
+- **Known truth.** 400 synthetic calibrations are drawn through the real Rust fit from a known bandwidth and efficiency with Gaussian noise.
+  - Both true values are on the fast side of the joint 90% bounds in at least 90% of trials.
+  - Each one-sided 95% bound covers its value 95% ± 3.5% of the time.
+- **Brute force.** Both answers equal brute force over every machine on the grid.
+- **Monotonicity.** Every machine planned on both the estimate and the bound is checked: TPOT must not shrink at the bound. A violation is reported as a warning.
+
+### Exact frontier
+
+`lamport size --frontier --prices P --vary ...` lists every machine on the grid that no other machine matches or beats on both cost and TPOT, from the cheapest machine with any plan to the fastest. Pairs with equal cost and equal TPOT are reported once. Each point gives:
+- the machine and its plan;
+- the **cost per millisecond of TPOT saved** over the previous point. This is a finite difference along the frontier: the discrete counterpart of a shadow price.
+
+**Algorithm.** The frontier is found by repeated exact searches, run as described [above](#algorithm-and-exactness).
+1. Search for the cheapest machine with any plan.
+2. Search again for the cheapest machine whose TPOT is strictly lower than the last answer's.
+3. Repeat until no machine is faster.
+
+A later answer at the same cost replaces the earlier one, because it is faster. The searches share their plans, so the whole frontier costs little more than its fastest point: 11 of 18 machines planned on the Corsair test grid. A TTFT target applies to every point.
+
+**`--bracket`** (with `--calibration`) also finds the frontier at the slow and fast ends of every 95% interval, and gives each point:
+- its TPOT range across the intervals;
+- whether it is **robust** or **fragile**. A point is fragile at an end where another machine on the grid is as cheap and at least as fast. At that end a different choice would be at least as good, so the choice depends on measurement uncertainty.
+
+The ends move every fitted value together, so this checks two corners of the uncertainty, not every combination.
+
+**Checks** (`tests/python/test_sizing_guarantees.py`):
+- The frontier equals the Pareto set from brute force over every machine.
+- Each point is the cheapest answer at its own TPOT.
+- The costs per ms match the finite differences.
+- The robust and fragile flags match brute-force dominance at each end.
 
 ### Compared with one parameter at a time
 
@@ -147,5 +203,6 @@ The full table is in `results/sizing/one-at-a-time.md`.
 - **TTFT uses each split's TPOT-optimal placement.** More resources can, in principle, move that placement to one with a slower prefill. The exactness argument then rests on the monotonicity check, which warns if this happens.
 - **The answer is the cheapest machine on the grid,** not in a continuous space. Vendors choose from discrete options (SRAM macros, memory stacks, link counts), and capacity matters in steps (weights fit or not), so a grid matches the decision.
 - **Prices are linear per device.** Volume discounts, yield and non-linear area costs need a price file per scenario.
-- **The binding report is a finite difference on the grid,** not a dual price.
+- **The binding report and the frontier's cost per ms are finite differences on the grid,** not dual prices.
+- **Confidence and fragility cover the calibration's fitted values only,** not error in the model's form.
 - **Predictions are uncalibrated,** as everywhere else in Lamport. Use the answers to compare designs. Use `lamport calibrate` with measurements from the silicon to tighten them.

@@ -23,6 +23,11 @@ Notable changes per release. Release notes with examples are on the [releases pa
   - Also reports how far each resource of the cheapest machine could shrink.
   - The search stays within the machine file's rules.
 - `lamport report` renders the certificate and the floors.
+- **P99 planning for prefill/decode layouts** (`lamport pd --tail`). TTFT and TPOT targets become P99 targets.
+  - The analytic sizer screens candidate layouts. A rate is accepted only when replicated simulations put the one-sided upper confidence bound of each P99 within its target (Student t over the replications, Bonferroni over the two metrics).
+  - Arrivals are Poisson, gamma (`--cv`), or a replayed timestamped trace (`--trace`: BurstGPT, Azure LLM inference, Mooncake, generic), with each window scaled to the rate.
+  - The same random numbers are used at every rate, and prefill and decode pools are judged together.
+  - Example: on 8× H100 with the Azure code trace, colocated layouts certify at about 1 req/s and disaggregated ones at 11.4, against 132 with Poisson arrivals ([tail.md](docs/design/tail.md)).
 - `sizing.cheapest_with_confidence`, `sizing.frontier`, `sizing.floors`, `sizing.load_confidence` (slow or fast side), and `lamport.tdist` (Student t CDF and quantile, no new dependency).
 
 ## 0.3.1 (2026-12-11)

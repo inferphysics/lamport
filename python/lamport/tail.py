@@ -1,0 +1,365 @@
+"""``lamport pd --tail``: prefill/decode layouts that meet P99 targets, with confidence.
+
+The analytic sizer (:mod:`lamport.disagg`) queues prefill as M/G/1 and targets mean TTFT and
+TPOT. Tails behave differently: a colocated instance whose mean TPOT meets a target can miss
+its P99 several times over, because prefill chunks interleave with decodes. This module
+accepts a layout at a request rate only on simulated evidence about the P99s.
+
+1. **Screen.** The analytic sizer ranks every colocated and disaggregated layout on the
+   machine; the best ``candidates`` of each kind go on. The screen only ranks and brackets.
+   It never accepts.
+2. **Replications.** At a rate, ``replications`` independent runs of ``requests`` requests,
+   from a workload file (seeded arrivals and lengths, Poisson or gamma with coefficient of
+   variation ``cv``) or from consecutive windows of a timestamped trace, each scaled in time
+   to the rate (its bursts kept, its mean rate set).
+   The first ``warmup`` share of each run's requests is dropped. Each run gives one P99 TTFT
+   and one P99 TPOT (per request, as engines' benchmarks report it).
+3. **Acceptance.** Every run is stable, and the one-sided upper confidence bound of the
+   replications' P99 TTFT and P99 TPOT (Student t, Bonferroni over the two) meets each
+   target at ``confidence``.
+4. **Rate.** Bisection on the rate. The same random numbers are used at every rate (arrival
+   times scale with the rate), which keeps the comparison between rates clean. Prefill and
+   decode pools are judged together, in one simulation.
+
+What the confidence covers: sampling noise in the simulated P99, under Lamport's cost model
+and simulator. It does not cover the model's error against real hardware. Bisection assumes
+that a layout meeting its targets at one rate meets them at any lower rate.
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+import math
+import statistics
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from lamport import disagg, simulate, tdist
+
+
+@dataclass(frozen=True)
+class TraceRequest:
+    """One request of a timestamped trace."""
+
+    arrival_s: float
+    prompt: int
+    output: int
+
+
+# Column names per known trace format: (arrival, prompt tokens, output tokens).
+_ALIASES = {
+    "arrival": ("arrival_s", "timestamp", "TIMESTAMP", "Timestamp", "arrival_time", "time"),
+    "prompt": ("prompt_tokens", "input_length", "ContextTokens", "Request tokens",
+               "input_tokens", "prompt"),
+    "output": ("output_tokens", "output_length", "GeneratedTokens", "Response tokens",
+               "output"),
+}  # fmt: skip
+
+
+def _pick_key(keys: Sequence[str], what: str, path: Path) -> str:
+    for k in _ALIASES[what]:
+        if k in keys:
+            return k
+    raise ValueError(f"{path}: no {what} column (looked for {', '.join(_ALIASES[what])})")
+
+
+def _seconds(v: Any, key: str) -> float:
+    """Arrival time in seconds: a number, or a date-time string (Azure's traces)."""
+    if isinstance(v, int | float):
+        return float(v) / 1e3 if key == "timestamp" else float(v)  # Mooncake: milliseconds
+    text = str(v).strip()
+    try:
+        return float(text)
+    except ValueError:
+        pass
+    head, _, frac = text.partition(".")
+    stamp = datetime.fromisoformat(head + ("." + frac[:6] if frac else ""))
+    return stamp.timestamp()
+
+
+def load_trace(path: str | Path) -> list[TraceRequest]:
+    """Read a timestamped trace: CSV with a header (BurstGPT's ``Timestamp, Request tokens,
+    Response tokens``; Azure LLM inference's ``TIMESTAMP, ContextTokens, GeneratedTokens``) or
+    JSON lines (Mooncake's ``timestamp`` in ms, ``input_length``, ``output_length``; or
+    ``arrival_s, prompt_tokens, output_tokens``). Sorted by arrival, starting at 0; requests
+    with no prompt are dropped and outputs are at least one token."""
+    p = Path(path)
+    text = p.read_text(encoding="utf-8")
+    rows: list[dict[str, Any]]
+    if p.suffix in (".jsonl", ".json") or text.lstrip().startswith("{"):
+        rows = [json.loads(line) for line in text.splitlines() if line.strip()]
+    else:
+        rows = list(csv.DictReader(text.splitlines()))
+    if not rows:
+        raise ValueError(f"{path}: no requests")
+    keys = list(rows[0])
+    ka, kp, ko = (_pick_key(keys, w, p) for w in ("arrival", "prompt", "output"))
+    out = []
+    for r in rows:
+        prompt = int(float(r[kp]))
+        if prompt < 1:
+            continue
+        out.append(TraceRequest(_seconds(r[ka], ka), prompt, max(1, int(float(r[ko])))))
+    if len(out) < 2:
+        raise ValueError(f"{path}: needs at least two requests with a prompt")
+    out.sort(key=lambda r: r.arrival_s)
+    t0 = out[0].arrival_s
+    return [TraceRequest(r.arrival_s - t0, r.prompt, r.output) for r in out]
+
+
+def trace_rate(trace: Sequence[TraceRequest]) -> float:
+    """Mean arrival rate of a trace, requests per second."""
+    span = trace[-1].arrival_s - trace[0].arrival_s
+    if not span > 0:
+        raise ValueError("the trace's arrivals all share one timestamp")
+    return (len(trace) - 1) / span
+
+
+def ucb(xs: Sequence[float], level: float) -> float:
+    """One-sided upper confidence bound on the mean of ``xs`` (Student t)."""
+    if len(xs) < 2:
+        raise ValueError("an upper confidence bound needs at least two replications")
+    m, sd = statistics.fmean(xs), statistics.stdev(xs)
+    return m + tdist.quantile(level, len(xs) - 1) * sd / math.sqrt(len(xs))
+
+
+@dataclass(frozen=True)
+class Check:
+    """A layout at one rate: per-replication P99s, their upper confidence bounds, and whether
+    the rate is accepted."""
+
+    rate: float
+    stable: bool
+    p99_ttft_s: list[float]
+    p99_tpot_s: list[float]
+    ttft_ucb_s: float
+    tpot_ucb_s: float | None
+    accepted: bool
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """One screened layout: its analytic (mean-target) rate and the rate certified at P99."""
+
+    kind: str
+    analytic_rate: float
+    certified_rate: float
+    check: Check | None  # at the certified rate
+    layout: disagg.Layout
+    lowest_rate_tried: float = 0.0
+
+
+class TailPlanner:
+    """P99 acceptance of the analytic sizer's best layouts (see the module docstring)."""
+
+    def __init__(
+        self,
+        sizer: disagg.Sizer,
+        *,
+        confidence: float = 0.95,
+        replications: int = 8,
+        requests: int = 1000,
+        warmup: float = 0.1,
+        iterations: int = 6,
+        candidates: int = 2,
+        trace: Sequence[TraceRequest] | None = None,
+        cv: float = 1.0,
+        seed: int = 0,
+    ) -> None:
+        if not 0 < confidence < 1:
+            raise ValueError("the confidence must be strictly between 0 and 1")
+        if replications < 2 or requests < 10 or not 0 <= warmup < 0.9 or iterations < 1:
+            raise ValueError("need >= 2 replications, >= 10 requests, warmup in [0, 0.9), "
+                             ">= 1 iteration")  # fmt: skip
+        if trace is not None and len(trace) < replications * requests:
+            raise ValueError(f"the trace has {len(trace)} requests; {replications} windows of "
+                             f"{requests} need {replications * requests}")  # fmt: skip
+        self.sizer, self.confidence = sizer, confidence
+        self.replications, self.requests, self.warmup = replications, requests, warmup
+        self.iterations, self.candidates = iterations, candidates
+        self.halvings = 12
+        self.trace, self.cv, self.seed = trace, cv, seed
+        self.metrics = 1 if sizer.tpot is None else 2
+        self.level = 1.0 - (1.0 - confidence) / self.metrics
+        self.step_time = simulate.cached(sizer.cm.step_time)
+        self.simulations = 0
+
+    def _runs(self, rate: float) -> list[list[simulate.Req]]:
+        """The replications' requests at ``rate``: the same random numbers at every rate."""
+        s = self.sizer
+        if self.trace is None:
+            return [simulate.arrivals(str(s.workload), rate, self.requests, seed=self.seed + i,
+                                      cv=self.cv, max_model_len=s.max_model_len,
+                                      images=s.images)
+                    for i in range(self.replications)]  # fmt: skip
+        cap = s.max_model_len
+        runs = []
+        for i in range(self.replications):
+            # Each window is scaled to the rate on its own: its bursts are kept, and every
+            # replication runs at the same mean rate (so they are alike, as the bound needs).
+            window = self.trace[i * self.requests : (i + 1) * self.requests]
+            scale = trace_rate(window) / rate
+            t0 = window[0].arrival_s
+            runs.append([simulate.Req((r.arrival_s - t0) * scale,
+                                      min(r.prompt, cap - 1) if cap else r.prompt,
+                                      r.output, s.images) for r in window])  # fmt: skip
+        return runs
+
+    def _p99s(self, reqs: list[simulate.Req]) -> tuple[float, float]:
+        kept = reqs[int(len(reqs) * self.warmup) :]
+        ttft = [r.first_token - r.arrival for r in kept if r.first_token is not None]
+        tpot = [(r.finish - r.first_token) / (r.output - 1) for r in kept
+                if r.finish is not None and r.first_token is not None and r.output > 1]  # fmt: skip
+        if len(ttft) < len(kept):
+            return math.inf, math.inf
+        return (simulate._pct(ttft, 99), simulate._pct(tpot, 99) if tpot else 0.0)
+
+    def check(self, lay: disagg.Layout, rate: float) -> Check:
+        """Simulate every replication at ``rate`` and apply the acceptance rule."""
+        s = self.sizer
+        ttfts, tpots, stable = [], [], True
+        for reqs in self._runs(rate):
+            insts, xfer = disagg._instances(s, lay)
+            res = simulate.simulate(self.step_time, insts, reqs, transfer_s=xfer)
+            self.simulations += 1
+            stable &= res.stable
+            a, b = self._p99s(reqs)
+            ttfts.append(a)
+            tpots.append(b)
+        finite = all(math.isfinite(x) for x in ttfts + tpots)
+        t_ucb = ucb(ttfts, self.level) if finite else math.inf
+        p_ucb = None if s.tpot is None else (ucb(tpots, self.level) if finite else math.inf)
+        ok = (stable and t_ucb <= s.ttft
+              and (s.tpot is None or (p_ucb is not None and p_ucb <= s.tpot)))  # fmt: skip
+        return Check(rate, stable, ttfts, tpots, t_ucb, p_ucb, ok)
+
+    def certify(self, lay: disagg.Layout) -> tuple[float, Check | None, float]:
+        """The highest accepted rate, the check there, and the lowest rate tried.
+
+        The search starts at 1.5 times the analytic rate (a P99 target is at least as hard as
+        a mean one) and doubles while that is accepted, or halves until a rate is accepted
+        (down to ``2**-halvings`` of it); then bisects between the accepted rate and the
+        rejected one above it."""
+        hi = 1.5 * lay.requests_per_s
+        lo, at, lowest = 0.0, None, hi
+        c = self.check(lay, hi)
+        if c.accepted:
+            lo, at = hi, c
+            for _ in range(3):
+                c = self.check(lay, 2.0 * lo)
+                if not c.accepted:
+                    hi = 2.0 * lo
+                    break
+                lo, at = 2.0 * lo, c
+            else:
+                return lo, at, lowest
+        else:
+            for _ in range(self.halvings):
+                lowest = hi / 2.0
+                c = self.check(lay, lowest)
+                if c.accepted:
+                    lo, at = lowest, c
+                    break
+                hi = lowest
+            else:
+                return 0.0, None, lowest
+        for _ in range(self.iterations):
+            mid = (lo + hi) / 2
+            c = self.check(lay, mid)
+            if c.accepted:
+                lo, at = mid, c
+            else:
+                hi = mid
+        return lo, at, lowest
+
+    def run(self) -> dict[str, Any]:
+        s = self.sizer
+        colo, dis = s.layouts()
+        screened = (sorted(colo, key=lambda x: -x.requests_per_s)[: self.candidates]
+                    + sorted(dis, key=lambda x: -x.requests_per_s)[: self.candidates])  # fmt: skip
+        found = []
+        for lay in screened:
+            rate, at, lowest = self.certify(lay)
+            found.append(Candidate(lay.kind, lay.requests_per_s, rate, at, lay, lowest))
+        best = {k: max((c for c in found if c.kind == k), key=lambda c: c.certified_rate,
+                       default=None) for k in ("colocated", "disaggregated")}  # fmt: skip
+        rc = best["colocated"].certified_rate if best["colocated"] else 0.0
+        rd = best["disaggregated"].certified_rate if best["disaggregated"] else 0.0
+        verdict = disagg._verdict(rc, rd)
+        out = {
+            "schema": "pd-tail-v1",
+            "targets": {"p99_ttft_s": s.ttft, "p99_tpot_s": s.tpot},
+            "confidence": self.confidence,
+            "per_metric_level": self.level,
+            "method": {
+                "replications": self.replications, "requests": self.requests,
+                "warmup": self.warmup, "iterations": self.iterations,
+                "candidates_per_kind": self.candidates,
+                "arrivals": ("trace" if self.trace is not None
+                             else f"workload, gamma cv {self.cv:g}"),
+                "seed": self.seed, "simulations": self.simulations,
+                "covers": "simulated P99 sampling noise under Lamport's model, not the model's "
+                          "error against hardware",
+            },
+            "candidates": [_candidate(c) for c in found],
+            "colocated": None if best["colocated"] is None else _candidate(best["colocated"]),
+            "disaggregated": (None if best["disaggregated"] is None
+                              else _candidate(best["disaggregated"])),
+            "ratio": None if rc == 0 else rd / rc,
+            "verdict": verdict,
+        }  # fmt: skip
+        if s.engines:
+            if verdict == "disaggregate" and best["disaggregated"] is not None:
+                out.update(s.pool_launches(best["disaggregated"].layout))
+            elif rc > 0 and best["colocated"] is not None:
+                out.update(s.colocated_launches(best["colocated"].layout))
+        return out
+
+
+def _candidate(c: Candidate) -> dict[str, Any]:
+    return {"kind": c.kind, "analytic_requests_per_s": c.analytic_rate,
+            "certified_requests_per_s": c.certified_rate,
+            "check": None if c.check is None else asdict(c.check),
+            "lowest_requests_per_s_tried": c.lowest_rate_tried,
+            "layout": asdict(c.layout)}  # fmt: skip
+
+
+def report(r: dict[str, Any]) -> str:
+    """Plain-text summary of :meth:`TailPlanner.run`."""
+    t = r["targets"]
+    tpot = "" if t["p99_tpot_s"] is None else f", P99 TPOT <= {t['p99_tpot_s'] * 1e3:.1f} ms"
+    m = r["method"]
+    lines = [
+        f"P99 targets: TTFT <= {t['p99_ttft_s'] * 1e3:.0f} ms{tpot}; a rate is accepted when "
+        f"every run is stable and the {r['confidence']:.0%} upper confidence bound of each P99 "
+        f"meets its target ({m['replications']} replications x {m['requests']} requests, "
+        f"{m['warmup']:.0%} warm-up dropped, arrivals: {m['arrivals']}; {m['simulations']} "
+        "simulations)",
+    ]
+    for c in r["candidates"]:
+        lay = c["layout"]
+        shape = ", ".join(f"{n} x {lay['pools'][k]['devices']} dev ({k})"
+                          for k, n in lay["instances"].items())  # fmt: skip
+        ch = c["check"]
+        if ch is None:
+            tail = f"not accepted down to {c['lowest_requests_per_s_tried']:.3g} req/s"
+        else:
+            p = "" if ch["tpot_ucb_s"] is None else f", P99 TPOT <= {ch['tpot_ucb_s'] * 1e3:.2f} ms"
+            tail = (
+                f"P99 TTFT <= {ch['ttft_ucb_s'] * 1e3:.0f} ms{p} at "
+                f"{c['certified_requests_per_s']:.2f} req/s"
+            )
+        lines.append(f"  {c['kind']:<13s} {shape}: analytic {c['analytic_requests_per_s']:.2f} "
+                     f"req/s (mean targets) -> certified {c['certified_requests_per_s']:.2f} "
+                     f"req/s; {tail}")  # fmt: skip
+    lines.append(
+        f"verdict: {r['verdict']}"
+        + ("" if r["ratio"] is None else f" (certified ratio {r['ratio']:.2f})")
+    )
+    lines.append("  covers sampling noise in the simulated P99s under Lamport's model, not the "
+                 "model's error against hardware")  # fmt: skip
+    return "\n".join(lines)

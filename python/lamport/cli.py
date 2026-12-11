@@ -23,6 +23,7 @@ from lamport import (
     report,
     serve,
     sizing,
+    tail,
     vendor,
 )
 from lamport.hal.api import HalError
@@ -849,6 +850,23 @@ def _bench_dispatch(args: argparse.Namespace) -> int:
     return _bench(args)
 
 
+def _pd_tail(args: argparse.Namespace, sizer: disagg.Sizer) -> dict[str, Any]:
+    if args.simulate:
+        raise ValueError("--tail simulates already; drop --simulate")
+    return tail.TailPlanner(
+        sizer, confidence=args.confidence, replications=args.replications,
+        requests=args.requests, warmup=args.warmup, iterations=args.iterations,
+        candidates=args.candidates, cv=args.cv, seed=args.seed,
+        trace=None if args.trace is None else tail.load_trace(args.trace),
+    ).run()  # fmt: skip
+
+
+def _pd_mean(args: argparse.Namespace, sizer: disagg.Sizer) -> dict[str, Any]:
+    if args.trace is not None:
+        raise ValueError("--trace goes with --tail")
+    return sizer.run()
+
+
 def _pd(args: argparse.Namespace) -> int:
     formats: dict[str, Any] = {"weight_format": args.weights, "kv_format": args.kv}
     if args.experts:
@@ -866,11 +884,11 @@ def _pd(args: argparse.Namespace) -> int:
             max_model_len=args.max_model_len, engines=args.engine or (),
             simulate_requests=args.simulate,
         )  # fmt: skip
-        result = sizer.run()
+        result = _pd_tail(args, sizer) if args.tail else _pd_mean(args, sizer)
     except (ValueError, bench.BenchError, OSError) as e:
         print(f"lamport pd: {e}", file=sys.stderr)
         return 2
-    print(disagg.report(result))
+    print(tail.report(result) if args.tail else disagg.report(result))
     if args.output:
         _write_json(args.output, result)
         print(f"wrote {args.output}")
@@ -895,8 +913,14 @@ def _add_pd_parser(sub: Any) -> None:
     p.add_argument("--model", required=True, help="HF config.json or its directory")
     p.add_argument("--machine", required=True, help="machine file")
     p.add_argument("--workload", required=True, help="workload-v1 file")
-    p.add_argument("--ttft-target-ms", type=float, help="mean TTFT target (or in the workload)")
-    p.add_argument("--tpot-target-ms", type=float, help="TPOT target (or in the workload)")
+    p.add_argument(
+        "--ttft-target-ms",
+        type=float,
+        help="mean TTFT target, P99 with --tail (or in the workload)",
+    )
+    p.add_argument(
+        "--tpot-target-ms", type=float, help="TPOT target, P99 with --tail (or in the workload)"
+    )
     p.add_argument("--weights", default="bf16")
     p.add_argument("--experts", help="routed-expert weight format if different")
     p.add_argument(
@@ -925,6 +949,28 @@ def _add_pd_parser(sub: Any) -> None:
         choices=["vllm", "sglang"],
         help="write launch settings for the recommended layout: <output>.<pool>.<engine>.json",
     )
+    t = p.add_argument_group(
+        "P99 targets (--tail)",
+        "the TTFT and TPOT targets become P99 targets, and a layout's rate is accepted only "
+        "when simulated replications put the upper confidence bound of each P99 within it",
+    )
+    t.add_argument("--tail", action="store_true", help="plan to P99 targets, with confidence")
+    t.add_argument("--confidence", type=float, default=0.95, help="for --tail (default 0.95)")
+    t.add_argument("--replications", type=int, default=8, help="independent runs per rate")
+    t.add_argument("--requests", type=int, default=1000, help="requests per run")
+    t.add_argument("--warmup", type=float, default=0.1, help="share of each run dropped")
+    t.add_argument("--iterations", type=int, default=6, help="bisection steps on the rate")
+    t.add_argument("--candidates", type=int, default=2,
+                   help="best analytic layouts of each kind to check")  # fmt: skip
+    t.add_argument(
+        "--cv",
+        type=float,
+        default=1.0,
+        help="inter-arrival coefficient of variation (1: Poisson, >1: burstier)",
+    )
+    t.add_argument("--seed", type=int, default=0)
+    t.add_argument("--trace", help="timestamped trace replayed instead of the workload's "
+                   "lengths and arrivals (BurstGPT or Azure CSV, Mooncake JSONL)")  # fmt: skip
     p.add_argument("-o", "--output", help="write the result as JSON")
     p.set_defaults(func=_pd)
 

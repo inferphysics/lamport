@@ -1,0 +1,85 @@
+# Planning to P99 targets
+
+`lamport pd --tail` treats the TTFT and TPOT targets as **P99 targets**. It accepts a layout at a request rate only on simulated evidence that both P99s meet them, with a stated confidence.
+
+`lamport pd` alone plans to mean targets with an analytic queue (M/G/1 on prefill). Means hide the tail. In the example below:
+- A colocated layout meets an 8 ms mean TPOT at 126 req/s, but its P99 TPOT misses 8 ms above 15 req/s: prefill chunks interleave with decodes.
+- Planning to the mean would pick that layout at roughly 8× the rate its tail allows.
+
+## Method
+
+1. **Screen.**
+   - The analytic sizer finds every colocated and disaggregated layout on the machine.
+   - The best `--candidates` of each kind (by analytic rate) go on.
+   - The screen ranks and brackets; it never accepts.
+2. **Replications.** At a rate, `--replications` independent runs of `--requests` requests each.
+   - **Workload file:** seeded lengths, with Poisson arrivals, or gamma with coefficient of variation `--cv`.
+   - **`--trace`:** consecutive windows of a timestamped trace, each scaled in time to the rate. This keeps its bursts and sets its mean rate.
+   - The first `--warmup` share of each run is dropped.
+   - Each run yields one P99 TTFT and one P99 TPOT. TPOT is per request: the time from the first token to the last, divided by the output tokens after the first, as engines' benchmarks report it.
+3. **Acceptance.** A rate is accepted when:
+   - every run is stable;
+   - the one-sided upper confidence bound of the runs' P99 TTFT and P99 TPOT meets each target. The bound is Student t over the replications, at level `1 − (1 − confidence)/2` per metric (Bonferroni).
+4. **Rate search.**
+   - Start at 1.5× the analytic rate: a P99 target is at least as hard as a mean target.
+   - Double while accepted, or halve until accepted (at most 12 halvings).
+   - Then bisect `--iterations` times.
+   - Every rate uses the same random numbers, with arrival times scaled by the rate, so rates are compared on the same requests.
+   - Prefill and decode pools are judged together in one simulation, not phase by phase.
+5. **Verdict.** Disaggregate when the best certified disaggregated rate beats the best certified colocated rate by more than the tie band (10%). With `--engine`, the launch files are for that layout.
+
+Traces load from:
+- BurstGPT CSV (`Timestamp, Request tokens, Response tokens`);
+- Azure LLM inference CSV (`TIMESTAMP, ContextTokens, GeneratedTokens`);
+- Mooncake JSON lines (`timestamp` in ms, `input_length`, `output_length`);
+- generic JSON lines or CSV (`arrival_s, prompt_tokens, output_tokens`).
+
+Requests with no prompt are dropped. Prompts are capped at `--max-model-len`. Lamport ships no traces; `experiments/fit_workloads.py` names the pinned public sources.
+
+## What the confidence covers
+
+It covers **sampling noise in the simulated P99s**, under Lamport's cost model and simulator. It does not cover:
+- the model's error against real hardware ([accuracy statement](../accuracy.md));
+- the simulator's approximations ([simulate.py](../../python/lamport/simulate.py) lists them);
+- whether the traffic will look like the arrivals used.
+
+Bisection assumes that a layout meeting its targets at one rate meets them at every lower rate.
+
+## Example: Poisson against a real trace
+
+Setup:
+- Llama-3.1-8B on 8× H100 (`machines/h100x8-nvlink.yaml`), lengths from `workloads/azure-code-2023.yaml`, prompts capped at 8,192 tokens.
+- Targets: P99 TTFT ≤ 300 ms, P99 TPOT ≤ 8 ms.
+- Search: 8 replications × 1,000 requests, 95% confidence, two candidates of each kind.
+
+Certified rates, in requests per second:
+
+| Layout | Analytic (mean targets) | Poisson arrivals | Azure code trace (2023), replayed |
+|---|---|---|---|
+| Colocated, 4 × 2 GPUs | 126 | 14.6 | 1.15 |
+| Colocated, 2 × 4 GPUs | 118 | 14.0 | 0.74 |
+| Disaggregated, 7 × 1 prefill + 1 × 1 decode | 141 | **132** | **11.4** |
+| Disaggregated, 6 × 1 prefill + 1 × 2 decode | 135 | 128 | 9.7 |
+
+What the table shows:
+- **Tails decide the layout.** Colocated layouts lose about 88% of their mean-target rate to the P99 TPOT target, while disaggregated pools keep about 94%. The mean-based verdict already favoured disaggregation, but it put the two within 12% of each other. At P99 the gap is about 9×.
+- **Real arrivals cut capacity about 12×.** Inter-arrival gaps in the Azure code trace have a coefficient of variation of 11–19, against 1 for Poisson. At the same mean rate, its bursts push P99 TTFT far past the target. Planning to Poisson arrivals, as simulators commonly do, would overstate this deployment's P99 capacity about twelvefold.
+- **A burstiness number is not a trace.** Gamma arrivals with CV 10 certify no layout, even at 0.05 req/s. Such a process puts most of a run's requests within a few clumps whatever the mean rate. Replay the trace when you have one.
+- **The joint check can re-rank layouts.** In a smaller run (6 replications × 600 requests), the analytic favourite certified 106 req/s and the second 120 req/s. Close candidates can swap order, so check more than one.
+
+Reproduce, with the trace in `data/traces/`:
+
+```
+uv run lamport pd --model models/llama-3.1-8b --machine machines/h100x8-nvlink.yaml \
+  --workload workloads/azure-code-2023.yaml --ttft-target-ms 300 --tpot-target-ms 8 \
+  --max-model-len 8192 --tail --trace data/traces/AzureLLMInferenceTrace_code.csv
+```
+
+This took about four minutes on a laptop, at 432 simulations.
+
+## Limits
+
+- **The candidates come from a mean-target screen.** A layout the screen ranks low is not checked, so increase `--candidates` when the leaders are close. The certified answer is exact over the candidates checked, not over every layout.
+- **Engine settings are fixed:** the colocated token budget (`--budget`) and the prefill chunk (`--chunk`). A smaller budget may rescue colocated tails (Sarathi-Serve's argument), but it isn't searched yet.
+- **Stability is a heuristic:** every request must complete, and late TTFTs must not be far above early ones. A burst at the end of a trace window can trip it.
+- **The replications must be alike.** Trace windows are scaled to the same mean rate, but they still differ in their bursts. The bound treats them as draws from one process.

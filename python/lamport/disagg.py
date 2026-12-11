@@ -351,8 +351,8 @@ class Sizer:
                 )
         return best
 
-    def run(self) -> dict[str, Any]:
-        """Best colocated and best disaggregated layouts, and the verdict."""
+    def layouts(self) -> tuple[list[Layout], list[Layout]]:
+        """Every colocated and every disaggregated layout that meets the (mean) targets."""
         sizes = self.sizes()
         colo = [x for d in sizes if (x := self.colocated(d)) is not None]
         dis = [
@@ -362,6 +362,11 @@ class Sizer:
             if p + d <= self.n
             if (x := self.disaggregated(p, d)) is not None
         ]
+        return colo, dis
+
+    def run(self) -> dict[str, Any]:
+        """Best colocated and best disaggregated layouts, and the verdict."""
+        colo, dis = self.layouts()
         best_c = max(colo, key=lambda x: x.requests_per_s, default=None)
         best_d = max(dis, key=lambda x: x.requests_per_s, default=None)
         rc = best_c.requests_per_s if best_c else 0.0

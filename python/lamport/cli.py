@@ -305,45 +305,25 @@ def _size_checked(args: argparse.Namespace) -> int:
     return 0
 
 
-def _size_inverse(args: argparse.Namespace) -> int:
-    """``lamport size --tpot-target-ms T --prices FILE --vary ...``: the cheapest machine."""
-    if args.tpot_target_ms is None or args.prices is None:
-        raise ValueError("give --tpot-target-ms and --prices together")
+def _parse_grid(varies: list[str]) -> tuple[dict[str, list[float]], dict[str, dict[float, str]]]:
+    """``PARAM=V1,V2`` options as grid values and their labels as typed."""
     grid: dict[str, list[float]] = {}
     labels: dict[str, dict[float, str]] = {}
-    for v in args.vary:
+    for v in varies:
         param, _, raw = v.partition("=")
         if param in grid:
             raise ValueError(f"{param} is varied twice")
         texts = [t.strip() for t in raw.split(",") if t.strip()]
         grid[param] = [sizing.parse_value(param, t) for t in texts]
         labels[param] = dict(zip(grid[param], texts, strict=True))
-    targets = [float(t) / 1e3 for t in args.tpot_target_ms.split(",")]
-    prices = sizing.load_prices(args.prices)
-    r = sizing.cheapest(
-        args.model,
-        args.machine,
-        grid,
-        prices,
-        targets,
-        concurrency=args.concurrency,
-        context=args.context,
-        weight_format=args.weights,
-        expert_format=args.experts,
-        state_format=args.state,
-        lora=_lora(args),
-        kv_format=args.kv,
-        compute_format=args.compute,
-        groups=[int(g) for g in args.groups.split(",")],
-        mode=args.mode,
-        ttft_target_s=None if args.ttft_target_ms is None else args.ttft_target_ms / 1e3,
-        prompt_tokens=args.prompt,
-        workers=args.jobs,
-        calibration=args.calibration,
-    )
+    return grid, labels
+
+
+def _print_inverse(r: sizing.InverseResult, labels: dict[str, dict[float, str]],
+                   prices_path: str) -> None:  # fmt: skip
     print(
         f"cheapest machine on a grid of {r.grid_size} ({r.evaluated} planned), "
-        f"cost in {r.currency} from {args.prices}:"
+        f"cost in {r.currency} from {prices_path}:"
     )
     if r.calibration_sha256 is not None:
         print(f"calibrated model (calibration sha256 {r.calibration_sha256[:12]}; prices on "
@@ -381,13 +361,69 @@ def _size_inverse(args: argparse.Namespace) -> int:
                f"+{st.cost_delta:,.2f}" for st in c.steps if st.direction == "up"]  # fmt: skip
         if ups:
             print("  one step up: " + "; ".join(ups))
+
+
+def _size_inverse(args: argparse.Namespace) -> int:
+    """``lamport size --tpot-target-ms T --prices FILE --vary ...``: the cheapest machine."""
+    if args.tpot_target_ms is None or args.prices is None:
+        raise ValueError("give --tpot-target-ms and --prices together")
+    grid, labels = _parse_grid(args.vary)
+    targets = [float(t) / 1e3 for t in args.tpot_target_ms.split(",")]
+    prices = sizing.load_prices(args.prices)
+    if args.bracket and args.calibration is None:
+        raise ValueError("--bracket needs --calibration")
+    kw: dict[str, Any] = dict(
+        concurrency=args.concurrency,
+        context=args.context,
+        weight_format=args.weights,
+        expert_format=args.experts,
+        state_format=args.state,
+        lora=_lora(args),
+        kv_format=args.kv,
+        compute_format=args.compute,
+        groups=[int(g) for g in args.groups.split(",")],
+        mode=args.mode,
+        ttft_target_s=None if args.ttft_target_ms is None else args.ttft_target_ms / 1e3,
+        prompt_tokens=args.prompt,
+        workers=args.jobs,
+        calibration=args.calibration,
+    )
+    r = sizing.cheapest(args.model, args.machine, grid, prices, targets, **kw)
+    bracket = {}
+    if args.bracket:
+        for bound in ("pessimistic", "optimistic"):
+            bracket[bound] = sizing.cheapest(args.model, args.machine, grid, prices, targets,
+                                             calibration_bound=bound, **kw)  # fmt: skip
+    _print_inverse(r, labels, args.prices)
+    if bracket:
+        _print_bracket(r, bracket, labels)
     for w in r.warnings:
         print(f"  ! {w}", file=sys.stderr)
     if args.output:
         out = dataclasses.asdict(r) | {"prices_sha256": prices.sha256}
+        if bracket:
+            out["bracket"] = {k: dataclasses.asdict(v) for k, v in bracket.items()}
         Path(args.output).write_text(json.dumps(out, indent=2), encoding="utf-8")
         print(f"wrote {args.output}")
     return 0
+
+
+def _print_bracket(r: sizing.InverseResult, bracket: dict[str, sizing.InverseResult],
+                   labels: dict[str, dict[float, str]]) -> None:  # fmt: skip
+    """Per target: the answer at the calibration's estimate and at both ends of its intervals."""
+    print("calibration bracket (every fitted value at the slow or fast end of its 95% interval):")
+
+    def show(c: sizing.Cheapest) -> str:
+        if c.best is None:
+            return "none on the grid"
+        return ", ".join(labels[p][v] for p, v in zip(r.params, c.best.values, strict=True))
+
+    for i, c in enumerate(r.results):
+        lo, hi = bracket["pessimistic"].results[i], bracket["optimistic"].results[i]
+        same = {show(lo), show(c), show(hi)}
+        verdict = "holds" if len(same) == 1 else "depends on the calibration"
+        print(f"  TPOT <= {c.tpot_target_s * 1e3:.3f} ms: pessimistic [{show(lo)}], "
+              f"estimate [{show(c)}], optimistic [{show(hi)}]: {verdict}")  # fmt: skip
 
 
 def _report(args: argparse.Namespace) -> int:
@@ -926,6 +962,12 @@ def _add_size_parser(sub: Any) -> None:
     p.add_argument(
         "--calibration",
         help="<name>.calib.yaml from 'lamport calibrate fit': size on the calibrated model",
+    )
+    p.add_argument(
+        "--bracket",
+        action="store_true",
+        help="with --calibration: also size at the pessimistic and optimistic ends of every "
+        "fitted value's 95%% interval",
     )
     p.add_argument("--concurrency", type=int, required=True)
     p.add_argument("--context", type=float, required=True)

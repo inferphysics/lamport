@@ -70,6 +70,8 @@ Several targets together trace the cost/TPOT frontier.
 - **Efficiencies, link latencies and overheads** are applied as measured, as `lamport plan --calibration` does.
 - **Prices** apply to the nominal figures: what you would build or buy.
 
+**`--bracket`** also runs the search with every fitted value at the end of its 95% interval that makes the machine slowest (lower bandwidths and efficiencies, higher latencies and overheads), and again at the fastest end. TPOT is monotone in each value, so the two runs bracket the answer: when the pessimistic, estimated and optimistic runs pick the same machine, the answer holds within the calibration's uncertainty. When they differ, more measurements are needed before choosing. A value fitted without an interval stays at its estimate in both runs.
+
 At the unvaried machine this matches `lamport plan --calibration` exactly (`tests/python/test_sizing.py`). Carrying a measured fraction over to a different design is an assumption, and the report says which calibration was used.
 
 ### Price files (`prices-v1`)

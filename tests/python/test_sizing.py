@@ -238,14 +238,17 @@ HOST = ROOT / "machines" / "h100-host.yaml"
 LLAMA8 = ROOT / "models" / "llama-3.1-8b"
 
 
-def _h100_calibration(tmp_path: Path) -> Path:
-    """HBM measured at 2.5 TB/s (datasheet 3.35) and decode efficiency 0.6."""
+def _h100_calibration(tmp_path: Path, noise: float = 0.0) -> Path:
+    """HBM measured at 2.5 TB/s (datasheet 3.35) and decode efficiency 0.6; ``noise`` spreads
+    the bandwidth measurements so the fit has a real interval."""
     import yaml  # noqa: PLC0415
 
     kit = tmp_path / "kit.yaml"
     assert main(["calibrate", "kit", str(HOST), "-o", str(kit)]) == 0
     m = yaml.safe_load(kit.read_text(encoding="utf-8"))
-    m["bandwidth"] = [{"tier": "hbm", "bytes": b, "seconds": b / 2.5e12} for b in (1e9, 4e9, 8e9)]
+    spread = (1 - noise, 1 + noise, 1 - noise / 2, 1 + noise / 2)
+    m["bandwidth"] = [{"tier": "hbm", "bytes": b, "seconds": b / 2.5e12 * f}
+                      for b, f in zip((1e9, 2e9, 4e9, 8e9), spread, strict=True)]  # fmt: skip
     m["layers"] = [{"kind": "decode", "flops": f, "peak_flops_per_s": 989.5e12,
                     "seconds": 6e-6 + f / (989.5e12 * 0.6)}
                    for f in (1e11, 1e12, 4e12)]  # fmt: skip
@@ -309,3 +312,44 @@ def test_calibrated_inverse_sizing_is_never_cheaper_when_slower(tmp_path: Path) 
     a, b = plain.results[0].best, cal.results[0].best
     assert a is not None and b is not None and b.cost > a.cost  # 75% of nominal needs more
     assert b.tpot_s is not None and b.tpot_s <= 0.006
+
+
+HBM_GRID = "2TB/s,3TB/s,3.35TB/s,4TB/s,5TB/s,8TB/s"
+
+
+def test_calibration_bracket_orders_the_answers(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Pessimistic interval ends can only make the cheapest machine dearer, optimistic cheaper."""
+    calib = _h100_calibration(tmp_path, noise=0.08)
+    m = machine.load(HOST).data
+    lo = sizing.load_calibration(calib, m, "pessimistic").tier_ratio["hbm"]
+    mid = sizing.load_calibration(calib, m).tier_ratio["hbm"]
+    hi = sizing.load_calibration(calib, m, "optimistic").tier_ratio["hbm"]
+    assert lo < mid < hi
+    prices = tmp_path / "p.yaml"
+    src = "{ref: test, confidence: assumed}"
+    prices.write_text(f"schema: prices-v1\ncurrency: x\nper_device: {{price: 100, source: {src}}}\n"
+                      f"prices:\n  tier.hbm.read_bytes_per_s: {{price: 10, per: 1TB/s, "
+                      f"source: {src}}}\n", encoding="utf-8")  # fmt: skip
+    book = sizing.load_prices(prices)
+    grid = {"tier.hbm.read_bytes_per_s": [2e12, 3e12, 3.35e12, 4e12, 5e12, 8e12]}
+    kw = {"concurrency": 4, "context": 1024.0, "workers": 1, "calibration": calib}
+    targets = [0.0065, 0.0055]
+    res = {b: sizing.cheapest(LLAMA8, HOST, grid, book, targets, calibration_bound=b, **kw)  # type: ignore[arg-type]
+           for b in ("pessimistic", "value", "optimistic")}  # fmt: skip
+    for i in range(len(targets)):
+        costs = [res[b].results[i].best for b in ("pessimistic", "value", "optimistic")]
+        assert all(c is not None for c in costs)
+        p_, v_, o_ = (c.cost for c in costs if c is not None)
+        assert p_ >= v_ >= o_
+    assert main(["size", "--model", str(LLAMA8), "--machine", str(HOST), "--prices", str(prices),
+                 "--tpot-target-ms", "6.5", "--concurrency", "4", "--context", "1024",
+                 "--calibration", str(calib), "--bracket",
+                 "--vary", "tier.hbm.read_bytes_per_s=" + HBM_GRID]) == 0  # fmt: skip
+    out = capsys.readouterr().out
+    assert "calibration bracket" in out and "pessimistic [" in out
+    assert main(["size", "--model", str(LLAMA8), "--machine", str(HOST), "--prices", str(prices),
+                 "--tpot-target-ms", "6.5", "--concurrency", "4", "--context", "1024", "--bracket",
+                 "--vary", "tier.hbm.read_bytes_per_s=2TB/s,3TB/s"]) == 2  # fmt: skip
+    assert "needs --calibration" in capsys.readouterr().err

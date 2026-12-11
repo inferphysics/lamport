@@ -139,7 +139,7 @@ The kit asks for:
 - full decode steps at three to five batch sizes;
 - point-to-point transfers per topology level.
 
-`fit` estimates bandwidths, efficiencies, per-layer and per-step overheads, and link latency and bandwidth, each with a 95% interval. Plans made with `--calibration` record the calibration's hash. `lamport size --calibration` sizes on the calibrated model: measured bandwidths carry over to what-if machines as a fraction of nominal, and prices stay on the nominal figures ([sizing.md](design/sizing.md)). Keep all of these files private, like the machine file.
+`fit` estimates bandwidths, efficiencies, per-layer and per-step overheads, and link latency and bandwidth, each with a 95% interval. Plans made with `--calibration` record the calibration's hash. `lamport size --calibration` sizes on the calibrated model: measured bandwidths carry over to what-if machines as a fraction of nominal, and prices stay on the nominal figures. `--bracket` repeats the search at both ends of the calibration's 95% intervals, which shows whether the answer depends on measurement uncertainty ([sizing.md](design/sizing.md)). Keep all of these files private, like the machine file.
 
 ## 5. Optional: the HAL interface
 

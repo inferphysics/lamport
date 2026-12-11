@@ -29,7 +29,7 @@ from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from lamport import _core, machine
 
@@ -228,28 +228,51 @@ def _tier_nominal_bw(m: dict[str, Any], tier: dict[str, Any]) -> float:
     )
 
 
-def load_calibration(path: str | Path, m: dict[str, Any]) -> SizingCalibration:
-    """Read a calibration for the normalized machine ``m`` (refused if it's for another)."""
+Bound = Literal["value", "pessimistic", "optimistic"]
+
+
+def _pick(f: dict[str, Any], bound: Bound, higher_is_faster: bool) -> float:
+    """The estimate, or the end of its 95% interval that makes the machine slowest
+    (pessimistic) or fastest (optimistic); the estimate where no interval was determined."""
+    v = float(f["value"])
+    if bound == "value":
+        return v
+    lo, hi = f.get("lo"), f.get("hi")
+    slow, fast = (lo, hi) if higher_is_faster else (hi, lo)
+    end = slow if bound == "pessimistic" else fast
+    return v if end is None else float(end)
+
+
+def load_calibration(
+    path: str | Path, m: dict[str, Any], bound: Bound = "value"
+) -> SizingCalibration:
+    """Read a calibration for the normalized machine ``m`` (refused if it's for another).
+
+    ``bound`` takes every fitted value at its estimate, or at the end of its 95% interval that
+    makes the machine slowest (``pessimistic``: low bandwidths and efficiencies, high latencies
+    and overheads) or fastest (``optimistic``). TPOT is monotone in each, so the two bounds
+    bracket the answer within the calibration's intervals."""
     text, sha = _core.load_calibration(str(path))
     c = json.loads(text)
     if c["machine"] != m["name"]:
         raise ValueError(f"calibration is for {c['machine']!r}, machine is {m['name']!r}")
     tier_ratio = {}
     for name, f in c.get("tier_read_bytes_per_s", {}).items():
-        tier_ratio[name] = float(f["value"]) / _tier_nominal_bw(m, _tier(m, name))
+        tier_ratio[name] = _pick(f, bound, True) / _tier_nominal_bw(m, _tier(m, name))
     level_ratio, hop = {}, {}
     for name, f in c.get("alpha_s", {}).items():
-        hop[name] = max(0.0, float(f["value"])) * 1e9
+        hop[name] = max(0.0, _pick(f, bound, False)) * 1e9
         b = c.get("beta_bytes_per_s", {}).get(name)
         if b is not None:
-            level_ratio[name] = float(b["value"]) / float(_level(m, name)["bytes_per_s"])
-    eff = {k: min(1.0, max(1e-6, float(f["value"]))) for k, f in c.get("efficiency", {}).items()}
+            level_ratio[name] = _pick(b, bound, True) / float(_level(m, name)["bytes_per_s"])
+    eff = {k: min(1.0, max(1e-6, _pick(f, bound, True)))
+           for k, f in c.get("efficiency", {}).items()}  # fmt: skip
     calib: dict[str, float] = {}
     if c.get("overhead_layer_s"):
-        calib["overhead_layer_s"] = max(0.0, float(c["overhead_layer_s"]["value"]))
+        calib["overhead_layer_s"] = max(0.0, _pick(c["overhead_layer_s"], bound, False))
     if c.get("c0_s") and c.get("c1_s"):
-        calib["c0_s"] = max(0.0, float(c["c0_s"]["value"]))
-        calib["c1_s"] = max(0.0, float(c["c1_s"]["value"]))
+        calib["c0_s"] = max(0.0, _pick(c["c0_s"], bound, False))
+        calib["c1_s"] = max(0.0, _pick(c["c1_s"], bound, False))
     return SizingCalibration(tier_ratio, level_ratio, hop, eff, json.dumps(calib), sha)
 
 
@@ -580,6 +603,7 @@ def cheapest(
     prompt_tokens: int | None = None,
     workers: int | None = None,
     calibration: str | Path | None = None,
+    calibration_bound: Bound = "value",
 ) -> InverseResult:
     """The cheapest machine on ``grid`` (every combination of the given values) whose best plan
     meets each TPOT target, exactly. With ``ttft_target_s``, the plan must also bring one
@@ -595,6 +619,8 @@ def cheapest(
 
     ``calibration`` (a ``lamport calibrate fit`` file for this machine) plans every machine on the
     calibrated model (:class:`SizingCalibration`); prices stay on the nominal figures.
+    ``calibration_bound`` uses the pessimistic or optimistic ends of its 95% intervals
+    (:func:`load_calibration`).
 
     ``workers`` machines are planned at a time (default: up to 8, one per CPU); the answer is
     the same for any number, and more workers may plan a few more machines."""
@@ -611,7 +637,8 @@ def cheapest(
     if workers is None:
         workers = min(8, os.cpu_count() or 1)
     base_machine = machine.load(machine_path).data
-    cal = None if calibration is None else load_calibration(calibration, base_machine)
+    cal = (None if calibration is None
+           else load_calibration(calibration, base_machine, calibration_bound))  # fmt: skip
     inv = _Inverse(config, base_machine, grid, prices, plan_json=plan_json,
                    state_json=state, groups=groups, mode=mode, ttft=ttft,
                    workers=workers, calibration=cal)  # fmt: skip

@@ -26,7 +26,7 @@ Lamport never compiles and never changes model math.
 
 ## Quickstart
 
-**Install a prebuilt wheel** from the [latest release](https://github.com/inferphysics/lamport/releases/latest) (Linux x86_64 and aarch64, macOS on Apple silicon, Windows x64; Python ≥ 3.10), and clone the repository for the model, machine and workload files the examples use:
+**Install a prebuilt wheel** from the [latest release](https://github.com/inferphysics/lamport/releases/latest) (Linux x86_64 and aarch64, Windows x64; Python ≥ 3.10. The v0.3.0 macOS wheel is still pending GitHub runner capacity, so build from source on macOS for now), and clone the repository for the model, machine and workload files the examples use:
 
 ```sh
 pip install https://github.com/inferphysics/lamport/releases/download/v0.3.0/lamport-0.3.0-cp310-abi3-manylinux_2_28_x86_64.whl

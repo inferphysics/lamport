@@ -316,3 +316,144 @@ def test_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     ]:  # fmt: skip
         assert main([*base, *extra]) == 2
         assert msg in capsys.readouterr().err
+
+
+def test_fast_side_bound_mirrors_the_slow_side(tmp_path: Path) -> None:
+    """At joint confidence 0.9 with four intervals, the fast side is the optimistic end of each
+    95% interval (up to the t table's rounding); efficiencies never exceed 1."""
+    calib = _h100_calibration(tmp_path, noise=0.08)
+    m = machine.load(HOST).data
+    fast, _ = sizing.load_confidence(calib, m, 0.9, "fast")
+    opt = sizing.load_calibration(calib, m, "optimistic")
+    est = sizing.load_calibration(calib, m)
+    assert fast.tier_ratio["hbm"] == pytest.approx(opt.tier_ratio["hbm"], rel=1e-4)
+    assert fast.tier_ratio["hbm"] >= opt.tier_ratio["hbm"] > est.tier_ratio["hbm"]
+    assert all(0 < e <= 1 for e in fast.efficiency.values())
+
+
+@pytest.mark.parametrize("noise", [0.08, 0.01])
+def test_certificate_matches_brute_force(tmp_path: Path, noise: float) -> None:
+    """``lower`` is the brute-force cheapest machine meeting the target at the fast-side bound,
+    so every cheaper machine misses there; the answer is certified exactly when that equals the
+    robust cost. Wide intervals leave every target uncertified, narrow ones certify them."""
+    calib = _h100_calibration(tmp_path, noise=noise)
+    prices = _hbm_prices(tmp_path)
+    targets = [0.0075, 0.0065, 0.0055, 0.004, 1e-4]
+    r = sizing.cheapest_with_confidence(LLAMA8, HOST, H100_GRID, prices, targets,
+                                        calibration=calib, confidence=0.95, **H100_KW)  # fmt: skip
+    assert r.warnings == [] and r.joint == pytest.approx(0.9)
+    fast, _ = sizing.load_confidence(calib, machine.load(HOST).data, 0.95, "fast")
+    rows = _h100_all(fast, prices)
+    for a in r.answers:
+        want = min((c for c, tp, _ in rows if tp <= a.tpot_target_s), default=None)
+        assert (a.lower is None) == (want is None)
+        if a.lower is None:
+            assert a.robust is None and not a.certified  # a certificate of infeasibility
+            continue
+        assert a.lower.cost == pytest.approx(want)
+        assert all(tp > a.tpot_target_s for c, tp, _ in rows if c < a.lower.cost)
+        assert a.robust is not None and a.robust.cost >= a.lower.cost
+        assert a.certified == (a.robust.cost == pytest.approx(a.lower.cost))
+    reached = [a for a in r.answers if a.robust is not None]
+    assert len(reached) == 4
+    certified = [a.certified for a in reached]
+    assert all(certified) if noise == 0.01 else not any(certified)
+
+
+def _floor_checks(inv_plan: Any, f: sizing.Floor, at: Any, target: float, tol: float) -> None:
+    assert f.above is not None and f.meets is not None
+    assert f.meets / f.above <= 1 + tol * 1.0001
+    assert inv_plan(at(f.above)) > target  # misses just below the floor ...
+    assert inv_plan(at(f.meets)) <= target  # ... and meets at the reported value
+
+
+def test_floors_are_sound_on_and_off_the_grid(tmp_path: Path) -> None:
+    """Each floor's bracket holds when planned directly; every machine on a finer grid, off
+    the original one, with less than the floor misses the target; the cheapest machine's slack
+    is consistent with the floor; workers don't change the bracket beyond the tolerance."""
+    prices = _hbm_prices(tmp_path)
+    target, tol = 0.0065, 1e-3
+    res = sizing.floors(LLAMA8, HOST, H100_GRID, prices, [target], rel_tol=tol,
+                        machines={target: (3.35e12, 24e9)}, **H100_KW)  # fmt: skip
+    (r,) = res
+    assert r.warnings == [] and r.machine == (3.35e12, 24e9)
+    by = {f.param: f for f in r.floors}
+    bw, cap = by["tier.hbm.read_bytes_per_s"], by["tier.hbm.capacity_bytes"]
+    st = sizing._setup(LLAMA8, HOST, concurrency=4, context=1024.0, weight_format="bf16",
+                       kv_format="bf16", compute_format=None, expert_format=None,
+                       state_format=None, lora=None, ttft_target_s=None, prompt_tokens=None,
+                       workers=1)  # fmt: skip
+    inv = sizing._inverse(st, H100_GRID, prices, groups=(1,), mode="hal", cal=None)
+
+    def tpot(v: tuple[float, ...]) -> float:
+        t = inv.plan_at(v).tpot_s
+        return float("inf") if t is None else t
+
+    _floor_checks(tpot, bw, lambda x: (x, 80e9), target, tol)
+    _floor_checks(tpot, cap, lambda x: (8e12, x), target, tol)
+    # Off the grid: a finer sweep below the floor never meets the target, even with the other
+    # parameter at its largest value.
+    for x in (bw.above * 0.999, bw.above * 0.95, 2.5e12, 3.0e12):  # type: ignore[operator]
+        if x < bw.above:  # type: ignore[operator]
+            assert tpot((x, 80e9)) > target
+    # Slack at (3.35 TB/s, 24 GB): bandwidth can shrink to just above its own threshold, which
+    # can't be below the floor (fewer resources elsewhere only raise it).
+    sl = {f.param: f for f in r.slack}
+    s_bw = sl["tier.hbm.read_bytes_per_s"]
+    assert s_bw.own == 3.35e12 and s_bw.above is not None and s_bw.meets is not None
+    assert s_bw.meets >= bw.above  # type: ignore[operator]
+    assert tpot((s_bw.above, 24e9)) > target >= tpot((s_bw.meets, 24e9))
+    many = sizing.floors(LLAMA8, HOST, H100_GRID, prices, [target], rel_tol=tol,
+                         **(H100_KW | {"workers": 4}))  # fmt: skip
+    bw4 = next(f for f in many[0].floors if f.param == "tier.hbm.read_bytes_per_s")
+    assert bw4.above is not None and bw4.meets is not None
+    assert bw.above < bw4.meets and bw4.above < bw.meets  # type: ignore[operator]
+    inv.close()
+
+
+def test_floor_search_stays_within_the_machine_file_rules(tmp_path: Path) -> None:
+    """A loose target is met down to the least bandwidth the machine file allows: HBM must stay
+    faster than the 50 GB/s host tier, so the search stops just above it instead of failing."""
+    prices = _hbm_prices(tmp_path)
+    (r,) = sizing.floors(LLAMA8, HOST, H100_GRID, prices, [10.0], **H100_KW)
+    bw = next(f for f in r.floors if f.param == "tier.hbm.read_bytes_per_s")
+    assert bw.above is None and bw.meets is not None
+    host = next(t for t in machine.load(HOST).data["device"]["tiers"] if t["name"] == "host")
+    host_bw = sizing._tier_nominal_bw(machine.load(HOST).data, host)
+    assert host_bw < bw.meets <= host_bw * 1.001
+    (r,) = sizing.floors(LLAMA8, HOST, H100_GRID, prices, [1e-5], **H100_KW)
+    assert all(f.above is None and f.meets is None for f in r.floors)  # out of reach
+    with pytest.raises(ValueError, match="needs a calibration"):
+        sizing.floors(LLAMA8, HOST, H100_GRID, prices, [1.0], confidence=0.9, **H100_KW)
+
+
+def test_cli_certificate_and_floors(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    calib = _h100_calibration(tmp_path, noise=0.01)
+    _hbm_prices(tmp_path)
+    base = ["size", "--model", str(LLAMA8), "--machine", str(HOST),
+            "--prices", str(tmp_path / "p.yaml"), "--concurrency", "4", "--context", "1024",
+            "--tpot-target-ms", "6.5", "--floors",
+            "--vary", "tier.hbm.read_bytes_per_s=2TB/s,3TB/s,3.35TB/s,4TB/s,5TB/s,8TB/s",
+            "--vary", "tier.hbm.capacity_bytes=24GB,40GB,80GB"]  # fmt: skip
+    out = tmp_path / "conf.json"
+    assert main([*base, "--calibration", str(calib), "--confidence", "0.95", "-o", str(out)]) == 0
+    text = capsys.readouterr().out
+    assert "certificate: with confidence >= 0.9, this is the cheapest machine" in text
+    assert "necessary floors" in text and "with confidence >= 0.95" in text
+    assert "needs more than" in text
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["floors"][0]["confidence"] == 0.95 and data["answers"][0]["certified"]
+    plain = tmp_path / "plain.json"
+    assert main([*base, "-o", str(plain)]) == 0
+    text = capsys.readouterr().out
+    assert "slack at the cheapest machine" in text
+    plan = tmp_path / "plan.json"
+    assert main(["plan", "--model", str(LLAMA8), "--machine", str(HOST), "--concurrency", "4",
+                 "--context", "1024", "-o", str(plan)]) == 0  # fmt: skip
+    md = report.build(plan, sizing_path=plain, machine_path=HOST)
+    assert "### Necessary floors" in md and "TB/s" in md.split("### Necessary floors")[1]
+    md = report.build(plan, sizing_path=out, machine_path=HOST)
+    assert "certified (confidence ≥ 0.9)" in md and "### Necessary floors" in md
+    no_target = [a for a in base if a not in ("--tpot-target-ms", "6.5")]
+    assert main([*no_target, "--frontier"]) == 2
+    assert "--floors goes with --tpot-target-ms" in capsys.readouterr().err

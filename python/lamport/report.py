@@ -47,6 +47,11 @@ def _value(param: str, v: float) -> str:
     return f"{v:g}"
 
 
+def format_value(param: str, v: float) -> str:
+    """A parameter's value in machine-file units, e.g. ``250MB``, ``2TB/s``."""
+    return _value(param, v)
+
+
 def _workload(w: dict[str, Any]) -> str:
     parts = [f"{w['concurrency']} concurrent requests"] if "concurrency" in w else []
     if "mean_context" in w:
@@ -191,7 +196,8 @@ def _confidence_section(sz: dict[str, Any]) -> list[str]:
     if bd["assumed_exact"]:
         out.append("Assumed exact (no interval): " + ", ".join(bd["assumed_exact"]) + ".")
     out += ["", "| TPOT target | Cost at this confidence | Premium | Machine | Plan at the bound "
-            "| Estimate's machine at the bound |", "|---|---|---|---|---|---|"]  # fmt: skip
+            "| Estimate's machine at the bound | Cheapest on the grid? |",
+            "|---|---|---|---|---|---|---|"]  # fmt: skip
     for a in sz["answers"]:
         r, e = a["robust"], a["estimate"]
         if r is None:
@@ -202,16 +208,61 @@ def _confidence_section(sz: dict[str, Any]) -> list[str]:
         held = "—" if e is None else "no plan" if at is None else f"{_ms(at)}, misses it"
         if at is not None and e is not None and at <= a["tpot_target_s"]:
             held = f"{_ms(at)}, meets it"
+        cert = "—"
+        if a.get("certified"):
+            cert = f"certified (confidence ≥ {sz['joint']:g})"
+        elif a.get("lower") is not None:
+            cert = f"not certified: costs at least {a['lower']['cost']:,.2f}"
         out.append(f"| {_ms(a['tpot_target_s'])} | {r['cost']:,.2f} | {prem} | "
                    f"{_machine(sz['estimate']['params'], r['values'])} | {_point_plan(r)} | "
-                   f"{held} |")  # fmt: skip
+                   f"{held} | {cert} |")  # fmt: skip
     if sz.get("warnings"):
         out += ["", "Warnings: " + "; ".join(sz["warnings"])]
     out.append("")
     return out
 
 
+def _floor_cells(f: dict[str, Any]) -> tuple[str, str]:
+    p = f["param"]
+    if f["above"] is None and f["meets"] is None:
+        return "missed at the largest value", "—"
+    if f["above"] is None:
+        return "none found", f"{_value(p, f['meets'])} (least searched)"
+    return _value(p, f["above"]), _value(p, f["meets"])
+
+
+def _floors_section(fl: list[dict[str, Any]]) -> list[str]:
+    conf = fl[0].get("confidence") if fl else None
+    sure = "" if conf is None else f" These hold with confidence ≥ {conf:g}."
+    out = ["### Necessary floors", "",
+           "With every other parameter at its grid maximum, the best plan misses the target at "
+           "the first value and meets it at the second. TPOT only improves as a resource grows, "
+           "so any machine within the grid's ranges, on the grid or between its values, needs "
+           f"more than the first.{sure} Slack: the same with the rest of the cheapest machine "
+           "held fixed.", "",
+           "| TPOT target | Parameter | Needs more than | Suffices | Cheapest machine's value "
+           "| Its slack: needs more than |", "|---|---|---|---|---|---|"]  # fmt: skip
+    for r in fl:
+        slack = {f["param"]: f for f in r.get("slack", [])}
+        for f in r["floors"]:
+            above, meets = _floor_cells(f)
+            s = slack.get(f["param"])
+            own = "—" if s is None else _value(f["param"], s["own"])
+            s_above = "—" if s is None else _floor_cells(s)[0]
+            out.append(f"| {_ms(r['tpot_target_s'])} | {f['param']} | {above} | {meets} | {own} "
+                       f"| {s_above} |")  # fmt: skip
+    out.append("")
+    return out
+
+
 def _sizing_section(sz: dict[str, Any]) -> list[str]:
+    out = _sizing_tables(sz)
+    if sz.get("floors"):
+        out += _floors_section(sz["floors"])
+    return out
+
+
+def _sizing_tables(sz: dict[str, Any]) -> list[str]:
     # The three shapes of `lamport size -o`: a frontier, sizing at a confidence level, and the
     # cheapest machine per target (which also lists every planned machine as "points").
     if "answers" in sz:

@@ -404,6 +404,8 @@ def _check_size_flags(args: argparse.Namespace) -> None:
         raise ValueError("--frontier takes no --tpot-target-ms or --confidence")
     if not args.frontier and args.tpot_target_ms is None:
         raise ValueError("give --tpot-target-ms and --prices together")
+    if args.floors and args.frontier:
+        raise ValueError("--floors goes with --tpot-target-ms, not --frontier")
 
 
 def _size_inverse(args: argparse.Namespace) -> int:
@@ -427,14 +429,50 @@ def _size_inverse(args: argparse.Namespace) -> int:
     _print_inverse(r, labels, args.prices)
     if bracket:
         _print_bracket(r, bracket, labels)
+    fl = []
+    if args.floors:
+        answers = {c.tpot_target_s: c.best.values for c in r.results if c.best is not None}
+        fl = sizing.floors(args.model, args.machine, grid, prices, targets, machines=answers,
+                           calibration=args.calibration, **_size_kw(args))  # fmt: skip
+        _print_floors(fl)
     for w in r.warnings:
         print(f"  ! {w}", file=sys.stderr)
     if args.output:
         out = dataclasses.asdict(r)
         if bracket:
             out["bracket"] = {k: dataclasses.asdict(v) for k, v in bracket.items()}
+        if fl:
+            out["floors"] = [dataclasses.asdict(f) for f in fl]
         _write_sizing(args.output, out, prices)
     return 0
+
+
+def _floor_text(f: sizing.Floor) -> str:
+    v = report.format_value
+    head = f.param if f.own is None else f"{f.param} {v(f.param, f.own)}"
+    if f.above is None and f.meets is None:
+        return f"{head}: target missed even at the largest value"
+    if f.above is None:
+        return f"{head}: no floor (met at {v(f.param, f.meets or 0)}, the least searched)"
+    if f.own is not None and f.meets is not None and f.meets >= f.own * (1 - 1e-12):
+        return f"{head}: no slack"
+    return f"{head}: needs more than {v(f.param, f.above)} ({v(f.param, f.meets or 0)} suffices)"
+
+
+def _print_floors(fl: list[sizing.FloorResult]) -> None:
+    """Necessary floors per target, and the chosen machine's slack when there is one."""
+    conf = fl[0].confidence if fl else None
+    sure = "" if conf is None else f", with confidence >= {conf:g}"
+    print("necessary floors (every other parameter at its grid maximum; any machine within the "
+          f"grid's ranges, on or off the grid, needs more than this{sure}):")  # fmt: skip
+    for r in fl:
+        print(f"  TPOT <= {r.tpot_target_s * 1e3:.3f} ms: "
+              + "; ".join(_floor_text(f) for f in r.floors))  # fmt: skip
+        if r.slack:
+            print("    slack at the cheapest machine (the rest of it held fixed): "
+                  + "; ".join(_floor_text(f) for f in r.slack))  # fmt: skip
+        for w in r.warnings:
+            print(f"  ! {w}", file=sys.stderr)
 
 
 def _machine_text(r: sizing.InverseResult | sizing.FrontierResult, p: sizing.Point,
@@ -472,6 +510,9 @@ def _size_confidence(args: argparse.Namespace) -> int:
         if a.robust is None:
             est = "" if a.estimate is None else f" (estimate: cost {a.estimate.cost:,.2f})"
             print(f"{head} no machine on the grid meets it at this confidence{est}")
+            if a.lower is None:
+                print(f"  certificate: no machine on the grid meets it even with every fitted "
+                      f"value at its fast end (confidence >= {b.confidence:g})")  # fmt: skip
             continue
         rb = a.robust
         premium = ""
@@ -487,11 +528,37 @@ def _size_confidence(args: argparse.Namespace) -> int:
             tail = "no plan" if at is None else f"TPOT {at * 1e3:.3f} ms"
             print(f"  estimate's machine [{_machine_text(r.estimate, a.estimate, labels)}] at "
                   f"the bound: {tail}, " + ("meets it" if ok else "misses it"))  # fmt: skip
+        _print_certificate(a, r, labels)
+    fl = []
+    if args.floors:
+        fl = sizing.floors(args.model, args.machine, grid, prices, targets,
+                           calibration=args.calibration, confidence=args.confidence,
+                           **_size_kw(args))  # fmt: skip
+        _print_floors(fl)
     for w in r.warnings:
         print(f"  ! {w}", file=sys.stderr)
     if args.output:
-        _write_sizing(args.output, dataclasses.asdict(r), prices)
+        out = dataclasses.asdict(r)
+        if fl:
+            out["floors"] = [dataclasses.asdict(f) for f in fl]
+        _write_sizing(args.output, out, prices)
     return 0
+
+
+def _print_certificate(a: sizing.ConfidentAnswer, r: sizing.ConfidentResult,
+                       labels: dict[str, dict[float, str]]) -> None:  # fmt: skip
+    """Whether a cheaper machine could meet the target within the fitted values' uncertainty."""
+    if a.robust is None:
+        return
+    if a.certified:
+        print(f"  certificate: with confidence >= {r.joint:g}, this is the cheapest machine on "
+              "the grid that meets the target (every cheaper one misses it even with every "
+              "fitted value at its fast end)")  # fmt: skip
+    elif a.lower is not None and r.lower is not None:
+        low = _machine_text(r.lower, a.lower, labels)
+        print(f"  not certified: with confidence >= {r.bound.confidence:g}, the cheapest machine "
+              f"meeting the target costs at least {a.lower.cost:,.2f} [{low}]; measure more to "
+              "tell which")  # fmt: skip
 
 
 def _ms_or_none(t: float | None) -> str:
@@ -1102,6 +1169,13 @@ def _add_size_parser(sub: Any) -> None:
         type=float,
         help="with --calibration and --tpot-target-ms: the cheapest machine meeting each target "
         "with at least this joint confidence over the fitted values (e.g. 0.95), and its premium",
+    )
+    p.add_argument(
+        "--floors",
+        action="store_true",
+        help="with --tpot-target-ms: per target, the least of each varied capacity, bandwidth "
+        "and peak any machine needs (others at their grid maxima; holds off the grid too), and "
+        "how far each could shrink at the cheapest machine",
     )
     p.add_argument(
         "--frontier",

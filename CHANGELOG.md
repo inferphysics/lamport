@@ -12,7 +12,18 @@ Notable changes per release. Release notes with examples are on the [releases pa
   - Checked by a known-truth coverage simulation through the real fit, and against brute force.
 - **Exact cost/TPOT frontier.** `lamport size --frontier` lists every Pareto-optimal machine on the grid with the cost per ms of TPOT saved, equal to brute force.
   - `--bracket` gives each point its TPOT range across the calibration's intervals, and flags it robust or fragile.
-- `sizing.cheapest_with_confidence`, `sizing.frontier`, `sizing.load_confidence`, and `lamport.tdist` (Student t CDF and quantile, no new dependency).
+- **Cheapest-machine certificate.** With `--confidence`, the search also runs with every fitted value at its fast-side bound. Per target it then says one of three things:
+  - **certified:** with confidence ≥ 2P−1, the answer is the cheapest machine on the grid that meets the target;
+  - **not certified:** the cheapest machine meeting the target costs at least the fast-side answer's cost;
+  - **out of reach:** no machine on the grid meets the target.
+
+  Checked against brute force.
+- **Necessary floors and slack** (`lamport size --floors`). Per target, the least of each capacity, bandwidth and peak that any machine within the grid's ranges needs, found off the grid by a parallel search.
+  - With `--confidence`, the floors hold at that confidence.
+  - Also reports how far each resource of the cheapest machine could shrink.
+  - The search stays within the machine file's rules.
+- `lamport report` renders the certificate and the floors.
+- `sizing.cheapest_with_confidence`, `sizing.frontier`, `sizing.floors`, `sizing.load_confidence` (slow or fast side), and `lamport.tdist` (Student t CDF and quantile, no new dependency).
 
 ## 0.3.1 (2026-12-11)
 

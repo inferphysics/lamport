@@ -20,6 +20,7 @@ is hypothetical, so its ``vendor_totals`` are dropped.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import heapq
 import itertools
 import json
@@ -345,9 +346,12 @@ class ConfidenceBound:
     assumed_exact: list[str]
 
 
-def _slow_bound(field: str, f: dict[str, Any], level: float) -> float | None:
-    """The one-sided ``level`` confidence bound of a fitted value on its slow side, from its
-    stored 95% interval (``None``: no interval was determined)."""
+Side = Literal["slow", "fast"]
+
+
+def _bound(field: str, f: dict[str, Any], level: float, side: Side = "slow") -> float | None:
+    """The one-sided ``level`` confidence bound of a fitted value on its slow or fast side,
+    from its stored 95% interval (``None``: no interval was determined)."""
     faster, inverted, offset = _FIT[field]
     df = int(f["n"]) - offset
     v, lo, hi = f["value"], f.get("lo"), f.get("hi")
@@ -356,17 +360,24 @@ def _slow_bound(field: str, f: dict[str, Any], level: float) -> float | None:
         return None
     tq = tdist.quantile(level, df)
     if inverted:
-        # The fit's interval is on the slope b = 1 / value; the slow end is the larger slope.
+        # The fit's interval is on the slope b = 1 / value: the slow side is the larger slope.
         if not (v > 0 and lo > 0):
             return None
         b, se = 1.0 / v, (1.0 / lo - 1.0 / v) / t95
-        return float(1.0 / (b + tq * se))
+        slope = b + tq * se if side == "slow" else b - tq * se
+        if slope <= 0:
+            if field == "efficiency":
+                return 1.0  # unbounded above, but no unit beats its peak
+            raise ValueError(f"{field}: the interval is too wide for a fast-side bound at this "
+                             "level (measure more)")  # fmt: skip
+        return float(1.0 / slope)
     se = (hi - v) / t95
-    return float(v - tq * se if faster else v + tq * se)
+    up = (side == "fast") == faster
+    return float(v + tq * se if up else v - tq * se)
 
 
 def load_confidence(
-    path: str | Path, m: dict[str, Any], confidence: float
+    path: str | Path, m: dict[str, Any], confidence: float, side: Side = "slow"
 ) -> tuple[SizingCalibration, ConfidenceBound]:
     """The calibration with every fitted value at the slow-side bound that makes the joint
     statement hold: with confidence at least ``confidence``, every true value is on the fast
@@ -375,17 +386,21 @@ def load_confidence(
     meets it on the true values with that confidence. The intervals are the fit's Student t
     intervals; the bound at another level is rescaled from them exactly.
 
+    ``side="fast"`` is the mirror image: every true value is on the slow side of the one used,
+    so a machine whose best plan misses a target on this calibration misses it on the true
+    values with that confidence (a fast-side efficiency is capped at 1).
+
     This covers uncertainty in the fitted values only, not error in the model's form."""
     if not 0.0 < confidence < 1.0:
         raise ValueError("the confidence must be strictly between 0 and 1")
     c, sha = _read_calibration(path, m)
     fitted = _fitted(c)
-    covered = [label for field, label, f in fitted if _slow_bound(field, f, 0.975) is not None]
+    covered = [label for field, label, f in fitted if _bound(field, f, 0.975) is not None]
     exact = [label for _, label, _ in fitted if label not in covered]
     level = 1.0 - (1.0 - confidence) / max(1, len(covered))
 
     def pick(label: str, f: dict[str, Any]) -> float:
-        b = _slow_bound(label.split(".", 1)[0], f, level) if label in covered else None
+        b = _bound(label.split(".", 1)[0], f, level, side) if label in covered else None
         return float(f["value"]) if b is None else b
 
     cal = _build_calibration(c, sha, m, pick)
@@ -569,9 +584,13 @@ class _Inverse:
         return False
 
     def machine(self, idx: Idx) -> dict[str, Any]:
+        return self.machine_at(tuple(g[i] for g, i in zip(self.grids, idx, strict=True)))
+
+    def machine_at(self, values: tuple[float, ...]) -> dict[str, Any]:
+        """The machine with each parameter at the given value, on the grid or off it."""
         m = self.base
-        for p, g, i in zip(self.params, self.grids, idx, strict=True):
-            m = vary(m, p, g[i])
+        for p, v in zip(self.params, values, strict=True):
+            m = vary(m, p, v)
         return m
 
     def cost(self, idx: Idx) -> float:
@@ -607,15 +626,30 @@ class _Inverse:
 
     def _plan(self, idx: Idx) -> Point:
         """The best plan on one grid machine (no shared state: safe in a worker thread)."""
-        m = self.machine(idx)  # nominal: what is priced
+        return self.plan_at(tuple(g[i] for g, i in zip(self.grids, idx, strict=True)))
+
+    def _model_at(self, m: dict[str, Any]) -> Any:
         cal = self.calibration
-        cm = _core.CostModel.from_machine_json(str(self.config),
-                                               json.dumps(calibrate_machine(m, cal)),
-                                               cal.calib_json if cal else "{}")  # fmt: skip
+        return _core.CostModel.from_machine_json(str(self.config),
+                                                 json.dumps(calibrate_machine(m, cal)),
+                                                 cal.calib_json if cal else "{}")  # fmt: skip
+
+    def valid_at(self, values: tuple[float, ...]) -> bool:
+        """The machine file's rules hold at these values (e.g. tiers stay fastest first)."""
+        try:
+            self._model_at(self.machine_at(values))
+        except ValueError:
+            return False
+        return True
+
+    def plan_at(self, values: tuple[float, ...]) -> Point:
+        """The best plan with each parameter at the given value, on the grid or off it (not
+        memoised; no shared state: safe in a worker thread)."""
+        m = self.machine_at(values)  # nominal: what is priced
+        cm = self._model_at(m)
         limit, prompt = self.ttft if self.ttft else (None, 0)
         r = json.loads(cm.search(self.plan_json, self.state_json, int(m["device_count"]),
                                  list(self.groups), self.mode, True, limit, prompt))  # fmt: skip
-        values = tuple(g[i] for g, i in zip(self.grids, idx, strict=True))
         best = r["best"]
         if best is None:
             pt = Point(values, machine_cost(m, self.prices), None, None, None)
@@ -827,36 +861,48 @@ class ConfidentAnswer:
     """One TPOT target: the cheapest machine on the calibration's estimates, the cheapest whose
     plan meets the target at the confidence bound (``robust``; its plan and TPOT are those at
     the bound), the cost premium of the confidence (``robust.cost / estimate.cost - 1``), and
-    the estimate's machine's TPOT at the bound (``estimate_at_bound_s``; ``None``: no plan)."""
+    the estimate's machine's TPOT at the bound (``estimate_at_bound_s``; ``None``: no plan).
+
+    ``lower`` is the cheapest machine meeting the target at the fast-side bound: with the same
+    confidence, no machine on the grid cheaper than it meets the target (``None``: none on the
+    grid does). ``certified``: it costs the same as ``robust``, so with confidence at least
+    ``ConfidentResult.joint`` the robust machine is the cheapest on the grid that meets the
+    target."""
 
     tpot_target_s: float
     estimate: Point | None
     robust: Point | None
     premium: float | None
     estimate_at_bound_s: float | None
+    lower: Point | None = None
+    certified: bool = False
 
 
 @dataclass(frozen=True)
 class ConfidentResult:
-    """:func:`cheapest_with_confidence`: answers on the estimates (``estimate``) and at the
-    confidence bound (``robust``), compared per target in ``answers``."""
+    """:func:`cheapest_with_confidence`: answers on the estimates (``estimate``), at the slow-side
+    confidence bound (``robust``) and at the fast-side one (``lower``), compared per target in
+    ``answers``. Each bound holds with confidence ``bound.confidence``; both at once (the
+    certificate) with ``joint`` = 2 x confidence - 1, by Bonferroni."""
 
     bound: ConfidenceBound
     estimate: InverseResult
     robust: InverseResult
     answers: list[ConfidentAnswer]
     warnings: list[str]
+    lower: InverseResult | None = None
+    joint: float | None = None
 
 
-def _check_calibration_monotone(est: _Inverse, rob: _Inverse) -> list[str]:
-    """The confidence statement rests on TPOT never shrinking at the slow-side bound: check
-    every machine planned on both."""
+def _check_calibration_monotone(slow: _Inverse, fast: _Inverse, what: str) -> list[str]:
+    """The confidence statements rest on TPOT never shrinking towards the slow side: check every
+    machine planned on both calibrations."""
     out = []
-    for idx in sorted(est.memo.keys() & rob.memo.keys()):
-        a, b = est.memo[idx], rob.memo[idx]
+    for idx in sorted(slow.memo.keys() & fast.memo.keys()):
+        a, b = fast.memo[idx], slow.memo[idx]
         if _tpot(b) < _tpot(a) * (1 - 1e-9):
-            out.append(f"{a.values}: faster at the confidence bound than at the estimate, so "
-                       "the confidence statement may not hold")  # fmt: skip
+            out.append(f"{a.values}: faster {what}, so the confidence statement may not "
+                       "hold")  # fmt: skip
     return out
 
 
@@ -885,8 +931,14 @@ def cheapest_with_confidence(
 ) -> ConfidentResult:
     """The cheapest machine on ``grid`` whose best plan meets each TPOT target with confidence
     at least ``confidence`` over the calibration's fitted values (:func:`load_confidence`), next
-    to the cheapest on the estimates, and the premium the confidence costs. Both searches are
-    exact on the grid (:func:`cheapest`); the robust answer's plan is the one to deploy."""
+    to the cheapest on the estimates, and the premium the confidence costs. The robust answer's
+    plan is the one to deploy.
+
+    A third search at the fast-side bound gives a lower bound on the cost: with the same
+    confidence, every cheaper machine on the grid misses the target, because its best plan
+    misses it even with every fitted value at its fast end. When the two costs agree the
+    answer is certified as the cheapest on the grid. All three searches are exact on the grid
+    (:func:`cheapest`)."""
     st = _setup(model, machine_path, concurrency=concurrency, context=context,
                 weight_format=weight_format, kv_format=kv_format, compute_format=compute_format,
                 expert_format=expert_format, state_format=state_format, lora=lora,
@@ -894,27 +946,36 @@ def cheapest_with_confidence(
                 workers=workers)  # fmt: skip
     est_cal = load_calibration(calibration, st.base)
     rob_cal, bound = load_confidence(calibration, st.base, confidence)
+    low_cal, _ = load_confidence(calibration, st.base, confidence, "fast")
     est = _inverse(st, grid, prices, groups=groups, mode=mode, cal=est_cal)
     rob = _inverse(st, grid, prices, groups=groups, mode=mode, cal=rob_cal)
+    low = _inverse(st, grid, prices, groups=groups, mode=mode, cal=low_cal)
     try:
         est_res, rob_res = _answers(est, tpot_targets_s), _answers(rob, tpot_targets_s)
+        low_res = _answers(low, tpot_targets_s)
         answers = []
-        for e, r in zip(est_res, rob_res, strict=True):
+        for e, r, lw in zip(est_res, rob_res, low_res, strict=True):
             at_bound = None
             if e.best is not None:
                 idx = tuple(g.index(v) for g, v in zip(est.grids, e.best.values, strict=True))
                 at_bound = rob.evaluate(idx).tpot_s
             premium = (None if e.best is None or r.best is None or e.best.cost <= 0
                        else r.best.cost / e.best.cost - 1.0)  # fmt: skip
-            answers.append(ConfidentAnswer(e.tpot_target_s, e.best, r.best, premium, at_bound))
+            certified = (r.best is not None and lw.best is not None
+                         and math.isclose(lw.best.cost, r.best.cost, rel_tol=1e-12))  # fmt: skip
+            answers.append(ConfidentAnswer(e.tpot_target_s, e.best, r.best, premium, at_bound,
+                                           lw.best, certified))  # fmt: skip
     finally:
-        est.close()
-        rob.close()
-    warnings = _check_calibration_monotone(est, rob)
-    warnings = sorted(set(warnings) | est.warnings | rob.warnings)
+        for inv in (est, rob, low):
+            inv.close()
+    warnings = (_check_calibration_monotone(rob, est, "at the slow-side bound than at the estimate")
+                + _check_calibration_monotone(est, low, "at the estimate than at the fast-side "
+                                              "bound"))  # fmt: skip
+    warnings = sorted(set(warnings) | est.warnings | rob.warnings | low.warnings)
     return ConfidentResult(bound, _result(est, prices, st, est_res, est_cal),
-                           _result(rob, prices, st, rob_res, rob_cal), answers,
-                           warnings)  # fmt: skip
+                           _result(rob, prices, st, rob_res, rob_cal), answers, warnings,
+                           _result(low, prices, st, low_res, low_cal),
+                           max(0.0, 2.0 * confidence - 1.0))  # fmt: skip
 
 
 # --- The exact cost/TPOT frontier -------------------------------------------------------------
@@ -1051,3 +1112,189 @@ def frontier(
         None if est.calibration is None else est.calibration.sha256,
         bracket,
     )
+
+
+# --- Necessary resource floors ----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Floor:
+    """A necessary minimum of one varied parameter for one target. With every other parameter
+    at its largest grid value (each combination of device counts tried), the best plan misses
+    the target at ``above`` and meets it at ``meets``. The best plan's TPOT only improves as a
+    parameter grows, so any machine whose other parameters are within the grid's ranges, on the
+    grid or between its values, needs more than ``above``.
+
+    ``above`` is ``None`` when the target is met even at the search's lowest value (``meets``):
+    ``low_ratio`` times the largest, or the least value the machine file allows (a tier must
+    stay faster than the next), whichever is higher. No floor was found above it. Both are
+    ``None`` when the target is missed even at the grid's largest value of every parameter."""
+
+    param: str
+    above: float | None
+    meets: float | None
+    own: float | None = None  # slack only: the machine's own value of the parameter
+
+
+@dataclass(frozen=True)
+class FloorResult:
+    """:func:`floors` for one TPOT target. ``confidence``: the floors were found with every
+    fitted value at its fast-side bound, so they hold with at least that confidence.
+
+    ``slack`` (when a machine is given for the target): the same search with every other
+    parameter held at that machine's values instead of the grid's maxima. Each parameter of
+    that machine could shrink to just above ``above``, off the grid, and still meet the
+    target; ``meets`` equal to the machine's own value means it can't shrink at all."""
+
+    tpot_target_s: float
+    floors: list[Floor]
+    planned: int
+    warnings: list[str]
+    calibration_sha256: str | None = None
+    confidence: float | None = None
+    machine: tuple[float, ...] | None = None
+    slack: list[Floor] = dataclasses.field(default_factory=list)
+
+
+class _FloorSearch:
+    """Parallel k-section on one parameter with the others at their grid maxima."""
+
+    def __init__(self, inv: _Inverse, target: float, rel_tol: float) -> None:
+        self.inv, self.target, self.rel_tol = inv, target, rel_tol
+        self.planned = 0
+        self.warnings: set[str] = set()
+
+    def meets(self, values: Sequence[tuple[float, ...]]) -> list[bool]:
+        pool = self.inv.pool
+        pts = (list(pool.map(self.inv.plan_at, values)) if pool is not None and len(values) > 1
+               else [self.inv.plan_at(v) for v in values])  # fmt: skip
+        self.planned += len(values)
+        return [_tpot(p) <= self.target for p in pts]
+
+    def lowest_valid(self, at: Callable[[float], tuple[float, ...]], lo: float,
+                     hi: float) -> float:  # fmt: skip
+        """``lo``, or the least value above it the machine file allows (``hi`` is allowed: it
+        is on the grid). The rules that bind below a grid value (a tier's bandwidth must stay
+        above the next tier's) hold from some value up, so a bisection finds it."""
+        if self.inv.valid_at(at(lo)):
+            return lo
+        while hi / lo > 1.0 + self.rel_tol / 10:
+            mid = math.sqrt(lo * hi)
+            lo, hi = (lo, mid) if self.inv.valid_at(at(mid)) else (mid, hi)
+        return hi
+
+    def threshold(self, at: Callable[[float], tuple[float, ...]], lo: float,
+                  hi: float) -> tuple[float, float]:  # fmt: skip
+        """``(miss, meet)`` within ``rel_tol``, given a miss at ``lo`` and a meet at ``hi``."""
+        w = self.inv.workers
+        while hi / lo > 1.0 + self.rel_tol:
+            r = (hi / lo) ** (1.0 / (w + 1))
+            xs = [lo * r**j for j in range(1, w + 1)]
+            ok = self.meets([at(x) for x in xs])
+            first = next((j for j, o in enumerate(ok) if o), None)
+            if first is not None and not all(ok[first:]):
+                self.warnings.add(f"TPOT grew with a resource near {xs[first]:.4g}, so the floor "
+                                  "may not be exact")  # fmt: skip
+            if first is None:
+                lo = xs[-1]
+            else:
+                if first > 0:
+                    lo = xs[first - 1]
+                hi = xs[first]
+        return lo, hi
+
+    def floor(self, k: int, low_ratio: float, around: tuple[float, ...] | None = None) -> Floor:
+        """Others at the grid maxima (every device-count combination), or at ``around``."""
+        inv = self.inv
+        param = inv.params[k]
+        top = inv.grids[k][-1] if around is None else around[k]
+        if around is None:
+            combos = list(itertools.product(*(range(len(inv.grids[i])) for i in inv.devices)))
+        else:
+            combos = [tuple(inv.grids[i].index(around[i]) for i in inv.devices)]
+        best: tuple[float | None, float | None] = (None, None)
+        for combo in combos:
+            dev = dict(zip(inv.devices, combo, strict=True))
+
+            def at(x: float, dev: dict[int, int] = dev) -> tuple[float, ...]:
+                if around is not None:
+                    return tuple(x if i == k else v for i, v in enumerate(around))
+                return tuple(x if i == k else inv.grids[i][dev[i]] if i in dev else g[-1]
+                             for i, g in enumerate(inv.grids))  # fmt: skip
+
+            upper = top if best[1] is None else best[1]
+            low = self.lowest_valid(at, top * low_ratio, top)
+            hit_top, hit_low = self.meets([at(upper), at(low)])
+            if not hit_top:
+                continue  # this combination's threshold is above the best so far
+            if hit_low:
+                return Floor(param, None, low, None if around is None else top)
+            best = self.threshold(at, low, upper)
+        return Floor(param, *best, None if around is None else top)
+
+
+def floors(
+    model: str | Path,
+    machine_path: str | Path,
+    grid: Mapping[str, Sequence[float]],
+    prices: PriceBook,
+    tpot_targets_s: Sequence[float],
+    *,
+    concurrency: int,
+    context: float,
+    weight_format: str = "bf16",
+    kv_format: str = "bf16",
+    compute_format: str | None = None,
+    expert_format: str | None = None,
+    state_format: str | None = None,
+    lora: Mapping[str, int] | None = None,
+    groups: Sequence[int] = (1,),
+    mode: str = "hal",
+    ttft_target_s: float | None = None,
+    prompt_tokens: int | None = None,
+    workers: int | None = None,
+    calibration: str | Path | None = None,
+    confidence: float | None = None,
+    rel_tol: float = 1e-3,
+    low_ratio: float = 1e-4,
+    machines: Mapping[float, tuple[float, ...]] | None = None,
+) -> list[FloorResult]:
+    """Per TPOT target, a necessary minimum of every varied capacity, bandwidth and peak
+    (:class:`Floor`), found to ``rel_tol`` by a parallel k-section between ``low_ratio`` times
+    the grid's largest value and that value, with the other parameters at their maxima. Device
+    counts aren't assumed monotone; every combination is tried, and the smallest floor kept.
+
+    With ``calibration``, on the calibrated model; with ``confidence`` too, with every fitted
+    value at its fast-side bound (:func:`load_confidence`), so each floor holds with at least
+    that confidence. The monotonicity the floors rest on is checked within each search.
+
+    ``machines`` maps a target to grid values (e.g. its cheapest answer) to report each
+    parameter's slack at that machine (:class:`FloorResult`)."""
+    if not (0 < rel_tol < 1 and 0 < low_ratio < 1):
+        raise ValueError("rel_tol and low_ratio must be in (0, 1)")
+    if confidence is not None and calibration is None:
+        raise ValueError("a confidence level needs a calibration")
+    st = _setup(model, machine_path, concurrency=concurrency, context=context,
+                weight_format=weight_format, kv_format=kv_format, compute_format=compute_format,
+                expert_format=expert_format, state_format=state_format, lora=lora,
+                ttft_target_s=ttft_target_s, prompt_tokens=prompt_tokens,
+                workers=workers)  # fmt: skip
+    cal = None
+    if calibration is not None:
+        cal = (load_calibration(calibration, st.base) if confidence is None
+               else load_confidence(calibration, st.base, confidence, "fast")[0])  # fmt: skip
+    inv = _inverse(st, grid, prices, groups=groups, mode=mode, cal=cal)
+    out = []
+    try:
+        for target in sorted(set(map(float, tpot_targets_s)), reverse=True):
+            fs = _FloorSearch(inv, target, rel_tol)
+            found = [fs.floor(k, low_ratio) for k in inv.monotone]
+            around = None if machines is None else machines.get(target)
+            slack = [] if around is None else [fs.floor(k, low_ratio, tuple(map(float, around)))
+                                               for k in inv.monotone]  # fmt: skip
+            out.append(FloorResult(target, found, fs.planned, sorted(fs.warnings),
+                                   None if cal is None else cal.sha256, confidence,
+                                   None if around is None else tuple(around), slack))  # fmt: skip
+    finally:
+        inv.close()
+    return out

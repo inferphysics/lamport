@@ -131,6 +131,13 @@ Plans are memoised, so several targets share work. Property 1 is checked on ever
 - At `P = 1 − 0.025k` every bound is the slow end of the 95% interval, so the run equals the pessimistic run of `--bracket`. It differs only by the core's rounding of the t table, and the bound here is slightly further out.
 - A value with no interval (too few points) stays at its estimate. The output lists it as **assumed exact**, so the statement is conditional on it. A tier bandwidth whose bound reaches zero is refused: measure more.
 
+**Certificate: is it the cheapest?** The same command also runs the exact search with every fitted value at its **fast-side** bound, at the same level. A machine that misses the target even there misses it on the true values with confidence at least `P`. So with that confidence, no machine on the grid cheaper than this search's answer meets the target. Per target, the output says one of three things:
+- **Certified.** The two answers cost the same, so with confidence at least `2P − 1` (Bonferroni over both sides), the robust machine is the cheapest on the grid that meets the target.
+- **Not certified.** It gives the cost interval: the cheapest machine meeting the target costs at least the fast-side answer, and the robust answer meets it. More measurements narrow the interval.
+- **No machine meets it**, even at the fast side. This certifies that the target is out of reach on the grid.
+
+A fast-side efficiency is capped at 1, since no unit beats its peak. A fast-side link bandwidth whose slope interval reaches zero is refused: measure more.
+
 **What it covers.** Only uncertainty in the fitted values, under the fit's assumptions (independent, roughly Gaussian timing noise). It does not cover error in the model's form. Lamport's GPU predictions are not yet validated against measurements ([accuracy statement](../accuracy.md)), so the confidence is about the calibration, not about the model.
 
 **Checks** (`tests/python/test_sizing_guarantees.py`):
@@ -164,6 +171,38 @@ The ends move every fitted value together, so this checks two corners of the unc
 - Each point is the cheapest answer at its own TPOT.
 - The costs per ms match the finite differences.
 - The robust and fragile flags match brute-force dominance at each end.
+
+### Necessary floors and slack
+
+`--floors` (with `--tpot-target-ms`) adds two things per target, both found **off the grid**:
+
+- **Necessary floor of each varied capacity, bandwidth and peak.**
+  - Every other parameter is set to its largest grid value, with every combination of device counts tried. A search then finds the value below which the best plan misses the target.
+  - The best plan's TPOT only improves as a resource grows. So *any* machine whose other parameters are within the grid's ranges needs more than the floor, on the grid or between its values. Example: "any machine needs more than 3.245 TB/s of HBM".
+  - With `--confidence P`, the search runs with every fitted value at its fast-side bound, so each floor holds with confidence at least `P`.
+- **Slack at the cheapest machine.**
+  - This is the same search with the rest of that machine held fixed: how far each of its resources could shrink and still meet the target.
+  - It is the continuous form of the binding report. It shows when the grid is too coarse. In the H100 example, the cheapest grid machine for 4 ms has 8 TB/s, but 5.44 TB/s would do.
+
+**Search.**
+- The search is a parallel k-section in log space. Each round plans one point per worker, until the bracket is within `rel_tol` (0.1%).
+- It reports the bracket as **"needs more than A (B suffices)"**: A is a value where the target is missed, B one where it is met.
+- The search starts at 1e-4 × the largest value, or at the least value the machine file allows, whichever is higher. For example, a tier must stay faster than the next one, so HBM bandwidth can't go below the host tier's.
+- A floor is not proved sufficient: with everything else at its maximum, the floor can be a weak condition ("no floor").
+
+**Checks** (`tests/python/test_sizing_guarantees.py`):
+- Every bracket is re-planned directly: the target is missed at A and met at B.
+- Off-grid machines below the floor all miss the target.
+- The slack is never below the floor.
+- 1 and 4 workers give overlapping brackets.
+- The search stops at the machine file's limits instead of failing.
+
+**Why not hand-written roofline bounds.** A lower bound written outside the cost model could overestimate the model's own TPOT. Examples:
+- dataflow machines read SRAM-resident weights for free;
+- MoE uses an expected maximum over devices;
+- node sharing, LoRA and the pipeline cycle all add terms.
+
+One unsound bound would silently void a certificate. So every bound here is the planner itself on a relaxed machine (larger resources, or fast-side calibration). That is sound wherever the monotonicity the search already checks holds.
 
 ### Compared with one parameter at a time
 

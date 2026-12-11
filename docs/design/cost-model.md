@@ -105,6 +105,32 @@ throughput = G · B_g · tokens_per_step / cycle
 - `G` and `B_g` are **decision variables**, constrained by per-stage KV capacity (each stage holds the KV of all `G·B_g` requests for its layers).
 - Property test: throughput is non-decreasing in G until the stage bound binds.
 
+**KV capacity with a probability** (`lamport plan --workload W --kv-probability p`).
+- **Why it's needed.** A workload's steady-state batch is `B` stratified quantiles of one request's context, so its total KV is the *mean*. A real batch is `B` requests drawn independently, and its KV fluctuates around that mean. A plan sized to the mean overflows on about half its steps, and the engine then preempts and recomputes.
+- **What changes.** With `p`, each rank's stored KV for each layer is the `p`-quantile of the sum of `eff(C)` over its `n` requests, where `C` is one request's steady-state context. Read time stays at the mean: the reserve is capacity, not bandwidth.
+- **The quantile.** The normal approximation with the second-order Cornish-Fisher correction for the sum's skewness and excess kurtosis.
+  - **Full-attention layers** use the exact moments of `C = P + U·O`. `C` is length-biased by `O`, because a request holds its slot while it decodes, and `U` is uniform over the decode. The moments come from the raw moments of the prompt and output lengths: closed form for a lognormal, exact for samples and observed pairs. No binning is involved, so a heavy tail keeps its variance.
+  - **Windowed and chunked layers** store at most the window, so they use 256 equal-mass quantiles of `C`, with the quantile clamped to `[n·min, n·max]`.
+- **It flows everywhere.** The placement MILP's capacity rows use the same stored bytes, so placement, feasibility and the split search all respect it.
+- **Checked against the workload's own sampler** (`tests/python/test_kv_reserve.py`). Requests are drawn by output length, each at a uniform point of its decode, and summed over `n`. The 99% quantile covers:
+
+  | Workload | n = 4 | n = 64 |
+  |---|---|---|
+  | Azure conversation and code | 0.991–0.995 | 0.991 |
+  | Mooncake conversation and tool-agent | 0.999 | 0.993 |
+
+  At 90% every case is within about two Monte Carlo standard errors.
+- **A heavier tail needs more.** KV held above the mean at 64 requests:
+
+  | Workload | p = 0.9 | p = 0.99 | p = 0.999 |
+  |---|---|---|---|
+  | Azure conversation | 9% | 18% | 26% |
+  | Azure code | 13% | 26% | 36% |
+  | Mooncake tool-agent | 22% | 49% | 77% |
+  | Mooncake conversation | 28% | 69% | 118% |
+- **The bins understated the tail.** An earlier version took the moments from binned lengths, which understates a heavy tail's variance by about 5%; on Mooncake, 99% then covered only 98%.
+- **Assumption:** requests are independent. Bursts of correlated long requests (one user's session) are not modelled.
+
 **Speculative / MTP decode.**
 ```
 tokens_per_step = 1 + Σ_{j=1..k_s} Π_{i≤j} a_i          # per-position acceptance, no i.i.d. assumption

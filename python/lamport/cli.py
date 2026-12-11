@@ -150,6 +150,7 @@ def _plan_checked(args: argparse.Namespace) -> int:
         redundant_per_rank=[int(r) for r in args.redundant_experts_per_rank.split(",")],
         uneven_stages=not args.even_stages,
         simulate_requests=args.sim_requests,
+        kv_probability=args.kv_probability,
     )
     if result is None:
         print("no feasible plan: the model and KV do not fit this machine", file=sys.stderr)
@@ -1202,6 +1203,12 @@ def _add_plan_parser(sub: Any) -> None:
         "--export-dtensor", metavar="FILE", help="also write a PyTorch DTensor plan (sharding-v1)"
     )
     p.add_argument("--calibration", help="<name>.calib.yaml from 'lamport calibrate fit'")
+    p.add_argument(
+        "--kv-probability",
+        type=float,
+        help="with --workload: size KV so a batch of independent requests fits on a step with "
+        "this probability, e.g. 0.99 (default: the steady-state batch, which fits on average)",
+    )
     p.add_argument(
         "--engine",
         action="append",

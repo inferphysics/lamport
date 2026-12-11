@@ -545,7 +545,11 @@ impl PyCostModel {
 
     /// The planner state for a `workload-v1` file and this model, as JSON
     /// `{"state", "sha256", "tpot_target_s"}` (`workload.rs`).
-    fn workload_state(&self, path: &str) -> PyResult<String> {
+    ///
+    /// With `kv_probability`, the state carries a `kv_reserve`: KV capacity is sized so a
+    /// batch of independent requests fits on a step with that probability.
+    #[pyo3(signature = (path, kv_probability = None))]
+    fn workload_state(&self, path: &str, kv_probability: Option<f64>) -> PyResult<String> {
         let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
         let loaded = lamport_core::workload::Workload::load(path).map_err(|e| bad(&e))?;
         let moe = self
@@ -553,7 +557,10 @@ impl PyCostModel {
             .layers
             .iter()
             .find_map(|l| l.moe.as_ref().map(|m| (m.experts, m.top_k)));
-        let state = loaded.workload.state(moe).map_err(|e| bad(&e))?;
+        let mut state = loaded.workload.state(moe).map_err(|e| bad(&e))?;
+        if let Some(p) = kv_probability {
+            state.kv_reserve = Some(loaded.workload.kv_reserve(p).map_err(|e| bad(&e))?);
+        }
         json(&serde_json::json!({
             "state": state,
             "sha256": loaded.sha256,

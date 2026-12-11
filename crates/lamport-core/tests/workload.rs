@@ -129,3 +129,59 @@ fn price_files_are_strict() {
         assert!(Prices::from_yaml_str(bad).is_err(), "accepted: {bad}");
     }
 }
+
+#[test]
+fn kv_reserve_moments_are_exact() {
+    // Fixed lengths: C = P + U·O with U uniform, so mean P + O/2, variance O²/12, no skew,
+    // and the fourth central moment of a uniform, O⁴/80.
+    let r = w(Lengths::Fixed(4000), Lengths::Fixed(1200), 8)
+        .kv_reserve(0.99)
+        .unwrap();
+    let [m, c2, c3, c4] = r.moments.unwrap();
+    assert!((m - 4600.0).abs() < 1e-6);
+    assert!((c2 - 1200.0_f64.powi(2) / 12.0).abs() < 1e-3);
+    assert!(c3.abs() < 1e-3 * 1200.0_f64.powi(3));
+    assert!((c4 - 1200.0_f64.powi(4) / 80.0).abs() < 1e-6 * 1200.0_f64.powi(4));
+    assert!((r.z - 2.326_347_874).abs() < 1e-8);
+    assert_eq!(r.contexts.len(), lamport_core::workload::RESERVE_GRID);
+    // Observed pairs give the same moments as the equivalent fixed distributions.
+    let mut pairs = w(Lengths::Fixed(1), Lengths::Fixed(1), 8);
+    pairs.prompt_tokens = None;
+    pairs.output_tokens = None;
+    pairs.requests = Some(vec![[4000, 1200]; 3]);
+    let [m2, v2, _, _] = pairs.kv_reserve(0.99).unwrap().moments.unwrap();
+    assert!((m2 - m).abs() < 1e-6 && (v2 - c2).abs() < 1e-3);
+    for bad in [0.5, 1.0, 0.2, f64::NAN] {
+        assert!(
+            w(Lengths::Fixed(1), Lengths::Fixed(1), 1)
+                .kv_reserve(bad)
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn kv_sum_quantile_bounds() {
+    use lamport_core::cost::KvReserve;
+    // A point mass: every quantile of the sum is n times it.
+    let point = KvReserve {
+        contexts: vec![100.0; 16],
+        z: 2.33,
+        moments: None,
+    };
+    assert!((point.sum_quantile(8.0, |c| c) - 800.0).abs() < 1e-9);
+    // Two values: the quantile lies between the mean and n·max, and grows with z.
+    let two = |z| KvReserve {
+        contexts: [vec![10.0; 8], vec![1000.0; 8]].concat(),
+        z,
+        moments: None,
+    };
+    let (lo, hi) = (
+        two(1.28).sum_quantile(4.0, |c| c),
+        two(3.09).sum_quantile(4.0, |c| c),
+    );
+    assert!(4.0 * 505.0 < lo && lo < hi && hi <= 4000.0 + 1e-9);
+    // A window caps what a layer stores.
+    assert!(two(3.09).sum_quantile(4.0, |c| c.min(64.0)) <= 256.0 + 1e-9);
+    assert!(point.context_sum_quantile(0.0).abs() < 1e-12);
+}

@@ -43,6 +43,7 @@ def plan(
     redundant_per_rank: Sequence[int] = (0,),
     uneven_stages: bool = True,
     simulate_requests: int = 0,
+    kv_probability: float | None = None,
 ) -> dict[str, Any] | None:
     """Best plan for ``concurrency`` requests at ``context`` tokens, or for a ``workload-v1``
     file (steady-state batch contexts, expert skew, TPOT target); ``None`` if nothing fits.
@@ -52,6 +53,10 @@ def plan(
     "plan": the cost-model plan}``.
     ``calibration`` is a ``<name>.calib.yaml`` from ``lamport calibrate fit``; its hash is
     recorded in the plan's provenance.
+
+    ``kv_probability`` (with a workload) sizes KV capacity so the KV of a batch of
+    independent requests drawn from the workload fits on a step with that probability, instead
+    of fitting the steady-state batch, whose total is the mean (``cost-model.md``).
     """
     m = machine.load(machine_path)
     n = devices or int(m.data["device_count"])
@@ -74,12 +79,14 @@ def plan(
     if workload is not None:
         if concurrency is not None or context is not None:
             raise ValueError("give a workload file or concurrency and context, not both")
-        ws = json.loads(cm.workload_state(str(workload)))
+        ws = json.loads(cm.workload_state(str(workload), kv_probability))
         state = ws["state"]
         workload_sha256 = ws["sha256"]
         images = float(ws.get("images_per_request", 0.0))
         if tpot_target_s is None:
             tpot_target_s = ws["tpot_target_s"]
+    elif kv_probability is not None:
+        raise ValueError("a KV probability needs a workload file (its context distribution)")
     elif concurrency is None or context is None:
         raise ValueError("give a workload file, or both concurrency and context")
     else:

@@ -32,6 +32,11 @@ Notable changes per release. Release notes with examples are on the [releases pa
   - It also runs with attention on one machine file and the FFN on another (`--ffn-machine`, with the link between them).
   - Both halves are costed by the unchanged model through `Inventory::part` / `CostModel.part`. Every `(attention instances, devices, FFN devices, micro-batches)` is planned exactly.
   - On 8× H100, colocated decode wins for Qwen3-30B-A3B and Llama-3.1-8B ([afd.md](docs/design/afd.md)).
+- **KV capacity with a probability** (`lamport plan --workload W --kv-probability 0.99`). Plans used to size KV to the steady-state batch, whose total is the mean, so a batch of real requests overflows about half the time.
+  - With a probability, each rank holds the quantile of its requests' KV. The quantile comes from a Cornish-Fisher correction on the exact moments of the length-biased context distribution (closed form for lognormal lengths). It feeds the placement MILP's capacity rows.
+  - Checked against the workload's own sampler: the 99% quantile covers 99.1–99.9% of independent batches on the Azure and Mooncake workloads.
+  - At 64 requests the 99% reserve is 18% more KV than the mean on Azure conversation and 69% more on Mooncake conversation.
+- Repaired mis-encoded comments in `placement.rs`.
 - The cost model's tensor-parallel all-reduce count now follows from which halves a layer has; whole layers are unchanged.
 - `sizing.cheapest_with_confidence`, `sizing.frontier`, `sizing.floors`, `sizing.load_confidence` (slow or fast side), and `lamport.tdist` (Student t CDF and quantile, no new dependency).
 

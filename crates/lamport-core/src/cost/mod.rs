@@ -199,6 +199,74 @@ pub struct State {
     pub acceptance: Vec<f64>,
     /// Per-expert popularity `p_e` summing to `top_k`; uniform when absent.
     pub expert_popularity: Option<Vec<f64>>,
+    /// Chance-constrained KV capacity: when present, each rank's stored KV is the quantile of
+    /// a batch of independent requests drawn from this distribution, not the batch above.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kv_reserve: Option<KvReserve>,
+}
+
+/// One request's steady-state context distribution, for sizing KV capacity so that a batch's
+/// KV fits with a given probability (`State::kv_reserve`, `workload::Workload::kv_reserve`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KvReserve {
+    /// Equal-mass quantiles of one request's context, tokens.
+    pub contexts: Vec<f64>,
+    /// Standard normal quantile of the probability that a step's KV fits (2.326 for 0.99).
+    pub z: f64,
+    /// Exact mean and central second, third and fourth moments of one request's context, for
+    /// layers that store every token (`Workload::kv_reserve`); the quantiles otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moments: Option<[f64; 4]>,
+}
+
+impl KvReserve {
+    /// Quantile of `sum_{i<n} f(C_i)` for `n` independent contexts `C_i` from this
+    /// distribution: the normal approximation with the second-order Cornish-Fisher correction
+    /// for the sum's skewness and excess kurtosis, clamped to `[n·min f, n·max f]`.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn sum_quantile(&self, n: f64, f: impl Fn(f64) -> f64) -> f64 {
+        if n <= 0.0 || self.contexts.is_empty() {
+            return 0.0;
+        }
+        let x: Vec<f64> = self.contexts.iter().map(|&c| f(c)).collect();
+        let k = x.len() as f64;
+        let mean = x.iter().sum::<f64>() / k;
+        let moment = |p: i32| x.iter().map(|v| (v - mean).powi(p)).sum::<f64>() / k;
+        let (lo, hi) = x
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| {
+                (a.min(v), b.max(v))
+            });
+        Self::quantile_from(n, self.z, mean, moment(2), moment(3), moment(4)).clamp(n * lo, n * hi)
+    }
+
+    /// As [`Self::sum_quantile`] for layers that store every token, from the exact moments
+    /// when present (the tail beyond the quantile grid keeps its variance); bounded below by
+    /// the grid's answer.
+    #[must_use]
+    pub fn context_sum_quantile(&self, n: f64) -> f64 {
+        let grid = self.sum_quantile(n, |c| c);
+        match self.moments {
+            Some([mean, m2, m3, m4]) if n > 0.0 => {
+                grid.max(Self::quantile_from(n, self.z, mean, m2, m3, m4))
+            }
+            _ => grid,
+        }
+    }
+
+    fn quantile_from(n: f64, z: f64, mean: f64, m2: f64, m3: f64, m4: f64) -> f64 {
+        if m2 <= 0.0 {
+            return n * mean;
+        }
+        let sd = m2.sqrt();
+        let g1 = m3 / (m2 * sd) / n.sqrt();
+        let g2 = (m4 / (m2 * m2) - 3.0) / n;
+        let zcf = z + (z * z - 1.0) * g1 / 6.0 + (z.powi(3) - 3.0 * z) * g2 / 24.0
+            - (2.0 * z.powi(3) - 5.0 * z) * g1 * g1 / 36.0;
+        n * mean + zcf * n.sqrt() * sd
+    }
 }
 
 impl State {

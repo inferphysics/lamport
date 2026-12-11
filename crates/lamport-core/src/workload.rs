@@ -18,7 +18,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::cost::State;
+use crate::cost::{KvReserve, State};
 
 /// Largest workload file accepted, bytes (trace samples can be long).
 pub const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
@@ -26,6 +26,8 @@ pub const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 pub const GRID: usize = 128;
 /// Positions through each decode.
 pub const POSITIONS: usize = 16;
+/// Equal-mass quantiles of one request's context in a [`KvReserve`].
+pub const RESERVE_GRID: usize = 256;
 /// Standard normal 99th percentile.
 const Z99: f64 = 2.326_347_874_040_841;
 
@@ -191,6 +193,22 @@ impl Lengths {
         }
     }
 
+    /// `E[X^j]`: closed form for the lognormal (`median^j·exp(j²σ²/2)`), exact for samples.
+    #[allow(clippy::cast_precision_loss)]
+    fn moment(&self, j: u32) -> f64 {
+        let j = f64::from(j);
+        match self {
+            Self::Fixed(n) => f64::from(*n).powf(j),
+            Self::Lognormal { median, p99 } => {
+                let sigma = (p99 / median).ln() / Z99;
+                median.powf(j) * (0.5 * j * j * sigma * sigma).exp()
+            }
+            Self::Samples(v) => {
+                v.iter().map(|&x| f64::from(x).powf(j)).sum::<f64>() / v.len().max(1) as f64
+            }
+        }
+    }
+
     fn validate(&self, what: &str) -> Result<(), WorkloadError> {
         let bad = |m: String| Err(WorkloadError::Invalid(format!("{what}: {m}")));
         match self {
@@ -338,6 +356,81 @@ impl Workload {
     /// If every output length is zero (nothing ever decodes).
     #[allow(clippy::cast_precision_loss)]
     pub fn contexts(&self) -> Result<Vec<f64>, WorkloadError> {
+        self.quantiles(self.concurrency as usize)
+    }
+
+    /// One request's steady-state context distribution as [`RESERVE_GRID`] equal-mass
+    /// quantiles, with the normal quantile of `probability`: sizes KV capacity so a batch's KV
+    /// fits on a step with that probability (`cost::KvReserve`).
+    ///
+    /// # Errors
+    /// If `probability` is not in (0.5, 1), or as [`Workload::contexts`].
+    pub fn kv_reserve(&self, probability: f64) -> Result<KvReserve, WorkloadError> {
+        if !(probability > 0.5 && probability < 1.0) {
+            return Err(WorkloadError::Invalid(format!(
+                "the KV probability must be in (0.5, 1), not {probability}"
+            )));
+        }
+        Ok(KvReserve {
+            contexts: self.quantiles(RESERVE_GRID)?,
+            z: norm_ppf(probability),
+            moments: Some(self.context_moments()?),
+        })
+    }
+
+    /// Mean and central second, third and fourth moments of one request's steady-state context
+    /// `C = P + U·O`: length-biased by the output `O` (a request holds a slot while it
+    /// decodes), `U` uniform over the decode. Exact from the raw moments of the prompt and
+    /// output lengths (closed form for the lognormal), with no binning, so a heavy tail keeps
+    /// its variance: `E[C^k] = Σ_j C(k,j)·E[P^(k-j)]·E[O^(j+1)] / ((j+1)·E[O])`.
+    fn context_moments(&self) -> Result<[f64; 4], WorkloadError> {
+        // Σ_j C(k,j)·p^(k-j)·E[U^j]·o^(j+1), E[U^j] = 1/(j+1): one request's length-biased
+        // weight times C^k, before dividing by E[O].
+        let term = |k: u32, p: &dyn Fn(u32) -> f64, o: &dyn Fn(u32) -> f64| {
+            (0..=k)
+                .map(|j| binomial(k, j) * p(k - j) * o(j + 1) / f64::from(j + 1))
+                .sum::<f64>()
+        };
+        let raw: Vec<f64> = match (&self.prompt_tokens, &self.output_tokens, &self.requests) {
+            (Some(pl), Some(ol), _) => {
+                let norm = ol.moment(1);
+                (0..=4)
+                    .map(|k| term(k, &|i| pl.moment(i), &|i| ol.moment(i)) / norm)
+                    .collect()
+            }
+            (_, _, Some(r)) => {
+                let norm: f64 = r.iter().map(|[_, o]| f64::from(*o)).sum();
+                (0..=4)
+                    .map(|k| {
+                        r.iter()
+                            .map(|[p, o]| {
+                                let (p, o) = (f64::from(*p), f64::from(*o));
+                                term(k, &|i| p.powf(f64::from(i)), &|i| o.powf(f64::from(i)))
+                            })
+                            .sum::<f64>()
+                            / norm
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        if raw.len() < 5 || raw.iter().any(|x| !x.is_finite()) || raw[0] <= 0.0 {
+            return Err(WorkloadError::Invalid(
+                "the context moments are not finite (every output length zero, or a tail too \
+                 heavy for a fourth moment)"
+                    .to_owned(),
+            ));
+        }
+        let m = raw[1];
+        let c2 = raw[2] - m * m;
+        let c3 = raw[3] - 3.0 * m * raw[2] + 2.0 * m.powi(3);
+        let c4 = raw[4] - 4.0 * m * raw[3] + 6.0 * m * m * raw[2] - 3.0 * m.powi(4);
+        Ok([m, c2.max(0.0), c3, c4.max(0.0)])
+    }
+
+    /// `b` stratified quantiles of the steady-state per-request context (see `contexts`).
+    #[allow(clippy::cast_precision_loss)]
+    fn quantiles(&self, b: usize) -> Result<Vec<f64>, WorkloadError> {
         let mut pts: Vec<(f64, f64)> = Vec::new();
         for (p, o, weight) in self.classes() {
             for m in 0..POSITIONS {
@@ -352,7 +445,6 @@ impl Workload {
         }
         pts.sort_by(|a, b| a.0.total_cmp(&b.0));
         let total: f64 = pts.iter().map(|x| x.1).sum();
-        let b = self.concurrency as usize;
         let mut out = Vec::with_capacity(b);
         let (mut acc, mut i) = (0.0, 0);
         for k in 0..b {
@@ -420,4 +512,9 @@ impl Workload {
             .into_root_schema_for::<Self>();
         serde_json::to_value(s).unwrap_or(serde_json::Value::Null)
     }
+}
+
+/// `n choose k`, as a float.
+fn binomial(n: u32, k: u32) -> f64 {
+    (0..k).fold(1.0, |acc, i| acc * f64::from(n - i) / f64::from(i + 1))
 }

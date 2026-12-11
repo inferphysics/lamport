@@ -221,10 +221,21 @@ impl<'a> CostModel<'a> {
     fn stored_bytes(layer: &Layer, ranks: &[Vec<f64>], state: &State, plan: &Plan) -> f64 {
         let kv_tok = layer.kv_elements_per_token as f64 * fmt_bytes(plan.kv_format);
         let st = layer.state_bytes(fmt_bytes(plan.states_format()));
-        let busiest = ranks
+        let mut busiest = ranks
             .iter()
             .map(|r| r.iter().map(|&c| layer.eff(c)).sum::<f64>() * kv_tok + r.len() as f64 * st)
             .fold(f64::NEG_INFINITY, f64::max);
+        if let Some(reserve) = &state.kv_reserve {
+            // The rank's requests are a random draw, not the batch's quantiles: hold the
+            // quantile of their stored tokens (this layer's window or chunk applied).
+            let n = ranks.iter().map(Vec::len).max().unwrap_or(0) as f64;
+            let q = if layer.window.is_none() && layer.chunk.is_none() {
+                reserve.context_sum_quantile(n)
+            } else {
+                reserve.sum_quantile(n, |c| layer.eff(c))
+            };
+            busiest = busiest.max(q * kv_tok + n * st);
+        }
         let prefill = if state.prefill_tokens > 0 { st } else { 0.0 }
             + layer.eff((state.prefill_context + state.prefill_tokens) as f64) * kv_tok;
         (busiest + prefill) * layer.kv_share(plan.tp)

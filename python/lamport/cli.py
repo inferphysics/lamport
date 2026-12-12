@@ -25,6 +25,7 @@ from lamport import (
     public,
     report,
     serve,
+    silicon,
     sizing,
     tail,
     vendor,
@@ -379,12 +380,32 @@ def _parse_grid(varies: list[str]) -> tuple[dict[str, list[float]], dict[str, di
     return grid, labels
 
 
+def _silicon_line(book: sizing.Book, base: dict[str, Any] | None, params: list[str],
+                  values: tuple[float, ...]) -> str | None:  # fmt: skip
+    """The silicon model's breakdown of one machine, per device."""
+    if not isinstance(book, silicon.SiliconBook) or base is None:
+        return None
+    m = base
+    for p, v in zip(params, values, strict=True):
+        m = sizing.vary(m, p, v)
+    b = book.breakdown(m)
+    energy = f", energy {b['energy']:,.0f}" if b["energy"] else ""
+    return (f"  per device: die {b['area_mm2']:.0f} mm2 at {b['yield']:.0%} yield = "
+            f"{b['die']:,.0f}, memory {b['memory']:,.0f}, package {b['package']:,.0f}"
+            f"{energy}; {b['power_w']:.0f} W")  # fmt: skip
+
+
 def _print_inverse(r: sizing.InverseResult, labels: dict[str, dict[float, str]],
-                   prices_path: str) -> None:  # fmt: skip
+                   prices_path: str, book: sizing.Book | None = None,
+                   base: dict[str, Any] | None = None) -> None:  # fmt: skip
     print(
         f"cheapest machine on a grid of {r.grid_size} ({r.evaluated} planned), "
         f"cost in {r.currency} from {prices_path}:"
     )
+    broke = [p for p in r.points if p.excluded]
+    if broke:
+        print(f"{len(broke)} planned machines break a design rule and can't be an answer "
+              f"(e.g. {broke[0].excluded})")  # fmt: skip
     if r.calibration_sha256 is not None:
         print(f"calibrated model (calibration sha256 {r.calibration_sha256[:12]}; prices on "
               "nominal figures)")  # fmt: skip
@@ -407,6 +428,9 @@ def _print_inverse(r: sizing.InverseResult, labels: dict[str, dict[float, str]],
             for p, v in zip(r.params, b.values, strict=True)
         )
         print(f"  machine: {chosen}")
+        line = None if book is None else _silicon_line(book, base, r.params, b.values)
+        if line:
+            print(line)
         if b.split is not None:
             s = b.split
             split = f"tp{s['tp']} dp{s['dp']} pp{s['pp']}" + (" ep" if s["expert_parallel"] else "")
@@ -442,7 +466,7 @@ def _size_kw(args: argparse.Namespace) -> dict[str, Any]:
     )
 
 
-def _write_sizing(path: str, data: dict[str, Any], prices: sizing.PriceBook) -> None:
+def _write_sizing(path: str, data: dict[str, Any], prices: sizing.Book) -> None:
     out = data | {"prices_sha256": prices.sha256}
     Path(path).write_text(json.dumps(out, indent=2), encoding="utf-8")
     print(f"wrote {path}")
@@ -487,7 +511,7 @@ def _size_inverse(args: argparse.Namespace) -> int:
         for bound in ("pessimistic", "optimistic"):
             bracket[bound] = sizing.cheapest(args.model, args.machine, grid, prices, targets,
                                              calibration_bound=bound, **kw)  # fmt: skip
-    _print_inverse(r, labels, args.prices)
+    _print_inverse(r, labels, args.prices, prices, machine.load(args.machine).data)
     if bracket:
         _print_bracket(r, bracket, labels)
     fl = []

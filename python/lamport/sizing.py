@@ -26,6 +26,7 @@ import itertools
 import json
 import math
 import os
+import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -34,6 +35,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from lamport import _core, machine, tdist
+from lamport.silicon import SiliconBook, load_silicon
 
 _DIMS = {"capacity_bytes": "bytes", "read_bytes_per_s": "bytes_per_s",
          "bytes_per_s": "bytes_per_s", "hop_ns": "ns"}  # fmt: skip
@@ -437,8 +439,16 @@ class PriceBook:
     sha256: str
 
 
-def load_prices(path: str | Path) -> PriceBook:
-    """Load a ``prices-v1`` file (structure checked in the Rust core; ``per`` quantities here)."""
+Book = PriceBook | SiliconBook
+"""What a machine costs: linear prices (``prices-v1``) or the silicon model (``silicon-v1``)."""
+
+
+def load_prices(path: str | Path) -> Book:
+    """Load a ``prices-v1`` file (structure checked in the Rust core; ``per`` quantities here),
+    or a ``silicon-v1`` file (:mod:`lamport.silicon`)."""
+    head = Path(path).read_text(encoding="utf-8")
+    if re.search(r"^schema:\s*['\"]?silicon-v1", head, re.M):
+        return load_silicon(path)
     text, sha = _core.load_prices(str(path))
     data = json.loads(text)
     unit = {}
@@ -454,8 +464,11 @@ def load_prices(path: str | Path) -> PriceBook:
     return PriceBook(data["currency"], float(fixed["price"]) if fixed else 0.0, unit, sha)
 
 
-def machine_cost(m: dict[str, Any], prices: PriceBook) -> float:
-    """``device_count x (per_device + sum of price x value)`` for a normalized machine."""
+def machine_cost(m: dict[str, Any], prices: Book) -> float:
+    """``device_count x (per_device + sum of price x value)`` for a normalized machine, or the
+    silicon model's cost."""
+    if isinstance(prices, SiliconBook):
+        return prices.cost(m)
     per = prices.per_device + sum(u * value_of(m, p) for p, u in prices.unit.items())
     return float(m["device_count"]) * per
 
@@ -472,6 +485,7 @@ class Point:
     split: dict[str, Any] | None
     bottleneck: str | None
     ttft_s: float | None = None
+    excluded: str | None = None  # design rule broken (silicon model): never an answer
 
 
 @dataclass(frozen=True)
@@ -539,7 +553,7 @@ class _Inverse:
     """The grid, the planner oracle (memoised) and the cost-ordered search."""
 
     def __init__(self, config: Path, base_machine: dict[str, Any],
-                 grid: Mapping[str, Sequence[float]], prices: PriceBook, *, plan_json: str,
+                 grid: Mapping[str, Sequence[float]], prices: Book, *, plan_json: str,
                  state_json: str, groups: Sequence[int], mode: str,
                  ttft: tuple[float, int] | None = None, workers: int = 1,
                  calibration: SizingCalibration | None = None) -> None:  # fmt: skip
@@ -553,8 +567,11 @@ class _Inverse:
         self.params = list(grid)
         if not self.params:
             raise ValueError("give at least one parameter to vary")
-        for param in prices.unit:
-            value_of(base_machine, param)  # unknown parameters fail here
+        if isinstance(prices, SiliconBook):
+            prices.check(base_machine)
+        else:
+            for param in prices.unit:
+                value_of(base_machine, param)  # unknown parameters fail here
         self.devices = [i for i, p in enumerate(self.params) if self._check(p)]
         self.monotone = [i for i in range(len(self.params)) if i not in self.devices]
         self.grids = [sorted(set(map(float, grid[p]))) for p in self.params]
@@ -578,8 +595,14 @@ class _Inverse:
                 f"{param}: the inverse search varies capacities, bandwidths, peaks and device "
                 "counts (more of each costs more and never slows the best plan)"
             )
-        value_of(self.base, param)
-        if self.prices.unit.get(param, 0.0) <= 0.0:
+        value = value_of(self.base, param)
+        if isinstance(self.prices, SiliconBook):
+            # Cost must grow along the axis (the search's exactness rests on it).
+            if not self.prices.per_device(
+                vary(self.base, param, value * 1.5)
+            ) > self.prices.per_device(self.base):
+                raise ValueError(f"{param} is varied but costs nothing in the silicon model")
+        elif self.prices.unit.get(param, 0.0) <= 0.0:
             raise ValueError(f"{param} is varied but has no positive price in the price file")
         return False
 
@@ -646,13 +669,16 @@ class _Inverse:
         """The best plan with each parameter at the given value, on the grid or off it (not
         memoised; no shared state: safe in a worker thread)."""
         m = self.machine_at(values)  # nominal: what is priced
+        # A design rule the machine breaks disqualifies it as an answer; it is still planned, as
+        # its TPOT is real and the pruning may use it.
+        excluded = self.prices.excluded(m) if isinstance(self.prices, SiliconBook) else None
         cm = self._model_at(m)
         limit, prompt = self.ttft if self.ttft else (None, 0)
         r = json.loads(cm.search(self.plan_json, self.state_json, int(m["device_count"]),
                                  list(self.groups), self.mode, True, limit, prompt))  # fmt: skip
         best = r["best"]
         if best is None:
-            pt = Point(values, machine_cost(m, self.prices), None, None, None)
+            pt = Point(values, machine_cost(m, self.prices), None, None, None, excluded=excluded)
         else:
             step, p = best["step"], best["plan"]
             bn: dict[str, int] = {}
@@ -661,7 +687,7 @@ class _Inverse:
             split = {k: p[k] for k in ("tp", "dp", "pp", "expert_parallel", "groups_in_flight")}
             top = max(bn, key=lambda k: bn[k]) if bn else None
             pt = Point(values, machine_cost(m, self.prices), float(step["tpot"]), split, top,
-                       best.get("ttft_s"))  # fmt: skip
+                       best.get("ttft_s"), excluded)  # fmt: skip
         return pt
 
     def _check_monotone(self, idx: Idx, pt: Point) -> None:
@@ -709,7 +735,7 @@ class _Inverse:
                     batch.append(idx)
             self.evaluate_many(batch)
             for idx in batch:
-                if _tpot(self.memo[idx]) <= target:
+                if _tpot(self.memo[idx]) <= target and self.memo[idx].excluded is None:
                     return idx
         return None
 
@@ -762,7 +788,7 @@ def _setup(model: str | Path, machine_path: str | Path, *, concurrency: int, con
     return _Setup(config, plan_json, state, ttft, workers, machine.load(machine_path).data)
 
 
-def _inverse(st: _Setup, grid: Mapping[str, Sequence[float]], prices: PriceBook, *,
+def _inverse(st: _Setup, grid: Mapping[str, Sequence[float]], prices: Book, *,
              groups: Sequence[int], mode: str,
              cal: SizingCalibration | None) -> _Inverse:  # fmt: skip
     return _Inverse(st.config, st.base, grid, prices, plan_json=st.plan_json,
@@ -779,7 +805,7 @@ def _answers(inv: _Inverse, targets: Sequence[float]) -> list[Cheapest]:
     return results
 
 
-def _result(inv: _Inverse, prices: PriceBook, st: _Setup, results: list[Cheapest],
+def _result(inv: _Inverse, prices: Book, st: _Setup, results: list[Cheapest],
             cal: SizingCalibration | None) -> InverseResult:  # fmt: skip
     return InverseResult(
         inv.params,
@@ -800,7 +826,7 @@ def cheapest(
     model: str | Path,
     machine_path: str | Path,
     grid: Mapping[str, Sequence[float]],
-    prices: PriceBook,
+    prices: Book,
     tpot_targets_s: Sequence[float],
     *,
     concurrency: int,
@@ -910,7 +936,7 @@ def cheapest_with_confidence(
     model: str | Path,
     machine_path: str | Path,
     grid: Mapping[str, Sequence[float]],
-    prices: PriceBook,
+    prices: Book,
     tpot_targets_s: Sequence[float],
     *,
     calibration: str | Path,
@@ -1037,7 +1063,7 @@ def frontier(
     model: str | Path,
     machine_path: str | Path,
     grid: Mapping[str, Sequence[float]],
-    prices: PriceBook,
+    prices: Book,
     *,
     concurrency: int,
     context: float,
@@ -1237,7 +1263,7 @@ def floors(
     model: str | Path,
     machine_path: str | Path,
     grid: Mapping[str, Sequence[float]],
-    prices: PriceBook,
+    prices: Book,
     tpot_targets_s: Sequence[float],
     *,
     concurrency: int,

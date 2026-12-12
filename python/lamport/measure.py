@@ -128,7 +128,7 @@ def which_to_measure(
     model: str | Path,
     machine_path: str | Path,
     grid: Mapping[str, Sequence[float]],
-    prices: sizing.PriceBook,
+    prices: sizing.Book,
     tpot_targets_s: Sequence[float],
     *,
     calibration: str | Path,

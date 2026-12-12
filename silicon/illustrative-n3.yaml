@@ -1,0 +1,99 @@
+# Illustrative silicon cost model for a 3 nm-class AI inference accelerator (`lamport size
+# --prices silicon/illustrative-n3.yaml`). NOT a cost estimate for any real chip. Every figure
+# carries its source and confidence: few are primary, many are press or analyst estimates, and
+# the rest are assumptions with their derivation stated. Replace with your own figures.
+schema: silicon-v1
+description: "Illustrative 3 nm-class accelerator: public and assumed figures, see each source"
+currency: USD
+wafer:
+  price:
+    value: 25000
+    source: {ref: "TSMC N3 300 mm wafer, USD 25,000-27,000 (TrendForce, reported 2025-10-08); low end", confidence: estimate}
+  diameter_mm: 300
+  edge_exclusion_mm: 3
+  defect_density_per_cm2:
+    value: 0.1
+    source: {ref: "TSMC N5 D0 0.10-0.11 per cm2 (AnandTech, 2020, quoting TSMC); taken for a mature N3", confidence: estimate}
+  yield_alpha:
+    value: 3
+    source: {ref: "Assumed: negative-binomial clustering parameter; 1 to 5 is the usual range, no N3 figure found", confidence: assumed}
+  reticle_mm2:
+    value: 858
+    source: {ref: "Standard scanner field 26 mm x 33 mm (High-NA EUV halves it to about 429 mm2)", confidence: vendor_doc}
+area:
+  fixed:
+    mm2: 60
+    source: {ref: "Assumed: control, host interface, I/O ring and test logic", confidence: assumed}
+  sram:
+    mm2: 0.26
+    per: 1MB
+    source: {ref: "N3E high-density bitcell 0.021 um2 (AnandTech 18833, press) = 47.6 Mb/mm2 of bitcells; assumed 65% array efficiency gives about 31 Mb/mm2, consistent with 38.1 Mb/mm2 reported for N2 macros", confidence: estimate}
+  compute:
+    format: bf16
+    mm2: 300
+    per: 1e15
+    source: {ref: "Derived: H100, 814 mm2 and 990 dense BF16 TFLOPS on 4N (public figures); assumed half the die is tensor and SM logic (about 410 mm2 per PFLOPS) and about 1.35x logic density from 4N to N3", confidence: assumed}
+  memory_interface:
+    hbm:
+      mm2: 10
+      per: 1TB/s
+      source: {ref: "HBM4 bump map 20 mm2 per stack (Intel/AMD, arXiv 2510.06513, primary) at about 2 TB/s per stack (2048-bit, 8 Gb/s); PHY and controller logic not included", confidence: paper}
+    lpddr:
+      mm2: 66
+      per: 1TB/s
+      source: {ref: "LPDDR5 bump map 10.15 mm2 for 128 DQ at 9.6 GT/s = 153.6 GB/s (arXiv 2510.06513, primary); PHY logic not included", confidence: paper}
+    stacked_dram:
+      mm2: 2
+      per: 1TB/s
+      source: {ref: "Assumed: hybrid-bonded DRAM on logic needs far less beachfront than HBM; no public figure found", confidence: assumed}
+  links:
+    mm2: 20
+    per: 1TB/s
+    source: {ref: "Assumed: chip-to-chip SerDes area; no public figure per Tb/s found", confidence: assumed}
+memory:
+  hbm:
+    price: 8.3
+    per: 1GB
+    source: {ref: "HBM3E 36 GB stack about USD 300 (siliconanalysts.com, 2026, analyst estimate; prices vary widely)", confidence: estimate}
+  lpddr:
+    price: 8
+    per: 1GB
+    source: {ref: "LPDDR5X USD 7.8-21 per GB (press, 2026, during a price spike); low end", confidence: estimate}
+  stacked_dram:
+    price: 15
+    per: 1GB
+    source: {ref: "Assumed: stacked DRAM bonded to logic, priced above HBM per GB for low volume and bonding; no public figure found", confidence: assumed}
+packaging:
+  per_device:
+    price: 750
+    source: {ref: "CoWoS-S package, H100 class, about USD 750 (siliconanalysts.com, analyst estimate)", confidence: estimate}
+  per_mm2:
+    price: 0.3
+    source: {ref: "Assumed: interposer and substrate cost growing with die size", confidence: assumed}
+power:
+  static_w:
+    value: 50
+    source: {ref: "Assumed: leakage, clocks and idle I/O", confidence: assumed}
+  pj_per_flop:
+    format: bf16
+    value: 0.4
+    source: {ref: "Assumed: H100 at 700 W and 990 dense BF16 TFLOPS bounds all-in energy at 0.7 pJ/FLOP; compute alone taken as 0.4 on N3", confidence: assumed}
+  pj_per_bit:
+    hbm:
+      value: 0.9
+      source: {ref: "HBM3 I/O 0.9 pJ/bit (arXiv 2510.06513, primary); I/O only, DRAM core energy not included", confidence: paper}
+    lpddr:
+      value: 2.8
+      source: {ref: "LPDDR5 I/O 2.8 pJ/bit (arXiv 2510.06513, primary); I/O only", confidence: paper}
+    stacked_dram:
+      value: 0.25
+      source: {ref: "UCIe advanced-package link 0.25 pJ/bit (arXiv 2510.06513, primary), as a proxy for a hybrid-bonded DRAM interface", confidence: paper}
+    sram:
+      value: 0.1
+      source: {ref: "Assumed: on-die SRAM read per bit, no public N3 figure found", confidence: assumed}
+  link_pj_per_bit:
+    value: 5
+    source: {ref: "Assumed: off-package SerDes; UCIe standard package is 0.5 pJ/bit (arXiv 2510.06513), long-reach links cost several times more", confidence: assumed}
+  cap_w:
+    value: 1000
+    source: {ref: "Assumed: liquid-cooled envelope; B200 is about 1,000 W (public figure)", confidence: estimate}

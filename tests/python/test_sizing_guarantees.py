@@ -105,7 +105,7 @@ def test_confidence_bounds_cover_known_truth(tmp_path: Path) -> None:
     assert abs(eff_ok / trials - 0.95) < 0.035
 
 
-def _hbm_prices(tmp_path: Path) -> sizing.PriceBook:
+def _hbm_prices(tmp_path: Path) -> sizing.Book:
     prices = tmp_path / "p.yaml"
     prices.write_text(f"schema: prices-v1\ncurrency: x\nper_device: {{price: 100, source: {SRC}}}\n"
                       f"prices:\n  tier.hbm.read_bytes_per_s: {{price: 10, per: 1TB/s, "
@@ -124,7 +124,7 @@ H100_KW: dict[str, Any] = {"concurrency": 4, "context": 1024.0, "workers": 1}
 Row = tuple[float, float, tuple[float, ...]]
 
 
-def _h100_all(cal: sizing.SizingCalibration | None, prices: sizing.PriceBook) -> list[Row]:
+def _h100_all(cal: sizing.SizingCalibration | None, prices: sizing.Book) -> list[Row]:
     """(cost, TPOT, values) of every machine on H100_GRID, planned directly."""
     base = machine.load(HOST).data
     plan = json.dumps({"weight_format": "bf16", "kv_format": "bf16", "compute_format": None})

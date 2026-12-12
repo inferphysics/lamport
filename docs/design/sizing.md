@@ -88,6 +88,8 @@ machine cost = device_count × (per_device + Σ price × value / per)
 
 The sum runs over every priced parameter, varied or not. Each figure carries a `source` with a confidence level, as in machine files. The file is parsed strictly in the Rust core (`crates/lamport-core/src/prices.rs`), and its schema is `schemas/prices-v1.json`. `currency` names the unit: a currency, or `relative`.
 
+A **`silicon-v1`** file can stand in for a price file wherever `--prices` is taken. It replaces the linear prices with a silicon cost model: die area, yield, memory, packaging, power, and the reticle and power limits ([silicon cost model](silicon-cost.md)).
+
 `prices/illustrative-relative.yaml` is **not sourced**. Every figure in it is assumed, chosen only so that SRAM costs far more per byte than LPDDR and bandwidth isn't free. Replace it with your own costs. No public cost model covers memory IP, masks, packaging and yield.
 
 ### Algorithm and exactness
@@ -252,7 +254,7 @@ The full table is in `results/sizing/one-at-a-time.md`.
 - **TTFT is unloaded.** It is one request alone, not TTFT under queueing; `lamport pd` and the trace simulator cover TTFT under load.
 - **TTFT uses each split's TPOT-optimal placement.** More resources can, in principle, move that placement to one with a slower prefill. The exactness argument then rests on the monotonicity check, which warns if this happens.
 - **The answer is the cheapest machine on the grid,** not in a continuous space. Vendors choose from discrete options (SRAM macros, memory stacks, link counts), and capacity matters in steps (weights fit or not), so a grid matches the decision.
-- **Prices are linear per device.** Volume discounts, yield and non-linear area costs need a price file per scenario.
+- **Price files are linear per device.** For die area, yield, reticle and power limits, use a `silicon-v1` file instead ([silicon cost model](silicon-cost.md)). Volume discounts still need a file per scenario.
 - **The binding report and the frontier's cost per ms are finite differences on the grid,** not dual prices.
 - **Confidence and fragility cover the calibration's fitted values only,** not error in the model's form.
 - **Predictions are uncalibrated,** as everywhere else in Lamport. Use the answers to compare designs. Use `lamport calibrate` with measurements from the silicon to tighten them.

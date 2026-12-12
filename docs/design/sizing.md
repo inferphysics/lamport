@@ -138,6 +138,17 @@ Plans are memoised, so several targets share work. Property 1 is checked on ever
 
 A fast-side efficiency is capped at 1, since no unit beats its peak. A fast-side link bandwidth whose slope interval reaches zero is refused: measure more.
 
+**Which measurement to take next** (`--which-to-measure [--extra-runs 8]`, `measure.which_to_measure`):
+- **What it does.** For each fitted value with an interval, it projects `N` more runs of that value alone, then sizes again at the same confidence. It ranks the values by what the runs would save, summed over targets, and by the certificates they would gain.
+- **The projection** is the standard power calculation:
+  - the new runs have the old ones' spread, so the standard error shrinks by `sqrt(n/(n+N))`;
+  - the interval uses Student t at the new degrees of freedom;
+  - efficiencies and link bandwidths are narrowed on the fitted slope.
+- **It goes through the real path.** Each projected calibration is written out and read back by the strict loader, then sized by the same exact search.
+- **Guaranteed properties.** A narrower interval can't make the answer dearer, the lower bound cheaper, or a certificate disappear. The tests check all three.
+- **Values without an interval** are listed apart: measuring them makes the statement unconditional, not cheaper.
+- **The estimate itself will move** with real runs. The projection says where measuring is worth it, not what it will find.
+
 **What it covers.** Only uncertainty in the fitted values, under the fit's assumptions (independent, roughly Gaussian timing noise). It does not cover error in the model's form. Lamport's GPU predictions are not yet validated against measurements ([accuracy statement](../accuracy.md)), so the confidence is about the calibration, not about the model.
 
 **Checks** (`tests/python/test_sizing_guarantees.py`):

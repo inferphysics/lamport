@@ -96,7 +96,7 @@ impl<'c, 'a> Builder<'c, 'a> {
             stage_of,
             terms,
             head_bytes,
-            emb_bytes: head_bytes + cm.vision_bytes(plan),
+            emb_bytes: cm.embedding_bytes(plan),
             head_comp,
             max_tokens,
         })
@@ -251,7 +251,7 @@ impl<'c, 'a> Builder<'c, 'a> {
         pb.add_row(0.0.., &row);
         // Capacity per stage and tier, in units of the tier's usable limit.
         let last = self.plan.pp as usize - 1;
-        let tied_shared = self.cm.model.tied && self.plan.pp == 1;
+        let tied_shared = self.cm.tied_shared(self.plan);
         for s in 0..self.plan.pp as usize {
             for t in 0..nt {
                 let tr = tier(t);

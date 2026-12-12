@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use lamport_core::cost::placement::Mode;
-use lamport_core::cost::search::{DEFAULT_TIE_BAND, SplitSpace};
+use lamport_core::cost::search::{DEFAULT_TIE_BAND, SplitSpace, Stages};
 use lamport_core::cost::{Calib, CostModel, Inventory, Plan, State};
 use lamport_core::machine::{Machine, NumFormat, TopologyLevel};
 use lamport_core::model::ModelSpec;
@@ -59,7 +59,7 @@ fn case(c: &mut Criterion, name: &str, model: &str, m: &Machine, weights: NumFor
     };
     let space = SplitSpace {
         groups: vec![1, 2, 4],
-        uneven_pp: true,
+        stages: Stages::Rebalanced,
         ..SplitSpace::new(m.device_count)
     };
     c.bench_function(name, |b| {

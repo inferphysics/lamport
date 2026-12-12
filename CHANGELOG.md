@@ -36,6 +36,11 @@ Notable changes per release. Release notes with examples are on the [releases pa
   - With a probability, each rank holds the quantile of its requests' KV. The quantile comes from a Cornish-Fisher correction on the exact moments of the length-biased context distribution (closed form for lognormal lengths). It feeds the placement MILP's capacity rows.
   - Checked against the workload's own sampler: the 99% quantile covers 99.1–99.9% of independent batches on the Azure and Mooncake workloads.
   - At 64 requests the 99% reserve is 18% more KV than the mean on Azure conversation and 69% more on Mooncake conversation.
+- **Exact uneven pipeline stages** (`lamport plan --exact-stages`). Every division of the layers among pipeline stages is searched, exactly and jointly with placement, by a lazy branch-and-bound over per-stage placements, equal to brute force.
+  - Example: Llama-3.1-8B on two Corsair cards gets 17/15 layers, 4.3% faster than the rebalancing heuristic's 16/16.
+  - It is opt-in: seconds on dense models, minutes on large MoE models. `SplitSpace::stages` (`Even`, `Rebalanced`, `Exact`) replaces `uneven_pp`.
+  - The architecture doc had claimed exact uneven stages before they existed; it now says what is built.
+- **Which measurement to take next** (`lamport size --confidence P --which-to-measure`). Ranks the calibration's fitted values by what more runs of each would save at the confidence level (power calculation, same spread), and by the certificates they would gain.
 - Repaired mis-encoded comments in `placement.rs`.
 - The cost model's tensor-parallel all-reduce count now follows from which halves a layer has; whole layers are unchanged.
 - `sizing.cheapest_with_confidence`, `sizing.frontier`, `sizing.floors`, `sizing.load_confidence` (slow or fast side), and `lamport.tdist` (Student t CDF and quantile, no new dependency).

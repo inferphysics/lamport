@@ -700,10 +700,10 @@ impl<'a> CostModel<'a> {
             }
             start += *n as usize;
             let mut heads = Vec::new();
-            if s == 0 {
+            if s == 0 && self.model.holds_embedding {
                 heads.push("embedding");
             }
-            if s == last && !(self.model.tied && plan.pp == 1) {
+            if s == last && self.model.holds_head && !self.tied_shared(plan) {
                 heads.push("lm_head");
             }
             for class in heads {
@@ -767,10 +767,10 @@ impl<'a> CostModel<'a> {
                 }
             }
             let mut heads = Vec::new();
-            if s == 0 {
+            if s == 0 && self.model.holds_embedding {
                 heads.push("embedding");
             }
-            if s == last && !(self.model.tied && plan.pp == 1) {
+            if s == last && self.model.holds_head && !self.tied_shared(plan) {
                 heads.push("lm_head");
             }
             for class in heads {
@@ -792,7 +792,26 @@ impl<'a> CostModel<'a> {
         (used, limit)
     }
 
+    /// The tied LM head shares the embedding's storage: one stage holds both.
+    pub(crate) fn tied_shared(&self, plan: &Plan) -> bool {
+        self.model.tied && plan.pp == 1 && self.model.holds_embedding && self.model.holds_head
+    }
+
+    /// Embedding (plus vision encoder) bytes per device, when this model holds them.
+    pub(crate) fn embedding_bytes(&self, plan: &Plan) -> f64 {
+        if !self.model.holds_embedding {
+            return 0.0;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let emb = (self.model.vocab * self.model.hidden) as f64 * fmt_bytes(plan.weight_format)
+            / f64::from(plan.tp);
+        emb + self.vision_bytes(plan)
+    }
+
     fn head_time(&self, plan: &Plan, state: &State) -> Result<f64, CostError> {
+        if !self.model.holds_head {
+            return Ok(0.0);
+        }
         #[allow(clippy::cast_precision_loss)]
         let (v, h) = (self.model.vocab as f64, self.model.hidden as f64);
         let b = v * h * fmt_bytes(plan.weight_format) / f64::from(plan.tp);
@@ -918,7 +937,12 @@ impl<'a> CostModel<'a> {
     /// LM head terms: `(bytes per device, compute seconds, max query tokens on a rank)`.
     #[allow(clippy::cast_precision_loss)]
     pub fn head_terms(&self, plan: &Plan, state: &State) -> (f64, f64, f64) {
-        let (v, h) = (self.model.vocab as f64, self.model.hidden as f64);
+        let v = if self.model.holds_head {
+            self.model.vocab as f64
+        } else {
+            0.0
+        };
+        let h = self.model.hidden as f64;
         let bytes = v * h * fmt_bytes(plan.weight_format) / f64::from(plan.tp);
         let (toks, _) = Self::tokens(state, plan);
         let max_tok = toks.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -950,7 +974,11 @@ impl<'a> CostModel<'a> {
         if !(images.is_finite() && images >= 0.0) {
             return Err(CostError::State("prefill_images must be >= 0".into()));
         }
-        let Some(v) = self.model.vision.filter(|_| images > 0.0) else {
+        let Some(v) = self
+            .model
+            .vision
+            .filter(|_| images > 0.0 && self.model.holds_embedding)
+        else {
             return Ok(0.0);
         };
         let flops = images * v.flops_per_image(self.model.hidden) / f64::from(plan.tp);
@@ -967,7 +995,7 @@ impl<'a> CostModel<'a> {
 
     /// Speculative / MTP drafts (§5): `k_s` sequential passes of the MTP layers plus the head.
     fn draft_time(&self, plan: &Plan, state: &State, hal: bool) -> Result<f64, CostError> {
-        if state.spec_k == 0 {
+        if state.spec_k == 0 || !self.model.holds_head {
             return Ok(0.0);
         }
         let draft = State {

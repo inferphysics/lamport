@@ -44,6 +44,7 @@ def plan(
     uneven_stages: bool = True,
     simulate_requests: int = 0,
     kv_probability: float | None = None,
+    exact_stages: bool = False,
 ) -> dict[str, Any] | None:
     """Best plan for ``concurrency`` requests at ``context`` tokens, or for a ``workload-v1``
     file (steady-state batch contexts, expert skew, TPOT target); ``None`` if nothing fits.
@@ -53,6 +54,10 @@ def plan(
     "plan": the cost-model plan}``.
     ``calibration`` is a ``<name>.calib.yaml`` from ``lamport calibrate fit``; its hash is
     recorded in the plan's provenance.
+
+    ``exact_stages`` searches every division of the layers among pipeline stages, exactly and
+    jointly with placement (``SplitSpace::stages``), instead of even stages rebalanced by a
+    heuristic: seconds on dense models, minutes on large MoE models.
 
     ``kv_probability`` (with a workload) sizes KV capacity so the KV of a batch of
     independent requests drawn from the workload fits on a step with that probability, instead
@@ -97,7 +102,7 @@ def plan(
         engines=engines, max_model_len=max_model_len,
         usd_per_device_hour=usd_per_device_hour, workload_sha256=workload_sha256,
         redundant_per_rank=redundant_per_rank, uneven_stages=uneven_stages,
-        images_per_request=images,
+        images_per_request=images, exact_stages=exact_stages,
     )  # fmt: skip
     if result is not None and workload is not None and simulate_requests > 0:
         from lamport import simulate  # noqa: PLC0415
@@ -133,6 +138,7 @@ def search_state(
     uneven_stages: bool = True,
     launch_options: dict[str, Any] | None = None,
     images_per_request: float = 0.0,
+    exact_stages: bool = False,
 ) -> dict[str, Any] | None:
     """The best plan on ``n`` devices for an explicit cost-model ``state`` (e.g. a prefill
     chunk); ``cm`` is a ``_core.CostModel``. Same result shape as :func:`plan`, plus ``plan``
@@ -153,6 +159,7 @@ def search_state(
         uneven_stages,
         None if launch_options is None else json.dumps(launch_options),
         images_per_request,
+        exact_stages,
     )
     if out is None:
         return None

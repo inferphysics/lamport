@@ -354,6 +354,11 @@ pub struct Inventory {
     pub vision: Option<crate::model::VisionEncoder>,
     /// Module names LoRA targets (Hugging Face / engine names; see [`LoraDims`]).
     pub lora_targets: Vec<&'static str>,
+    /// Holds the embedding (and vision encoder): false for a pipeline stage after the first
+    /// ([`Inventory::stage`]).
+    pub holds_embedding: bool,
+    /// Holds the LM head (and MTP layers): false for a pipeline stage before the last.
+    pub holds_head: bool,
 }
 
 fn attention_tensors(a: &Attention, h: u64, out: &mut Vec<Tensor>) -> (u64, u32, u64, u64) {
@@ -576,6 +581,28 @@ impl Inventory {
         }
     }
 
+    /// One pipeline stage's slice: layers `range`, the embedding (and vision encoder) when it
+    /// is the first stage, the LM head (and MTP layers) when it is the last. Placed as a
+    /// one-stage model, it costs exactly that stage: stages share no capacity and no rows.
+    ///
+    /// # Panics
+    /// If `range` is outside the layers.
+    #[must_use]
+    pub fn stage(&self, range: std::ops::Range<usize>, first: bool, last: bool) -> Inventory {
+        Inventory {
+            layers: self.layers[range].to_vec(),
+            mtp_layers: if last {
+                self.mtp_layers.clone()
+            } else {
+                Vec::new()
+            },
+            vision: if first { self.vision } else { None },
+            holds_embedding: self.holds_embedding && first,
+            holds_head: self.holds_head && last,
+            ..self.clone()
+        }
+    }
+
     /// Build the inventory from a model spec. O(layers).
     pub fn from_spec(spec: &ModelSpec) -> Self {
         let h = u64::from(spec.hidden);
@@ -645,6 +672,8 @@ impl Inventory {
             mtp_layers,
             vision: spec.vision,
             lora_targets: lora_target_names(spec, mlp_lora),
+            holds_embedding: true,
+            holds_head: true,
         }
     }
 }

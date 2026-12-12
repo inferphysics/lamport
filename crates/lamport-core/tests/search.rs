@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use lamport_core::cost::placement::Mode;
-use lamport_core::cost::search::{DEFAULT_TIE_BAND, SplitSpace};
+use lamport_core::cost::search::{DEFAULT_TIE_BAND, SplitSpace, Stages};
 use lamport_core::cost::{Calib, CostModel, Inventory, Plan, State};
 use lamport_core::machine::Machine;
 use lamport_core::model::ModelSpec;
@@ -133,7 +133,7 @@ fn uneven_stages_never_lose_and_offload_the_head_stage() {
         ..SplitSpace::new(16)
     };
     let uneven = SplitSpace {
-        uneven_pp: true,
+        stages: Stages::Rebalanced,
         ..even.clone()
     };
     let a = cm.search(&base, &state, &even, Mode::Hal, false).unwrap();

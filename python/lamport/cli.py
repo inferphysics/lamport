@@ -19,6 +19,7 @@ from lamport import (
     detect,
     disagg,
     machine,
+    measure,
     model,
     planner,
     report,
@@ -151,6 +152,7 @@ def _plan_checked(args: argparse.Namespace) -> int:
         uneven_stages=not args.even_stages,
         simulate_requests=args.sim_requests,
         kv_probability=args.kv_probability,
+        exact_stages=args.exact_stages,
     )
     if result is None:
         print("no feasible plan: the model and KV do not fit this machine", file=sys.stderr)
@@ -409,6 +411,8 @@ def _check_size_flags(args: argparse.Namespace) -> None:
         raise ValueError("give --tpot-target-ms and --prices together")
     if args.floors and args.frontier:
         raise ValueError("--floors goes with --tpot-target-ms, not --frontier")
+    if args.which_to_measure and args.confidence is None:
+        raise ValueError("--which-to-measure needs --confidence (and --calibration)")
 
 
 def _size_inverse(args: argparse.Namespace) -> int:
@@ -538,14 +542,50 @@ def _size_confidence(args: argparse.Namespace) -> int:
                            calibration=args.calibration, confidence=args.confidence,
                            **_size_kw(args))  # fmt: skip
         _print_floors(fl)
+    mr = None
+    if args.which_to_measure:
+        mr = measure.which_to_measure(args.model, args.machine, grid, prices, targets,
+                                      calibration=args.calibration, confidence=args.confidence,
+                                      extra_runs=args.extra_runs, **_size_kw(args))  # fmt: skip
+        _print_measure(mr)
     for w in r.warnings:
         print(f"  ! {w}", file=sys.stderr)
     if args.output:
         out = dataclasses.asdict(r)
         if fl:
             out["floors"] = [dataclasses.asdict(f) for f in fl]
+        if mr is not None:
+            out["which_to_measure"] = dataclasses.asdict(mr)
         _write_sizing(args.output, out, prices)
     return 0
+
+
+def _print_measure(mr: measure.MeasureResult) -> None:
+    """Fitted values ranked by what more runs of each would save at the confidence level."""
+    print(f"which measurement to take next ({mr.extra_runs} more runs of one fitted value, "
+          "same spread; the estimate itself may move):")  # fmt: skip
+    base = mr.baseline.outcomes
+
+    def cert(outs: list[measure.Outcome]) -> int:
+        return sum(o.certified for o in outs)
+
+    for o in mr.options:
+        parts = []
+        for a, b in zip(base, o.outcomes, strict=True):
+            if a.cost is not None and b.cost is not None and b.cost < a.cost:
+                parts.append(f"TPOT <= {a.tpot_target_s * 1e3:.3f} ms: cost {a.cost:,.2f} -> "
+                             f"{b.cost:,.2f}")  # fmt: skip
+            elif a.cost is None and b.cost is not None:
+                parts.append(f"TPOT <= {a.tpot_target_s * 1e3:.3f} ms: becomes reachable "
+                             f"({b.cost:,.2f})")  # fmt: skip
+        gain = "" if not o.certified_gained else f"; certifies {o.certified_gained} more"
+        what = "; ".join(parts) if parts else "no cost change"
+        print(f"  {o.label} (n {o.n_now} -> {o.n_now + mr.extra_runs}): saves "
+              f"{o.saving:,.2f} {mr.currency}{gain} ({what})")  # fmt: skip
+    if mr.assumed_exact:
+        print("  assumed exact now (no interval): " + ", ".join(mr.assumed_exact)
+              + "; measuring them makes the statement unconditional, not cheaper")  # fmt: skip
+    print(f"  certified now: {cert(base)} of {len(base)} targets")
 
 
 def _print_certificate(a: sizing.ConfidentAnswer, r: sizing.ConfidentResult,
@@ -1225,6 +1265,12 @@ def _add_plan_parser(sub: Any) -> None:
     p.add_argument(
         "--even-stages", action="store_true", help="don't rebalance layers per pipeline stage"
     )
+    p.add_argument(
+        "--exact-stages",
+        action="store_true",
+        help="search every division of layers among pipeline stages, exactly and jointly with "
+        "placement (seconds on dense models, minutes on large MoE models)",
+    )
     p.set_defaults(func=_plan)
 
 
@@ -1274,6 +1320,15 @@ def _add_size_parser(sub: Any) -> None:
         type=float,
         help="with --calibration and --tpot-target-ms: the cheapest machine meeting each target "
         "with at least this joint confidence over the fitted values (e.g. 0.95), and its premium",
+    )
+    p.add_argument(
+        "--which-to-measure",
+        action="store_true",
+        help="with --confidence: rank the calibration's fitted values by what more runs of "
+        "each would save (power calculation, same spread)",
+    )
+    p.add_argument(
+        "--extra-runs", type=int, default=8, help="runs added per value for --which-to-measure"
     )
     p.add_argument(
         "--floors",

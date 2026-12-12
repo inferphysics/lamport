@@ -4,7 +4,7 @@
 //! exchanges JSON, never per-element calls (engineering principles §2).
 
 use lamport_core::cost::placement::Mode;
-use lamport_core::cost::search::{DEFAULT_TIE_BAND, SplitSpace};
+use lamport_core::cost::search::{DEFAULT_TIE_BAND, SplitSpace, Stages};
 use lamport_core::cost::{Calib, CostModel, Inventory, Part, Plan, State};
 use lamport_core::machine::{self, Machine};
 use lamport_core::model::ModelSpec;
@@ -389,7 +389,7 @@ impl PyCostModel {
                         max_model_len = None, usd_per_device_hour = None,
                         workload_sha256 = None, redundant_per_rank = vec![0],
                         uneven_pp = true, launch_options_json = None,
-                        images_per_request = 0.0))]
+                        images_per_request = 0.0, exact_pp = false))]
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn plan(
         &self,
@@ -408,6 +408,7 @@ impl PyCostModel {
         uneven_pp: bool,
         launch_options_json: Option<&str>,
         images_per_request: f64,
+        exact_pp: bool,
     ) -> PyResult<Option<String>> {
         use lamport_core::plan::{PlanExport, PlanIr, Provenance, Workload};
         let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
@@ -418,13 +419,25 @@ impl PyCostModel {
             "engine" => Mode::Engine,
             other => return Err(PyValueError::new_err(format!("unknown mode {other:?}"))),
         };
+        let stages = if exact_pp {
+            Stages::Exact
+        } else if uneven_pp {
+            Stages::Rebalanced
+        } else {
+            Stages::Even
+        };
+        let stages_desc = match stages {
+            Stages::Exact => "every stage partition (exact)",
+            Stages::Rebalanced => "even stages, rebalanced",
+            Stages::Even => "even stages",
+        };
         let space_desc = format!(
-            "tp x dp x pp over {devices} devices, EP allowed for MoE, G in {groups:?}, mode {mode}"
+            "tp x dp x pp over {devices} devices, EP allowed for MoE, G in {groups:?}, mode {mode}, {stages_desc}"
         );
         let space = SplitSpace {
             groups,
             redundant_per_rank,
-            uneven_pp,
+            stages,
             ..SplitSpace::new(devices)
         };
         let cm = CostModel::new(&self.inv, &self.machine, self.calib.clone());

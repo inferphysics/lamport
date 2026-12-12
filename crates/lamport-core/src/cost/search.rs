@@ -6,7 +6,9 @@
 //! check D) while placing far fewer candidates. Errors from the solver propagate; only plan
 //! errors (a split the machine can't host) skip a candidate.
 
-use super::inventory::Inventory;
+use std::collections::HashMap;
+
+use super::inventory::{Inventory, Layer};
 use super::placement::{Mode, Placed};
 use super::{CostError, CostModel, Plan, State};
 
@@ -26,9 +28,8 @@ pub struct SplitSpace {
     /// Redundant expert replicas per EP device to consider for EP splits (P18: hot-expert
     /// replication, balanced placement). `[0]` = contiguous experts only.
     pub redundant_per_rank: Vec<u32>,
-    /// Rebalance the layers per pipeline stage of every placed candidate ([`balance_stages`]).
-    /// A refinement after placement: the exact-pruning guarantee covers even splits only.
-    pub uneven_pp: bool,
+    /// How layers are divided among pipeline stages ([`Stages`]).
+    pub stages: Stages,
 }
 
 impl SplitSpace {
@@ -41,9 +42,24 @@ impl SplitSpace {
             allow_ep: true,
             groups: vec![1],
             redundant_per_rank: vec![0],
-            uneven_pp: false,
+            stages: Stages::Even,
         }
     }
+}
+
+/// How a split's layers are divided among its pipeline stages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Stages {
+    /// Even stages (remainder first); the search is exact over these.
+    #[default]
+    Even,
+    /// Even stages, then each placed candidate rebalanced from its own per-layer times
+    /// ([`balance_stages`]): a cheap heuristic refinement; exactness covers even stages only.
+    Rebalanced,
+    /// Every contiguous partition, exactly and jointly with placement
+    /// ([`CostModel::exact_stages`]); pruning uses a bound that holds for every partition.
+    /// Slower: seconds on dense models, minutes on large MoE models.
+    Exact,
 }
 
 /// Paired-error band within which two plans' predictions are a tie (`cost-model.md` §12):
@@ -227,6 +243,272 @@ pub fn balance_stages(t: &[f64], tail: f64, pp: usize) -> Vec<u32> {
 }
 
 impl CostModel<'_> {
+    /// The exact best contiguous partition of the layers into `split.pp` stages, jointly with
+    /// placement: `None` if no partition fits.
+    ///
+    /// Stages share no capacity and no placement rows, so a stage's optimum is its own
+    /// one-stage placement ([`Inventory::stage`]: its layers, the embedding if first, the LM
+    /// head if last), shared by every stage of the same layer composition. The step time
+    /// ([`Self::pipeline_bound`]: the sum of the stages with one group in flight,
+    /// `max(G·slowest, G·host, sum + hops + host)` with `G`) never decreases as a stage gets
+    /// slower. So the search is lazy: every stage starts at a lower bound (its layers'
+    /// roofline bounds, capacity ignored), the best partition under the current costs is
+    /// found by dynamic programming, the stages it uses are placed exactly, and this repeats
+    /// until the best partition uses exact costs only. No other partition can then beat it:
+    /// its cost under the bounds is already no lower. Each round places at most `pp` stages.
+    ///
+    /// The best partition's cost under the current costs is a lower bound on the optimum, so
+    /// the search stops (`None`) as soon as it reaches `limit` (TPOT, seconds): no partition
+    /// of this split can then beat it.
+    ///
+    /// # Errors
+    /// If the solver fails.
+    pub fn exact_stages(
+        &self,
+        split: &Plan,
+        state: &State,
+        mode: Mode,
+        limit: Option<f64>,
+    ) -> Result<Option<Placed>, CostError> {
+        let l = self.model.layers.len();
+        let pp = split.pp as usize;
+        if pp < 2 || pp > l {
+            return Ok(None);
+        }
+        let st = group_state(state, split);
+        let one = Plan {
+            pp: 1,
+            stage_layers: None,
+            ..split.clone()
+        };
+        let StageKeys {
+            index,
+            range,
+            mut cost,
+        } = self.stage_keys(&one, &st, pp)?;
+        let mut exact = vec![false; cost.len()];
+        let costs = |cost: &[f64]| -> Vec<Vec<f64>> {
+            index
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .map(|&k| {
+                            if k == usize::MAX {
+                                f64::INFINITY
+                            } else {
+                                cost[k]
+                            }
+                        })
+                        .collect()
+                })
+                .collect()
+        };
+        loop {
+            let Some((lower, sizes)) = self.best_partition(split, &st, &costs(&cost), l, pp)?
+            else {
+                return Ok(None);
+            };
+            if limit.is_some_and(|x| lower >= x) {
+                return Ok(None);
+            }
+            let mut placed_any = false;
+            let mut a = 0;
+            for &n in &sizes {
+                let k = index[a][a + n];
+                if !exact[k] {
+                    let (i, j) = range[k];
+                    let sub = self.model.stage(i..j, i == 0, j == l);
+                    let cm = CostModel::new(&sub, self.mv.m, self.calib.clone());
+                    let c = match cm.place(&one, &st, mode) {
+                        Ok(Some(r)) if r.step.feasible => r.step.stage_times[0],
+                        Ok(_) | Err(CostError::Plan(_)) => f64::INFINITY,
+                        Err(e) => return Err(e),
+                    };
+                    // The bound must not exceed the exact cost, or a partition could be missed.
+                    debug_assert!(c >= cost[k] * (1.0 - 1e-9), "stage bound above its cost");
+                    cost[k] = c.max(cost[k]);
+                    exact[k] = true;
+                    placed_any = true;
+                }
+                a += n;
+            }
+            if !placed_any {
+                #[allow(clippy::cast_possible_truncation)]
+                let plan = Plan {
+                    stage_layers: Some(sizes.iter().map(|&n| n as u32).collect()),
+                    ..split.clone()
+                };
+                return match self.place(&plan, &st, mode) {
+                    Ok(r) => Ok(r.filter(|r| r.step.feasible)),
+                    Err(CostError::Plan(_)) => Ok(None),
+                    Err(e) => Err(e),
+                };
+            }
+        }
+    }
+
+    /// Every stage that can appear in a partition into `pp` stages, keyed by layer composition
+    /// and ends, with each key's lower bound (its layers' roofline bounds, plus the LM head's
+    /// on the last stage).
+    fn stage_keys(&self, one: &Plan, st: &State, pp: usize) -> Result<StageKeys, CostError> {
+        let l = self.model.layers.len();
+        let bst = self.padded(st)?;
+        // Layer type ids: layers equal but for their index share one.
+        let mut types: Vec<Layer> = Vec::new();
+        let mut type_of = Vec::with_capacity(l);
+        for layer in &self.model.layers {
+            let k = Layer {
+                index: 0,
+                ..layer.clone()
+            };
+            let id = types.iter().position(|t| *t == k).unwrap_or_else(|| {
+                types.push(k);
+                types.len() - 1
+            });
+            type_of.push(id);
+        }
+        let layer_lb: Vec<f64> = types
+            .iter()
+            .map(|t| self.layer_bound(t, one, &bst))
+            .collect::<Result<_, _>>()?;
+        let head_lb = self.head_bound(one, &bst);
+        let forced = self.forced_read_bound(&types, one, &bst)?;
+        let mut keys: HashMap<(Vec<usize>, bool, bool), usize> = HashMap::new();
+        let mut out = StageKeys {
+            index: vec![vec![usize::MAX; l + 1]; l + 1],
+            range: Vec::new(),
+            cost: Vec::new(),
+        };
+        for i in 0..l {
+            for j in (i + 1)..=l {
+                let (first, last) = (i == 0, j == l);
+                // A stage appears in some partition into `pp` non-empty stages only if the
+                // stages before it fit in `i` layers and those after it in `l - j`.
+                let (before, after) = (i, l - j);
+                let possible = if first {
+                    after >= pp - 1
+                } else if last {
+                    before >= pp - 1
+                } else {
+                    pp >= 3 && before >= 1 && after >= 1 && before + after >= pp - 1
+                };
+                if !possible {
+                    continue;
+                }
+                let k = (type_of[i..j].to_vec(), first, last);
+                let id = *keys.entry(k).or_insert_with(|| {
+                    let roofline: f64 = type_of[i..j].iter().map(|&t| layer_lb[t]).sum::<f64>()
+                        + if last { head_lb } else { 0.0 };
+                    let lb = forced
+                        .as_ref()
+                        .map_or(roofline, |f| roofline.max(f.bound(&type_of[i..j])));
+                    out.range.push((i, j));
+                    out.cost.push(lb);
+                    out.cost.len() - 1
+                });
+                out.index[i][j] = id;
+            }
+        }
+        Ok(out)
+    }
+
+    /// The capacity-forced read bound of [`ForcedReads`], when it applies: not on machines
+    /// that read weights in place (dataflow) and not with LoRA slots (stored, not all read).
+    fn forced_read_bound(
+        &self,
+        types: &[Layer],
+        one: &Plan,
+        st: &State,
+    ) -> Result<Option<ForcedReads>, CostError> {
+        if self.mv.weights_bound() || one.lora.is_some() {
+            return Ok(None);
+        }
+        let mut dense = Vec::with_capacity(types.len());
+        let mut fixed = Vec::with_capacity(types.len());
+        for t in types {
+            let lt = self.layer_terms(t, one, st)?;
+            dense.push(lt.read[0]);
+            fixed.push(lt.t_const);
+        }
+        let limits = self.tier_limits();
+        let mut paths: Vec<(f64, f64)> = Vec::new();
+        for path in &self.mv.m.device.paths {
+            let mut others = 0.0;
+            let mut bw: f64 = 0.0;
+            for (name, cap) in &limits {
+                let tier = self.mv.tier(name)?;
+                if tier.path == path.id {
+                    bw = bw.max(self.mv.tier_bw(tier));
+                } else {
+                    others += cap;
+                }
+            }
+            if bw > 0.0 {
+                paths.push((others, bw));
+            }
+        }
+        Ok(Some(ForcedReads {
+            dense,
+            fixed,
+            paths,
+        }))
+    }
+
+    /// The partition of `l` layers into `pp` stages minimising the step time for stage costs
+    /// `cost[i][j]` (layers `[i, j)`): a min-sum programme with one group in flight; with `G`
+    /// groups, every distinct stage cost tried as the largest allowed.
+    fn best_partition(
+        &self,
+        split: &Plan,
+        st: &State,
+        cost: &[Vec<f64>],
+        l: usize,
+        pp: usize,
+    ) -> Result<Option<(f64, Vec<usize>)>, CostError> {
+        let caps: Vec<f64> = if split.groups_in_flight <= 1 {
+            vec![f64::INFINITY]
+        } else {
+            let mut v: Vec<f64> = cost
+                .iter()
+                .flatten()
+                .copied()
+                .filter(|c| c.is_finite())
+                .collect();
+            v.sort_by(f64::total_cmp);
+            v.dedup();
+            v
+        };
+        let mut best: Option<(f64, Vec<usize>)> = None;
+        for cap in caps {
+            let Some(sizes) = min_sum_partition(cost, l, pp, cap) else {
+                continue;
+            };
+            let mut times = Vec::with_capacity(pp);
+            let mut a = 0;
+            for &n in &sizes {
+                times.push(cost[a][a + n]);
+                a += n;
+            }
+            let total: f64 = times.iter().sum();
+            let obj = self.pipeline_bound(split, st, &times, total)?;
+            if best.as_ref().is_none_or(|(b, _)| obj < *b) {
+                best = Some((obj, sizes));
+            }
+        }
+        Ok(best)
+    }
+
+    /// [`Self::split_bound`] with the slowest stage bounded by the mean stage, so it holds for
+    /// every contiguous partition of the layers (for searches over uneven stages).
+    ///
+    /// # Errors
+    /// If the plan doesn't fit the model or machine.
+    pub fn partition_free_bound(&self, plan: &Plan, state: &State) -> Result<f64, CostError> {
+        let (st, times) = self.bound_stage_times(plan, state)?;
+        let total: f64 = times.iter().sum();
+        self.pipeline_bound(plan, &st, &[total / f64::from(plan.pp)], total)
+    }
+
     /// Re-place `placed` with its stages rebalanced from its own per-layer times (up to three
     /// rounds); returns the better of the two.
     fn rebalance(
@@ -289,18 +571,21 @@ impl CostModel<'_> {
     /// # Errors
     /// If the split is inconsistent with the model or machine.
     pub fn split_bound(&self, plan: &Plan, state: &State) -> Result<f64, CostError> {
-        let bw_all: f64 = self
-            .mv
-            .m
-            .device
-            .paths
-            .iter()
-            .map(|p| p.read_bytes_per_s.get())
-            .sum();
+        let (st, stage_times) = self.bound_stage_times(plan, state)?;
+        let total: f64 = stage_times.iter().sum();
+        self.pipeline_bound(plan, &st, &stage_times, total)
+    }
+
+    /// Per-stage lower bounds of the plan's stages (reads at the sum of every path's
+    /// bandwidth, capacity ignored), and the padded group state.
+    fn bound_stage_times(
+        &self,
+        plan: &Plan,
+        state: &State,
+    ) -> Result<(State, Vec<f64>), CostError> {
         let st = self.padded(&group_state(state, plan))?;
         #[allow(clippy::cast_possible_truncation)]
         let sizes = plan.stages(self.model.layers.len() as u32)?;
-        let bound = self.mv.weights_bound();
         let mut cache: Vec<(super::Layer, f64)> = Vec::new();
         let mut stage_times = Vec::with_capacity(sizes.len());
         let mut i = 0usize;
@@ -314,9 +599,7 @@ impl CostModel<'_> {
                 let v = if let Some((_, v)) = cache.iter().find(|(k, _)| *k == key) {
                     *v
                 } else {
-                    let lt = self.layer_terms(layer, plan, &st)?;
-                    let read = lt.read[2] + if bound { 0.0 } else { lt.read[0] + lt.read[1] };
-                    let v = lt.t_comp.max(read / bw_all) + lt.t_const;
+                    let v = self.layer_bound(layer, plan, &st)?;
                     cache.push((key, v));
                     v
                 };
@@ -325,13 +608,45 @@ impl CostModel<'_> {
             stage_times.push(total);
             i += n as usize;
         }
-        let (head_bytes, head_comp, _) = self.head_terms(plan, &st);
-        let head_read = if bound { 0.0 } else { head_bytes / bw_all };
+        let head = self.head_bound(plan, &st);
         if let Some(last) = stage_times.last_mut() {
-            *last += head_comp.max(head_read);
+            *last += head;
         }
-        let total: f64 = stage_times.iter().sum();
-        self.pipeline_bound(plan, &st, &stage_times, total)
+        Ok((st, stage_times))
+    }
+
+    /// A lower bound on one layer's time: reads at the sum of every path's bandwidth, capacity
+    /// ignored, never below compute.
+    fn layer_bound(&self, layer: &Layer, plan: &Plan, st: &State) -> Result<f64, CostError> {
+        let lt = self.layer_terms(layer, plan, st)?;
+        let read = lt.read[2]
+            + if self.mv.weights_bound() {
+                0.0
+            } else {
+                lt.read[0] + lt.read[1]
+            };
+        Ok(lt.t_comp.max(read / self.all_paths_bw()) + lt.t_const)
+    }
+
+    /// A lower bound on the LM head's time, as [`Self::layer_bound`].
+    fn head_bound(&self, plan: &Plan, st: &State) -> f64 {
+        let (head_bytes, head_comp, _) = self.head_terms(plan, st);
+        let head_read = if self.mv.weights_bound() {
+            0.0
+        } else {
+            head_bytes / self.all_paths_bw()
+        };
+        head_comp.max(head_read)
+    }
+
+    fn all_paths_bw(&self) -> f64 {
+        self.mv
+            .m
+            .device
+            .paths
+            .iter()
+            .map(|p| p.read_bytes_per_s.get())
+            .sum()
     }
 
     /// Tighter lower bound: the LP relaxation of placement (capacity included), with
@@ -407,7 +722,12 @@ impl CostModel<'_> {
         let cands = candidates(self.model, base, space, state.batch());
         let mut scored: Vec<(f64, usize, Plan)> = Vec::with_capacity(cands.len());
         for (i, p) in cands.into_iter().enumerate() {
-            match self.split_bound(&p, state) {
+            let bound = if space.stages == Stages::Exact && p.pp > 1 {
+                self.partition_free_bound(&p, state)
+            } else {
+                self.split_bound(&p, state)
+            };
+            match bound {
                 Ok(b) => scored.push((b, i, p)),
                 Err(CostError::Plan(_)) => {}
                 Err(e) => return Err(e),
@@ -424,11 +744,16 @@ impl CostModel<'_> {
                     pruned += 1;
                     continue;
                 }
-                match self.lp_bound(&plan, state, mode)? {
-                    Some(lp) if lp < inc => {}
-                    _ => {
-                        pruned += 1;
-                        continue;
+                // The relaxation's capacity rows are the even split's: a valid bound for that
+                // split only.
+                let exact = space.stages == Stages::Exact && plan.pp > 1;
+                if !exact {
+                    match self.lp_bound(&plan, state, mode)? {
+                        Some(lp) if lp < inc => {}
+                        _ => {
+                            pruned += 1;
+                            continue;
+                        }
                     }
                 }
             }
@@ -438,10 +763,28 @@ impl CostModel<'_> {
                 Err(e) => return Err(e),
             };
             placed += 1;
-            let Some(mut r) = r.filter(|r| r.step.feasible) else {
+            let mut r = r.filter(|r| r.step.feasible);
+            let exact = if space.stages == Stages::Exact && plan.pp > 1 {
+                // Only a partition that beats both this split's even placement and the best
+                // plan so far (within the tie band, when ties are kept) matters.
+                let even = r.as_ref().map(|e| e.step.tpot);
+                let inc = best.as_ref().map(|b| b.step.tpot * (1.0 + tie_band));
+                let limit = match (even, inc) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+                self.exact_stages(&plan, state, mode, limit)?
+            } else {
+                None
+            };
+            if let Some(x) = exact.filter(|x| r.as_ref().is_none_or(|e| x.step.tpot < e.step.tpot))
+            {
+                r = Some(x);
+            }
+            let Some(mut r) = r else {
                 continue;
             };
-            if space.uneven_pp && plan.pp > 1 {
+            if space.stages == Stages::Rebalanced && plan.pp > 1 {
                 r = self.rebalance(&plan, r, state, mode)?;
             }
             if let Some(l) = ttft {
@@ -481,4 +824,77 @@ impl CostModel<'_> {
             pruned,
         })
     }
+}
+
+/// A stage's dense weights are read every step, and what the tiers off a path can't hold
+/// must sit on that path. A layer reads at least its bytes on each path over that path's
+/// bandwidth, so a stage takes at least, for every path `p`,
+/// `(stage dense bytes - capacity of the tiers not on p) / bandwidth of p` plus its layers'
+/// fixed time (sync, overhead). Other classes and the embedding only take more capacity, so
+/// leaving them out keeps the bound valid.
+struct ForcedReads {
+    /// Dense weight bytes read per step, per layer type and device.
+    dense: Vec<f64>,
+    /// Fixed time per layer type (sync plus per-layer overhead).
+    fixed: Vec<f64>,
+    /// Per path: usable capacity of the tiers not on it, and its fastest tier bandwidth.
+    paths: Vec<(f64, f64)>,
+}
+
+impl ForcedReads {
+    fn bound(&self, types: &[usize]) -> f64 {
+        let bytes: f64 = types.iter().map(|&t| self.dense[t]).sum();
+        let fixed: f64 = types.iter().map(|&t| self.fixed[t]).sum();
+        let read = self
+            .paths
+            .iter()
+            .map(|&(others, bw)| (bytes - others).max(0.0) / bw)
+            .fold(0.0, f64::max);
+        read + fixed
+    }
+}
+
+/// Stages that can appear in a partition: `index[i][j]` (layers `[i, j)`, `usize::MAX` if
+/// none) indexes `range` (a representative range) and `cost` (its bound, then its exact cost).
+struct StageKeys {
+    index: Vec<Vec<usize>>,
+    range: Vec<(usize, usize)>,
+    cost: Vec<f64>,
+}
+
+/// Stage sizes minimising the sum of `cost[i][j]` (stage of layers `[i, j)`) over contiguous
+/// partitions of `l` layers into `pp` non-empty stages, using only stages costing at most
+/// `cap`; `None` if no such partition exists. O(pp · l²).
+fn min_sum_partition(cost: &[Vec<f64>], l: usize, pp: usize, cap: f64) -> Option<Vec<usize>> {
+    let inf = f64::INFINITY;
+    // f[s][j]: least sum covering layers [0, j) with s stages.
+    let mut f = vec![vec![inf; l + 1]; pp + 1];
+    let mut from = vec![vec![0usize; l + 1]; pp + 1];
+    f[0][0] = 0.0;
+    for s in 1..=pp {
+        for j in s..=l {
+            for i in (s - 1)..j {
+                let c = cost[i][j];
+                if f[s - 1][i].is_finite() && c <= cap {
+                    let v = f[s - 1][i] + c;
+                    if v < f[s][j] {
+                        f[s][j] = v;
+                        from[s][j] = i;
+                    }
+                }
+            }
+        }
+    }
+    if !f[pp][l].is_finite() {
+        return None;
+    }
+    let mut sizes = Vec::with_capacity(pp);
+    let mut j = l;
+    for s in (1..=pp).rev() {
+        let i = from[s][j];
+        sizes.push(j - i);
+        j = i;
+    }
+    sizes.reverse();
+    Some(sizes)
 }

@@ -12,7 +12,7 @@ SGLang or TensorRT-LLM; no speculative decoding or MTP; single-turn, no offload;
 Lamport ships. DeepSeek-R1 in FP4 is left out (the checkpoint differs by vendor). Lengths are
 drawn uniformly in [0.8L, L] (``--random-range-ratio 0.8``, ``--ignore-eos``), so the corpus
 records the mean, 0.9L. Repeated runs of one configuration on one engine image keep the latest.
-Metric: mean TPOT.
+Metrics: mean TPOT (decode) and median TTFT (prefill), one point each per run.
 
 The API returns the benchmark's current history, so a later download can differ from the one
 behind the shipped calibrations; ``evaluate.py`` refits and reports on whatever was downloaded.
@@ -83,8 +83,9 @@ def select(name: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
         tp = int(r["decode_tp"])
         if int(r["num_decode_gpu"]) != tp or tp > 8 or r.get("decode_dp_attention"):
             continue
-        tpot = (r.get("metrics") or {}).get("mean_tpot")
-        if not tpot or tpot <= 0:
+        metrics = r.get("metrics") or {}
+        tpot = metrics.get("mean_tpot")
+        if not tpot or tpot <= 0 or not (metrics.get("median_ttft") or 0) > 0:
             continue
         key = (r["hardware"], engine, r["precision"], tp, r["decode_ep"], r["isl"], r["osl"],
                r["conc"], r["image"])  # fmt: skip
@@ -93,6 +94,21 @@ def select(name: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out = []
     for r in latest.values():
         machine, engine = MACHINES[r["hardware"]], ENGINES[r["framework"]]
+        common = {
+            "source": {"url": r["run_url"], "kind": "open-benchmark", "date": r["date"],
+                       "evidence": "raw-file"},
+            "engine": engine, "engine_version": r["image"] or "", "model": model,
+            "machine": machine, "tp": int(r["decode_tp"]),
+            "expert_parallel": int(r["decode_ep"]) > 1,
+            **formats(model, r["precision"], machine),
+            "concurrency": int(r["conc"]),
+            "isl": round(0.9 * int(r["isl"])), "osl": round(0.9 * int(r["osl"])),
+            "notes": f"InferenceMAX {name} {r['precision']} on {r['hardware']}; nominal "
+                     f"{r['isl']}/{r['osl']} drawn in [0.8x, 1x]",
+        }  # fmt: skip
+        out.append({"id": f"imax-{r['id']}-ttft", **common, "metric": "ttft",
+                    "statistic": "median", "value": float(r["metrics"]["median_ttft"]),
+                    "unit": "s"})  # fmt: skip
         out.append({
             "id": f"imax-{r['id']}",
             "source": {"url": r["run_url"], "kind": "open-benchmark", "date": r["date"],

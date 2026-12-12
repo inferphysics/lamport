@@ -49,9 +49,24 @@ import yaml
 
 from lamport import _core, machine, tdist
 
-Metric = Literal["itl", "tpot", "throughput", "e2e"]
-METRICS: tuple[str, ...] = ("itl", "tpot", "throughput", "e2e")
-PARAMS: tuple[str, ...] = ("bw", "hop", "c0", "layer", "decode", "prefill")
+Metric = Literal["itl", "tpot", "throughput", "e2e", "ttft"]
+METRICS: tuple[str, ...] = ("itl", "tpot", "throughput", "e2e", "ttft")
+PARAMS: tuple[str, ...] = ("bw", "hop", "c0", "layer", "decode", "prefill", "t0")
+DECODE_PARAMS: tuple[str, ...] = ("bw", "hop", "c0")  # stage 1: from TPOT
+PREFILL_PARAMS: tuple[str, ...] = ("prefill", "t0")  # stage 2: from TTFT, decode held
+# Engine token budget per step for chunked prefill (vLLM's default max-num-batched-tokens for
+# online serving); a TTFT is the sum of the steps that prefill its prompt in chunks of it.
+PREFILL_CHUNK = 8192
+DEFAULT_T0_S = 0.01  # per-request serving overhead in a published TTFT (starting value)
+# TTFT is fitted where it is prefill compute plus serving overhead; higher concurrency adds
+# queueing, which ``lamport pd`` simulates itself.
+TTFT_MAX_CONCURRENCY = 16
+
+
+def prefill_point(p: Point) -> bool:
+    """A TTFT point the prefill stage fits: low enough concurrency that queueing is small."""
+    return p.metric == "ttft" and p.concurrency <= TTFT_MAX_CONCURRENCY
+
 
 # Uncalibrated defaults (the model's own) and the prior's spread: one sigma is a factor of
 # PRIOR_FACTOR either way. Wide enough that ten agreeing points overrule it.
@@ -180,6 +195,7 @@ class Space:
     tier: str
     level: str | None
     nominal_bw: float
+    fixed: tuple[tuple[str, float], ...] = ()  # held, not fitted (e.g. decode in stage 2)
 
 
 def _fast_tier(m: dict[str, Any]) -> dict[str, Any]:
@@ -197,8 +213,12 @@ def _nominal_bw(m: dict[str, Any], tier: dict[str, Any]) -> float:
     return bw if cap is None else min(bw, float(cap))
 
 
-def space(m: dict[str, Any], names: Sequence[str]) -> Space:
-    unknown = set(names) - set(PARAMS)
+def space(
+    m: dict[str, Any], names: Sequence[str], fixed: Mapping[str, float] | None = None
+) -> Space:
+    """Fit ``names``; hold ``fixed`` at the given values."""
+    fixed = dict(fixed or {})
+    unknown = (set(names) | set(fixed)) - set(PARAMS)
     if unknown:
         raise ValueError(f"unknown parameters {sorted(unknown)}")
     tier = _fast_tier(m)
@@ -211,16 +231,20 @@ def space(m: dict[str, Any], names: Sequence[str]) -> Space:
         "layer": DEFAULT_LAYER_S,
         "decode": float(eff["decode"]),
         "prefill": float(eff["prefill"]),
+        "t0": DEFAULT_T0_S,
     }
+    if set(names) & set(fixed):
+        raise ValueError("a parameter can't be both fitted and fixed")
     ordered = tuple(n for n in PARAMS if n in names)
     if "hop" in ordered and level is None:
         raise ValueError(f"{m['name']}: no topology level, so 'hop' can't be fitted")
     return Space(ordered, np.array([start[n] for n in ordered]), tier["name"], level,
-                 _nominal_bw(m, tier))  # fmt: skip
+                 _nominal_bw(m, tier), tuple(sorted(fixed.items())))  # fmt: skip
 
 
 def _values(sp: Space, x: np.ndarray) -> dict[str, float]:
-    return dict(zip(sp.names, (float(v) for v in x), strict=True))
+    """Every parameter's value: the fixed ones, then the fitted ``x``."""
+    return dict(sp.fixed) | dict(zip(sp.names, (float(v) for v in x), strict=True))
 
 
 def apply(m: dict[str, Any], sp: Space, x: np.ndarray) -> tuple[dict[str, Any], dict[str, float]]:
@@ -281,6 +305,15 @@ class Predictor:
             return float(r["cycle"])
 
         c = p.concurrency
+        if p.metric == "ttft":
+            # The prompt, in chunks of the engine's budget, alongside the other C - 1 requests
+            # decoding; plus the per-request serving overhead (HTTP, tokenisation, scheduling,
+            # waiting for the step in flight), which is no part of prefill compute.
+            others = [float(p.isl) + p.osl / 2] * (c - 1)
+            t = 0.0
+            for start in range(0, p.isl, PREFILL_CHUNK):
+                t += step(others, min(PREFILL_CHUNK, p.isl - start), start)
+            return t + _values(self.sp, x).get("t0", 0.0)
         if p.metric in ("itl", "tpot", "throughput"):
             ctx = [float(p.isl) + p.osl / 2] * c
             decode = step(ctx)
@@ -391,15 +424,16 @@ def fit_points(
     names: Sequence[str],
     *,
     iterations: int = 40,
+    fixed: Mapping[str, float] | None = None,
 ) -> Fit:
-    """Fit ``names`` for one machine to ``pts`` (all on that machine)."""
+    """Fit ``names`` for one machine to ``pts`` (all on that machine), holding ``fixed``."""
     root = Path(root)
     if any(p.machine != machine_name for p in pts):
         raise ValueError("every point must be on the machine being fitted")
     if not pts:
         raise ValueError(f"no points for {machine_name}")
     base = machine.load(root / "machines" / f"{machine_name}.yaml").data
-    sp = space(base, names)
+    sp = space(base, names, fixed)
     pr = Predictor(root, base, sp)
     k = len(sp.names)
     z = np.zeros(k)
@@ -494,25 +528,35 @@ class HeldOut:
 
 
 def leave_one_source_out(
-    root: str | Path, machine_name: str, pts: Sequence[Point], names: Sequence[str]
+    root: str | Path,
+    machine_name: str,
+    pts: Sequence[Point],
+    names: Sequence[str],
+    *,
+    fixed: Mapping[str, float] | None = None,
+    fixed_for: Callable[[str], Mapping[str, float]] | None = None,
 ) -> list[HeldOut]:
-    """Predict each source's points from a fit to all other sources on the machine."""
+    """Predict each source's points from a fit to all other sources on the machine. Held
+    parameters are ``fixed``, or ``fixed_for(url)`` (e.g. stage-1 values fitted without that
+    source, so no stage sees it). "Uncalibrated" is every default, with no serving overhead."""
     root = Path(root)
     base = machine.load(root / "machines" / f"{machine_name}.yaml").data
-    sp0 = space(base, names)
-    pr0 = Predictor(root, base, sp0)
+    sp_unc = space(base, [n for n in names if n != "t0"])
+    pr0 = Predictor(root, base, sp_unc)
     out = []
     for url in sorted({p.source.url for p in pts}):
         held = [p for p in pts if p.source.url == url]
         rest = [p for p in pts if p.source.url != url]
+        fx = fixed_for(url) if fixed_for is not None else fixed
+        sp = space(base, names, fx)
         if rest:
-            f = fit_points(root, machine_name, rest, names)
+            f = fit_points(root, machine_name, rest, names, fixed=fx)
             x = np.array([e.value for e in f.estimates])
         else:
-            x = sp0.start
-        pr = Predictor(root, base, sp0)
+            x = sp.start
+        pr = Predictor(root, base, sp)
         for p in held:
-            out.append(HeldOut(p, pr.predict(p, x), pr0.predict(p, sp0.start)))
+            out.append(HeldOut(p, pr.predict(p, x), pr0.predict(p, sp_unc.start)))
     return out
 
 
@@ -546,17 +590,22 @@ def _environment(pts: Sequence[Point]) -> str:
     return f"public calibration: {'; '.join(parts)}; {len(pts)} points from {sources} sources"
 
 
-def to_calibration(f: Fit, base: dict[str, Any]) -> dict[str, Any]:
-    """The ``calib-v1`` document for a fit. Parameters not fitted are left out (they stay at the
-    machine file's or the model's defaults); ``n`` is the number of points behind each value."""
-    sp = space(base, [e.name for e in f.estimates])
+def to_calibration(f: Fit, base: dict[str, Any], prefill: Fit | None = None) -> dict[str, Any]:
+    """The ``calib-v1`` document for a fit (and a stage-2 ``prefill`` fit from TTFT, whose
+    prefill efficiency it adds; the serving overhead ``t0`` is reported, not written, as no
+    planner adds it). Parameters not fitted are left out (they stay at the machine file's or the
+    model's defaults); ``n`` is the number of points behind each value."""
+    sp = space(base, [e.name for e in f.estimates if e.name != "t0"])
     e = {x.name: x for x in f.estimates}
     n = len(f.points)
+    if prefill is not None:
+        e |= {x.name: x for x in prefill.estimates if x.name == "prefill"}
+    pts = list(f.points) + (list(prefill.points) if prefill is not None else [])
     doc: dict[str, Any] = {
         "schema": "calib-v1",
         "machine": base["name"],
-        "data_sha256": corpus_sha256(f.points),
-        "environment": _environment(f.points),
+        "data_sha256": corpus_sha256(pts),
+        "environment": _environment(pts),
         "tier_read_bytes_per_s": {},
         "efficiency": {},
         "overhead_layer_s": None,
@@ -572,7 +621,8 @@ def to_calibration(f: Fit, base: dict[str, Any]) -> dict[str, Any]:
         )
     for k in ("decode", "prefill"):
         if k in e:
-            doc["efficiency"][k] = _fitted(e[k].value, e[k].lo, e[k].hi, n)
+            nk = len(prefill.points) if k == "prefill" and prefill is not None else n
+            doc["efficiency"][k] = _fitted(e[k].value, e[k].lo, e[k].hi, nk)
     if "layer" in e:
         doc["overhead_layer_s"] = _fitted(e["layer"].value, e["layer"].lo, e["layer"].hi, n)
     if "c0" in e:
@@ -625,8 +675,20 @@ class Resolved:
             parts.append(f"{100 * a['held_out_model']:.0f}% on a held-out model")
         for e in a.get("external", []):
             parts.append(f"{100 * e['median_abs']:.0f}% against {e['source']} (never fitted)")
-        return (f"{head}: " + ", ".join(parts)
+        text = (f"{head}: TPOT median error " + ", ".join(parts).removeprefix("median error ")
                 + "; fitted to published results, not your deployment")  # fmt: skip
+        t = a.get("ttft")
+        if t and t.get("prefill_shipped"):
+            tp = [f"{100 * t['held_out_run']:.0f}% on held-out runs"]
+            if t.get("held_out_model") is not None:
+                tp.append(f"{100 * t['held_out_model']:.0f}% on a held-out model")
+            text += (f"\n  TTFT (prefill calibrated): median error {', '.join(tp)}, "
+                     f"with about {1e3 * t['serving_overhead_s']:.0f} ms of serving overhead "
+                     "per request that Lamport's TTFT leaves out")  # fmt: skip
+        elif t:
+            text += ("\n  TTFT: prefill left at the model's default (a fitted value didn't beat it "
+                     "on held-out data)")  # fmt: skip
+        return text
 
 
 def is_public(spec: str | None) -> bool:

@@ -119,6 +119,35 @@ Each point is predicted through the same Rust cost model `lamport plan` uses, wi
 
 Elsewhere, a wide interval means the corpus barely constrains that value, as with hop latency on MI300X and MI325X.
 
+## Prefill, from TTFT
+
+Mean TPOT pins down decode, not prefill. A second stage fits **prefill compute efficiency** to published median TTFT, with the decode parameters held at their TPOT fit. Only points at concurrency ≤ 16 are used: there, TTFT is prefill compute plus serving overhead. Higher concurrency adds queueing, which `lamport pd` simulates itself.
+
+**The prediction.** The prompt is prefilled in chunks of the engine's token budget (8,192, vLLM's online default) beside the other C − 1 requests decoding, plus `t0`.
+
+**`t0`, the serving overhead.** This is a per-request serving overhead: HTTP, tokenisation, scheduling, and waiting for the step in flight. It is fitted alongside prefill efficiency, because otherwise prefill efficiency would absorb it and long prompts would be over-predicted. `t0` is reported (25–39 ms on vLLM) but not written to the calibration file, since Lamport's TTFT is compute time.
+
+**When prefill efficiency ships.** A published TTFT always includes serving overhead. So the baseline a fitted prefill efficiency must beat is not the bare uncalibrated model, but the default efficiency with `t0` fitted. It ships for a machine only if it beats that baseline on **both** held-out tests. When a run or model is held out, stage 1 is refitted without it too, so neither stage ever sees the data it's scored on.
+
+Median absolute TTFT error, concurrency ≤ 16. Each held-out column shows the fitted prefill efficiency, then the default efficiency with `t0` fitted in brackets:
+
+| Machine | Points | Uncalibrated | Held-out run | Held-out model | Prefill efficiency (95%) | `t0` | Shipped |
+|---|---|---|---|---|---|---|---|
+| 8× H100 | 54 | 67% | 24% (23%) | 63% (21%) | 0.41 [0.24, 0.71] | 31 ms | no |
+| 8× H200 | 68 | 63% | 40% (31%) | 87% (28%) | 0.35 [0.15, 0.84] | 39 ms | no |
+| 8× B200 | 104 | 69% | 30% (31%) | 37% (39%) | 0.58 [0.38, 0.86] | 32 ms | yes |
+| 8× MI300X | 70 | 76% | 17% (38%) | 24% (47%) | 0.20 [0.15, 0.27] | 37 ms | yes |
+| 8× MI325X | 64 | 71% | 15% (37%) | 46% (46%) | 0.19 [0.11, 0.33] | 31 ms | no (tie on held-out model) |
+| 8× MI355X | 94 | 71% | 20% (35%) | 24% (48%) | 0.25 [0.17, 0.37] | 25 ms | yes |
+
+**What it shows:**
+- On AMD, vLLM prefill reaches about a fifth of peak, far below the 0.75 Lamport assumes. Calibrating it halves the TTFT error.
+- On H100 and H200, Llama and gpt-oss call for opposite corrections. A fitted value transfers worse to the other model than the default does, so the default stays.
+
+Shipping prefill efficiency changes TPOT accuracy by under a point. AMD's end-to-end latency check, never fitted, goes from 6% to 4%. The NIM page's TTFT is 45–49% off with `t0` included, against 59–60% uncalibrated. NIM's serving overhead is not vLLM's.
+
+`--calibration public` prints the TTFT accuracy when prefill is calibrated, and says so when it isn't. `lamport calibrate public --prefill` runs the second stage for any corpus.
+
 ## Ranking and choices
 
 `python experiments/public_calibration/ranking.py` asks whether the calibrated model orders configurations correctly, and what its choice is worth. InferenceMAX measures one model at several tensor-parallel sizes on one GPU, engine image, workload and concurrency. Over vLLM and TensorRT-LLM that gives 271 groups and 1,255 pairs. Every prediction is **held out**: each benchmark run is predicted by a calibration fitted to the machine's other runs.
@@ -155,7 +184,8 @@ What this shows is a choice among configurations someone actually ran, on GPUs, 
 
 - **Engine-specific.** Each calibration is for one engine, over the versions in the corpus (listed in its `environment` field). vLLM's host time and kernels change between releases.
 - **AMD and B200 transfer poorly across models.** gpt-oss's MXFP4 experts reach a lower share of bandwidth than FP8 dense layers, and 4-bit Llama at TP1 runs about 30% slower than one shared bandwidth parameter implies. One calibration across formats is therefore off by about ±15–35% on a model it hasn't seen. If your model and format are in the corpus, the in-sample and held-out-run rows apply. If not, the held-out-model row does.
-- **Decode only, one node.** No disaggregated, multi-node, speculative or MTP points. TTFT is not fitted, so prefill speed (and with it a TTFT-bound `lamport pd` capacity) stays at the uncalibrated model's. On a prompt-heavy workload, `pd --calibration public` therefore moves the decode side more than the prefill side.
+- **One node.** No disaggregated, multi-node, speculative or MTP points.
+- **Prefill is calibrated on B200, MI300X and MI355X only.** Elsewhere it stays at the model's default, which beat a fitted value on held-out data. TTFT predictions leave out the 25–39 ms per-request serving overhead that published TTFTs include.
 - **SGLang and TensorRT-LLM** points are in the corpus, but only DeepSeek-R1 for SGLang, so there's one model and no held-out-model test. Their calibrations aren't shipped; fit them with `--engine`.
 - **The NIM page's statistic is unlabelled.** It's read as a mean; at concurrency 1 mean and median agree.
 - **InferenceMAX licence.** The code repository is Apache-2.0, and no licence is stated for its result data. So the data is downloaded, not redistributed. The shipped calibration files hold only fitted parameters, and each fitted point keeps its run's URL.

@@ -5,6 +5,10 @@ Notable changes per release. Release notes with examples are on the [releases pa
 ## Unreleased
 
 ### Added
+- **Prefill calibrated from TTFT.** Public calibration gains a second stage. It fits prefill efficiency, plus a per-request serving overhead that is reported but not applied, to published median TTFT at concurrency ≤ 16, with decode held at the TPOT fit.
+  - The efficiency ships only where it beats the default-plus-overhead baseline on both held-out tests: B200, MI300X and MI355X, at 0.20–0.58 against the 0.75 default. There, held-out TTFT error is 17–37%, against 69–76% uncalibrated.
+  - On H100, H200 and MI325X the default stays.
+  - `--calibration public` prints the TTFT accuracy, and `calibrate public --prefill` runs the stage for any corpus.
 - **Calibrated capacity planning.** `lamport pd` and `lamport afd` take `--calibration FILE|public`, and `afd` also `--ffn-calibration` for a second machine.
   - Every cost model they build is calibrated: pool sizing, prefill and decode times, the trace simulator, the P99 planner and the launch settings.
   - The output says whether the model is calibrated, and the JSON records the calibration's hash.

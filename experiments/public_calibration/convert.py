@@ -6,8 +6,8 @@ Writes ``calibrations/public/corpus/{nim,amd}.yaml``. The InferenceMAX fit set i
 instead, by ``fetch_inferencemax.py``.
 
 Selection (documented in ``docs/design/public-calibration.md``):
-- NIM (validation only): every row with a model and GPU Lamport ships; ITL (unlabelled
-  statistic, taken as mean; at concurrency 1 the two agree).
+- NIM (validation only): every row with a model and GPU Lamport ships; ITL and TTFT
+  (unlabelled statistics, taken as means; at concurrency 1 mean and median ITL agree).
 - AMD ROCm blog (validation only): static-batch end-to-end latency rows.
 """
 
@@ -95,6 +95,17 @@ def nim(path: Path) -> list[dict[str, Any]]:
         v = _f(r["itl_ms_median"]) or _f(r["tpot_ms_mean"])
         if machine is None or model is None or v is None or not r["tp"] or r["evidence"] != "page":
             continue
+        ttft = _f(r["ttft_ms_median"])
+        if ttft is not None:
+            out.append({
+                "id": f"{r['id']}-ttft", "source": _source(r), "engine": "nim",
+                "engine_version": r["engine_version"], "model": model, "machine": machine,
+                "tp": int(r["tp"]),
+                **_formats(model, r["model_hf_id"], r["weight_dtype"], r["kv_dtype"], machine),
+                "metric": "ttft", "statistic": "mean", "value": ttft, "unit": "ms",
+                "concurrency": int(r["concurrency"]), "isl": int(r["isl"]), "osl": int(r["osl"]),
+                "notes": "NIM benchmarking page; engine not stated; TTFT statistic unlabelled",
+            })  # fmt: skip
         out.append({
             "id": r["id"], "source": _source(r), "engine": "nim",
             "engine_version": r["engine_version"], "model": model, "machine": machine,

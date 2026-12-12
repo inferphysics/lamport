@@ -251,13 +251,41 @@ def _plan_checked(args: argparse.Namespace) -> int:
     return 0
 
 
+def _fit_prefill(args: argparse.Namespace, root: Path, base: dict[str, Any],
+                 pts: list[public.Point], f: public.Fit) -> public.Fit:  # fmt: skip
+    """Stage 2 of ``calibrate public --prefill``: prefill efficiency and serving overhead from
+    low-concurrency TTFT, decode held at the stage-1 fit ``f``."""
+    fx = {e.name: e.value for e in f.estimates}
+    sp = public.space(base, public.PREFILL_PARAMS, fx)
+    pr = public.Predictor(root, base, sp)
+    ttft = []
+    for p in pts:
+        if p.machine == args.machine and p.engine == args.engine and public.prefill_point(p):
+            try:
+                pr.predict(p, sp.start)
+            except ValueError:
+                continue
+            ttft.append(p)
+    if not ttft:
+        limit = public.TTFT_MAX_CONCURRENCY
+        raise SystemExit(f"calibrate public: --prefill needs TTFT points at concurrency <= "
+                         f"{limit} for this machine and engine")  # fmt: skip
+    f2 = public.fit_points(root, args.machine, ttft, public.PREFILL_PARAMS, fixed=fx)
+    print(f"  prefill stage: {len(ttft)} TTFT points, decode held at the fit above")
+    for e in f2.estimates:
+        print(f"  {e.name:8s} {e.value:.4g}  95% [{e.lo:.4g}, {e.hi:.4g}]  was {e.start:.4g}")
+    print("  (t0, the serving overhead per request, is reported, not written)")
+    return f2
+
+
 def _calibrate_public(args: argparse.Namespace) -> int:
     if not args.machine:
         raise SystemExit("calibrate public: --machine is required")
     root = Path(args.root)
     pts = [p for path in args.path for p in public.load_corpus(path)]
     names = tuple(n.strip() for n in args.params.split(",") if n.strip())
-    sel = [p for p in pts if p.machine == args.machine and p.engine == args.engine]
+    sel = [p for p in pts if p.machine == args.machine and p.engine == args.engine
+           and p.metric != "ttft"]  # fmt: skip
     base = machine.load(root / "machines" / f"{args.machine}.yaml").data
     sp = public.space(base, names)
     pr = public.Predictor(root, base, sp)
@@ -287,7 +315,8 @@ def _calibrate_public(args: argparse.Namespace) -> int:
         loso = public.leave_one_source_out(root, args.machine, usable, names)
         h = sorted(abs(x.error) for x in loso)
         print(f"  median |error| on held-out sources: {h[len(h) // 2]:.1%}")
-    doc = public.to_calibration(f, base)
+    f2 = _fit_prefill(args, root, base, pts, f) if args.prefill else None
+    doc = public.to_calibration(f, base, f2)
     out = args.output or f"{args.machine}.{args.engine}.calib.yaml"
     public.write_calibration(doc, out)
     print(f"wrote {out}")
@@ -1575,6 +1604,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         default="bw,hop,c0",
         help="public: parameters to fit, from bw, hop, c0, layer, decode, prefill "
         "(default bw,hop,c0: the set that holds up on held-out models)",
+    )
+    p.add_argument(
+        "--prefill",
+        action="store_true",
+        help="public: also fit prefill efficiency from TTFT (decode held); it beat "
+        "the default on held-out data for B200 and MI300X/MI355X, not on H100/H200",
     )
     p.add_argument("--held-out", action="store_true",
                    help="public: also report leave-one-source-out error")  # fmt: skip

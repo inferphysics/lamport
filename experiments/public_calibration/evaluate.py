@@ -19,6 +19,7 @@ every fit and every score, and counted.
 from __future__ import annotations
 
 import json
+import math
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -72,11 +73,104 @@ def _x(f: public.Fit) -> np.ndarray:
     return np.array([e.value for e in f.estimates])
 
 
+def _decode(p: public.Point) -> bool:
+    return p.metric != "ttft"
+
+
+def _prefill(p: public.Point) -> bool:
+    return public.prefill_point(p)
+
+
+def _fixed(f: public.Fit) -> dict[str, float]:
+    return {e.name: e.value for e in f.estimates}
+
+
+def _ttft_scores(
+    name: str, base: dict[str, Any], ttft: list[public.Point], tpot: list[public.Point],
+    f1: public.Fit, names: tuple[str, ...],
+) -> tuple[public.Fit, list[float], list[float]]:  # fmt: skip
+    """Fit ``names`` to the TTFT points (decode held at stage 1) and score it held out by run
+    and by model; when a run or model is held out, stage 1 is refitted without it too."""
+    f2 = public.fit_points(ROOT, name, ttft, names, fixed=_fixed(f1))
+
+    def stage1_without(url: str) -> dict[str, float]:
+        rest = [p for p in tpot if p.source.url != url]
+        return _fixed(public.fit_points(ROOT, name, rest, PARAMS))
+
+    held = public.leave_one_source_out(ROOT, name, ttft, names, fixed_for=stage1_without)
+    loso = [h.error for h in held]
+    lomo: list[float] = []
+    for model in sorted({p.model for p in ttft}):
+        rest1 = [p for p in tpot if p.model != model]
+        rest2 = [p for p in ttft if p.model != model]
+        if not rest1 or not rest2:
+            continue
+        fx = _fixed(public.fit_points(ROOT, name, rest1, PARAMS))
+        g = public.fit_points(ROOT, name, rest2, names, fixed=fx)
+        prm = public.Predictor(ROOT, base, public.space(base, names, fx))
+        lomo += [prm.predict(p, _x(g)) / p.value - 1 for p in ttft if p.model == model]
+    return f2, loso, lomo
+
+
+def _med(e: list[float]) -> float:
+    return float(np.median(np.abs(e))) if e else math.inf
+
+
+def _stage2(
+    name: str, base: dict[str, Any], pts: list[public.Point], tpot: list[public.Point],
+    f1: public.Fit, ext: list[public.Point],
+) -> tuple[public.Fit | None, dict[str, Any]]:  # fmt: skip
+    """Prefill efficiency and serving overhead from TTFT, decode held at the stage-1 fit.
+
+    The prefill efficiency ships only if it beats the overhead alone (default efficiency, the
+    serving overhead fitted) on both held-out tests: a published TTFT always carries serving
+    overhead, so that, not the bare uncalibrated model, is the baseline it must beat."""
+    sp = public.space(base, public.PREFILL_PARAMS, _fixed(f1))
+    pr = public.Predictor(ROOT, base, sp)
+    ttft, dropped = _usable([p for p in pts if _prefill(p)], pr, sp)
+    if len({p.source.url for p in ttft}) < 2:
+        return None, {"points": len(ttft)}
+    f2, loso, lomo = _ttft_scores(name, base, ttft, tpot, f1, public.PREFILL_PARAMS)
+    _, b_loso, b_lomo = _ttft_scores(name, base, ttft, tpot, f1, ("t0",))
+    ship = _med(loso) < _med(b_loso) and (not lomo or _med(lomo) < _med(b_lomo))
+    unc_sp = public.space(base, ())
+    unc = public.Predictor(ROOT, base, unc_sp)
+    ext_pts, _ = _usable([p for p in ext if p.machine == name and _prefill(p)], pr, sp)
+    by_source: dict[str, dict[str, list[float]]] = {}
+    for p in ext_pts:
+        d = by_source.setdefault(p.source.url, {"cal": [], "uncal": []})
+        d["cal"].append(pr.predict(p, _x(f2)) / p.value - 1)
+        d["uncal"].append(unc.predict(p, unc_sp.start) / p.value - 1)
+    return (f2 if ship else None), {
+        "points": len(ttft),
+        "dropped_infeasible": dropped,
+        "shipped": ship,
+        "estimates": {
+            e.name: {"value": e.value, "lo": e.lo, "hi": e.hi, "identified": e.identified}
+            for e in f2.estimates
+        },
+        "uncalibrated": _stats([unc.predict(p, unc_sp.start) / p.value - 1 for p in ttft]),
+        "in_sample": _stats(list(f2.errors())),
+        "leave_one_source_out": _stats(loso),
+        "leave_one_model_out": _stats(lomo),
+        "overhead_only": {
+            "leave_one_source_out": _stats(b_loso),
+            "leave_one_model_out": _stats(b_lomo),
+        },
+        "external": {
+            url: {"calibrated": _stats(d["cal"]), "uncalibrated": _stats(d["uncal"])}
+            for url, d in by_source.items()
+        },
+    }
+
+
 def evaluate(name: str, fit_pts: list[public.Point], ext: list[public.Point]) -> dict[str, Any]:
     base, sp, pr = _predictor(name)
-    pts, dropped = _usable([p for p in fit_pts if p.machine == name and p.engine == ENGINE], pr, sp)
+    mine = [p for p in fit_pts if p.machine == name and p.engine == ENGINE]
+    pts, dropped = _usable([p for p in mine if _decode(p)], pr, sp)
     f = public.fit_points(ROOT, name, pts, PARAMS)
-    doc = public.to_calibration(f, base)
+    f2, ttft = _stage2(name, base, mine, pts, f, ext)
+    doc = public.to_calibration(f, base, f2)
     public.write_calibration(doc, ROOT / "calibrations" / "public" / f"{name}.{ENGINE}.calib.yaml")
     uncal = [u / p.value - 1 for u, p in zip(f.uncalibrated, pts, strict=True)]
     loso = public.leave_one_source_out(ROOT, name, pts, PARAMS)
@@ -87,12 +181,17 @@ def evaluate(name: str, fit_pts: list[public.Point], ext: list[public.Point]) ->
             continue
         g = public.fit_points(ROOT, name, rest, PARAMS)
         lomo += [pr.predict(p, _x(g)) / p.value - 1 for p in pts if p.model == model]
-    ext_pts, ext_dropped = _usable([p for p in ext if p.machine == name], pr, sp)
+    # The shipped file: decode from stage 1, prefill efficiency from stage 2. Mean TPOT mixes in
+    # prefill steps, so in-sample and external decode accuracy are scored on the file as shipped.
+    final = {} if f2 is None else {"prefill": _fixed(f2)["prefill"]}
+    fsp = public.space(base, PARAMS, final)
+    fpr = public.Predictor(ROOT, base, fsp)
+    ext_pts, ext_dropped = _usable([p for p in ext if p.machine == name and _decode(p)], pr, sp)
     by_source: dict[str, dict[str, Any]] = {}
     for p in ext_pts:
         key = p.source.url
         d = by_source.setdefault(key, {"cal": [], "uncal": []})
-        d["cal"].append(pr.predict(p, _x(f)) / p.value - 1)
+        d["cal"].append(fpr.predict(p, _x(f)) / p.value - 1)
         d["uncal"].append(pr.predict(p, sp.start) / p.value - 1)
     return {
         "machine": name,
@@ -107,6 +206,7 @@ def evaluate(name: str, fit_pts: list[public.Point], ext: list[public.Point]) ->
         },
         "uncalibrated": _stats(uncal),
         "in_sample": _stats(list(f.errors())),
+        "in_sample_as_shipped": _stats([fpr.predict(p, _x(f)) / p.value - 1 for p in pts]),
         "leave_one_source_out": _stats([h.error for h in loso]),
         "leave_one_model_out": _stats(lomo),
         "external": {
@@ -114,6 +214,7 @@ def evaluate(name: str, fit_pts: list[public.Point], ext: list[public.Point]) ->
             for url, d in by_source.items()
         },
         "external_dropped_infeasible": ext_dropped,
+        "ttft": ttft,
     }
 
 
@@ -121,6 +222,25 @@ EXTERNAL_NAMES = {
     "docs.nvidia.com": "NVIDIA NIM",
     "rocm.blogs.amd.com": "AMD ROCm blog",
 }
+
+
+def _ttft_index(t: dict[str, Any]) -> dict[str, Any] | None:
+    if "in_sample" not in t:
+        return None
+    ext = []
+    for url, d in t["external"].items():
+        name = next((v for k, v in EXTERNAL_NAMES.items() if k in url), url)
+        ext.append({"source": name, "points": d["calibrated"]["n"],
+                    "median_abs": d["calibrated"]["median_abs"]})  # fmt: skip
+    return {
+        "points": t["points"],
+        "held_out_run": t["leave_one_source_out"]["median_abs"],
+        "held_out_model": t["leave_one_model_out"].get("median_abs"),
+        "uncalibrated": t["uncalibrated"]["median_abs"],
+        "serving_overhead_s": t["estimates"]["t0"]["value"],
+        "prefill_shipped": t["shipped"],
+        "external": ext,
+    }
 
 
 def write_index(rows: Sequence[dict[str, Any]]) -> None:
@@ -140,6 +260,7 @@ def write_index(rows: Sequence[dict[str, Any]]) -> None:
             "held_out_model": r["leave_one_model_out"].get("median_abs"),
             "uncalibrated": r["uncalibrated"]["median_abs"],
             "external": ext,
+            "ttft": _ttft_index(r["ttft"]),
         }
     path = ROOT / "calibrations" / "public" / "index.json"
     path.write_bytes((json.dumps(index, indent=2, sort_keys=True) + "\n").encode("utf-8"))
@@ -163,6 +284,26 @@ def main() -> int:
               f"(bias {100 * r['uncalibrated']['bias']:+.0f}%) | {_pct(r['in_sample'])} | "
               f"{_pct(r['leave_one_source_out'])} | {_pct(r['leave_one_model_out'])} "
               f"(p90 {_pct(r['leave_one_model_out'], 'p90_abs')}) |")  # fmt: skip
+    print(f"\nTTFT (concurrency <= {public.TTFT_MAX_CONCURRENCY}): median |error|")
+    print("| Machine | Points | Uncalibrated | Held-out run (overhead only) | Held-out model "
+          "(overhead only) | Prefill efficiency | Serving overhead | Shipped |")  # fmt: skip
+    print("|---|---|---|---|---|---|---|---|")
+    for r in rows:
+        t = r["ttft"]
+        if "in_sample" not in t:
+            print(f"| {r['machine']} | {t['points']} | — | — | — | — | — | — |")
+            continue
+        e = t["estimates"]
+        o = t["overhead_only"]
+        print(f"| {r['machine']} | {t['points']} | {_pct(t['uncalibrated'])} | "
+              f"{_pct(t['leave_one_source_out'])} ({_pct(o['leave_one_source_out'])}) | "
+              f"{_pct(t['leave_one_model_out'])} ({_pct(o['leave_one_model_out'])}) | "
+              f"{e['prefill']['value']:.2f} [{e['prefill']['lo']:.2f}, "
+              f"{e['prefill']['hi']:.2f}] | {e['t0']['value'] * 1e3:.0f} ms | "
+              f"{'yes' if t['shipped'] else 'no'} |")  # fmt: skip
+        for url, d in t["external"].items():
+            print(f"  - external {url}: n={d['calibrated']['n']} {_pct(d['calibrated'])} vs "
+                  f"{_pct(d['uncalibrated'])} uncalibrated")  # fmt: skip
     print("\nExternal (never fitted): median |error|, calibrated vs uncalibrated")
     for r in rows:
         for url, d in r["external"].items():

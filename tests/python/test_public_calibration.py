@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -148,7 +149,7 @@ def test_corpus_loads_and_converts_units(tmp_path: Path) -> None:
     [
         ({"colour": "red"}, "unknown keys"),
         ({"unit": "tok/s"}, "does not fit"),
-        ({"metric": "ttft"}, "metric must be"),
+        ({"metric": "p99_latency"}, "metric must be"),
         ({"value": -1}, "positive"),
         ({"source": {"url": "u", "kind": "k", "evidence": "snippet"}}, "snippets"),
         ({"tp": 0}, ">= 1"),
@@ -224,7 +225,81 @@ def test_cli_plan_with_public_calibration(capsys: pytest.CaptureFixture[str],
                "--calibration", "public", "-o", str(tmp_path / "p.json")])  # fmt: skip
     assert rc == 0
     out = capsys.readouterr().out
-    assert out.startswith(f"public calibration for {H100} (vllm): median error")
+    assert out.startswith(f"public calibration for {H100} (vllm): TPOT median error")
     assert "(calibrated model," in out
     ir = json.loads((tmp_path / "p.json").read_text(encoding="utf-8"))
     assert ir["provenance"]["calibration"]
+
+
+def test_ttft_is_chunked_prefill_beside_decoding_requests_plus_overhead() -> None:
+    base = machine.load(ROOT / "machines" / f"{H100}.yaml").data
+    sp = public.space(base, ("t0",))
+    pr = public.Predictor(ROOT, base, sp)
+    p = _point(0, metric="ttft", statistic="median", concurrency=4, isl=10000, osl=500, tp=8,
+               weight_format="fp8")  # fmt: skip
+    cm = pr._cm(p.model, np.array([0.02]))
+    plan = public._plan(p, sp.tier)
+
+    def step(prefill: int, start: int) -> float:
+        st = {"contexts": [10250.0] * 3, "prefill_tokens": prefill, "prefill_context": start}
+        return float(json.loads(cm.step(plan, json.dumps(st)))["cycle"])
+
+    want = step(public.PREFILL_CHUNK, 0) + step(10000 - public.PREFILL_CHUNK,
+                                                public.PREFILL_CHUNK) + 0.02  # fmt: skip
+    assert pr.predict(p, np.array([0.02])) == pytest.approx(want, rel=1e-12)
+
+
+def _ttft_grid() -> list[public.Point]:
+    pts = []
+    for i, (model, tp, c, isl) in enumerate(itertools.product(
+            ("llama-3.1-8b", "llama-3.1-70b"), (2, 8), (1, 8), (900, 7000))):  # fmt: skip
+        src = public.Source(f"https://example.org/run{i % 3}", "open-benchmark", "", "raw-file")
+        pts.append(_point(1000 + i, model=model, tp=tp, concurrency=c, isl=isl, metric="ttft",
+                          statistic="median", source=src, weight_format="fp8"))  # fmt: skip
+    return pts
+
+
+def test_prefill_stage_recovers_known_values_with_decode_held() -> None:
+    decode = {"bw": 0.8, "hop": 2e-5, "c0": 1e-3}
+    base = machine.load(ROOT / "machines" / f"{H100}.yaml").data
+    sp = public.space(base, public.PREFILL_PARAMS, decode)
+    pr = public.Predictor(ROOT, base, sp)
+    truth = np.array([0.35, 0.03])
+    pts = [replace(p, value=pr.predict(p, truth)) for p in _ttft_grid()]
+    f2 = public.fit_points(ROOT, H100, pts, public.PREFILL_PARAMS, fixed=decode)
+    got = {e.name: e.value for e in f2.estimates}
+    assert got["prefill"] == pytest.approx(0.35, rel=0.1)
+    assert got["t0"] == pytest.approx(0.03, rel=0.1)
+
+
+def test_calibration_merges_stages_and_leaves_decode_alone() -> None:
+    names = ("bw", "hop", "c0")
+    f1 = public.fit_points(ROOT, H100, _synthetic(np.array([0.8, 2e-5, 1e-3]), names), names)
+    fx = {e.name: e.value for e in f1.estimates}
+    base = machine.load(ROOT / "machines" / f"{H100}.yaml").data
+    sp = public.space(base, public.PREFILL_PARAMS, fx)
+    pr = public.Predictor(ROOT, base, sp)
+    pts = [replace(p, value=pr.predict(p, np.array([0.4, 0.02]))) for p in _ttft_grid()]
+    f2 = public.fit_points(ROOT, H100, pts, public.PREFILL_PARAMS, fixed=fx)
+    alone, both = public.to_calibration(f1, base), public.to_calibration(f1, base, f2)
+    for key in ("tier_read_bytes_per_s", "alpha_s", "c0_s"):
+        assert both[key] == alone[key]
+    assert both["efficiency"]["prefill"]["value"] == pytest.approx(
+        next(e.value for e in f2.estimates if e.name == "prefill")
+    )
+    assert both["efficiency"]["prefill"]["n"] == len(pts)
+    assert "t0" not in json.dumps(both)  # reported, never applied
+    assert both["data_sha256"] != alone["data_sha256"]
+
+
+def test_describe_reports_ttft() -> None:
+    index = json.loads((ROOT / "calibrations" / "public" / "index.json").read_text("utf-8"))
+    for key, entry in index.items():
+        r = public.resolve("public", key.split(".")[0])
+        text = r.describe()
+        if entry["ttft"] and entry["ttft"]["prefill_shipped"]:
+            assert "TTFT (prefill calibrated)" in text and "serving overhead" in text
+            doc = json.loads(_core.load_calibration(str(r.path))[0])
+            assert "prefill" in doc["efficiency"]
+        else:
+            assert "TTFT: prefill left at the model's default" in text

@@ -12,7 +12,8 @@ SGLang or TensorRT-LLM; no speculative decoding or MTP; single-turn, no offload;
 Lamport ships. DeepSeek-R1 in FP4 is left out (the checkpoint differs by vendor). Lengths are
 drawn uniformly in [0.8L, L] (``--random-range-ratio 0.8``, ``--ignore-eos``), so the corpus
 records the mean, 0.9L. Repeated runs of one configuration on one engine image keep the latest.
-Metrics: mean TPOT (decode) and median TTFT (prefill), one point each per run.
+Metrics: mean TPOT (decode fit), median TTFT (prefill fit) and output throughput
+(validation only, ``serving.py``), one point each per run.
 
 The API returns the benchmark's current history, so a later download can differ from the one
 behind the shipped calibrations; ``evaluate.py`` refits and reports on whatever was downloaded.
@@ -109,6 +110,10 @@ def select(name: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
         out.append({"id": f"imax-{r['id']}-ttft", **common, "metric": "ttft",
                     "statistic": "median", "value": float(r["metrics"]["median_ttft"]),
                     "unit": "s"})  # fmt: skip
+        tput = (r["metrics"].get("output_tput_per_gpu") or 0) * int(r["decode_tp"])
+        if tput > 0:  # validation only (serving.py): never fitted
+            out.append({"id": f"imax-{r['id']}-tput", **common, "metric": "throughput",
+                        "statistic": "mean", "value": float(tput), "unit": "tok/s"})  # fmt: skip
         out.append({
             "id": f"imax-{r['id']}",
             "source": {"url": r["run_url"], "kind": "open-benchmark", "date": r["date"],

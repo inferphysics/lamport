@@ -74,7 +74,9 @@ def _x(f: public.Fit) -> np.ndarray:
 
 
 def _decode(p: public.Point) -> bool:
-    return p.metric != "ttft"
+    """The decode fit's points: TPOT (the external sources' ITL and end-to-end latency are
+    scored with it; throughput points are left to ``serving.py``)."""
+    return p.metric in ("tpot", "itl", "e2e")
 
 
 def _prefill(p: public.Point) -> bool:

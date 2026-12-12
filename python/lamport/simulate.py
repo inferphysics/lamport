@@ -15,7 +15,10 @@ Three instance kinds:
 * ``decode``: receives requests with their KV and generates; the first token comes from its
   first decode step.
 
-Requests go to the least-loaded instance of the right kind (outstanding tokens). The result
+Requests go to the least-loaded instance of the right kind (outstanding tokens); requests
+arriving at the same instant are queued before a step starts, so they batch together. Arrivals
+are open loop (a schedule) or closed loop (``concurrency=C``: each finishing request's client
+issues the next, as ``vllm bench serve --max-concurrency C`` does). The result
 gives TTFT and TPOT percentiles, throughput, and the share of requests meeting the targets.
 
 Approximations: when a step prefills pieces of several prompts, the cost model sees one prefill
@@ -183,6 +186,7 @@ class _Run:
         self.decode = [i for i in instances if i.kind == "decode"]
         self.events: list[tuple[float, int, int, Any]] = []
         self.order = 0
+        self.pending: deque[Req] | None = None  # closed loop: requests not yet issued
 
     def push(self, t: float, typ: int, payload: Any) -> None:
         heapq.heappush(self.events, (t, self.order, typ, payload))
@@ -211,10 +215,12 @@ class _Run:
         inst.steps += 1
         self.push(now + t, 1, (inst, pieces, decoding))
 
-    def route(self, pool: list[Instance], r: Req, now: float) -> None:
+    def route(self, pool: list[Instance], r: Req, now: float, *, start: bool = True) -> Instance:
         inst = min(pool, key=lambda i: (i.load(), id(i)))
         inst.queue.append(r)
-        self.start(inst, now)
+        if start:
+            self.start(inst, now)
+        return inst
 
     def step_end(self, inst: Instance, pieces: list[tuple[Req, int]], decoding: list[Req],
                  now: float) -> None:  # fmt: skip
@@ -227,6 +233,7 @@ class _Run:
                 r.first_token = now
             if r.generated >= r.output:
                 r.finish = now
+                self._issue_next(now)
         for r, _ in pieces:
             if r.prefilled < r.prompt:
                 continue
@@ -234,13 +241,28 @@ class _Run:
                 r.first_token, r.generated = now, 1  # the prefill step emits token 1
                 if r.generated >= r.output:
                     r.finish = now
+                    self._issue_next(now)
             elif inst.kind == "prefill":
                 inst.queue.remove(r)
                 self.push(now + self.transfer_s(r.prompt), 2, r)
         inst.running = [r for r in inst.running if r.finish is None]
         self.start(inst, now)
 
-    def run(self, reqs: list[Req], end: float) -> None:
+    def _issue_next(self, now: float) -> None:
+        """Closed loop: a finished request's client issues the next one at once."""
+        if self.pending:
+            r = self.pending.popleft()
+            r.arrival = now
+            self.push(now, 0, r)
+
+    def run(self, reqs: list[Req], end: float, concurrency: int | None = None) -> None:
+        if concurrency is not None:
+            if concurrency < 1:
+                raise ValueError("concurrency must be at least 1")
+            self.pending = deque(reqs[concurrency:])
+            reqs = reqs[:concurrency]
+            for r in reqs:
+                r.arrival = 0.0
         for r in reqs:
             self.push(r.arrival, 0, r)
         while self.events:
@@ -248,7 +270,17 @@ class _Run:
             if now > end:
                 break
             if typ == 0:
-                self.route(self.front, payload, now)
+                # Requests arriving at the same instant are queued before any step starts, so
+                # the scheduler batches them as an engine's would.
+                touched = [self.route(self.front, payload, now, start=False)]
+                while self.events and self.events[0][0] == now and self.events[0][2] == 0:
+                    _, _, _, nxt = heapq.heappop(self.events)
+                    touched.append(self.route(self.front, nxt, now, start=False))
+                started: set[int] = set()
+                for inst in touched:
+                    if id(inst) not in started:
+                        started.add(id(inst))
+                        self.start(inst, now)
             elif typ == 2:
                 self.route(self.decode, payload, now)
             else:
@@ -296,12 +328,19 @@ def simulate(
     ttft_target_s: float | None = None,
     tpot_target_s: float | None = None,
     horizon_s: float | None = None,
+    concurrency: int | None = None,
+    measure: slice | None = None,
 ) -> SimResult:
-    """Run ``reqs`` through ``instances`` (colocated ones, or prefill and decode pools)."""
+    """Run ``reqs`` through ``instances`` (colocated ones, or prefill and decode pools).
+
+    ``concurrency``: closed loop, as ``vllm bench serve --max-concurrency C --request-rate
+    inf`` runs: the first ``C`` requests start at once and each finishing request's client
+    issues the next (the requests' own arrival times are ignored). ``measure``: summarise only
+    these requests (e.g. ``slice(warmup, None)`` to drop warm-up requests)."""
     _Run(step_time, instances, transfer_s).run(
-        reqs, horizon_s if horizon_s is not None else math.inf
+        reqs, horizon_s if horizon_s is not None else math.inf, concurrency
     )
-    return _summary(reqs, ttft_target_s, tpot_target_s)
+    return _summary(reqs if measure is None else reqs[measure], ttft_target_s, tpot_target_s)
 
 
 def under_load(

@@ -285,7 +285,7 @@ def _calibrate_public(args: argparse.Namespace) -> int:
     pts = [p for path in args.path for p in public.load_corpus(path)]
     names = tuple(n.strip() for n in args.params.split(",") if n.strip())
     sel = [p for p in pts if p.machine == args.machine and p.engine == args.engine
-           and p.metric != "ttft"]  # fmt: skip
+           and p.metric in ("tpot", "itl", "e2e")]  # fmt: skip
     base = machine.load(root / "machines" / f"{args.machine}.yaml").data
     sp = public.space(base, names)
     pr = public.Predictor(root, base, sp)

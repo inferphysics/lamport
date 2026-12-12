@@ -5,6 +5,10 @@ Notable changes per release. Release notes with examples are on the [releases pa
 ## Unreleased
 
 ### Added
+- **The serving simulator, validated under load.** `experiments/public_calibration/serving.py` replays 186 published vLLM runs at 32–256 concurrent requests through the simulator `lamport pd` uses.
+  - Calibrated, output throughput per GPU is 5–24% off by median, against 53–121% uncalibrated; it was never fitted.
+  - TTFT under load is under-predicted by 18–42% even with serving overhead added. This is documented as an optimistic bias of TTFT-bound capacity.
+  - The simulator gains closed-loop arrivals (`concurrency=C`), and batches requests that arrive at the same instant.
 - **Prefill calibrated from TTFT.** Public calibration gains a second stage. It fits prefill efficiency, plus a per-request serving overhead that is reported but not applied, to published median TTFT at concurrency ≤ 16, with decode held at the TPOT fit.
   - The efficiency ships only where it beats the default-plus-overhead baseline on both held-out tests: B200, MI300X and MI355X, at 0.20–0.58 against the 0.75 default. There, held-out TTFT error is 17–37%, against 69–76% uncalibrated.
   - On H100, H200 and MI325X the default stays.

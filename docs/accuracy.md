@@ -74,6 +74,8 @@ Not fitted yet:
 | 8× MI325X | 60% | 30% | 32% | — |
 | 8× MI355X | 53% | 10% | 35% | — |
 
+**Serving under load.** 186 published high-concurrency runs (32–256 concurrent requests) were replayed through `lamport pd`'s serving simulator. Calibrated, output throughput per GPU is 5–24% off by median, against 53–121% uncalibrated; it was never fitted. Median TTFT under load is under-predicted by 18–42% even with serving overhead added, so TTFT-bound capacity is optimistic ([details](design/public-calibration.md#serving-under-load)).
+
 **TTFT.** Prefill efficiency is calibrated where it beat the default on both held-out tests: B200, MI300X and MI355X. There, median TTFT error at concurrency ≤ 16 is 17–30% held out by run and 24–37% held out by model, against 69–76% uncalibrated. On H100, H200 and MI325X the default prefill efficiency stays. Published TTFTs include 25–39 ms of per-request serving overhead, which Lamport's TTFT leaves out ([details](design/public-calibration.md#prefill-from-ttft)).
 
 These figures describe vLLM as published (the versions are in each file), not your deployment. On B200 and AMD, a model outside the corpus can be off by a third, because MXFP4 experts and 4-bit weights reach a lower share of bandwidth than FP8 layers. The cost model's own targets apply to a calibration on your hardware: ≤ 15% TPOT error, ≤ 20% TTFT error, and ≥ 95% correct ranking for pairs predicted more than 20% apart. No such calibration has been run by the project. TTFT is not covered by the public calibrations.

@@ -136,6 +136,7 @@ Those are predictions. Against **published measurements** on GPUs, with every pr
 |---|---|
 | Absolute TPOT error, benchmark run held out | 5–15% median (30% on MI325X), against 42–60% uncalibrated |
 | Ordering two configurations predicted > 10% apart | **98.7%** correct (1,197 pairs); within 10% it's 67%, hence the tie band |
+| Throughput under load: 186 runs at 32–256 concurrent requests, replayed through the serving simulator | Output per GPU **5–24%** off (uncalibrated: 53–121%). TTFT under load is under-predicted by 18–42% |
 | Choosing TP for the most output per GPU under a 20 ms TPOT target | Lamport's pick was the best measured choice in **86%** of 254 decisions (7% missed the target; 4% with a 10% margin). Always choosing TP=8 gave **56% less output per GPU** |
 
 We publish what didn't work alongside what did. Results are reproducible from `experiments/headroom/` and `experiments/public_calibration/`.

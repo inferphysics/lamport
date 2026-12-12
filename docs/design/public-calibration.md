@@ -148,6 +148,40 @@ Shipping prefill efficiency changes TPOT accuracy by under a point. AMD's end-to
 
 `--calibration public` prints the TTFT accuracy when prefill is calibrated, and says so when it isn't. `lamport calibrate public --prefill` runs the second stage for any corpus.
 
+## Serving under load
+
+`lamport pd` sizes capacity with the serving simulator: continuous batching, chunked prefill and queueing. `python experiments/public_calibration/serving.py` replays every published vLLM run at concurrency ≥ 32 with outputs up to 1,024 tokens, 186 runs on six GPUs, through that simulator.
+
+**How each run is replayed:**
+- closed loop, as `vllm bench serve --max-concurrency C --request-rate inf` runs: C clients, each issuing its next request when the previous one finishes;
+- lengths uniform in [0.8L, L] with `--ignore-eos`;
+- 2·C warm-up requests and 10·C measured ones;
+- the run's model, TP and formats, with vLLM's default 8,192-token budget.
+
+Neither the throughput nor the TTFT at this concurrency was ever fitted. Mean TPOT was fitted, through a simpler formula, so it is a check of the simulator, not of the fit.
+
+Median absolute error (median signed error):
+
+| Machine | Runs | Output tokens/s per GPU: calibrated | uncalibrated | Median TTFT: calibrated | + serving overhead | Mean TPOT: calibrated |
+|---|---|---|---|---|---|---|
+| 8× H100 | 20 | **5%** (+4%) | 64% (+64%) | 45% (−45%) | 23% (−9%) | 5% (−5%) |
+| 8× H200 | 27 | **11%** (+11%) | 82% (+82%) | 45% (−45%) | 28% (−18%) | 10% (−10%) |
+| 8× B200 | 46 | **13%** (−6%) | 53% (+53%) | 51% (−50%) | 31% (−21%) | 14% (+5%) |
+| 8× MI300X | 29 | **12%** (−5%) | 121% (+121%) | 38% (−28%) | 18% (−8%) | 12% (+4%) |
+| 8× MI325X | 26 | **24%** (+24%) | 115% (+115%) | 55% (−55%) | 42% (−42%) | 18% (−18%) |
+| 8× MI355X | 38 | **17%** (−17%) | 81% (+81%) | 29% (+16%) | 32% (+32%) | 21% (+21%) |
+
+**What it shows:**
+- **Capacity is right to within 5–24%** with the public calibrations. Uncalibrated, the simulator over-predicts throughput by 1.5–2.2×.
+- **TTFT under load is under-predicted.** Even with the per-request serving overhead added, it's 18–42% off, low on five of six machines. Synchronised arrivals in these closed-loop runs, and scheduler effects the simulator doesn't model, are the likely causes.
+- **So a TTFT-bound `lamport pd` answer is optimistic.** Plan it with a margin, or validate with `lamport bench`.
+
+Six runs were skipped because their batch doesn't fit Lamport's KV reserve at that concurrency; the engine queues requests instead.
+
+The simulator gained two things for this replay:
+- closed-loop arrivals (`simulate(..., concurrency=C)`);
+- batching of requests that arrive at the same instant, as an engine's scheduler does. Before, they started one step apart.
+
 ## Ranking and choices
 
 `python experiments/public_calibration/ranking.py` asks whether the calibrated model orders configurations correctly, and what its choice is worth. InferenceMAX measures one model at several tensor-parallel sizes on one GPU, engine image, workload and concurrency. Over vLLM and TensorRT-LLM that gives 271 groups and 1,255 pairs. Every prediction is **held out**: each benchmark run is predicted by a calibration fitted to the machine's other runs.

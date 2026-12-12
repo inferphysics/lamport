@@ -142,3 +142,34 @@ def test_cli_reports_load(tmp_path: Path, capsys: pytest.CaptureFixture[str]) ->
     assert "under load (simulated, Poisson): keeps up to" in capsys.readouterr().out
     load = json.loads((tmp_path / "p.json").read_text(encoding="utf-8"))
     assert "load" not in load  # the plan file is the IR; the load result is printed
+
+
+def test_closed_loop_matches_hand_computation() -> None:
+    """Every step takes 1 s. Two clients, four requests of 10 prompt and 3 output tokens: the
+    first two prefill together (token 1 at t=1), decode tokens 2 and 3 (t=2, t=3) and finish;
+    their clients issue the next two at t=3, which finish at t=6."""
+    reqs = [sim.Req(99.0, 10, 3) for _ in range(4)]  # arrival times are ignored
+    r = sim.simulate(lambda _p, _s: 1.0, [sim.Instance("colocated", "{}", 8, 4096)], reqs,
+                     concurrency=2)  # fmt: skip
+    assert r.completed == 4
+    assert [q.arrival for q in reqs] == [0.0, 0.0, 3.0, 3.0]
+    assert [q.first_token for q in reqs] == [1.0, 1.0, 4.0, 4.0]
+    assert [q.finish for q in reqs] == [3.0, 3.0, 6.0, 6.0]
+    assert r.ttft["p50"] == 1.0
+    warm = sim.simulate(lambda _p, _s: 1.0, [sim.Instance("colocated", "{}", 8, 4096)],
+                        [sim.Req(0.0, 10, 3) for _ in range(4)], concurrency=2,
+                        measure=slice(2, None))  # fmt: skip
+    assert warm.completed == 2
+
+
+def test_closed_loop_never_exceeds_its_concurrency(setup: tuple[Any, str]) -> None:
+    cm, pj = setup
+    reqs = sim.arrivals(CONV, 1.0, 40, seed=3)
+    sim.simulate(cm.step_time, [sim.Instance("colocated", pj, 64, 2048)], reqs, concurrency=5)
+    events = sorted([(q.arrival, 1) for q in reqs] + [(q.finish, -1) for q in reqs
+                                                       if q.finish is not None])  # fmt: skip
+    live, peak = 0, 0
+    for _, d in events:  # finishes sort before arrivals at the same instant (-1 < 1)
+        live += d
+        peak = max(peak, live)
+    assert peak <= 5 and all(q.finish is not None for q in reqs)

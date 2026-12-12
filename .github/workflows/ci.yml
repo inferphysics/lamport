@@ -1,13 +1,13 @@
 name: ci
 
-# Cost: every push and PR runs Linux only (rust + python). macOS (10x minutes on private repos),
-# Windows (2x) and the benchmarks run weekly, on release tags, and on demand (Actions tab ->
-# ci -> Run workflow). Docs-only changes don't trigger CI.
+# Cost: pull requests run Linux only (rust + python; frameworks only when export code changes).
+# Merges into main don't re-run CI: the pull request already tested that code (squash merges).
+# macOS, Windows, frameworks and the benchmarks run weekly, on release tags, and on demand
+# (Actions tab -> ci -> Run workflow). Docs-only changes don't trigger CI. Pull requests from
+# outside contributors wait for a maintainer's approval before CI runs (repository setting).
 on:
   push:
-    branches: [main]
     tags: ["v*"]
-    paths-ignore: ["docs/**", "**/*.md"]
   pull_request:
     paths-ignore: ["docs/**", "**/*.md"]
   schedule:
@@ -24,6 +24,7 @@ concurrency:
 jobs:
   rust:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -36,11 +37,12 @@ jobs:
 
   python:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        # Linux on every push/PR; all three OSes weekly, on tags and on demand.
-        os: ${{ fromJSON(((github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')) || github.event_name == 'pull_request') && '["ubuntu-24.04"]' || '["ubuntu-24.04", "windows-2022", "macos-15"]') }}
+        # Linux on pull requests; all three OSes weekly, on tags and on demand.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "windows-2022", "macos-15"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -56,10 +58,34 @@ jobs:
         shell: bash
       - run: uv run --no-sync python experiments/headroom/checks.py
 
+  changes:
+    # Whether a pull request touches what the frameworks job tests (git diff, no extra action).
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      frameworks: ${{ steps.diff.outputs.frameworks }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        run: |
+          if git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -qE \
+            '^(python/lamport/(frameworks|model|cli)\.py|python/lamport/reference/layers\.py|models/|tests/python/test_framework_loading\.py|tests/frameworks-requirements\.txt|\.github/workflows/ci\.yml)'; then
+            echo "frameworks=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "frameworks=false" >> "$GITHUB_OUTPUT"
+          fi
+
   frameworks:
     # The Shardy/DTensor exports load in JAX and PyTorch and match transformers' parameter names
-    # (requirement P12). CPU builds, pinned in tests/frameworks-requirements.txt.
+    # (requirement P12). CPU builds, pinned in tests/frameworks-requirements.txt. On pull requests
+    # only when export-related files change; always weekly, on tags and on demand.
+    needs: changes
+    if: always() && (github.event_name != 'pull_request' || needs.changes.outputs.frameworks == 'true')
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -79,6 +105,7 @@ jobs:
     # Tracked from day one; a >5% regression fails the build from v0.2 on
     # (engineering-principles.md section 3). Until then results are uploaded, not gated.
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

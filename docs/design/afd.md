@@ -8,6 +8,9 @@
 
 It runs on one machine file, or with attention on one and the FFN on another (`--ffn-machine`).
 
+
+**Calibration.** `--calibration FILE|public` calibrates every cost model the command builds (`--ffn-calibration` for `--ffn-machine`); the output says whether the model is calibrated ([public calibration](public-calibration.md)).
+
 ## How it is costed
 
 Both halves use Lamport's cost model unchanged. `Inventory::part` (Rust; `CostModel.part` in Python) splits every layer in two:

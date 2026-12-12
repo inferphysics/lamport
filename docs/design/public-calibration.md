@@ -14,7 +14,7 @@ lamport calibrate public calibrations/public/corpus/inferencemax.yaml \
   --machine h200x8-nvlink --engine vllm --held-out
 ```
 
-`--calibration public` (on `plan`, `size` and `report`) picks `calibrations/public/<machine>.<engine>.calib.yaml` from the machine file's name. The engine is the plan's first `--engine`, else vLLM; `public:<engine>` names it. Lamport prints that calibration's measured accuracy from `calibrations/public/index.json`, which `evaluate.py` writes alongside the files. A machine without a public calibration is refused, with the list of those that exist.
+`--calibration public` (on `plan`, `size`, `pd`, `afd` and `report`) picks `calibrations/public/<machine>.<engine>.calib.yaml` from the machine file's name. The engine is the plan's first `--engine`, else vLLM; `public:<engine>` names it. Lamport prints that calibration's measured accuracy from `calibrations/public/index.json`, which `evaluate.py` writes alongside the files. A machine without a public calibration is refused, with the list of those that exist.
 
 A public calibration describes **vLLM as published**, on that GPU, over the corpus's models and versions. It isn't a calibration of your deployment: your own kit run (`lamport calibrate kit`/`fit`) always takes precedence.
 
@@ -155,7 +155,7 @@ What this shows is a choice among configurations someone actually ran, on GPUs, 
 
 - **Engine-specific.** Each calibration is for one engine, over the versions in the corpus (listed in its `environment` field). vLLM's host time and kernels change between releases.
 - **AMD and B200 transfer poorly across models.** gpt-oss's MXFP4 experts reach a lower share of bandwidth than FP8 dense layers, and 4-bit Llama at TP1 runs about 30% slower than one shared bandwidth parameter implies. One calibration across formats is therefore off by about ±15–35% on a model it hasn't seen. If your model and format are in the corpus, the in-sample and held-out-run rows apply. If not, the held-out-model row does.
-- **Decode only, one node.** No disaggregated, multi-node, speculative or MTP points. TTFT is not fitted.
+- **Decode only, one node.** No disaggregated, multi-node, speculative or MTP points. TTFT is not fitted, so prefill speed (and with it a TTFT-bound `lamport pd` capacity) stays at the uncalibrated model's. On a prompt-heavy workload, `pd --calibration public` therefore moves the decode side more than the prefill side.
 - **SGLang and TensorRT-LLM** points are in the corpus, but only DeepSeek-R1 for SGLang, so there's one model and no held-out-model test. Their calibrations aren't shipped; fit them with `--engine`.
 - **The NIM page's statistic is unlabelled.** It's read as a mean; at concurrency 1 mean and median agree.
 - **InferenceMAX licence.** The code repository is Apache-2.0, and no licence is stated for its result data. So the data is downloaded, not redistributed. The shipped calibration files hold only fitted parameters, and each fitted point keeps its run's URL.

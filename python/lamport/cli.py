@@ -774,7 +774,17 @@ def _vendor_init(args: argparse.Namespace) -> int:
 
 
 # Arguments that name files a command reads, and files it writes (leak warnings).
-_INPUT_ARGS = ("machine", "prices", "calibration", "path", "model", "workload", "plan", "sizing")
+_INPUT_ARGS = (
+    "machine",
+    "prices",
+    "calibration",
+    "ffn_calibration",
+    "path",
+    "model",
+    "workload",
+    "plan",
+    "sizing",
+)
 _OUTPUT_ARGS = ("output", "export", "export_shardy", "export_dtensor")
 
 
@@ -997,6 +1007,16 @@ def _bench_dispatch(args: argparse.Namespace) -> int:
     return _bench(args)
 
 
+def _calibration_note(path: str | None, prefix: str = "") -> str | None:
+    """Print whether the model is calibrated; the calibration's hash, if it is."""
+    if path is None:
+        print(f"{prefix}uncalibrated model (add --calibration public, or a calibrate-fit file)")
+        return None
+    _, sha = _core.load_calibration(str(path))
+    print(f"{prefix}calibrated model (calibration sha256 {sha[:12]})")
+    return str(sha)
+
+
 def _pd_tail(args: argparse.Namespace, sizer: disagg.Sizer) -> dict[str, Any]:
     if args.simulate:
         raise ValueError("--tail simulates already; drop --simulate")
@@ -1029,12 +1049,13 @@ def _pd(args: argparse.Namespace) -> int:
             tpot_target_s=args.tpot_target_ms / 1e3 if args.tpot_target_ms else None,
             formats=formats, chunk=args.chunk, budget=args.budget,
             max_model_len=args.max_model_len, engines=args.engine or (),
-            simulate_requests=args.simulate,
+            simulate_requests=args.simulate, calibration=args.calibration,
         )  # fmt: skip
         result = _pd_tail(args, sizer) if args.tail else _pd_mean(args, sizer)
     except (ValueError, bench.BenchError, OSError) as e:
         print(f"lamport pd: {e}", file=sys.stderr)
         return 2
+    result["calibration_sha256"] = _calibration_note(args.calibration)
     print(tail.report(result) if args.tail else disagg.report(result))
     if args.output:
         _write_json(args.output, result)
@@ -1068,10 +1089,15 @@ def _afd(args: argparse.Namespace) -> int:
         mbs = tuple(int(x) for x in args.microbatches.split(","))
         result = afd.AfdPlanner(args.model, args.machine, concurrency=args.concurrency,
                                 context=args.context, formats=formats, microbatches=mbs,
-                                ffn_machine=args.ffn_machine, link=link).run()  # fmt: skip
+                                ffn_machine=args.ffn_machine, link=link,
+                                calibration=args.calibration,
+                                ffn_calibration=args.ffn_calibration).run()  # fmt: skip
     except (ValueError, OSError) as e:
         print(f"lamport afd: {e}", file=sys.stderr)
         return 2
+    result["calibration_sha256"] = _calibration_note(args.calibration)
+    if args.ffn_calibration:
+        result["ffn_calibration_sha256"] = _calibration_note(args.ffn_calibration, "FFN machine: ")
     print(afd.report(result))
     if args.output:
         _write_json(args.output, result)
@@ -1100,6 +1126,14 @@ def _add_afd_parser(sub: Any) -> None:
     p.add_argument("--weights", default="bf16")
     p.add_argument("--experts", help="routed-expert weight format if different")
     p.add_argument("--kv", default="bf16")
+    p.add_argument(
+        "--calibration",
+        help="<name>.calib.yaml from 'lamport calibrate fit', or "
+        "'public[:engine]' for the shipped public calibration of this machine",
+    )
+    p.add_argument(
+        "--ffn-calibration", help="calibration for --ffn-machine (a file, or 'public[:engine]')"
+    )
     p.add_argument("-o", "--output", help="write the result as JSON")
     p.set_defaults(func=_afd)
 
@@ -1111,6 +1145,11 @@ def _add_pd_parser(sub: Any) -> None:
     p.add_argument("--model", required=True, help="HF config.json or its directory")
     p.add_argument("--machine", required=True, help="machine file")
     p.add_argument("--workload", required=True, help="workload-v1 file")
+    p.add_argument(
+        "--calibration",
+        help="<name>.calib.yaml from 'lamport calibrate fit', or "
+        "'public[:engine]' for the shipped public calibration of this machine",
+    )
     p.add_argument(
         "--ttft-target-ms",
         type=float,
@@ -1558,6 +1597,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.extra = extra
     if public.is_public(getattr(args, "calibration", None)):
         _resolve_public(args)
+    if public.is_public(getattr(args, "ffn_calibration", None)):
+        r = public.resolve(args.ffn_calibration, machine.load(args.ffn_machine).data["name"])
+        args.ffn_calibration = str(r.path)
+        print("FFN machine: " + r.describe())
     _warn_leaks(args)
     code: int = args.func(args)
     return code

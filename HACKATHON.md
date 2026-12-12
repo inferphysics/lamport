@@ -1,22 +1,22 @@
 # Lamport Hackathon: make LLM inference planning measurably right
 
-**13 December 2026 to 10 January 2027 (23:59 IST), online, open to anyone. Prize pool: ₹1,00,000.** Lamport plans how to run large language models on GPUs and memory-centric chips: the split across devices, the memory placement, the hardware to buy or build. It already predicts published GPU results to within about 5–15%. This hackathon is about the parts no single team can do alone: measuring it on real hardware, closing its known accuracy gaps, and extending it to new chips and models.
+**13 December 2026 to 10 January 2027 (23:59 IST), online, open to anyone. Prize pool: ₹5,00,000.** Lamport plans how to run large language models on GPUs and memory-centric chips: the split across devices, the memory placement, the hardware to buy or build. It already predicts published GPU results to within about 5–15%. This hackathon is about the parts no single team can do alone: measuring it on real hardware, closing its known accuracy gaps, and extending it to new chips and models.
 
 Every challenge has an **objective score** from a script in this repository, and a **public leaderboard**. Honest results count, including a measured loss. That is data the project needs.
 
 Every merged submission is credited in `CONTRIBUTORS.md` and in the results write-up. Results are announced by 24 January 2027.
 
-## Prizes: ₹1,00,000
+## Prizes: ₹5,00,000
 
 | Prize | Amount |
 |---|---|
-| Challenge 1: best measured A/B report | ₹25,000 |
-| Challenge 3: best TTFT-under-load improvement (must beat the 29.0% baseline) | ₹15,000 |
-| Challenge 4: best model-transfer improvement (must beat the 29.4% baseline) | ₹15,000 |
-| Challenge 2: best GPU calibration | ₹10,000 |
-| Challenge 8: cheapest chip | ₹10,000 |
-| Challenges 5, 6, 7 and 9: best single contribution | ₹10,000 |
-| Good first issues: the first merged PR on each of the five, ₹3,000 each | ₹15,000 |
+| Challenge 1: best measured A/B report | ₹2,00,000 |
+| Challenge 3: best TTFT-under-load improvement (must beat the 29.0% baseline) | ₹60,000 |
+| Challenge 4: best model-transfer improvement (must beat the 29.4% baseline) | ₹60,000 |
+| Challenge 2: best GPU calibration | ₹40,000 |
+| Challenge 8: cheapest chip | ₹40,000 |
+| Challenges 5, 6, 7 and 9: best entry in each, ₹15,000 each | ₹60,000 |
+| Good first issues: the first merged PR on each of the five, ₹8,000 each | ₹40,000 |
 
 **Prize terms:**
 - A prize goes to a merged submission that meets its challenge's bar. Challenges 3 and 4 must beat the baseline, including on the final held-out scoring.

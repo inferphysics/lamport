@@ -11,6 +11,9 @@ Notable changes per release. Release notes with examples are on the [releases pa
   - Ships fitted vLLM calibrations for 8× H100, H200, B200, MI300X, MI325X and MI355X.
   - Held-out error by benchmark run is 5–15% (30% on MI325X), against 42–60% uncalibrated. On a model outside the fit it is 8–10% on H100 and H200, and 21–35% on B200 and AMD. Against NIM and AMD's published numbers, never fitted, it is 6–16%, down from 36–55%.
   - `experiments/public_calibration/` reproduces it.
+- **Ranking and choice, measured.** `experiments/public_calibration/ranking.py` scores 1,255 pairs of tensor-parallel sizes from published runs, each predicted by a calibration that never saw its run.
+  - Pairs predicted more than 10% apart are ordered correctly 98.7% of the time; within 10%, only 67%. The 10% tie band is now measured on GPUs, not a placeholder.
+  - Under a 20 ms TPOT target, Lamport's choice of TP was the best measured one in 86% of 254 decisions. It missed the target in 7% (4% with a 10% margin). Always choosing TP=8 gave 56% less output per GPU.
 - Machine files for 8× H200, B200 and A100 (NVLink) and 8× MI325X and MI355X (Infinity Fabric), built from the shipped datasheet figures.
 - **Sizing at a confidence level.** `lamport size --calibration FILE --confidence 0.95 --tpot-target-ms ...` finds the cheapest machine whose plan meets each target with confidence at least 0.95 over the calibration's fitted values.
   - Each value sits at its one-sided Student t bound, Bonferroni over all of them, so no independence is assumed.

@@ -115,6 +115,38 @@ Each point is predicted through the same Rust cost model `lamport plan` uses, wi
 
 Elsewhere, a wide interval means the corpus barely constrains that value, as with hop latency on MI300X and MI325X.
 
+## Ranking and choices
+
+`python experiments/public_calibration/ranking.py` asks whether the calibrated model orders configurations correctly, and what its choice is worth. InferenceMAX measures one model at several tensor-parallel sizes on one GPU, engine image, workload and concurrency. Over vLLM and TensorRT-LLM that gives 271 groups and 1,255 pairs. Every prediction is **held out**: each benchmark run is predicted by a calibration fitted to the machine's other runs.
+
+**Ordering two configurations (TPOT), by Lamport's predicted gap:**
+
+| Predicted gap | Pairs | Correctly ordered |
+|---|---|---|
+| ≤ 5% | 25 | 52% |
+| 5–10% | 33 | 79% |
+| 10–20% | 98 | 93% |
+| 20–30% | 174 | 96% |
+| > 30% | 925 | 99.8% |
+| **> 10% (outside the tie band)** | 1,197 | **98.7%** |
+| **> 20% (the cost model's target: ≥ 95%)** | 1,099 | **99.2%** |
+
+This is the evidence for the 10% tie band: inside it, ordering is little better than a coin flip. The median paired error is 8% (90th percentile 27%), against 23% (55%) uncalibrated. By machine, the 90th percentile is 13% on H100, 20% on H200, 26% on B200 and MI325X, 33% on MI355X and 39% on MI300X.
+
+**Choosing a configuration.** The decision is the tensor-parallel size with the most output tokens per GPU whose TPOT meets a target. It is scored against the best measured choice in each group where some size meets the target:
+
+| Rule, 20 ms TPOT target (254 decisions) | Best measured choice | Missed the target | Declined (predicted none meets it) | Output per GPU lost when it met the target |
+|---|---|---|---|---|
+| Lamport, calibrated | **219 (86%)** | 18 (7%) | 1 | 1.9% |
+| Lamport, calibrated, 10% safety margin | 201 (79%) | **10 (4%)** | 3 | 5.1% |
+| Lamport, uncalibrated | 159 (63%) | 94 (37%) | 0 | 0.2% |
+| Always TP=8 | 16 (6%) | 2 (1%) | 0 | **56%** |
+| Smallest TP that holds the model | 140 (55%) | 114 (45%) | 0 | 0% |
+
+At a 10 ms target (173 decisions) the calibrated pick is the best measured choice in 64% of decisions and misses in 13%. At 40 ms (270 decisions) those are 93% and 3%. A tighter target leaves less room for the model's error. That is the case for picking with a margin, or with `lamport size --confidence`.
+
+What this shows is a choice among configurations someone actually ran, on GPUs, for decode at fixed concurrency. It doesn't show a measured speedup of a Lamport plan over an engine's default. That is what `lamport bench ab` measures on your hardware.
+
 ## Limits
 
 - **Engine-specific.** Each calibration is for one engine, over the versions in the corpus (listed in its `environment` field). vLLM's host time and kernels change between releases.

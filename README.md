@@ -130,7 +130,15 @@ Before building the product, we tested whether planning is worth it, in a [pre-r
 | Dense models, vs the best uniform split | 1.01×: the gain is the split, not tier placement |
 | Runtime re-planning / KV tiering | 1.00–1.06×: below the bar, so it was **not built** ([decision 0009](docs/decisions/0009-narrow-to-planner.md)) |
 
-We publish what didn't work alongside what did. Results are reproducible from `experiments/headroom/`.
+Those are predictions. Against **published measurements** on GPUs, with every prediction from a calibration that never saw the run being predicted ([details](docs/design/public-calibration.md)):
+
+| Question | Result |
+|---|---|
+| Absolute TPOT error, benchmark run held out | 5–15% median (30% on MI325X), against 42–60% uncalibrated |
+| Ordering two configurations predicted > 10% apart | **98.7%** correct (1,197 pairs); within 10% it's 67%, hence the tie band |
+| Choosing TP for the most output per GPU under a 20 ms TPOT target | Lamport's pick was the best measured choice in **86%** of 254 decisions (7% missed the target; 4% with a 10% margin). Always choosing TP=8 gave **56% less output per GPU** |
+
+We publish what didn't work alongside what did. Results are reproducible from `experiments/headroom/` and `experiments/public_calibration/`.
 
 ## How it works
 

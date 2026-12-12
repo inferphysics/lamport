@@ -40,7 +40,8 @@ Both are parameters `lamport calibrate fit` estimates from measurements. Nothing
 
 ## Ranking and comparisons
 
-- **Ties.** Two plans within 10% of each other are reported as a tie, not as a winner. The 10% is a placeholder until the paired error (the error of the ratio between two plans) is measured.
+- **Ties.** Two plans within 10% of each other are reported as a tie, not as a winner. The 10% is measured on GPUs, from 1,255 pairs of configurations in published runs, each predicted by a calibration that never saw that run. Plans predicted 10% or less apart are ordered correctly only 67% of the time. Plans more than 10% apart are ordered correctly 98.7% of the time, and more than 20% apart 99.2%. Memory-centric chips are not yet measured.
+- **Choosing a configuration.** On the same runs, Lamport picks the tensor-parallel size with the most output per GPU under a 20 ms TPOT target. Its pick was the best measured choice in 86% of 254 decisions. It missed the target in 7% of them (4% with a 10% safety margin). Always choosing TP=8, the safe rule, gave 56% less output per GPU ([details](design/public-calibration.md#ranking-and-choices)).
 - **The ranking gain is robust to the main known error.** Multiplying every link latency by 10, the size of the GPU latency gap, does not shrink the gain of planned splits over vendor rules: the median goes from 1.92× to 2.33× ([headroom report](headroom-report.md#is-the-split-gain-an-artefact-of-optimistic-link-latency)).
 - **What the experiments found.** Planned splits beat vendor rules by about 1.6–2.0×. MoE expert placement gives 1.2–2.4× on memory-centric chips. Tier placement for dense models gives about 1.01×, and runtime re-planning 1.00–1.06×, which is why it isn't built. All of these are predictions from the uncalibrated model.
 

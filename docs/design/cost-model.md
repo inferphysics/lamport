@@ -215,8 +215,8 @@ Every bound is stated at a defined state and recorded in the plan IR's provenanc
 - Absolute: TPOT ≤ 15% error (dense and MoE); TTFT ≤ 20% in v0.1, ≤ 15% in v0.2.
 - **Paired error:** the error of the *ratio* between two plans on the same machine, measured on validation pairs.
   - Ties (P17) and the headroom verdict use the paired error, which is smaller than the absolute error because bias is shared.
-  - Until it is measured, the band is 10%.
-- Ranking ≥ 95% correct for pairs with a predicted gap > 20%.
+  - The band is 10%. Measured on GPUs: 1,255 pairs of tensor-parallel sizes from published InferenceMAX runs, each predicted by a public calibration that never saw its run ([public calibration](public-calibration.md#ranking-and-choices)). Predicted gaps of 10% or less are ordered correctly 67% of the time (58 pairs); gaps above 10%, 98.7% (1,197 pairs). Memory-centric chips are not yet measured.
+- Ranking ≥ 95% correct for pairs with a predicted gap > 20%: measured 99.2% on the same GPU pairs (1,099 pairs).
 
 ## 13. Properties tested
 - At a **fixed placement**: time is non-decreasing in B, c and slow-tier bytes, and non-increasing in bandwidth. Re-placement may legitimately break monotonicity.
@@ -247,7 +247,7 @@ The NumPy reference (`python/lamport/reference/costmodel.py`) settles these poin
   - `padding_waste` is the padded share of token positions.
   - Prefill chunks are not bucketed in v0.1.
 - **Ties (§12), as implemented:**
-  - `lamport plan` returns every plan whose prediction is within the paired-error band (10% until measured) of the best.
+  - `lamport plan` returns every plan whose prediction is within the paired-error band (10%, measured on GPUs; §12) of the best.
   - Pruning compares bounds with `best·(1 + band)` so tied splits aren't skipped.
   - The CLI reports ties as no difference.
 - **Uneven pipeline stages** (P13, `balance_stages`): every placed candidate with `pp > 1` is rebalanced from its own per-layer times, with the LM head on the last stage, by an exact min–max contiguous partition (dynamic programming, O(pp·L²)), then re-placed; up to three rounds; kept only if TPOT drops. It's a refinement after placement: the exact-pruning guarantee (check D) covers even splits, and pruned splits aren't refined. Measured on six Phase 1 cells: partitions move by a layer or two, gain < 0.1% (15+ layers per stage dwarf the head). `--even-stages` turns it off.

@@ -31,9 +31,10 @@ The figures are illustrative; the shape of that trade-off is the kind of answer 
 | Part | Formula |
 |---|---|
 | Die area A | fixed + Σ SRAM bytes · mm²/byte + peak FLOPS (the file's format) · mm²/FLOPS + Σ off-die memory interface bandwidth · mm²/(B/s) + Σ link bandwidth (every topology level) · mm²/(B/s) |
-| Dies per wafer | `π (d/2)² / A − π d / √(2A)`, d = wafer diameter − 2 × edge exclusion |
+| Chiplets (optional) | the logic area may be split into n ≤ `chiplets.max` dies of `A/n + overhead` each, plus an assembly cost per die. The cheapest n whose dies fit the reticle is used, so a small die stays whole and an oversize design becomes buildable |
+| Dies per wafer | `π (d/2)² / a − π d / √(2a)` for each die of area a, d = wafer diameter − 2 × edge exclusion |
 | Yield | negative binomial, `(1 + A · D0 / α)^−α` |
-| Die cost | wafer price / (dies per wafer × yield) |
+| Die cost | n × wafer price / (dies per wafer × yield), + n × assembly when split |
 | Memory | Σ off-die tier capacity × price per byte (HBM, GDDR, LPDDR, DDR, stacked DRAM) |
 | Packaging | fixed per device + per mm² of die |
 | Power (full rate) | static + peak FLOPS × J/FLOP + Σ tier path bandwidth × 8 × J/bit + link bandwidth × 8 × J/bit |
@@ -43,12 +44,12 @@ The figures are illustrative; the shape of that trade-off is the kind of answer 
 - Host memory, NVMe and remote stores are system costs and aren't counted.
 - An off-die memory kind on the machine that the file doesn't price, or gives no interface area for, is refused rather than costed at zero.
 
-**Design rules.** A machine whose die exceeds the reticle, or whose power exceeds `cap_w`, is excluded. The search still plans it, because its TPOT is real and pruning may use it, but it can't be the answer. The output says how many planned machines broke a rule.
+**Design rules.** A machine whose die exceeds the reticle (even split into the most chiplets allowed), or whose power exceeds `cap_w`, is excluded. The search still plans it, because its TPOT is real and pruning may use it, but it can't be the answer. The output says how many planned machines broke a rule.
 
 ## Exactness
 
 The cheapest-first search (`sizing.md`) stays exact:
-- **Cost never falls along an axis.** Every resource adds area, memory or power, and die cost rises with area: fewer dies per wafer, and lower yield. So expanding the heap from the smallest machine visits machines in cost order.
+- **Cost never falls along an axis.** Every resource adds area, memory or power, and die cost rises with area: fewer dies per wafer, and lower yield. With chiplets, the cost is the cheapest over the allowed splits, a minimum of rising functions, so it rises too. Expanding the heap from the smallest machine therefore visits machines in cost order.
 - **A varied parameter must add cost.** The search refuses one that costs nothing in the file, the same rule as for price files.
 - **Excluded machines don't distort the search.** They are only disqualified as answers; their TPOT still prunes smaller machines correctly.
 
@@ -66,7 +67,7 @@ Parsed strictly: unknown keys are refused, and every figure needs a `source` wit
 |---|---|
 | Primary (`paper`) | HBM4 and LPDDR5 bump-map areas, HBM3, LPDDR5 and UCIe I/O energy per bit (Intel/AMD, arXiv 2510.06513) |
 | Press or analyst estimates (`estimate`) | N3 wafer price, N5 defect density, N3E SRAM bitcell area, HBM3E and LPDDR5X prices, CoWoS cost |
-| Assumed (`assumed`), derivation in each source | compute area per PFLOPS (from H100's die and peak), SRAM array efficiency, stacked-DRAM interface area and price, link area, static power, energy per FLOP, the yield clustering parameter |
+| Assumed (`assumed`), derivation in each source | compute area per PFLOPS (from H100's die and peak), SRAM array efficiency, stacked-DRAM interface area and price, link area, static power, energy per FLOP, the yield clustering parameter, chiplet overhead and assembly cost |
 
 The memory energies are I/O only. DRAM core energy is not included, which understates memory power.
 
@@ -74,7 +75,7 @@ No public figure was found for stacked-DRAM-on-logic cost or interface area. Tho
 
 ## Limits
 
-- **Monolithic dies only.** Chiplets, die-to-die overhead and known-good-die testing aren't modelled. A design over the reticle is excluded, not split.
+- **Chiplets are equal splits.** Logic is divided evenly, with one overhead and one assembly cost per chiplet; heterogeneous chiplets, such as separate I/O dies, aren't modelled. Die-to-die energy and latency aren't charged; the planner's machine file carries the chip's links.
 - **Compute area is linear in peak FLOPS for one format.** Other formats ride on the same hardware.
 - **No NRE.** Masks, IP licences and design cost are a fixed cost outside the per-unit model, and they don't change which machine is cheapest per unit.
 - **Power is at full rate**, an envelope rather than an average. Utilisation applies only to the energy cost.

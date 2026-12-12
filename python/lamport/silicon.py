@@ -17,6 +17,9 @@ Per device (``docs/design/silicon-cost.md``):
 - **Memory** = Σ off-die tier capacity · price per byte (HBM, LPDDR, stacked DRAM, ...).
   Host memory, NVMe and remote stores are system costs and aren't counted.
 - **Packaging** = a fixed price per device + a price per mm² of die (interposer and substrate).
+- **Chiplets** (optional): the logic area may be split into up to ``max`` chiplets, each with
+  a die-to-die overhead and an assembly cost; the cheapest count whose dies fit the reticle is
+  used, and smaller dies yield better.
 - **Power** (at full rate, for the cap and the energy cost) = static + peak FLOPS · J/FLOP +
   Σ tier path bandwidth · J/bit + Σ link bandwidth · J/bit.
 - **Energy** (optional) = power · utilisation · lifetime · price per kWh · PUE.
@@ -44,7 +47,7 @@ ON_DIE = ("sram",)
 OFF_DIE = ("hbm", "gddr", "lpddr", "ddr", "stacked_dram")
 SYSTEM = ("host", "nvme", "remote_store")
 _TOP = {"schema", "description", "currency", "wafer", "area", "memory", "packaging", "power",
-        "energy"}  # fmt: skip
+        "energy", "chiplets"}  # fmt: skip
 
 
 def _src(d: Mapping[str, Any], where: str) -> None:
@@ -128,6 +131,9 @@ class SiliconBook:
     link_j_per_bit: float
     power_cap_w: float | None
     energy_price_per_j: float = 0.0  # price per joule over the lifetime, PUE and utilisation in
+    max_chiplets: int = 1  # split the die into up to this many chiplets (1: monolithic)
+    chiplet_overhead_mm2: float = 0.0  # per chiplet when split: die-to-die PHY, duplicated logic
+    chiplet_assembly: float = 0.0  # per chiplet when split: bonding, test, assembly
     notes: tuple[str, ...] = field(default_factory=tuple)
 
     # --- the machine's resources ---
@@ -204,13 +210,34 @@ class SiliconBook:
         return (self.static_w + self._peak(m) * self.j_per_flop + mem
                 + self._link_bw(m) * 8 * self.link_j_per_bit)  # fmt: skip
 
-    def breakdown(self, m: dict[str, Any]) -> dict[str, float]:
-        """Cost per device by part, plus area (mm²), yield, dies per wafer and power (W)."""
-        parts = self.area_mm2(m)
-        area = sum(parts.values())
+    def die_cost(self, area: float) -> float:
         dpw = self.dies_per_wafer(area)
         y = self.yield_(area)
-        die = self.wafer_price / (dpw * y) if dpw > 0 and y > 0 else math.inf
+        return self.wafer_price / (dpw * y) if dpw > 0 and y > 0 else math.inf
+
+    def split(self, area: float) -> tuple[int, float, float]:
+        """The cheapest way to build ``area`` mm² of logic: ``(chiplets, area per chiplet, die
+        cost including assembly)``, over every chiplet count whose dies fit the reticle. With
+        none that fits, the monolithic die (the machine is then excluded)."""
+        best: tuple[int, float, float] | None = None
+        for n in range(1, self.max_chiplets + 1):
+            a = area if n == 1 else area / n + self.chiplet_overhead_mm2
+            if a > self.reticle_mm2:
+                continue
+            c = n * self.die_cost(a) + (n * self.chiplet_assembly if n > 1 else 0.0)
+            if best is None or c < best[2]:
+                best = (n, a, c)
+        return best if best is not None else (1, area, self.die_cost(area))
+
+    def breakdown(self, m: dict[str, Any]) -> dict[str, float]:
+        """Cost per device by part, plus area (mm²), chiplets, yield, dies per wafer and power
+        (W)."""
+        parts = self.area_mm2(m)
+        logic = sum(parts.values())
+        n, chiplet, die = self.split(logic)
+        area = n * chiplet  # silicon, including any die-to-die overhead
+        dpw = self.dies_per_wafer(chiplet)
+        y = self.yield_(chiplet)
         memory = sum(self.memory_price_per_byte[t["kind"]] * float(t["capacity_bytes"])
                      for t in self._tiers(m) if t["kind"] in OFF_DIE)  # fmt: skip
         package = self.package_fixed + self.package_per_mm2 * area
@@ -221,6 +248,7 @@ class SiliconBook:
             "total": die + memory + package + energy, "area_mm2": area,
             **{f"area_{k}_mm2": v for k, v in parts.items()},
             "yield": y, "dies_per_wafer": dpw, "power_w": power,
+            "chiplets": float(n), "chiplet_area_mm2": chiplet,
         }  # fmt: skip
 
     def per_device(self, m: dict[str, Any]) -> float:
@@ -232,8 +260,10 @@ class SiliconBook:
     def excluded(self, m: dict[str, Any]) -> str | None:
         """The design rule the machine breaks (die over the reticle, power over the cap)."""
         b = self.breakdown(m)
-        if b["area_mm2"] > self.reticle_mm2:
-            return f"die {b['area_mm2']:.0f} mm² exceeds the {self.reticle_mm2:.0f} mm² reticle"
+        if b["chiplet_area_mm2"] > self.reticle_mm2:
+            split = "" if self.max_chiplets == 1 else f" even as {self.max_chiplets} chiplets"
+            return (f"die {b['chiplet_area_mm2']:.0f} mm2 exceeds the {self.reticle_mm2:.0f} mm2 "
+                    f"reticle{split}")  # fmt: skip
         if self.power_cap_w is not None and b["power_w"] > self.power_cap_w:
             return f"power {b['power_w']:.0f} W exceeds the {self.power_cap_w:.0f} W cap"
         return None
@@ -313,6 +343,18 @@ def _energy(en: dict[str, Any], w: str) -> float:
     return kwh / 3.6e6 * years * 365.25 * 86400 * util * pue
 
 
+def _chiplets(ch: dict[str, Any], w: str) -> dict[str, Any]:
+    _keys(ch, {"max", "overhead_mm2", "assembly"}, f"{w}: chiplets")
+    n = ch.get("max")
+    if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= 64:
+        raise ValueError(f"{w}: chiplets.max must be an integer from 1 to 64")
+    return {
+        "max_chiplets": n,
+        "chiplet_overhead_mm2": _figure(ch["overhead_mm2"], "mm2", f"{w}: chiplets.overhead_mm2"),
+        "chiplet_assembly": _figure(ch["assembly"], "price", f"{w}: chiplets.assembly"),
+    }
+
+
 def load_silicon(path: str | Path) -> SiliconBook:
     """Read a ``silicon-v1`` file strictly: unknown keys refused, a source on every figure."""
     text = Path(path).read_text(encoding="utf-8")
@@ -340,4 +382,5 @@ def load_silicon(path: str | Path) -> SiliconBook:
         if "per_mm2" in pk else 0.0,
         **_power(raw["power"], area["compute_format"], w),
         energy_price_per_j=_energy(raw["energy"], w) if "energy" in raw else 0.0,
+        **(_chiplets(raw["chiplets"], w) if "chiplets" in raw else {}),
     )  # fmt: skip

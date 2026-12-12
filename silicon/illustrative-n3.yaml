@@ -97,3 +97,11 @@ power:
   cap_w:
     value: 1000
     source: {ref: "Assumed: liquid-cooled envelope; B200 is about 1,000 W (public figure)", confidence: estimate}
+chiplets:
+  max: 4
+  overhead_mm2:
+    mm2: 15
+    source: {ref: "Assumed: per chiplet when split, die-to-die PHY (UCIe-class) plus duplicated control and test logic; no public per-chiplet figure found", confidence: assumed}
+  assembly:
+    price: 40
+    source: {ref: "Assumed: per chiplet bonding, known-good-die test and assembly yield loss", confidence: assumed}

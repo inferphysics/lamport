@@ -1,10 +1,30 @@
 # Lamport Hackathon: make LLM inference planning measurably right
 
-**Online, open to anyone. Submissions are open now; the end date will be announced on the issue tracker at least four weeks ahead.** Lamport plans how to run large language models on GPUs and memory-centric chips: the split across devices, the memory placement, the hardware to buy or build. It already predicts published GPU results to within about 5–15%. This hackathon is about the parts no single team can do alone: measuring it on real hardware, closing its known accuracy gaps, and extending it to new chips and models.
+**13 December 2026 to 10 January 2027 (23:59 IST), online, open to anyone. Prize pool: ₹1,00,000.** Lamport plans how to run large language models on GPUs and memory-centric chips: the split across devices, the memory placement, the hardware to buy or build. It already predicts published GPU results to within about 5–15%. This hackathon is about the parts no single team can do alone: measuring it on real hardware, closing its known accuracy gaps, and extending it to new chips and models.
 
 Every challenge has an **objective score** from a script in this repository, and a **public leaderboard**. Honest results count, including a measured loss. That is data the project needs.
 
-Every merged submission is credited in `CONTRIBUTORS.md` and in the results write-up.
+Every merged submission is credited in `CONTRIBUTORS.md` and in the results write-up. Results are announced by 24 January 2027.
+
+## Prizes: ₹1,00,000
+
+| Prize | Amount |
+|---|---|
+| Challenge 1: best measured A/B report | ₹25,000 |
+| Challenge 3: best TTFT-under-load improvement (must beat the 29.0% baseline) | ₹15,000 |
+| Challenge 4: best model-transfer improvement (must beat the 29.4% baseline) | ₹15,000 |
+| Challenge 2: best GPU calibration | ₹10,000 |
+| Challenge 8: cheapest chip | ₹10,000 |
+| Challenges 5, 6, 7 and 9: best single contribution | ₹10,000 |
+| Good first issues: the first merged PR on each of the five, ₹3,000 each | ₹15,000 |
+
+**Prize terms:**
+- A prize goes to a merged submission that meets its challenge's bar. Challenges 3 and 4 must beat the baseline, including on the final held-out scoring.
+- If no entry qualifies for a prize, the maintainers may move that amount to other qualifying entries, or not award it.
+- For challenge 1, the best report is the most careful and reproducible one, not the largest speedup. A well-measured loss can win.
+- Prizes are paid in Indian rupees. Winners provide the details needed for payment, and any taxes are the winner's responsibility.
+- A team shares one prize. The maintainers' decisions are final.
+- Maintainers and their close collaborators can take part, but can't win prizes.
 
 ## How it works
 
@@ -14,7 +34,7 @@ Every merged submission is credited in `CONTRIBUTORS.md` and in the results writ
 4. Open a pull request titled `[hackathon N] <what you did>`. Include the scorer's output, the exact commands, and your environment: hardware, engine version, driver.
 5. Maintainers re-run the scorer. Merged entries go on the [leaderboard](docs/hackathon/leaderboard.md).
 
-**Final scoring.** Challenges 3 and 4 are also scored, after the end date, on runs published after this page went live, which nobody could have fitted to. A submission that only fits today's data won't hold its place.
+**Final scoring.** Challenges 3 and 4 are also scored, after 10 January 2027, on runs published after 13 December 2026, which nobody could have fitted to. A submission that only fits today's data won't hold its place.
 
 ## The challenges
 
@@ -117,4 +137,4 @@ Smaller tasks labelled `good first issue`, for a first pull request. See the [le
 - Maintainers' re-runs of the scorer are final. Ties go to the earlier merged PR.
 - Be respectful and constructive in issues and reviews, as [CONTRIBUTING.md](CONTRIBUTING.md) asks.
 
-Questions: comment on the challenge issue, or open an issue with the `hackathon` label.
+Questions and team-ups: [GitHub Discussions](https://github.com/inferphysics/lamport/discussions). Comment on a challenge issue before starting work on it.

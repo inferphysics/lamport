@@ -390,7 +390,12 @@ def _silicon_line(book: sizing.Book, base: dict[str, Any] | None, params: list[s
         m = sizing.vary(m, p, v)
     b = book.breakdown(m)
     energy = f", energy {b['energy']:,.0f}" if b["energy"] else ""
-    return (f"  per device: die {b['area_mm2']:.0f} mm2 at {b['yield']:.0%} yield = "
+    die = (
+        f"{b['chiplets']:.0f} chiplets of {b['chiplet_area_mm2']:.0f} mm2"
+        if b["chiplets"] > 1
+        else f"die {b['area_mm2']:.0f} mm2"
+    )
+    return (f"  per device: {die} at {b['yield']:.0%} yield = "
             f"{b['die']:,.0f}, memory {b['memory']:,.0f}, package {b['package']:,.0f}"
             f"{energy}; {b['power_w']:.0f} W")  # fmt: skip
 

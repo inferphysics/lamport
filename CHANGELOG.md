@@ -8,6 +8,7 @@ Notable changes per release. Release notes with examples are on the [releases pa
 - **Silicon cost model.** `lamport size --prices` also takes a `silicon-v1` file ([design](docs/design/silicon-cost.md)).
   - Cheapest then means cheapest to build: die area from SRAM, compute, memory interfaces and links; yielded die cost from wafer price, dies per wafer and a negative-binomial yield; plus memory, packaging and optional lifetime energy.
   - Designs whose die exceeds the reticle, or whose power exceeds a cap, are excluded from the answer.
+  - Optionally, a design may be split into chiplets. The cheapest split that fits the reticle is used, with a die-to-die overhead and an assembly cost per chiplet.
   - The search stays exact (checked against exhaustive planning with the reticle binding), and the answer is printed with its per-device breakdown.
   - `silicon/illustrative-n3.yaml` is a 3 nm-class example. Each figure is labelled primary, estimate or assumed.
 - **Public calibration.** `lamport calibrate public CORPUS --machine M` fits achieved bandwidth, hop latency and host time per step to published end-to-end measurements, through the planner's own cost model, and writes a `calib-v1` file with cluster-robust 95% intervals ([design](docs/design/public-calibration.md)).

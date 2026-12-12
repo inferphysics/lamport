@@ -179,3 +179,53 @@ def test_load_prices_dispatches_on_schema(tmp_path: Path) -> None:
     assert isinstance(sizing.load_prices(_write(tmp_path, DOC)), SiliconBook)
     assert isinstance(sizing.load_prices(ROOT / "prices" / "illustrative-relative.yaml"),
                       sizing.PriceBook)  # fmt: skip
+
+
+def _chiplet_doc(n: int) -> dict[str, Any]:
+    doc: dict[str, Any] = json.loads(json.dumps(DOC))
+    doc["chiplets"] = {"max": n, "overhead_mm2": {"mm2": 20, "source": SRC},
+                       "assembly": {"price": 40, "source": SRC}}  # fmt: skip
+    return doc
+
+
+def test_chiplets_take_the_cheapest_split_that_fits(tmp_path: Path) -> None:
+    book = load_silicon(_write(tmp_path, _chiplet_doc(4)))
+    mono = load_silicon(_write(tmp_path, DOC))
+    for area in (100.0, 500.0, 780.0, 1500.0, 3000.0):
+        n, a, c = book.split(area)
+        options = [(1, area, mono.die_cost(area))] if area <= 800 else []
+        options += [(k, area / k + 20, k * mono.die_cost(area / k + 20) + 40 * k)
+                    for k in range(2, 5) if area / k + 20 <= 800]  # fmt: skip
+        want = min(options, key=lambda o: o[2])
+        assert n == want[0]
+        assert a == pytest.approx(want[1])
+        assert c == pytest.approx(want[2])
+    assert book.split(100.0)[0] == 1  # a small die: splitting only adds overhead
+    assert book.split(3000.0)[0] == 4  # over the reticle as 1-3 dies
+
+
+def test_chiplets_make_an_oversize_design_buildable(tmp_path: Path) -> None:
+    m = sizing.vary(machine.load(FRACTILE).data, "tier.sram.capacity_bytes", 4e9)
+    mono = load_silicon(_write(tmp_path, DOC))
+    assert "reticle" in (mono.excluded(m) or "")
+    book = load_silicon(_write(tmp_path, _chiplet_doc(4)))
+    assert book.excluded(m) is None
+    b = book.breakdown(m)
+    assert b["chiplets"] >= 2 and b["chiplet_area_mm2"] <= 800
+    assert b["area_mm2"] == pytest.approx(b["chiplets"] * b["chiplet_area_mm2"])
+
+
+def test_chiplet_cost_grows_with_every_resource(tmp_path: Path) -> None:
+    """The cheapest split's cost is a minimum of increasing functions: never decreasing."""
+    book = load_silicon(_write(tmp_path, _chiplet_doc(8)))
+    m = machine.load(FRACTILE).data
+    costs = [book.per_device(sizing.vary(m, "tier.sram.capacity_bytes", v * 1e9))
+             for v in (0.25, 0.5, 1, 2, 3, 4, 6, 8, 12)]  # fmt: skip
+    assert all(b > a for a, b in itertools.pairwise(costs))
+
+
+def test_chiplets_bad_max(tmp_path: Path) -> None:
+    doc = _chiplet_doc(4)
+    doc["chiplets"]["max"] = 0
+    with pytest.raises(ValueError, match=r"chiplets\.max"):
+        load_silicon(_write(tmp_path, doc))

@@ -5,6 +5,7 @@ Notable changes per release. Release notes with examples are on the [releases pa
 ## Unreleased
 
 ### Added
+- **`--calibration public`** on `plan`, `size` and `report` picks the shipped public calibration for the machine (and engine), and prints its measured accuracy with the prediction: held-out runs, a held-out model and external sources, from `calibrations/public/index.json`. Machines without one are refused, with the list of those available.
 - **Silicon cost model.** `lamport size --prices` also takes a `silicon-v1` file ([design](docs/design/silicon-cost.md)).
   - Cheapest then means cheapest to build: die area from SRAM, compute, memory interfaces and links; yielded die cost from wafer price, dies per wafer and a negative-binomial yield; plus memory, packaging and optional lifetime energy.
   - Designs whose die exceeds the reticle, or whose power exceeds a cap, are excluded from the answer.

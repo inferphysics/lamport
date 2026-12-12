@@ -591,3 +591,61 @@ def write_calibration(doc: Mapping[str, Any], path: str | Path) -> None:
         "# not to this deployment. See docs/design/public-calibration.md.\n"
     )
     Path(path).write_bytes((header + json.dumps(body, indent=2) + "\n").encode("utf-8"))
+
+
+# --- Using a shipped public calibration ----------------------------------------------------------
+
+PUBLIC_DIR = Path("calibrations") / "public"
+
+
+def public_dir() -> Path:
+    """``calibrations/public`` under the working directory, else beside the package (a checkout)."""
+    here = Path.cwd() / PUBLIC_DIR
+    if here.is_dir():
+        return here
+    return Path(__file__).resolve().parents[2] / PUBLIC_DIR
+
+
+@dataclass(frozen=True)
+class Resolved:
+    """A shipped public calibration and its measured accuracy (``index.json``)."""
+
+    path: Path
+    machine: str
+    engine: str
+    accuracy: dict[str, Any] | None
+
+    def describe(self) -> str:
+        head = f"public calibration for {self.machine} ({self.engine})"
+        a = self.accuracy
+        if not a:
+            return f"{head}: no measured accuracy recorded"
+        parts = [f"median error {100 * a['held_out_run']:.0f}% on held-out benchmark runs"]
+        if a.get("held_out_model") is not None:
+            parts.append(f"{100 * a['held_out_model']:.0f}% on a held-out model")
+        for e in a.get("external", []):
+            parts.append(f"{100 * e['median_abs']:.0f}% against {e['source']} (never fitted)")
+        return (f"{head}: " + ", ".join(parts)
+                + "; fitted to published results, not your deployment")  # fmt: skip
+
+
+def is_public(spec: str | None) -> bool:
+    return spec is not None and (spec == "public" or spec.startswith("public:"))
+
+
+def resolve(spec: str, machine_name: str, engine: str | None = None) -> Resolved:
+    """``public`` or ``public:<engine>`` to the shipped calibration for ``machine_name``. The
+    engine is the spec's, else ``engine``, else vLLM."""
+    eng = spec.split(":", 1)[1] if ":" in spec else (engine or "vllm")
+    d = public_dir()
+    path = d / f"{machine_name}.{eng}.calib.yaml"
+    if not path.is_file():
+        have = sorted(p.name.removesuffix(".calib.yaml") for p in d.glob("*.calib.yaml"))
+        raise ValueError(f"no public calibration for {machine_name} on {eng}; available: "
+                         f"{', '.join(have) or 'none'} (fit one with 'lamport calibrate "
+                         "public')")  # fmt: skip
+    index = d / "index.json"
+    acc = None
+    if index.is_file():
+        acc = json.loads(index.read_text(encoding="utf-8")).get(f"{machine_name}.{eng}")
+    return Resolved(path, machine_name, eng, acc)

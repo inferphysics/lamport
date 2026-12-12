@@ -191,3 +191,40 @@ def test_cli_calibrate_public(tmp_path: Path, capsys: pytest.CaptureFixture[str]
     text = capsys.readouterr().out
     assert "18 points from 4 sources" in text
     assert json.loads(_core.load_calibration(str(out))[0])["machine"] == H100
+
+
+def test_resolve_public_calibration() -> None:
+    r = public.resolve("public", H100)
+    assert r.path.name == f"{H100}.vllm.calib.yaml" and r.engine == "vllm"
+    assert r.accuracy is not None
+    text = r.describe()
+    assert "held-out benchmark runs" in text and "not your deployment" in text
+    assert public.resolve("public:vllm", H100).path == r.path
+    with pytest.raises(ValueError, match=r"available: .*h100x8-nvlink\.vllm"):
+        public.resolve("public", "corsair-1card")
+    with pytest.raises(ValueError, match="no public calibration for h100x8-nvlink on sglang"):
+        public.resolve("public:sglang", H100)
+    assert public.is_public("public") and public.is_public("public:vllm")
+    assert not public.is_public("my.calib.yaml") and not public.is_public(None)
+
+
+def test_every_shipped_calibration_has_measured_accuracy() -> None:
+    d = ROOT / "calibrations" / "public"
+    index = json.loads((d / "index.json").read_text(encoding="utf-8"))
+    names = {p.name.removesuffix(".calib.yaml") for p in d.glob("*.calib.yaml")}
+    assert names == set(index)
+    for entry in index.values():
+        assert 0 < entry["held_out_run"] < entry["uncalibrated"]
+
+
+def test_cli_plan_with_public_calibration(capsys: pytest.CaptureFixture[str],
+                                          tmp_path: Path) -> None:  # fmt: skip
+    rc = main(["plan", "--model", str(ROOT / "models" / "llama-3.1-8b"), "--machine",
+               str(ROOT / "machines" / f"{H100}.yaml"), "--concurrency", "4", "--context", "1024",
+               "--calibration", "public", "-o", str(tmp_path / "p.json")])  # fmt: skip
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert out.startswith(f"public calibration for {H100} (vllm): median error")
+    assert "(calibrated model," in out
+    ir = json.loads((tmp_path / "p.json").read_text(encoding="utf-8"))
+    assert ir["provenance"]["calibration"]

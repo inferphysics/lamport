@@ -153,13 +153,17 @@ class Sizer:
         mode: planner.Mode = "engine",
         engines: Sequence[str] = (),
         simulate_requests: int = 0,
+        calibration: str | Path | None = None,
     ) -> None:
+        """``calibration``: a ``calib-v1`` file for ``machine_path``; every cost model the
+        sizing uses (pools, prefill and decode times, the simulator) is then calibrated."""
         self.model, self.machine_path, self.workload = model, machine_path, workload
+        self.calibration = None if calibration is None else str(calibration)
         self.cm = _core.CostModel(
             str(planner._config_path(model)),
             str(machine_path),
             "{}",
-            None,
+            self.calibration,
         )
         ws = json.loads(self.cm.workload_state(str(workload)))
         self.state: dict[str, Any] = ws["state"]

@@ -6,6 +6,9 @@
 - A colocated layout meets an 8 ms mean TPOT at 126 req/s, but its P99 TPOT misses 8 ms above 15 req/s: prefill chunks interleave with decodes.
 - Planning to the mean would pick that layout at roughly 8× the rate its tail allows.
 
+
+**Calibration.** `--calibration FILE|public` calibrates every cost model the command builds; the output says whether the model is calibrated ([public calibration](public-calibration.md)).
+
 ## Method
 
 1. **Screen.**

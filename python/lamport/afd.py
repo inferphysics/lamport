@@ -101,9 +101,15 @@ class AfdPlanner:
                  context: float, formats: dict[str, Any] | None = None,
                  microbatches: tuple[int, ...] = (1, 2, 3, 4),
                  ffn_machine: str | Path | None = None,
-                 link: tuple[float, float] | None = None) -> None:  # fmt: skip
+                 link: tuple[float, float] | None = None,
+                 calibration: str | Path | None = None,
+                 ffn_calibration: str | Path | None = None) -> None:  # fmt: skip
         """``link``: ``(latency_s, bytes_per_s per device)`` between the two machines; needed
-        with ``ffn_machine``, ignored without it."""
+        with ``ffn_machine``, ignored without it. ``calibration`` calibrates ``machine_path``
+        (and the FFN side when it shares the machine); ``ffn_calibration`` calibrates
+        ``ffn_machine``."""
+        if ffn_calibration is not None and ffn_machine is None:
+            raise ValueError("--ffn-calibration goes with --ffn-machine")
         if concurrency < 1:
             raise ValueError("concurrency must be at least 1")
         if formats and formats.get("lora"):
@@ -112,8 +118,18 @@ class AfdPlanner:
             raise ValueError("two machines need the link between them: latency >= 0 and "
                              "bandwidth > 0")  # fmt: skip
         config = str(planner._config_path(model))
-        self.cm = _core.CostModel(config, str(machine_path))
-        self.cm_ffn = self.cm if ffn_machine is None else _core.CostModel(config, str(ffn_machine))
+        cal = None if calibration is None else str(calibration)
+        self.cm = _core.CostModel(config, str(machine_path), "{}", cal)
+        self.cm_ffn = (
+            self.cm
+            if ffn_machine is None
+            else _core.CostModel(
+                config,
+                str(ffn_machine),
+                "{}",
+                None if ffn_calibration is None else str(ffn_calibration),
+            )
+        )
         self.attn, self.ffn = self.cm.part("attention"), self.cm_ffn.part("ffn")
         self.base = json.dumps(formats or {"weight_format": "bf16", "kv_format": "bf16"})
         self.b, self.context = concurrency, float(context)

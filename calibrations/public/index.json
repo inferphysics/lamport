@@ -1,0 +1,68 @@
+{
+  "b200x8-nvlink.vllm": {
+    "external": [],
+    "held_out_model": 0.29670182230069764,
+    "held_out_run": 0.11294839298488002,
+    "points": 174,
+    "sources": 5,
+    "uncalibrated": 0.4255351141593726
+  },
+  "h100x8-nvlink.vllm": {
+    "external": [
+      {
+        "median_abs": 0.09245297636659877,
+        "points": 236,
+        "source": "NVIDIA NIM"
+      }
+    ],
+    "held_out_model": 0.09680614703771517,
+    "held_out_run": 0.0487481237749936,
+    "points": 85,
+    "sources": 5,
+    "uncalibrated": 0.4159208854448365
+  },
+  "h200x8-nvlink.vllm": {
+    "external": [
+      {
+        "median_abs": 0.16006283600291216,
+        "points": 81,
+        "source": "NVIDIA NIM"
+      }
+    ],
+    "held_out_model": 0.07973247122945554,
+    "held_out_run": 0.07344677920500764,
+    "points": 108,
+    "sources": 5,
+    "uncalibrated": 0.4670921937416678
+  },
+  "mi300x8-xgmi.vllm": {
+    "external": [
+      {
+        "median_abs": 0.05994379240173925,
+        "points": 32,
+        "source": "AMD ROCm blog"
+      }
+    ],
+    "held_out_model": 0.21213998316735672,
+    "held_out_run": 0.14927207077890509,
+    "points": 112,
+    "sources": 5,
+    "uncalibrated": 0.5606202690259027
+  },
+  "mi325x8-xgmi.vllm": {
+    "external": [],
+    "held_out_model": 0.3154629518985266,
+    "held_out_run": 0.2965341702888173,
+    "points": 104,
+    "sources": 5,
+    "uncalibrated": 0.6004414894888438
+  },
+  "mi355x8-xgmi.vllm": {
+    "external": [],
+    "held_out_model": 0.3511887572963762,
+    "held_out_run": 0.09637518040765536,
+    "points": 151,
+    "sources": 5,
+    "uncalibrated": 0.5290163208086665
+  }
+}

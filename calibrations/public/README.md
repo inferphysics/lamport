@@ -1,6 +1,6 @@
 # Public calibrations
 
-Calibrations fitted to **published** end-to-end measurements by `lamport calibrate public`, for use with `--calibration` before anyone has run the calibration kit on the hardware. Method, held-out accuracy and limits: [docs/design/public-calibration.md](../../docs/design/public-calibration.md).
+Calibrations fitted to **published** end-to-end measurements by `lamport calibrate public`. Use `--calibration public` before anyone has run the calibration kit on the hardware; Lamport picks the file for your machine and prints its measured accuracy from `index.json`. Method, held-out accuracy and limits: [docs/design/public-calibration.md](../../docs/design/public-calibration.md).
 
 | File | Machine | Engine |
 |---|---|---|

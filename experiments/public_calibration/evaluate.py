@@ -117,6 +117,34 @@ def evaluate(name: str, fit_pts: list[public.Point], ext: list[public.Point]) ->
     }
 
 
+EXTERNAL_NAMES = {
+    "docs.nvidia.com": "NVIDIA NIM",
+    "rocm.blogs.amd.com": "AMD ROCm blog",
+}
+
+
+def write_index(rows: Sequence[dict[str, Any]]) -> None:
+    """``calibrations/public/index.json``: each shipped calibration's measured accuracy, printed
+    by ``--calibration public``."""
+    index = {}
+    for r in rows:
+        ext = []
+        for url, d in r["external"].items():
+            name = next((v for k, v in EXTERNAL_NAMES.items() if k in url), url)
+            ext.append({"source": name, "points": d["calibrated"]["n"],
+                        "median_abs": d["calibrated"]["median_abs"]})  # fmt: skip
+        index[f"{r['machine']}.{r['engine']}"] = {
+            "points": r["points"],
+            "sources": r["sources"],
+            "held_out_run": r["leave_one_source_out"]["median_abs"],
+            "held_out_model": r["leave_one_model_out"].get("median_abs"),
+            "uncalibrated": r["uncalibrated"]["median_abs"],
+            "external": ext,
+        }
+    path = ROOT / "calibrations" / "public" / "index.json"
+    path.write_bytes((json.dumps(index, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+
+
 def _pct(s: dict[str, Any], key: str = "median_abs") -> str:
     return "—" if not s.get("n") else f"{100 * s[key]:.0f}%"
 
@@ -127,6 +155,7 @@ def main() -> int:
     rows = [evaluate(m, fit_pts, ext) for m in MACHINES]
     RESULTS.mkdir(parents=True, exist_ok=True)
     (RESULTS / "summary.json").write_bytes(json.dumps(rows, indent=2).encode("utf-8"))
+    write_index(rows)
     print("| Machine | Points | Uncalibrated | In sample | Held-out run | Held-out model |")
     print("|---|---|---|---|---|---|")
     for r in rows:

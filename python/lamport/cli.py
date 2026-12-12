@@ -778,6 +778,25 @@ _INPUT_ARGS = ("machine", "prices", "calibration", "path", "model", "workload", 
 _OUTPUT_ARGS = ("output", "export", "export_shardy", "export_dtensor")
 
 
+def _resolve_public(args: argparse.Namespace) -> None:
+    """``--calibration public[:engine]``: the shipped public calibration for this machine, with
+    its measured accuracy printed."""
+    if getattr(args, "machine", None):
+        name = machine.load(args.machine).data["name"]
+    elif getattr(args, "plan", None):
+        ir = json.loads(Path(args.plan).read_text(encoding="utf-8"))
+        name = ir["provenance"]["machine"]
+    else:
+        raise SystemExit("--calibration public needs a machine")
+    engines = getattr(args, "engine", None) or []
+    try:
+        r = public.resolve(args.calibration, name, engines[0] if engines else None)
+    except ValueError as e:
+        raise SystemExit(f"lamport: {e}") from e
+    args.calibration = str(r.path)
+    print(r.describe())
+
+
 def _warn_leaks(args: argparse.Namespace) -> None:
     if args.command == "vendor":
         return
@@ -1328,7 +1347,11 @@ def _add_plan_parser(sub: Any) -> None:
     p.add_argument(
         "--export-dtensor", metavar="FILE", help="also write a PyTorch DTensor plan (sharding-v1)"
     )
-    p.add_argument("--calibration", help="<name>.calib.yaml from 'lamport calibrate fit'")
+    p.add_argument(
+        "--calibration",
+        help="<name>.calib.yaml from 'lamport calibrate fit', or "
+        "'public[:engine]' for the shipped public calibration of this machine",
+    )
     p.add_argument(
         "--kv-probability",
         type=float,
@@ -1393,7 +1416,8 @@ def _add_size_parser(sub: Any) -> None:
     )
     p.add_argument(
         "--calibration",
-        help="<name>.calib.yaml from 'lamport calibrate fit': size on the calibrated model",
+        help="<name>.calib.yaml from 'lamport calibrate fit', or 'public[:engine]' for the "
+        "shipped public calibration: size on the calibrated model",
     )
     p.add_argument(
         "--bracket",
@@ -1450,7 +1474,11 @@ def _add_report_parser(sub: Any) -> None:
     p = sub.add_parser("report", help="one Markdown report from a plan, sizing and calibration")
     p.add_argument("plan", help="plan from 'lamport plan -o'")
     p.add_argument("--sizing", help="inverse sizing from 'lamport size --tpot-target-ms -o'")
-    p.add_argument("--calibration", help="<name>.calib.yaml from 'lamport calibrate fit'")
+    p.add_argument(
+        "--calibration",
+        help="<name>.calib.yaml from 'lamport calibrate fit', or "
+        "'public[:engine]' for the shipped public calibration of this machine",
+    )
     p.add_argument("--machine", help="the machine file, to list every assumption and its source")
     p.add_argument("--title")
     p.add_argument("-o", "--output", required=True, help="Markdown file to write")
@@ -1528,6 +1556,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if extra:
         args.extra = extra
+    if public.is_public(getattr(args, "calibration", None)):
+        _resolve_public(args)
     _warn_leaks(args)
     code: int = args.func(args)
     return code

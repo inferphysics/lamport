@@ -4,13 +4,17 @@
 
 ```sh
 lamport plan --model models/llama-3.1-70b --machine machines/h100x8-nvlink.yaml \
-  --concurrency 32 --context 2048 --weights fp8 \
-  --calibration calibrations/public/h100x8-nvlink.vllm.calib.yaml
+  --concurrency 32 --context 2048 --weights fp8 --calibration public
+# public calibration for h100x8-nvlink (vllm): median error 5% on held-out benchmark runs,
+#   10% on a held-out model, 9% against NVIDIA NIM (never fitted); fitted to published results,
+#   not your deployment
 
 # refit, or fit another machine or engine
 lamport calibrate public calibrations/public/corpus/inferencemax.yaml \
   --machine h200x8-nvlink --engine vllm --held-out
 ```
+
+`--calibration public` (on `plan`, `size` and `report`) picks `calibrations/public/<machine>.<engine>.calib.yaml` from the machine file's name. The engine is the plan's first `--engine`, else vLLM; `public:<engine>` names it. Lamport prints that calibration's measured accuracy from `calibrations/public/index.json`, which `evaluate.py` writes alongside the files. A machine without a public calibration is refused, with the list of those that exist.
 
 A public calibration describes **vLLM as published**, on that GPU, over the corpus's models and versions. It isn't a calibration of your deployment: your own kit run (`lamport calibrate kit`/`fit`) always takes precedence.
 

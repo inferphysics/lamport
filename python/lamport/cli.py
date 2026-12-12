@@ -22,6 +22,7 @@ from lamport import (
     measure,
     model,
     planner,
+    public,
     report,
     serve,
     sizing,
@@ -170,7 +171,12 @@ def _plan_checked(args: argparse.Namespace) -> int:
     )
     print(
         f"predicted: {pred['tpot_s'] * 1e3:.3f} ms/token, {pred['throughput_tok_s']:.0f} tok/s, "
-        f"{prov['bound']['gap']:.2f}x its split's lower bound (uncalibrated model)"
+        f"{prov['bound']['gap']:.2f}x its split's lower bound "
+        + (
+            f"(calibrated model, {str(prov['calibration'])[:12]})"
+            if prov.get("calibration")
+            else "(uncalibrated model)"
+        )
     )
     a = ir["analysis"]
     b = a["breakdown"]
@@ -244,7 +250,55 @@ def _plan_checked(args: argparse.Namespace) -> int:
     return 0
 
 
+def _calibrate_public(args: argparse.Namespace) -> int:
+    if not args.machine:
+        raise SystemExit("calibrate public: --machine is required")
+    root = Path(args.root)
+    pts = [p for path in args.path for p in public.load_corpus(path)]
+    names = tuple(n.strip() for n in args.params.split(",") if n.strip())
+    sel = [p for p in pts if p.machine == args.machine and p.engine == args.engine]
+    base = machine.load(root / "machines" / f"{args.machine}.yaml").data
+    sp = public.space(base, names)
+    pr = public.Predictor(root, base, sp)
+    usable = []
+    for p in sel:
+        try:
+            pr.predict(p, sp.start)
+        except ValueError:
+            continue
+        usable.append(p)
+    if not usable:
+        raise SystemExit(f"calibrate public: no usable {args.engine} points for {args.machine}")
+    f = public.fit_points(root, args.machine, usable, names)
+    err = f.errors()
+    unc = [u / p.value - 1 for u, p in zip(f.uncalibrated, usable, strict=True)]
+    print(
+        f"{args.machine} on {args.engine}: {len(usable)} points from {f.sources} sources "
+        f"({len(sel) - len(usable)} that don't fit in memory left out)"
+    )
+    for e in f.estimates:
+        flag = "" if e.identified else "  (barely moved by the data: prior dominates)"
+        print(f"  {e.name:8s} {e.value:.4g}  95% [{e.lo:.4g}, {e.hi:.4g}]  was {e.start:.4g}{flag}")
+    med = sorted(abs(x) for x in err)[len(err) // 2]
+    med_u = sorted(abs(x) for x in unc)[len(unc) // 2]
+    print(f"  median |error|: {med:.1%} fitted, {med_u:.1%} uncalibrated (in sample)")
+    if args.held_out:
+        loso = public.leave_one_source_out(root, args.machine, usable, names)
+        h = sorted(abs(x.error) for x in loso)
+        print(f"  median |error| on held-out sources: {h[len(h) // 2]:.1%}")
+    doc = public.to_calibration(f, base)
+    out = args.output or f"{args.machine}.{args.engine}.calib.yaml"
+    public.write_calibration(doc, out)
+    print(f"wrote {out}")
+    return 0
+
+
 def _calibrate(args: argparse.Namespace) -> int:
+    if args.action == "public":
+        return _calibrate_public(args)
+    if len(args.path) != 1:
+        raise SystemExit(f"calibrate {args.action}: give one path")
+    args.path = args.path[0]
     if args.action == "kit":
         text = _core.calibrate_kit(args.path)
     else:
@@ -698,7 +752,10 @@ _OUTPUT_ARGS = ("output", "export", "export_shardy", "export_dtensor")
 def _warn_leaks(args: argparse.Namespace) -> None:
     if args.command == "vendor":
         return
-    inputs = [getattr(args, a, None) for a in _INPUT_ARGS]
+    inputs: list[Any] = []
+    for a in _INPUT_ARGS:
+        v = getattr(args, a, None)
+        inputs += v if isinstance(v, list) else [v]
     inputs += list(getattr(args, "files", None) or [])
     outputs = [getattr(args, a, None) for a in _OUTPUT_ARGS]
     for w in vendor.leak_warnings(inputs, outputs):
@@ -1404,11 +1461,28 @@ def main(argv: Sequence[str] | None = None) -> int:
     _add_size_parser(sub)
 
     p = sub.add_parser(
-        "calibrate", help="vendor calibration kit: 'kit MACHINE' or 'fit MEASUREMENTS'"
+        "calibrate",
+        help="calibration: 'kit MACHINE', 'fit MEASUREMENTS' or 'public CORPUS... --machine M'",
     )
-    p.add_argument("action", choices=["kit", "fit"])
-    p.add_argument("path", help="machine file (kit) or filled-in measurements (fit)")
+    p.add_argument("action", choices=["kit", "fit", "public"])
+    p.add_argument(
+        "path",
+        nargs="+",
+        help="machine file (kit), filled-in measurements (fit), or published-measurement "
+        "corpus files (public; e.g. calibrations/public/corpus/inferencemax.yaml)",
+    )
     p.add_argument("-o", "--output", help="write here instead of stdout")
+    p.add_argument("--machine", help="public: machine file stem under machines/")
+    p.add_argument("--engine", default="vllm", help="public: fit this engine's points")
+    p.add_argument(
+        "--params",
+        default="bw,hop,c0",
+        help="public: parameters to fit, from bw, hop, c0, layer, decode, prefill "
+        "(default bw,hop,c0: the set that holds up on held-out models)",
+    )
+    p.add_argument("--held-out", action="store_true",
+                   help="public: also report leave-one-source-out error")  # fmt: skip
+    p.add_argument("--root", default=".", help="public: repository root (machines/, models/)")
     p.set_defaults(func=_calibrate)
 
     _add_vendor_parser(sub)

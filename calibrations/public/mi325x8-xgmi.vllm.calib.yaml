@@ -1,0 +1,38 @@
+# Public calibration (lamport calibrate public): fitted to published measurements,
+# not to this deployment. See docs/design/public-calibration.md.
+{
+  "schema": "calib-v1",
+  "machine": "mi325x8-xgmi",
+  "data_sha256": "eaa34e6ce85839676bfd14ba5b9860fc919b83d50fbec04476c12f708882ff3a",
+  "environment": "public calibration: vllm (vllm/vllm-openai-rocm:v0.17.0, vllm/vllm-openai-rocm:v0.22.0); 104 points from 5 sources",
+  "tier_read_bytes_per_s": {
+    "hbm": {
+      "value": 3664380881564.8857,
+      "lo": 2570735594422.038,
+      "hi": 5223286001996.293,
+      "n": 104
+    }
+  },
+  "efficiency": {},
+  "c0_s": {
+    "value": 0.006794728862079515,
+    "lo": 0.0035229902278837645,
+    "hi": 0.013104873224956229,
+    "n": 104
+  },
+  "c1_s": {
+    "value": 5e-06,
+    "lo": 5e-06,
+    "hi": 5e-06,
+    "n": 0
+  },
+  "alpha_s": {
+    "xgmi": {
+      "value": 1.4515679270282676e-06,
+      "lo": 3.15811273875408e-08,
+      "hi": 6.671862663168896e-05,
+      "n": 104
+    }
+  },
+  "beta_bytes_per_s": {}
+}

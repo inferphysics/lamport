@@ -18,3 +18,5 @@ results/
 /data/**
 !/data/traces/
 !/data/traces/MANIFEST.md
+# Downloaded by experiments/public_calibration/fetch_inferencemax.py; not redistributed
+calibrations/public/corpus/inferencemax.yaml

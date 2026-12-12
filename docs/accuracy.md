@@ -5,7 +5,8 @@ What Lamport's numbers can and cannot be trusted for, as of v0.3 (December 2026)
 ## Short version
 
 - **Exact:** the mathematics. Parameter counts, the search and the placement are exact, and an independent reference implementation checks the cost model. The [exact parts](#exact) section has the details.
-- **Not yet calibrated:** absolute speed. Predicted times are wrong by up to about a third against published GPU measurements, and too optimistic. Use predictions to **compare options on one machine**, not as promises of absolute speed.
+- **Not yet calibrated by default:** absolute speed. Uncalibrated, predicted times are 39–60% too optimistic against 1,116 published GPU measurements. Use uncalibrated predictions to **compare options on one machine**, not as promises of absolute speed.
+- **Public calibrations** (`calibrations/public/`, [design](design/public-calibration.md)) fit three machine parameters to published vLLM results. Held out by benchmark run, median error is 5–15% on five of six GPUs (30% on MI325X). On a model absent from the fit, it is 8–10% on H100 and H200, and 21–35% on B200 and AMD. Against NVIDIA's and AMD's own published numbers, never fitted, it is 6–16%, down from 36–55%.
 - **Holds up for ranking:** the experiments' main findings survive the error sources measured so far, and differences within 10% are reported as ties, not wins.
 - **Not run on hardware by the project.** Calibration against your hardware, with `lamport calibrate`, is how absolute numbers become trustworthy.
 
@@ -59,12 +60,26 @@ Not fitted yet:
 - shape buckets;
 - model-switch time.
 
-**No calibrated accuracy figure is published yet.** The targets in the cost model's specification are ≤ 15% TPOT error and ≤ 20% TTFT error after calibration, and ≥ 95% correct ranking for pairs predicted more than 20% apart. They are targets until a calibration on real hardware measures them.
+## Public calibrations: measured held-out accuracy
+
+`lamport calibrate public` fits achieved bandwidth, hop latency and host time per step to published end-to-end results ([design](design/public-calibration.md)). Held-out accuracy of mean TPOT on vLLM is measured three ways: by benchmark run, by model, and against other publishers never used in the fit. Median absolute error:
+
+| Machine | Uncalibrated | Held-out run | Held-out model | External, never fitted |
+|---|---|---|---|---|
+| 8× H100 | 42% | 5% | 10% | 9% (NVIDIA NIM, 236 points) |
+| 8× H200 | 47% | 7% | 8% | 16% (NVIDIA NIM, 81 points) |
+| 8× B200 | 43% | 11% | 30% | — |
+| 8× MI300X | 56% | 15% | 21% | 6% (AMD ROCm blog, 32 points) |
+| 8× MI325X | 60% | 30% | 32% | — |
+| 8× MI355X | 53% | 10% | 35% | — |
+
+These figures describe vLLM as published (the versions are in each file), not your deployment. On B200 and AMD, a model outside the corpus can be off by a third, because MXFP4 experts and 4-bit weights reach a lower share of bandwidth than FP8 layers. The cost model's own targets apply to a calibration on your hardware: ≤ 15% TPOT error, ≤ 20% TTFT error, and ≥ 95% correct ranking for pairs predicted more than 20% apart. No such calibration has been run by the project. TTFT is not covered by the public calibrations.
 
 ## What we do and don't claim
 
 | We claim | We don't claim |
 |---|---|
+| Public calibrations' held-out errors, as measured above | That they hold for engine versions, formats or models the corpus doesn't cover |
 | The plan is optimal under the model and machine file you give it | That predicted times match your hardware before calibration |
 | A larger difference between two plans on one machine is more likely to be real than a smaller one | That a difference inside the 10% band is real |
 | The engine flags match the pinned vLLM and SGLang versions | That they match other versions (`lamport serve` refuses flags outside its allow-list) |

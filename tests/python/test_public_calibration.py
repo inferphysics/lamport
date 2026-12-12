@@ -1,0 +1,193 @@
+"""Public calibration (``lamport calibrate public``): corpus, fit, file round trip."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pytest
+import yaml
+from lamport import _core, machine, public
+from lamport.cli import main
+
+ROOT = Path(__file__).resolve().parents[2]
+H100 = "h100x8-nvlink"
+SRC = public.Source("https://example.org/run", "open-benchmark", "2026-01-01", "raw-file")
+
+
+def _point(i: int, **kw: object) -> public.Point:
+    base = public.Point(
+        id=f"p{i}", source=SRC, engine="vllm", model="llama-3.1-8b", machine=H100, tp=1,
+        metric="tpot", statistic="mean", value=1.0, concurrency=8, isl=900, osl=900,
+    )  # fmt: skip
+    return replace(base, **kw)  # type: ignore[arg-type]
+
+
+def _grid() -> list[public.Point]:
+    pts, i = [], 0
+    for model in ("llama-3.1-8b", "llama-3.1-70b"):
+        for tp in (2, 4, 8):
+            for c in (1, 16, 64):
+                url = f"https://example.org/run{i % 4}"
+                src = public.Source(url, "open-benchmark", "", "raw-file")
+                pts.append(_point(i, model=model, tp=tp, concurrency=c, source=src,
+                                  weight_format="fp8"))  # fmt: skip
+                i += 1
+    return pts
+
+
+def _synthetic(x_true: np.ndarray, names: tuple[str, ...]) -> list[public.Point]:
+    base = machine.load(ROOT / "machines" / f"{H100}.yaml").data
+    sp = public.space(base, names)
+    pr = public.Predictor(ROOT, base, sp)
+    return [replace(p, value=pr.predict(p, x_true)) for p in _grid()]
+
+
+def test_fit_recovers_known_parameters() -> None:
+    names = ("bw", "hop", "c0")
+    x_true = np.array([0.72, 1.5e-5, 1.4e-3])
+    f = public.fit_points(ROOT, H100, _synthetic(x_true, names), names)
+    got = {e.name: e for e in f.estimates}
+    # Within 10%: the residual scale is floored at 5% (published numbers are rounded), so the
+    # prior still shrinks a weakly-determined parameter such as hop slightly toward its default.
+    for n, v in zip(names, x_true, strict=True):
+        assert got[n].value == pytest.approx(v, rel=0.10), n
+        assert got[n].lo <= got[n].value <= got[n].hi
+        assert got[n].identified
+    assert np.max(np.abs(f.errors())) < 0.01
+    # The uncalibrated model is far off on the same points (bandwidth starts at its cap).
+    unc = np.array(f.uncalibrated) / np.array([p.value for p in f.points]) - 1
+    assert np.median(unc) < -0.2
+
+
+def test_parameter_at_its_bound_can_move() -> None:
+    """bw starts at 1.0, its cap; a forward step into the clip used to freeze it."""
+    names = ("bw",)
+    f = public.fit_points(ROOT, H100, _synthetic(np.array([0.6]), names), names)
+    assert f.estimates[0].value == pytest.approx(0.6, rel=0.02)
+
+
+def test_unidentified_parameter_stays_at_prior() -> None:
+    names = ("bw", "prefill")  # no point carries prefill work: concurrency-1 medians only
+    pts = [replace(p, concurrency=1, statistic="median") for p in _grid()]
+    base = machine.load(ROOT / "machines" / f"{H100}.yaml").data
+    sp = public.space(base, names)
+    pr = public.Predictor(ROOT, base, sp)
+    x_true = np.array([0.8, sp.start[1]])
+    pts = [replace(p, value=pr.predict(p, x_true)) for p in pts]
+    f = public.fit_points(ROOT, H100, pts, names)
+    pf = next(e for e in f.estimates if e.name == "prefill")
+    assert pf.value == pytest.approx(pf.start, rel=1e-3)
+    assert not pf.identified
+
+
+def test_calibration_file_reproduces_fit(tmp_path: Path) -> None:
+    names = ("bw", "hop", "c0")
+    pts = _synthetic(np.array([0.8, 2e-5, 1e-3]), names)
+    f = public.fit_points(ROOT, H100, pts, names)
+    base = machine.load(ROOT / "machines" / f"{H100}.yaml").data
+    out = tmp_path / "h100.calib.yaml"
+    public.write_calibration(public.to_calibration(f, base), out)
+    sp = public.space(base, names)
+    pr = public.Predictor(ROOT, base, sp)
+    x = np.array([e.value for e in f.estimates])
+    p = next(q for q in pts if q.tp == 8 and q.concurrency == 16)
+    cfg = str(ROOT / "models" / p.model / "config.json")
+    cm = _core.CostModel(cfg, str(ROOT / "machines" / f"{H100}.yaml"), "{}", str(out))
+    st = json.dumps({"contexts": [p.isl + p.osl / 2] * p.concurrency})
+    got = json.loads(cm.step(public._plan(p, sp.tier), st))["cycle"]
+    want = pr.predict(replace(p, statistic="median"), x)
+    assert got == pytest.approx(want, rel=1e-12)
+
+
+def test_static_batch_e2e_is_prefill_plus_decode() -> None:
+    base = machine.load(ROOT / "machines" / f"{H100}.yaml").data
+    sp = public.space(base, ("bw",))
+    pr = public.Predictor(ROOT, base, sp)
+    one = pr.predict(_point(0, metric="e2e", concurrency=4, isl=128, osl=1), sp.start)
+    long = pr.predict(_point(0, metric="e2e", concurrency=4, isl=128, osl=513), sp.start)
+    step = pr.predict(_point(0, concurrency=4, isl=128 + 256, osl=2, statistic="median"),
+                      sp.start)  # fmt: skip
+    assert long - one == pytest.approx(512 * step, rel=0.02)
+
+
+def test_mean_includes_prefill_median_does_not() -> None:
+    base = machine.load(ROOT / "machines" / f"{H100}.yaml").data
+    sp = public.space(base, ("bw",))
+    pr = public.Predictor(ROOT, base, sp)
+    med = pr.predict(_point(0, concurrency=32, statistic="median"), sp.start)
+    mean = pr.predict(_point(0, concurrency=32, statistic="mean"), sp.start)
+    assert mean > med
+    assert pr.predict(_point(0, concurrency=1), sp.start) == pytest.approx(
+        pr.predict(_point(0, concurrency=1, statistic="median"), sp.start)
+    )
+
+
+def _corpus(tmp_path: Path, **override: object) -> Path:
+    d = {
+        "id": "a", "engine": "vllm", "model": "llama-3.1-8b", "machine": H100, "tp": 1,
+        "metric": "itl", "value": 6.5, "unit": "ms", "concurrency": 1, "isl": 1000,
+        "osl": 1000, "source": {"url": "https://x", "kind": "primary-vendor", "evidence": "page"},
+    }  # fmt: skip
+    d.update(override)
+    path = tmp_path / "c.yaml"
+    path.write_text(yaml.safe_dump({"points": [d]}), encoding="utf-8")
+    return path
+
+
+def test_corpus_loads_and_converts_units(tmp_path: Path) -> None:
+    (p,) = public.load_corpus(_corpus(tmp_path))
+    assert p.value == pytest.approx(6.5e-3)
+    assert p.statistic == "mean"
+
+
+@pytest.mark.parametrize(
+    ("override", "match"),
+    [
+        ({"colour": "red"}, "unknown keys"),
+        ({"unit": "tok/s"}, "does not fit"),
+        ({"metric": "ttft"}, "metric must be"),
+        ({"value": -1}, "positive"),
+        ({"source": {"url": "u", "kind": "k", "evidence": "snippet"}}, "snippets"),
+        ({"tp": 0}, ">= 1"),
+    ],
+)
+def test_corpus_is_strict(tmp_path: Path, override: dict[str, object], match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        public.load_corpus(_corpus(tmp_path, **override))
+
+
+def test_shipped_corpora_and_calibrations_load() -> None:
+    corpus = ROOT / "calibrations" / "public" / "corpus"
+    for name in ("nim", "amd"):  # inferencemax.yaml is downloaded, not shipped
+        assert public.load_corpus(corpus / f"{name}.yaml")
+    cals = sorted((ROOT / "calibrations" / "public").glob("*.calib.yaml"))
+    assert len(cals) >= 6
+    for path in cals:
+        doc = json.loads(_core.load_calibration(str(path))[0])
+        assert doc["schema"] == "calib-v1"
+        assert (ROOT / "machines" / f"{doc['machine']}.yaml").exists()
+        for f in doc["tier_read_bytes_per_s"].values():
+            assert f["lo"] <= f["value"] <= f["hi"]
+
+
+def test_cli_calibrate_public(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    pts = _synthetic(np.array([0.75, 1e-5, 1e-3]), ("bw", "hop", "c0"))
+    rows = [
+        {"id": p.id, "engine": p.engine, "model": p.model, "machine": p.machine, "tp": p.tp,
+         "metric": p.metric, "value": p.value, "unit": "s", "concurrency": p.concurrency,
+         "isl": p.isl, "osl": p.osl, "weight_format": p.weight_format,
+         "source": {"url": p.source.url, "kind": p.source.kind, "evidence": "raw-file"}}
+        for p in pts
+    ]  # fmt: skip
+    corpus = tmp_path / "c.yaml"
+    corpus.write_text(json.dumps({"points": rows}), encoding="utf-8")
+    out = tmp_path / "o.calib.yaml"
+    rc = main(["calibrate", "public", str(corpus), "--machine", H100, "--root", str(ROOT),
+               "-o", str(out)])  # fmt: skip
+    assert rc == 0
+    text = capsys.readouterr().out
+    assert "18 points from 4 sources" in text
+    assert json.loads(_core.load_calibration(str(out))[0])["machine"] == H100

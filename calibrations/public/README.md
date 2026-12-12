@@ -1,0 +1,28 @@
+# Public calibrations
+
+Calibrations fitted to **published** end-to-end measurements by `lamport calibrate public`, for use with `--calibration` before anyone has run the calibration kit on the hardware. Method, held-out accuracy and limits: [docs/design/public-calibration.md](../../docs/design/public-calibration.md).
+
+| File | Machine | Engine |
+|---|---|---|
+| `h100x8-nvlink.vllm.calib.yaml` | 8× H100 SXM, NVLink | vLLM |
+| `h200x8-nvlink.vllm.calib.yaml` | 8× H200, NVLink | vLLM |
+| `b200x8-nvlink.vllm.calib.yaml` | 8× B200, NVLink | vLLM |
+| `mi300x8-xgmi.vllm.calib.yaml` | 8× MI300X, Infinity Fabric | vLLM |
+| `mi325x8-xgmi.vllm.calib.yaml` | 8× MI325X, Infinity Fabric | vLLM |
+| `mi355x8-xgmi.vllm.calib.yaml` | 8× MI355X, Infinity Fabric | vLLM |
+
+They describe the engine as published, over the versions listed in each file's `environment`, and not your deployment. Your own `lamport calibrate fit` result takes precedence.
+
+## Corpus and credits
+
+`corpus/` holds the published points, one strict YAML file per publisher, each point with its source URL:
+
+- `inferencemax.yaml` (fit, **not committed**): download it with `python experiments/public_calibration/fetch_inferencemax.py`. It comes from the public API of [SemiAnalysis InferenceMAX / InferenceX](https://github.com/SemiAnalysisAI/InferenceX), and each point links to the GitHub Actions run it came from. The code repository is Apache-2.0, but no licence is stated for its result data, so Lamport doesn't redistribute it.
+- `nim.yaml` (validation only): the [NVIDIA NIM benchmarking page](https://docs.nvidia.com/nim/benchmarking/llm/1.0.0/performance.html).
+- `amd.yaml` (validation only): the AMD ROCm blog, [*LLM Inference*](https://rocm.blogs.amd.com/artificial-intelligence/LLM_Inference/README.html).
+
+To refit:
+1. Run `python experiments/public_calibration/fetch_inferencemax.py`.
+2. Run `python experiments/public_calibration/evaluate.py`. It refits every file here and reports held-out accuracy.
+
+The NIM and AMD files come from `convert.py`, run over the collected tables.

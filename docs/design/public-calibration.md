@@ -1,0 +1,125 @@
+# Public calibration
+
+`lamport calibrate public` fits a machine's calibration to **published** end-to-end measurements, so a plan can be calibrated before anyone has run the kit on the hardware. The repository ships the corpus, the fitted calibrations and the experiment that measures their held-out accuracy.
+
+```sh
+lamport plan --model models/llama-3.1-70b --machine machines/h100x8-nvlink.yaml \
+  --concurrency 32 --context 2048 --weights fp8 \
+  --calibration calibrations/public/h100x8-nvlink.vllm.calib.yaml
+
+# refit, or fit another machine or engine
+lamport calibrate public calibrations/public/corpus/inferencemax.yaml \
+  --machine h200x8-nvlink --engine vllm --held-out
+```
+
+A public calibration describes **vLLM as published**, on that GPU, over the corpus's models and versions. It isn't a calibration of your deployment: your own kit run (`lamport calibrate kit`/`fit`) always takes precedence.
+
+## Why
+
+Uncalibrated, Lamport's absolute predictions are optimistic by 39–60% on the GPUs below. The three spot checks in the [accuracy statement](../accuracy.md) showed 20–36%; the larger corpus shows the gap is wider and systematic. It comes from three things the datasheet doesn't give:
+
+- the share of datasheet bandwidth a real decode reaches;
+- the latency of a real collective;
+- the host time per step.
+
+All three are machine parameters that published results pin down.
+
+## The corpus
+
+`calibrations/public/corpus/` holds one strict YAML file per publisher. The InferenceMAX file is downloaded from SemiAnalysis's public API by `experiments/public_calibration/fetch_inferencemax.py`, not committed, because no licence is stated for that data. The NIM and AMD files are committed. Every file is strict: `load_corpus` rejects unknown keys, snippet-only evidence and unit mismatches. Every point records:
+
+- the source URL;
+- the engine and version;
+- the model, the machine file, TP and the formats;
+- the metric, its statistic (mean or median), the concurrency and the input/output lengths.
+
+| File | Publisher | Role | Points |
+|---|---|---|---|
+| `inferencemax.yaml` (downloaded) | SemiAnalysis InferenceMAX (InferenceX) public API, 31 benchmark runs | **fit** | 1,116 (vLLM, SGLang, TensorRT-LLM) |
+| `nim.yaml` | NVIDIA NIM benchmarking page | validation only | 438 |
+| `amd.yaml` | AMD ROCm blog, *LLM Inference* (static-batch latency) | validation only | 32 |
+
+**Selection.** The InferenceMAX points are single-node, aggregated serving on one engine instance (TP ≤ 8, GPUs used = TP), with no speculative decoding or MTP. They cover Llama-3.3-70B (Llama-3.1-70B's architecture) in FP8 and FP4, gpt-oss-120b (MXFP4 experts) and DeepSeek-R1 (FP8). InferenceMAX draws input and output lengths uniformly in [0.8L, L] with `--ignore-eos`, so the corpus records the mean, 0.9L. `fetch_inferencemax.py` applies this selection to the API's records. The API keeps the benchmark's history and grows, so a later download can differ from the one behind the shipped calibrations, which was taken on 2026-12-12. `evaluate.py` refits and reports on whatever was downloaded. `convert.py` builds the NIM and AMD files from the collected tables.
+
+Points the uncalibrated model can't fit in memory are left out of every fit and every score, and counted (at most 3 per machine). For these, Lamport's capacity reserve says no, where the engine queues requests instead.
+
+## Predicting a published number
+
+Each point is predicted through the same Rust cost model `lamport plan` uses, with the published split (TP, formats), weights and KV in HBM:
+
+- **Mean TPOT (or ITL) at concurrency C, continuous batching.** A decode step of C requests at the mean decode context `isl + osl/2`, mixed with other requests' prompts. Prompts arrive at `r = (C − 1)/osl` per step.
+  - If `r ≤ 1`, a share `r` of steps carries one whole prompt and the rest are pure decode.
+  - If `r > 1`, every step carries `r` prompts' tokens.
+
+  A median is the pure decode step. An earlier version spread prompt tokens evenly over all steps. That made every step of a mixture-of-experts model read almost every expert, and it over-predicted gpt-oss by 50–90% at 8k-token prompts. Whole prompts fixed it, and halved the error on held-out models on H100 and H200.
+- **Throughput at concurrency C:** C over the mean step.
+- **End-to-end latency of a static batch B:** one prefill of `B·isl` tokens, then `osl − 1` decode steps, summed by Simpson's rule as the context grows.
+
+## The fit
+
+- **Parameters,** per machine and engine (`--params`, default `bw,hop,c0`):
+
+  | Name | Meaning | Written to the calibration file as |
+  |---|---|---|
+  | `bw` | achieved share of the fast tier's datasheet read bandwidth | `tier_read_bytes_per_s` |
+  | `hop` | latency per hop at the machine's fabric level | `alpha_s` |
+  | `c0` | host time per step | `c0_s` |
+  | `layer`, `decode`, `prefill` | per-layer overhead, compute efficiencies (optional) | `overhead_layer_s`, `efficiency` |
+
+- **Estimation.** Maximum a posteriori on log-ratio residuals `ln(predicted/published)`, by Levenberg–Marquardt.
+  - Each parameter has a log-normal prior centred on its uncalibrated default, one sigma being a factor of 3. A parameter the data can't see stays at its default, and the result marks it.
+  - Residual scale is floored at 5%, because published numbers are rounded.
+  - Bounded parameters step backwards for the gradient at their cap. `bw` starts at its cap, 1.0, and a forward step into the clip would freeze it there.
+- **Intervals.** 95%, from a cluster-robust (by source) sandwich covariance, with Student-t at sources − 1 degrees of freedom. Thirty rows from one benchmark run count as one witness, not thirty.
+- **Why three parameters.** With all six fitted, in-sample error is lower, but predicting a model held out of the fit gets worse. On H200 the held-out error was 22% and 38%, against 18–20% with `bw,hop,c0`. The efficiencies and per-layer overhead trade off against each other and absorb model-specific effects. The default is the set that transfers.
+
+## Held-out accuracy
+
+`python experiments/public_calibration/evaluate.py` writes the calibrations and `results/public_calibration/summary.json`. vLLM, median absolute error of mean TPOT:
+
+| Machine | Points | Uncalibrated (bias) | In sample | Held-out run | Held-out model (p90) | Held-out model within 20% |
+|---|---|---|---|---|---|---|
+| 8× H100 SXM | 85 | 42% (−42%) | 4% | 5% | **10%** (19%) | 92% |
+| 8× H200 | 108 | 47% (−47%) | 6% | 7% | **8%** (23%) | 88% |
+| 8× B200 | 174 | 43% (−43%) | 10% | 11% | 30% (78%) | 14% |
+| 8× MI300X | 112 | 56% (−56%) | 14% | 15% | 21% (41%) | 49% |
+| 8× MI325X | 104 | 60% (−60%) | 18% | 30% | 32% (59%) | 34% |
+| 8× MI355X | 151 | 53% (−53%) | 10% | 10% | 35% (87%) | 9% |
+
+- **Held-out run:** each of the 5 benchmark runs per machine is predicted by a fit to the other runs.
+- **Held-out model:** Llama is predicted by a fit to gpt-oss only, and gpt-oss by a fit to Llama only. This is the test that matters for planning a model nobody has measured.
+
+**External validation**, never fitted. These are different publishers, engines or versions, and partly different models:
+
+| Machine | Source | Points | Calibrated | Uncalibrated |
+|---|---|---|---|---|
+| H100 | NVIDIA NIM page (engine not stated; includes Llama-3.1-8B, absent from the fit) | 236 | **9%** (bias −6%) | 36% (−36%) |
+| H200 | NVIDIA NIM page | 81 | **16%** (bias +5%) | 37% (−37%) |
+| MI300X | AMD ROCm blog (vLLM 0.6.7, static batches, Llama-3.1-70B and 405B) | 32 | **6%** (bias −6%) | 55% (−55%) |
+
+**Fitted values (vLLM):**
+
+| Machine | Bandwidth reached | Hop latency | Host time per step |
+|---|---|---|---|
+| H100 | 81% [70, 95] | 25 µs [18, 35] | 1.2 ms [0.7, 1.9] |
+| H200 | 70% [60, 83] | 12 µs [7, 20] | 2.3 ms [1.8, 3.0] |
+| B200 | 72% [60, 86] | 23 µs [19, 28] | 0.6 ms [0.2, 1.9] |
+| MI300X | 48% [35, 66] | 7 µs [1, 45] | 3.9 ms [3.0, 5.0] |
+| MI325X | 61% [43, 87] | 1.5 µs [0, 67] | 6.8 ms [3.5, 13] |
+| MI355X | 56% [47, 66] | 28 µs [22, 35] | 1.2 ms [0.3, 4.4] |
+
+**How to read them.** They are *effective* values for the model as it stands, not hardware measurements. Two corroborate earlier estimates:
+
+- H100's 81% of datasheet bandwidth matches the 80–90% that decode kernels are known to reach.
+- H100's 25 µs hop latency matches the ~20 µs per small all-reduce the accuracy statement inferred from the 70B gap.
+
+Elsewhere, a wide interval means the corpus barely constrains that value, as with hop latency on MI300X and MI325X.
+
+## Limits
+
+- **Engine-specific.** Each calibration is for one engine, over the versions in the corpus (listed in its `environment` field). vLLM's host time and kernels change between releases.
+- **AMD and B200 transfer poorly across models.** gpt-oss's MXFP4 experts reach a lower share of bandwidth than FP8 dense layers, and 4-bit Llama at TP1 runs about 30% slower than one shared bandwidth parameter implies. One calibration across formats is therefore off by about ±15–35% on a model it hasn't seen. If your model and format are in the corpus, the in-sample and held-out-run rows apply. If not, the held-out-model row does.
+- **Decode only, one node.** No disaggregated, multi-node, speculative or MTP points. TTFT is not fitted.
+- **SGLang and TensorRT-LLM** points are in the corpus, but only DeepSeek-R1 for SGLang, so there's one model and no held-out-model test. Their calibrations aren't shipped; fit them with `--engine`.
+- **The NIM page's statistic is unlabelled.** It's read as a mean; at concurrency 1 mean and median agree.
+- **InferenceMAX licence.** The code repository is Apache-2.0, and no licence is stated for its result data. So the data is downloaded, not redistributed. The shipped calibration files hold only fitted parameters, and each fitted point keeps its run's URL.

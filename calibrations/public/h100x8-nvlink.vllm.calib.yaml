@@ -1,0 +1,38 @@
+# Public calibration (lamport calibrate public): fitted to published measurements,
+# not to this deployment. See docs/design/public-calibration.md.
+{
+  "schema": "calib-v1",
+  "machine": "h100x8-nvlink",
+  "data_sha256": "e097294471c6a0696656f523839fc795ec59e0c7893020163da30a20de41f69d",
+  "environment": "public calibration: vllm (vllm/vllm-openai:v0.18.0, vllm/vllm-openai:v0.21.0); 85 points from 5 sources",
+  "tier_read_bytes_per_s": {
+    "hbm": {
+      "value": 2728931503264.263,
+      "lo": 2343415641952.8525,
+      "hi": 3177868670067.527,
+      "n": 85
+    }
+  },
+  "efficiency": {},
+  "c0_s": {
+    "value": 0.0011718239961953049,
+    "lo": 0.0007364354524083077,
+    "hi": 0.0018646189201898926,
+    "n": 85
+  },
+  "c1_s": {
+    "value": 5e-06,
+    "lo": 5e-06,
+    "hi": 5e-06,
+    "n": 0
+  },
+  "alpha_s": {
+    "node": {
+      "value": 2.5340480208676915e-05,
+      "lo": 1.8374640022735497e-05,
+      "hi": 3.4947075774644144e-05,
+      "n": 85
+    }
+  },
+  "beta_bytes_per_s": {}
+}

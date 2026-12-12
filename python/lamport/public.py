@@ -1,0 +1,593 @@
+"""Public calibration: fit a machine's calibration to published end-to-end measurements.
+
+``lamport calibrate fit`` needs micro-benchmarks run on the hardware. Most people sizing a
+deployment have none, but vendors, open benchmarks and engine projects publish end-to-end
+results: inter-token latency at a stated concurrency, or the end-to-end latency of a fixed batch.
+This module fits the few machine parameters the uncalibrated model gets wrong to such a corpus,
+through the same cost model ``lamport plan`` uses, and writes an ordinary ``calib-v1`` file.
+
+What is fitted, per machine (each optional, by what the data can identify):
+
+- ``bw``: the achieved fraction of the fast tier's datasheet read bandwidth;
+- ``hop``: the latency of one hop at the machine's fabric level (collective latency);
+- ``c0``: host time per step (scheduler, sampling, launch);
+- ``layer``: overhead per layer (kernel launches, synchronisation);
+- ``decode`` / ``prefill``: compute efficiency of decode and prefill.
+
+Estimation is maximum a posteriori on log-ratio residuals ``ln(predicted / published)``, with a
+weak log-normal prior centred on each uncalibrated default (so a parameter the data says nothing
+about stays at its default rather than drifting). Intervals are 95% Wald intervals from a
+cluster-robust (by source) sandwich covariance, so several rows from one page count as one
+witness. Held-out accuracy is leave-one-source-out: each source is predicted by a fit that never
+saw it.
+
+How each published metric is predicted (documented in ``docs/design/public-calibration.md``):
+
+- ``itl`` / ``tpot`` at concurrency ``C`` under continuous batching: a decode step of ``C``
+  requests at the mean decode context ``isl + osl/2``. A mean also carries the prefill work of the
+  other requests, spread over the steps (``(C-1)·isl/osl`` prompt tokens per step, the fluid
+  limit of chunked prefill); a median does not, since most steps carry no prefill.
+- ``throughput`` (output tokens/s, total) at concurrency ``C``: ``C`` over the mean step above.
+- ``e2e`` of a static batch ``B``: one prefill of ``B·isl`` tokens, then ``osl - 1`` decode steps
+  whose context grows from ``isl``; the sum is Simpson's rule over the decode steps.
+"""
+
+from __future__ import annotations
+
+import copy
+import functools
+import hashlib
+import json
+import math
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+import numpy as np
+import yaml
+
+from lamport import _core, machine, tdist
+
+Metric = Literal["itl", "tpot", "throughput", "e2e"]
+METRICS: tuple[str, ...] = ("itl", "tpot", "throughput", "e2e")
+PARAMS: tuple[str, ...] = ("bw", "hop", "c0", "layer", "decode", "prefill")
+
+# Uncalibrated defaults (the model's own) and the prior's spread: one sigma is a factor of
+# PRIOR_FACTOR either way. Wide enough that ten agreeing points overrule it.
+DEFAULT_C0_S = 5e-4
+DEFAULT_C1_S = 5e-6
+DEFAULT_LAYER_S = 5e-6
+PRIOR_FACTOR = 3.0
+# Bounds, as multiples of the starting value (bw and efficiencies are also capped at 1).
+_LOW, _HIGH = 1e-3, 1e3
+
+
+@dataclass(frozen=True)
+class Source:
+    """Where a measurement was published."""
+
+    url: str
+    kind: str  # primary-vendor | open-benchmark | engine-project | third-party | academic
+    date: str
+    evidence: str  # raw-file | page | snippet
+
+
+@dataclass(frozen=True)
+class Point:
+    """One published measurement and the configuration it was taken at."""
+
+    id: str
+    source: Source
+    engine: str
+    model: str  # directory under models/
+    machine: str  # file stem under machines/
+    tp: int
+    metric: Metric
+    statistic: str  # mean | median
+    value: float  # seconds for itl/tpot/e2e; tokens/s for throughput
+    concurrency: int
+    isl: int
+    osl: int
+    dp: int = 1
+    expert_parallel: bool = False
+    weight_format: str = "bf16"
+    kv_format: str = "bf16"
+    expert_format: str | None = None
+    engine_version: str = ""
+    notes: str = ""
+
+
+def _req(d: Mapping[str, Any], key: str, where: str) -> Any:
+    if key not in d:
+        raise ValueError(f"{where}: missing {key!r}")
+    return d[key]
+
+
+_POINT_KEYS = {
+    "id", "source", "engine", "engine_version", "model", "machine", "tp", "dp",
+    "expert_parallel", "weight_format", "kv_format", "expert_format", "metric", "statistic",
+    "value", "unit", "concurrency", "isl", "osl", "notes",
+}  # fmt: skip
+_UNITS = {"ms": 1e-3, "s": 1.0, "tok/s": 1.0}
+
+
+def load_corpus(path: str | Path) -> list[Point]:
+    """Read a corpus file (YAML: ``points:`` list), strictly: unknown keys are refused."""
+    raw = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(raw, dict) or not isinstance(raw.get("points"), list):
+        raise ValueError(f"{path}: expected a mapping with a 'points' list")
+    out: list[Point] = []
+    seen: set[str] = set()
+    for i, d in enumerate(raw["points"]):
+        where = f"{path}: points[{i}]"
+        if not isinstance(d, dict):
+            raise ValueError(f"{where}: not a mapping")
+        extra = set(d) - _POINT_KEYS
+        if extra:
+            raise ValueError(f"{where}: unknown keys {sorted(extra)}")
+        pid = str(_req(d, "id", where))
+        if pid in seen:
+            raise ValueError(f"{where}: duplicate id {pid!r}")
+        seen.add(pid)
+        metric = str(_req(d, "metric", where))
+        if metric not in METRICS:
+            raise ValueError(f"{where}: metric must be one of {METRICS}")
+        unit = str(_req(d, "unit", where))
+        if unit not in _UNITS or (metric == "throughput") != (unit == "tok/s"):
+            raise ValueError(f"{where}: unit {unit!r} does not fit metric {metric!r}")
+        statistic = str(d.get("statistic", "mean"))
+        if statistic not in ("mean", "median"):
+            raise ValueError(f"{where}: statistic must be mean or median")
+        value = float(_req(d, "value", where)) * _UNITS[unit]
+        if not value > 0 or not math.isfinite(value):
+            raise ValueError(f"{where}: value must be positive")
+        s = _req(d, "source", where)
+        source = Source(str(_req(s, "url", where)), str(_req(s, "kind", where)),
+                        str(s.get("date", "")), str(_req(s, "evidence", where)))  # fmt: skip
+        if source.evidence not in ("raw-file", "page"):
+            raise ValueError(
+                f"{where}: evidence must be raw-file or page (snippets are not fitted)"
+            )
+        p = Point(
+            id=pid, source=source, engine=str(_req(d, "engine", where)),
+            engine_version=str(d.get("engine_version", "")), model=str(_req(d, "model", where)),
+            machine=str(_req(d, "machine", where)), tp=int(_req(d, "tp", where)),
+            dp=int(d.get("dp", 1)), expert_parallel=bool(d.get("expert_parallel", False)),
+            weight_format=str(d.get("weight_format", "bf16")),
+            kv_format=str(d.get("kv_format", "bf16")),
+            expert_format=None if d.get("expert_format") is None else str(d["expert_format"]),
+            metric=metric,  # type: ignore[arg-type]
+            statistic=statistic, value=value, concurrency=int(_req(d, "concurrency", where)),
+            isl=int(_req(d, "isl", where)), osl=int(_req(d, "osl", where)),
+            notes=str(d.get("notes", "")),
+        )  # fmt: skip
+        if min(p.tp, p.dp, p.concurrency, p.isl, p.osl) < 1:
+            raise ValueError(f"{where}: tp, dp, concurrency, isl and osl must be >= 1")
+        out.append(p)
+    return out
+
+
+# --- The machine under a parameter vector ----------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Space:
+    """The parameters fitted for one machine, their starting values and the fast tier."""
+
+    names: tuple[str, ...]
+    start: np.ndarray  # natural units
+    tier: str
+    level: str | None
+    nominal_bw: float
+
+
+def _fast_tier(m: dict[str, Any]) -> dict[str, Any]:
+    for t in m["device"]["tiers"]:
+        if "weights" in t.get("uses", []) and t.get("kind") in ("hbm", "gddr", "sram"):
+            tier: dict[str, Any] = t
+            return tier
+    raise ValueError(f"{m['name']}: no fast weight tier")
+
+
+def _nominal_bw(m: dict[str, Any], tier: dict[str, Any]) -> float:
+    path = next(p for p in m["device"]["paths"] if p["id"] == tier["path"])
+    bw = float(path["read_bytes_per_s"])
+    cap = tier.get("read_bytes_per_s")
+    return bw if cap is None else min(bw, float(cap))
+
+
+def space(m: dict[str, Any], names: Sequence[str]) -> Space:
+    unknown = set(names) - set(PARAMS)
+    if unknown:
+        raise ValueError(f"unknown parameters {sorted(unknown)}")
+    tier = _fast_tier(m)
+    level = m["topology"][-1]["level"] if m.get("topology") else None
+    eff = m["device"]["compute"]["efficiency"]
+    start = {
+        "bw": 1.0,
+        "hop": float(m["topology"][-1]["hop_ns"]) * 1e-9 if level else 1e-6,
+        "c0": DEFAULT_C0_S,
+        "layer": DEFAULT_LAYER_S,
+        "decode": float(eff["decode"]),
+        "prefill": float(eff["prefill"]),
+    }
+    ordered = tuple(n for n in PARAMS if n in names)
+    if "hop" in ordered and level is None:
+        raise ValueError(f"{m['name']}: no topology level, so 'hop' can't be fitted")
+    return Space(ordered, np.array([start[n] for n in ordered]), tier["name"], level,
+                 _nominal_bw(m, tier))  # fmt: skip
+
+
+def _values(sp: Space, x: np.ndarray) -> dict[str, float]:
+    return dict(zip(sp.names, (float(v) for v in x), strict=True))
+
+
+def apply(m: dict[str, Any], sp: Space, x: np.ndarray) -> tuple[dict[str, Any], dict[str, float]]:
+    """The machine and the Calib JSON fields for parameter values ``x`` (natural units)."""
+    v = _values(sp, x)
+    out = copy.deepcopy(m)
+    if "bw" in v:
+        tier = next(t for t in out["device"]["tiers"] if t["name"] == sp.tier)
+        tier["read_bytes_per_s"] = v["bw"] * sp.nominal_bw
+    if "hop" in v:
+        lvl = next(lv for lv in out["topology"] if lv["level"] == sp.level)
+        lvl["hop_ns"] = v["hop"] * 1e9
+    eff = out["device"]["compute"]["efficiency"]
+    for k in ("decode", "prefill"):
+        if k in v:
+            eff[k] = v[k]
+    calib = {
+        "overhead_layer_s": v.get("layer", DEFAULT_LAYER_S),
+        "c0_s": v.get("c0", DEFAULT_C0_S),
+        "c1_s": DEFAULT_C1_S,
+    }
+    return out, calib
+
+
+# --- Predicting a published metric ---------------------------------------------------------------
+
+
+@dataclass
+class Predictor:
+    """Predicts points on one base machine, caching the cost model per parameter vector."""
+
+    root: Path
+    base: dict[str, Any]
+    sp: Space
+    _cache: dict[tuple[str, tuple[float, ...]], Any] = field(default_factory=dict)
+
+    def _cm(self, model: str, x: np.ndarray) -> Any:
+        key = (model, tuple(float(v) for v in x))
+        cm = self._cache.get(key)
+        if cm is None:
+            if len(self._cache) > 256:
+                self._cache.clear()
+            m, calib = apply(self.base, self.sp, x)
+            cfg = self.root / "models" / model / "config.json"
+            cm = _core.CostModel.from_machine_json(str(cfg), json.dumps(m), json.dumps(calib))
+            self._cache[key] = cm
+        return cm
+
+    def predict(self, p: Point, x: np.ndarray) -> float:
+        cm = self._cm(p.model, x)
+        plan = _plan(p, self.sp.tier)
+
+        def step(contexts: list[float], prefill: int = 0, prefill_ctx: int = 0) -> float:
+            st = {"contexts": contexts, "prefill_tokens": prefill, "prefill_context": prefill_ctx}
+            r = json.loads(cm.step(plan, json.dumps(st)))
+            if not r["feasible"]:
+                raise ValueError(f"{p.id}: configuration does not fit on {p.machine}")
+            return float(r["cycle"])
+
+        c = p.concurrency
+        if p.metric in ("itl", "tpot", "throughput"):
+            ctx = [float(p.isl) + p.osl / 2] * c
+            decode = step(ctx)
+            # Other requests' prompts arrive at r = (C-1)/osl per step. A step either carries a
+            # whole prompt or is pure decode (not every step a sliver of prefill: for MoE that
+            # would touch every expert on every step).
+            r = (c - 1) / p.osl
+            mixed = p.statistic == "mean" or p.metric == "throughput"
+            if not mixed or r == 0:
+                t = decode
+            elif r <= 1:
+                t = (1 - r) * decode + r * step(ctx, p.isl, 0)
+            else:
+                t = step(ctx, round(r * p.isl), 0)
+            return c / t if p.metric == "throughput" else t
+        # e2e of a static batch: one prefill, then osl - 1 decode steps (Simpson's rule).
+        t_pf = step([], c * p.isl, 0)
+        n = p.osl - 1
+        if n <= 0:
+            return t_pf
+        lo, mid, hi = (step([float(p.isl + k)] * c) for k in (1, 1 + n / 2, n))
+        return t_pf + n * (lo + 4 * mid + hi) / 6
+
+
+def _plan(p: Point, tier: str) -> str:
+    return json.dumps({
+        "tp": p.tp, "pp": 1, "dp": p.dp, "expert_parallel": p.expert_parallel,
+        "weight_format": p.weight_format, "kv_format": p.kv_format,
+        **({"expert_format": p.expert_format} if p.expert_format else {}),
+        "act_format": "bf16", "default_placement": {tier: 1.0},
+        "placement": {"kv": {tier: 1.0}},
+    })  # fmt: skip
+
+
+# --- Fitting -----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Estimate:
+    """A fitted parameter: value, 95% interval and whether the data moved it off the prior."""
+
+    name: str
+    value: float
+    lo: float
+    hi: float
+    start: float
+    identified: bool  # posterior sd < half the prior sd in log space
+
+
+@dataclass(frozen=True)
+class Fit:
+    machine: str
+    estimates: tuple[Estimate, ...]
+    points: tuple[Point, ...]
+    predicted: tuple[float, ...]  # at the fit
+    uncalibrated: tuple[float, ...]
+    sources: int
+
+    def errors(self) -> np.ndarray:
+        return np.array([p / q.value - 1 for p, q in zip(self.predicted, self.points, strict=True)])
+
+
+def _from_z(sp: Space, z: np.ndarray) -> np.ndarray:
+    x: np.ndarray = sp.start * np.exp(np.clip(z, math.log(_LOW), math.log(_HIGH)))
+    for i, n in enumerate(sp.names):
+        if n in ("bw", "decode", "prefill"):
+            x[i] = min(x[i], 1.0)
+    return x
+
+
+def _residuals(pr: Predictor, pts: Sequence[Point], z: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    x = _from_z(pr.sp, z)
+    r = np.array([math.log(pr.predict(p, x) / p.value) for p in pts])
+    prior = z / math.log(PRIOR_FACTOR)
+    return r, prior
+
+
+def _jacobian(
+    f: Callable[[np.ndarray], np.ndarray],
+    z: np.ndarray,
+    f0: np.ndarray,
+    sp: Space,
+    h: float = 1e-4,
+) -> np.ndarray:
+    """Forward differences, stepping backwards for a parameter at its upper bound (a step
+    into the clip would see a zero derivative and the parameter could never leave the bound)."""
+    jac = np.empty((f0.size, z.size))
+    x0 = _from_z(sp, z)
+    for j in range(z.size):
+        dz = np.zeros_like(z)
+        dz[j] = h
+        step = h if _from_z(sp, z + dz)[j] != x0[j] else -h
+        dz[j] = step
+        jac[:, j] = (f(z + dz) - f0) / step
+    return jac
+
+
+def _sigma(r: np.ndarray, k: int) -> float:
+    """Residual scale (log units), floored at 5%: published numbers are rounded and noisy."""
+    dof = max(r.size - k, 1)
+    return max(math.sqrt(float(r @ r) / dof), 0.05)
+
+
+def fit_points(
+    root: str | Path,
+    machine_name: str,
+    pts: Sequence[Point],
+    names: Sequence[str],
+    *,
+    iterations: int = 40,
+) -> Fit:
+    """Fit ``names`` for one machine to ``pts`` (all on that machine)."""
+    root = Path(root)
+    if any(p.machine != machine_name for p in pts):
+        raise ValueError("every point must be on the machine being fitted")
+    if not pts:
+        raise ValueError(f"no points for {machine_name}")
+    base = machine.load(root / "machines" / f"{machine_name}.yaml").data
+    sp = space(base, names)
+    pr = Predictor(root, base, sp)
+    k = len(sp.names)
+    z = np.zeros(k)
+    x0 = sp.start.copy()
+    uncal = tuple(pr.predict(p, x0) for p in pts)
+
+    def stacked(zz: np.ndarray, s: float) -> np.ndarray:
+        r, prior = _residuals(pr, pts, zz)
+        return np.concatenate([r / s, prior])
+
+    s = _sigma(np.array([math.log(u / p.value) for u, p in zip(uncal, pts, strict=True)]), 0)
+    lam = 1e-2
+    for _ in range(iterations):
+        f0 = stacked(z, s)
+        jac = _jacobian(functools.partial(stacked, s=s), z, f0, sp)
+        g = jac.T @ f0
+        h = jac.T @ jac
+        while True:
+            dz = -np.linalg.solve(h + lam * np.diag(np.diag(h) + 1e-12), g)
+            f1 = stacked(z + dz, s)
+            if f1 @ f1 < f0 @ f0:
+                z, lam = z + dz, max(lam / 3, 1e-6)
+                break
+            lam *= 4
+            if lam > 1e8:
+                break
+        r, _ = _residuals(pr, pts, z)
+        s_new = _sigma(r, k)
+        if lam > 1e8 or (np.max(np.abs(dz)) < 1e-5 and abs(s_new - s) < 1e-4):
+            s = s_new
+            break
+        s = s_new
+    est, pred = _estimates(pr, pts, z, s)
+    return Fit(machine_name, est, tuple(pts), pred, uncal,
+               len({p.source.url for p in pts}))  # fmt: skip
+
+
+def _estimates(
+    pr: Predictor, pts: Sequence[Point], z: np.ndarray, s: float
+) -> tuple[tuple[Estimate, ...], tuple[float, ...]]:
+    sp = pr.sp
+    k = len(sp.names)
+    x = _from_z(sp, z)
+    pred = tuple(pr.predict(p, x) for p in pts)
+    r = np.array([math.log(q / p.value) for q, p in zip(pred, pts, strict=True)])
+
+    def res(zz: np.ndarray) -> np.ndarray:
+        return _residuals(pr, pts, zz)[0]
+
+    jr = _jacobian(res, z, r, sp)
+    prior_prec = np.eye(k) / math.log(PRIOR_FACTOR) ** 2
+    bread = np.linalg.inv(jr.T @ jr / s**2 + prior_prec)
+    # Cluster-robust meat: score contributions summed within each source.
+    clusters: dict[str, np.ndarray] = {}
+    for i, p in enumerate(pts):
+        g = jr[i] * r[i] / s**2
+        clusters[p.source.url] = clusters.get(p.source.url, np.zeros(k)) + g
+    n_c = len(clusters)
+    meat = sum((np.outer(g, g) for g in clusters.values()), np.zeros((k, k)))
+    if n_c > 1:
+        meat *= n_c / (n_c - 1)
+    cov_model = bread
+    cov_robust = bread @ meat @ bread + bread @ prior_prec @ bread
+    cov = np.maximum(cov_model, cov_robust) if n_c > 1 else cov_model
+    t = tdist.quantile(0.975, max(n_c - 1, 1)) if n_c > 1 else 1.96
+    out = []
+    for i, n in enumerate(sp.names):
+        sd = math.sqrt(max(float(cov[i, i]), 0.0))
+        lo = _from_z(sp, np.where(np.arange(k) == i, z - t * sd, z))[i]
+        hi = _from_z(sp, np.where(np.arange(k) == i, z + t * sd, z))[i]
+        out.append(Estimate(n, float(x[i]), float(lo), float(hi), float(sp.start[i]),
+                            sd < 0.5 * math.log(PRIOR_FACTOR)))  # fmt: skip
+    return tuple(out), pred
+
+
+# --- Held-out accuracy -------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class HeldOut:
+    point: Point
+    predicted: float  # by a fit that never saw this point's source
+    uncalibrated: float
+
+    @property
+    def error(self) -> float:
+        return self.predicted / self.point.value - 1
+
+    @property
+    def error_uncalibrated(self) -> float:
+        return self.uncalibrated / self.point.value - 1
+
+
+def leave_one_source_out(
+    root: str | Path, machine_name: str, pts: Sequence[Point], names: Sequence[str]
+) -> list[HeldOut]:
+    """Predict each source's points from a fit to all other sources on the machine."""
+    root = Path(root)
+    base = machine.load(root / "machines" / f"{machine_name}.yaml").data
+    sp0 = space(base, names)
+    pr0 = Predictor(root, base, sp0)
+    out = []
+    for url in sorted({p.source.url for p in pts}):
+        held = [p for p in pts if p.source.url == url]
+        rest = [p for p in pts if p.source.url != url]
+        if rest:
+            f = fit_points(root, machine_name, rest, names)
+            x = np.array([e.value for e in f.estimates])
+        else:
+            x = sp0.start
+        pr = Predictor(root, base, sp0)
+        for p in held:
+            out.append(HeldOut(p, pr.predict(p, x), pr0.predict(p, sp0.start)))
+    return out
+
+
+# --- Writing the calibration file ------------------------------------------------------------
+
+
+def _fitted(value: float, lo: float, hi: float, n: int) -> dict[str, Any]:
+    return {"value": value, "lo": lo, "hi": hi, "n": n}
+
+
+def corpus_sha256(pts: Sequence[Point]) -> str:
+    canon = json.dumps(
+        [
+            {k: v for k, v in p.__dict__.items() if k != "source"} | {"source": p.source.__dict__}
+            for p in sorted(pts, key=lambda q: q.id)
+        ],
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canon.encode("utf-8")).hexdigest()
+
+
+def _environment(pts: Sequence[Point]) -> str:
+    parts = []
+    for engine in sorted({p.engine for p in pts}):
+        versions = sorted(
+            {p.engine_version for p in pts if p.engine == engine and p.engine_version}
+        )
+        parts.append(engine + (f" ({', '.join(versions)})" if versions else ""))
+    sources = len({p.source.url for p in pts})
+    return f"public calibration: {'; '.join(parts)}; {len(pts)} points from {sources} sources"
+
+
+def to_calibration(f: Fit, base: dict[str, Any]) -> dict[str, Any]:
+    """The ``calib-v1`` document for a fit. Parameters not fitted are left out (they stay at the
+    machine file's or the model's defaults); ``n`` is the number of points behind each value."""
+    sp = space(base, [e.name for e in f.estimates])
+    e = {x.name: x for x in f.estimates}
+    n = len(f.points)
+    doc: dict[str, Any] = {
+        "schema": "calib-v1",
+        "machine": base["name"],
+        "data_sha256": corpus_sha256(f.points),
+        "environment": _environment(f.points),
+        "tier_read_bytes_per_s": {},
+        "efficiency": {},
+        "overhead_layer_s": None,
+        "c0_s": None,
+        "c1_s": None,
+        "alpha_s": {},
+        "beta_bytes_per_s": {},
+    }
+    if "bw" in e:
+        b = e["bw"]
+        doc["tier_read_bytes_per_s"][sp.tier] = _fitted(
+            b.value * sp.nominal_bw, b.lo * sp.nominal_bw, b.hi * sp.nominal_bw, n
+        )
+    for k in ("decode", "prefill"):
+        if k in e:
+            doc["efficiency"][k] = _fitted(e[k].value, e[k].lo, e[k].hi, n)
+    if "layer" in e:
+        doc["overhead_layer_s"] = _fitted(e["layer"].value, e["layer"].lo, e["layer"].hi, n)
+    if "c0" in e:
+        doc["c0_s"] = _fitted(e["c0"].value, e["c0"].lo, e["c0"].hi, n)
+        doc["c1_s"] = _fitted(DEFAULT_C1_S, DEFAULT_C1_S, DEFAULT_C1_S, 0)
+    if "hop" in e and sp.level is not None:
+        doc["alpha_s"][sp.level] = _fitted(e["hop"].value, e["hop"].lo, e["hop"].hi, n)
+    return doc
+
+
+def write_calibration(doc: Mapping[str, Any], path: str | Path) -> None:
+    """Write as JSON-flavoured YAML (the strict loader reads it); ``None`` fields dropped."""
+    body = {k: v for k, v in doc.items() if v is not None}
+    header = (
+        "# Public calibration (lamport calibrate public): fitted to published measurements,\n"
+        "# not to this deployment. See docs/design/public-calibration.md.\n"
+    )
+    Path(path).write_bytes((header + json.dumps(body, indent=2) + "\n").encode("utf-8"))

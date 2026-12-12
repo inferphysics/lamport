@@ -1,10 +1,17 @@
 # Changelog
 
-Notable changes per release. Release notes with examples are on the [releases page](https://github.com/inferphysics/lamport/releases). Predictions are uncalibrated in every release ([accuracy statement](docs/accuracy.md)).
+Notable changes per release. Release notes with examples are on the [releases page](https://github.com/inferphysics/lamport/releases). Predictions are uncalibrated by default in every release; public calibrations and their held-out errors are in the [accuracy statement](docs/accuracy.md).
 
 ## Unreleased
 
 ### Added
+- **Public calibration.** `lamport calibrate public CORPUS --machine M` fits achieved bandwidth, hop latency and host time per step to published end-to-end measurements, through the planner's own cost model, and writes a `calib-v1` file with cluster-robust 95% intervals ([design](docs/design/public-calibration.md)).
+  - Fits to 1,116 InferenceMAX points. They are downloaded by `experiments/public_calibration/fetch_inferencemax.py`, not redistributed, because no licence is stated for that data.
+  - Ships 470 sourced NVIDIA NIM and AMD ROCm-blog points, used for validation only.
+  - Ships fitted vLLM calibrations for 8× H100, H200, B200, MI300X, MI325X and MI355X.
+  - Held-out error by benchmark run is 5–15% (30% on MI325X), against 42–60% uncalibrated. On a model outside the fit it is 8–10% on H100 and H200, and 21–35% on B200 and AMD. Against NIM and AMD's published numbers, never fitted, it is 6–16%, down from 36–55%.
+  - `experiments/public_calibration/` reproduces it.
+- Machine files for 8× H200, B200 and A100 (NVLink) and 8× MI325X and MI355X (Infinity Fabric), built from the shipped datasheet figures.
 - **Sizing at a confidence level.** `lamport size --calibration FILE --confidence 0.95 --tpot-target-ms ...` finds the cheapest machine whose plan meets each target with confidence at least 0.95 over the calibration's fitted values.
   - Each value sits at its one-sided Student t bound, Bonferroni over all of them, so no independence is assumed.
   - Prints the premium over the estimate's answer and whether the estimate's machine would have been enough.
@@ -70,6 +77,7 @@ Notable changes per release. Release notes with examples are on the [releases pa
 - **Tests:** the planning commands are tested to open no network connection.
 
 ### Fixed
+- `lamport plan` said "(uncalibrated model)" even with `--calibration`; it now names the calibration's hash.
 - The trace simulator retries a prefill step that doesn't fit with half the prefill tokens, as the engines' schedulers do. `lamport pd --simulate` previously failed on Llama-3.1-70B over 8 H100s.
 
 ### Changed

@@ -1,10 +1,10 @@
 # Lamport Hackathon: make LLM inference planning measurably right
 
-**[START DATE] to [END DATE], online, anyone can take part.** Lamport plans how to run large language models on GPUs and memory-centric chips: the split across devices, the memory placement, the hardware to buy or build. It already predicts published GPU results to within about 5–15%. This hackathon is about the parts no single team can do alone: measuring it on real hardware, closing its known accuracy gaps, and extending it to new chips and models.
+**Online, open to anyone. Submissions are open now; the end date will be announced on the issue tracker at least four weeks ahead.** Lamport plans how to run large language models on GPUs and memory-centric chips: the split across devices, the memory placement, the hardware to buy or build. It already predicts published GPU results to within about 5–15%. This hackathon is about the parts no single team can do alone: measuring it on real hardware, closing its known accuracy gaps, and extending it to new chips and models.
 
 Every challenge has an **objective score** from a script in this repository, and a **public leaderboard**. Honest results count, including a measured loss. That is data the project needs.
 
-[PRIZES OR CREDITS, IF ANY] · Every merged submission is credited in `CONTRIBUTORS.md` and in the results write-up.
+Every merged submission is credited in `CONTRIBUTORS.md` and in the results write-up.
 
 ## How it works
 
@@ -14,7 +14,7 @@ Every challenge has an **objective score** from a script in this repository, and
 4. Open a pull request titled `[hackathon N] <what you did>`. Include the scorer's output, the exact commands, and your environment: hardware, engine version, driver.
 5. Maintainers re-run the scorer. Merged entries go on the [leaderboard](docs/hackathon/leaderboard.md).
 
-**Final scoring.** Challenges 3 and 4 are also scored, after the end date, on published runs that appear after the start date and that nobody has seen. A submission that only fits today's data won't hold its place.
+**Final scoring.** Challenges 3 and 4 are also scored, after the end date, on runs published after this page went live, which nobody could have fitted to. A submission that only fits today's data won't hold its place.
 
 ## The challenges
 
@@ -115,6 +115,6 @@ Smaller tasks labelled `good first issue`, for a first pull request. See the [le
 - **Your data stays yours.** Don't submit anything you received under NDA. The pre-commit hook in CONTRIBUTING.md refuses private vendor files.
 - **One person or team per entry.** Collaboration across entries is welcome; credit each other.
 - Maintainers' re-runs of the scorer are final. Ties go to the earlier merged PR.
-- [CODE OF CONDUCT LINK]
+- Be respectful and constructive in issues and reviews, as [CONTRIBUTING.md](CONTRIBUTING.md) asks.
 
 Questions: comment on the challenge issue, or open an issue with the `hackathon` label.

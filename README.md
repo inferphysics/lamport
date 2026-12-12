@@ -96,6 +96,8 @@ uv run lamport size --model models/llama-3.1-70b --machine machines/corsair-2car
 
 Once the weights fit in SRAM, the bottleneck moves from LPDDR to compute and the best split changes with it. That cliff is what a hardware team needs to see before tape-out.
 
+> **Hackathon:** nine scored challenges, from measuring Lamport's plans on your own GPU to designing the cheapest chip. See [HACKATHON.md](HACKATHON.md) and the [leaderboard](docs/hackathon/leaderboard.md).
+
 ## What it does
 
 | | |

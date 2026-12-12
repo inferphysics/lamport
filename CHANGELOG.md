@@ -5,6 +5,7 @@ Notable changes per release. Release notes with examples are on the [releases pa
 ## Unreleased
 
 ### Added
+- **Hackathon.** [HACKATHON.md](HACKATHON.md) sets out nine scored challenges. `experiments/hackathon/score.py` scores each one as a single number, and [the leaderboard](docs/hackathon/leaderboard.md) records the baselines and entries.
 - **The serving simulator, validated under load.** `experiments/public_calibration/serving.py` replays 186 published vLLM runs at 32–256 concurrent requests through the simulator `lamport pd` uses.
   - Calibrated, output throughput per GPU is 5–24% off by median, against 53–121% uncalibrated; it was never fitted.
   - TTFT under load is under-predicted by 18–42% even with serving overhead added. This is documented as an optimistic bias of TTFT-bound capacity.

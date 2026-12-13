@@ -93,13 +93,15 @@ def _ttft_scores(
 ) -> tuple[public.Fit, list[float], list[float]]:  # fmt: skip
     """Fit ``names`` to the TTFT points (decode held at stage 1) and score it held out by run
     and by model; when a run or model is held out, stage 1 is refitted without it too."""
-    f2 = public.fit_points(ROOT, name, ttft, names, fixed=_fixed(f1))
+    f2 = public.fit_points(ROOT, name, ttft, names, fixed=_fixed(f1), robust=True)
 
     def stage1_without(url: str) -> dict[str, float]:
         rest = [p for p in tpot if p.source.url != url]
         return _fixed(public.fit_points(ROOT, name, rest, PARAMS))
 
-    held = public.leave_one_source_out(ROOT, name, ttft, names, fixed_for=stage1_without)
+    held = public.leave_one_source_out(
+        ROOT, name, ttft, names, fixed_for=stage1_without, robust=True
+    )
     loso = [h.error for h in held]
     lomo: list[float] = []
     for model in sorted({p.model for p in ttft}):
@@ -108,7 +110,7 @@ def _ttft_scores(
         if not rest1 or not rest2:
             continue
         fx = _fixed(public.fit_points(ROOT, name, rest1, PARAMS))
-        g = public.fit_points(ROOT, name, rest2, names, fixed=fx)
+        g = public.fit_points(ROOT, name, rest2, names, fixed=fx, robust=True)
         prm = public.Predictor(ROOT, base, public.space(base, names, fx))
         lomo += [prm.predict(p, _x(g)) / p.value - 1 for p in ttft if p.model == model]
     return f2, loso, lomo

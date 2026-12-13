@@ -270,7 +270,7 @@ def _fit_prefill(args: argparse.Namespace, root: Path, base: dict[str, Any],
         limit = public.TTFT_MAX_CONCURRENCY
         raise SystemExit(f"calibrate public: --prefill needs TTFT points at concurrency <= "
                          f"{limit} for this machine and engine")  # fmt: skip
-    f2 = public.fit_points(root, args.machine, ttft, public.PREFILL_PARAMS, fixed=fx)
+    f2 = public.fit_points(root, args.machine, ttft, public.PREFILL_PARAMS, fixed=fx, robust=True)
     print(f"  prefill stage: {len(ttft)} TTFT points, decode held at the fit above")
     for e in f2.estimates:
         print(f"  {e.name:8s} {e.value:.4g}  95% [{e.lo:.4g}, {e.hi:.4g}]  was {e.start:.4g}")

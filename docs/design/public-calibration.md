@@ -97,9 +97,9 @@ Each point is predicted through the same Rust cost model `lamport plan` uses, wi
 
 | Machine | Source | Points | Calibrated | Uncalibrated |
 |---|---|---|---|---|
-| H100 | NVIDIA NIM page (engine not stated; includes Llama-3.1-8B, absent from the fit) | 236 | **9%** (bias −6%) | 36% (−36%) |
-| H200 | NVIDIA NIM page | 81 | **16%** (bias +5%) | 37% (−37%) |
-| MI300X | AMD ROCm blog (vLLM 0.6.7, static batches, Llama-3.1-70B and 405B) | 32 | **6%** (bias −6%) | 55% (−55%) |
+| H100 | NVIDIA NIM page (engine not stated; includes Llama-3.1-8B, absent from the fit) | 236 | **11%** (bias −5%) | 36% (−36%) |
+| H200 | NVIDIA NIM page | 81 | **14%** (bias +8%) | 36% (−36%) |
+| MI300X | AMD ROCm blog (vLLM 0.6.7, static batches, Llama-3.1-70B and 405B) | 32 | **4%** (bias −3%) | 55% (−55%) |
 
 **Fitted values (vLLM):**
 
@@ -133,16 +133,15 @@ Median absolute TTFT error, concurrency ≤ 16. Each held-out column shows the f
 
 | Machine | Points | Uncalibrated | Held-out run | Held-out model | Prefill efficiency (95%) | `t0` | Shipped |
 |---|---|---|---|---|---|---|---|
-| 8× H100 | 54 | 67% | 24% (23%) | 63% (21%) | 0.41 [0.24, 0.71] | 31 ms | no |
-| 8× H200 | 68 | 63% | 40% (31%) | 87% (28%) | 0.35 [0.15, 0.84] | 39 ms | no |
-| 8× B200 | 104 | 69% | 30% (31%) | 37% (39%) | 0.58 [0.38, 0.86] | 32 ms | yes |
-| 8× MI300X | 70 | 76% | 17% (38%) | 24% (47%) | 0.20 [0.15, 0.27] | 37 ms | yes |
-| 8× MI325X | 64 | 71% | 15% (37%) | 46% (46%) | 0.19 [0.11, 0.33] | 31 ms | no (tie on held-out model) |
-| 8× MI355X | 94 | 71% | 20% (35%) | 24% (48%) | 0.25 [0.17, 0.37] | 25 ms | yes |
+| 8× H100 | 54 | 58% | 17% (22%) | 17% (20%) | 0.40 [0.30, 0.53] | 16 ms | yes |
+| 8× H200 | 68 | 58% | 11% (27%) | 13% (27%) | 0.41 [0.33, 0.50] | 16 ms | yes |
+| 8× B200 | 104 | 75% | 23% (33%) | 32% (45%) | 0.30 [0.26, 0.35] | 27 ms | yes |
+| 8× MI300X | 70 | 69% | 16% (36%) | 21% (45%) | 0.23 [0.19, 0.27] | 22 ms | yes |
+| 8× MI325X | 64 | 64% | 24% (37%) | 28% (45%) | 0.24 [0.19, 0.30] | 16 ms | yes |
+| 8× MI355X | 94 | 77% | 34% (38%) | 55% (53%) | 0.21 [0.16, 0.26] | 26 ms | no |
 
 **What it shows:**
-- On AMD, vLLM prefill reaches about a fifth of peak, far below the 0.75 Lamport assumes. Calibrating it halves the TTFT error.
-- On H100 and H200, Llama and gpt-oss call for opposite corrections. A fitted value transfers worse to the other model than the default does, so the default stays.
+- Fitting Stage-2 TTFT with Huber IRLS (`c = 1.345` on MAD scale) prevents isolated multi-second JIT-compile stalls from pulling prefill efficiency, and accounting for block-scaled FP4 peaks, activation-format attention, MoE tile-height quantization, and non-native 4-bit software dequantization brings dense Llama and MoE gpt-oss into agreement across hardware generations: Hopper (H100/H200) reaches 0.40–0.41, Blackwell (B200) 0.30, and CDNA3 (MI300X/MI325X) 0.23–0.24. Five of six machines ship calibrated prefill.
 
 Shipping prefill efficiency changes TPOT accuracy by under a point. AMD's end-to-end latency check, never fitted, goes from 6% to 4%. The NIM page's TTFT is 45–49% off with `t0` included, against 59–60% uncalibrated. NIM's serving overhead is not vLLM's.
 
@@ -164,12 +163,12 @@ Median absolute error (median signed error):
 
 | Machine | Runs | Output tokens/s per GPU: calibrated | uncalibrated | Median TTFT: calibrated | + serving overhead | Mean TPOT: calibrated |
 |---|---|---|---|---|---|---|
-| 8× H100 | 20 | **5%** (+4%) | 64% (+64%) | 45% (−45%) | 23% (−9%) | 5% (−5%) |
-| 8× H200 | 27 | **11%** (+11%) | 82% (+82%) | 45% (−45%) | 28% (−18%) | 10% (−10%) |
-| 8× B200 | 46 | **13%** (−6%) | 53% (+53%) | 51% (−50%) | 31% (−21%) | 14% (+5%) |
-| 8× MI300X | 29 | **12%** (−5%) | 121% (+121%) | 38% (−28%) | 18% (−8%) | 12% (+4%) |
-| 8× MI325X | 26 | **24%** (+24%) | 115% (+115%) | 55% (−55%) | 42% (−42%) | 18% (−18%) |
-| 8× MI355X | 38 | **17%** (−17%) | 81% (+81%) | 29% (+16%) | 32% (+32%) | 21% (+21%) |
+| 8× H100 | 20 | **4%** (−4%) | 55% (+55%) | 21% (−11%) | 15% (+8%) | 4% (+2%) |
+| 8× H200 | 27 | **4%** (−2%) | 67% (+67%) | 14% (−14%) | 7% (+0%) | 4% (+2%) |
+| 8× B200 | 46 | **18%** (−10%) | 62% (+62%) | 35% (−35%) | 17% (−4%) | 18% (+12%) |
+| 8× MI300X | 29 | **9%** (−6%) | 110% (+110%) | 23% (−15%) | 16% (−5%) | 10% (+4%) |
+| 8× MI325X | 26 | **9%** (−2%) | 108% (+108%) | 22% (−8%) | 18% (−0%) | 10% (+3%) |
+| 8× MI355X | 38 | **10%** (−0%) | 84% (+84%) | 45% (−45%) | 14% (−14%) | 10% (−0%) |
 
 **What it shows:**
 - **Capacity is right to within 5–24%** with the public calibrations. Uncalibrated, the simulator over-predicts throughput by 1.5–2.2×.

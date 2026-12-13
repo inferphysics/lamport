@@ -303,3 +303,25 @@ def test_describe_reports_ttft() -> None:
             assert "prefill" in doc["efficiency"]
         else:
             assert "TTFT: prefill left at the model's default" in text
+
+
+def test_robust_prefill_fit_resists_jit_stall_outliers() -> None:
+    """Isolated 50x JIT-compile stalls in a published TTFT table pull unweighted L2 fits far off,
+    while Huber IRLS (robust=True) recovers the underlying prefill efficiency and overhead."""
+    decode = {"bw": 0.8, "hop": 2e-5, "c0": 1e-3}
+    base = machine.load(ROOT / "machines" / f"{H100}.yaml").data
+    sp = public.space(base, public.PREFILL_PARAMS, decode)
+    pr = public.Predictor(ROOT, base, sp)
+    truth = np.array([0.40, 0.02])
+    pts = [replace(p, value=pr.predict(p, truth)) for p in _ttft_grid()]
+    # Corrupt two points with 50x stalls (as Triton JIT recompilation produces in real corpora).
+    corrupted = [replace(p, value=p.value * 50.0) if i in (2, 11) else p for i, p in enumerate(pts)]
+    f_l2 = public.fit_points(ROOT, H100, corrupted, public.PREFILL_PARAMS, fixed=decode)
+    f_rob = public.fit_points(
+        ROOT, H100, corrupted, public.PREFILL_PARAMS, fixed=decode, robust=True
+    )
+    est_l2 = {e.name: e.value for e in f_l2.estimates}
+    est_rob = {e.name: e.value for e in f_rob.estimates}
+    assert abs(est_l2["prefill"] / 0.40 - 1) > 0.30
+    assert est_rob["prefill"] == pytest.approx(0.40, rel=0.10)
+    assert est_rob["t0"] == pytest.approx(0.02, rel=0.15)

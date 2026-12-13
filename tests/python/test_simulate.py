@@ -173,3 +173,49 @@ def test_closed_loop_never_exceeds_its_concurrency(setup: tuple[Any, str]) -> No
         live += d
         peak = max(peak, live)
     assert peak <= 5 and all(q.finish is not None for q in reqs)
+
+
+def test_multipiece_prefill_uses_token_weighted_context() -> None:
+    """When a step packs a short tail of a long prompt with a fresh prompt, prefill_context is
+    token-weighted rather than charging every fresh token with the tail's full prior history."""
+    tail = sim.Req(0.0, 8000, 16, prefilled=7800)  # 200 tokens left at context 7800
+    fresh = sim.Req(0.0, 1800, 16, prefilled=0)  # 1800 fresh tokens at context 0
+    inst = sim.Instance("colocated", "{}", 8, 2048, running=[tail, fresh])
+    state, pieces = sim._batch(inst, 0.0)
+    assert [n for _, n in pieces] == [200, 1800]
+    assert state["prefill_tokens"] == 2000
+    assert state["prefill_context"] == round((200 * 7800 + 1800 * 0) / 2000) == 780
+    # Single piece keeps its exact prefilled context.
+    single = sim.Instance(
+        "colocated", "{}", 8, 2048, running=[sim.Req(0.0, 8000, 16, prefilled=4096)]
+    )
+    s1, p1 = sim._batch(single, 0.0)
+    assert [n for _, n in p1] == [2048] and s1["prefill_context"] == 4096
+
+
+def test_closed_loop_ttft_monotone_and_unloaded_boundary(setup: tuple[Any, str]) -> None:
+    """Closed-loop median TTFT increases monotonically with concurrency and matches a single
+    unloaded prompt's prefill time at concurrency 1."""
+    cm, pj = setup
+    prompt = 1024
+    # Concurrency 1 boundary: one prompt alone equals a single prefill step.
+    r1 = sim.simulate(
+        cm.step_time,
+        [sim.Instance("colocated", pj, 1, 2048)],
+        [sim.Req(0.0, prompt, 16) for _ in range(4)],
+        concurrency=1,
+    )
+    want_single = cm.step_time(
+        pj, json.dumps({"contexts": [1.0], "prefill_tokens": prompt, "prefill_context": 0})
+    )
+    assert want_single is not None
+    assert r1.ttft["p50"] == pytest.approx(want_single, rel=1e-9)
+    # Monotonicity across concurrency 1 -> 8 -> 32.
+    p50s = []
+    for c in (1, 8, 32):
+        reqs = [sim.Req(0.0, prompt, 32) for _ in range(4 * c)]
+        res = sim.simulate(
+            sim.cached(cm.step_time), [sim.Instance("colocated", pj, c, 2048)], reqs, concurrency=c
+        )
+        p50s.append(res.ttft["p50"])
+    assert p50s[0] <= p50s[1] <= p50s[2] and p50s[2] > p50s[0]

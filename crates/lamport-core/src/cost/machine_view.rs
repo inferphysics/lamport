@@ -74,11 +74,13 @@ impl<'m> MachineView<'m> {
         self.path(id).latency_ns.get() * 1e-9
     }
 
-    /// Peak FLOPS for a format: the listed value, else BF16, else the smallest listed peak.
+    /// Peak FLOPS for a format: the listed value, else its unscaled compute format, else BF16,
+    /// else the smallest listed peak.
     pub fn peak(&self, fmt: NumFormat) -> f64 {
         let peaks = &self.m.device.compute.peak_flops_per_s;
         peaks
             .get(&fmt)
+            .or_else(|| peaks.get(&fmt.unscaled()))
             .or_else(|| peaks.get(&NumFormat::Bf16))
             .map_or_else(
                 || {

@@ -45,6 +45,10 @@ def mach(name: str) -> dict[str, Any]:
         "deepseek-v3.2",
         "llama-4-maverick",
         "qwen3-next-80b-a3b",
+        "qwen3.5-4b",
+        "qwen3.5-27b",
+        "qwen3.5-35b-a3b",
+        "qwen3.5-397b-a17b",
         "gemma-2-27b",
         "gemma-3-27b",
     ],
@@ -88,6 +92,10 @@ CASES = [
     # Gated DeltaNet: per-request recurrent state on 36 of 48 layers, in BF16 and FP32.
     ("qwen3-next-80b-a3b", "h100x8-nvlink",
      [Plan(tp=8), Plan(tp=4, dp=2, expert_parallel=True), Plan(tp=8, state_format="fp32")]),
+    # Qwen3.5 dense and MoE hybrid Gated DeltaNet: BF16 and FP32 state.
+    ("qwen3.5-27b", "h100x8-nvlink", [Plan(tp=4), Plan(tp=4, state_format="fp32")]),
+    ("qwen3.5-35b-a3b", "h100x8-nvlink",
+     [Plan(tp=8), Plan(tp=4, dp=2, expert_parallel=True, state_format="fp32")]),
 ]  # fmt: skip
 
 

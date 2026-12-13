@@ -338,3 +338,149 @@ fn gemma_sliding_layers() {
         }
     }
 }
+
+/// Qwen3.5 dense (`qwen3_5`) and MoE (`qwen3_5_moe`): Gated DeltaNet on 3 of 4 layers, gated full
+/// attention on every fourth, dense SwiGLU MLP or 256/512-expert MoE with a gated shared expert,
+/// and one MTP layer matching the FFN kind. The checkpoints are BF16 except each linear-attention
+/// layer's `A_log` (`value_heads`) and `norm.weight` (`value_head_dim`), which are stored in FP32
+/// (+2 bytes each). The dynamic-resolution ViT and 2x2 spatial merger are not modelled; their exact
+/// element counts (summed from the safetensors headers and matching `vision_config`) are added to
+/// verify `total_size` to the byte.
+#[test]
+fn qwen35_matches_checkpoint_bytes() {
+    struct Case {
+        name: &'static str,
+        total_size_bytes: u64,
+        vision_elements: u64,
+        tied: bool,
+        linear_layers: u64,
+        full_layers: u64,
+        v_heads: u64,
+        kv_heads: u64,
+        expected_active_approx: Option<f64>,
+    }
+    let cases = [
+        Case {
+            name: "qwen3.5-4b",
+            total_size_bytes: 9_319_737_856,
+            vision_elements: 333_514_240,
+            tied: true,
+            linear_layers: 24,
+            full_layers: 8,
+            v_heads: 32,
+            kv_heads: 4,
+            expected_active_approx: None,
+        },
+        Case {
+            name: "qwen3.5-27b",
+            total_size_bytes: 55_562_872_800,
+            vision_elements: 460_730_096,
+            tied: false,
+            linear_layers: 48,
+            full_layers: 16,
+            v_heads: 48,
+            kv_heads: 4,
+            expected_active_approx: None,
+        },
+        Case {
+            name: "qwen3.5-35b-a3b",
+            total_size_bytes: 71_903_655_008,
+            vision_elements: 446_571_248,
+            tied: false,
+            linear_layers: 30,
+            full_layers: 10,
+            v_heads: 32,
+            kv_heads: 2,
+            expected_active_approx: Some(3.0e9),
+        },
+        Case {
+            name: "qwen3.5-397b-a17b",
+            total_size_bytes: 806_795_875_168,
+            vision_elements: 456_010_480,
+            tied: false,
+            linear_layers: 45,
+            full_layers: 15,
+            v_heads: 64,
+            kv_heads: 2,
+            expected_active_approx: Some(17.0e9),
+        },
+    ];
+    for c in cases {
+        let m = spec(c.name);
+        let s = m.summary();
+        assert_eq!(m.tied_embeddings, c.tied, "{}", c.name);
+        // Every element is BF16 (2 B), plus FP32 A_log (v_heads) and norm (128) on linear layers.
+        let f32_extra_bytes = 2 * c.linear_layers * (c.v_heads + 128);
+        let bytes = 2 * (s.total_params + s.mtp_params + c.vision_elements) + f32_extra_bytes;
+        assert_eq!(bytes, c.total_size_bytes, "{}", c.name);
+        assert_eq!(
+            u64::from(s.layers),
+            c.linear_layers + c.full_layers,
+            "{}",
+            c.name
+        );
+        assert_eq!(
+            s.kv_elements_per_token,
+            c.full_layers * 2 * c.kv_heads * 256,
+            "{}",
+            c.name
+        );
+        assert_eq!(
+            s.ssm_state_elements,
+            c.linear_layers * c.v_heads * 128 * 128,
+            "{}",
+            c.name
+        );
+        assert!(s.mtp_params > 0, "{}: one MTP layer", c.name);
+        if let Some(target) = c.expected_active_approx {
+            // Model card reports active parameters without double-counting untied embed + lm_head;
+            // `active_matmul_params` counts the LM head once and excludes the embedding lookup.
+            assert!(
+                ((s.active_matmul_params as f64) - target).abs() / target < 0.05,
+                "{}: active {} vs {target}",
+                c.name,
+                s.active_matmul_params
+            );
+        }
+    }
+}
+
+/// Text-only Qwen3.5 configs (`qwen3_5_text`, `qwen3_5_moe_text`), `full_attention_interval`,
+/// `attn_output_gate: false`, zero MTP layers, and missing `text_config` rejection.
+#[test]
+fn qwen35_text_only_and_options() {
+    let dense = r#"{
+        "model_type": "qwen3_5_text", "hidden_size": 256, "vocab_size": 1000,
+        "num_hidden_layers": 4, "num_attention_heads": 4, "num_key_value_heads": 2,
+        "head_dim": 64, "intermediate_size": 512, "full_attention_interval": 4,
+        "linear_num_key_heads": 2, "linear_num_value_heads": 4,
+        "linear_key_head_dim": 32, "linear_value_head_dim": 32,
+        "linear_conv_kernel_dim": 4, "attn_output_gate": false
+    }"#;
+    let m = ModelSpec::from_hf_config_str("d", dense).unwrap();
+    let s = m.summary();
+    assert_eq!(s.mtp_params, 0);
+    assert_eq!(s.kv_elements_per_token, 2 * 2 * 64);
+    assert_eq!(s.ssm_state_elements, 3 * 4 * 32 * 32);
+    // With attn_output_gate false, the full-attention query projection is not doubled.
+    let gated = dense.replace("false", "true");
+    let mg = ModelSpec::from_hf_config_str("dg", &gated).unwrap();
+    assert_eq!(mg.summary().total_params - s.total_params, 256 * 4 * 64);
+
+    let moe = r#"{
+        "model_type": "qwen3_5_moe_text", "hidden_size": 256, "vocab_size": 1000,
+        "num_hidden_layers": 4, "num_attention_heads": 4, "num_key_value_heads": 2,
+        "head_dim": 64, "num_experts": 8, "num_experts_per_tok": 2,
+        "moe_intermediate_size": 128, "shared_expert_intermediate_size": 128,
+        "full_attention_interval": 4, "linear_num_key_heads": 2, "linear_num_value_heads": 4,
+        "linear_key_head_dim": 32, "linear_value_head_dim": 32,
+        "linear_conv_kernel_dim": 4, "mtp_num_hidden_layers": 1
+    }"#;
+    let mm = ModelSpec::from_hf_config_str("m", moe).unwrap();
+    assert!(mm.summary().mtp_params > 0);
+
+    let bad = ModelSpec::from_hf_config_str("bad", r#"{"model_type": "qwen3_5"}"#)
+        .unwrap_err()
+        .to_string();
+    assert!(bad.contains("text_config"), "{bad}");
+}

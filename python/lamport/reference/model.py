@@ -16,13 +16,21 @@ MODEL_TYPE_ALIASES = {"kimi_k2": "deepseek_v3", "llama4_text": "llama4"}
 GEMMA = ("gemma2", "gemma3_text")
 """Gemma: sandwich norms (four hidden-size norms per layer) and tied embeddings by default."""
 
+QWEN3_HYBRID = ("qwen3_next", "qwen3_5_text", "qwen3_5_moe_text")
+"""Gated DeltaNet + gated full-attention hybrid architectures (Qwen3-Next and Qwen3.5)."""
+
 TIED_BY_DEFAULT = ("qwen2", "qwen3", *GEMMA)
 
 
 def text_config(c: dict[str, Any]) -> dict[str, Any]:
-    """The language model's config: the ``text_config`` of multimodal Llama 4 and Gemma 3
-    checkpoints (their vision encoders are not modelled), else the config itself."""
-    inner = {"llama4": "llama4", "gemma3": "gemma3_text"}.get(c.get("model_type", ""))
+    """The language model's config: the ``text_config`` of multimodal Llama 4, Gemma 3 and
+    Qwen3.5 checkpoints, else the config itself."""
+    inner = {
+        "llama4": "llama4",
+        "gemma3": "gemma3_text",
+        "qwen3_5": "qwen3_5_text",
+        "qwen3_5_moe": "qwen3_5_moe_text",
+    }.get(c.get("model_type", ""))
     if inner is None:
         return c
     t = dict(c["text_config"])
@@ -62,8 +70,8 @@ def vision(c: dict[str, Any]) -> tuple[int, int, float] | None:
 
 
 def is_linear(c: dict[str, Any], mt: str, i: int) -> bool:
-    """Qwen3-Next: decoder layer ``i`` is Gated DeltaNet (linear attention), not full attention."""
-    if mt != "qwen3_next":
+    """Qwen3-Next / Qwen3.5: decoder layer ``i`` is Gated DeltaNet (linear attention), not full."""
+    if mt not in QWEN3_HYBRID:
         return False
     if c.get("layer_types") is not None:
         return bool(c["layer_types"][i] == "linear_attention")
@@ -113,7 +121,8 @@ def _attention(c: dict[str, Any], mt: str, linear: bool = False) -> tuple[Counte
         nh = c["num_attention_heads"]
         nkv = c.get("num_key_value_heads") or nh
         d = c.get("head_dim") or h // nh
-        gq = 2 * nh if mt == "qwen3_next" else nh  # Qwen3-Next's query projection carries a gate
+        gated = mt in QWEN3_HYBRID and c.get("attn_output_gate", True)
+        gq = 2 * nh if gated else nh  # gated attention: the query projection carries a gate
         p["attn_qkv"] += h * (gq + 2 * nkv) * d
         p["attn_out"] += nh * d * h
         bias = c.get("attention_bias", False)
@@ -121,7 +130,7 @@ def _attention(c: dict[str, Any], mt: str, linear: bool = False) -> tuple[Counte
             p["attn_qkv"] += (nh + 2 * nkv) * d
         if bias and mt != "qwen2":
             p["attn_out"] += h
-        if mt in ("qwen3", "qwen3_moe", "qwen3_next", "gemma3_text"):
+        if mt in ("qwen3", "qwen3_moe", "gemma3_text", *QWEN3_HYBRID):
             p["norm"] += 2 * d
         if mt == "gpt_oss":
             p["norm"] += nh  # attention sinks, one logit per head
@@ -137,7 +146,7 @@ def _is_moe(c: dict[str, Any], mt: str, i: int) -> bool:
         if c.get("moe_layers") is not None:
             return i in c["moe_layers"]
         return (i + 1) % (c.get("interleave_moe_layer_step") or 1) == 0
-    if mt in ("qwen3_moe", "qwen3_next"):
+    if mt in ("qwen3_moe", "qwen3_next", "qwen3_5_moe_text"):
         step = c.get("decoder_sparse_step") or 1
         return i not in (c.get("mlp_only_layers") or []) and (i + 1) % step == 0
     if mt.startswith("deepseek"):
@@ -161,14 +170,14 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[Counter[str], int]:
     elif mt == "llama4":  # one shared expert, as wide as a routed one
         e, ie = c["num_local_experts"], c["intermediate_size"]
         shared = ie
-    elif mt in ("qwen3_moe", "qwen3_next"):
+    elif mt in ("qwen3_moe", "qwen3_next", "qwen3_5_moe_text"):
         e, ie = c["num_experts"], c["moe_intermediate_size"]
         shared = c.get("shared_expert_intermediate_size") or 0
     else:
         e, ie = c["n_routed_experts"], c["moe_intermediate_size"]
         shared = (c.get("n_shared_experts") or 0) * ie
     k = c["num_experts_per_tok"]
-    shared_gate = h if mt == "qwen3_next" and shared else 0  # sigmoid gate on the shared expert
+    shared_gate = h if mt in ("qwen3_next", "qwen3_5_moe_text") and shared else 0
     expert_bias = (2 * ie + h) if mt == "gpt_oss" else 0  # gate/up and down biases
     p["expert"] += e * (3 * h * ie + expert_bias)
     p["shared_expert"] += 3 * h * shared
@@ -179,9 +188,11 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[Counter[str], int]:
 
 
 def mtp_layers(c: dict[str, Any], mt: str) -> int:
-    """MTP layers: ``num_nextn_predict_layers``; Qwen3-Next ships one without the field (vLLM's
-    default)."""
-    n = c.get("num_nextn_predict_layers")
+    """MTP layers: ``mtp_num_hidden_layers`` (Qwen3.5) or ``num_nextn_predict_layers``; Qwen3-Next
+    ships one without the field (vLLM's default)."""
+    n = c.get("mtp_num_hidden_layers")
+    if n is None:
+        n = c.get("num_nextn_predict_layers")
     return int(n) if n is not None else (1 if mt == "qwen3_next" else 0)
 
 
@@ -206,9 +217,10 @@ def summary(c: dict[str, Any]) -> dict[str, Any]:
             s, cv = gdn_state(c)
             ssm, conv = ssm + s, conv + cv
     mtp = 0
+    mtp_moe = mt != "qwen3_5_text"
     for _ in range(mtp_layers(c, mt)):
         ap, _, _ = _attention(c, mt)
-        fp, _ = _ffn(c, mt, True)
+        fp, _ = _ffn(c, mt, mtp_moe)
         mtp += sum(ap.values()) + sum(fp.values()) + 5 * h + 2 * h * h
     v = vision(raw)
     return {

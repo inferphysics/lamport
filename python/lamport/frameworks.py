@@ -348,8 +348,8 @@ def export(
     if str(spec["source"]["model_type"]) not in _SUPPORTED:
         raise ExportError(
             f"{spec['source']['model_type']} has no sharding rules (supported: "
-            f"{', '.join(sorted(set(_SUPPORTED)))}); Qwen3-Next's linear-attention convolution "
-            "channels aren't grouped by head, so a contiguous split would be wrong"
+            f"{', '.join(sorted(set(_SUPPORTED)))}); linear-attention (Qwen3-Next, Qwen3.5) "
+            "convolution channels aren't grouped by head, so a contiguous split would be wrong"
         )
     split = ir["split"]
     tp, dp, pp = int(split["tp"]), int(split["dp"]), int(split["pp"])

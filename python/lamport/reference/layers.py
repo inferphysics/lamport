@@ -25,6 +25,7 @@ import numpy as np
 from lamport.reference.model import (
     GEMMA,
     MODEL_TYPE_ALIASES,
+    QWEN3_HYBRID,
     TIED_BY_DEFAULT,
     _is_moe,
     gdn_state,
@@ -218,7 +219,8 @@ def _attention(
     d = c.get("head_dim") or h // nh
     bias = c.get("attention_bias", False)
     qkv_bias = mt == "qwen2" or bias
-    gq = 2 * nh if mt == "qwen3_next" else nh  # gated attention: the query projection doubles
+    gated = mt in QWEN3_HYBRID and c.get("attn_output_gate", True)
+    gq = 2 * nh if gated else nh  # gated attention: the query projection doubles
     t = [
         Tensor("attn_qkv", h * gq * d + (nh * d if qkv_bias else 0), "heads"),
         Tensor("attn_qkv", h * 2 * nkv * d + (2 * nkv * d if qkv_bias else 0), "kv_heads"),
@@ -226,7 +228,7 @@ def _attention(
     ]
     if bias and mt != "qwen2":
         t.append(Tensor("attn_out", h, "replicate"))
-    if mt in ("qwen3", "qwen3_moe", "qwen3_next", "gemma3_text"):  # Llama 4's has no weights
+    if mt in ("qwen3", "qwen3_moe", "gemma3_text", *QWEN3_HYBRID):  # Llama 4's has no weights
         t.append(Tensor("norm", 2 * d, "replicate"))
     if mt == "gpt_oss":
         t.insert(0, Tensor("norm", nh, "replicate"))  # attention sinks
@@ -244,7 +246,7 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[list[Tensor], Moe | Non
     elif mt == "llama4":
         e, ie = c["num_local_experts"], c["intermediate_size"]
         shared = ie
-    elif mt in ("qwen3_moe", "qwen3_next"):
+    elif mt in ("qwen3_moe", "qwen3_next", "qwen3_5_moe_text"):
         e, ie = c["num_experts"], c["moe_intermediate_size"]
         shared = c.get("shared_expert_intermediate_size") or 0
     else:
@@ -255,7 +257,7 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[list[Tensor], Moe | Non
     if c.get("topk_method") == "noaux_tc" or mt == "gpt_oss":
         # Per-expert score bias: a vector, not a matmul (counted with norms for compute).
         t.append(Tensor("norm", e, "replicate"))
-    if mt == "qwen3_next" and shared:
+    if mt in ("qwen3_next", "qwen3_5_moe_text") and shared:
         t.append(Tensor("router", h, "replicate"))  # the shared expert's sigmoid gate
     if shared:
         t.append(Tensor("shared_expert", 3 * h * shared, "intermediate"))
@@ -271,7 +273,7 @@ def _typed_spans(
         raise ValueError(f"layer_types: {len(types)} entries for {n} layers")
     out: list[tuple[int | None, int | None]] = []
     for t in types:
-        if t == "full_attention" or (t == "linear_attention" and mt == "qwen3_next"):
+        if t == "full_attention" or (t == "linear_attention" and mt in QWEN3_HYBRID):
             out.append((None, None))
         elif t == "sliding_attention":
             out.append((int(c["sliding_window"]), None))
@@ -380,7 +382,8 @@ def lora_targets(
     else:
         nkv = c.get("num_key_value_heads") or nh
         d = c.get("head_dim") or h // nh
-        gq = 2 * nh if mt == "qwen3_next" else nh
+        gated = mt in QWEN3_HYBRID and c.get("attn_output_gate", True)
+        gq = 2 * nh if gated else nh
         out += [(h, gq * d, "col"), (h, nkv * d, "kv"), (h, nkv * d, "kv"), (nh * d, h, "row")]
     if mlp and not moe:
         i = c["intermediate_size_mlp"] if mt == "llama4" else c["intermediate_size"]
@@ -404,7 +407,8 @@ def from_config(name: str, c: dict[str, Any]) -> ModelLayers:
         )
         for i in range(n)
     )  # fmt: skip
-    mtp = tuple(_layer(c, mt, n + j, True, True) for j in range(mtp_layers(c, mt)))
+    mtp_moe = mt != "qwen3_5_text"
+    mtp = tuple(_layer(c, mt, n + j, mtp_moe, True) for j in range(mtp_layers(c, mt)))
     return ModelLayers(
         name=name,
         hidden=c["hidden_size"],

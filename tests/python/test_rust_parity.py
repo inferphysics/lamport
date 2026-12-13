@@ -17,8 +17,8 @@ from lamport.reference.costmodel import CostModel, Plan, State
 ROOT = Path(__file__).resolve().parents[2]
 MODELS = [
     "llama-3.1-8b", "llama-3.1-70b", "qwen3-30b-a3b", "deepseek-v3", "mistral-7b-v0.1",
-    "gpt-oss-20b", "deepseek-v3.2", "llama-4-scout", "qwen3-next-80b-a3b", "gemma-2-9b",
-    "gemma-3-4b",
+    "gpt-oss-20b", "deepseek-v3.2", "llama-4-scout", "qwen3-next-80b-a3b", "qwen3.5-27b",
+    "qwen3.5-35b-a3b", "gemma-2-9b", "gemma-3-4b",
 ]  # fmt: skip
 MACHINES = sorted(p.stem for p in (ROOT / "machines").glob("*.yaml"))
 N_CASES = 150
@@ -29,6 +29,7 @@ EK = {
     "deepseek-v3.2": (256, 8),
     "llama-4-scout": (16, 1),
     "qwen3-next-80b-a3b": (512, 10),
+    "qwen3.5-35b-a3b": (256, 8),
 }
 
 
@@ -356,3 +357,31 @@ def test_vision_encoder_parity(images: float, machine: str) -> None:
     assert isinstance(ref, dict) and isinstance(rust, dict), (ref, rust)
     _close(rust, ref, "step")
     assert (ref["t_encoder"] > 0) == (images > 0)
+
+
+@pytest.mark.parametrize("state_format", [None, "fp32"])
+@pytest.mark.parametrize("model", ["qwen3.5-27b", "qwen3.5-35b-a3b", "qwen3.5-397b-a17b"])
+def test_qwen35_parity(model: str, state_format: str | None) -> None:
+    """Qwen3.5 dense (27B, dense MTP + LoRA on full-attention layers) and MoE (35B-A3B, 397B-A17B,
+    MoE MTP + EP): Rust matches the NumPy reference to 1e-9 across TP/DP/PP and state formats."""
+    path = ROOT / "models" / model / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    is_moe = "35b" in model or "397b" in model
+    splits: list[dict[str, Any]] = (
+        [{"tp": 8, "weight_format": "fp8"},
+         {"tp": 4, "dp": 2, "expert_parallel": True, "weight_format": "fp8"}]
+        if is_moe
+        else [{"tp": 2, "pp": 2, "groups_in_flight": 2, "lora": {"adapters": 4, "rank": 16}},
+              {"tp": 4}]
+    )  # fmt: skip
+    for split in splits:
+        plan = {**split, "state_format": state_format} if state_format else split
+        c = {
+            "model": model, "machine": "h100x8-nvlink", "cfg": cfg, "plan": plan, "hal": False,
+            "config_path": str(path),
+            "state": {"contexts": [256.0, 4096.0, 16384.0], "prefill_tokens": 1024,
+                      "prefill_context": 512, "spec_k": 1, "acceptance": [0.75]},
+        }  # fmt: skip
+        ref, rust = _reference(c), _rust(c)
+        assert isinstance(ref, dict) and isinstance(rust, dict), (ref, rust)
+        _close(rust, ref, f"{model} {plan}")

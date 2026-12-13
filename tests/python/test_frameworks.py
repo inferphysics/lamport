@@ -159,9 +159,10 @@ def test_fractional_and_in_device_tiers_are_noted() -> None:
 
 
 def test_unsupported_architecture_is_refused() -> None:
-    with pytest.raises(frameworks.ExportError, match="linear-attention"):
-        frameworks.export(ir(4, layers=48), spec("qwen3-next-80b-a3b"), mach("h100x8-nvlink"),
-                          "jax-shardy")  # fmt: skip
+    cases = (("qwen3-next-80b-a3b", 48), ("qwen3.5-27b", 64), ("qwen3.5-397b-a17b", 60))
+    for name, layers in cases:
+        with pytest.raises(frameworks.ExportError, match="linear-attention"):
+            frameworks.export(ir(4, layers=layers), spec(name), mach("h100x8-nvlink"), "jax-shardy")
     with pytest.raises(frameworks.ExportError, match="framework"):
         frameworks.export(ir(4, layers=32), spec("llama-3.1-8b"), mach("h100x8-nvlink"), "tf")
 

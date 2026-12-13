@@ -9,7 +9,7 @@
 //! | dense GQA + sandwich norms + sliding windows | `gemma2`, `gemma3_text`, `gemma3` (its `text_config`) |
 //! | MoE | `qwen3_moe`, `mixtral` |
 //! | MoE + chunked attention | `llama4` (its `text_config`), `llama4_text` |
-//! | Gated DeltaNet + gated attention + MoE + MTP | `qwen3_next` |
+//! | Gated DeltaNet + gated attention + dense/MoE + MTP | `qwen3_next`, `qwen3_5` (its `text_config`), `qwen3_5_text`, `qwen3_5_moe` (its `text_config`), `qwen3_5_moe_text` |
 //! | GQA + sinks + MoE | `gpt_oss` |
 //! | MLA + MoE + MTP | `deepseek_v2`, `deepseek_v3`, `kimi_k2` (DeepseekV3ForCausalLM) |
 
@@ -52,7 +52,7 @@ pub enum SpecError {
     },
 }
 
-const SUPPORTED: &str = "llama, mistral, qwen2, qwen3, gemma2, gemma3, gemma3_text, qwen3_moe, mixtral, llama4, llama4_text, qwen3_next, gpt_oss, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2";
+const SUPPORTED: &str = "llama, mistral, qwen2, qwen3, gemma2, gemma3, gemma3_text, qwen3_moe, mixtral, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_oss, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2";
 
 /// The subset of HF config fields the adapters read.
 #[derive(Debug, Default, Deserialize)]
@@ -108,13 +108,15 @@ struct HfConfig {
     interleave_moe_layer_step: Option<u32>,
     moe_layers: Option<Vec<u32>>,
     intermediate_size_mlp: Option<u32>,
-    // Qwen3-Next (Gated DeltaNet)
+    // Qwen3-Next / Qwen3.5 (Gated DeltaNet)
     full_attention_interval: Option<u32>,
     linear_num_key_heads: Option<u32>,
     linear_num_value_heads: Option<u32>,
     linear_key_head_dim: Option<u32>,
     linear_value_head_dim: Option<u32>,
     linear_conv_kernel_dim: Option<u32>,
+    attn_output_gate: Option<bool>,
+    mtp_num_hidden_layers: Option<u32>,
     // Vision-language models
     vision_config: Option<VisionConfig>,
     mm_tokens_per_image: Option<u32>,
@@ -237,7 +239,11 @@ fn spans(c: &HfConfig, mt: &str, n: u32) -> Result<Vec<Span>, SpecError> {
             .map(|t| match t.as_str() {
                 "full_attention" => Ok(Span::default()),
                 // Its own attention kind, chosen by the adapter; no window.
-                "linear_attention" if mt == "qwen3_next" => Ok(Span::default()),
+                "linear_attention"
+                    if matches!(mt, "qwen3_next" | "qwen3_5_text" | "qwen3_5_moe_text") =>
+                {
+                    Ok(Span::default())
+                }
                 "sliding_attention" => width().map(|w| win(Some(w))),
                 "chunked_attention" => chunk().map(|k| Span {
                     window: None,
@@ -540,14 +546,17 @@ fn llama4(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool)
     Ok((group_layers(layers, LayerRole::Decoder, 0), false))
 }
 
-/// Qwen3-Next: Gated DeltaNet linear attention, with gated full attention (QK norm, output gate)
-/// on `layer_types`' `full_attention` layers or else every `full_attention_interval`-th layer;
-/// MoE layers as Qwen3-MoE plus a gated shared expert; MTP layers (`num_nextn_predict_layers`,
-/// default 1 as vLLM reads it; the checkpoint ships one), each a full-attention MoE layer.
-fn qwen3_next(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
-    let mut full = k.gqa(false, false, true);
+/// Qwen3-Next and Qwen3.5 (dense and MoE): Gated DeltaNet linear attention, with gated full
+/// attention (QK norm, output gate unless `attn_output_gate` is false) on `layer_types`'
+/// `full_attention` layers or else every `full_attention_interval`-th layer; dense SwiGLU MLP
+/// (`qwen3_5_text`) or MoE with a gated shared expert (`qwen3_next`, `qwen3_5_moe_text`); and
+/// MTP layers (`mtp_num_hidden_layers` / `num_nextn_predict_layers`; Qwen3-Next defaults to 1 as
+/// vLLM reads it, Qwen3.5 to 0), each a full-attention layer matching the model's FFN kind.
+fn qwen3_hybrid(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
+    let bias = c.attention_bias.unwrap_or(false);
+    let mut full = k.gqa(bias, bias, true);
     if let Attention::Gqa { gate, .. } = &mut full {
-        *gate = true;
+        *gate = c.attn_output_gate.unwrap_or(true);
     }
     let (kh, vh) = (
         req(c.linear_num_key_heads, "linear_num_key_heads")?,
@@ -573,40 +582,63 @@ fn qwen3_next(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, b
         let every = req(c.full_attention_interval, "full_attention_interval")?;
         (0..k.n_layers).map(|i| (i + 1) % every == 0).collect()
     };
-    let experts = req(c.num_experts, "num_experts")?;
-    let top_k = req(c.num_experts_per_tok, "num_experts_per_tok")?;
-    if top_k > experts {
-        return Err(SpecError::Field {
-            field: "num_experts_per_tok",
-            message: format!("{top_k} > {experts} experts"),
-        });
-    }
-    let shared = c.shared_expert_intermediate_size.unwrap_or(0);
-    let moe = Ffn::Moe {
-        experts,
-        top_k,
-        expert_intermediate: req(c.moe_intermediate_size, "moe_intermediate_size")?,
-        shared_intermediate: shared,
-        router_bias: false,
-        expert_bias: false,
-        shared_gate: shared > 0,
-    };
-    let step = c.decoder_sparse_step.unwrap_or(1).max(1);
-    let mlp_only = c.mlp_only_layers.clone().unwrap_or_default();
-    let mut layers = Vec::with_capacity(k.n_layers as usize);
-    for i in 0..k.n_layers {
-        let attention = if is_full.get(i as usize).copied().unwrap_or(false) {
-            full
-        } else {
-            linear
+    let mlp_bias = c.mlp_bias.unwrap_or(false);
+    let (mtp_ffn, layers) = if mt == "qwen3_5_text" {
+        let dense = dense_ffn(c, mlp_bias)?;
+        let layers = (0..k.n_layers)
+            .map(|i| {
+                let attention = if is_full.get(i as usize).copied().unwrap_or(false) {
+                    full
+                } else {
+                    linear
+                };
+                (attention, dense)
+            })
+            .collect();
+        (dense, layers)
+    } else {
+        let experts = req(c.num_experts, "num_experts")?;
+        let top_k = req(c.num_experts_per_tok, "num_experts_per_tok")?;
+        if top_k > experts {
+            return Err(SpecError::Field {
+                field: "num_experts_per_tok",
+                message: format!("{top_k} > {experts} experts"),
+            });
+        }
+        let shared = c.shared_expert_intermediate_size.unwrap_or(0);
+        let moe = Ffn::Moe {
+            experts,
+            top_k,
+            expert_intermediate: req(c.moe_intermediate_size, "moe_intermediate_size")?,
+            shared_intermediate: shared,
+            router_bias: false,
+            expert_bias: false,
+            shared_gate: shared > 0,
         };
-        let is_moe = !mlp_only.contains(&i) && (i + 1) % step == 0;
-        layers.push((attention, if is_moe { moe } else { dense_ffn(c, false)? }));
-    }
+        let step = c.decoder_sparse_step.unwrap_or(1).max(1);
+        let mlp_only = c.mlp_only_layers.clone().unwrap_or_default();
+        let mut layers = Vec::with_capacity(k.n_layers as usize);
+        for i in 0..k.n_layers {
+            let attention = if is_full.get(i as usize).copied().unwrap_or(false) {
+                full
+            } else {
+                linear
+            };
+            let is_moe = !mlp_only.contains(&i) && (i + 1) % step == 0;
+            layers.push((
+                attention,
+                if is_moe { moe } else { dense_ffn(c, mlp_bias)? },
+            ));
+        }
+        (moe, layers)
+    };
     let mut groups = group_layers(layers, LayerRole::Decoder, 0);
-    let mtp = c.num_nextn_predict_layers.unwrap_or(1);
+    let mtp = c
+        .mtp_num_hidden_layers
+        .or(c.num_nextn_predict_layers)
+        .unwrap_or(u32::from(mt == "qwen3_next"));
     groups.extend(group_layers(
-        (0..mtp).map(|_| (full, moe)),
+        (0..mtp).map(|_| (full, mtp_ffn)),
         LayerRole::Mtp,
         k.n_layers,
     ));
@@ -706,6 +738,22 @@ impl ModelSpec {
                 c = text;
                 "gemma3_text"
             }
+            // Qwen3.5 checkpoints are multimodal (`qwen3_5`, `qwen3_5_moe`): only `text_config`
+            // is modelled; their dynamic-resolution ViT is not counted (see `models/README.md`).
+            "qwen3_5" | "qwen3_5_moe" => {
+                let outer_tied = c.tie_word_embeddings;
+                let mut text = *c.text_config.take().ok_or(SpecError::Field {
+                    field: "text_config",
+                    message: "missing".into(),
+                })?;
+                text.tie_word_embeddings = text.tie_word_embeddings.or(outer_tied);
+                c = text;
+                if model_type == "qwen3_5" {
+                    "qwen3_5_text"
+                } else {
+                    "qwen3_5_moe_text"
+                }
+            }
             other => other,
         };
         let adapter: Adapter = match mt {
@@ -713,7 +761,7 @@ impl ModelSpec {
             "qwen3_moe" | "mixtral" => moe_gqa,
             "gemma2" | "gemma3_text" => gemma,
             "llama4" => llama4,
-            "qwen3_next" => qwen3_next,
+            "qwen3_next" | "qwen3_5_text" | "qwen3_5_moe_text" => qwen3_hybrid,
             "gpt_oss" => gpt_oss,
             "deepseek_v2" | "deepseek_v3" | "deepseek_v32" | "kimi_k2" => mla_moe,
             _ => return Err(SpecError::Unsupported(model_type)),

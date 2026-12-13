@@ -24,6 +24,8 @@ fn halves_partition_every_layer() {
         "qwen3-30b-a3b",
         "deepseek-v3",
         "qwen3-next-80b-a3b",
+        "qwen3.5-27b",
+        "qwen3.5-35b-a3b",
     ] {
         let inv = inventory(model);
         let (a, f) = (inv.part(Part::Attention), inv.part(Part::Ffn));

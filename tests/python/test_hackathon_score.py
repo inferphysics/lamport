@@ -67,4 +67,4 @@ def test_calibration_score_matches_the_published_external_check(
 
 def test_machine_file_score(capsys: pytest.CaptureFixture[str]) -> None:
     assert _score().machine_file(ROOT / "machines" / "mi355x8-xgmi.yaml") == 0
-    assert "75% sourced" in capsys.readouterr().out
+    assert "50% sourced" in capsys.readouterr().out  # 75% before #67 relabelled given figures

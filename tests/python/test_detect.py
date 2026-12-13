@@ -260,3 +260,33 @@ def test_cli_from_saved_amd_outputs(tmp_path: Path) -> None:
     assert code == 0
     doc = json.loads(out.read_text(encoding="utf-8").split("\n", 2)[2])
     assert doc["topology"][0]["level"] == "xgmi"
+
+
+def test_datasheet_build_has_no_measured_figure() -> None:
+    """A machine built from a hand-written GPU list was measured nowhere (issue #67)."""
+    gpus = [detect.Gpu(i, "NVIDIA H200", 143771, 5, 16) for i in range(8)]
+    links = [[i != j for j in range(8)] for i in range(8)]
+    doc = detect.machine(
+        gpus, links, name="h200", host_memory_bytes=2 * 1024**4, measured_on_host=False
+    )
+    assert '"measured"' not in detect.to_yaml(doc)
+    hbm, host = doc["device"]["tiers"]
+    assert hbm["source"]["confidence"] == host["source"]["confidence"] == "assumed"
+    assert "not measured on a host" in hbm["source"]["ref"]
+    # The same inputs from a real host keep their measured labels, and every number is equal.
+    real = detect.machine(gpus, links, name="h200", host_memory_bytes=2 * 1024**4)
+    assert real["device"]["tiers"][0]["source"]["confidence"] == "measured"
+    assert real["device"]["tiers"][0]["capacity_bytes"] == hbm["capacity_bytes"]
+
+
+def test_shipped_datasheet_machines_are_current() -> None:
+    """The machine files built from datasheets match tools/datasheet_machines.py."""
+    import subprocess  # noqa: PLC0415
+    import sys  # noqa: PLC0415
+
+    root = Path(__file__).resolve().parents[2]
+    script = root / "tools" / "datasheet_machines.py"
+    out = subprocess.run(
+        [sys.executable, str(script), "--check"], capture_output=True, text=True, check=False
+    )
+    assert out.returncode == 0, out.stdout + out.stderr

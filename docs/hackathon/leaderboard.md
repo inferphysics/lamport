@@ -10,7 +10,7 @@ Scores come from `python experiments/hackathon/score.py`, re-run by a maintainer
 | 2 | Calibrate your GPU | H100 public calibration on NVIDIA NIM: 9.2% (uncalibrated 35.9%) | lower |
 | 3 | TTFT under load | 29.0% (throughput guard 13.8%) | lower |
 | 4 | Model transfer, B200 and AMD | 29.4% (held-out-run guard 16.4%) | lower |
-| 5 | New hardware | MI355X file: 75% of figures not assumed | higher, plus a trust check |
+| 5 | New hardware | MI355X file: 50% of figures not assumed (75% before [#67](https://github.com/inferphysics/lamport/issues/67) relabelled two hand-given figures from `measured` to `assumed`) | higher, plus a trust check |
 | 6 | New models | parameter count exact | pass |
 | 7 | Grow the corpus | no SGLang calibration yet | ship one, with its held-out error |
 | 8 | Cheapest chip | 11,889 with 13 assumed figures (illustrative file, fractile-like grid) | fewest assumed figures, then lowest cost |

@@ -55,10 +55,11 @@ US = 1e6  # solve in microseconds for conditioning
 class LayerTerms:
     """Placement-independent terms of one layer on the busiest device."""
 
-    read: dict[str, float]  # bytes read per step, per class
+    read: dict[str, float]  # bytes read per step, per class (dense weights, expert, kv)
     stored: dict[str, float]  # bytes stored per device, per class
     t_comp: float
     t_const: float  # sync + per-layer overhead
+    lora_read: float = 0.0  # BF16 LoRA adapter bytes read per step (placed with dense weights)
 
 
 @dataclass
@@ -111,10 +112,11 @@ def layer_terms(cm: CostModel, layer: Layer, plan: Plan, state: State) -> LayerT
     lora_read = cm.lora_read_bytes(layer, plan, len(ctx) + (1 if prefill else 0))
     lora_stored = cm.lora_stored_bytes(layer, plan)
     return LayerTerms(
-        read={"weights": dense + lora_read, "expert": e_read, "kv": kv_read},
+        read={"weights": dense, "expert": e_read, "kv": kv_read},
         stored={"weights": dense + lora_stored, "expert": e_stored, "kv": kv_stored},
         t_comp=t_comp,
         t_const=t_const,
+        lora_read=lora_read,
     )
 
 
@@ -170,6 +172,12 @@ class _Milp:
         """Seconds per byte of class ``c`` read from tier ``name`` (0: resident IMC weights)."""
         if self.bound and c < 2 and name == self.tiers[0]:
             return 0.0
+        if c == 0:
+            return self.cm.weight_read_s_per_byte(name, self.plan.weight_format)
+        if c == 1:
+            return self.cm.weight_read_s_per_byte(
+                name, self.plan.expert_format or self.plan.weight_format
+            )
         return 1.0 / self.cm.mv.tier_bw(name)
 
     def variable_bounds(self) -> tuple[FloatArray, FloatArray, FloatArray]:
@@ -210,7 +218,14 @@ class _Milp:
                     if mv.tiers[name]["path"] != pid:
                         continue
                     for c, cls in enumerate(CLASSES):
-                        coef = lt.read[cls] * self.read_cost(c, name) * US
+                        extra = (
+                            lt.lora_read / mv.tier_bw(name)
+                            if c == 0
+                            and lt.lora_read
+                            and not (self.bound and name == self.tiers[0])
+                            else 0.0
+                        )
+                        coef = (lt.read[cls] * self.read_cost(c, name) + extra) * US
                         if coef:
                             row[self.x(li, c, t)] = -coef
                             self.add({self.u(li, pi): 1.0, self.x(li, c, t): -1.0}, 0.0, np.inf)
@@ -221,7 +236,8 @@ class _Milp:
                 for t, name in enumerate(self.tiers):
                     if nid in mv.paths[mv.tiers[name]["path"]].get("via", []):
                         for c, cls in enumerate(CLASSES):
-                            row[self.x(li, c, t)] = -lt.read[cls] * k
+                            b = lt.read[cls] + (lt.lora_read if c == 0 else 0.0)
+                            row[self.x(li, c, t)] = -b * k
                 if len(row) > 1:
                     self.add(row, 0.0, np.inf)
 

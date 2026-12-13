@@ -88,6 +88,11 @@ CASES = [
     # Gated DeltaNet: per-request recurrent state on 36 of 48 layers, in BF16 and FP32.
     ("qwen3-next-80b-a3b", "h100x8-nvlink",
      [Plan(tp=8), Plan(tp=4, dp=2, expert_parallel=True), Plan(tp=8, state_format="fp32")]),
+    # Sub-byte 4-bit weights on native-FP4 (B200) and software-dequantised (H200) GPUs.
+    ("llama-3.1-70b", "b200x8-nvlink",
+     [Plan(tp=1, weight_format="nvfp4"), Plan(tp=4, weight_format="nvfp4")]),
+    ("gpt-oss-120b", "h200x8-nvlink",
+     [Plan(tp=2, weight_format="bf16", expert_format="mxfp4")]),
 ]  # fmt: skip
 
 

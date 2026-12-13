@@ -303,3 +303,67 @@ def test_describe_reports_ttft() -> None:
             assert "prefill" in doc["efficiency"]
         else:
             assert "TTFT: prefill left at the model's default" in text
+
+
+def test_public_calibration_writes_layer_overhead_and_keeps_uncalibrated_bare(
+    tmp_path: Path,
+) -> None:
+    """Public calibrations carry the GPU per-layer kernel overhead in ``calib-v1`` so the
+    loaded file reproduces the fit, while ``Fit.uncalibrated`` still evaluates the bare model."""
+    names = ("bw", "hop", "c0")
+    pts = _synthetic(np.array([0.8, 1e-5, 5e-4]), names)
+    f = public.fit_points(ROOT, H100, pts, names)
+    base = machine.load(ROOT / "machines" / f"{H100}.yaml").data
+    doc = public.to_calibration(f, base)
+    assert doc["overhead_layer_s"]["value"] == pytest.approx(public.PUBLIC_LAYER_S)
+    assert doc["overhead_layer_s"]["n"] == 0
+    # Bare uncalibrated space uses DEFAULT_LAYER_S (5 us), strictly faster than PUBLIC_LAYER_S.
+    unc_sp = public.space(base, ())
+    unc_pr = public.Predictor(ROOT, base, unc_sp)
+    cal_sp = public.space(base, names)
+    cal_pr = public.Predictor(ROOT, base, cal_sp)
+    assert unc_pr.predict(pts[0], unc_sp.start) == pytest.approx(f.uncalibrated[0], rel=1e-12)
+    assert unc_pr.predict(pts[0], unc_sp.start) < cal_pr.predict(pts[0], cal_sp.start)
+    out = tmp_path / "cal.yaml"
+    public.write_calibration(doc, out)
+    loaded = json.loads(_core.load_calibration(str(out))[0])
+    assert loaded["overhead_layer_s"]["value"] == pytest.approx(public.PUBLIC_LAYER_S)
+
+
+def test_cross_model_transfer_dense_to_moe_on_b200() -> None:
+    """A calibration fitted to an 80-layer FP8 dense model at TP=1..8 must transfer to a
+    36-layer MXFP4 MoE model without leaking per-layer launch overhead into ``c0``."""
+    b200 = "b200x8-nvlink"
+    base = machine.load(ROOT / "machines" / f"{b200}.yaml").data
+    names = ("bw", "hop", "c0")
+    sp = public.space(base, names)
+    pr = public.Predictor(ROOT, base, sp)
+    x_true = np.array([0.85, 1.0e-5, 2.0e-4])
+    train, held = [], []
+    i = 0
+    for tp in (1, 2, 4, 8):
+        for c in (4, 8, 16, 32, 64):
+            src = public.Source(f"https://example.org/run{tp}", "open-benchmark", "", "raw-file")
+            p_tr = _point(i, machine=b200, model="llama-3.1-70b", tp=tp, concurrency=c,
+                          weight_format="fp8", source=src)  # fmt: skip
+            train.append(replace(p_tr, value=pr.predict(p_tr, x_true)))
+            i += 1
+            p_te = _point(i, machine=b200, model="gpt-oss-120b", tp=tp, concurrency=c,
+                          weight_format="bf16", expert_format="mxfp4", source=src)  # fmt: skip
+            held.append(replace(p_te, value=pr.predict(p_te, x_true)))
+            i += 1
+    f = public.fit_points(ROOT, b200, train, names)
+    x_fit = np.array([e.value for e in f.estimates])
+    errs = [abs(pr.predict(p, x_fit) / p.value - 1) for p in held]
+    assert float(np.median(errs)) < 0.05
+
+
+def test_parameter_capped_at_upper_bound_stays_identified() -> None:
+    """When ``bw`` converges at its 1.0 ceiling, projecting ``z`` keeps the inward Jacobian
+    non-zero so ``bw`` remains identified with a tight lower confidence bound."""
+    names = ("bw",)
+    f = public.fit_points(ROOT, H100, _synthetic(np.array([1.0]), names), names)
+    bw = f.estimates[0]
+    assert bw.value == pytest.approx(1.0)
+    assert bw.identified
+    assert bw.lo > 0.85

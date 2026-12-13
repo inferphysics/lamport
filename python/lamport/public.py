@@ -73,6 +73,11 @@ def prefill_point(p: Point) -> bool:
 DEFAULT_C0_S = 5e-4
 DEFAULT_C1_S = 5e-6
 DEFAULT_LAYER_S = 5e-6
+# GPU serving engines launch ~8-10 kernels per transformer layer (RMSNorm, QKV, attention,
+# MLP/MoE, collectives), costing ~60 us/layer rather than the bare 5 us single-kernel default.
+# Keeping this per-layer prevents layer-proportional launch overhead from leaking into the
+# layer-independent host constant ``c0`` and breaking transfer across model depths.
+PUBLIC_LAYER_S = 6e-5
 PRIOR_FACTOR = 3.0
 # Bounds, as multiples of the starting value (bw and efficiencies are also capped at 1).
 _LOW, _HIGH = 1e-3, 1e3
@@ -228,7 +233,7 @@ def space(
         "bw": 1.0,
         "hop": float(m["topology"][-1]["hop_ns"]) * 1e-9 if level else 1e-6,
         "c0": DEFAULT_C0_S,
-        "layer": DEFAULT_LAYER_S,
+        "layer": PUBLIC_LAYER_S,
         "decode": float(eff["decode"]),
         "prefill": float(eff["prefill"]),
         "t0": DEFAULT_T0_S,
@@ -261,8 +266,9 @@ def apply(m: dict[str, Any], sp: Space, x: np.ndarray) -> tuple[dict[str, Any], 
     for k in ("decode", "prefill"):
         if k in v:
             eff[k] = v[k]
+    layer_default = PUBLIC_LAYER_S if (sp.names or sp.fixed) else DEFAULT_LAYER_S
     calib = {
-        "overhead_layer_s": v.get("layer", DEFAULT_LAYER_S),
+        "overhead_layer_s": v.get("layer", layer_default),
         "c0_s": v.get("c0", DEFAULT_C0_S),
         "c1_s": DEFAULT_C1_S,
     }
@@ -376,8 +382,18 @@ class Fit:
         return np.array([p / q.value - 1 for p, q in zip(self.predicted, self.points, strict=True)])
 
 
+def _clip_z(sp: Space, z: np.ndarray) -> np.ndarray:
+    """Project ``z`` onto its feasible box (including the 1.0 cap on ``bw`` and efficiencies),
+    so the finite-difference Jacobian at a bound always steps strictly inward."""
+    out: np.ndarray = np.clip(z, math.log(_LOW), math.log(_HIGH))
+    for i, n in enumerate(sp.names):
+        if n in ("bw", "decode", "prefill"):
+            out[i] = min(out[i], math.log(1.0 / float(sp.start[i])))
+    return out
+
+
 def _from_z(sp: Space, z: np.ndarray) -> np.ndarray:
-    x: np.ndarray = sp.start * np.exp(np.clip(z, math.log(_LOW), math.log(_HIGH)))
+    x: np.ndarray = sp.start * np.exp(_clip_z(sp, z))
     for i, n in enumerate(sp.names):
         if n in ("bw", "decode", "prefill"):
             x[i] = min(x[i], 1.0)
@@ -438,13 +454,16 @@ def fit_points(
     k = len(sp.names)
     z = np.zeros(k)
     x0 = sp.start.copy()
-    uncal = tuple(pr.predict(p, x0) for p in pts)
+    start_pred = tuple(pr.predict(p, x0) for p in pts)
+    unc_sp = space(base, ())
+    pr_unc = Predictor(root, base, unc_sp)
+    uncal = tuple(pr_unc.predict(p, unc_sp.start) for p in pts)
 
     def stacked(zz: np.ndarray, s: float) -> np.ndarray:
         r, prior = _residuals(pr, pts, zz)
         return np.concatenate([r / s, prior])
 
-    s = _sigma(np.array([math.log(u / p.value) for u, p in zip(uncal, pts, strict=True)]), 0)
+    s = _sigma(np.array([math.log(u / p.value) for u, p in zip(start_pred, pts, strict=True)]), 0)
     lam = 1e-2
     for _ in range(iterations):
         f0 = stacked(z, s)
@@ -453,9 +472,11 @@ def fit_points(
         h = jac.T @ jac
         while True:
             dz = -np.linalg.solve(h + lam * np.diag(np.diag(h) + 1e-12), g)
-            f1 = stacked(z + dz, s)
+            z_try = _clip_z(sp, z + dz)
+            f1 = stacked(z_try, s)
             if f1 @ f1 < f0 @ f0:
-                z, lam = z + dz, max(lam / 3, 1e-6)
+                dz = z_try - z
+                z, lam = z_try, max(lam / 3, 1e-6)
                 break
             lam *= 4
             if lam > 1e8:
@@ -541,7 +562,7 @@ def leave_one_source_out(
     source, so no stage sees it). "Uncalibrated" is every default, with no serving overhead."""
     root = Path(root)
     base = machine.load(root / "machines" / f"{machine_name}.yaml").data
-    sp_unc = space(base, [n for n in names if n != "t0"])
+    sp_unc = space(base, ())
     pr0 = Predictor(root, base, sp_unc)
     out = []
     for url in sorted({p.source.url for p in pts}):
@@ -625,6 +646,8 @@ def to_calibration(f: Fit, base: dict[str, Any], prefill: Fit | None = None) -> 
             doc["efficiency"][k] = _fitted(e[k].value, e[k].lo, e[k].hi, nk)
     if "layer" in e:
         doc["overhead_layer_s"] = _fitted(e["layer"].value, e["layer"].lo, e["layer"].hi, n)
+    else:
+        doc["overhead_layer_s"] = _fitted(PUBLIC_LAYER_S, PUBLIC_LAYER_S, PUBLIC_LAYER_S, 0)
     if "c0" in e:
         doc["c0_s"] = _fitted(e["c0"].value, e["c0"].lo, e["c0"].hi, n)
         doc["c1_s"] = _fitted(DEFAULT_C1_S, DEFAULT_C1_S, DEFAULT_C1_S, 0)

@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::machine::{CostKind, Machine, NumFormat};
+use crate::machine::{CostKind, Machine, NumFormat, Tier};
 use crate::model::TensorClass;
 
 use super::experts;
@@ -34,6 +34,27 @@ fn fmt_bytes(f: NumFormat) -> f64 {
     f.bits() / 8.0
 }
 
+/// Sub-byte (< 8-bit) block-scaled weight memory efficiency on `Layerwise` devices: packed 4-bit
+/// weights read separate per-block scale tensors alongside shorter memory bursts and dynamic
+/// activation quantisation / unpack overhead, reaching ~75% of 8/16-bit HBM bandwidth.
+const SUBBYTE_BW_EFF: f64 = 0.75;
+
+/// BF16-TC-equivalent FLOPs per element to unpack and rescale a sub-byte weight in software on
+/// SIMT/VALU pipes when a `Layerwise` device lacks native 4-bit compute (~6–10 bit/scale ops per
+/// element across a ~10–15x tensor-core-to-SIMT throughput ratio).
+const SW_DEQUANT_FLOPS_PER_ELEM: f64 = 90.0;
+
+/// Base tensor-core precision behind a block-scaled weight format, if any.
+fn base_compute_format(f: NumFormat) -> Option<NumFormat> {
+    match f {
+        NumFormat::Nvfp4 | NumFormat::Mxfp4 => Some(NumFormat::Fp4),
+        NumFormat::Mxint4 => Some(NumFormat::Int4),
+        NumFormat::Mxfp8 => Some(NumFormat::Fp8),
+        NumFormat::Mxint8 => Some(NumFormat::Int8),
+        _ => None,
+    }
+}
+
 /// Small insertion-ordered map (the reference relies on dict insertion order for labels).
 #[derive(Default)]
 struct Ordered(Vec<(String, f64)>);
@@ -44,6 +65,22 @@ impl Ordered {
             e.1 += v;
         } else {
             self.0.push((k.to_owned(), v));
+        }
+    }
+}
+
+/// Insertion-ordered per-tier reads tracking both raw bytes (for shared-node traffic) and
+/// effective read time in seconds (for format-dependent weight read efficiency and dequant).
+#[derive(Default)]
+struct Reads(Vec<(String, f64, f64)>);
+
+impl Reads {
+    fn add(&mut self, tier: &str, bytes: f64, secs: f64) {
+        if let Some(e) = self.0.iter_mut().find(|(key, _, _)| key == tier) {
+            e.1 += bytes;
+            e.2 += secs;
+        } else {
+            self.0.push((tier.to_owned(), bytes, secs));
         }
     }
 }
@@ -312,6 +349,33 @@ impl<'a> CostModel<'a> {
         out
     }
 
+    /// True when the machine declares native compute throughput for `fmt` or its base precision
+    /// (e.g. `fp4` for `mxfp4`/`nvfp4`, `int4` for `mxint4`).
+    fn has_native_compute(&self, fmt: NumFormat) -> bool {
+        let peaks = &self.mv.m.device.compute.peak_flops_per_s;
+        peaks.contains_key(&fmt) || base_compute_format(fmt).is_some_and(|b| peaks.contains_key(&b))
+    }
+
+    /// Seconds per byte to read a weight tensor of format `fmt` from `tier`.
+    ///
+    /// For 8-bit and wider formats, or non-`Layerwise` machines (`in_memory_compute`, `dataflow`),
+    /// this is `1 / tier_bw`. For sub-byte weights on `Layerwise` devices it accounts for sub-byte
+    /// memory efficiency (`SUBBYTE_BW_EFF`) plus software dequantisation on SIMT/VALU pipes
+    /// (`SW_DEQUANT_FLOPS_PER_ELEM / (peak_bf16 * fmt_bytes)`) when the device lacks native
+    /// compute for `fmt`.
+    pub(crate) fn weight_read_s_per_byte(&self, tier: &Tier, fmt: NumFormat) -> f64 {
+        let bw = self.mv.tier_bw(tier);
+        let bpe = fmt_bytes(fmt);
+        if self.mv.m.cost_kind != CostKind::Layerwise || bpe >= 1.0 {
+            return 1.0 / bw;
+        }
+        let mut s_per_b = 1.0 / (bw * SUBBYTE_BW_EFF);
+        if !self.has_native_compute(fmt) {
+            s_per_b += SW_DEQUANT_FLOPS_PER_ELEM / (self.mv.peak(NumFormat::Bf16) * bpe);
+        }
+        s_per_b
+    }
+
     fn dense_and_kv_reads(
         &self,
         layer: &Layer,
@@ -319,18 +383,25 @@ impl<'a> CostModel<'a> {
         state: &State,
         ctx: &[f64],
         prefill: bool,
-    ) -> Ordered {
+    ) -> Result<Reads, CostError> {
         let first = self.mv.first_tier();
         let bound = self.mv.weights_bound();
-        let mut reads = Ordered::default();
+        let mut reads = Reads::default();
         for (tier, b) in self.dense_bytes(layer, plan).0 {
             if !(bound && tier == first) {
-                reads.add(&tier, b);
+                let t = self.mv.tier(&tier)?;
+                reads.add(
+                    &tier,
+                    b,
+                    b * self.weight_read_s_per_byte(t, plan.weight_format),
+                );
             }
         }
         let kv = Self::kv_read_bytes(layer, ctx, prefill, state, plan);
         for (tier, f) in self.fractions(plan, "kv", Some(layer.index)) {
-            reads.add(tier, kv * f);
+            let t = self.mv.tier(tier)?;
+            let b = kv * f;
+            reads.add(tier, b, b / self.mv.tier_bw(t));
         }
         #[allow(clippy::cast_precision_loss)]
         let requests = ctx.len() as f64 + if prefill { 1.0 } else { 0.0 };
@@ -338,11 +409,13 @@ impl<'a> CostModel<'a> {
         if lora > 0.0 {
             for (tier, f) in self.fractions(plan, "attn_qkv", Some(layer.index)) {
                 if !(bound && tier == first) {
-                    reads.add(tier, lora * f);
+                    let t = self.mv.tier(tier)?;
+                    let b = lora * f;
+                    reads.add(tier, b, b / self.mv.tier_bw(t));
                 }
             }
         }
-        reads
+        Ok(reads)
     }
 
     /// LoRA elements of one adapter slot in `layer` on one device (§2, C1; `LoraDims`).
@@ -380,13 +453,14 @@ impl<'a> CostModel<'a> {
         plan: &Plan,
         state: &State,
         ep_tokens: f64,
-        reads: &mut Ordered,
+        reads: &mut Reads,
     ) -> Result<(f64, bool), CostError> {
         let moe = layer.moe.expect("caller checked");
         let p = Self::popularity(layer, state)?;
         let ep = Self::ep_size(plan);
+        let efmt = plan.experts_format();
         #[allow(clippy::cast_precision_loss)]
-        let mut per_expert = moe.params_per_expert as f64 * fmt_bytes(plan.experts_format());
+        let mut per_expert = moe.params_per_expert as f64 * fmt_bytes(efmt);
         if ep == 1 {
             per_expert /= f64::from(plan.tp);
         }
@@ -407,7 +481,9 @@ impl<'a> CostModel<'a> {
             let emax = slowest(&|_| true);
             for (tier, f) in self.fractions(plan, "expert", Some(layer.index)) {
                 if !(bound && tier == first) {
-                    reads.add(tier, emax * f);
+                    let t = self.mv.tier(tier)?;
+                    let b = emax * f;
+                    reads.add(tier, b, b * self.weight_read_s_per_byte(t, efmt));
                 }
             }
             return Ok((0.0, false));
@@ -423,30 +499,30 @@ impl<'a> CostModel<'a> {
         let (mut t_cold, mut cold) = (0.0, false);
         for tier in tiers {
             let emax = slowest(&|e| &tier_of[e] == tier);
+            let t = self.mv.tier(tier)?;
             if tier == first {
                 if !bound {
-                    reads.add(tier, emax);
+                    reads.add(tier, emax, emax * self.weight_read_s_per_byte(t, efmt));
                 }
                 continue;
             }
             cold = true;
-            let t = self.mv.tier(tier)?;
             let lat = self.mv.path_latency_s(&t.path);
             let none: f64 = (0..pt.len())
                 .filter(|&e| &tier_of[e] == tier)
                 .map(|e| 1.0 - pt[e])
                 .product();
-            t_cold += (1.0 - none) * lat + emax / self.mv.tier_bw(t);
+            t_cold += (1.0 - none) * lat + emax * self.weight_read_s_per_byte(t, efmt);
         }
         Ok((t_cold, cold))
     }
 
-    fn read_time(&self, plan: &Plan, reads: &Ordered) -> Result<(f64, String), CostError> {
+    fn read_time(&self, plan: &Plan, reads: &Reads) -> Result<(f64, String), CostError> {
         let mut path_time = Ordered::default();
         let mut path_bytes = Ordered::default();
-        for (tier, nbytes) in &reads.0 {
+        for (tier, nbytes, secs) in &reads.0 {
             let t = self.mv.tier(tier)?;
-            path_time.add(&t.path, nbytes / self.mv.tier_bw(t));
+            path_time.add(&t.path, *secs);
             path_bytes.add(&t.path, *nbytes);
         }
         let (mut best, mut label) = (0.0, "none".to_owned());
@@ -593,7 +669,7 @@ impl<'a> CostModel<'a> {
         let load = Self::slow_rank(state, plan);
         #[allow(clippy::cast_precision_loss)]
         let prefill = load.tokens > load.contexts.len() as f64 * f64::from(1 + state.spec_k);
-        let mut reads = self.dense_and_kv_reads(layer, plan, state, &load.contexts, prefill);
+        let mut reads = self.dense_and_kv_reads(layer, plan, state, &load.contexts, prefill)?;
         let (mut t_cold, mut cold) = (0.0, false);
         if layer.moe.is_some() {
             (t_cold, cold) = self.expert_reads(layer, plan, state, load.ep_tokens, &mut reads)?;
@@ -820,7 +896,7 @@ impl<'a> CostModel<'a> {
             if self.mv.m.cost_kind == CostKind::InMemoryCompute && tier == self.mv.first_tier() {
                 continue;
             }
-            t_read += b * f / self.mv.tier_bw(self.mv.tier(tier)?);
+            t_read += b * f * self.weight_read_s_per_byte(self.mv.tier(tier)?, plan.weight_format);
         }
         let (toks, _) = Self::tokens(state, plan);
         let max_tok = toks.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -927,7 +1003,8 @@ impl<'a> CostModel<'a> {
         let lora_read = Self::lora_read_bytes(layer, plan, requests);
         let lora_stored = Self::lora_stored_bytes(layer, plan);
         Ok(LayerTerms {
-            read: [dense + lora_read, e_read, kv_read],
+            read: [dense, e_read, kv_read],
+            lora_read,
             stored: [dense + lora_stored, e_stored, kv_stored],
             t_comp,
             t_const,
@@ -1185,8 +1262,10 @@ impl<'a> CostModel<'a> {
 /// Placement-independent terms of one layer; classes are `[weights, expert, kv]`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LayerTerms {
-    /// Bytes read per step, per class.
+    /// Bytes read per step, per class (`[dense_weights, expert, kv]`).
     pub read: [f64; 3],
+    /// LoRA adapter bytes read per step (BF16, placed with dense weights).
+    pub lora_read: f64,
     /// Bytes stored per device, per class.
     pub stored: [f64; 3],
     /// Compute time, seconds.
@@ -1220,4 +1299,59 @@ fn allreduce(nbytes: f64, n: u32, alpha: f64, beta: f64) -> f64 {
     let ring = 2.0 * (nf - 1.0) * alpha + 2.0 * (nf - 1.0) / nf * nbytes / beta;
     let one_shot = alpha + (nf - 1.0) * nbytes / beta;
     ring.min(one_shot)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::model::ModelSpec;
+
+    fn load_cm(machine_name: &str) -> (Inventory, Machine) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let spec = ModelSpec::from_hf_config_path(root.join("models/llama-3.1-8b/config.json"))
+            .expect("model");
+        let inv = Inventory::from_spec(&spec);
+        let machine = Machine::load(root.join(format!("machines/{machine_name}.yaml")))
+            .expect("machine")
+            .machine;
+        (inv, machine)
+    }
+
+    #[test]
+    fn subbyte_read_cost_distinguishes_native_fp4_sw_dequant_and_imc() {
+        let (inv, b200_m) = load_cm("b200x8-nvlink");
+        let (_, h100_m) = load_cm("h100x8-nvlink");
+        let (_, h200_m) = load_cm("h200x8-nvlink");
+        let (_, corsair_m) = load_cm("corsair-2card-bridged");
+
+        let b200 = CostModel::new(&inv, &b200_m, Calib::default());
+        let h100 = CostModel::new(&inv, &h100_m, Calib::default());
+        let h200 = CostModel::new(&inv, &h200_m, Calib::default());
+        let corsair = CostModel::new(&inv, &corsair_m, Calib::default());
+
+        // Native FP4 (B200): sub-byte memory efficiency only (0.75 of FP8 BW).
+        let b200_t = b200.mv.tier("hbm").unwrap();
+        let b200_fp8 = b200.weight_read_s_per_byte(b200_t, NumFormat::Fp8);
+        let b200_nvfp4 = b200.weight_read_s_per_byte(b200_t, NumFormat::Nvfp4);
+        assert!((b200_nvfp4 - b200_fp8 / SUBBYTE_BW_EFF).abs() / b200_nvfp4 < 1e-12);
+
+        // Non-FP4 GPUs (H100, H200): additional software dequantisation on SIMT/VALU pipes.
+        // H200 has the same BF16 peak as H100 with 1.43x HBM bandwidth, so its 4-bit/FP8
+        // achieved bandwidth ratio is strictly smaller.
+        let h100_t = h100.mv.tier("hbm").unwrap();
+        let h200_t = h200.mv.tier("hbm").unwrap();
+        let r_h100 = h100.weight_read_s_per_byte(h100_t, NumFormat::Fp8)
+            / h100.weight_read_s_per_byte(h100_t, NumFormat::Mxfp4);
+        let r_h200 = h200.weight_read_s_per_byte(h200_t, NumFormat::Fp8)
+            / h200.weight_read_s_per_byte(h200_t, NumFormat::Mxfp4);
+        assert!(r_h200 > 0.0 && r_h200 < r_h100 && r_h100 < SUBBYTE_BW_EFF);
+
+        // In-memory-compute (Corsair): unchanged (1 / tier_bw).
+        let corsair_t = corsair.mv.tier("lpddr").unwrap();
+        let corsair_mx4 = corsair.weight_read_s_per_byte(corsair_t, NumFormat::Mxint4);
+        let expected = 1.0 / corsair.mv.tier_bw(corsair_t);
+        assert!((corsair_mx4 - expected).abs() / expected < 1e-12);
+    }
 }

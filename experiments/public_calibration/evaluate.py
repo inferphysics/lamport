@@ -188,13 +188,15 @@ def evaluate(name: str, fit_pts: list[public.Point], ext: list[public.Point]) ->
     final = {} if f2 is None else {"prefill": _fixed(f2)["prefill"]}
     fsp = public.space(base, PARAMS, final)
     fpr = public.Predictor(ROOT, base, fsp)
+    unc_sp = public.space(base, ())
+    unc = public.Predictor(ROOT, base, unc_sp)
     ext_pts, ext_dropped = _usable([p for p in ext if p.machine == name and _decode(p)], pr, sp)
     by_source: dict[str, dict[str, Any]] = {}
     for p in ext_pts:
         key = p.source.url
         d = by_source.setdefault(key, {"cal": [], "uncal": []})
         d["cal"].append(fpr.predict(p, _x(f)) / p.value - 1)
-        d["uncal"].append(pr.predict(p, sp.start) / p.value - 1)
+        d["uncal"].append(unc.predict(p, unc_sp.start) / p.value - 1)
     return {
         "machine": name,
         "engine": ENGINE,

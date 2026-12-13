@@ -12,7 +12,7 @@ import pytest
 from lamport import _core
 from lamport.reference import layers
 from lamport.reference import machine as ref_machine
-from lamport.reference.costmodel import CostModel, Plan, State
+from lamport.reference.costmodel import SUBBYTE_BW_EFF, CostModel, Plan, State
 
 ROOT = Path(__file__).resolve().parents[2]
 MODELS = [
@@ -356,3 +356,86 @@ def test_vision_encoder_parity(images: float, machine: str) -> None:
     assert isinstance(ref, dict) and isinstance(rust, dict), (ref, rust)
     _close(rust, ref, "step")
     assert (ref["t_encoder"] > 0) == (images > 0)
+
+
+@pytest.mark.parametrize(
+    ("model", "machine", "plan"),
+    [
+        ("llama-3.1-70b", "b200x8-nvlink", {"tp": 1, "weight_format": "nvfp4"}),
+        ("llama-3.1-70b", "mi355x8-xgmi", {"tp": 2, "weight_format": "mxfp4"}),
+        (
+            "gpt-oss-120b",
+            "h100x8-nvlink",
+            {"tp": 2, "weight_format": "bf16", "expert_format": "mxfp4"},
+        ),
+        (
+            "gpt-oss-120b",
+            "h200x8-nvlink",
+            {
+                "tp": 4,
+                "dp": 2,
+                "expert_parallel": True,
+                "weight_format": "bf16",
+                "expert_format": "mxfp4",
+            },
+        ),
+        (
+            "gpt-oss-120b",
+            "mi300x8-xgmi",
+            {"tp": 2, "weight_format": "bf16", "expert_format": "mxfp4"},
+        ),
+        (
+            "gpt-oss-120b",
+            "b200x8-nvlink",
+            {"tp": 1, "weight_format": "bf16", "expert_format": "mxfp4"},
+        ),
+        (
+            "llama-3.1-70b",
+            "h100-host",
+            {"tp": 1, "weight_format": "nvfp4", "lora": {"adapters": 8, "rank": 32}},
+        ),
+    ],
+)
+def test_subbyte_weight_read_parity(model: str, machine: str, plan: dict[str, Any]) -> None:
+    """Sub-byte (< 8-bit) weight reads match between Rust and NumPy reference on native-FP4
+    and software-dequantised GPUs, including MoE expert_format and BF16 LoRA."""
+    cfg = json.loads((ROOT / "models" / model / "config.json").read_text(encoding="utf-8"))
+    c = {"model": model, "machine": machine, "cfg": cfg, "hal": False, "plan": plan,
+         "state": {"contexts": [2048.0] * 8}}  # fmt: skip
+    ref, rust = _reference(c), _rust(c)
+    assert isinstance(ref, dict) and isinstance(rust, dict), (ref, rust)
+    _close(rust, ref, f"{model} {machine} {plan}")
+
+
+def test_subbyte_weight_read_physics() -> None:
+    """Sub-byte weights on layerwise GPUs pay block-scaled memory efficiency, plus SIMT/VALU
+    software dequantisation when native 4-bit compute is absent; IMC/dataflow are unchanged."""
+    cfg = json.loads((ROOT / "models" / "llama-3.1-8b" / "config.json").read_text(encoding="utf-8"))
+    mdl = layers.from_config("llama-3.1-8b", cfg)
+
+    def cm_for(name: str) -> CostModel:
+        return CostModel(mdl, ref_machine.load(ROOT / "machines" / f"{name}.yaml"))
+
+    b200, h100, h200 = cm_for("b200x8-nvlink"), cm_for("h100x8-nvlink"), cm_for("h200x8-nvlink")
+    corsair = cm_for("corsair-2card-bridged")
+
+    # Native FP4 GPU (B200): sub-byte memory efficiency only (0.75 of FP8 bandwidth).
+    fp8_b200 = b200.weight_read_s_per_byte("hbm", "fp8")
+    nvfp4_b200 = b200.weight_read_s_per_byte("hbm", "nvfp4")
+    assert nvfp4_b200 == pytest.approx(fp8_b200 / SUBBYTE_BW_EFF)
+
+    # Non-FP4 GPUs (H100, H200): additional software dequantisation on SIMT/VALU pipes.
+    # H200 shares H100's BF16 compute die with 1.43x higher HBM bandwidth, so its 4-bit share
+    # of HBM bandwidth is strictly lower than H100's.
+    ratio_h100 = h100.weight_read_s_per_byte("hbm", "fp8") / h100.weight_read_s_per_byte(
+        "hbm", "mxfp4"
+    )
+    ratio_h200 = h200.weight_read_s_per_byte("hbm", "fp8") / h200.weight_read_s_per_byte(
+        "hbm", "mxfp4"
+    )
+    assert 0.0 < ratio_h200 < ratio_h100 < SUBBYTE_BW_EFF
+
+    # In-memory-compute machine (Corsair): no GPU layerwise sub-byte penalty.
+    assert corsair.weight_read_s_per_byte("lpddr", "mxint4") == pytest.approx(
+        1.0 / corsair.mv.tier_bw("lpddr")
+    )

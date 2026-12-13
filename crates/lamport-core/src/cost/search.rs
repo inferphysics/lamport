@@ -624,7 +624,7 @@ impl CostModel<'_> {
             + if self.mv.weights_bound() {
                 0.0
             } else {
-                lt.read[0] + lt.read[1]
+                lt.read[0] + lt.lora_read + lt.read[1]
             };
         Ok(lt.t_comp.max(read / self.all_paths_bw()) + lt.t_const)
     }

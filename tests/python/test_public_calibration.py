@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import yaml
-from lamport import _core, machine, public
+from lamport import _core, bench, machine, public, serve
 from lamport.cli import main
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -303,3 +303,92 @@ def test_describe_reports_ttft() -> None:
             assert "prefill" in doc["efficiency"]
         else:
             assert "TTFT: prefill left at the model's default" in text
+
+
+def test_qwen3_2xh100_guide_commands(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    """Commands and figures in docs/qwen3-2xh100-guide.md stay reproducible."""
+    assert (ROOT / "docs" / "qwen3-2xh100-guide.md").is_file()
+    out_plan = tmp_path / "qwen3-2xh100.json"
+    rc = main(
+        [
+            "plan",
+            "--model",
+            str(ROOT / "models" / "qwen3-30b-a3b"),
+            "--machine",
+            str(ROOT / "machines" / f"{H100}.yaml"),
+            "--devices",
+            "2",
+            "--workload",
+            str(ROOT / "workloads" / "azure-conv-2023.yaml"),
+            "--tpot-target-ms",
+            "20",
+            "--max-model-len",
+            "32768",
+            "--usd-per-device-hour",
+            "2.5",
+            "--calibration",
+            "public",
+            "--engine",
+            "vllm",
+            "-o",
+            str(out_plan),
+        ]
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "5% on held-out benchmark runs, 10% on a held-out model" in out
+    assert "split: tp=2 dp=1 pp=1 ep=False groups=1" in out
+    assert "16.721 ms/token" in out
+    assert "tp=1 dp=2 pp=1 ep=True groups=1: 1.039x" in out
+    launch_path = tmp_path / "qwen3-2xh100.vllm.json"
+    launch = serve.load(launch_path)
+    assert launch["realisable"] is True
+    assert launch["args"] == [
+        "--tensor-parallel-size",
+        "2",
+        "--max-num-seqs",
+        "64",
+        "--max-model-len",
+        "32768",
+        "--dtype",
+        "bfloat16",
+        "--kv-cache-dtype",
+        "bfloat16",
+    ]
+    assert main(["serve", str(launch_path), "--model", "Qwen/Qwen3-30B-A3B", "--dry-run"]) == 0
+    dry = capsys.readouterr().out.strip()
+    assert dry == (
+        "CUDA_VISIBLE_DEVICES=0,1 vllm serve Qwen/Qwen3-30B-A3B "
+        "--tensor-parallel-size 2 --max-num-seqs 64 --max-model-len 32768 "
+        "--dtype bfloat16 --kv-cache-dtype bfloat16 --port 8000"
+    )
+    base = bench.baseline_launch(launch)
+    assert base["args"] == [
+        "--tensor-parallel-size",
+        "2",
+        "--max-model-len",
+        "32768",
+        "--dtype",
+        "bfloat16",
+        "--kv-cache-dtype",
+        "bfloat16",
+    ]
+    tied_ep = {
+        **launch,
+        "args": [
+            "--tensor-parallel-size",
+            "1",
+            "--data-parallel-size",
+            "2",
+            "--enable-expert-parallel",
+            "--max-num-seqs",
+            "32",
+            "--max-model-len",
+            "32768",
+            "--dtype",
+            "bfloat16",
+            "--kv-cache-dtype",
+            "bfloat16",
+        ],
+    }
+    serve.validate(tied_ep)

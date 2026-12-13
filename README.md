@@ -178,6 +178,7 @@ flowchart LR
 
 | | |
 |---|---|
+| [Worked guide: Qwen3-30B-A3B on 2× H100](docs/qwen3-2xh100-guide.md) | Plan with `--calibration public`, read the accuracy statement, launch with vLLM, and check it with `lamport bench ab` |
 | [Accuracy](docs/accuracy.md) | What is exact, what isn't calibrated yet, and what we claim |
 | [Vendor guide](docs/vendor-guide.md) · [Pilots](docs/pilot.md) | Machine files, sizing, calibration and HAL for accelerator vendors, keeping data private; what a pilot engagement covers |
 | [Architecture](docs/architecture.md) | Components, data flow, interfaces |

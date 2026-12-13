@@ -173,6 +173,23 @@ pub enum TierKind {
     RemoteStore,
 }
 
+impl TierKind {
+    /// Serialised `snake_case` name of this tier kind.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sram => "sram",
+            Self::Hbm => "hbm",
+            Self::Gddr => "gddr",
+            Self::Lpddr => "lpddr",
+            Self::Ddr => "ddr",
+            Self::StackedDram => "stacked_dram",
+            Self::Host => "host",
+            Self::Nvme => "nvme",
+            Self::RemoteStore => "remote_store",
+        }
+    }
+}
+
 /// What a tier may hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

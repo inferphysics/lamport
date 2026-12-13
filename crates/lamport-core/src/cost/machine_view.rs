@@ -11,24 +11,85 @@ use super::CostError;
 pub struct MachineView<'m> {
     /// The machine.
     pub m: &'m Machine,
-    paths: HashMap<&'m str, &'m AccessPath>,
-    tiers: HashMap<&'m str, &'m Tier>,
-    nodes: HashMap<&'m str, &'m SharedNode>,
+    paths: HashMap<&'m str, usize>,
+    tiers: HashMap<&'m str, usize>,
+    nodes: HashMap<&'m str, usize>,
+    /// Path index of each tier (in `m.device.tiers` order).
+    pub(crate) tier_path: Vec<usize>,
+    /// Effective read bandwidth (bytes/s) of each tier.
+    pub(crate) tier_bw_vec: Vec<f64>,
+    /// Latency (seconds) of each access path.
+    pub(crate) path_latency: Vec<f64>,
+    /// Shared node indices traversed by each access path.
+    pub(crate) path_nodes: Vec<Vec<usize>>,
+    /// Sum of read bandwidths over all paths (bytes/s).
+    pub(crate) all_paths_bw: f64,
+    /// True for in-memory-compute machines whose resident weights have no read cost.
+    weights_bound: bool,
 }
 
 impl<'m> MachineView<'m> {
     /// Index a machine.
     pub fn new(m: &'m Machine) -> Self {
+        let paths: HashMap<&'m str, usize> = m
+            .device
+            .paths
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.id.as_str(), i))
+            .collect();
+        let tiers: HashMap<&'m str, usize> = m
+            .device
+            .tiers
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.name.as_str(), i))
+            .collect();
+        let nodes: HashMap<&'m str, usize> = m
+            .shared_nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.id.as_str(), i))
+            .collect();
+        let mut tier_path = Vec::with_capacity(m.device.tiers.len());
+        let mut tier_bw_vec = Vec::with_capacity(m.device.tiers.len());
+        for t in &m.device.tiers {
+            let pi = paths[t.path.as_str()];
+            tier_path.push(pi);
+            let p_bw = m.device.paths[pi].read_bytes_per_s.get();
+            tier_bw_vec.push(t.read_bytes_per_s.map_or(p_bw, |cap| p_bw.min(cap.get())));
+        }
+        let path_latency = m
+            .device
+            .paths
+            .iter()
+            .map(|p| p.latency_ns.get() * 1e-9)
+            .collect();
+        let path_nodes = m
+            .device
+            .paths
+            .iter()
+            .map(|p| p.via.iter().map(|id| nodes[id.as_str()]).collect())
+            .collect();
+        let all_paths_bw = m
+            .device
+            .paths
+            .iter()
+            .map(|p| p.read_bytes_per_s.get())
+            .sum();
+        let weights_bound =
+            m.cost_kind == CostKind::InMemoryCompute && m.device.weights_bound_to_compute;
         Self {
             m,
-            paths: m.device.paths.iter().map(|p| (p.id.as_str(), p)).collect(),
-            tiers: m
-                .device
-                .tiers
-                .iter()
-                .map(|t| (t.name.as_str(), t))
-                .collect(),
-            nodes: m.shared_nodes.iter().map(|n| (n.id.as_str(), n)).collect(),
+            paths,
+            tiers,
+            nodes,
+            tier_path,
+            tier_bw_vec,
+            path_latency,
+            path_nodes,
+            all_paths_bw,
+            weights_bound,
         }
     }
 
@@ -42,25 +103,55 @@ impl<'m> MachineView<'m> {
         self.m.device.tiers[0].name.as_str()
     }
 
-    /// A tier by name.
+    /// Index of a tier by name. Linear scan for small tier counts avoids hashing.
     ///
     /// # Errors
     /// If no tier has that name.
-    pub fn tier(&self, name: &str) -> Result<&'m Tier, CostError> {
+    pub(crate) fn tier_index(&self, name: &str) -> Result<usize, CostError> {
+        let tiers = &self.m.device.tiers;
+        if tiers.len() <= 8 {
+            for (i, t) in tiers.iter().enumerate() {
+                if t.name == name {
+                    return Ok(i);
+                }
+            }
+            return Err(CostError::Plan(format!("unknown tier {name:?}")));
+        }
         self.tiers
             .get(name)
             .copied()
             .ok_or_else(|| CostError::Plan(format!("unknown tier {name:?}")))
     }
 
+    /// A tier by name.
+    ///
+    /// # Errors
+    /// If no tier has that name.
+    pub fn tier(&self, name: &str) -> Result<&'m Tier, CostError> {
+        let i = self.tier_index(name)?;
+        Ok(&self.m.device.tiers[i])
+    }
+
     /// A path by id (validated machines always resolve).
     pub fn path(&self, id: &str) -> &'m AccessPath {
-        self.paths[id]
+        let paths = &self.m.device.paths;
+        if paths.len() <= 8
+            && let Some(p) = paths.iter().find(|p| p.id == id)
+        {
+            return p;
+        }
+        &paths[self.paths[id]]
     }
 
     /// A shared node by id.
     pub fn node(&self, id: &str) -> &'m SharedNode {
-        self.nodes[id]
+        let nodes = &self.m.shared_nodes;
+        if nodes.len() <= 8
+            && let Some(n) = nodes.iter().find(|n| n.id == id)
+        {
+            return n;
+        }
+        &nodes[self.nodes[id]]
     }
 
     /// Effective read bandwidth of a tier.
@@ -95,7 +186,7 @@ impl<'m> MachineView<'m> {
 
     /// True for in-memory-compute machines whose resident weights have no read cost.
     pub fn weights_bound(&self) -> bool {
-        self.m.cost_kind == CostKind::InMemoryCompute && self.m.device.weights_bound_to_compute
+        self.weights_bound
     }
 
     /// `(α seconds, β bytes/s)` for a group of `n` consecutive devices, innermost first. On a

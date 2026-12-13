@@ -114,3 +114,79 @@ pub fn busiest(groups: &DeviceExperts, p: &[f64]) -> f64 {
         .map(|g| g.iter().map(|&(e, s)| p[e] * s).sum::<f64>())
         .fold(f64::NEG_INFINITY, f64::max)
 }
+
+/// Expert load on the busiest device for contiguous placement without allocating `DeviceExperts`.
+pub(crate) fn busiest_contiguous(p: &[f64], ep: usize) -> f64 {
+    let experts = p.len();
+    let (base, rem) = (experts / ep, experts % ep);
+    let mut best = f64::NEG_INFINITY;
+    let mut start = 0;
+    for d in 0..ep {
+        let n = base + usize::from(d < rem);
+        let sum: f64 = p[start..start + n].iter().sum();
+        best = best.max(sum);
+        start += n;
+    }
+    best
+}
+
+/// Expected slowest-device expert read bytes for contiguous placement (`redundant_experts == 0`,
+/// no per-expert tier mask) without allocating `DeviceExperts`.
+pub(crate) fn contiguous_expected_max(
+    p: &[f64],
+    ep: usize,
+    tokens: f64,
+    rho: f64,
+    per_expert: f64,
+) -> f64 {
+    let experts = p.len();
+    let (base, rem) = (experts / ep, experts % ep);
+    let mut mu = Vec::with_capacity(ep);
+    let mut var = Vec::with_capacity(ep);
+    let mut start = 0;
+    let per2 = per_expert * per_expert;
+    for d in 0..ep {
+        let n = base + usize::from(d < rem);
+        let (mut m, mut v) = (0.0, 0.0);
+        for &pe in &p[start..start + n] {
+            let t = touched_probability(pe, tokens, rho);
+            m += t;
+            v += t * (1.0 - t);
+        }
+        mu.push(m * per_expert);
+        var.push(v * per2);
+        start += n;
+    }
+    super::stats::expected_max_normal(&mu, &var)
+}
+
+/// Expected slowest-device expert read bytes for uniform popularity and contiguous placement
+/// (`expert_popularity == None`, `redundant_experts == 0`, no per-expert tier mask). O(1) setup!
+#[allow(clippy::cast_precision_loss)]
+pub(crate) fn uniform_contiguous_expected_max(
+    experts: usize,
+    top_k: u32,
+    ep: usize,
+    tokens: f64,
+    rho: f64,
+    per_expert: f64,
+) -> f64 {
+    let p_e = f64::from(top_k) / experts as f64;
+    let t = touched_probability(p_e, tokens, rho);
+    let one_m = t * (1.0 - t);
+    let per2 = per_expert * per_expert;
+    let (base, rem) = (experts / ep, experts % ep);
+    let mut buckets = [(0.0, 0.0, 0usize); 2];
+    let mut len = 0;
+    if rem > 0 {
+        let n = (base + 1) as f64;
+        buckets[len] = (n * t * per_expert, n * one_m * per2, rem);
+        len += 1;
+    }
+    if ep > rem {
+        let n = base as f64;
+        buckets[len] = (n * t * per_expert, n * one_m * per2, ep - rem);
+        len += 1;
+    }
+    super::stats::expected_max_normal_grouped(&buckets[..len])
+}

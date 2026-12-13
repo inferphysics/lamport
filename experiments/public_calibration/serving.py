@@ -24,6 +24,7 @@ import argparse
 import json
 import random
 import sys
+import zlib
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -44,6 +45,12 @@ def _nominal(x: int) -> int:
     return round(x / 0.9)
 
 
+def run_seed(run_id: str) -> int:
+    """The replay's seed for a run: a stable hash of its id. Python's ``hash()`` is randomised per
+    process (``PYTHONHASHSEED``), which made every replay draw different lengths."""
+    return zlib.crc32(run_id.encode("utf-8")) & 0xFFFF
+
+
 def requests(isl: int, osl: int, n: int, seed: int) -> list[sim.Req]:
     """``n`` requests with lengths uniform in [0.8L, L] (``--random-range-ratio 0.8``)."""
     rng = random.Random(seed)
@@ -60,7 +67,7 @@ def replay(p: public.Point, calibration: Path | None) -> dict[str, float]:
     tier = public.space(machine.load(ROOT / "machines" / f"{p.machine}.yaml").data, ()).tier
     inst = sim.Instance("colocated", public._plan(p, tier), p.concurrency, BUDGET)
     c = p.concurrency
-    reqs = requests(p.isl, p.osl, 12 * c, seed=hash(p.id) & 0xFFFF)
+    reqs = requests(p.isl, p.osl, 12 * c, seed=run_seed(p.id))
     r = sim.simulate(sim.cached(cm.step_time), [inst], reqs, concurrency=c,
                      measure=slice(2 * c, None))  # fmt: skip
     measured = reqs[2 * c :]

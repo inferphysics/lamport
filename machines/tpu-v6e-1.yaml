@@ -12,7 +12,7 @@
 # No dependent-access measurement is available. Leave latency_ns unset:
 # machine-v1 adds no startup term. This is a lower-bound model for transfer
 # time, not a claim of zero physical latency. Sustained traffic can be slower.
-# See tests/python/test_tpu_v6e.py for a burst vs sustained check.
+# See experiments/trillium/check.py for an end-to-end TPOT comparison.
 schema: machine-v1
 name: tpu-v6e-1
 description: "Google Cloud TPU v6e-1 (Trillium), ct6e-standard-1t, one chip with resident weights and KV"

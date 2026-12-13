@@ -1,20 +1,13 @@
-"""Single-chip Trillium. Check the usable capacity and the streaming roofline.
+"""Trillium slice, collective and usable HBM checks.
 
-Google Cloud TPU v6e specifications and HBM reservation note:
 https://docs.cloud.google.com/tpu/docs/v6e
-
-Independent JAX measurements (v6e-1, batch 16, 48 device steps per phase):
-https://github.com/vllm-project/tpu-inference/issues/3887
-The benchmark streams the Qwen3-4B projection matrices and output head.
-It omits attention and KV reads, so this comparison is specific to the
-projection workload. The idle interval is outside the timed device step.
+See experiments/trillium/check.py for comparisons with end-to-end generation.
 """
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
-from statistics import median
 from typing import Any
 
 import pytest
@@ -22,6 +15,7 @@ from lamport import _core, machine
 
 ROOT = Path(__file__).resolve().parents[2]
 TRILLIUM = ROOT / "machines" / "tpu-v6e-1.yaml"
+FULL_HOST = ROOT / "machines" / "tpu-v6e-8.yaml"
 GIB = 1 << 30
 
 
@@ -41,64 +35,48 @@ def test_slice_and_peak() -> None:
     assert 256 * bf16 == pytest.approx(234.9e15, rel=0.001)
 
 
-def test_trillium_hbm_streaming_limit() -> None:
-    # Reconstruct the benchmark's weight-byte convention from the shapes:
-    # github.com/heavyball-research/tpu-inference, 1846ae8d25b1202e8731f0a00f6c3c4d0999440f,
-    # scripts/benchmarking/kernels/hbm_sustained_bandwidth.py, lines 55-57 and 260-274.
-    layers, batch, hidden, intermediate, vocab = 36, 16, 2560, 9728, 151936
-    qkv, out = (32 + 2 * 8) * 128, 32 * 128
-    params = hidden * (layers * (qkv + out + 3 * intermediate) + vocab)
-    weight_bytes = 2 * params
-    assert weight_bytes == 8_044_544_000
-
-    device = machine.load(TRILLIUM).data["device"]
-    compute = device["compute"]
-    flops = compute["peak_flops_per_s"]["bf16"] * compute["efficiency"]["decode"]
-    gemm = 2 * batch * params / flops
-    stream = weight_bytes / device["paths"][0]["read_bytes_per_s"]
-    assert gemm < stream
-    assert stream == pytest.approx(0.0049112, rel=0.0001)
-    # Mean effective device bandwidth at 3 ms idle, 1 ms, and back to back.
-    burst, partial, busy = (weight_bytes / bw for bw in (1.61e12, 1.40e12, 1.18e12))
-    assert stream <= burst < partial < busy
-    assert stream == pytest.approx(burst, rel=0.05)
-    # The uncalibrated roofline misses the busy measurement by about 28%.
-    assert (busy - stream) / busy > 0.20
+def test_full_host() -> None:
+    report = machine.check(FULL_HOST)
+    assert report.ok, [str(i) for i in report.issues]
+    assert report.unsourced == 0
+    assert report.weakest_confidence == "assumed"
+    data = report.machine.data
+    assert data["device_count"] == data["topology"][0]["devices"] == 8
+    assert data["device"] == machine.load(TRILLIUM).data["device"]
+    assert data["vendor_totals"]["tiers"]["hbm"]["capacity_bytes"] == 250 * GIB
 
 
-def test_bf16_projection_ordering() -> None:
-    """Check the chip peaks against arXiv:2612.08656v1, Eq. 4 and Table 2.
+def _decode(model: str, tp: int) -> dict[str, Any]:
+    config = ROOT / "models" / model / "config.json"
+    plan = {
+        "tp": tp,
+        "weight_format": "bf16",
+        "kv_format": "bf16",
+        "act_format": "bf16",
+        "default_placement": {"hbm": 1.0},
+        "placement": {"kv": {"hbm": 1.0}},
+    }
+    cm = _core.CostModel(str(config), str(FULL_HOST))
+    result: dict[str, Any] = json.loads(cm.step(json.dumps(plan), '{"contexts": [4096]}'))
+    return result
 
-    https://arxiv.org/html/2612.08656v1
-    One unsharded chip on a v6e-4 slice. Median microseconds per independent
-    projection. The two-stage block writes and rereads the intermediate.
-    This uses the paper's peak roofline, without Lamport's default efficiencies.
-    """
-    device = machine.load(TRILLIUM).data["device"]
-    peak = device["compute"]["peak_flops_per_s"]["bf16"]
-    bw = device["paths"][0]["read_bytes_per_s"]
-    width, output, rank = 768, 4096, 512
-    tokens = [2048, 4096, 6144, 8192, 10240, 12288, 16384, 24576]
-    dense_us = [35.8, 50.2, 68.1, 82.9, 98.2, 115.1, 146.5, 212.9]
-    factored_us = [32.1, 52.6, 78.9, 98.3, 104.5, 123.2, 158.7, 230.5]
-    errors = []
-    misses = []
-    for m, dense, factored in zip(tokens, dense_us, factored_us, strict=True):
-        io = m * (width + output)
-        params = width * output
-        compressed = rank * (width + output)
-        dense_bound = max(2 * m * params / peak, 2 * (io + params) / bw)
-        two_stage = max(2 * m * compressed / peak, 2 * (io + compressed + 2 * m * rank) / bw)
-        assert dense_bound * 1e6 <= dense
-        assert two_stage * 1e6 <= factored
-        if (two_stage < dense_bound) != (factored < dense):
-            misses.append(m)
-        errors.append(abs((two_stage / dense_bound) / (factored / dense) - 1))
 
-    # The peak model gets the small case wrong. Its ratios are more useful
-    # than the absolute times, which are optimistic by about 30% at the median.
-    assert misses == [2048]
-    assert median(errors) < 0.05
+def test_large_model_needs_the_full_slice() -> None:
+    half = _decode("llama-3.1-70b", 4)
+    full = _decode("llama-3.1-70b", 8)
+    assert not half["feasible"] and full["feasible"]
+    assert half["capacity_used"]["hbm"] > half["capacity_limit"]["hbm"]
+    assert full["capacity_used"]["hbm"] < full["capacity_limit"]["hbm"]
+
+
+@pytest.mark.parametrize(("tp", "gb_s"), [(2, 100), (4, 200), (8, 200)])
+def test_ici_cost_reaches_the_layer(tp: int, gb_s: int) -> None:
+    # At B=1 the one-shot path wins for this 4096-element BF16 activation.
+    # A pair uses one link. Larger groups hit the two-link corner cap.
+    step = _decode("llama-3.1-8b", tp)
+    assert step["feasible"]
+    one_shot = 1e-6 + (tp - 1) * 4096 * 2 / (gb_s * 1e9)
+    assert step["layers"][0]["t_sync"] == pytest.approx(2 * one_shot, rel=1e-9)
 
 
 @pytest.mark.parametrize(

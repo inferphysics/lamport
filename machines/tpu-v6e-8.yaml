@@ -1,0 +1,74 @@
+# Trillium, one ct6e-standard-8t VM (2x4, eight chips). As in tpu-v6e-1,
+# model resident BF16 weights and KV only. HBM uses the streaming roofline:
+# no startup term, no sustained-bandwidth or random-access measurements.
+#
+# Google Cloud tables and the usable-HBM note, accessed 2026-12-13:
+# https://docs.cloud.google.com/tpu/docs/v6e
+# https://docs.cloud.google.com/compute/docs/tpus/tpu-machines
+#
+# The full 16x16 pod is a 2D torus. Only axes of length 16 wrap on v6e:
+# https://jax-ml.github.io/scaling-book/tpus/ (ICI and worked problem 5).
+# This 2x4 slice has four corners with two neighbors and four chips with
+# three. Peak ICI is 800 GB/s bidirectional per chip over four ports, or
+# 100 GB/s per port per direction. Use line rates as for HBM. The book's
+# usable payload estimate is lower (90 GB/s per link per direction).
+#
+# machine-v1 has no coordinates or torus routing. Approximate this slice
+# by a mesh with the corner injection cap, 2 x 100 GB/s, on every rank.
+# A pair gets 100 GB/s, TP4/TP8 get 200 GB/s. This is optimistic about
+# nonadjacent pairs, extra hops and contention, and ignores the third
+# port on interior ranks. Never use all four ports for a 2x4 corner.
+# Assume 1 us per hop, as in the book's v5e example. No v6e latency
+# measurement is implied. See experiments/trillium/check.py for TPOT.
+schema: machine-v1
+name: tpu-v6e-8
+description: "Google Cloud TPU v6e-8 (Trillium), single-host 2x4 slice, approximate ICI mesh"
+cost_kind: layerwise
+device_count: 8
+vendor_totals:
+  per: machine
+  tiers:
+    hbm: {capacity_bytes: 250GiB}
+  source:
+    ref: "Usable total derived from the Compute Engine ct6e-standard-8t row (256 GiB physical) minus 8 x (32 - 31.25) GiB per the Cloud TPU v6e reservation note."
+    confidence: vendor_doc
+device:
+  paths:
+    - id: hbm
+      read_bytes_per_s: 1638GB/s
+      source:
+        ref: "Google Cloud TPU v6e, chip specifications, HBM bandwidth per chip (decimal GB/s). Streaming roofline only."
+        confidence: vendor_doc
+  tiers:
+    - name: hbm
+      kind: hbm
+      path: hbm
+      capacity_bytes: 31.25GiB
+      kv_formats: [bf16]
+      uses: [weights, kv, scratch]
+      source:
+        ref: "Google Cloud TPU v6e, note after the specifications table. User-allocatable HBM per chip after system and libtpu reservations."
+        confidence: vendor_doc
+  compute:
+    peak_flops_per_s:
+      bf16: 918e12
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+    source:
+      ref: "Google Cloud TPU v6e, BF16 peak per chip. All three efficiencies are uncalibrated starting values as in gaudi3x8-roce.yaml. Treat the group as assumed."
+      confidence: assumed
+topology:
+  - level: ici
+    devices: 8
+    bytes_per_s: 200GB/s
+    link_bytes_per_s: 100GB/s
+    hop_ns: 1000
+    shared: false
+    source:
+      ref: "Google Cloud TPU v6e ICI specifications and 2x4 configuration. Assume a uniform corner cap and a 1 us startup as explained above."
+      confidence: assumed
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+source:
+  ref: "Google Cloud TPU v6e (Trillium), single-VM ct6e-standard-8t configuration, https://docs.cloud.google.com/tpu/docs/v6e"
+  confidence: vendor_doc

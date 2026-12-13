@@ -22,7 +22,7 @@ Merged entries only, scored by a maintainer's re-run on `main`. A place isn't a 
 
 | Challenge | Who | Score | Notes | PR | Merged |
 |---|---|---|---|---|---|
-| 3 TTFT under load | @muziyongshixin | 25.5% (baseline 29.0%) | Throughput 13.1% (guard ≤ 14.3%), 186 runs. Block-scaled formats now use their native compute peak and attention runs at the activation format's peak. Provisional until final held-out scoring. | [#64](https://github.com/inferphysics/lamport/pull/64) | 13 Dec |
+| 3 TTFT under load | @muziyongshixin | 22.2% (baseline 29.0%) | Throughput 12.1% (guard ≤ 14.3%), 186 runs, re-scored after the calibration refit in [#73](https://github.com/inferphysics/lamport/pull/73). Block-scaled formats now use their native compute peak and attention runs at the activation format's peak. Provisional until final held-out scoring. | [#64](https://github.com/inferphysics/lamport/pull/64) | 13 Dec |
 | 5 New hardware | @muziyongshixin | 67% sourced | `gaudi3x8-roce`: Intel Gaudi 3, 8 cards on a RoCE mesh, with Intel FP8 throughput trust checks. | [#57](https://github.com/inferphysics/lamport/pull/57) | 13 Dec |
 | 6 New models | @muziyongshixin | pass | Qwen3.5 (`qwen3_5`, `qwen3_5_moe`), parameter counts exact against the published checkpoints. | [#58](https://github.com/inferphysics/lamport/pull/58) | 13 Dec |
 | 7 Grow the corpus | @muziyongshixin | SGLang shipped on 8× MI300X: 28% held-out run, 32% held-out model (uncalibrated 70%) | 106 sourced SGLang points (SGLang Cookbook at pinned commits, LMSYS blog) across B200, MI300X, A100 and H100. B200's SGLang fit is reproducible but not shipped (55% held-out model). | [#60](https://github.com/inferphysics/lamport/pull/60) | 13 Dec |

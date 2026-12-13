@@ -1,21 +1,4 @@
 {
-  "b200x8-nvlink.sglang": {
-    "external": [],
-    "held_out_model": 0.554498106206776,
-    "held_out_run": 0.18562117880609086,
-    "points": 31,
-    "sources": 5,
-    "ttft": {
-      "external": [],
-      "held_out_model": 0.7611414898133364,
-      "held_out_run": 0.4149084833733514,
-      "points": 23,
-      "prefill_shipped": false,
-      "serving_overhead_s": 0.12068617232342307,
-      "uncalibrated": 0.8791839412960815
-    },
-    "uncalibrated": 0.6443405102551084
-  },
   "b200x8-nvlink.vllm": {
     "external": [],
     "held_out_model": 0.29670182230069764,

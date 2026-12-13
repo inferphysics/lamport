@@ -124,23 +124,23 @@ Elsewhere, a wide interval means the corpus barely constrains that value, as wit
 
 ### SGLang
 
-Combining `inferencemax.yaml` (DeepSeek-R1) with `sglang.yaml` (SGLang Cookbook) provides multi-model SGLang fits on 8× B200 and 8× MI300X, written to `b200x8-nvlink.sglang.calib.yaml` and `mi300x8-xgmi.sglang.calib.yaml` (`results/public_calibration/summary_sglang.json`). Median absolute error of mean TPOT:
+Combining `inferencemax.yaml` (DeepSeek-R1) with `sglang.yaml` (SGLang Cookbook) provides multi-model SGLang fits on 8× MI300X and 8× B200 (`results/public_calibration/summary_sglang.json`). Only `mi300x8-xgmi.sglang.calib.yaml` is shipped; B200 stays reproducible from the corpus via `evaluate.py` and `lamport calibrate public`, but is not shipped as a public calibration because its 55% held-out-model error (against 64% uncalibrated) is too weak with only four non-DeepSeek points. Median absolute error of mean TPOT:
 
-| Machine | Points (sources) | Models | Uncalibrated (bias) | In sample | Held-out run | Held-out model (p90) |
-|---|---|---|---|---|---|---|
-| 8× B200 | 31 (5) | DeepSeek-R1, gpt-oss-120b, Qwen3-Next-80B-A3B | 64% (−64%) | 13% | **19%** | 55% (77%) |
-| 8× MI300X | 30 (5) | DeepSeek-R1/V3.1, Llama-4-Scout, Llama-4-Maverick | 70% (−70%) | 26% | **28%** | **32%** (78%) |
+| Machine | Points (sources) | Models | Uncalibrated (bias) | In sample | Held-out run | Held-out model (p90) | Shipped |
+|---|---|---|---|---|---|---|---|
+| 8× MI300X | 30 (5) | DeepSeek-R1/V3.1, Llama-4-Scout, Llama-4-Maverick | 70% (−70%) | 26% | **28%** | **32%** (78%) | yes |
+| 8× B200 | 31 (5) | DeepSeek-R1, gpt-oss-120b, Qwen3-Next-80B-A3B | 64% (−64%) | 13% | 19% | 55% (77%) | no |
 
 **Fitted values (SGLang):**
 
 | Machine | Bandwidth reached | Hop latency | Host time per step |
 |---|---|---|---|
-| B200 | 51% [30, 89] | 2.5 µs [0.1, 54] *(unidentified)* | 5.1 ms [3.2, 8.3] |
-| MI300X | 38% [24, 59] | 2.5 µs [0.1, 53] *(unidentified)* | 9.1 ms [2.2, 38] |
+| MI300X *(shipped)* | 38% [24, 59] | 2.5 µs [0.1, 53] *(unidentified)* | 9.1 ms [2.2, 38] |
+| B200 *(reproducible, not shipped)* | 51% [30, 89] | 2.5 µs [0.1, 54] *(unidentified)* | 5.1 ms [3.2, 8.3] |
 
-- On both machines, fitting to `sglang.yaml` alone (never seeing InferenceMAX) already cuts error on the held-out InferenceMAX SGLang runs from 64% to 23% on B200 (`n=18`) and from 66% to 25% on MI300X (`n=15`).
-- B200 held-out-model error is high (55%) because 27 of 31 points are DeepSeek-R1 (61 layers, driving `c0 ≈ 5.1 ms`), while gpt-oss-120b (2.3 ms at batch 1) and Qwen3-Next-80B-A3B (hybrid Gated DeltaNet SSM + MoE, 50.9 ms at concurrency 100) have only two ShareGPT points each; holding out DeepSeek-R1 leaves only those four points across two disparate architectures.
-- On stage-2 TTFT (concurrency ≤ 16), prefill efficiency did not beat the overhead-only baseline on both held-out tests for either B200 (`n=23`, held-out run 41% vs 48%, held-out model 76% vs 76%) or MI300X (`n=19`, held-out run 40% vs 37%, held-out model 54% vs 57%), so prefill stays at the model default.
+- On both machines, fitting to `sglang.yaml` alone (never seeing InferenceMAX) already cuts error on the held-out InferenceMAX SGLang runs from 66% to 25% on MI300X (`n=15`) and from 64% to 23% on B200 (`n=18`).
+- B200 is not shipped because 27 of 31 points are DeepSeek-R1 (61 layers, driving `c0 ≈ 5.1 ms`), while gpt-oss-120b (2.3 ms at batch 1) and Qwen3-Next-80B-A3B (hybrid Gated DeltaNet SSM + MoE, 50.9 ms at concurrency 100) have only two ShareGPT points each; holding out DeepSeek-R1 leaves only those four points across two disparate architectures, giving 55% held-out-model error.
+- On stage-2 TTFT (concurrency ≤ 16), prefill efficiency did not beat the overhead-only baseline on both held-out tests for either MI300X (`n=19`, held-out run 40% vs 37%, held-out model 54% vs 57%) or B200 (`n=23`, held-out run 41% vs 48%, held-out model 76% vs 76%), so prefill stays at the model default.
 
 ## Prefill, from TTFT
 
@@ -243,6 +243,6 @@ What this shows is a choice among configurations someone actually ran, on GPUs, 
 - **AMD and B200 transfer poorly across models.** gpt-oss's MXFP4 experts reach a lower share of bandwidth than FP8 dense layers, and 4-bit Llama at TP1 runs about 30% slower than one shared bandwidth parameter implies. One calibration across formats is therefore off by about ±15–35% on a model it hasn't seen. If your model and format are in the corpus, the in-sample and held-out-run rows apply. If not, the held-out-model row does.
 - **One node.** No disaggregated, multi-node, speculative or MTP points.
 - **Prefill is calibrated on B200, MI300X and MI355X only.** Elsewhere it stays at the model's default, which beat a fitted value on held-out data. TTFT predictions leave out the 25–39 ms per-request serving overhead that published TTFTs include.
-- **SGLang and TensorRT-LLM.** SGLang calibrations are shipped for 8× B200 and 8× MI300X (via `--engine sglang --calibration public` or `--calibration public:sglang`); H200, MI325X and MI355X still have only DeepSeek-R1 for SGLang, and A100 has only Llama-3.1-70B, so those machines lack a held-out-model test and aren't shipped yet. TensorRT-LLM calibrations aren't shipped yet either; fit any of them with `--engine`.
+- **SGLang and TensorRT-LLM.** SGLang is shipped for 8× MI300X only (via `--engine sglang --calibration public` or `--calibration public:sglang`). 8× B200 has multi-model SGLang points in the corpus (reproducible via `lamport calibrate public` and `evaluate.py`), but isn't shipped because its 55% held-out-model error (with only four non-DeepSeek points) is too weak. H200, MI325X and MI355X still have only DeepSeek-R1 for SGLang, and A100 has only Llama-3.1-70B, so those machines lack a held-out-model test and aren't shipped yet. TensorRT-LLM calibrations aren't shipped yet either; fit any of them with `--engine`.
 - **The NIM page's statistic is unlabelled.** It's read as a mean; at concurrency 1 mean and median agree.
 - **InferenceMAX licence.** The code repository is Apache-2.0, and no licence is stated for its result data. So the data is downloaded, not redistributed. The shipped calibration files hold only fitted parameters, and each fitted point keeps its run's URL.

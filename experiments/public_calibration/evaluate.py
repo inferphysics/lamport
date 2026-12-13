@@ -4,7 +4,8 @@ Usage: ``python experiments/public_calibration/evaluate.py``
 
 For each machine with vLLM points in the InferenceMAX corpus (and each machine with multi-model
 SGLang points across InferenceMAX and ``sglang.yaml``):
-1. fit PARAMS on every usable point and write ``calibrations/public/<machine>.<engine>.calib.yaml``;
+1. fit PARAMS on every usable point and write ``calibrations/public/<machine>.<engine>.calib.yaml``
+   for shipped configurations (``SGLANG_SHIPPED`` gates SGLang shipping; others stay reproducible);
 2. leave-one-source-out (each benchmark run predicted by a fit to the others);
 3. leave-one-model-out (each model predicted by a fit to the other models: the honest test for
    a deployment of a model nobody has measured);
@@ -39,6 +40,9 @@ MACHINES = (
     "mi300x8-xgmi", "mi325x8-xgmi", "mi355x8-xgmi",
 )  # fmt: skip
 SGLANG_MACHINES = ("b200x8-nvlink", "mi300x8-xgmi")
+# B200 stays reproducible in summary_sglang.json and via `lamport calibrate public`, but isn't
+# shipped yet: 55% held-out-model error (with only four non-DeepSeek points) is too weak.
+SGLANG_SHIPPED = frozenset({"mi300x8-xgmi"})
 ENGINE = "vllm"
 
 
@@ -170,15 +174,22 @@ def _stage2(
 
 
 def evaluate(
-    name: str, fit_pts: list[public.Point], ext: list[public.Point], engine: str = ENGINE
+    name: str,
+    fit_pts: list[public.Point],
+    ext: list[public.Point],
+    engine: str = ENGINE,
+    ship: bool = True,
 ) -> dict[str, Any]:
     base, sp, pr = _predictor(name)
     mine = [p for p in fit_pts if p.machine == name and p.engine == engine]
     pts, dropped = _usable([p for p in mine if _decode(p)], pr, sp)
     f = public.fit_points(ROOT, name, pts, PARAMS)
     f2, ttft = _stage2(name, base, mine, pts, f, ext)
-    doc = public.to_calibration(f, base, f2)
-    public.write_calibration(doc, ROOT / "calibrations" / "public" / f"{name}.{engine}.calib.yaml")
+    if ship:
+        doc = public.to_calibration(f, base, f2)
+        public.write_calibration(
+            doc, ROOT / "calibrations" / "public" / f"{name}.{engine}.calib.yaml"
+        )
     uncal = [u / p.value - 1 for u, p in zip(f.uncalibrated, pts, strict=True)]
     loso = public.leave_one_source_out(ROOT, name, pts, PARAMS)
     lomo: list[float] = []
@@ -314,11 +325,14 @@ def main() -> int:
     sglang_pts = public.load_corpus(CORPUS / "sglang.yaml")
     ext = public.load_corpus(CORPUS / "nim.yaml") + public.load_corpus(CORPUS / "amd.yaml")
     rows = [evaluate(m, fit_pts, ext, ENGINE) for m in MACHINES]
-    sglang_rows = [evaluate(m, fit_pts + sglang_pts, [], "sglang") for m in SGLANG_MACHINES]
+    sglang_rows = [
+        evaluate(m, fit_pts + sglang_pts, [], "sglang", ship=m in SGLANG_SHIPPED)
+        for m in SGLANG_MACHINES
+    ]
     RESULTS.mkdir(parents=True, exist_ok=True)
     (RESULTS / "summary.json").write_bytes(json.dumps(rows, indent=2).encode("utf-8"))
     (RESULTS / "summary_sglang.json").write_bytes(json.dumps(sglang_rows, indent=2).encode("utf-8"))
-    write_index(rows + sglang_rows)
+    write_index(rows + [r for r in sglang_rows if r["machine"] in SGLANG_SHIPPED])
     _print_tables(rows)
     print("\nExternal (never fitted): median |error|, calibrated vs uncalibrated")
     for r in rows:

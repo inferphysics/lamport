@@ -1018,6 +1018,16 @@ impl<'a> CostModel<'a> {
         Ok(f64::from(state.spec_k) * per_pass)
     }
 
+    /// Engine step overhead each extra pipeline stage pays in series (§5, decision 0013): `c0`
+    /// in engine mode with `pp > 1` on non-dataflow machines, else zero.
+    pub(crate) fn stage_overhead(&self, plan: &Plan, hal: bool) -> f64 {
+        if plan.pp > 1 && !hal && self.mv.m.cost_kind != CostKind::Dataflow {
+            self.calib.c0_s
+        } else {
+            0.0
+        }
+    }
+
     /// Pipeline hop time between stages (§5), zero without PP.
     ///
     /// # Errors
@@ -1156,12 +1166,18 @@ impl<'a> CostModel<'a> {
         } else {
             0.0
         };
-        let loop_t = stage_times.iter().sum::<f64>() + pp_hops + t_cpu;
+        // Engines run each pipeline stage as its own worker step (vLLM v1: every PP rank runs
+        // `execute_model` and waits for the previous stage's tensors), so every extra stage pays
+        // the engine's fixed step overhead `c0` in series (§5, decision 0013). Not in HAL mode
+        // or on dataflow machines, whose stages aren't engine workers.
+        let stage_c0 = self.stage_overhead(plan, hal);
+        let loop_t =
+            stage_times.iter().sum::<f64>() + pp_hops + t_cpu + f64::from(plan.pp - 1) * stage_c0;
         let max_stage = stage_times
             .iter()
             .copied()
             .fold(f64::NEG_INFINITY, f64::max);
-        let cycle = (g * max_stage).max(g * t_cpu).max(loop_t);
+        let cycle = (g * (max_stage + stage_c0)).max(g * t_cpu).max(loop_t);
         let tps = state.tokens_per_step()?;
         let (used, limit) = self.capacity(plan, state, &stages);
         let feasible = used

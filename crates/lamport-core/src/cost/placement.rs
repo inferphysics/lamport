@@ -296,6 +296,9 @@ impl<'c, 'a> Builder<'c, 'a> {
             let h = self.cm.model.hidden as f64;
             c += f64::from(self.plan.pp)
                 * (alpha + self.max_tokens * h * self.plan.act_format.bits() / 8.0 / beta);
+            // Each extra stage's engine step overhead (decision 0013): placement-independent.
+            c += f64::from(self.plan.pp - 1)
+                * self.cm.stage_overhead(self.plan, self.mode == Mode::Hal);
         }
         Ok(c)
     }

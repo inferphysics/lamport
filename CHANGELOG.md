@@ -74,6 +74,9 @@ Notable changes per release. Release notes with examples are on the [releases pa
 - The cost model's tensor-parallel all-reduce count now follows from which halves a layer has; whole layers are unchanged.
 - `sizing.cheapest_with_confidence`, `sizing.frontier`, `sizing.floors`, `sizing.load_confidence` (slow or fast side), and `lamport.tdist` (Student t CDF and quantile, no new dependency).
 
+### Changed
+- **Dense models are searched with independent replicas** ([decision 0012](docs/decisions/0012-dense-replicas-in-search.md), #81). The split search now enumerates `dp` for dense models, not only MoE. On 4× H100 SXM, measured with vLLM 0.32: Gemma-3-1B now plans as 4 replicas (measured 1.70× faster per token than the TP4 default, where the old pick, PP4, was 2.4× slower), and Llama-3.1-8B stays TP4 (measured 1.15× faster than 4 replicas).
+
 ## 0.3.1 (2026-12-11)
 
 ### Added

@@ -27,7 +27,7 @@ class SplitSpace:
 
     devices: int
     max_pp: int | None = None
-    allow_dp: bool = True  # attention data parallel (MoE models)
+    allow_dp: bool = True  # attention DP (MoE) or independent replicas (dense); decision 0012
     allow_ep: bool = True  # expert parallel (MoE models)
     groups: tuple[int, ...] = (1,)  # in-flight groups to consider when pp > 1
 
@@ -49,7 +49,7 @@ def candidates(cm: CostModel, base: Plan, space: SplitSpace, batch: int) -> Iter
         ):
             continue
         rest = space.devices // tp
-        for dp in _divisors(rest) if (moe and space.allow_dp) else [1]:
+        for dp in _divisors(rest) if space.allow_dp else [1]:
             pp = rest // dp
             if pp > n_layers or (space.max_pp and pp > space.max_pp):
                 continue

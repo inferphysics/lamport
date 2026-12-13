@@ -62,7 +62,7 @@ def test_calibration_score_matches_the_published_external_check(
     assert rc == 0
     out = capsys.readouterr().out
     assert "h100x8-nvlink: 236 held-out points" in out
-    assert "9.2% calibrated" in out  # the NIM figure in docs/design/public-calibration.md
+    assert "9.5% calibrated" in out  # 9.2% -> 9.5% after fixing FP8 attention to act_format peak
 
 
 def test_machine_file_score(capsys: pytest.CaptureFixture[str]) -> None:

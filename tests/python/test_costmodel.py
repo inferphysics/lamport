@@ -323,3 +323,81 @@ def test_recurrent_state_scales_with_batch_not_context() -> None:
     assert tpot(64, 1000, "fp32") > tpot(64, 1000)  # twice the SSM-state bytes per step
     # Context only grows the 12 attention layers: 32x the context costs far less than 32x.
     assert tpot(64, 32000) < 3 * tpot(64, 1000)
+
+
+def test_scaled_fp4_resolves_to_fp4_compute_peak() -> None:
+    """nvfp4 / mxfp4 storage formats execute on native fp4 tensor cores on B200 and MI355X,
+    fall back to bf16 on GPUs without fp4 (H100), and still match verbatim on Corsair (mxint4)."""
+    from lamport import _core  # noqa: PLC0415
+
+    m70 = model("llama-3.1-70b")
+    st = State(contexts=np.array([1.0]), prefill_tokens=4096)
+    for mach_name, fmt in (("b200x8-nvlink", "nvfp4"), ("mi355x8-xgmi", "mxfp4")):
+        mc = machine(mach_name)
+        cm = CostModel(m70, mc)
+        assert cm._compute_format(Plan(weight_format=fmt)) == "fp4"
+        assert cm.mv.peak(fmt) == cm.mv.peak("fp4")
+        p_fp8 = Plan(tp=2, weight_format="fp8", kv_format="bf16")
+        p_fp4 = Plan(tp=2, weight_format=fmt, kv_format="bf16")
+        r_fp8, r_fp4 = cm.step(p_fp8, st), cm.step(p_fp4, st)
+        # Native FP4 compute is ~2x faster than FP8 (not 4x slower BF16).
+        assert r_fp4.layers[0].t_comp < 0.65 * r_fp8.layers[0].t_comp
+        assert r_fp4.cycle < r_fp8.cycle
+        # Rust core matches the reference to 1e-9.
+        rust_cm = _core.CostModel(
+            str(ROOT / "models" / "llama-3.1-70b" / "config.json"),
+            str(ROOT / "machines" / f"{mach_name}.yaml"),
+            "{}",
+            None,
+        )
+        rust_st = json.dumps({"contexts": [1.0], "prefill_tokens": 4096})
+        rust_r = json.loads(rust_cm.step(p_fp4.to_json(), rust_st))
+        assert rust_r["cycle"] == pytest.approx(r_fp4.cycle, rel=1e-9)
+    # Without fp4 in peak_flops_per_s, nvfp4/mxfp4 still fall back to bf16.
+    cm_h = CostModel(m70, machine("h100x8-nvlink"))
+    assert cm_h._compute_format(Plan(weight_format="nvfp4")) == "bf16"
+    assert cm_h._compute_format(Plan(weight_format="mxfp4")) == "bf16"
+    # Machines listing the scaled format directly (Corsair's mxint4) match verbatim first.
+    cm_c = CostModel(model("llama-3.1-8b"), machine("corsair-2card-bridged"))
+    assert cm_c._compute_format(Plan(weight_format="mxint4")) == "mxint4"
+
+
+def test_attention_compute_uses_act_format_peak() -> None:
+    """FlashAttention multiplies BF16 activations with K/V rather than running at FP4/FP8 GEMM
+    peak: adding prefill context changes attention compute by the same amount on nvfp4, fp8 and
+    bf16 plans (matching the Rust core to 1e-9)."""
+    from lamport import _core  # noqa: PLC0415
+
+    m70 = model("llama-3.1-70b")
+    cm = CostModel(m70, machine("b200x8-nvlink"))
+    rust_cm = _core.CostModel(
+        str(ROOT / "models" / "llama-3.1-70b" / "config.json"),
+        str(ROOT / "machines" / "b200x8-nvlink.yaml"),
+        "{}",
+        None,
+    )
+    st_short = State(contexts=np.array([1.0]), prefill_tokens=1024, prefill_context=0)
+    st_long = State(contexts=np.array([1.0]), prefill_tokens=1024, prefill_context=16384)
+    p_fp4 = Plan(tp=2, weight_format="nvfp4", act_format="bf16", kv_format="bf16")
+    p_fp8 = Plan(tp=2, weight_format="fp8", act_format="bf16", kv_format="bf16")
+    p_bf16 = Plan(tp=2, weight_format="bf16", act_format="bf16", kv_format="bf16")
+    d_fp4 = cm.step(p_fp4, st_long).layers[0].t_comp - cm.step(p_fp4, st_short).layers[0].t_comp
+    d_fp8 = cm.step(p_fp8, st_long).layers[0].t_comp - cm.step(p_fp8, st_short).layers[0].t_comp
+    d_bf16 = cm.step(p_bf16, st_long).layers[0].t_comp - cm.step(p_bf16, st_short).layers[0].t_comp
+    assert d_fp4 == pytest.approx(d_bf16, rel=1e-9)
+    assert d_fp8 == pytest.approx(d_bf16, rel=1e-9)
+    rs_short = json.loads(
+        rust_cm.step(
+            p_fp4.to_json(),
+            json.dumps({"contexts": [1.0], "prefill_tokens": 1024, "prefill_context": 0}),
+        )
+    )
+    rs_long = json.loads(
+        rust_cm.step(
+            p_fp4.to_json(),
+            json.dumps({"contexts": [1.0], "prefill_tokens": 1024, "prefill_context": 16384}),
+        )
+    )
+    assert rs_long["layers"][0]["t_comp"] - rs_short["layers"][0]["t_comp"] == pytest.approx(
+        d_bf16, rel=1e-9
+    )

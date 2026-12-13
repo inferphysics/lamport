@@ -474,17 +474,16 @@ impl<'a> CostModel<'a> {
 
     fn compute_format(&self, plan: &Plan) -> NumFormat {
         plan.compute_format.unwrap_or_else(|| {
-            if self
-                .mv
-                .m
-                .device
-                .compute
-                .peak_flops_per_s
-                .contains_key(&plan.weight_format)
-            {
+            let peaks = &self.mv.m.device.compute.peak_flops_per_s;
+            if peaks.contains_key(&plan.weight_format) {
                 plan.weight_format
             } else {
-                NumFormat::Bf16
+                let base = plan.weight_format.unscaled();
+                if peaks.contains_key(&base) {
+                    base
+                } else {
+                    NumFormat::Bf16
+                }
             }
         })
     }
@@ -547,9 +546,17 @@ impl<'a> CostModel<'a> {
         // LoRA: shrink and expand, 2 FLOPs per element per token.
         let gemm = 2.0 * load.tokens * (mm + Self::lora_elements(layer, plan)) + expert_flops;
         let dec = n_decode / load.tokens.max(1.0);
+        // Attention multiplies activations (Q) with K/V rather than low-bit weights: run it at
+        // the activation format's peak when the device lists it (never faster than GEMM peak).
+        let peaks = &self.mv.m.device.compute.peak_flops_per_s;
+        let attn_peak = peaks
+            .get(&plan.act_format)
+            .or_else(|| peaks.get(&plan.act_format.unscaled()))
+            .map_or(peak, |v| v.get())
+            .min(peak);
         Ok(gemm * dec / (peak * eff.decode)
             + gemm * (1.0 - dec) / (peak * eff.prefill)
-            + attn / (peak * eff.attention))
+            + attn / (attn_peak * eff.attention))
     }
 
     fn sync_time(

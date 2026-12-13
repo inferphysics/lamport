@@ -233,6 +233,20 @@ impl NumFormat {
             NumFormat::Nvfp4 => 4.0 + 8.0 / 16.0,
         }
     }
+
+    /// Unscaled hardware compute format for block-scaled storage formats (e.g. `Nvfp4` and
+    /// `Mxfp4` execute on `Fp4` tensor cores when the device lists `fp4` rather than the
+    /// scaled variant directly).
+    #[must_use]
+    pub fn unscaled(self) -> Self {
+        match self {
+            NumFormat::Nvfp4 | NumFormat::Mxfp4 => NumFormat::Fp4,
+            NumFormat::Mxfp8 => NumFormat::Fp8,
+            NumFormat::Mxint8 => NumFormat::Int8,
+            NumFormat::Mxint4 => NumFormat::Int4,
+            other => other,
+        }
+    }
 }
 
 /// A memory tier of one device.

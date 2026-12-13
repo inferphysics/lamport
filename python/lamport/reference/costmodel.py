@@ -177,6 +177,19 @@ class State:
 # Machine helpers
 
 
+_UNSCALED_FORMAT = {
+    "nvfp4": "fp4",
+    "mxfp4": "fp4",
+    "mxfp8": "fp8",
+    "mxint8": "int8",
+    "mxint4": "int4",
+}
+
+
+def _unscaled(fmt: str) -> str:
+    return _UNSCALED_FORMAT.get(fmt, fmt)
+
+
 class MachineView:
     """Read-only accessors over a normalized machine dict."""
 
@@ -199,6 +212,9 @@ class MachineView:
         peaks = self.compute["peak_flops_per_s"]
         if fmt in peaks:
             return float(peaks[fmt])
+        base = _unscaled(fmt)
+        if base in peaks:
+            return float(peaks[base])
         # Fall back to the fastest format no narrower than the requested one is not knowable;
         # use the bf16 peak if present, else the smallest listed peak (conservative).
         return float(peaks.get("bf16", min(peaks.values())))
@@ -613,10 +629,13 @@ class CostModel:
         return best, label
 
     def _compute_format(self, plan: Plan) -> str:
+        if plan.compute_format:
+            return plan.compute_format
         peaks = self.mv.compute["peak_flops_per_s"]
-        return plan.compute_format or (
-            plan.weight_format if plan.weight_format in peaks else "bf16"
-        )
+        if plan.weight_format in peaks:
+            return plan.weight_format
+        base = _unscaled(plan.weight_format)
+        return base if base in peaks else "bf16"
 
     def _compute_time(self, layer: Layer, plan: Plan, state: State, load: RankLoad) -> float:
         """§3: active-parameter GEMMs plus attention, per kind and efficiency."""
@@ -654,10 +673,18 @@ class CostModel:
         attn /= plan.tp
         gemm = 2.0 * t_dev * (mm_params + self.lora_elements(layer, plan)) + expert_flops
         dec = n_decode / max(t_dev, 1.0)
+        peaks = mv.compute["peak_flops_per_s"]
+        act_base = _unscaled(plan.act_format)
+        if plan.act_format in peaks:
+            attn_peak = min(float(peaks[plan.act_format]), peak)
+        elif act_base in peaks:
+            attn_peak = min(float(peaks[act_base]), peak)
+        else:
+            attn_peak = peak
         return float(
             gemm * dec / (peak * eff["decode"])
             + gemm * (1 - dec) / (peak * eff["prefill"])
-            + attn / (peak * eff["attention"])
+            + attn / (attn_peak * eff["attention"])
         )
 
     def _sync_time(

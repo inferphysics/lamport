@@ -2,18 +2,20 @@
 
 Usage: ``python experiments/public_calibration/evaluate.py``
 
-For each machine with vLLM points in the InferenceMAX corpus:
-1. fit PARAMS on every usable point and write ``calibrations/public/<machine>.vllm.calib.yaml``;
+For each machine with vLLM points in the InferenceMAX corpus (and each machine with multi-model
+SGLang points across InferenceMAX and ``sglang.yaml``):
+1. fit PARAMS on every usable point and write ``calibrations/public/<machine>.<engine>.calib.yaml``;
 2. leave-one-source-out (each benchmark run predicted by a fit to the others);
 3. leave-one-model-out (each model predicted by a fit to the other models: the honest test for
    a deployment of a model nobody has measured);
-4. external validation, never fitted: NVIDIA's NIM benchmarking page (engine not stated; includes
-   Llama-3.1-8B, a model absent from the fit set) and AMD's ROCm blog (an older vLLM, and
-   Llama-3.1-405B).
+4. external validation (vLLM), never fitted: NVIDIA's NIM benchmarking page (engine not stated;
+   includes Llama-3.1-8B, a model absent from the fit set) and AMD's ROCm blog (an older vLLM,
+   and Llama-3.1-405B).
 
-Results: ``results/public_calibration/summary.json`` and a Markdown table on stdout. Points the
-uncalibrated model can't fit in memory (the engine queues requests instead) are excluded from
-every fit and every score, and counted.
+Results: ``results/public_calibration/summary.json`` (vLLM), ``summary_sglang.json`` (SGLang),
+``calibrations/public/index.json`` and Markdown tables on stdout. Points the uncalibrated model
+can't fit in memory (the engine queues requests instead) are excluded from every fit and every
+score, and counted.
 """
 
 from __future__ import annotations
@@ -36,6 +38,7 @@ MACHINES = (
     "h100x8-nvlink", "h200x8-nvlink", "b200x8-nvlink",
     "mi300x8-xgmi", "mi325x8-xgmi", "mi355x8-xgmi",
 )  # fmt: skip
+SGLANG_MACHINES = ("b200x8-nvlink", "mi300x8-xgmi")
 ENGINE = "vllm"
 
 
@@ -166,14 +169,16 @@ def _stage2(
     }
 
 
-def evaluate(name: str, fit_pts: list[public.Point], ext: list[public.Point]) -> dict[str, Any]:
+def evaluate(
+    name: str, fit_pts: list[public.Point], ext: list[public.Point], engine: str = ENGINE
+) -> dict[str, Any]:
     base, sp, pr = _predictor(name)
-    mine = [p for p in fit_pts if p.machine == name and p.engine == ENGINE]
+    mine = [p for p in fit_pts if p.machine == name and p.engine == engine]
     pts, dropped = _usable([p for p in mine if _decode(p)], pr, sp)
     f = public.fit_points(ROOT, name, pts, PARAMS)
     f2, ttft = _stage2(name, base, mine, pts, f, ext)
     doc = public.to_calibration(f, base, f2)
-    public.write_calibration(doc, ROOT / "calibrations" / "public" / f"{name}.{ENGINE}.calib.yaml")
+    public.write_calibration(doc, ROOT / "calibrations" / "public" / f"{name}.{engine}.calib.yaml")
     uncal = [u / p.value - 1 for u, p in zip(f.uncalibrated, pts, strict=True)]
     loso = public.leave_one_source_out(ROOT, name, pts, PARAMS)
     lomo: list[float] = []
@@ -197,7 +202,7 @@ def evaluate(name: str, fit_pts: list[public.Point], ext: list[public.Point]) ->
         d["uncal"].append(pr.predict(p, sp.start) / p.value - 1)
     return {
         "machine": name,
-        "engine": ENGINE,
+        "engine": engine,
         "points": len(pts),
         "dropped_infeasible": dropped,
         "sources": f.sources,
@@ -272,13 +277,9 @@ def _pct(s: dict[str, Any], key: str = "median_abs") -> str:
     return "—" if not s.get("n") else f"{100 * s[key]:.0f}%"
 
 
-def main() -> int:
-    fit_pts = public.load_corpus(CORPUS / "inferencemax.yaml")
-    ext = public.load_corpus(CORPUS / "nim.yaml") + public.load_corpus(CORPUS / "amd.yaml")
-    rows = [evaluate(m, fit_pts, ext) for m in MACHINES]
-    RESULTS.mkdir(parents=True, exist_ok=True)
-    (RESULTS / "summary.json").write_bytes(json.dumps(rows, indent=2).encode("utf-8"))
-    write_index(rows)
+def _print_tables(rows: Sequence[dict[str, Any]], label: str | None = None) -> None:
+    if label:
+        print(f"\n{label}")
     print("| Machine | Points | Uncalibrated | In sample | Held-out run | Held-out model |")
     print("|---|---|---|---|---|---|")
     for r in rows:
@@ -306,6 +307,19 @@ def main() -> int:
         for url, d in t["external"].items():
             print(f"  - external {url}: n={d['calibrated']['n']} {_pct(d['calibrated'])} vs "
                   f"{_pct(d['uncalibrated'])} uncalibrated")  # fmt: skip
+
+
+def main() -> int:
+    fit_pts = public.load_corpus(CORPUS / "inferencemax.yaml")
+    sglang_pts = public.load_corpus(CORPUS / "sglang.yaml")
+    ext = public.load_corpus(CORPUS / "nim.yaml") + public.load_corpus(CORPUS / "amd.yaml")
+    rows = [evaluate(m, fit_pts, ext, ENGINE) for m in MACHINES]
+    sglang_rows = [evaluate(m, fit_pts + sglang_pts, [], "sglang") for m in SGLANG_MACHINES]
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    (RESULTS / "summary.json").write_bytes(json.dumps(rows, indent=2).encode("utf-8"))
+    (RESULTS / "summary_sglang.json").write_bytes(json.dumps(sglang_rows, indent=2).encode("utf-8"))
+    write_index(rows + sglang_rows)
+    _print_tables(rows)
     print("\nExternal (never fitted): median |error|, calibrated vs uncalibrated")
     for r in rows:
         for url, d in r["external"].items():
@@ -314,6 +328,7 @@ def main() -> int:
                 f"{_pct(d['calibrated'])} (bias {100 * d['calibrated']['bias']:+.0f}%) vs "
                 f"{_pct(d['uncalibrated'])} (bias {100 * d['uncalibrated']['bias']:+.0f}%)"
             )
+    _print_tables(sglang_rows, "SGLang:")
     return 0
 
 

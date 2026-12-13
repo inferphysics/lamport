@@ -1,4 +1,21 @@
 {
+  "b200x8-nvlink.sglang": {
+    "external": [],
+    "held_out_model": 0.554498106206776,
+    "held_out_run": 0.18562117880609086,
+    "points": 31,
+    "sources": 5,
+    "ttft": {
+      "external": [],
+      "held_out_model": 0.7611414898133364,
+      "held_out_run": 0.4149084833733514,
+      "points": 23,
+      "prefill_shipped": false,
+      "serving_overhead_s": 0.12068617232342307,
+      "uncalibrated": 0.8791839412960815
+    },
+    "uncalibrated": 0.6443405102551084
+  },
   "b200x8-nvlink.vllm": {
     "external": [],
     "held_out_model": 0.29670182230069764,
@@ -73,6 +90,23 @@
       "uncalibrated": 0.634974062438849
     },
     "uncalibrated": 0.4670921937416678
+  },
+  "mi300x8-xgmi.sglang": {
+    "external": [],
+    "held_out_model": 0.3231990443358121,
+    "held_out_run": 0.28173049428529606,
+    "points": 30,
+    "sources": 5,
+    "ttft": {
+      "external": [],
+      "held_out_model": 0.538798310078545,
+      "held_out_run": 0.400264754768079,
+      "points": 19,
+      "prefill_shipped": false,
+      "serving_overhead_s": 0.050683546326330396,
+      "uncalibrated": 0.8391033396618043
+    },
+    "uncalibrated": 0.7014920742241465
   },
   "mi300x8-xgmi.vllm": {
     "external": [

@@ -16,7 +16,7 @@ lamport calibrate public calibrations/public/corpus/inferencemax.yaml \
 
 `--calibration public` (on `plan`, `size`, `pd`, `afd` and `report`) picks `calibrations/public/<machine>.<engine>.calib.yaml` from the machine file's name. The engine is the plan's first `--engine`, else vLLM; `public:<engine>` names it. Lamport prints that calibration's measured accuracy from `calibrations/public/index.json`, which `evaluate.py` writes alongside the files. A machine without a public calibration is refused, with the list of those that exist.
 
-A public calibration describes **vLLM as published**, on that GPU, over the corpus's models and versions. It isn't a calibration of your deployment: your own kit run (`lamport calibrate kit`/`fit`) always takes precedence.
+A public calibration describes **vLLM or SGLang as published**, on that GPU, over the corpus's models and versions. It isn't a calibration of your deployment: your own kit run (`lamport calibrate kit`/`fit`) always takes precedence.
 
 ## Why
 
@@ -30,7 +30,7 @@ All three are machine parameters that published results pin down.
 
 ## The corpus
 
-`calibrations/public/corpus/` holds one strict YAML file per publisher. The InferenceMAX file is downloaded from SemiAnalysis's public API by `experiments/public_calibration/fetch_inferencemax.py`, not committed, because no licence is stated for that data. The NIM and AMD files are committed. Every file is strict: `load_corpus` rejects unknown keys, snippet-only evidence and unit mismatches. Every point records:
+`calibrations/public/corpus/` holds one strict YAML file per publisher. The InferenceMAX file is downloaded from SemiAnalysis's public API by `experiments/public_calibration/fetch_inferencemax.py`, not committed, because no licence is stated for that data. The SGLang, NIM and AMD files are committed. Every file is strict: `load_corpus` rejects unknown keys, snippet-only evidence and unit mismatches. Every point records:
 
 - the source URL;
 - the engine and version;
@@ -40,10 +40,13 @@ All three are machine parameters that published results pin down.
 | File | Publisher | Role | Points |
 |---|---|---|---|
 | `inferencemax.yaml` (downloaded) | SemiAnalysis InferenceMAX (InferenceX) public API, 31 benchmark runs | **fit** | 1,116 (vLLM, SGLang, TensorRT-LLM) |
+| `sglang.yaml` | SGLang Cookbook (`sgl-project/sglang`, Apache-2.0) & LMSYS blog, 7 pages | **fit** (SGLang) | 106 (B200, MI300X, A100, H100; 6 models) |
 | `nim.yaml` | NVIDIA NIM benchmarking page | validation only | 438 |
 | `amd.yaml` | AMD ROCm blog, *LLM Inference* (static-batch latency) | validation only | 32 |
 
 **Selection.** The InferenceMAX points are single-node, aggregated serving on one engine instance (TP ≤ 8, GPUs used = TP), with no speculative decoding or MTP. They cover Llama-3.3-70B (Llama-3.1-70B's architecture) in FP8 and FP4, gpt-oss-120b (MXFP4 experts) and DeepSeek-R1 (FP8). InferenceMAX draws input and output lengths uniformly in [0.8L, L] with `--ignore-eos`, so the corpus records the mean, 0.9L. `fetch_inferencemax.py` applies this selection to the API's records. The API keeps the benchmark's history and grows, so a later download can differ from the one behind the shipped calibrations, which was taken on 2026-12-12. `evaluate.py` refits and reports on whatever was downloaded. `convert.py` builds the NIM and AMD files from the collected tables.
+
+`sglang.yaml` applies the same single-node, aggregated, non-speculative, no-DP-attention selection to the official SGLang Cookbook (`sglang.benchmark.server_traffic` / `sglang serve`) and LMSYS `gpt-oss` blog (`bench_one_batch_server` at batch size 1). Cookbook `random` and ShareGPT runs print exact total input tokens, generated tokens and successful requests, so the corpus records each run's exact mean ISL and OSL alongside verbatim mean TPOT, median TTFT and output throughput. It spans DeepSeek-R1-0528, gpt-oss-120b and Qwen3-Next-80B-A3B on 8× B200; DeepSeek-V3.1, Llama-4-Scout and Llama-4-Maverick on 8× MI300X; Llama-3.1-70B on 8× A100; and gpt-oss-120b batch-1 throughput on B200 and H100.
 
 Points the uncalibrated model can't fit in memory are left out of every fit and every score, and counted (at most 3 per machine). For these, Lamport's capacity reserve says no, where the engine queues requests instead.
 
@@ -118,6 +121,26 @@ Each point is predicted through the same Rust cost model `lamport plan` uses, wi
 - H100's 25 µs hop latency matches the ~20 µs per small all-reduce the accuracy statement inferred from the 70B gap.
 
 Elsewhere, a wide interval means the corpus barely constrains that value, as with hop latency on MI300X and MI325X.
+
+### SGLang
+
+Combining `inferencemax.yaml` (DeepSeek-R1) with `sglang.yaml` (SGLang Cookbook) provides multi-model SGLang fits on 8× B200 and 8× MI300X, written to `b200x8-nvlink.sglang.calib.yaml` and `mi300x8-xgmi.sglang.calib.yaml` (`results/public_calibration/summary_sglang.json`). Median absolute error of mean TPOT:
+
+| Machine | Points (sources) | Models | Uncalibrated (bias) | In sample | Held-out run | Held-out model (p90) |
+|---|---|---|---|---|---|---|
+| 8× B200 | 31 (5) | DeepSeek-R1, gpt-oss-120b, Qwen3-Next-80B-A3B | 64% (−64%) | 13% | **19%** | 55% (77%) |
+| 8× MI300X | 30 (5) | DeepSeek-R1/V3.1, Llama-4-Scout, Llama-4-Maverick | 70% (−70%) | 26% | **28%** | **32%** (78%) |
+
+**Fitted values (SGLang):**
+
+| Machine | Bandwidth reached | Hop latency | Host time per step |
+|---|---|---|---|
+| B200 | 51% [30, 89] | 2.5 µs [0.1, 54] *(unidentified)* | 5.1 ms [3.2, 8.3] |
+| MI300X | 38% [24, 59] | 2.5 µs [0.1, 53] *(unidentified)* | 9.1 ms [2.2, 38] |
+
+- On both machines, fitting to `sglang.yaml` alone (never seeing InferenceMAX) already cuts error on the held-out InferenceMAX SGLang runs from 64% to 23% on B200 (`n=18`) and from 66% to 25% on MI300X (`n=15`).
+- B200 held-out-model error is high (55%) because 27 of 31 points are DeepSeek-R1 (61 layers, driving `c0 ≈ 5.1 ms`), while gpt-oss-120b (2.3 ms at batch 1) and Qwen3-Next-80B-A3B (hybrid Gated DeltaNet SSM + MoE, 50.9 ms at concurrency 100) have only two ShareGPT points each; holding out DeepSeek-R1 leaves only those four points across two disparate architectures.
+- On stage-2 TTFT (concurrency ≤ 16), prefill efficiency did not beat the overhead-only baseline on both held-out tests for either B200 (`n=23`, held-out run 41% vs 48%, held-out model 76% vs 76%) or MI300X (`n=19`, held-out run 40% vs 37%, held-out model 54% vs 57%), so prefill stays at the model default.
 
 ## Prefill, from TTFT
 
@@ -220,6 +243,6 @@ What this shows is a choice among configurations someone actually ran, on GPUs, 
 - **AMD and B200 transfer poorly across models.** gpt-oss's MXFP4 experts reach a lower share of bandwidth than FP8 dense layers, and 4-bit Llama at TP1 runs about 30% slower than one shared bandwidth parameter implies. One calibration across formats is therefore off by about ±15–35% on a model it hasn't seen. If your model and format are in the corpus, the in-sample and held-out-run rows apply. If not, the held-out-model row does.
 - **One node.** No disaggregated, multi-node, speculative or MTP points.
 - **Prefill is calibrated on B200, MI300X and MI355X only.** Elsewhere it stays at the model's default, which beat a fitted value on held-out data. TTFT predictions leave out the 25–39 ms per-request serving overhead that published TTFTs include.
-- **SGLang and TensorRT-LLM** points are in the corpus, but only DeepSeek-R1 for SGLang, so there's one model and no held-out-model test. Their calibrations aren't shipped; fit them with `--engine`.
+- **SGLang and TensorRT-LLM.** SGLang calibrations are shipped for 8× B200 and 8× MI300X (via `--engine sglang --calibration public` or `--calibration public:sglang`); H200, MI325X and MI355X still have only DeepSeek-R1 for SGLang, and A100 has only Llama-3.1-70B, so those machines lack a held-out-model test and aren't shipped yet. TensorRT-LLM calibrations aren't shipped yet either; fit any of them with `--engine`.
 - **The NIM page's statistic is unlabelled.** It's read as a mean; at concurrency 1 mean and median agree.
 - **InferenceMAX licence.** The code repository is Apache-2.0, and no licence is stated for its result data. So the data is downloaded, not redistributed. The shipped calibration files hold only fitted parameters, and each fitted point keeps its run's URL.

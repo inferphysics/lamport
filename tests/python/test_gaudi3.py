@@ -67,7 +67,7 @@ def _static_batch_output_tok_s(
 def test_gaudi3_validates_and_reproduces_vendor_totals() -> None:
     check = machine.check(GAUDI3)
     assert check.ok, [str(i) for i in check.issues]
-    assert check.weakest_confidence == "vendor_doc"
+    assert check.weakest_confidence == "assumed"
     data = machine.load(GAUDI3).data
     assert data["device_count"] == 8
     assert data["topology"][0]["bytes_per_s"] == pytest.approx(525e9)

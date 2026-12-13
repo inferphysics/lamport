@@ -60,8 +60,8 @@ device:
       fp32: 229e12
     efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
     source:
-      ref: "Dense MME peaks: 1,678 TFLOPS FP8/BF16, 459 TFLOPS FP16/TF32, 229 TFLOPS FP32 across 8 MMEs (Intel Gaudi 3 Technical Paper Rev. 3 Table 1 p. 3, Table 5 p. 11; Hot Chips 2024 pre-launch slides cited 1,835 TFLOPS FP8/BF16). Efficiencies are defaults until calibrated"
-      confidence: vendor_doc
+      ref: "Dense MME peaks: 1,678 TFLOPS FP8/BF16, 459 TFLOPS FP16/TF32, 229 TFLOPS FP32 across 8 MMEs (Intel Gaudi 3 Technical Paper Rev. 3 Table 1 p. 3, Table 5 p. 11; Hot Chips 2024 pre-launch slides cited 1,835 TFLOPS FP8/BF16); block marked assumed because decode/prefill/attention efficiencies are uncalibrated defaults"
+      confidence: assumed
 topology:
   - level: roce_ubb
     devices: 8
@@ -69,8 +69,8 @@ topology:
     link_bytes_per_s: 75GB/s
     hop_ns: 2000
     source:
-      ref: "HLB-325 baseboard passive PCB all-to-all mesh: 21x 200 GbE RoCE v2 per card = 3x 200 GbE (75 GB/s per direction) to each of 7 peers = 525 GB/s per direction (67.2 Tb/s bidirectional node total; Intel Gaudi 3 Technical Paper Rev. 3 p. 4, Table 3 p. 6; Hot Chips 2024 slide 12); hop latency not published, assumed"
-      confidence: vendor_doc
+      ref: "HLB-325 baseboard passive PCB all-to-all mesh: 21x 200 GbE RoCE v2 per card = 3x 200 GbE (75 GB/s per direction) to each of 7 peers = 525 GB/s per direction (67.2 Tb/s bidirectional node total; Intel Gaudi 3 Technical Paper Rev. 3 p. 4, Table 3 p. 6; Hot Chips 2024 slide 12); block marked assumed because hop_ns is unpublished (machine-v1 has one source per TopologyLevel)"
+      confidence: assumed
 capabilities:
   hal_level: 0
   decode_from_host: false

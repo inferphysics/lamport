@@ -1,0 +1,82 @@
+# Intel Gaudi 3: 8x HL-325L OCP Accelerator Modules (OAM) on an HLB-325 Universal Baseboard
+# (UBB), passively interconnected on the PCB in a non-blocking all-to-all mesh of 21x 200 GbE
+# RoCE v2 links per card (3x 200 GbE per peer).
+#
+# Primary sources (all checked 2026-12-13):
+# - Intel Gaudi 3 AI Accelerator Technical Paper, July 2025 V1 Rev. 3 (Doc #817486):
+#   https://cdrdv2-public.intel.com/817486/gaudi-3-ai-accelerator-white-paper.pdf
+# - Intel Gaudi 3 HLB-325 Universal Baseboard Product Brief (Doc #817489):
+#   https://www.intel.com/content/www/us/en/content-details/817489/intel-gaudi-3-ai-accelerator-hlb-325-baseboard-product-brief.html
+# - Hot Chips 2024 presentation (Roman Kaplan, Intel, Aug 2024):
+#   https://hc2024.hotchips.org/assets/program/conference/day1/60_HC2024.Intel.RomanKaplan.Gaudi3-0826.pdf
+#
+# Notes:
+# - Peak compute revision: Hot Chips 2024 pre-launch slides (Aug 2024) listed 1,835 TFLOPS dense
+#   BF16/FP8 MME peak; the updated Technical Paper V1 Rev. 3 (July 2025, Table 1 & Table 5)
+#   specifies 1,678 TFLOPS dense BF16/FP8, 459 TFLOPS FP16/TF32, and 229 TFLOPS FP32. Rev. 3 is used.
+# - On-die SRAM: Gaudi 3 has 96 MB of 12-way set-associative L2/L3 cache (12.8 TB/s read, 6.4 TB/s
+#   write; Technical Paper Table 1 & pp. 16-17). Like GPU L2/L3 caches on H100/H200/B200/MI355X,
+#   it is a hardware cache for intermediate activations rather than a weight/KV tier, so it is not
+#   listed as a separate memory tier.
+# - Host memory is omitted because the HLB-325 baseboard connects to a vendor-chosen Host
+#   Interface Board (Technical Paper p. 4) rather than a fixed host CPU/DRAM configuration.
+# - Not calibrated on hardware: calibrate before production use.
+schema: machine-v1
+name: gaudi3x8-roce
+description: "8x Intel Gaudi 3 (HL-325L OAM) on HLB-325 baseboard, all-to-all 200 GbE RoCE v2 PCB mesh"
+cost_kind: layerwise
+device_count: 8
+vendor_totals:
+  per: machine
+  tiers:
+    hbm: {capacity_bytes: 1024GB}
+  source:
+    ref: "HLB-325 baseboard (8x HL-325L OAM): 1,024 GB (1 TB) total HBM2e (Intel HLB-325 Baseboard Product Brief #817489; Technical Paper Rev. 3 pp. 4, 16)"
+    confidence: vendor_doc
+device:
+  paths:
+    - id: hbm
+      read_bytes_per_s: 3.7TB/s
+      latency_ns: 1000
+      source:
+        ref: "8x HBM2e stacks at 3.6 GHz, 3.7 TB/s peak bandwidth (Intel Gaudi 3 Technical Paper Rev. 3 Table 1 p. 3, Table 8 p. 16; Hot Chips 2024 slide 4 cites 3.67 TB/s); 1-2 us HBM read latency cited in Technical Paper p. 26 (low end 1000 ns used)"
+        confidence: vendor_doc
+  tiers:
+    - name: hbm
+      kind: hbm
+      path: hbm
+      capacity_bytes: 128GB
+      kv_formats: [bf16, fp8]
+      uses: [weights, kv, scratch]
+      source:
+        ref: "128 GB unified HBM2e per card (8x 16 GB stacks; Intel Gaudi 3 Technical Paper Rev. 3 Table 1 p. 3, p. 16)"
+        confidence: vendor_doc
+  compute:
+    peak_flops_per_s:
+      fp8: 1678e12
+      bf16: 1678e12
+      fp16: 459e12
+      tf32: 459e12
+      fp32: 229e12
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+    source:
+      ref: "Dense MME peaks: 1,678 TFLOPS FP8/BF16, 459 TFLOPS FP16/TF32, 229 TFLOPS FP32 across 8 MMEs (Intel Gaudi 3 Technical Paper Rev. 3 Table 1 p. 3, Table 5 p. 11; Hot Chips 2024 pre-launch slides cited 1,835 TFLOPS FP8/BF16). Efficiencies are defaults until calibrated"
+      confidence: vendor_doc
+topology:
+  - level: roce_ubb
+    devices: 8
+    bytes_per_s: 525GB/s
+    link_bytes_per_s: 75GB/s
+    hop_ns: 2000
+    source:
+      ref: "HLB-325 baseboard passive PCB all-to-all mesh: 21x 200 GbE RoCE v2 per card = 3x 200 GbE (75 GB/s per direction) to each of 7 peers = 525 GB/s per direction (67.2 Tb/s bidirectional node total; Intel Gaudi 3 Technical Paper Rev. 3 p. 4, Table 3 p. 6; Hot Chips 2024 slide 12); hop latency not published, assumed"
+      confidence: vendor_doc
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+vendor_rules:
+  - rule: "tensor parallel across 1, 2, 4 or 8 Gaudi 3 cards within an HLB-325 baseboard using HCCL over RoCE v2, KV cache in HBM (vLLM-Gaudi / Optimum-Habana)"
+    source: "Intel Gaudi 3 Technical Paper Rev. 3 pp. 19, 28; Intel Model Performance Data (https://www.intel.com/content/www/us/en/developer/platform/gaudi/model-performance.html)"
+source:
+  ref: "Intel Gaudi 3 AI Accelerator Technical Paper V1 Rev. 3 (July 2025, Doc #817486), https://cdrdv2-public.intel.com/817486/gaudi-3-ai-accelerator-white-paper.pdf"
+  confidence: vendor_doc

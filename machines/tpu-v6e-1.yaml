@@ -1,0 +1,58 @@
+# Trillium, the single-chip 1x1 slice. A resident BF16 roofline for fit
+# checks and optimistic step times. No host offload or inter-chip traffic.
+#
+# Google Cloud, TPU v6e, "System architecture" and "Configurations":
+# https://docs.cloud.google.com/tpu/docs/v6e (accessed 2026-12-13).
+# The table says 32 GB. The explicit capacity note below it distinguishes
+# 32 GiB physical from 31.25 GiB available to frameworks. Use the latter.
+# Engine-specific workspace or a KV budget still needs a separate reserve.
+#
+# The HBM path models bulk streaming, T = bytes / peak bandwidth, as in
+# https://jax-ml.github.io/scaling-book/roofline/ ("Communication within a chip").
+# No dependent-access measurement is available. Leave latency_ns unset:
+# machine-v1 adds no startup term. This is a lower-bound model for transfer
+# time, not a claim of zero physical latency. Sustained traffic can be slower.
+# See tests/python/test_tpu_v6e.py for a burst vs sustained check.
+schema: machine-v1
+name: tpu-v6e-1
+description: "Google Cloud TPU v6e-1 (Trillium), ct6e-standard-1t, one chip with resident weights and KV"
+cost_kind: layerwise
+device_count: 1
+device:
+  paths:
+    - id: hbm
+      read_bytes_per_s: 1638GB/s
+      source:
+        ref: "Google Cloud TPU v6e, chip specifications, HBM bandwidth per chip (decimal GB/s). Streaming roofline only."
+        confidence: vendor_doc
+  tiers:
+    - name: hbm
+      kind: hbm
+      path: hbm
+      capacity_bytes: 31.25GiB
+      kv_formats: [bf16]
+      uses: [weights, kv, scratch]
+      source:
+        ref: "Google Cloud TPU v6e, note after the specifications table. User-allocatable HBM per chip after system and libtpu reservations."
+        confidence: vendor_doc
+  compute:
+    peak_flops_per_s:
+      bf16: 918e12
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+    source:
+      ref: "Google Cloud TPU v6e, BF16 peak per chip. All three efficiencies are uncalibrated starting values as in gaudi3x8-roce.yaml. Treat the group as assumed."
+      confidence: assumed
+topology:
+  - level: slice
+    devices: 1
+    bytes_per_s: 0
+    hop_ns: 0
+    source:
+      ref: "Google Cloud TPU v6e, 1x1 sub-host slice. No other chip is inside this allocation, so the level has no inter-device link or hop."
+      confidence: vendor_doc
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+source:
+  ref: "Google Cloud TPU v6e (Trillium), single-chip ct6e-standard-1t configuration, https://docs.cloud.google.com/tpu/docs/v6e"
+  confidence: vendor_doc

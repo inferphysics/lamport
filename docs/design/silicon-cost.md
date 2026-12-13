@@ -12,12 +12,12 @@ lamport size --model models/llama-3.1-70b --machine machines/fractile-like.yaml 
 ```
 
 ```
-TPOT <= 5.000 ms: cost 11,073.98
+TPOT <= 5.000 ms: cost 11,112.33
   machine: tier.sram.capacity_bytes 128MB (grid floor), tier.stacked_dram.read_bytes_per_s 8TB/s, peak.bf16 250e12 (grid floor)
-  per device: die 190 mm2 at 83% yield = 97, memory 480, package 807; 229 W
+  per device: die 190 mm2 at 82% yield = 102, memory 480, package 807; 229 W
   plan: tp4 dp1 pp2, TPOT 4.701 ms, bottleneck read:stack
-  binding: tier.stacked_dram.read_bytes_per_s (at 4TB/s: TPOT 7.474 ms, saves 59.86)
-  one step up: ... stacked_dram 16TB/s: TPOT 3.625 ms for +121.93; peak.bf16 500e12: TPOT 4.701 ms for +597.67
+  binding: tier.stacked_dram.read_bytes_per_s (at 4TB/s: TPOT 7.474 ms, saves 62.14)
+  one step up: ... stacked_dram 16TB/s: TPOT 4.055 ms for +126.68; peak.bf16 500e12: TPOT 4.701 ms for +622.33
 ```
 
 On this illustrative file, for this model and workload:
@@ -58,6 +58,8 @@ The cheapest-first search (`sizing.md`) stays exact:
 ## The file (`silicon-v1`)
 
 Parsed strictly: unknown keys are refused, and every figure needs a `source` with a `ref` and a `confidence`. The confidence is one of `measured`, `vendor_doc`, `paper`, `vendor_claim`, `estimate` (analyst or press) or `assumed`. Rates are given as `<value>` per `per`, with machine-file units (`1MB`, `1TB/s`; FLOPS as a number). See `silicon/illustrative-n3.yaml` for every key.
+
+**Ranges.** A figure published as a range is taken at its **midpoint**, and the range is recorded beside it: `value: 26000` with `range: [25000, 27000]`, in the figure's own units. The loader refuses a value that isn't the midpoint of its range, so no file can pick the end that favours its answer. A conservative bound on an `assumed` figure is not a range; say so in its `ref`.
 
 ## The illustrative file
 

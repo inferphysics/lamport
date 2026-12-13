@@ -12,13 +12,15 @@ description: "Sourced 3 nm-class accelerator cost model (7 assumed derivations; 
 currency: USD
 wafer:
   price:
-    value: 25000
-    source: {ref: "TSMC N3 300 mm wafer, USD 25,000-27,000 (TrendForce, reported 2025-10-08); low end", confidence: estimate}
+    value: 26000
+    range: [25000, 27000]
+    source: {ref: "TSMC N3 300 mm wafer, USD 25,000-27,000 (TrendForce, reported 2025-10-08); midpoint of the reported range", confidence: estimate}
   diameter_mm: 300
   edge_exclusion_mm: 3
   defect_density_per_cm2:
-    value: 0.1
-    source: {ref: "TSMC N5 D0 0.10-0.11 per cm2 (AnandTech 16028, 2020, quoting TSMC; https://www.anandtech.com/show/16028/better-yield-on-5nm-than-7nm-tsmc-update-on-defect-rates-for-n5); taken for mature N3", confidence: estimate}
+    value: 0.105
+    range: [0.10, 0.11]
+    source: {ref: "TSMC N5 D0 0.10-0.11 per cm2 (AnandTech 16028, 2020, quoting TSMC; https://www.anandtech.com/show/16028/better-yield-on-5nm-than-7nm-tsmc-update-on-defect-rates-for-n5); midpoint, taken for mature N3", confidence: estimate}
   yield_alpha:
     value: 10
     source: {ref: "Feng & Ma, Chiplet Actuary, DAC 2022 (arXiv:2203.12268v4 Sec. 2.2 Fig. 2 & parameter.ini, https://arxiv.org/abs/2203.12268): negative-binomial clustering parameter c = 10 for 3nm/5nm/7nm CMOS logic wafers", confidence: paper}
@@ -61,9 +63,10 @@ memory:
     per: 1GB
     source: {ref: "Silicon Analysts HBM pricing (https://siliconanalysts.com/data/hbm-pricing, 2026): HBM3E 12-Hi 36 GB stack ~$300 = $8.33/GB", confidence: estimate}
   lpddr:
-    price: 8
+    price: 14.4
+    range: [7.8, 21]
     per: 1GB
-    source: {ref: "LPDDR5X USD 7.8-21 per GB (press, 2026, during a price spike); low end", confidence: estimate}
+    source: {ref: "LPDDR5X USD 7.8-21 per GB (press, 2026, during a price spike); midpoint of the reported range", confidence: estimate}
   stacked_dram:
     price: 15.28
     per: 1GB

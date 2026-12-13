@@ -13,7 +13,7 @@ Scores come from `python experiments/hackathon/score.py`, re-run by a maintainer
 | 5 | New hardware | MI355X file: 50% of figures not assumed (75% before [#67](https://github.com/inferphysics/lamport/issues/67) relabelled two hand-given figures from `measured` to `assumed`) | higher, plus a trust check |
 | 6 | New models | parameter count exact | pass |
 | 7 | Grow the corpus | no SGLang calibration yet | ship one, with its held-out error |
-| 8 | Cheapest chip | 11,889 with 13 assumed figures (illustrative file, fractile-like grid) | fewest assumed figures, then lowest cost |
+| 8 | Cheapest chip | 11,889 with 13 assumed figures (illustrative file, fractile-like grid, before the midpoint rule of [#68](https://github.com/inferphysics/lamport/issues/68)) | fewest assumed figures, then lowest cost |
 | 9 | Planner speed | `cargo bench -p lamport-core` on CI | lower, results unchanged |
 
 ## Entries
@@ -27,7 +27,7 @@ Merged entries only, scored by a maintainer's re-run on `main`. A place isn't a 
 | 5 New hardware | @lyjlcbhtq | 67% sourced | `tpu-v6e-8`: Google TPU v6e (Trillium), 2×4 slice with an approximate ICI mesh, plus `tpu-v6e-1` (80%, one chip). Trust checks against published TPU decode times: Lamport predicts 31–71% too fast, reported as measured. Tied with #57 at 67%; ties go to the earlier merged PR. | [#71](https://github.com/inferphysics/lamport/pull/71) | 14 Dec |
 | 6 New models | @muziyongshixin | pass | Qwen3.5 (`qwen3_5`, `qwen3_5_moe`), parameter counts exact against the published checkpoints. | [#58](https://github.com/inferphysics/lamport/pull/58) | 13 Dec |
 | 7 Grow the corpus | @muziyongshixin | SGLang shipped on 8× MI300X: 28% held-out run, 32% held-out model (uncalibrated 70%) | 106 sourced SGLang points (SGLang Cookbook at pinned commits, LMSYS blog) across B200, MI300X, A100 and H100. B200's SGLang fit is reproducible but not shipped (55% held-out model). | [#60](https://github.com/inferphysics/lamport/pull/60) | 13 Dec |
-| 8 Cheapest chip | @muziyongshixin | 2,249 USD at 9.99 ms/token, 7 assumed figures | `silicon/n3-sourced.yaml`: 26 figures, 19 sourced to papers, vendor documents and analyst estimates. Subject to the range rule in [#68](https://github.com/inferphysics/lamport/issues/68), applied to every entry before judging. | [#59](https://github.com/inferphysics/lamport/pull/59) | 13 Dec |
+| 8 Cheapest chip | @muziyongshixin | 2,258 USD at 9.99 ms/token, 7 assumed figures | `silicon/n3-sourced.yaml`: 26 figures, 19 sourced to papers, vendor documents and analyst estimates. Re-scored under the midpoint rule for ranges ([#68](https://github.com/inferphysics/lamport/issues/68)): was 2,249 with the low ends of three published ranges. | [#59](https://github.com/inferphysics/lamport/pull/59) | 13 Dec |
 
 ## Good first issues
 

@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,7 @@ from typing import Any
 import numpy as np
 import yaml
 from lamport import _core, machine, public
+from lamport.silicon import load_silicon
 
 ROOT = Path(__file__).resolve().parents[2]
 RESULTS = ROOT / "results" / "public_calibration"
@@ -39,6 +41,7 @@ BASELINE_LOSO = 0.1638  # challenge 4 guard: held-out run must not get worse
 GUARD_SLACK = 0.005  # half a point of noise allowed on a guard
 TRANSFER_MACHINES = ("b200x8-nvlink", "mi300x8-xgmi", "mi325x8-xgmi", "mi355x8-xgmi")
 CHIP_TARGET_S = 0.010  # challenge 8: Llama-3.1-70B at 10 ms/token
+_END = re.compile(r"\b(low|lower|high|upper) end\b", re.IGNORECASE)  # one end taken
 
 
 def _row(challenge: str, score: str, notes: str) -> None:
@@ -179,6 +182,29 @@ def _confidences(node: Any, out: list[str]) -> None:
             _confidences(v, out)
 
 
+def _range_ends(node: Any, where: str = "") -> list[str]:
+    """Figures whose ref says it took one end of a published range."""
+    out: list[str] = []
+    if isinstance(node, dict):
+        src = node.get("source")
+        if isinstance(src, dict) and _END.search(str(src.get("ref", ""))):
+            out.append(where or "<top>")
+        for k, v in node.items():
+            out += _range_ends(v, f"{where}.{k}" if where else str(k))
+    elif isinstance(node, list):
+        for i, v in enumerate(node):
+            out += _range_ends(v, f"{where}[{i}]")
+    return out
+
+
+def _count_ranges(node: Any) -> int:
+    if isinstance(node, dict):
+        return int("range" in node and "source" in node) + sum(map(_count_ranges, node.values()))
+    if isinstance(node, list):
+        return sum(map(_count_ranges, node))
+    return 0
+
+
 def machine_file(path: Path) -> int:
     """Challenge 5: the machine file validates; the share of its figures that are sourced."""
     check = machine.check(path)
@@ -196,6 +222,24 @@ def machine_file(path: Path) -> int:
     return 0
 
 
+def _silicon_problem(raw: Any, path: Path, sizing_doc: dict[str, Any]) -> str | None:
+    """Why this silicon file can't be scored with this sizing output, or None."""
+    if not isinstance(raw, dict) or raw.get("schema") != "silicon-v1":
+        return "not a silicon-v1 file"
+    try:
+        book = load_silicon(path)  # strict: sources, units, ranges at their midpoint
+    except ValueError as e:
+        return str(e)
+    if sizing_doc.get("prices_sha256") != book.sha256:
+        return ("the sizing output wasn't made with this silicon file (prices_sha256 differs): "
+                "re-run lamport size with it")  # fmt: skip
+    ends = _range_ends(raw)
+    if ends:
+        return (f"{', '.join(ends)}: a figure published as a range is taken at its midpoint, "
+                "with range: [lo, hi] (HACKATHON.md, challenge 8)")  # fmt: skip
+    return None
+
+
 def chip(sizing: Path, silicon_path: Path) -> int:
     """Challenge 8: the cheapest design meeting 10 ms/token, and how sourced its figures are."""
     doc = json.loads(sizing.read_text(encoding="utf-8"))
@@ -207,14 +251,17 @@ def chip(sizing: Path, silicon_path: Path) -> int:
     if best.get("excluded"):
         return _fail(f"the answer breaks a design rule: {best['excluded']}")
     raw = yaml.safe_load(silicon_path.read_text(encoding="utf-8"))
-    if raw.get("schema") != "silicon-v1":
-        return _fail("not a silicon-v1 file")
+    problem = _silicon_problem(raw, silicon_path, doc)
+    if problem:
+        return _fail(problem)
     conf: list[str] = []
     _confidences(raw, conf)
     assumed = conf.count("assumed")
+    ranged = _count_ranges(raw)
     tpot_ms = best["tpot_s"] * 1e3
     print(f"cost {best['cost']:,.0f} {doc.get('currency', '')} at TPOT {tpot_ms:.2f} ms; "
-          f"{assumed} of {len(conf)} silicon figures assumed")  # fmt: skip
+          f"{assumed} of {len(conf)} silicon figures assumed; "
+          f"{ranged} published as a range, taken at the midpoint")  # fmt: skip
     _row("8 cheapest chip", f"{best['cost']:,.0f}", f"{assumed} assumed figures")
     return 0
 

@@ -52,12 +52,12 @@ def test_n3_sourced_loads_strictly_and_preserves_all_illustrative_parameters() -
     ill_raw = yaml.safe_load(ILLUSTRATIVE.read_text(encoding="utf-8"))
     src_raw = yaml.safe_load(SOURCED.read_text(encoding="utf-8"))
     assert _leaf_paths(src_raw) == _leaf_paths(ill_raw)
-    # 7 of the 13 baseline assumptions replaced with direct sources; 6 cross-node/proxy derivations
+    # 6 of the 13 baseline assumptions replaced with direct sources; 7 cross-node/proxy derivations
     # stay honestly labelled `assumed` per docs/design/silicon-cost.md.
     confs: list[str] = []
     _score_mod()._confidences(src_raw, confs)
     assert len(confs) == 26
-    assert confs.count("assumed") == 6
+    assert confs.count("assumed") == 7
 
 
 def test_n3_sourced_is_monotone_and_checks_machines() -> None:
@@ -82,7 +82,7 @@ def test_ch8_sizing_scores_and_uses_zero_host_memory(
     rc = _score_mod().chip(SIZING, SOURCED)
     assert rc == 0
     out = capsys.readouterr().out
-    assert "6 of 26 silicon figures assumed" in out
+    assert "7 of 26 silicon figures assumed" in out
     assert "| 8 cheapest chip |" in out
 
     doc = json.loads(SIZING.read_text(encoding="utf-8"))

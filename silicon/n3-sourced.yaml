@@ -8,7 +8,7 @@
 # pricing as a proxy for hybrid-bonded 3D DRAM) keep their derivation in `ref` and are honestly
 # labelled `assumed` per `docs/design/silicon-cost.md`. All sources checked 2026-12-13.
 schema: silicon-v1
-description: "Sourced 3 nm-class accelerator cost model (6 assumed derivations; BF16 compute basis)"
+description: "Sourced 3 nm-class accelerator cost model (7 assumed derivations; BF16 compute basis)"
 currency: USD
 wafer:
   price:
@@ -50,7 +50,7 @@ area:
     stacked_dram:
       mm2: 5.0
       per: 1TB/s
-      source: {ref: "ATLAS (arXiv:2604.08044v1, Table 3 & Fig. 15, https://arxiv.org/abs/2604.08044): silicon-proven hybrid-bonded 3D-DRAM memory controller and interface occupies 5.00 mm2 per 1 TB/s (16 x 64 GB/s channels at 7 nm; confirmed by Stratum Table 4: 10.04 mm2 for 2 TB/s); unscaled figure used as conservative upper bound", confidence: paper}
+      source: {ref: "Derived from 7 nm ATLAS (arXiv:2604.08044v1, Table 3 & Fig. 15, https://arxiv.org/abs/2604.08044): silicon-proven hybrid-bonded 3D-DRAM memory controller and interface occupies 5.00 mm2 per 1 TB/s (16 x 64 GB/s channels at 7 nm; confirmed by Stratum Table 4: 10.04 mm2 for 2 TB/s); unscaled 7 nm figure applied to a 3 nm design as conservative upper bound", confidence: assumed}
   links:
     mm2: 17.86
     per: 1TB/s

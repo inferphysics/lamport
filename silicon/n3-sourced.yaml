@@ -1,14 +1,14 @@
 # Sourced 3 nm-class silicon cost model for Challenge 8 (`lamport size --prices silicon/n3-sourced.yaml`).
-# Starts from `silicon/illustrative-n3.yaml`, preserving all 26 parameters and replacing all 13
-# assumed figures with verified primary peer-reviewed papers (`paper`), vendor specifications
-# (`vendor_doc`), or published semiconductor analyst estimates (`estimate`), checked 2026-12-13.
+# Starts from `silicon/illustrative-n3.yaml`, preserving all 26 parameters and keeping the baseline's
+# BF16 compute basis (`area.compute.format: bf16`, `power.pj_per_flop.format: bf16`).
 #
-# Compute area and energy are denominated in FP8 (0.5x the BF16 per-FLOP area and energy on
-# dual-rate BF16/FP8 systolic arrays such as NVIDIA H100/B200 and AMD MI300X/MI355X) so that
-# `--weights fp8 --kv fp8 --vary peak.fp8=...` honestly charges silicon area and power for the
-# FP8 FLOPS actually consumed during inference.
+# Parameters directly measured or published for 3 nm CMOS / CoWoS-class packages carry `paper`,
+# `vendor_doc`, or `estimate` confidence; cross-node or cross-architecture derivations (H100 bare
+# idle power, 45 nm SRAM read energy, 7 nm ATLAS die/compute figures applied to 3 nm, and HBM4
+# pricing as a proxy for hybrid-bonded 3D DRAM) keep their derivation in `ref` and are honestly
+# labelled `assumed` per `docs/design/silicon-cost.md`. All sources checked 2026-12-13.
 schema: silicon-v1
-description: "Sourced 3 nm-class accelerator cost model (0 assumed figures; primary papers, vendor docs, and analyst estimates)"
+description: "Sourced 3 nm-class accelerator cost model (6 assumed derivations; BF16 compute basis)"
 currency: USD
 wafer:
   price:
@@ -28,16 +28,16 @@ wafer:
 area:
   fixed:
     mm2: 73.1
-    source: {ref: "ATLAS 3D-DRAM LLM accelerator (arXiv:2604.08044v1, Apr 2026, Table 3 p. 7, https://arxiv.org/abs/2604.08044): 800 mm2 logic die minus 16 x 45.43 mm2 cores (726.88 mm2) = 73.12 mm2 uncore, host I/O, global control and test logic (unscaled 7nm figure used as conservative upper bound for 3nm)", confidence: paper}
+    source: {ref: "Derived from 7 nm ATLAS 3D-DRAM accelerator (arXiv:2604.08044v1, Apr 2026, Table 3 p. 7, https://arxiv.org/abs/2604.08044): 800 mm2 logic die minus 16 x 45.43 mm2 cores (726.88 mm2) = 73.12 mm2 uncore, host I/O, global control and test logic; unscaled 7 nm figure applied to a 3 nm design", confidence: assumed}
   sram:
     mm2: 0.225
     per: 1MB
     source: {ref: "Aoyagi, Nii, Yabuuchi et al. (TSMC), IEEE JSSC / VLSI Symposium, 3-nm FinFET 563-kbit Dual-Rail SRAM (https://www.researchgate.net/publication/398514295_A_3-nm_FinFET_563-kbit_355-Mbitmm_Dual-Rail_SRAM_With_389-pJAccess_High_Energy_Efficient_and_275-mWMbit_One-Cycle_Latency_Low-Leakage_Mode): measured macro density 35.5 Mbit/mm2 (array + periphery included) = 0.225 mm2/MB", confidence: paper}
   compute:
-    format: fp8
-    mm2: 157.5
+    format: bf16
+    mm2: 315
     per: 1e15
-    source: {ref: "ATLAS (arXiv:2604.08044v1, Table 3 & Fig. 15, https://arxiv.org/abs/2604.08044): 7nm tensor core uses 13.13 mm2 matrix + 1.25 mm2 vector = 14.38 mm2 for 15.84 TFLOPS FP16 (908 mm2/PFLOPS at 7nm); scaled to TSMC N3E via published TSMC logic scaling (N7->N5 1.8x, N5->N3E 1.6x => 2.88x) = 315 mm2/PFLOPS BF16/FP16, halved to 157.5 mm2/PFLOPS FP8 for 2:1 FP8:BF16 systolic throughput (as on H100/B200/MI355X)", confidence: estimate}
+    source: {ref: "Derived from 7 nm ATLAS tensor core (arXiv:2604.08044v1, Table 3 & Fig. 15, https://arxiv.org/abs/2604.08044): 13.13 mm2 matrix + 1.25 mm2 vector = 14.38 mm2 for 15.84 TFLOPS FP16 (908 mm2/PFLOPS at 7 nm), scaled to TSMC N3E by published TSMC logic scaling (N7->N5 1.8x, N5->N3E 1.6x => 2.88x) = 315 mm2/PFLOPS BF16", confidence: assumed}
   memory_interface:
     hbm:
       mm2: 10
@@ -50,7 +50,7 @@ area:
     stacked_dram:
       mm2: 5.0
       per: 1TB/s
-      source: {ref: "ATLAS (arXiv:2604.08044v1, Table 3 & Fig. 15, https://arxiv.org/abs/2604.08044): silicon-proven hybrid-bonded 3D-DRAM memory controller and interface occupies 5.00 mm2 per 1 TB/s (16 x 64 GB/s channels at 7nm; confirmed by Stratum Table 4: 10.04 mm2 for 2 TB/s); unscaled 7nm figure used as conservative upper bound on 3nm", confidence: paper}
+      source: {ref: "ATLAS (arXiv:2604.08044v1, Table 3 & Fig. 15, https://arxiv.org/abs/2604.08044): silicon-proven hybrid-bonded 3D-DRAM memory controller and interface occupies 5.00 mm2 per 1 TB/s (16 x 64 GB/s channels at 7 nm; confirmed by Stratum Table 4: 10.04 mm2 for 2 TB/s); unscaled figure used as conservative upper bound", confidence: paper}
   links:
     mm2: 17.86
     per: 1TB/s
@@ -67,7 +67,7 @@ memory:
   stacked_dram:
     price: 15.28
     per: 1GB
-    source: {ref: "Silicon Analysts HBM pricing (https://siliconanalysts.com/data/hbm-pricing, 2026): HBM4 12-Hi 36 GB with foundry logic base die ~$550/stack ($15.28/GB), used as the closest published analyst proxy for logic-bonded 3D stacked DRAM", confidence: estimate}
+    source: {ref: "Derived proxy: Silicon Analysts HBM pricing (https://siliconanalysts.com/data/hbm-pricing, 2026) estimates HBM4 12-Hi 36 GB with foundry logic base die at ~$550/stack ($15.28/GB), used as proxy for hybrid-bonded 3D stacked DRAM where no public price sheet exists", confidence: assumed}
 packaging:
   per_device:
     price: 440
@@ -78,11 +78,11 @@ packaging:
 power:
   static_w:
     value: 71.8
-    source: {ref: "The Model Parking Tax: Configuration-Induced Idle Power in LLM Serving (arXiv:2605.23918v1, Table 2, https://arxiv.org/abs/2605.23918): measured bare-idle power across 14 NVIDIA H100 80GB SXM GPUs = 71.8 W (cf. A100 PCIe 53.7 W, Google TPU v4 ISCA 2023 arXiv:2304.01433 Table 4: 90 W)", confidence: paper}
+    source: {ref: "Derived from measured bare-idle power of 14 NVIDIA H100 80GB SXM GPUs = 71.8 W in The Model Parking Tax (arXiv:2605.23918v1, Table 2, https://arxiv.org/abs/2605.23918; cf. A100 PCIe 53.7 W, Google TPU v4 ISCA 2023 arXiv:2304.01433 Table 4: 90 W), applied as static power proxy for this design", confidence: assumed}
   pj_per_flop:
-    format: fp8
-    value: 0.102
-    source: {ref: "ATLAS (arXiv:2604.08044v1, Table 3 & Fig. 15(b), https://arxiv.org/abs/2604.08044): 7nm systolic matrix engine draws 3.13 W at 15.36 TFLOPS FP16 = 0.204 pJ/FLOP FP16 (confirmed by Table 4 Stratum: 1.67 W / 8.19 TFLOPS = 0.204 pJ/FLOP), halved to 0.102 pJ/FLOP for 2x-rate FP8 (conservative 7nm upper bound for 3nm)", confidence: paper}
+    format: bf16
+    value: 0.204
+    source: {ref: "Derived from 7 nm ATLAS systolic matrix engine (arXiv:2604.08044v1, Table 3 & Fig. 15(b), https://arxiv.org/abs/2604.08044): 3.13 W at 15.36 TFLOPS FP16 = 0.204 pJ/FLOP BF16/FP16 (confirmed by Table 4 Stratum: 1.67 W / 8.19 TFLOPS = 0.204 pJ/FLOP), applied unscaled from 7 nm to 3 nm", confidence: assumed}
   pj_per_bit:
     hbm:
       value: 0.9
@@ -95,7 +95,7 @@ power:
       source: {ref: "Das Sharma et al. (arXiv:2510.06513 p. 6, https://arxiv.org/abs/2510.06513): UCIe advanced-package link 0.25 pJ/bit (I/O-only proxy for hybrid-bonded DRAM; cf. ATLAS arXiv:2604.08044 Sec. 2.2 citing 0.88 pJ/bit including DRAM array core energy)", confidence: paper}
     sram:
       value: 0.156
-      source: {ref: "Horowitz, Computing's Energy Problem (and what we can do about it), IEEE ISSCC 2014 (DOI 10.1109/ISSCC.2014.6757323): 8 KB SRAM 64-bit read at 45nm = 10 pJ = 0.156 pJ/bit (used as conservative upper bound for 3nm on-die SRAM; cf. 7nm ULV SRAM 0.033 pJ/bit)", confidence: paper}
+      source: {ref: "Derived from Horowitz, Computing's Energy Problem (and what we can do about it), IEEE ISSCC 2014 (DOI 10.1109/ISSCC.2014.6757323): 8 KB SRAM 64-bit read at 45 nm = 10 pJ = 0.156 pJ/bit, applied as conservative upper bound for 3 nm on-die SRAM", confidence: assumed}
   link_pj_per_bit:
     value: 3.0
     source: {ref: "Pfaff et al. (Synopsys), IEEE ISSCC 2024 Paper 7.3 & IEEE JSSC Vol. 60 No. 1 pp. 9-22 (Jan 2025) (https://www.researchgate.net/publication/384953092_A_224_Gbs_3_pJbit_40_dB_Insertion_Loss_Transceiver_in_3-nm_FinFET_CMOS): measured 3.0 pJ/bit for 224 Gb/s PAM-4 over 40 dB long-reach channel in 3-nm FinFET CMOS", confidence: paper}

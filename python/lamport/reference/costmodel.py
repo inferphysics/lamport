@@ -177,6 +177,19 @@ class State:
 # Machine helpers
 
 
+_UNSCALED_FORMAT = {
+    "nvfp4": "fp4",
+    "mxfp4": "fp4",
+    "mxfp8": "fp8",
+    "mxint8": "int8",
+    "mxint4": "int4",
+}
+
+
+def _unscaled(fmt: str) -> str:
+    return _UNSCALED_FORMAT.get(fmt, fmt)
+
+
 class MachineView:
     """Read-only accessors over a normalized machine dict."""
 
@@ -199,6 +212,9 @@ class MachineView:
         peaks = self.compute["peak_flops_per_s"]
         if fmt in peaks:
             return float(peaks[fmt])
+        base = _unscaled(fmt)
+        if base in peaks:
+            return float(peaks[base])
         # Fall back to the fastest format no narrower than the requested one is not knowable;
         # use the bf16 peak if present, else the smallest listed peak (conservative).
         return float(peaks.get("bf16", min(peaks.values())))
@@ -613,10 +629,35 @@ class CostModel:
         return best, label
 
     def _compute_format(self, plan: Plan) -> str:
+        if plan.compute_format:
+            return plan.compute_format
         peaks = self.mv.compute["peak_flops_per_s"]
-        return plan.compute_format or (
-            plan.weight_format if plan.weight_format in peaks else "bf16"
-        )
+        if plan.weight_format in peaks:
+            return plan.weight_format
+        base = _unscaled(plan.weight_format)
+        return base if base in peaks else "bf16"
+
+    @staticmethod
+    def _moe_block_m(tokens: float, experts: int) -> float:
+        e = float(experts)
+        if tokens <= e:
+            return 16.0
+        if tokens <= 2.0 * e:
+            return 32.0
+        return 64.0
+
+    @staticmethod
+    def _padded_expert_tokens(p_e: float, tokens: float, block_m: float) -> float:
+        p = min(max(p_e, 0.0), 1.0)
+        m_e = tokens * p
+        q_e = float(1.0 - (1.0 - p) ** tokens)
+        return float(max(q_e * block_m, m_e + q_e * (block_m - 1.0) / 2.0))
+
+    def _needs_subbyte_dequant(self, fmt: str) -> bool:
+        if fmt_bytes(fmt) >= 1.0:
+            return False
+        peaks = self.mv.compute["peak_flops_per_s"]
+        return fmt not in peaks and _unscaled(fmt) not in peaks
 
     def _compute_time(self, layer: Layer, plan: Plan, state: State, load: RankLoad) -> float:
         """§3: active-parameter GEMMs plus attention, per kind and efficiency."""
@@ -634,12 +675,21 @@ class CostModel:
             moe = layer.moe
             if self._ep_size(plan) > 1:
                 p = self._popularity(layer, state)
+                bm = self._moe_block_m(t_ep, moe.experts)
                 busiest = max(
-                    sum(p[e] * s for e, s in g) for g in self._expert_devices(layer, plan, p)
+                    sum(self._padded_expert_tokens(float(p[e]) * s, t_ep, bm) for e, s in g)
+                    for g in self._expert_devices(layer, plan, p)
                 )
-                expert_flops = 2.0 * t_ep * busiest * moe.params_per_expert
+                expert_flops = 2.0 * busiest * moe.params_per_expert
             else:
-                expert_flops = 2.0 * t_dev * moe.top_k * moe.params_per_expert / plan.tp
+                bm = self._moe_block_m(t_dev, moe.experts)
+                if state.expert_popularity is not None:
+                    p = self._popularity(layer, state)
+                    padded = sum(self._padded_expert_tokens(float(pe), t_dev, bm) for pe in p)
+                else:
+                    pe = moe.top_k / moe.experts
+                    padded = moe.experts * self._padded_expert_tokens(pe, t_dev, bm)
+                expert_flops = 2.0 * padded * moe.params_per_expert / plan.tp
         n_decode = len(ctx) * (1 + state.spec_k)
         prefill = state.prefill_tokens if t_dev > n_decode else 0
         attn = (
@@ -652,12 +702,26 @@ class CostModel:
             attn += (n * c0 + n * n / 2.0) * layer.index_flops
         attn += (n_decode + prefill) * layer.state_flops
         attn /= plan.tp
-        gemm = 2.0 * t_dev * (mm_params + self.lora_elements(layer, plan)) + expert_flops
+        dense_dequant = 2.0 if self._needs_subbyte_dequant(plan.weight_format) else 1.0
+        expert_fmt = plan.expert_format or plan.weight_format
+        expert_dequant = 2.0 if self._needs_subbyte_dequant(expert_fmt) else 1.0
+        gemm = (
+            2.0 * t_dev * (mm_params * dense_dequant + self.lora_elements(layer, plan))
+            + expert_flops * expert_dequant
+        )
         dec = n_decode / max(t_dev, 1.0)
+        peaks = mv.compute["peak_flops_per_s"]
+        act_base = _unscaled(plan.act_format)
+        if plan.act_format in peaks:
+            attn_peak = min(float(peaks[plan.act_format]), peak)
+        elif act_base in peaks:
+            attn_peak = min(float(peaks[act_base]), peak)
+        else:
+            attn_peak = peak
         return float(
             gemm * dec / (peak * eff["decode"])
             + gemm * (1 - dec) / (peak * eff["prefill"])
-            + attn / (peak * eff["attention"])
+            + attn / (attn_peak * eff["attention"])
         )
 
     def _sync_time(

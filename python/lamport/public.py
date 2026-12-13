@@ -411,10 +411,27 @@ def _jacobian(
     return jac
 
 
-def _sigma(r: np.ndarray, k: int) -> float:
+# Standard Huber M-estimator tuning constant (95% asymptotic efficiency at Gaussian noise);
+# limits the influence of isolated multi-second JIT-compile stalls in published TTFT corpora.
+HUBER_C = 1.345
+
+
+def _sigma(r: np.ndarray, k: int, *, robust: bool = False) -> float:
     """Residual scale (log units), floored at 5%: published numbers are rounded and noisy."""
+    if robust:
+        mad = float(np.median(np.abs(r - float(np.median(r))))) * 1.4826
+        return max(mad, 0.05)
     dof = max(r.size - k, 1)
     return max(math.sqrt(float(r @ r) / dof), 0.05)
+
+
+def _huber_weights(r: np.ndarray, s: float, *, robust: bool) -> np.ndarray:
+    """IRLS weights w_i in (0, 1] for Huber loss on log residuals ``r`` at scale ``s``."""
+    if not robust:
+        return np.ones_like(r)
+    cutoff = HUBER_C * s
+    a = np.abs(r)
+    return np.where(a <= cutoff, 1.0, cutoff / np.maximum(a, 1e-12))
 
 
 def fit_points(
@@ -425,8 +442,11 @@ def fit_points(
     *,
     iterations: int = 40,
     fixed: Mapping[str, float] | None = None,
+    robust: bool = False,
 ) -> Fit:
-    """Fit ``names`` for one machine to ``pts`` (all on that machine), holding ``fixed``."""
+    """Fit ``names`` for one machine to ``pts`` (all on that machine), holding ``fixed``.
+    ``robust=True`` uses Huber IRLS (``c = 1.345`` on MAD scale) so isolated outlier runs
+    (e.g. JIT compilation stalls in published TTFT tables) cannot pull the fit."""
     root = Path(root)
     if any(p.machine != machine_name for p in pts):
         raise ValueError("every point must be on the machine being fitted")
@@ -440,20 +460,23 @@ def fit_points(
     x0 = sp.start.copy()
     uncal = tuple(pr.predict(p, x0) for p in pts)
 
-    def stacked(zz: np.ndarray, s: float) -> np.ndarray:
+    def stacked(zz: np.ndarray, s: float, sw: np.ndarray) -> np.ndarray:
         r, prior = _residuals(pr, pts, zz)
-        return np.concatenate([r / s, prior])
+        return np.concatenate([sw * r / s, prior])
 
-    s = _sigma(np.array([math.log(u / p.value) for u, p in zip(uncal, pts, strict=True)]), 0)
+    r0 = np.array([math.log(u / p.value) for u, p in zip(uncal, pts, strict=True)])
+    s = _sigma(r0, 0, robust=robust)
     lam = 1e-2
     for _ in range(iterations):
-        f0 = stacked(z, s)
-        jac = _jacobian(functools.partial(stacked, s=s), z, f0, sp)
+        r_cur, _ = _residuals(pr, pts, z)
+        sw = np.sqrt(_huber_weights(r_cur, s, robust=robust))
+        f0 = stacked(z, s, sw)
+        jac = _jacobian(functools.partial(stacked, s=s, sw=sw), z, f0, sp)
         g = jac.T @ f0
         h = jac.T @ jac
         while True:
             dz = -np.linalg.solve(h + lam * np.diag(np.diag(h) + 1e-12), g)
-            f1 = stacked(z + dz, s)
+            f1 = stacked(z + dz, s, sw)
             if f1 @ f1 < f0 @ f0:
                 z, lam = z + dz, max(lam / 3, 1e-6)
                 break
@@ -461,35 +484,36 @@ def fit_points(
             if lam > 1e8:
                 break
         r, _ = _residuals(pr, pts, z)
-        s_new = _sigma(r, k)
+        s_new = _sigma(r, k, robust=robust)
         if lam > 1e8 or (np.max(np.abs(dz)) < 1e-5 and abs(s_new - s) < 1e-4):
             s = s_new
             break
         s = s_new
-    est, pred = _estimates(pr, pts, z, s)
+    est, pred = _estimates(pr, pts, z, s, robust=robust)
     return Fit(machine_name, est, tuple(pts), pred, uncal,
                len({p.source.url for p in pts}))  # fmt: skip
 
 
 def _estimates(
-    pr: Predictor, pts: Sequence[Point], z: np.ndarray, s: float
+    pr: Predictor, pts: Sequence[Point], z: np.ndarray, s: float, *, robust: bool = False
 ) -> tuple[tuple[Estimate, ...], tuple[float, ...]]:
     sp = pr.sp
     k = len(sp.names)
     x = _from_z(sp, z)
     pred = tuple(pr.predict(p, x) for p in pts)
     r = np.array([math.log(q / p.value) for q, p in zip(pred, pts, strict=True)])
+    w = _huber_weights(r, s, robust=robust)
 
     def res(zz: np.ndarray) -> np.ndarray:
         return _residuals(pr, pts, zz)[0]
 
     jr = _jacobian(res, z, r, sp)
     prior_prec = np.eye(k) / math.log(PRIOR_FACTOR) ** 2
-    bread = np.linalg.inv(jr.T @ jr / s**2 + prior_prec)
+    bread = np.linalg.inv(jr.T @ (w[:, None] * jr) / s**2 + prior_prec)
     # Cluster-robust meat: score contributions summed within each source.
     clusters: dict[str, np.ndarray] = {}
     for i, p in enumerate(pts):
-        g = jr[i] * r[i] / s**2
+        g = jr[i] * (w[i] * r[i]) / s**2
         clusters[p.source.url] = clusters.get(p.source.url, np.zeros(k)) + g
     n_c = len(clusters)
     meat = sum((np.outer(g, g) for g in clusters.values()), np.zeros((k, k)))
@@ -535,6 +559,7 @@ def leave_one_source_out(
     *,
     fixed: Mapping[str, float] | None = None,
     fixed_for: Callable[[str], Mapping[str, float]] | None = None,
+    robust: bool = False,
 ) -> list[HeldOut]:
     """Predict each source's points from a fit to all other sources on the machine. Held
     parameters are ``fixed``, or ``fixed_for(url)`` (e.g. stage-1 values fitted without that
@@ -550,7 +575,7 @@ def leave_one_source_out(
         fx = fixed_for(url) if fixed_for is not None else fixed
         sp = space(base, names, fx)
         if rest:
-            f = fit_points(root, machine_name, rest, names, fixed=fx)
+            f = fit_points(root, machine_name, rest, names, fixed=fx, robust=robust)
             x = np.array([e.value for e in f.estimates])
         else:
             x = sp.start

@@ -474,17 +474,16 @@ impl<'a> CostModel<'a> {
 
     fn compute_format(&self, plan: &Plan) -> NumFormat {
         plan.compute_format.unwrap_or_else(|| {
-            if self
-                .mv
-                .m
-                .device
-                .compute
-                .peak_flops_per_s
-                .contains_key(&plan.weight_format)
-            {
+            let peaks = &self.mv.m.device.compute.peak_flops_per_s;
+            if peaks.contains_key(&plan.weight_format) {
                 plan.weight_format
             } else {
-                NumFormat::Bf16
+                let base = plan.weight_format.unscaled();
+                if peaks.contains_key(&base) {
+                    base
+                } else {
+                    NumFormat::Bf16
+                }
             }
         })
     }
@@ -493,6 +492,45 @@ impl<'a> CostModel<'a> {
         let moe = layer.moe.expect("caller checked");
         let p = Self::popularity(layer, state)?;
         Ok(experts::busiest(&Self::expert_devices(moe, plan, &p)?, &p))
+    }
+
+    /// Fused-MoE grouped-GEMM M-dimension tile height (vLLM `fused_moe` `get_default_config`):
+    /// 16-row warp tiles for small decode batches (`tokens <= experts`), 32-row intermediate
+    /// tiles (`tokens <= 2 * experts`), and 64-row Tensor Core MMA tiles (Hopper WGMMA /
+    /// Blackwell `tcgen05` / CDNA3-4) for larger batches and prefill.
+    fn moe_block_m(tokens: f64, experts: u32) -> f64 {
+        let e = f64::from(experts);
+        if tokens <= e {
+            16.0
+        } else if tokens <= 2.0 * e {
+            32.0
+        } else {
+            64.0
+        }
+    }
+
+    /// Expected padded token-rows for one expert with activation probability `p_e` across
+    /// `tokens` tokens when each touched expert is tiled to multiples of `block_m`:
+    /// at least one tile per touched expert (`q_e * block_m`), rising smoothly to
+    /// `m_e + q_e * (block_m - 1) / 2` (half-tile average padding waste) for large `m_e`.
+    fn padded_expert_tokens(p_e: f64, tokens: f64, block_m: f64) -> f64 {
+        let p = p_e.clamp(0.0, 1.0);
+        let m_e = tokens * p;
+        let q_e = 1.0 - (1.0 - p).powf(tokens);
+        (q_e * block_m).max(m_e + q_e * (block_m - 1.0) / 2.0)
+    }
+
+    /// True when `fmt` is a sub-byte (< 8-bit) weight format that the device has no native
+    /// compute throughput for, so compute-bound GEMMs must unpack and rescale weights in
+    /// software on scalar/vector ALUs (e.g. Marlin / Triton W4A16 MXFP4 on Hopper/CDNA3),
+    /// halving sustained Tensor Core throughput (Frantar et al. 2024; hidden behind HBM reads
+    /// during memory-bound decode).
+    fn needs_subbyte_dequant(&self, fmt: NumFormat) -> bool {
+        if fmt.bits() >= 8.0 {
+            return false;
+        }
+        let peaks = &self.mv.m.device.compute.peak_flops_per_s;
+        !peaks.contains_key(&fmt) && !peaks.contains_key(&fmt.unscaled())
     }
 
     #[allow(clippy::cast_precision_loss)]
@@ -514,12 +552,30 @@ impl<'a> CostModel<'a> {
         let mut expert_flops = 0.0;
         if let Some(moe) = layer.moe {
             if Self::ep_size(plan) > 1 {
-                let busiest = Self::busiest_load(layer, plan, state)?;
-                expert_flops = 2.0 * load.ep_tokens * busiest * moe.params_per_expert as f64;
+                let p = Self::popularity(layer, state)?;
+                let groups = Self::expert_devices(moe, plan, &p)?;
+                let bm = Self::moe_block_m(load.ep_tokens, moe.experts);
+                let busiest = groups
+                    .iter()
+                    .map(|g| {
+                        g.iter()
+                            .map(|&(e, s)| Self::padded_expert_tokens(p[e] * s, load.ep_tokens, bm))
+                            .sum::<f64>()
+                    })
+                    .fold(f64::NEG_INFINITY, f64::max);
+                expert_flops = 2.0 * busiest * moe.params_per_expert as f64;
             } else {
-                expert_flops =
-                    2.0 * load.tokens * f64::from(moe.top_k) * moe.params_per_expert as f64
-                        / f64::from(plan.tp);
+                let bm = Self::moe_block_m(load.tokens, moe.experts);
+                let padded = if state.expert_popularity.is_some() {
+                    let p = Self::popularity(layer, state)?;
+                    p.iter()
+                        .map(|&pe| Self::padded_expert_tokens(pe, load.tokens, bm))
+                        .sum::<f64>()
+                } else {
+                    let pe = f64::from(moe.top_k) / f64::from(moe.experts);
+                    f64::from(moe.experts) * Self::padded_expert_tokens(pe, load.tokens, bm)
+                };
+                expert_flops = 2.0 * padded * moe.params_per_expert as f64 / f64::from(plan.tp);
             }
         }
         let per = f64::from(1 + state.spec_k);
@@ -545,11 +601,30 @@ impl<'a> CostModel<'a> {
         attn += (n_decode + prefill as f64) * layer.state_flops as f64;
         attn /= f64::from(plan.tp);
         // LoRA: shrink and expand, 2 FLOPs per element per token.
-        let gemm = 2.0 * load.tokens * (mm + Self::lora_elements(layer, plan)) + expert_flops;
+        let dense_dequant = if self.needs_subbyte_dequant(plan.weight_format) {
+            2.0
+        } else {
+            1.0
+        };
+        let expert_dequant = if self.needs_subbyte_dequant(plan.experts_format()) {
+            2.0
+        } else {
+            1.0
+        };
+        let gemm = 2.0 * load.tokens * (mm * dense_dequant + Self::lora_elements(layer, plan))
+            + expert_flops * expert_dequant;
         let dec = n_decode / load.tokens.max(1.0);
+        // Attention multiplies activations (Q) with K/V rather than low-bit weights: run it at
+        // the activation format's peak when the device lists it (never faster than GEMM peak).
+        let peaks = &self.mv.m.device.compute.peak_flops_per_s;
+        let attn_peak = peaks
+            .get(&plan.act_format)
+            .or_else(|| peaks.get(&plan.act_format.unscaled()))
+            .map_or(peak, |v| v.get())
+            .min(peak);
         Ok(gemm * dec / (peak * eff.decode)
             + gemm * (1.0 - dec) / (peak * eff.prefill)
-            + attn / (peak * eff.attention))
+            + attn / (attn_peak * eff.attention))
     }
 
     fn sync_time(

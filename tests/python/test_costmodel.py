@@ -323,3 +323,79 @@ def test_recurrent_state_scales_with_batch_not_context() -> None:
     assert tpot(64, 1000, "fp32") > tpot(64, 1000)  # twice the SSM-state bytes per step
     # Context only grows the 12 attention layers: 32x the context costs far less than 32x.
     assert tpot(64, 32000) < 3 * tpot(64, 1000)
+
+
+def test_scaled_fp4_resolves_to_fp4_compute_peak() -> None:
+    """nvfp4 / mxfp4 storage formats execute on native fp4 tensor cores on B200 and MI355X,
+    and fall back to bf16 on GPUs without fp4 (H100)."""
+    m70 = model("llama-3.1-70b")
+    st = State(contexts=np.array([1.0]), prefill_tokens=4096)
+    b200 = machine("b200x8-nvlink")
+    cm_b = CostModel(m70, b200)
+    r_fp8 = cm_b.step(Plan(tp=2, weight_format="fp8", kv_format="bf16"), st)
+    r_fp4 = cm_b.step(Plan(tp=2, weight_format="nvfp4", kv_format="bf16"), st)
+    assert r_fp4.cycle < 0.7 * r_fp8.cycle  # native FP4 is faster than FP8, not 4x slower BF16
+    assert cm_b._compute_format(Plan(weight_format="nvfp4")) == "fp4"
+    assert cm_b._compute_format(Plan(weight_format="mxfp4")) == "fp4"
+    cm_h = CostModel(m70, machine("h100x8-nvlink"))
+    assert cm_h._compute_format(Plan(weight_format="nvfp4")) == "bf16"
+
+
+def test_attention_compute_uses_act_format_peak() -> None:
+    """FlashAttention multiplies BF16 activations with K/V rather than running at FP4 GEMM peak:
+    long-context prefill attention time on B200 nvfp4 matches bf16 attention peak."""
+    m70 = model("llama-3.1-70b")
+    cm = CostModel(m70, machine("b200x8-nvlink"))
+    st_short = State(contexts=np.array([1.0]), prefill_tokens=1024, prefill_context=0)
+    st_long = State(contexts=np.array([1.0]), prefill_tokens=1024, prefill_context=16384)
+    p_fp4 = Plan(tp=2, weight_format="nvfp4", act_format="bf16", kv_format="bf16")
+    p_bf16 = Plan(tp=2, weight_format="bf16", act_format="bf16", kv_format="bf16")
+    # Adding 16k prefill_context changes only attention FLOPs (same GEMM tokens), so the delta in
+    # t_comp must be identical between nvfp4 and bf16 plans.
+    d_fp4 = cm.step(p_fp4, st_long).layers[0].t_comp - cm.step(p_fp4, st_short).layers[0].t_comp
+    d_bf16 = cm.step(p_bf16, st_long).layers[0].t_comp - cm.step(p_bf16, st_short).layers[0].t_comp
+    assert d_fp4 == pytest.approx(d_bf16, rel=1e-9)
+
+
+def test_moe_tile_quantization_lifts_prefill_and_is_monotone() -> None:
+    """Grouped-GEMM tile-height padding raises small-tokens-per-expert MoE prefill compute above
+    unpadded FLOPs and stays monotonically non-decreasing in prefill tokens."""
+    m = model("gpt-oss-120b")
+    cm = CostModel(m, machine("b200x8-nvlink"))
+    plan = Plan(tp=1, weight_format="bf16", expert_format="mxfp4", kv_format="bf16")
+    prev = 0.0
+    for n in (64, 256, 922, 4096, 7373):
+        tc = cm.step(plan, State(contexts=np.array([1.0]), prefill_tokens=n)).layers[0].t_comp
+        assert tc >= prev
+        prev = tc
+    # At 922 tokens across 128 experts (top-4 -> 28.8 tok/expert), BLOCK_M=64 pads each expert to
+    # 64 rows (> 2x unpadded expert FLOPs).
+    layer = m.layers[0]
+    assert layer.moe is not None
+    raw_exp_flops = 2.0 * 923.0 * layer.moe.top_k * layer.moe.params_per_expert
+    raw_t = raw_exp_flops / (cm.mv.peak("bf16") * float(cm.mv.compute["efficiency"]["prefill"]))
+    actual_t = cm.step(plan, State(contexts=np.array([1.0]), prefill_tokens=922)).layers[0].t_comp
+    assert actual_t > 1.8 * raw_t
+
+
+def test_subbyte_dequant_applies_only_without_native_4bit_compute() -> None:
+    """MXFP4 experts incur 2x software dequantization compute overhead on Hopper/CDNA3 (no native
+    fp4 compute peak) and none on Blackwell/CDNA4 (native fp4 listed); pure decode remains
+    memory-bound."""
+    m = model("gpt-oss-120b")
+    st_pf = State(contexts=np.array([1.0]), prefill_tokens=7373)
+    p_mxfp4 = Plan(tp=2, weight_format="bf16", expert_format="mxfp4", kv_format="bf16")
+    p_bf16 = Plan(tp=2, weight_format="bf16", kv_format="bf16")
+    cm_h = CostModel(m, machine("h100x8-nvlink"))
+    cm_b = CostModel(m, machine("b200x8-nvlink"))
+    # On H100 (no native fp4): MXFP4 experts take > 1.5x BF16 compute time during prefill.
+    assert (
+        cm_h.step(p_mxfp4, st_pf).layers[0].t_comp > 1.5 * cm_h.step(p_bf16, st_pf).layers[0].t_comp
+    )
+    # On B200 (native fp4): no software dequantization penalty.
+    assert cm_b.step(p_mxfp4, st_pf).layers[0].t_comp == pytest.approx(
+        cm_b.step(p_bf16, st_pf).layers[0].t_comp, rel=1e-9
+    )
+    # On H100 pure decode (batch 16), HBM reads still dominate dequantized expert compute.
+    r_dec = cm_h.step(p_mxfp4, ctx(16, 1024))
+    assert r_dec.layers[0].t_read > r_dec.layers[0].t_comp

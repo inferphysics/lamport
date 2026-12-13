@@ -643,6 +643,125 @@ def write_calibration(doc: Mapping[str, Any], path: str | Path) -> None:
     Path(path).write_bytes((header + json.dumps(body, indent=2) + "\n").encode("utf-8"))
 
 
+def _finite(value: Any) -> Any:
+    """Replace NaN and infinities with ``None`` so JSON output stays valid RFC 8259."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {k: _finite(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_finite(v) for v in value]
+    return value
+
+
+def _error_stats(err: Sequence[float]) -> dict[str, float | None]:
+    if not err:
+        return {"median_abs": None, "p90_abs": None, "max_abs": None, "bias": None}
+    e = np.asarray(err, dtype=float)
+    a = np.abs(e)
+    return {
+        "median_abs": float(np.median(a)),
+        "p90_abs": float(np.percentile(a, 90)),
+        "max_abs": float(np.max(a)),
+        "bias": float(np.median(e)),
+    }
+
+
+def _estimate_dict(e: Estimate) -> dict[str, Any]:
+    return {
+        "value": float(e.value),
+        "lo": float(e.lo),
+        "hi": float(e.hi),
+        "start": float(e.start),
+        "identified": bool(e.identified),
+    }
+
+
+def _fit_errors_dict(f: Fit) -> dict[str, Any]:
+    err = [float(x) for x in f.errors()]
+    unc = [float(u / p.value - 1) for u, p in zip(f.uncalibrated, f.points, strict=True)]
+    points = [
+        {
+            "id": p.id,
+            "source": p.source.url,
+            "model": p.model,
+            "metric": p.metric,
+            "published": float(p.value),
+            "predicted": float(pred),
+            "uncalibrated": float(u),
+            "error": e,
+            "error_uncalibrated": eu,
+        }
+        for p, pred, u, e, eu in zip(f.points, f.predicted, f.uncalibrated, err, unc, strict=True)
+    ]
+    return {
+        "in_sample": _error_stats(err),
+        "uncalibrated": _error_stats(unc),
+        "points": points,
+    }
+
+
+def _held_out_dict(held_out: Sequence[HeldOut]) -> dict[str, Any]:
+    err = [float(h.error) for h in held_out]
+    unc = [float(h.error_uncalibrated) for h in held_out]
+    return {
+        **_error_stats(err),
+        "uncalibrated": _error_stats(unc),
+        "points": [
+            {
+                "id": h.point.id,
+                "source": h.point.source.url,
+                "model": h.point.model,
+                "metric": h.point.metric,
+                "published": float(h.point.value),
+                "predicted": float(h.predicted),
+                "uncalibrated": float(h.uncalibrated),
+                "error": float(h.error),
+                "error_uncalibrated": float(h.error_uncalibrated),
+            }
+            for h in held_out
+        ],
+    }
+
+
+def fit_report(
+    f: Fit,
+    *,
+    engine: str,
+    dropped_infeasible: int = 0,
+    held_out: Sequence[HeldOut] | None = None,
+    prefill: Fit | None = None,
+    output: str | Path | None = None,
+    data_sha256: str | None = None,
+) -> dict[str, Any]:
+    """JSON-ready summary of a public calibration fit: estimates, 95% intervals and errors."""
+    errors = _fit_errors_dict(f)
+    if held_out is not None:
+        errors["held_out"] = _held_out_dict(held_out)
+    payload: dict[str, Any] = {
+        "machine": f.machine,
+        "engine": engine,
+        "points": len(f.points),
+        "dropped_infeasible": dropped_infeasible,
+        "sources": f.sources,
+        "estimates": {e.name: _estimate_dict(e) for e in f.estimates},
+        "errors": errors,
+    }
+    if prefill is not None:
+        payload["prefill"] = {
+            "points": len(prefill.points),
+            "sources": prefill.sources,
+            "estimates": {e.name: _estimate_dict(e) for e in prefill.estimates},
+            "errors": _fit_errors_dict(prefill),
+        }
+    if output is not None:
+        payload["output"] = str(output)
+    if data_sha256 is not None:
+        payload["data_sha256"] = data_sha256
+    result: dict[str, Any] = _finite(payload)
+    return result
+
+
 # --- Using a shipped public calibration ----------------------------------------------------------
 
 PUBLIC_DIR = Path("calibrations") / "public"

@@ -455,3 +455,110 @@ def test_cli_plan_with_sglang_public_calibration(
     assert out.startswith("public calibration for mi300x8-xgmi (sglang): TPOT median error")
     ir = json.loads((tmp_path / "p.json").read_text(encoding="utf-8"))
     assert ir["provenance"]["calibration"]
+
+
+def _write_corpus(path: Path, pts: list[public.Point]) -> None:
+    rows = [
+        {"id": p.id, "engine": p.engine, "model": p.model, "machine": p.machine, "tp": p.tp,
+         "metric": p.metric, "statistic": p.statistic, "value": p.value, "unit": "s",
+         "concurrency": p.concurrency, "isl": p.isl, "osl": p.osl,
+         "weight_format": p.weight_format,
+         "source": {"url": p.source.url, "kind": p.source.kind, "evidence": "raw-file"}}
+        for p in pts
+    ]  # fmt: skip
+    path.write_text(json.dumps({"points": rows}), encoding="utf-8")
+
+
+def test_cli_calibrate_public_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    pts = _synthetic(np.array([0.75, 1e-5, 1e-3]), ("bw", "hop", "c0"))
+    corpus = tmp_path / "c.yaml"
+    _write_corpus(corpus, pts)
+    out = tmp_path / "o.calib.yaml"
+    rc = main(["calibrate", "public", str(corpus), "--machine", H100, "--root", str(ROOT),
+               "-o", str(out), "--json"])  # fmt: skip
+    assert rc == 0
+    raw_out = capsys.readouterr().out
+    data = json.loads(raw_out)
+    cal = json.loads(_core.load_calibration(str(out))[0])
+
+    assert data["machine"] == H100
+    assert data["engine"] == "vllm"
+    assert data["points"] == len(pts)
+    assert data["dropped_infeasible"] == 0
+    assert data["sources"] == 4
+    assert data["output"] == str(out)
+    assert data["data_sha256"] == cal["data_sha256"]
+    assert "prefill" not in data
+
+    assert set(data["estimates"]) == {"bw", "hop", "c0"}
+    for est in data["estimates"].values():
+        assert isinstance(est["value"], float)
+        assert est["lo"] <= est["value"] <= est["hi"]
+        assert isinstance(est["start"], float)
+        assert isinstance(est["identified"], bool)
+    assert data["estimates"]["c0"]["value"] == pytest.approx(cal["c0_s"]["value"])
+    assert data["estimates"]["c0"]["lo"] == pytest.approx(cal["c0_s"]["lo"])
+    assert data["estimates"]["c0"]["hi"] == pytest.approx(cal["c0_s"]["hi"])
+
+    errors = data["errors"]
+    assert "held_out" not in errors
+    assert len(errors["points"]) == len(pts)
+    pt_abs = [abs(p["error"]) for p in errors["points"]]
+    assert errors["in_sample"]["median_abs"] == pytest.approx(float(np.median(pt_abs)))
+    assert errors["in_sample"]["max_abs"] == pytest.approx(max(pt_abs))
+    assert errors["in_sample"]["median_abs"] < 0.01
+    assert errors["uncalibrated"]["median_abs"] > 0.1
+
+
+def test_cli_calibrate_public_json_held_out_and_prefill(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    decode_truth = np.array([0.8, 2e-5, 1e-3])
+    decode_pts = _synthetic(decode_truth, ("bw", "hop", "c0"))
+    base = machine.load(ROOT / "machines" / f"{H100}.yaml").data
+    decode_map = {"bw": 0.8, "hop": 2e-5, "c0": 1e-3}
+    sp = public.space(base, public.PREFILL_PARAMS, decode_map)
+    pr = public.Predictor(ROOT, base, sp)
+    ttft_pts = [replace(p, value=pr.predict(p, np.array([0.4, 0.025]))) for p in _ttft_grid()]
+
+    corpus = tmp_path / "both.yaml"
+    _write_corpus(corpus, decode_pts + ttft_pts)
+    out = tmp_path / "both.calib.yaml"
+    rc = main(["calibrate", "public", str(corpus), "--machine", H100, "--root", str(ROOT),
+               "-o", str(out), "--held-out", "--prefill", "--json"])  # fmt: skip
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    cal = json.loads(_core.load_calibration(str(out))[0])
+
+    held = data["errors"]["held_out"]
+    assert len(held["points"]) == len(decode_pts)
+    assert held["median_abs"] < 0.05
+    assert held["uncalibrated"]["median_abs"] > 0.1
+
+    pf = data["prefill"]
+    assert pf["points"] == len(ttft_pts)
+    assert set(pf["estimates"]) == {"prefill", "t0"}
+    assert pf["estimates"]["prefill"]["value"] == pytest.approx(
+        cal["efficiency"]["prefill"]["value"]
+    )
+    assert pf["estimates"]["t0"]["lo"] <= pf["estimates"]["t0"]["value"]
+    assert pf["estimates"]["t0"]["value"] <= pf["estimates"]["t0"]["hi"]
+    assert len(pf["errors"]["points"]) == len(ttft_pts)
+
+
+def test_fit_report_sanitizes_non_finite_floats() -> None:
+    p = _point(0, value=0.01)
+    bad_est = public.Estimate("bw", float("nan"), 0.5, float("inf"), 1.0, False)
+    f = public.Fit(H100, (bad_est,), (p,), (float("nan"),), (0.01,), 1)
+    rep = public.fit_report(f, engine="vllm")
+    encoded = json.dumps(rep, allow_nan=False)
+    decoded = json.loads(encoded)
+    assert decoded["estimates"]["bw"]["value"] is None
+    assert decoded["estimates"]["bw"]["hi"] is None
+    assert decoded["errors"]["in_sample"]["median_abs"] is None
+
+
+@pytest.mark.parametrize("action", ["kit", "fit"])
+def test_cli_calibrate_json_only_for_public(action: str) -> None:
+    with pytest.raises(SystemExit, match="only for 'calibrate public'"):
+        main(["calibrate", action, "dummy.yaml", "--json"])

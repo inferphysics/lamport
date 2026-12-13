@@ -8,7 +8,7 @@ from pathlib import Path
 import jsonschema
 import pytest
 import yaml
-from lamport import _core, machine
+from lamport import _core, detect, gpu_specs, machine, planner
 from lamport.cli import main
 from lamport.reference import machine as ref_machine
 from lamport.reference import units as ref_units
@@ -105,3 +105,37 @@ def test_malformed_file_raises(tmp_path: Path) -> None:
 def test_cli_check(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["check", str(MACHINES[0])]) == 0
     assert ": ok" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("stem", "sku", "pcie_gen"),
+    [
+        ("l40sx8-pcie", "NVIDIA L40S", 4),
+        ("h100x8-pcie", "NVIDIA H100 PCIe", 5),
+    ],
+)
+def test_pcie_eight_gpu_hosts(stem: str, sku: str, pcie_gen: int) -> None:
+    path = ROOT / "machines" / f"{stem}.yaml"
+    check = machine.check(path)
+    assert check.ok, [str(i) for i in check.issues]
+    doc = check.machine.data
+    spec = gpu_specs.SPECS[sku]
+    assert doc["device_count"] == 8
+    assert doc["device"]["tiers"][0]["kind"] == spec.memory_kind
+    assert doc["device"]["paths"][0]["read_bytes_per_s"] == pytest.approx(spec.memory_bytes_per_s)
+    assert doc["device"]["compute"]["peak_flops_per_s"] == dict(spec.peak_flops_per_s)
+    (topo,) = doc["topology"]
+    assert topo["level"] == "pcie" and topo["devices"] == 8
+    assert topo["bytes_per_s"] == pytest.approx(
+        detect.PCIE_LANE[pcie_gen] * 16 * detect.PCIE_ACHIEVED
+    )
+    res = planner.plan(
+        ROOT / "models" / "qwen3-30b-a3b",
+        path,
+        concurrency=16,
+        context=2048,
+        weight_format="fp8",
+        kv_format="fp8",
+        mode="engine",
+    )
+    assert res is not None and res["ir"]["prediction"]["tpot_s"] > 0

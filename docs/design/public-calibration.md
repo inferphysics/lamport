@@ -86,12 +86,12 @@ Each point is predicted through the same Rust cost model `lamport plan` uses, wi
 
 | Machine | Points | Uncalibrated (bias) | In sample | Held-out run | Held-out model (p90) | Held-out model within 20% |
 |---|---|---|---|---|---|---|
-| 8× H100 SXM | 85 | 42% (−42%) | 4% | 5% | **10%** (19%) | 92% |
+| 8× H100 SXM | 85 | 42% (−42%) | 4% | 5% | **9%** (19%) | 93% |
 | 8× H200 | 108 | 47% (−47%) | 6% | 7% | **8%** (23%) | 88% |
-| 8× B200 | 174 | 43% (−43%) | 10% | 11% | 30% (78%) | 14% |
-| 8× MI300X | 112 | 56% (−56%) | 14% | 15% | 21% (41%) | 49% |
-| 8× MI325X | 104 | 60% (−60%) | 18% | 30% | 32% (59%) | 34% |
-| 8× MI355X | 151 | 53% (−53%) | 10% | 10% | 35% (87%) | 9% |
+| 8× B200 | 174 | 45% (−45%) | 11% | 11% | 33% (77%) | 7% |
+| 8× MI300X | 112 | 56% (−56%) | 14% | 15% | 20% (41%) | 50% |
+| 8× MI325X | 104 | 60% (−60%) | 17% | 29% | 32% (59%) | 34% |
+| 8× MI355X | 151 | 54% (−54%) | 11% | 12% | 37% (89%) | 7% |
 
 - **Held-out run:** each of the 5 benchmark runs per machine is predicted by a fit to the other runs.
 - **Held-out model:** Llama is predicted by a fit to gpt-oss only, and gpt-oss by a fit to Llama only. This is the test that matters for planning a model nobody has measured.
@@ -100,24 +100,24 @@ Each point is predicted through the same Rust cost model `lamport plan` uses, wi
 
 | Machine | Source | Points | Calibrated | Uncalibrated |
 |---|---|---|---|---|
-| H100 | NVIDIA NIM page (engine not stated; includes Llama-3.1-8B, absent from the fit) | 236 | **9%** (bias −6%) | 36% (−36%) |
-| H200 | NVIDIA NIM page | 81 | **16%** (bias +5%) | 37% (−37%) |
-| MI300X | AMD ROCm blog (vLLM 0.6.7, static batches, Llama-3.1-70B and 405B) | 32 | **6%** (bias −6%) | 55% (−55%) |
+| H100 | NVIDIA NIM page (engine not stated; includes Llama-3.1-8B, absent from the fit) | 236 | **10%** (bias −6%) | 36% (−36%) |
+| H200 | NVIDIA NIM page | 81 | **17%** (bias +5%) | 36% (−36%) |
+| MI300X | AMD ROCm blog (vLLM 0.6.7, static batches, Llama-3.1-70B and 405B) | 32 | **5%** (bias −3%) | 55% (−55%) |
 
 **Fitted values (vLLM):**
 
 | Machine | Bandwidth reached | Hop latency | Host time per step |
 |---|---|---|---|
-| H100 | 81% [70, 95] | 25 µs [18, 35] | 1.2 ms [0.7, 1.9] |
-| H200 | 70% [60, 83] | 12 µs [7, 20] | 2.3 ms [1.8, 3.0] |
-| B200 | 72% [60, 86] | 23 µs [19, 28] | 0.6 ms [0.2, 1.9] |
-| MI300X | 48% [35, 66] | 7 µs [1, 45] | 3.9 ms [3.0, 5.0] |
-| MI325X | 61% [43, 87] | 1.5 µs [0, 67] | 6.8 ms [3.5, 13] |
-| MI355X | 56% [47, 66] | 28 µs [22, 35] | 1.2 ms [0.3, 4.4] |
+| H100 | 82% [70, 95] | 25 µs [18, 35] | 1.2 ms [0.8, 1.9] |
+| H200 | 71% [60, 83] | 12 µs [7, 20] | 2.3 ms [1.9, 3.0] |
+| B200 | 68% [55, 84] | 25 µs [20, 30] | 0.4 ms [0.1, 2.3] |
+| MI300X | 48% [36, 66] | 7 µs [1, 45] | 3.9 ms [3.0, 5.0] |
+| MI325X | 62% [44, 87] | 1.4 µs [0, 66] | 6.8 ms [3.5, 13] |
+| MI355X | 53% [43, 66] | 29 µs [22, 38] | 1.0 ms [0.2, 4.6] |
 
 **How to read them.** They are *effective* values for the model as it stands, not hardware measurements. Two corroborate earlier estimates:
 
-- H100's 81% of datasheet bandwidth matches the 80–90% that decode kernels are known to reach.
+- H100's 82% of datasheet bandwidth matches the 80–90% that decode kernels are known to reach.
 - H100's 25 µs hop latency matches the ~20 µs per small all-reduce the accuracy statement inferred from the 70B gap.
 
 Elsewhere, a wide interval means the corpus barely constrains that value, as with hop latency on MI300X and MI325X.
@@ -148,7 +148,7 @@ Mean TPOT pins down decode, not prefill. A second stage fits **prefill compute e
 
 **The prediction.** The prompt is prefilled in chunks of the engine's token budget (8,192, vLLM's online default) beside the other C − 1 requests decoding, plus `t0`.
 
-**`t0`, the serving overhead.** This is a per-request serving overhead: HTTP, tokenisation, scheduling, and waiting for the step in flight. It is fitted alongside prefill efficiency, because otherwise prefill efficiency would absorb it and long prompts would be over-predicted. `t0` is reported (25–39 ms on vLLM) but not written to the calibration file, since Lamport's TTFT is compute time.
+**`t0`, the serving overhead.** This is a per-request serving overhead: HTTP, tokenisation, scheduling, and waiting for the step in flight. It is fitted alongside prefill efficiency, because otherwise prefill efficiency would absorb it and long prompts would be over-predicted. `t0` is reported (29–39 ms on vLLM) but not written to the calibration file, since Lamport's TTFT is compute time.
 
 **When prefill efficiency ships.** A published TTFT always includes serving overhead. So the baseline a fitted prefill efficiency must beat is not the bare uncalibrated model, but the default efficiency with `t0` fitted. It ships for a machine only if it beats that baseline on **both** held-out tests. When a run or model is held out, stage 1 is refitted without it too, so neither stage ever sees the data it's scored on.
 
@@ -156,18 +156,19 @@ Median absolute TTFT error, concurrency ≤ 16. Each held-out column shows the f
 
 | Machine | Points | Uncalibrated | Held-out run | Held-out model | Prefill efficiency (95%) | `t0` | Shipped |
 |---|---|---|---|---|---|---|---|
-| 8× H100 | 54 | 67% | 24% (23%) | 63% (21%) | 0.41 [0.24, 0.71] | 31 ms | no |
-| 8× H200 | 68 | 63% | 40% (31%) | 87% (28%) | 0.35 [0.15, 0.84] | 39 ms | no |
-| 8× B200 | 104 | 69% | 30% (31%) | 37% (39%) | 0.58 [0.38, 0.86] | 32 ms | yes |
-| 8× MI300X | 70 | 76% | 17% (38%) | 24% (47%) | 0.20 [0.15, 0.27] | 37 ms | yes |
-| 8× MI325X | 64 | 71% | 15% (37%) | 46% (46%) | 0.19 [0.11, 0.33] | 31 ms | no (tie on held-out model) |
-| 8× MI355X | 94 | 71% | 20% (35%) | 24% (48%) | 0.25 [0.17, 0.37] | 25 ms | yes |
+| 8× H100 | 54 | 67% | 27% (22%) | 62% (19%) | 0.42 [0.23, 0.76] | 31 ms | no |
+| 8× H200 | 68 | 63% | 40% (28%) | 87% (26%) | 0.36 [0.14, 0.89] | 39 ms | no |
+| 8× B200 | 104 | 77% | 18% (33%) | 26% (44%) | 0.29 [0.23, 0.36] | 29 ms | yes |
+| 8× MI300X | 70 | 76% | 18% (38%) | 24% (46%) | 0.20 [0.15, 0.28] | 37 ms | yes |
+| 8× MI325X | 64 | 71% | 16% (37%) | 46% (44%) | 0.19 [0.11, 0.33] | 31 ms | no |
+| 8× MI355X | 94 | 78% | 43% (40%) | 51% (53%) | 0.16 [0.12, 0.22] | 30 ms | no |
 
 **What it shows:**
-- On AMD, vLLM prefill reaches about a fifth of peak, far below the 0.75 Lamport assumes. Calibrating it halves the TTFT error.
+- On MI300X, vLLM prefill reaches about a fifth of peak, far below the 0.75 Lamport assumes. Calibrating it halves the TTFT error. B200 reaches under a third.
+- On MI355X, since block-scaled formats run at their native FP4/FP8 peak (#64), the fitted prefill efficiency (0.16) no longer beats the default on held-out runs (43% against 40%), so it isn't shipped. MI355X TTFT is the weakest prediction here: 40–53% off.
 - On H100 and H200, Llama and gpt-oss call for opposite corrections. A fitted value transfers worse to the other model than the default does, so the default stays.
 
-Shipping prefill efficiency changes TPOT accuracy by under a point. AMD's end-to-end latency check, never fitted, goes from 6% to 4%. The NIM page's TTFT is 45–49% off with `t0` included, against 59–60% uncalibrated. NIM's serving overhead is not vLLM's.
+Shipping prefill efficiency changes TPOT accuracy by under a point. AMD's end-to-end latency check, never fitted, is 5% off. The NIM page's TTFT is 47–49% off with `t0` included, against 57–59% uncalibrated. NIM's serving overhead is not vLLM's.
 
 `--calibration public` prints the TTFT accuracy when prefill is calibrated, and says so when it isn't. `lamport calibrate public --prefill` runs the second stage for any corpus.
 
@@ -187,16 +188,16 @@ Median absolute error (median signed error):
 
 | Machine | Runs | Output tokens/s per GPU: calibrated | uncalibrated | Median TTFT: calibrated | + serving overhead | Mean TPOT: calibrated |
 |---|---|---|---|---|---|---|
-| 8× H100 | 20 | **5%** (+4%) | 64% (+64%) | 45% (−45%) | 23% (−9%) | 5% (−5%) |
-| 8× H200 | 27 | **11%** (+11%) | 82% (+82%) | 45% (−45%) | 28% (−18%) | 10% (−10%) |
-| 8× B200 | 46 | **13%** (−6%) | 53% (+53%) | 51% (−50%) | 31% (−21%) | 14% (+5%) |
-| 8× MI300X | 29 | **12%** (−5%) | 121% (+121%) | 38% (−28%) | 18% (−8%) | 12% (+4%) |
-| 8× MI325X | 26 | **24%** (+24%) | 115% (+115%) | 55% (−55%) | 42% (−42%) | 18% (−18%) |
-| 8× MI355X | 38 | **17%** (−17%) | 81% (+81%) | 29% (+16%) | 32% (+32%) | 21% (+21%) |
+| 8× H100 | 20 | **5%** (+4%) | 65% (+65%) | 45% (−45%) | 21% (−8%) | 5% (−4%) |
+| 8× H200 | 27 | **9%** (+9%) | 81% (+81%) | 44% (−44%) | 27% (−16%) | 9% (−9%) |
+| 8× B200 | 46 | **16%** (−12%) | 62% (+62%) | 42% (−42%) | 15% (−4%) | 18% (+14%) |
+| 8× MI300X | 29 | **12%** (−5%) | 122% (+122%) | 40% (−28%) | 17% (−9%) | 12% (+3%) |
+| 8× MI325X | 26 | **22%** (+22%) | 111% (+111%) | 55% (−55%) | 42% (−42%) | 17% (−17%) |
+| 8× MI355X | 38 | **10%** (+0%) | 85% (+85%) | 45% (−45%) | 12% (−11%) | 10% (−0%) |
 
 **What it shows:**
-- **Capacity is right to within 5–24%** with the public calibrations. Uncalibrated, the simulator over-predicts throughput by 1.5–2.2×.
-- **TTFT under load is under-predicted.** Even with the per-request serving overhead added, it's 18–42% off, low on five of six machines. Synchronised arrivals in these closed-loop runs, and scheduler effects the simulator doesn't model, are the likely causes.
+- **Capacity is right to within 5–22%** with the public calibrations. Uncalibrated, the simulator over-predicts throughput by 1.6–2.2×.
+- **TTFT under load is under-predicted.** Even with the per-request serving overhead added, it's 12–42% off, low on all six machines. Synchronised arrivals in these closed-loop runs, and scheduler effects the simulator doesn't model, are the likely causes.
 - **So a TTFT-bound `lamport pd` answer is optimistic.** Plan it with a margin, or validate with `lamport bench`.
 
 Six runs were skipped because their batch doesn't fit Lamport's KV reserve at that concurrency; the engine queues requests instead.
@@ -242,7 +243,7 @@ What this shows is a choice among configurations someone actually ran, on GPUs, 
 - **Engine-specific.** Each calibration is for one engine, over the versions in the corpus (listed in its `environment` field). vLLM's host time and kernels change between releases.
 - **AMD and B200 transfer poorly across models.** gpt-oss's MXFP4 experts reach a lower share of bandwidth than FP8 dense layers, and 4-bit Llama at TP1 runs about 30% slower than one shared bandwidth parameter implies. One calibration across formats is therefore off by about ±15–35% on a model it hasn't seen. If your model and format are in the corpus, the in-sample and held-out-run rows apply. If not, the held-out-model row does.
 - **One node.** No disaggregated, multi-node, speculative or MTP points.
-- **Prefill is calibrated on B200, MI300X and MI355X only.** Elsewhere it stays at the model's default, which beat a fitted value on held-out data. TTFT predictions leave out the 25–39 ms per-request serving overhead that published TTFTs include.
+- **Prefill is calibrated on B200 and MI300X only.** Elsewhere it stays at the model's default, which beat a fitted value on held-out data. TTFT predictions leave out the 29–39 ms per-request serving overhead that published TTFTs include.
 - **SGLang and TensorRT-LLM.** SGLang is shipped for 8× MI300X only (via `--engine sglang --calibration public` or `--calibration public:sglang`). 8× B200 has multi-model SGLang points in the corpus (reproducible via `lamport calibrate public` and `evaluate.py`), but isn't shipped because its 55% held-out-model error (with only four non-DeepSeek points) is too weak. H200, MI325X and MI355X still have only DeepSeek-R1 for SGLang, and A100 has only Llama-3.1-70B, so those machines lack a held-out-model test and aren't shipped yet. TensorRT-LLM calibrations aren't shipped yet either; fit any of them with `--engine`.
 - **The NIM page's statistic is unlabelled.** It's read as a mean; at concurrency 1 mean and median agree.
 - **InferenceMAX licence.** The code repository is Apache-2.0, and no licence is stated for its result data. So the data is downloaded, not redistributed. The shipped calibration files hold only fitted parameters, and each fitted point keeps its run's URL.

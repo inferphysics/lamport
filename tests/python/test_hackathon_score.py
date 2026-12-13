@@ -61,8 +61,12 @@ def test_calibration_score_matches_the_published_external_check(
                               ROOT / "calibrations" / "public" / "corpus" / "nim.yaml")  # fmt: skip
     assert rc == 0
     out = capsys.readouterr().out
+    index = json.loads(
+        (ROOT / "calibrations" / "public" / "index.json").read_text(encoding="utf-8")
+    )
+    nim = next(e for e in index["h100x8-nvlink.vllm"]["external"] if "NIM" in e["source"])
     assert "h100x8-nvlink: 236 held-out points" in out
-    assert "9.2% calibrated" in out  # the NIM figure in docs/design/public-calibration.md
+    assert f"{nim['median_abs']:.1%} calibrated" in out
 
 
 def test_machine_file_score(capsys: pytest.CaptureFixture[str]) -> None:

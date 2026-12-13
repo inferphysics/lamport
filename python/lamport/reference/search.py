@@ -88,7 +88,9 @@ def split_bound(cm: CostModel, plan: Plan, state: State) -> float:
             if key not in cache:
                 lt = layer_terms(cm, layer, plan, st)
                 read = lt.read["kv"] + (
-                    0.0 if cm._weights_bound() else lt.read["weights"] + lt.read["expert"]
+                    0.0
+                    if cm._weights_bound()
+                    else lt.read["weights"] + lt.lora_read + lt.read["expert"]
                 )
                 cache[key] = max(lt.t_comp, read / bw_all) + lt.t_const
             total += cache[key]

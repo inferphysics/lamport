@@ -45,6 +45,19 @@ def fmt_bytes(fmt: str) -> float:
     return FORMAT_BITS[fmt] / 8.0
 
 
+# Sub-byte (< 8-bit) block-scaled weight memory efficiency and SIMT/VALU software dequantisation
+# cost on ``layerwise`` devices (see ``cost-model.md`` §14 and Rust ``cost/step.rs``).
+SUBBYTE_BW_EFF = 0.75
+SW_DEQUANT_FLOPS_PER_ELEM = 90.0
+_BASE_COMPUTE_FORMAT: dict[str, str] = {
+    "nvfp4": "fp4",
+    "mxfp4": "fp4",
+    "mxint4": "int4",
+    "mxfp8": "fp8",
+    "mxint8": "int8",
+}
+
+
 # --------------------------------------------------------------------------------------------
 # Inputs
 
@@ -515,33 +528,68 @@ class CostModel:
             return 0.0
         return min(plan.lora["adapters"], requests) * self.lora_elements(layer, plan) * 2
 
+    def _has_native_compute(self, fmt: str) -> bool:
+        """True when the machine declares native compute throughput for ``fmt`` or its base."""
+        peaks = self.mv.compute["peak_flops_per_s"]
+        base = _BASE_COMPUTE_FORMAT.get(fmt)
+        return fmt in peaks or (base is not None and base in peaks)
+
+    def weight_read_s_per_byte(self, tier: str, fmt: str) -> float:
+        """Seconds per byte to read a weight tensor of format ``fmt`` from ``tier``.
+
+        Matches Rust ``CostModel::weight_read_s_per_byte``: 8-bit+ formats and non-``layerwise``
+        machines use ``1 / tier_bw``; sub-byte weights on ``layerwise`` devices apply
+        ``SUBBYTE_BW_EFF`` plus SIMT/VALU software dequantisation when native compute is absent.
+        """
+        bw = self.mv.tier_bw(tier)
+        bpe = fmt_bytes(fmt)
+        if self.mv.cost_kind != "layerwise" or bpe >= 1.0:
+            return 1.0 / bw
+        s_per_b = 1.0 / (bw * SUBBYTE_BW_EFF)
+        if not self._has_native_compute(fmt):
+            s_per_b += SW_DEQUANT_FLOPS_PER_ELEM / (self.mv.peak("bf16") * bpe)
+        return s_per_b
+
     def _dense_and_kv_reads(
         self, layer: Layer, plan: Plan, state: State, ctx: FloatArray, prefill: bool
-    ) -> dict[str, float]:
-        """Bytes read per tier on one device: non-expert weights and KV (§2, §4)."""
+    ) -> dict[str, tuple[float, float]]:
+        """Per-tier ``(raw_bytes, read_secs)`` on one device: non-expert weights, KV, LoRA."""
         compute_tier = self.mv.tier_order[0]
         bound = self._weights_bound()
-        reads: dict[str, float] = {}
+        reads: dict[str, tuple[float, float]] = {}
+
+        def add(tier: str, nbytes: float, secs: float) -> None:
+            ob, ot = reads.get(tier, (0.0, 0.0))
+            reads[tier] = (ob + nbytes, ot + secs)
+
         for tier, by_cls in self._dense_bytes(layer, plan).items():
             if bound and tier == compute_tier:
                 continue  # in-memory compute: resident weights have no read cost (§4)
-            reads[tier] = reads.get(tier, 0.0) + sum(by_cls.values())
+            b = sum(by_cls.values())
+            add(tier, b, b * self.weight_read_s_per_byte(tier, plan.weight_format))
         pre = float(state.prefill_context) if prefill else None
         kv = kv_read_bytes(
             layer, ctx, pre, fmt_bytes(plan.kv_format), fmt_bytes(plan.states_format)
         )
         kv *= self._kv_share(layer, plan)
         for tier, f in self._fractions(plan, "kv", layer.index).items():
-            reads[tier] = reads.get(tier, 0.0) + kv * f
+            b = kv * f
+            add(tier, b, b / self.mv.tier_bw(tier))
         lora = self.lora_read_bytes(layer, plan, len(ctx) + (1 if prefill else 0))
         if lora:
             for tier, f in self._fractions(plan, "attn_qkv", layer.index).items():
                 if not (bound and tier == compute_tier):
-                    reads[tier] = reads.get(tier, 0.0) + lora * f
+                    b = lora * f
+                    add(tier, b, b / self.mv.tier_bw(tier))
         return reads
 
     def _expert_reads(
-        self, layer: Layer, plan: Plan, state: State, t_ep: float, reads: dict[str, float]
+        self,
+        layer: Layer,
+        plan: Plan,
+        state: State,
+        t_ep: float,
+        reads: dict[str, tuple[float, float]],
     ) -> tuple[float, bool]:
         """Add expected routed-expert reads of the slowest EP device to ``reads``.
 
@@ -553,13 +601,18 @@ class CostModel:
         mv = self.mv
         p = self._popularity(layer, state)
         ep = self._ep_size(plan)
-        per_expert = moe.params_per_expert * fmt_bytes(plan.expert_format or plan.weight_format)
+        efmt = plan.expert_format or plan.weight_format
+        per_expert = moe.params_per_expert * fmt_bytes(efmt)
         if ep == 1:
             per_expert /= plan.tp
         ptouch = touched_probability(p, t_ep, self.calib.rho)
         groups = self._expert_devices(layer, plan, p)
         first = mv.tier_order[0]
         bound = self._weights_bound()
+
+        def add(tier: str, nbytes: float) -> None:
+            ob, ot = reads.get(tier, (0.0, 0.0))
+            reads[tier] = (ob + nbytes, ot + nbytes * self.weight_read_s_per_byte(tier, efmt))
 
         def slowest(mask: FloatArray) -> float:
             mu, var = device_expert_moments(groups, p, t_ep, self.calib.rho, per_expert, mask=mask)
@@ -571,7 +624,7 @@ class CostModel:
             emax = slowest(np.ones(moe.experts))
             for tier, f in self._fractions(plan, "expert", layer.index).items():
                 if not (bound and tier == first):
-                    reads[tier] = reads.get(tier, 0.0) + emax * f
+                    add(tier, emax * f)
             return 0.0, False
         t_cold, cold = 0.0, False
         for tier in sorted(set(tier_of)):
@@ -579,22 +632,22 @@ class CostModel:
             emax = slowest(mask)
             if tier == first:
                 if not bound:
-                    reads[tier] = reads.get(tier, 0.0) + emax
+                    add(tier, emax)
                 continue
             cold = True
             lat = float(mv.paths[mv.tiers[tier]["path"]].get("latency_ns", 0.0)) * 1e-9
             p_any = 1.0 - float(np.prod(1.0 - ptouch[mask > 0]))
-            t_cold += p_any * lat + emax / mv.tier_bw(tier)
+            t_cold += p_any * lat + emax * self.weight_read_s_per_byte(tier, efmt)
         return t_cold, cold
 
-    def _read_time(self, plan: Plan, reads: dict[str, float]) -> tuple[float, str]:
+    def _read_time(self, plan: Plan, reads: dict[str, tuple[float, float]]) -> tuple[float, str]:
         """§3: tiers on one path add; paths run in parallel; shared nodes cap all their users."""
         mv = self.mv
         path_time: dict[str, float] = {}
         path_bytes: dict[str, float] = {}
-        for tier, nbytes in reads.items():
+        for tier, (nbytes, secs) in reads.items():
             path = mv.tiers[tier]["path"]
-            path_time[path] = path_time.get(path, 0.0) + nbytes / mv.tier_bw(tier)
+            path_time[path] = path_time.get(path, 0.0) + secs
             path_bytes[path] = path_bytes.get(path, 0.0) + nbytes
         best, label = 0.0, "none"
         node_bytes: dict[str, float] = {}
@@ -807,7 +860,7 @@ class CostModel:
         for tier, f in self._fractions(plan, "lm_head").items():
             if mv.cost_kind == "in_memory_compute" and tier == mv.tier_order[0]:
                 continue
-            t_read += b * f / mv.tier_bw(tier)
+            t_read += b * f * self.weight_read_s_per_byte(tier, plan.weight_format)
         tokens, _ = self._tokens(state, plan)
         flops = 2.0 * max(tokens) * self.model.vocab * self.model.hidden / plan.tp
         peak = mv.peak(self._compute_format(plan))

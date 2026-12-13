@@ -108,7 +108,15 @@ impl<'c, 'a> Builder<'c, 'a> {
             return 0.0;
         }
         let tier = self.cm.mv.tier(&self.tiers[t]).expect("machine tier");
-        1.0 / self.cm.mv.tier_bw(tier)
+        match c {
+            0 => self
+                .cm
+                .weight_read_s_per_byte(tier, self.plan.weight_format),
+            1 => self
+                .cm
+                .weight_read_s_per_byte(tier, self.plan.experts_format()),
+            _ => 1.0 / self.cm.mv.tier_bw(tier),
+        }
     }
 
     // `c` indexes both the class terms and the column layout, so range loops are clearer.
@@ -181,7 +189,13 @@ impl<'c, 'a> Builder<'c, 'a> {
                         continue;
                     }
                     for c in 0..3 {
-                        let coef = lt.read[c] * self.read_cost(c, t) * US;
+                        let extra =
+                            if c == 0 && lt.lora_read > 0.0 && !(mv.weights_bound() && t == 0) {
+                                lt.lora_read / mv.tier_bw(tier(t))
+                            } else {
+                                0.0
+                            };
+                        let coef = (lt.read[c] * self.read_cost(c, t) + extra) * US;
                         if coef != 0.0 {
                             row.push((xi(l, c, t), -coef));
                             pb.add_row(0.0.., [(u[l * np + pi], 1.0), (xi(l, c, t), -1.0)]);
@@ -196,7 +210,8 @@ impl<'c, 'a> Builder<'c, 'a> {
                 for t in 0..nt {
                     if mv.path(&tier(t).path).via.contains(&node.id) {
                         for c in 0..3 {
-                            row.push((xi(l, c, t), -lt.read[c] * k));
+                            let b = lt.read[c] + if c == 0 { lt.lora_read } else { 0.0 };
+                            row.push((xi(l, c, t), -b * k));
                         }
                     }
                 }

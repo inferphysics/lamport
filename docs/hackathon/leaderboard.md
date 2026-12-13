@@ -18,15 +18,32 @@ Scores come from `python experiments/hackathon/score.py`, re-run by a maintainer
 
 ## Entries
 
-| Challenge | Who | Score | Notes | PR |
-|---|---|---|---|---|
+Merged entries only, scored by a maintainer's re-run on `main`. A place isn't a prize: prizes are decided after the hackathon closes on 10 January 2027, and someone can still beat any entry before then. Challenges 3 and 4 are also re-scored on held-out runs after the close.
+
+| Challenge | Who | Score | Notes | PR | Merged |
+|---|---|---|---|---|---|
+| 3 TTFT under load | @muziyongshixin | 25.5% (baseline 29.0%) | Throughput 13.1% (guard ≤ 14.3%), 186 runs. Block-scaled formats now use their native compute peak and attention runs at the activation format's peak. Provisional until final held-out scoring. | [#64](https://github.com/inferphysics/lamport/pull/64) | 13 Dec |
+| 5 New hardware | @muziyongshixin | 67% sourced | `gaudi3x8-roce`: Intel Gaudi 3, 8 cards on a RoCE mesh, with Intel FP8 throughput trust checks. | [#57](https://github.com/inferphysics/lamport/pull/57) | 13 Dec |
+| 6 New models | @muziyongshixin | pass | Qwen3.5 (`qwen3_5`, `qwen3_5_moe`), parameter counts exact against the published checkpoints. | [#58](https://github.com/inferphysics/lamport/pull/58) | 13 Dec |
 
 ## Good first issues
 
-Smaller tasks for a first pull request, each labelled `good first issue`:
+Smaller tasks for a first pull request, each labelled `good first issue`. The first merged pull request on each one wins it.
 
-- Machine files for 8× L40S and 8× H100 PCIe hosts, built from the shipped datasheet figures the way the H200 and B200 files were.
-- `lamport calibrate public --list`: list the shipped public calibrations with their measured accuracy, read from `calibrations/public/index.json`.
-- A worked guide: plan Qwen3-30B-A3B on 2× H100 with `--calibration public`, then check it with `lamport bench ab`.
-- A JSON output option for `lamport calibrate public`, so the fit can be scripted.
-- NVIDIA's NIM page has A100 rows. Add them as an external check for an `a100x8-nvlink` calibration, once one exists.
+| Issue | Task | First merged PR |
+|---|---|---|
+| [#41](https://github.com/inferphysics/lamport/issues/41) | Machine files for 8× L40S and 8× H100 PCIe hosts, built from the shipped datasheet figures the way the H200 and B200 files were. | open |
+| [#42](https://github.com/inferphysics/lamport/issues/42) | `lamport calibrate public --list`: list the shipped public calibrations with their measured accuracy, read from `calibrations/public/index.json`. | open |
+| [#43](https://github.com/inferphysics/lamport/issues/43) | A worked guide: plan Qwen3-30B-A3B on 2× H100 with `--calibration public`, then check it with `lamport bench ab`. | [#56](https://github.com/inferphysics/lamport/pull/56) by @muziyongshixin, 13 Dec |
+| [#44](https://github.com/inferphysics/lamport/issues/44) | A JSON output option for `lamport calibrate public`, so the fit can be scripted. | open |
+| [#45](https://github.com/inferphysics/lamport/issues/45) | NVIDIA's NIM page has A100 rows. Add them as an external check for an `a100x8-nvlink` calibration, once one exists. | open |
+
+## How this page is updated
+
+On every merged hackathon pull request, a maintainer:
+
+1. re-runs the challenge's scorer on `main` after the merge (`python experiments/hackathon/score.py ...`, or the challenge's own check for 6, 7 and 9);
+2. adds or updates the row above with the re-run score, not the one in the pull request;
+3. mirrors the table on [zenedgex.in/lamport/hackathon](https://zenedgex.in/lamport/hackathon/#leaderboard) and posts the update in [Discussions](https://github.com/inferphysics/lamport/discussions/50), tagging the contributor.
+
+Ties go to the earlier merged pull request.

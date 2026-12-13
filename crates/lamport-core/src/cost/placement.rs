@@ -10,7 +10,7 @@
 //! independent per-stage subproblems, deduplicated by `(layer_type_counts, has_head, has_emb)`.
 //! Within each stage:
 //! - When capacity does not bind, the exact unconstrained per-layer optimum (verified to fit all
-//!   tier capacities with exact post-sliver timing within 1e-7 of the unconstrained lower bound)
+//!   tier capacities with exact post-sliver timing within `1e-10` of the unconstrained lower bound)
 //!   provides a zero-gap primal-dual certificate without invoking the MILP solver.
 //! - Otherwise, identical layers of the same structural type within a stage are aggregated by
 //!   their discrete path/tier configuration (exact by convexity of the linear constraints),
@@ -827,14 +827,21 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
 
         let fw = self.first_weight_tier.expect("checked above");
         let mut placement = plan.placement.clone();
-        placement.insert(
-            "lm_head".into(),
-            head_frac.unwrap_or_else(|| self.single_tier_frac(fw)),
-        );
-        placement.insert(
-            "embedding".into(),
-            emb_frac.unwrap_or_else(|| self.single_tier_frac(fw)),
-        );
+        let head_resolved = head_frac.unwrap_or_else(|| self.single_tier_frac(fw));
+        let tied = self.cm.tied_shared(plan);
+        let emb_resolved = if let Some(e) = emb_frac {
+            if stage_sols.is_empty() {
+                e
+            } else {
+                self.prefer_fastest_embedding_tier(&stage_sols[0], &head_resolved, tied, e)
+            }
+        } else if tied && !stage_sols.is_empty() {
+            self.tied_embedding_frac(&stage_sols[0], &head_resolved)
+        } else {
+            self.single_tier_frac(fw)
+        };
+        placement.insert("lm_head".into(), head_resolved);
+        placement.insert("embedding".into(), emb_resolved);
         let placed = Plan {
             layer_placement,
             placement,
@@ -849,6 +856,125 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             step,
             objective_s,
         }))
+    }
+
+    /// Accumulate stage-0 layer storage bytes per tier (excluding `"embedding"` and `"lm_head"`).
+    #[allow(clippy::cast_precision_loss)]
+    fn stage_layer_bytes(&self, stage: &StageSolution) -> Vec<f64> {
+        let mut used = vec![0.0_f64; self.nt];
+        for &(tid, ref groups) in &stage.by_type {
+            let lt = &self.type_terms[tid];
+            for &(cnt, ref fracs) in groups {
+                let c_f = cnt as f64;
+                for c in 0..3 {
+                    let stored = lt.stored[c];
+                    if stored <= 0.0 {
+                        continue;
+                    }
+                    for (t_name, &f) in &fracs[c] {
+                        if let Ok(ti) = self.cm.mv.tier_index(t_name) {
+                            used[ti] += c_f * stored * f;
+                        }
+                    }
+                }
+            }
+        }
+        used
+    }
+
+    /// Because `"embedding"` has zero decode read cost, HiGHS presolve may place an unconstrained
+    /// `xe` in a slow/host tier even when HBM/SRAM has headroom (triggering unnecessary host
+    /// offload flags in engine launch exports). When a single faster weight tier fits `emb_bytes`
+    /// cleanly within `CAP_RHS`, keep `"embedding"` there without altering cost or feasibility.
+    fn prefer_fastest_embedding_tier(
+        &self,
+        stage0: &StageSolution,
+        head_frac: &Fractions,
+        tied_shared: bool,
+        emb_frac: Fractions,
+    ) -> Fractions {
+        let Some(fw) = self.first_weight_tier else {
+            return emb_frac;
+        };
+        if self.emb_bytes <= 0.0 {
+            return emb_frac;
+        }
+        let fw_name = &self.cm.mv.m.device.tiers[fw].name;
+        if emb_frac.len() == 1 && emb_frac.get(fw_name).is_some_and(|&f| f >= 1.0 - 1e-9) {
+            return emb_frac;
+        }
+        let mut used = self.stage_layer_bytes(stage0);
+        if stage0.head.is_some() && !tied_shared && self.head_bytes > 0.0 {
+            for (t_name, &f) in head_frac {
+                if let Ok(ti) = self.cm.mv.tier_index(t_name) {
+                    used[ti] += self.head_bytes * f;
+                }
+            }
+        }
+        // Only move if we strictly improve the slowest tier currently holding embedding bytes.
+        let current_slowest = emb_frac
+            .keys()
+            .filter_map(|name| self.cm.mv.tier_index(name).ok())
+            .max()
+            .unwrap_or(self.nt);
+        for t in 0..current_slowest {
+            if self.weight_hi[t] > 0.0 && used[t] + self.emb_bytes <= self.tier_limits[t] * CAP_RHS
+            {
+                return self.single_tier_frac(t);
+            }
+        }
+        emb_frac
+    }
+
+    /// Resolve `"embedding"` placement when `tied_shared` is true (`model.tied && pp == 1`).
+    ///
+    /// In `step()`, stage 0 charges `emb_bytes` (`head_bytes + vision_bytes`) against `"embedding"`
+    /// while skipping `"lm_head"` capacity; the solver constrained `head_bytes` via `xh`. Using
+    /// `head_frac` matches `xh` identically for text-only tied models (`emb_bytes == head_bytes`).
+    /// For multimodal tied models (`vision_bytes > 0`) where `head_frac` alone would overflow a
+    /// stage-0 tier, fall back to remaining free weight-tier capacity from slowest to fastest.
+    fn tied_embedding_frac(&self, stage0: &StageSolution, head_frac: &Fractions) -> Fractions {
+        if self.emb_bytes <= 0.0 {
+            return head_frac.clone();
+        }
+        let used = self.stage_layer_bytes(stage0);
+        let fits_head = head_frac.iter().all(|(t_name, &f)| {
+            self.cm.mv.tier_index(t_name).is_ok_and(|ti| {
+                used[ti] + self.emb_bytes * f <= self.tier_limits[ti] * (1.0 + 1e-9)
+            })
+        });
+        if fits_head {
+            return head_frac.clone();
+        }
+        for t in (0..self.nt).rev() {
+            if self.weight_hi[t] > 0.0
+                && used[t] + self.emb_bytes <= self.tier_limits[t] * (1.0 + 1e-9)
+            {
+                return self.single_tier_frac(t);
+            }
+        }
+        if self.mode == Mode::Hal {
+            let mut rem = self.emb_bytes;
+            let mut vals = vec![0.0_f64; self.nt];
+            for t in (0..self.nt).rev() {
+                if self.weight_hi[t] <= 0.0 || rem <= 0.0 {
+                    continue;
+                }
+                let free = (self.tier_limits[t] * CAP_RHS - used[t]).max(0.0);
+                let take = rem.min(free);
+                if take > 0.0 {
+                    vals[t] = take / self.emb_bytes;
+                    rem -= take;
+                }
+            }
+            if rem <= self.emb_bytes * 1e-9 {
+                let f = self.frac_from_slice(&vals);
+                if !f.is_empty() {
+                    return f;
+                }
+            }
+        }
+        head_frac.clone()
     }
 
     /// Exact MILP solver for one stage: tries the self-certifying zero-gap unconstrained fast
@@ -920,6 +1046,11 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             }
             if masks.is_empty() {
                 return None;
+            }
+            if let Some(p0) = (0..np).find(|&p| p != mv.tier_path[0]) {
+                // Match main's symmetry breaking (`u[m, p0] >= u[l, p0]`): layers using the
+                // first slow path come before fast-only layers.
+                masks.sort_by_key(|(mask, _)| usize::from((mask >> p0) & 1 == 0));
             }
             let mut mask_entries = Vec::with_capacity(masks.len());
             let mut n_sum_row = Vec::with_capacity(masks.len());
@@ -1098,7 +1229,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
     /// Solve the continuous Balas disjunctive LP for `Mode::Hal`:
     /// - [`BalasOutcome::Infeasible`] if LP is infeasible (proving the MILP is infeasible);
     /// - [`BalasOutcome::Solved`] if the LP solution is already integer OR union-averaging
-    ///   produces a feasible placement whose exact post-sliver objective is within `1e-6`
+    ///   produces a feasible placement whose exact post-sliver objective is within `1e-10`
     ///   of the Balas LP lower bound;
     /// - [`BalasOutcome::NeedMip`] if full MILP branching is required.
     #[allow(
@@ -1227,7 +1358,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             }
         } else {
             // Union-averaging across masks: preserves exact total tier storage and certifies
-            // optimality whenever the latency overhead of averaging stays within 1e-6 of `obj_lp`.
+            // optimality whenever the latency overhead of averaging stays within 1e-10 of `obj_lp`.
             for (tid, count, entries) in &encodings {
                 let lt = &self.type_terms[*tid];
                 let k = *count as f64;
@@ -1276,13 +1407,13 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
 
         // Certify exact post-sliver capacity (matches `step()` feasibility `<= 1.0`, since
         // `CAP_RHS = 1 - 1e-6` in the LP already reserved margin for sliver removal) and
-        // MIP gap <= 1e-6 against the Balas LP lower bound.
+        // zero gap (<= 1e-10) against the Balas LP lower bound.
         for t in 0..nt {
             if used[t] / self.tier_limits[t] > 1.0 {
                 return Ok(BalasOutcome::NeedMip);
             }
         }
-        if z_primal <= obj_lp * (1.0 + 1e-6) + 1e-9 {
+        if z_primal <= obj_lp * (1.0 + 1e-10) + 1e-9 {
             return Ok(BalasOutcome::Solved(StageSolution {
                 obj_us: z_primal,
                 by_type,
@@ -1633,7 +1764,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
 
     /// Self-certifying zero-gap unconstrained fast path: solves each layer type and head without
     /// capacity constraints, cleans slivers, verifies exact layer times match the unconstrained
-    /// lower bound within 1e-7, and verifies every tier's stage capacity is <= `1 - 1e-6`.
+    /// lower bound within `1e-10`, and verifies every tier's stage capacity is <= `1 - 1e-6`.
     #[allow(clippy::cast_precision_loss, clippy::needless_range_loop)]
     fn try_unconstrained_stage(&self, spec: &StageSpec) -> Option<StageSolution> {
         if self.mode != Mode::Hal || !self.disjoint_path_nodes || self.np > 5 || self.nt > 8 {
@@ -1650,9 +1781,8 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
                 clean_x[c] = self.clean_raw(&raw_x[c])?;
             }
             let z_actual = self.eval_layer_us(tid, &clean_x);
-            // Certify post-sliver timing equals the unconstrained lower bound (10x tighter than
-            // HiGHS's 1e-6 MIP gap).
-            if z_actual > z_lb * (1.0 + 1e-7) + 1e-9 {
+            // Certify post-sliver timing matches the unconstrained lower bound to <= 1e-10.
+            if z_actual > z_lb * (1.0 + 1e-10) + 1e-9 {
                 return None;
             }
             let lt = &self.type_terms[tid];

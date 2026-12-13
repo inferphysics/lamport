@@ -363,3 +363,73 @@ fn pruned_search_matches_full_enumeration_across_architectures_and_modes() {
         check_search_case(case);
     }
 }
+
+#[test]
+fn tied_embeddings_pp1_stay_feasible() {
+    use lamport_core::machine::NumFormat;
+
+    let cases = [
+        (
+            "gemma-2-27b",
+            "corsair-1card",
+            Plan {
+                tp: 8,
+                weight_format: NumFormat::Mxint8,
+                ..Plan::default()
+            },
+            1,
+            1024.0,
+        ),
+        (
+            "gemma-2-27b",
+            "h100-host",
+            Plan {
+                tp: 1,
+                ..Plan::default()
+            },
+            32,
+            4096.0,
+        ),
+        (
+            "gemma-3-27b",
+            "h100-host",
+            Plan {
+                tp: 1,
+                ..Plan::default()
+            },
+            32,
+            4096.0,
+        ),
+    ];
+
+    for (model, machine, plan, batch, ctx) in cases {
+        let spec =
+            ModelSpec::from_hf_config_path(root().join("models").join(model).join("config.json"))
+                .unwrap();
+        let inv = Inventory::from_spec(&spec);
+        let m = Machine::load(root().join("machines").join(format!("{machine}.yaml")))
+            .unwrap()
+            .machine;
+        let cm = CostModel::new(&inv, &m, Calib::default());
+        let state = State {
+            contexts: vec![ctx; batch],
+            ..State::default()
+        };
+        for mode in [Mode::Hal, Mode::Engine] {
+            let placed = cm
+                .place(&plan, &state, mode)
+                .unwrap()
+                .expect("tied-embedding pp=1 plan fits");
+            assert!(
+                placed.step.feasible,
+                "{model}/{machine}/{mode:?}: tied-embedding pp=1 placement overflowed capacity"
+            );
+            let lp = cm.lp_bound(&plan, &state, mode).unwrap().unwrap();
+            assert!(
+                lp <= placed.step.tpot * (1.0 + 1e-6),
+                "{model}/{machine}/{mode:?}: lp_bound {lp} > tpot {}",
+                placed.step.tpot
+            );
+        }
+    }
+}

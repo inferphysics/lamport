@@ -481,6 +481,7 @@ def test_cli_calibrate_public_json(tmp_path: Path, capsys: pytest.CaptureFixture
     data = json.loads(raw_out)
     cal = json.loads(_core.load_calibration(str(out))[0])
 
+    assert data["schema"] == "calib-public-v1"
     assert data["machine"] == H100
     assert data["engine"] == "vllm"
     assert data["points"] == len(pts)
@@ -530,6 +531,7 @@ def test_cli_calibrate_public_json_held_out_and_prefill(
     data = json.loads(capsys.readouterr().out)
     cal = json.loads(_core.load_calibration(str(out))[0])
 
+    assert data["schema"] == "calib-public-v1"
     held = data["errors"]["held_out"]
     assert len(held["points"]) == len(decode_pts)
     assert held["median_abs"] < 0.05
@@ -553,6 +555,7 @@ def test_fit_report_sanitizes_non_finite_floats() -> None:
     rep = public.fit_report(f, engine="vllm")
     encoded = json.dumps(rep, allow_nan=False)
     decoded = json.loads(encoded)
+    assert decoded["schema"] == "calib-public-v1"
     assert decoded["estimates"]["bw"]["value"] is None
     assert decoded["estimates"]["bw"]["hi"] is None
     assert decoded["errors"]["in_sample"]["median_abs"] is None

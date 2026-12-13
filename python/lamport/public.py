@@ -739,6 +739,7 @@ def fit_report(
     if held_out is not None:
         errors["held_out"] = _held_out_dict(held_out)
     payload: dict[str, Any] = {
+        "schema": "calib-public-v1",
         "machine": f.machine,
         "engine": engine,
         "points": len(f.points),

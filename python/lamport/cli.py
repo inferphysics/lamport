@@ -278,10 +278,29 @@ def _fit_prefill(args: argparse.Namespace, root: Path, base: dict[str, Any],
     return f2
 
 
+def _calibrate_public_list(args: argparse.Namespace) -> int:
+    if args.path:
+        raise SystemExit("calibrate public --list: takes no corpus paths")
+    if args.machine or args.engine or args.output or args.prefill or args.held_out:
+        raise SystemExit("calibrate public --list: cannot be combined with fitting options")
+    directory = None if args.root is None else Path(args.root) / public.PUBLIC_DIR
+    try:
+        entries = public.shipped(directory)
+    except ValueError as e:
+        raise SystemExit(f"calibrate public: {e}") from e
+    print(public.format_shipped(entries))
+    return 0
+
+
 def _calibrate_public(args: argparse.Namespace) -> int:
+    if args.list:
+        return _calibrate_public_list(args)
+    if not args.path:
+        raise SystemExit("calibrate public: give at least one corpus path (or --list)")
     if not args.machine:
         raise SystemExit("calibrate public: --machine is required")
-    root = Path(args.root)
+    args.engine = args.engine or "vllm"
+    root = Path(args.root or ".")
     pts = [p for path in args.path for p in public.load_corpus(path)]
     names = tuple(n.strip() for n in args.params.split(",") if n.strip())
     sel = [p for p in pts if p.machine == args.machine and p.engine == args.engine
@@ -326,6 +345,8 @@ def _calibrate_public(args: argparse.Namespace) -> int:
 def _calibrate(args: argparse.Namespace) -> int:
     if args.action == "public":
         return _calibrate_public(args)
+    if args.list:
+        raise SystemExit(f"calibrate {args.action}: --list is only for 'calibrate public'")
     if len(args.path) != 1:
         raise SystemExit(f"calibrate {args.action}: give one path")
     args.path = args.path[0]
@@ -1587,18 +1608,24 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     p = sub.add_parser(
         "calibrate",
-        help="calibration: 'kit MACHINE', 'fit MEASUREMENTS' or 'public CORPUS... --machine M'",
+        help="calibration: 'kit MACHINE', 'fit MEASUREMENTS' or "
+        "'public [--list | CORPUS... --machine M]'",
     )
     p.add_argument("action", choices=["kit", "fit", "public"])
     p.add_argument(
         "path",
-        nargs="+",
+        nargs="*",
         help="machine file (kit), filled-in measurements (fit), or published-measurement "
         "corpus files (public; e.g. calibrations/public/corpus/inferencemax.yaml)",
     )
     p.add_argument("-o", "--output", help="write here instead of stdout")
+    p.add_argument(
+        "--list",
+        action="store_true",
+        help="public: list shipped public calibrations and their measured accuracy",
+    )
     p.add_argument("--machine", help="public: machine file stem under machines/")
-    p.add_argument("--engine", default="vllm", help="public: fit this engine's points")
+    p.add_argument("--engine", default=None, help="public: fit this engine's points (default vllm)")
     p.add_argument(
         "--params",
         default="bw,hop,c0",
@@ -1613,7 +1640,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     p.add_argument("--held-out", action="store_true",
                    help="public: also report leave-one-source-out error")  # fmt: skip
-    p.add_argument("--root", default=".", help="public: repository root (machines/, models/)")
+    p.add_argument("--root", default=None, help="public: repository root (machines/, models/)")
     p.set_defaults(func=_calibrate)
 
     _add_vendor_parser(sub)

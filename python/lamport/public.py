@@ -711,3 +711,90 @@ def resolve(spec: str, machine_name: str, engine: str | None = None) -> Resolved
     if index.is_file():
         acc = json.loads(index.read_text(encoding="utf-8")).get(f"{machine_name}.{eng}")
     return Resolved(path, machine_name, eng, acc)
+
+
+def shipped(directory: str | Path | None = None) -> list[Resolved]:
+    """Every shipped public calibration listed in ``index.json``, sorted by key."""
+    d = public_dir() if directory is None else Path(directory)
+    index = d / "index.json"
+    if not index.is_file():
+        raise ValueError(f"no public calibration index at {index}")
+    raw = json.loads(index.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"{index}: expected a JSON object")
+    out: list[Resolved] = []
+    for key in sorted(raw):
+        machine_name, sep, engine = key.rpartition(".")
+        if not sep or not machine_name or not engine:
+            raise ValueError(f"{index}: key {key!r} must be '<machine>.<engine>'")
+        acc = raw[key]
+        if acc is not None and not isinstance(acc, dict):
+            raise ValueError(f"{index}: entry for {key!r} must be an object")
+        out.append(Resolved(d / f"{key}.calib.yaml", machine_name, engine, acc))
+    return out
+
+
+def _pct(value: Any) -> str:
+    return "-" if value is None else f"{100 * float(value):.0f}%"
+
+
+def _format_ttft(ttft: Mapping[str, Any] | None) -> str:
+    if not ttft:
+        return "-"
+    if not ttft.get("prefill_shipped"):
+        return "default"
+    parts = [f"{_pct(ttft.get('held_out_run'))} run"]
+    if ttft.get("held_out_model") is not None:
+        parts.append(f"{_pct(ttft['held_out_model'])} model")
+    return " / ".join(parts)
+
+
+def _format_external(external: Sequence[Mapping[str, Any]] | None) -> str:
+    if not external:
+        return "-"
+    return ", ".join(f"{e['source']} {_pct(e.get('median_abs'))} ({e['points']})" for e in external)
+
+
+def format_shipped(entries: Sequence[Resolved]) -> str:
+    """Plain-text table of shipped public calibrations and their measured accuracy."""
+    if not entries:
+        return "no shipped public calibrations found"
+    headers = (
+        "machine",
+        "engine",
+        "points",
+        "sources",
+        "uncal",
+        "held-out run",
+        "held-out model",
+        "ttft (prefill)",
+        "external",
+    )
+    right = {2, 3, 4, 5, 6}
+    rows: list[tuple[str, ...]] = []
+    for r in entries:
+        a = r.accuracy or {}
+        pts = "-" if a.get("points") is None else str(a["points"])
+        srcs = "-" if a.get("sources") is None else str(a["sources"])
+        rows.append(
+            (
+                r.machine,
+                r.engine,
+                pts,
+                srcs,
+                _pct(a.get("uncalibrated")),
+                _pct(a.get("held_out_run")),
+                _pct(a.get("held_out_model")),
+                _format_ttft(a.get("ttft")),
+                _format_external(a.get("external")),
+            )
+        )
+    widths = [max(len(h), *(len(row[i]) for row in rows)) for i, h in enumerate(headers)]
+
+    def fmt(cells: tuple[str, ...]) -> str:
+        return "  ".join(
+            f"{c:>{w}s}" if i in right else f"{c:<{w}s}"
+            for i, (c, w) in enumerate(zip(cells, widths, strict=True))
+        ).rstrip()
+
+    return "\n".join([fmt(headers), *(fmt(row) for row in rows)])

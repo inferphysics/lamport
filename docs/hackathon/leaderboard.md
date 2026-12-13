@@ -25,6 +25,8 @@ Merged entries only, scored by a maintainer's re-run on `main`. A place isn't a 
 | 3 TTFT under load | @muziyongshixin | 25.5% (baseline 29.0%) | Throughput 13.1% (guard ≤ 14.3%), 186 runs. Block-scaled formats now use their native compute peak and attention runs at the activation format's peak. Provisional until final held-out scoring. | [#64](https://github.com/inferphysics/lamport/pull/64) | 13 Dec |
 | 5 New hardware | @muziyongshixin | 67% sourced | `gaudi3x8-roce`: Intel Gaudi 3, 8 cards on a RoCE mesh, with Intel FP8 throughput trust checks. | [#57](https://github.com/inferphysics/lamport/pull/57) | 13 Dec |
 | 6 New models | @muziyongshixin | pass | Qwen3.5 (`qwen3_5`, `qwen3_5_moe`), parameter counts exact against the published checkpoints. | [#58](https://github.com/inferphysics/lamport/pull/58) | 13 Dec |
+| 7 Grow the corpus | @muziyongshixin | SGLang shipped on 8× MI300X: 28% held-out run, 32% held-out model (uncalibrated 70%) | 106 sourced SGLang points (SGLang Cookbook at pinned commits, LMSYS blog) across B200, MI300X, A100 and H100. B200's SGLang fit is reproducible but not shipped (55% held-out model). | [#60](https://github.com/inferphysics/lamport/pull/60) | 13 Dec |
+| 8 Cheapest chip | @muziyongshixin | 2,249 USD at 9.99 ms/token, 7 assumed figures | `silicon/n3-sourced.yaml`: 26 figures, 19 sourced to papers, vendor documents and analyst estimates. Subject to the range rule in [#68](https://github.com/inferphysics/lamport/issues/68), applied to every entry before judging. | [#59](https://github.com/inferphysics/lamport/pull/59) | 13 Dec |
 
 ## Good first issues
 
@@ -32,7 +34,7 @@ Smaller tasks for a first pull request, each labelled `good first issue`. The fi
 
 | Issue | Task | First merged PR |
 |---|---|---|
-| [#41](https://github.com/inferphysics/lamport/issues/41) | Machine files for 8× L40S and 8× H100 PCIe hosts, built from the shipped datasheet figures the way the H200 and B200 files were. | open |
+| [#41](https://github.com/inferphysics/lamport/issues/41) | Machine files for 8× L40S and 8× H100 PCIe hosts, built from the shipped datasheet figures the way the H200 and B200 files were. | [#54](https://github.com/inferphysics/lamport/pull/54) by @muziyongshixin, 13 Dec |
 | [#42](https://github.com/inferphysics/lamport/issues/42) | `lamport calibrate public --list`: list the shipped public calibrations with their measured accuracy, read from `calibrations/public/index.json`. | open |
 | [#43](https://github.com/inferphysics/lamport/issues/43) | A worked guide: plan Qwen3-30B-A3B on 2× H100 with `--calibration public`, then check it with `lamport bench ab`. | [#56](https://github.com/inferphysics/lamport/pull/56) by @muziyongshixin, 13 Dec |
 | [#44](https://github.com/inferphysics/lamport/issues/44) | A JSON output option for `lamport calibrate public`, so the fit can be scripted. | open |

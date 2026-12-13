@@ -536,6 +536,7 @@ def test_cli_calibrate_public_list_edge_cases(
     ("argv", "match"),
     [
         (["calibrate", "public", "--list", "some.yaml"], "takes no corpus paths"),
+        (["calibrate", "public", "some.yaml", "--list"], "takes no corpus paths"),
         (["calibrate", "public", "--list", "--machine", H100], "cannot be combined"),
         (["calibrate", "public", "--list", "--engine", "vllm"], "cannot be combined"),
         (["calibrate", "public", "--list", "-o", "out.yaml"], "cannot be combined"),
@@ -548,3 +549,25 @@ def test_cli_calibrate_public_list_edge_cases(
 def test_cli_calibrate_public_list_flag_errors(argv: list[str], match: str) -> None:
     with pytest.raises(SystemExit, match=match):
         main(argv)
+
+
+def test_cli_calibrate_public_options_before_corpus(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Options before positional corpus paths work across Python versions (intermixed args)."""
+    pts = _synthetic(np.array([0.75, 1e-5, 1e-3]), ("bw", "hop", "c0"))
+    rows = [
+        {"id": p.id, "engine": p.engine, "model": p.model, "machine": p.machine, "tp": p.tp,
+         "metric": p.metric, "value": p.value, "unit": "s", "concurrency": p.concurrency,
+         "isl": p.isl, "osl": p.osl, "weight_format": p.weight_format,
+         "source": {"url": p.source.url, "kind": p.source.kind, "evidence": "raw-file"}}
+        for p in pts
+    ]  # fmt: skip
+    corpus = tmp_path / "c.yaml"
+    corpus.write_text(json.dumps({"points": rows}), encoding="utf-8")
+    out = tmp_path / "o.calib.yaml"
+    rc = main(["calibrate", "public", "--machine", H100, "--root", str(ROOT),
+               "-o", str(out), str(corpus)])  # fmt: skip
+    assert rc == 0
+    assert "18 points from 4 sources" in capsys.readouterr().out
+    assert json.loads(_core.load_calibration(str(out))[0])["machine"] == H100

@@ -220,3 +220,146 @@ fn ttft_limited_search_equals_enumeration() {
         .unwrap();
     assert!(r.best.is_none());
 }
+
+struct SearchCase {
+    model: &'static str,
+    machine: &'static str,
+    base: Plan,
+    devices: u32,
+    batch: usize,
+    groups: &'static [u32],
+}
+
+fn check_search_case(case: &SearchCase) {
+    use lamport_core::cost::search::{candidates, group_state};
+
+    let spec =
+        ModelSpec::from_hf_config_path(root().join("models").join(case.model).join("config.json"))
+            .unwrap();
+    let inv = Inventory::from_spec(&spec);
+    let m = Machine::load(
+        root()
+            .join("machines")
+            .join(format!("{}.yaml", case.machine)),
+    )
+    .unwrap()
+    .machine;
+    let cm = CostModel::new(&inv, &m, Calib::default());
+    let state = State {
+        contexts: vec![4096.0; case.batch],
+        ..State::default()
+    };
+    let space = SplitSpace {
+        groups: case.groups.to_vec(),
+        ..SplitSpace::new(case.devices)
+    };
+    for mode in [Mode::Hal, Mode::Engine] {
+        let pruned = cm
+            .search_with_ties(&case.base, &state, &space, mode, true, DEFAULT_TIE_BAND)
+            .unwrap();
+        let full = cm
+            .search_with_ties(&case.base, &state, &space, mode, false, DEFAULT_TIE_BAND)
+            .unwrap();
+        assert_eq!(pruned.candidates, full.candidates);
+        assert!(pruned.placed <= full.placed);
+        match (&pruned.best, &full.best) {
+            (None, None) => {}
+            (Some(p), Some(f)) => {
+                assert!(
+                    (p.step.tpot - f.step.tpot).abs() <= 1e-6 * f.step.tpot,
+                    "{}/{}/{mode:?}: pruned {} vs full {}",
+                    case.model,
+                    case.machine,
+                    p.step.tpot,
+                    f.step.tpot
+                );
+                assert_eq!(
+                    pruned.ties.len(),
+                    full.ties.len(),
+                    "{}/{}/{mode:?}: tie count mismatch",
+                    case.model,
+                    case.machine
+                );
+            }
+            (p, f) => panic!(
+                "{}/{}/{mode:?}: pruned={:?} vs full={:?}",
+                case.model,
+                case.machine,
+                p.as_ref().map(|x| x.step.tpot),
+                f.as_ref().map(|x| x.step.tpot)
+            ),
+        }
+        // Bounds stay valid lower bounds on every feasible candidate.
+        for cand in candidates(&inv, &case.base, &space, case.batch) {
+            if let Ok(Some(r)) = cm.place(&cand, &group_state(&state, &cand), mode)
+                && r.step.feasible
+            {
+                let sb = cm.split_bound(&cand, &state).unwrap();
+                assert!(
+                    sb <= r.step.tpot * (1.0 + 1e-9),
+                    "{}/{}/{mode:?}: split_bound {sb} > {}",
+                    case.model,
+                    case.machine,
+                    r.step.tpot
+                );
+                let lp = cm.lp_bound(&cand, &state, mode).unwrap().unwrap();
+                assert!(
+                    lp <= r.step.tpot * (1.0 + 1e-6),
+                    "{}/{}/{mode:?}: lp_bound {lp} > {}",
+                    case.model,
+                    case.machine,
+                    r.step.tpot
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn pruned_search_matches_full_enumeration_across_architectures_and_modes() {
+    use lamport_core::machine::NumFormat;
+
+    let cases = [
+        SearchCase {
+            model: "llama-3.1-70b",
+            machine: "h100x8-nvlink",
+            base: Plan::default(),
+            devices: 8,
+            batch: 16,
+            groups: &[1, 2],
+        },
+        SearchCase {
+            model: "qwen3-30b-a3b",
+            machine: "h100x8-nvlink",
+            base: Plan::default(),
+            devices: 8,
+            batch: 32,
+            groups: &[1, 2],
+        },
+        SearchCase {
+            model: "llama-3.1-70b",
+            machine: "sn40l-16",
+            base: Plan::default(),
+            devices: 16,
+            batch: 16,
+            groups: &[1, 2, 4],
+        },
+        SearchCase {
+            model: "llama-3.1-70b",
+            machine: "corsair-2card-bridged",
+            base: Plan {
+                weight_format: NumFormat::Mxint4,
+                compute_format: Some(NumFormat::Mxint4),
+                kv_format: NumFormat::Fp8,
+                ..Plan::default()
+            },
+            devices: 16,
+            batch: 8,
+            groups: &[1, 2, 4],
+        },
+    ];
+
+    for case in &cases {
+        check_search_case(case);
+    }
+}

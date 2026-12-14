@@ -2,27 +2,45 @@
 
 # Lamport
 
-**A memory-aware deployment planner and sizer for LLM inference.**
+### Decide where every byte of an LLM lives, then measure whether you were right.
 
-Choose the split, the card count and where every byte lives. Then get the exact launch command.
+An open-source deployment planner and hardware sizer for LLM inference: the split across devices, the card count, which memory tier holds which weights, experts and KV cache, and the exact vLLM or SGLang command that runs it.
 
 [![CI](https://img.shields.io/github/actions/workflow/status/inferphysics/lamport/ci.yml?branch=main&label=CI)](https://github.com/inferphysics/lamport/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/inferphysics/lamport)](https://github.com/inferphysics/lamport/releases)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 ![Rust](https://img.shields.io/badge/core-Rust-orange)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+[![Hackathon](https://img.shields.io/badge/hackathon-%E2%82%B95%2C00%2C000%20in%20prizes-6a9a2c)](HACKATHON.md)
 
-[Quickstart](#quickstart) · [What it does](#what-it-does) · [Evidence](#evidence) · [How it works](#how-it-works) · [Docs](#documentation)
+[What's new](#whats-new) · [Quickstart](#quickstart) · [What it does](#what-it-does) · [Evidence](#evidence) · [How it works](#how-it-works) · [Contribute](#contribute) · [Docs](#documentation)
 
 </div>
 
 ---
 
-Serving a model well comes down to decisions that are usually made by rule of thumb: how to split it across devices (TP, DP, PP, EP), how many cards to use, which memory tier holds which weights, experts and KV cache, and which configuration flags express all of that. On memory-centric accelerators such as d-Matrix Corsair, SambaNova SN40L or Fractile, where speed is set by *where bytes live*, those choices decide whether a model is fast or slow.
+Serving a model well comes down to decisions that are usually made by rule of thumb: how to split it across devices (TP, DP, PP, EP), how many cards to use, which memory tier holds which weights, experts and KV cache, and which engine flags express all of that. On memory-centric accelerators such as d-Matrix Corsair, SambaNova SN40L or Fractile, where speed is set by *where bytes live*, those choices decide whether a model is fast or slow. On GPUs they decide how much of the hardware you actually use.
 
-Lamport makes those decisions from first principles. Give it a Hugging Face config, a machine file and a workload. It searches the split space with exact pruning, places weights, experts and KV with a MILP, and returns the plan, what it's predicted to do, why, and the `vllm serve` or SGLang command that runs it.
+Lamport makes those decisions from first principles. Give it a Hugging Face config, a machine file and a workload. It searches the split space with exact pruning, places weights, experts and KV with a MILP, and returns the plan, what it's predicted to do, why, and the command that runs it. Then `lamport bench ab` checks the plan against the engine's default on your own GPUs.
+
+| | |
+|---|---|
+| **Exact, not heuristic** | The search provably keeps the best split; placement is an optimal MILP. Options within the model's error band are reported as ties, not wins. |
+| **Explains itself** | Every plan says where its time goes (memory, compute, sync, host), how far it is from a proven lower bound, and what it costs per million tokens. |
+| **Honest about accuracy** | Every number is labelled predicted or measured, with its error against published and our own hardware runs, including what didn't work. |
+| **Before silicon exists** | Sweep SRAM, bandwidth or card count on a machine that hasn't taped out, and find the cheapest design that meets a latency target. |
 
 Lamport never compiles and never changes model math.
+
+## What's new
+
+**December 2026**
+
+- **First measurements on real hardware.** 42 vLLM runs on 1× and 4× H100 SXM, every one published with its flags in [`experiments/hardware/`](experiments/hardware/). Lamport ordered Llama-3.1-8B's TP sizes, and replicas against TP for both models tested, correctly. On Gemma-3-1B, its plan (four replicas) is **1.70× faster per token than vLLM's default** (TP4); on Llama-3.1-8B it keeps the default, which measured 1.15× faster than replicas. [Accuracy statement](docs/accuracy.md#measured-on-hardware).
+- **Two planner errors found by those runs, and fixed.** The split search now considers independent replicas for dense models ([decision 0012](docs/decisions/0012-dense-replicas-in-search.md)), and pipeline stages pay the engine's per-stage step overhead ([decision 0013](docs/decisions/0013-pp-stage-engine-overhead.md)).
+- **New hardware from contributors:** Google TPU v6e (1 and 8 chips), Intel Gaudi 3 (8 cards over RoCE), and 8× L40S and 8× H100 PCIe hosts. Silicon cost figures published as a range now use the midpoint, and datasheet-built machine files are no longer labelled measured.
+- **`lamport calibrate public --list`** shows every shipped calibration with its measured accuracy.
+- **[Hackathon](HACKATHON.md), 13 December 2026 to 10 January 2027, ₹5,00,000 in prizes:** nine scored challenges, from measuring Lamport's plans on your own GPU to designing the cheapest chip. Entries are already on the [leaderboard](docs/hackathon/leaderboard.md).
 
 ## Quickstart
 
@@ -54,6 +72,8 @@ split: tp=4 dp=2 pp=1 ep=True groups=1
 predicted: 4.213 ms/token, 15189 tok/s, 1.01x its split's lower bound (uncalibrated model)
 stage 0 time: memory 65%, sync 9%, overhead 6%, head 1%, host 19%; layers limited by read:hbm 48
 unloaded TTFT (1357-token prompt): 0.006 s; goodput at target 15189 tok/s; $0.366 per million tokens
+memory per device (hbm, stage 0): weights 7.49, room for KV 59.57 of 67.06 GiB
+under load (simulated, Poisson): keeps up to 67.68 req/s (decode alone: 94.16); at 80% of that, TTFT p50 9 ms, p99 33 ms, TPOT 4.6 ms
 streaming from pcie at 20.00 ms/token: 955.5 MB/step overlapped, 789.3 MB/step serial
 search: 19 splits, 4 placed, 15 pruned
 ties (within the 10% paired-error band, count as no difference):
@@ -96,7 +116,6 @@ uv run lamport size --model models/llama-3.1-70b --machine machines/corsair-2car
 
 Once the weights fit in SRAM, the bottleneck moves from LPDDR to compute and the best split changes with it. That cliff is what a hardware team needs to see before tape-out.
 
-> **Hackathon, 13 December 2026 to 10 January 2027, ₹5,00,000 in prizes:** nine scored challenges, from measuring Lamport's plans on your own GPU to designing the cheapest chip. See [HACKATHON.md](HACKATHON.md) and the [leaderboard](docs/hackathon/leaderboard.md).
 
 ## What it does
 
@@ -114,7 +133,7 @@ Once the weights fit in SRAM, the bottleneck moves from LPDDR to compute and the
 
 **Inputs, all strictly validated:**
 
-- **Machines** (`machines/`, [format](docs/design/machine-file.md)): on a GPU host, `lamport detect -o machines/this-host.yaml` generates one from `nvidia-smi` or `amd-smi` and sourced datasheets (NVIDIA H100/H200/B200/GB200, A100, L40S, L40, L4, A10, RTX 4090/5090; AMD Instinct MI300X, MI325X, MI350X, MI355X, MI210). Shipped: d-Matrix Corsair (1, 2 and 4 cards), SambaNova SN40L (8 and 16 sockets), Tenstorrent Blackhole (4× p150), FuriosaAI RNGD (8 cards), Rebellions Rebel100 (8 cards), a Fractile-like design, H100 PCIe host, 8×H100, 8×H200, 8×B200 and 8×A100 NVLink, 8×H100 and 8×L40S PCIe, 8×MI300X, 8×MI325X and 8×MI355X Infinity Fabric, 4×RTX 4090. The Blackhole, RNGD and Rebel100 files come from public documentation only, with unpublished figures marked `assumed`. Exact units and a source on every figure.
+- **Machines** (`machines/`, [format](docs/design/machine-file.md)): on a GPU host, `lamport detect -o machines/this-host.yaml` generates one from `nvidia-smi` or `amd-smi` and sourced datasheets (NVIDIA H100/H200/B200/GB200, A100, L40S, L40, L4, A10, RTX 4090/5090; AMD Instinct MI300X, MI325X, MI350X, MI355X, MI210). Shipped: d-Matrix Corsair (1, 2 and 4 cards), SambaNova SN40L (8 and 16 sockets), Tenstorrent Blackhole (4× p150), FuriosaAI RNGD (8 cards), Rebellions Rebel100 (8 cards), Intel Gaudi 3 (8 cards, RoCE), Google TPU v6e (1 and 8 chips), a Fractile-like design, H100 PCIe host, 8×H100, 8×H200, 8×B200 and 8×A100 NVLink, 8×H100 and 8×L40S PCIe, 8×MI300X, 8×MI325X and 8×MI355X Infinity Fabric, 4×RTX 4090. The Blackhole, RNGD and Rebel100 files come from public documentation only, with unpublished figures marked `assumed`. Exact units and a source on every figure.
 - **Models** (`models/`): any Hugging Face config of type llama, mistral, qwen2, qwen3, qwen3_moe, mixtral, gemma2, gemma3, llama4, qwen3_next, qwen3_5, qwen3_5_moe, gpt_oss, deepseek_v2/v3/v32 or kimi_k2, including MLA, MoE, MTP, sliding-window and chunked attention, DeepSeek's sparse attention and Qwen3-Next/Qwen3.5's linear attention (Gated DeltaNet, with its per-request recurrent state; `--state fp32` sets the state's format). Gemma 3's vision encoder is counted too: its weights in memory, and per-image encoder time when a workload sets `images_per_request`. LoRA serving (`--max-loras N --max-lora-rank R`) reserves the adapters' preallocated slots, charges their reads and FLOPs, reports the memory left for KV, and sets each engine's LoRA flags. Mixed formats such as gpt-oss's MXFP4 experts with BF16 attention use `--experts mxfp4`. Parameter counts match the published checkpoints exactly. Pinned configs ship for Llama 3.1 8B/70B/405B, Llama 4 Scout and Maverick, Gemma 2 9B/27B, Gemma 3 1B/4B/27B, Qwen3-30B-A3B, Qwen3-Next-80B-A3B, Qwen3.5 4B/27B/35B-A3B/397B-A17B, Mistral-7B, gpt-oss 20B/120B, DeepSeek-V3/V3.2 and Kimi-K2.
 - **Workloads** (`workloads/`, `schemas/workload-v1.json`): length distributions, trace samples, expert skew and a TPOT target. Fits to the public Azure 2023 and Mooncake traces are included.
 
@@ -136,12 +155,23 @@ Those are predictions. Against **published measurements** on GPUs, with every pr
 
 | Question | Result |
 |---|---|
-| Absolute TPOT error, benchmark run held out | 5–15% median (30% on MI325X), against 42–60% uncalibrated |
+| Absolute TPOT error, benchmark run held out | 5–15% median (29% on MI325X), against 42–60% uncalibrated |
 | Ordering two configurations predicted > 10% apart | **98.7%** correct (1,197 pairs); within 10% it's 67%, hence the tie band |
-| Throughput under load: 186 runs at 32–256 concurrent requests, replayed through the serving simulator | Output per GPU **5–24%** off (uncalibrated: 53–121%). TTFT under load is under-predicted by 18–42% |
+| Throughput under load: 186 runs at 32–256 concurrent requests, replayed through the serving simulator | Output per GPU **5–22%** off (uncalibrated: 62–122%). TTFT under load is under-predicted by 12–42% |
 | Choosing TP for the most output per GPU under a 20 ms TPOT target | Lamport's pick was the best measured choice in **86%** of 254 decisions (7% missed the target; 4% with a 10% margin). Always choosing TP=8 gave **56% less output per GPU** |
 
-We publish what didn't work alongside what did. Results are reproducible from `experiments/headroom/` and `experiments/public_calibration/`.
+And on **our own hardware runs** (vLLM 0.32.0, 4× H100 SXM, a real conversation trace, 64 clients; [details](docs/accuracy.md#measured-on-hardware)):
+
+| Question | Result |
+|---|---|
+| Replicas against TP4, Gemma-3-1B | Lamport picks 4 replicas: **1.70× lower TPOT**, 1.48× more tokens/s than vLLM's default |
+| Replicas against TP4, Llama-3.1-8B | Lamport keeps TP4, which measured 1.15× faster than replicas |
+| TPOT, replayed request for request through the serving simulator | Within 8% for Llama-3.1-8B (4 configurations) and Qwen3-30B-A3B; **18–41% optimistic for Gemma-3-1B**, an open gap ([#96](https://github.com/inferphysics/lamport/issues/96)) |
+| Plan against default on 1× H100, Qwen3-30B-A3B | A tie (about 1%, inside the run-order effect) |
+
+On NVLink GPUs the engine default is hard to beat for realistic models: so far Lamport's measured gain comes from choosing replicas for a small model. Predicted gains on PCIe GPUs and for MoE expert parallelism are not measured yet.
+
+We publish what didn't work alongside what did. Results are reproducible from `experiments/headroom/`, `experiments/public_calibration/` and `experiments/hardware/`.
 
 ## How it works
 
@@ -169,10 +199,21 @@ flowchart LR
 **v0.3.1.** Lamport is a planner, not a runtime: plans are applied as launch settings (`lamport serve`) and checked on your hardware (`lamport bench`).
 
 - **Predictions are uncalibrated by default** ([accuracy statement](docs/accuracy.md)): 39–60% optimistic against 1,116 published GPU measurements.
-  - The shipped public calibrations bring the held-out error to 5–15% by benchmark run (30% on MI325X) and 8–35% on a model outside the corpus. Against NVIDIA's and AMD's own numbers, never fitted, the error is 6–16%.
+  - The shipped public calibrations bring the held-out error to 5–15% by benchmark run (29% on MI325X) and 8–37% on a model outside the corpus. Against NVIDIA's and AMD's own numbers, never fitted, the error is 5–17%.
   - [Calibration](docs/design/machine-file.md) on your hardware is still the reference.
+- **Small models are less reliable:** on our H100 runs, absolute TPOT for Gemma-3-1B is 18–41% optimistic, from a fixed per-step cost not yet attributed ([#96](https://github.com/inferphysics/lamport/issues/96)). Replicas against TP were still ranked correctly, but TP1 is wrongly ordered before TP4 for it.
 - **Not modelled yet:** memory budgets on vendor compilers. TTFT under load comes from a trace simulation over the cost model (Poisson or bursty arrivals), not from measurements. No vendor documents such a control yet, so budgets are advisory in the export.
 - **Not on PyPI.** Prebuilt wheels are attached to each GitHub release; other platforms build from source.
+
+## Contribute
+
+Lamport gets better with every measurement and every idea someone brings. Good places to start:
+
+- **[The hackathon](HACKATHON.md)**: nine challenges, each with a scoring script, most needing only a laptop. Comment on a challenge issue before you start.
+- **Research problems, open to the best algorithm** (`help wanted`): rank plans by [goodput under latency targets](https://github.com/inferphysics/lamport/issues/91), choose the [chunked-prefill token budget](https://github.com/inferphysics/lamport/issues/92), model [prefix caching](https://github.com/inferphysics/lamport/issues/93) and [speculative decoding](https://github.com/inferphysics/lamport/issues/94), plan across [several GPU types](https://github.com/inferphysics/lamport/issues/95), and find [the missing per-step cost on small models](https://github.com/inferphysics/lamport/issues/96). Each issue has the research behind it and a way to check your work without a GPU.
+- **A GPU and an afternoon:** run `lamport bench ab` on your hardware and send the result, good or bad.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks and the rules for each area.
 
 ## Documentation
 
@@ -202,8 +243,6 @@ cargo test --workspace                   # Rust tests
 uv run pytest                            # Python tests, including Rust/reference parity
 uv run lamport check machines/*.yaml     # validate the machine files
 ```
-
-Issues and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks and the rules for each area, and the [open issues](https://github.com/inferphysics/lamport/issues) for places to start.
 
 ## License
 

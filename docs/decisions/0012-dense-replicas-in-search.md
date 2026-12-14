@@ -25,7 +25,7 @@ Without dense DP in the search, Lamport chose PP4 for Gemma-3-1B. PP4 measured 1
 - Dense plans can now come out as replicas (`N x M devices` in the launch summary), with `--max-num-seqs` per replica. Clients must spread requests over the replicas: `lamport bench` takes one `--url` per replica.
 - The search space for dense models grows by the divisors of `devices/tp`, at most a few more splits per search, and pruning keeps the cost small.
 - What this decision doesn't fix:
-  - The cost model's absolute TPOT is 12–40% optimistic on this traffic.
+  - Absolute TPOT: the steady-decode figure reads 30–40% low against this traffic because it leaves out prefill inside the steps. The serving simulator replayed on the same requests is within 8% for Llama-3.1-8B, but 18–41% optimistic for Gemma-3-1B (`experiments/hardware/replay.py`, [accuracy statement](../accuracy.md#measured-on-hardware)).
   - Pipeline-parallel decode is predicted far too fast: PP4 on Gemma-3-1B was predicted at 2.9 ms and measured at 12.4 ms.
   
   Both are separate work. Until the PP term is corrected, a PP split can still appear among a dense model's ties.

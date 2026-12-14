@@ -8,7 +8,7 @@ What Lamport's numbers can and cannot be trusted for, as of v0.3 (December 2026)
 - **Not yet calibrated by default:** absolute speed. Uncalibrated, predicted times are 39–60% too optimistic against 1,116 published GPU measurements. Use uncalibrated predictions to **compare options on one machine**, not as promises of absolute speed.
 - **Public calibrations** (`calibrations/public/`, [design](design/public-calibration.md)) fit three machine parameters to published vLLM results. Held out by benchmark run, median error is 5–15% on five of six GPUs (29% on MI325X). On a model absent from the fit, it is 8–9% on H100 and H200, and 20–37% on B200 and AMD. Against NVIDIA's and AMD's own published numbers, never fitted, it is 5–17%, down from 36–55%.
 - **Holds up for ranking:** the experiments' main findings survive the error sources measured so far, and differences within 10% are reported as ties, not wins.
-- **First runs on real hardware (13 December 2026):** 42 vLLM runs on 1× and 4× H100 SXM. Lamport ranked TP sizes and replicas correctly, but absolute TPOT was 12–40% optimistic on mixed traffic and up to 2× on a 1B model. Two search and model errors were found and fixed. On NVLink GPUs no plan has yet beaten vLLM's default except by choosing replicas (1.70×, Gemma-3-1B). See [measured on hardware](#measured-on-hardware). Calibrating on your own hardware, with `lamport calibrate`, is still how absolute numbers become trustworthy.
+- **First runs on real hardware (13 December 2026):** 42 vLLM runs on 1× and 4× H100 SXM, replayed request for request through Lamport's serving simulator. TPOT is within 8% for Llama-3.1-8B (four configurations) and Qwen3-30B-A3B, and 18–41% optimistic for the 1B Gemma-3, whose fixed step cost the calibration underestimates. TP sizes and replicas were ranked correctly, and two planner errors were found and fixed. On NVLink GPUs no plan has yet beaten vLLM's default except by choosing replicas (1.70×, Gemma-3-1B). See [measured on hardware](#measured-on-hardware). Calibrating on your own hardware, with `lamport calibrate`, is still how absolute numbers become trustworthy.
 
 ## Exact parts
 
@@ -97,9 +97,9 @@ The project's first runs on real GPUs, 13 December 2026. Every run, with its exa
 |---|---|---|---|
 | Measured mean TPOT | 19.1 ms | 11.9 ms | 8.3–8.5 ms |
 | Predicted (steady decode) | 11.35 ms | 8.20 ms | 5.94 ms |
-| Predicted (serving simulator, 80% load) | 13.7 ms | 9.7 ms | 7.3 ms |
+| Predicted (serving simulator, same requests) | 18.0 ms | 12.0 ms | 9.07 ms |
 
-The order is right. The TP2/TP4 ratio is right to within 2% (1.38× predicted, 1.41× measured), and TP1/TP4 is 1.91× predicted against 2.27× measured. Absolute TPOT is 30–40% optimistic for steady decode, and 12–28% optimistic from the simulator, because prefill of about 1,000-token prompts slows decode steps and the calibration was fitted on fixed-length runs.
+The order is right, and the TP2/TP4 ratio is right to within 2% (1.38× predicted, 1.41× measured). The steady-decode figure, which `lamport plan` prints, is the decode step alone: it leaves out the ~1,000-token prompts that vLLM prefills inside the same steps, so it reads 30–40% low against this traffic. The fair prediction is the serving simulator run on the same requests (`python experiments/hardware/replay.py`: the same 64 + 320 requests from seed 0, 64 closed-loop clients, vLLM's 8,192-token step budget). It is within −6% to +8% of measurement for all four Llama-3.1-8B configurations.
 
 **Replicas against tensor parallelism:**
 
@@ -115,8 +115,9 @@ The cost model chose correctly in both cases, but the split search did not consi
 | | TP1 | PP2 | PP4 (even, or 8/8/8/2) |
 |---|---|---|---|
 | Measured mean TPOT | 5.9–6.2 ms | 7.4 ms | 12.2–12.7 ms |
-| Predicted before decision 0013 | 2.80 ms | 2.85 ms | 2.90 ms |
-| Predicted after | 2.80 ms | 4.05 ms | 6.51 ms |
+| Steady decode, before decision 0013 | 2.80 ms | 2.85 ms | 2.90 ms |
+| Steady decode, after | 2.80 ms | 4.05 ms | 6.51 ms |
+| Serving simulator, same requests | 3.72 ms | 4.98 ms | 7.44 ms |
 
 Each extra pipeline stage added about 2.2 ms, because vLLM runs every stage as its own worker step. [Decision 0013](decisions/0013-pp-stage-engine-overhead.md) charges the engine's step overhead per stage (1.2 ms on H100). That puts PP below every TP and DP option, as measured, but still under-charges each stage. The uneven layer split made no difference.
 
@@ -124,7 +125,7 @@ Each extra pipeline stage added about 2.2 ms, because vLLM runs every stage as i
 
 **What this shows:**
 - **Ranking holds:** TP size, and TP against replicas, were ordered correctly in every case measured.
-- **Absolute numbers are optimistic:** by 12–40% on mixed traffic, and by up to 2× for a 1B model, whose fixed step cost is under-calibrated. For the same reason TP1 is still ordered before TP4 for Gemma-3-1B, wrongly.
+- **Absolute numbers hold for realistic models, not for a 1B model:** replayed request for request through the serving simulator, measured TPOT is within −6% to +8% for Llama-3.1-8B (TP1, TP2, TP4, DP4) and +8% for Qwen3-30B-A3B. Gemma-3-1B is 18–41% optimistic: about 2.3 ms per step is missing on one GPU, more with pipeline stages. That's a fixed step cost the public calibration, fitted on 8B–120B models, doesn't capture, and it's not yet attributed (sampling over Gemma's 262k-token vocabulary and its two attention types are candidates). Predictions for models under about 3B parameters are less reliable until it is. For the same reason TP1 is still ordered before TP4 for Gemma-3-1B, wrongly.
 - **On NVLink GPUs the engine default is hard to beat:** Lamport agreed with TP over all GPUs for every realistic model tried. Its measured gain came from replicas for a small model. Predicted gains on PCIe GPUs and for MoE expert parallelism are not measured yet.
 
 ## What we do and don't claim

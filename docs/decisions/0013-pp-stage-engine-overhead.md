@@ -5,7 +5,7 @@
 
 ## Evidence
 
-4× H100 SXM (NVLink), vLLM 0.32.0, Gemma-3-1B, 64 closed-loop clients on `workloads/azure-conv-2023.yaml`. Each configuration was run twice in mirrored order, 320 measured requests per run, no errors. Raw data is kept outside the repository (project research notes, 2026-12-13).
+4× H100 SXM (NVLink), vLLM 0.32.0, Gemma-3-1B, 64 closed-loop clients on `workloads/azure-conv-2023.yaml`. Each configuration was run twice in mirrored order, 320 measured requests per run, no errors. Run summaries with exact flags: [`experiments/hardware/2026-12-13-h100.json`](../../experiments/hardware/2026-12-13-h100.json).
 
 | Config | Measured mean TPOT | Predicted before | Predicted after |
 |---|---|---|---|

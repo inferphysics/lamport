@@ -5,7 +5,7 @@
 
 ## Evidence
 
-Measured on 4× H100 SXM (NVLink), vLLM 0.32.0, 64 closed-loop clients on `workloads/azure-conv-2023.yaml`. Arms were alternated A-B-B-A, with 320 measured requests per run and no errors. Raw data is kept outside the repository (project research notes, 2026-12-13).
+Measured on 4× H100 SXM (NVLink), vLLM 0.32.0, 64 closed-loop clients on `workloads/azure-conv-2023.yaml`. Arms were alternated A-B-B-A, with 320 measured requests per run and no errors. Run summaries with exact flags: [`experiments/hardware/2026-12-13-h100.json`](../../experiments/hardware/2026-12-13-h100.json).
 
 | Model | Mean TPOT, TP4 (vLLM default) | Mean TPOT, DP4 (4 replicas × 16 clients) | Cost model's ordering |
 |---|---|---|---|

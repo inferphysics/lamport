@@ -8,7 +8,7 @@ What Lamport's numbers can and cannot be trusted for, as of v0.3 (December 2026)
 - **Not yet calibrated by default:** absolute speed. Uncalibrated, predicted times are 39–60% too optimistic against 1,116 published GPU measurements. Use uncalibrated predictions to **compare options on one machine**, not as promises of absolute speed.
 - **Public calibrations** (`calibrations/public/`, [design](design/public-calibration.md)) fit three machine parameters to published vLLM results. Held out by benchmark run, median error is 5–15% on five of six GPUs (29% on MI325X). On a model absent from the fit, it is 8–9% on H100 and H200, and 20–37% on B200 and AMD. Against NVIDIA's and AMD's own published numbers, never fitted, it is 5–17%, down from 36–55%.
 - **Holds up for ranking:** the experiments' main findings survive the error sources measured so far, and differences within 10% are reported as ties, not wins.
-- **Not run on hardware by the project.** Calibration against your hardware, with `lamport calibrate`, is how absolute numbers become trustworthy.
+- **First runs on real hardware (13 December 2026):** 42 vLLM runs on 1× and 4× H100 SXM. Lamport ranked TP sizes and replicas correctly, but absolute TPOT was 12–40% optimistic on mixed traffic and up to 2× on a 1B model. Two search and model errors were found and fixed. On NVLink GPUs no plan has yet beaten vLLM's default except by choosing replicas (1.70×, Gemma-3-1B). See [measured on hardware](#measured-on-hardware). Calibrating on your own hardware, with `lamport calibrate`, is still how absolute numbers become trustworthy.
 
 ## Exact parts
 
@@ -43,7 +43,7 @@ Both are parameters `lamport calibrate fit` estimates from measurements. Nothing
 - **Ties.** Two plans within 10% of each other are reported as a tie, not as a winner. The 10% is measured on GPUs, from 1,255 pairs of configurations in published runs, each predicted by a calibration that never saw that run. Plans predicted 10% or less apart are ordered correctly only 67% of the time. Plans more than 10% apart are ordered correctly 98.7% of the time, and more than 20% apart 99.2%. Memory-centric chips are not yet measured.
 - **Choosing a configuration.** On the same runs, Lamport picks the tensor-parallel size with the most output per GPU under a 20 ms TPOT target. Its pick was the best measured choice in 86% of 254 decisions. It missed the target in 7% of them (4% with a 10% safety margin). Always choosing TP=8, the safe rule, gave 56% less output per GPU ([details](design/public-calibration.md#ranking-and-choices)).
 - **The ranking gain is robust to the main known error.** Multiplying every link latency by 10, the size of the GPU latency gap, does not shrink the gain of planned splits over vendor rules: the median goes from 1.92× to 2.33× ([headroom report](headroom-report.md#is-the-split-gain-an-artefact-of-optimistic-link-latency)).
-- **What the experiments found.** Planned splits beat vendor rules by about 1.6–2.0×. MoE expert placement gives 1.2–2.4× on memory-centric chips. Tier placement for dense models gives about 1.01×, and runtime re-planning 1.00–1.06×, which is why it isn't built. All of these are predictions from the uncalibrated model.
+- **What the experiments found.** Planned splits beat vendor rules by about 1.6–2.0×. MoE expert placement gives 1.2–2.4× on memory-centric chips. Tier placement for dense models gives about 1.01×, and runtime re-planning 1.00–1.06×, which is why it isn't built. All of these are predictions from the uncalibrated model. On 4× H100 SXM with NVLink, the first hardware runs found vLLM's default (TP over all GPUs) already best for every realistic model tried. The one measured gain over it came from replicas for a small model ([measured on hardware](#measured-on-hardware)). The predicted split gains for PCIe GPUs, larger machines and MoE models are not measured yet.
 
 ## Calibration
 
@@ -79,6 +79,53 @@ Not fitted yet:
 **TTFT.** Prefill efficiency is calibrated where it beat the default on both held-out tests: B200 and MI300X. There, median TTFT error at concurrency ≤ 16 is 18% held out by run and 24–26% held out by model, against 76–77% uncalibrated. On H100, H200, MI325X and MI355X the default prefill efficiency stays; MI355X TTFT is 40–53% off. Published TTFTs include 29–39 ms of per-request serving overhead, which Lamport's TTFT leaves out ([details](design/public-calibration.md#prefill-from-ttft)).
 
 These figures describe vLLM as published (the versions are in each file), not your deployment. On B200 and AMD, a model outside the corpus can be off by a third, because MXFP4 experts and 4-bit weights reach a lower share of bandwidth than FP8 layers. The cost model's own targets apply to a calibration on your hardware: ≤ 15% TPOT error, ≤ 20% TTFT error, and ≥ 95% correct ranking for pairs predicted more than 20% apart. No such calibration has been run by the project. TTFT is not covered by the public calibrations.
+
+## Measured on hardware
+
+The project's first runs on real GPUs, 13 December 2026. Every run, with its exact vLLM flags and results, is in [`experiments/hardware/2026-12-13-h100.json`](../experiments/hardware/2026-12-13-h100.json).
+
+**Setup:**
+- 1× and 4× H100 80GB SXM (NVLink NV18), vLLM 0.32.0.
+- `workloads/azure-conv-2023.yaml`: 64 closed-loop clients, 64 warm-up and 320 measured requests per run.
+- Predictions use the H100 public calibration.
+
+**Run order matters.** `lamport bench ab` runs its two arms once, in a fixed order. On the 1-GPU box the arm that ran first was faster in all three pairs, by 3–7% in TPOT, whichever arm it was. Every comparison below therefore ran in both orders, and only differences larger than the order effect count.
+
+**Tensor-parallel size, Llama-3.1-8B, 4× H100:**
+
+| | TP1 | TP2 | TP4 |
+|---|---|---|---|
+| Measured mean TPOT | 19.1 ms | 11.9 ms | 8.3–8.5 ms |
+| Predicted (steady decode) | 11.35 ms | 8.20 ms | 5.94 ms |
+| Predicted (serving simulator, 80% load) | 13.7 ms | 9.7 ms | 7.3 ms |
+
+The order is right. The TP2/TP4 ratio is right to within 2% (1.38× predicted, 1.41× measured), and TP1/TP4 is 1.91× predicted against 2.27× measured. Absolute TPOT is 30–40% optimistic for steady decode, and 12–28% optimistic from the simulator, because prefill of about 1,000-token prompts slows decode steps and the calibration was fitted on fixed-length runs.
+
+**Replicas against tensor parallelism:**
+
+| 4× H100, 64 clients | TP4 (vLLM default) | DP4 (4 replicas × 16 clients) | Predicted winner |
+|---|---|---|---|
+| Gemma-3-1B | 5.11–5.19 ms, 8,700 tok/s | **3.02–3.03 ms, 12,900 tok/s** | DP4 (2.50 vs 3.61 ms) ✓ |
+| Llama-3.1-8B | **8.30–8.35 ms, 5,525 tok/s** | 9.54–9.58 ms, 4,155 tok/s | TP4 (5.94 vs 8.23 ms) ✓ |
+
+The cost model chose correctly in both cases, but the split search did not consider replicas for dense models, so Lamport recommended PP4 for Gemma-3-1B instead. [Decision 0012](decisions/0012-dense-replicas-in-search.md) fixed the search: Lamport now plans DP4 for Gemma-3-1B, **1.70× faster per token than vLLM's default**, and keeps TP4 for Llama-3.1-8B.
+
+**Pipeline parallelism, Gemma-3-1B, 4× H100:**
+
+| | TP1 | PP2 | PP4 (even, or 8/8/8/2) |
+|---|---|---|---|
+| Measured mean TPOT | 5.9–6.2 ms | 7.4 ms | 12.2–12.7 ms |
+| Predicted before decision 0013 | 2.80 ms | 2.85 ms | 2.90 ms |
+| Predicted after | 2.80 ms | 4.05 ms | 6.51 ms |
+
+Each extra pipeline stage added about 2.2 ms, because vLLM runs every stage as its own worker step. [Decision 0013](decisions/0013-pp-stage-engine-overhead.md) charges the engine's step overhead per stage (1.2 ms on H100). That puts PP below every TP and DP option, as measured, but still under-charges each stage. The uneven layer split made no difference.
+
+**Plan against default on one GPU** (Qwen3-30B-A3B, 1× H100): the plan differed from the default only in `--max-num-seqs 64`. Over three pairs it tied: the effect was about +1% TPOT, inside the order effect. Predicted TPOT was 26.7 ms, against 23.8–26.6 ms measured.
+
+**What this shows:**
+- **Ranking holds:** TP size, and TP against replicas, were ordered correctly in every case measured.
+- **Absolute numbers are optimistic:** by 12–40% on mixed traffic, and by up to 2× for a 1B model, whose fixed step cost is under-calibrated. For the same reason TP1 is still ordered before TP4 for Gemma-3-1B, wrongly.
+- **On NVLink GPUs the engine default is hard to beat:** Lamport agreed with TP over all GPUs for every realistic model tried. Its measured gain came from replicas for a small model. Predicted gains on PCIe GPUs and for MoE expert parallelism are not measured yet.
 
 ## What we do and don't claim
 

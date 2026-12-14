@@ -175,7 +175,7 @@ def _plan_checked(args: argparse.Namespace) -> int:
         f"{prov['bound']['gap']:.2f}x its split's lower bound "
         + (
             f"(calibrated model, {str(prov['calibration'])[:12]})"
-            if prov.get("calibration")
+            if prov.get("calibration") not in (None, "", "uncalibrated")
             else "(uncalibrated model)"
         )
     )

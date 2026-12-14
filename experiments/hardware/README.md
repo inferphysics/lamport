@@ -9,3 +9,5 @@ Measurements of real deployments, used to check the cost model's predictions ([a
 Runs were made with `lamport bench ab` and `lamport bench run` against `workloads/azure-conv-2023.yaml`, 64 closed-loop clients. Per-request records and engine logs are kept out of the repository because of their size; the summaries are the evidence for decisions 0012 and 0013.
 
 **Run order:** the second engine start on a box ran 3–7% slower. Every comparison was run in both orders; `order_in_pair` and `round` record which ran first.
+
+`python experiments/hardware/replay.py` replays each measured configuration through the serving simulator on the same requests (seed 0, 64 warm-up + 320 measured, 64 closed-loop clients) with the H100 public calibration, and prints measured vs simulated TPOT, median TTFT and output tokens/s.

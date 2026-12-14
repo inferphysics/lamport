@@ -58,7 +58,8 @@ def replay(p: public.Point, calibration: Path | None) -> dict[str, float]:
     cm = _core.CostModel(str(cfg), str(ROOT / "machines" / f"{p.machine}.yaml"), "{}",
                          None if calibration is None else str(calibration))  # fmt: skip
     tier = public.space(machine.load(ROOT / "machines" / f"{p.machine}.yaml").data, ()).tier
-    inst = sim.Instance("colocated", public._plan(p, tier), p.concurrency, BUDGET)
+    overlap = sim.default_overlap(p.engine, p.engine_version)
+    inst = sim.Instance("colocated", public._plan(p, tier), p.concurrency, BUDGET, overlap=overlap)
     c = p.concurrency
     reqs = requests(p.isl, p.osl, 12 * c, seed=hash(p.id) & 0xFFFF)
     r = sim.simulate(sim.cached(cm.step_time), [inst], reqs, concurrency=c,

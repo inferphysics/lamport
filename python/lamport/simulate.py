@@ -9,10 +9,10 @@ time is Lamport's cost model evaluated on that exact batch (``CostModel.step_tim
 
 Three instance kinds:
 
-* ``colocated``: prefill and decode on the same instance (chunked prefill). By default,
-  overlap scheduling with execution: a busy engine picks the next batch's new requests
-  before it receives the current batch's outputs. Set ``overlap=False`` on the instance
-  for a synchronous scheduler.
+* ``colocated``: prefill and decode on the same instance (chunked prefill). Scheduling
+  is synchronous unless ``overlap=True``. In that mode a busy engine picks the next
+  batch's new requests before it receives the current batch's outputs. Use
+  ``default_overlap`` with a known engine and version to model release defaults.
 * ``prefill``: prompts only, in chunks; a finished prompt's KV is sent to a decode instance
   (``transfer_s(prompt)`` later).
 * ``decode``: receives requests with their KV and generates; the first token comes from its
@@ -60,6 +60,22 @@ class Req:
     finish: float | None = None
 
 
+def default_overlap(engine: str, engine_version: str) -> bool:
+    """Default for generation on an ordinary PP=1 executor, absent an explicit override.
+
+    These vLLM releases enable async scheduling when compatible. In each tag see
+    vllm/config/vllm.py (async_scheduling), vllm/v1/executor/{multiproc,uniproc}_executor.py
+    (max_concurrent_batches) and vllm/v1/engine/core.py (step_with_batch_queue).
+    Unknown versions, custom builds and engines without an audited default stay synchronous.
+    """
+    if engine != "vllm":
+        return False
+    image, sep, tag = engine_version.rpartition(":")
+    if sep and image not in ("vllm/vllm-openai", "vllm/vllm-openai-rocm"):
+        return False
+    return tag.removeprefix("v") in {"0.17.0", "0.18.0", "0.21.0", "0.22.0"}
+
+
 @dataclass
 class Instance:
     """One engine instance: a plan (cost-model JSON) and its limits."""
@@ -72,7 +88,7 @@ class Instance:
     running: list[Req] = field(default_factory=list)
     busy_until: float | None = None
     steps: int = 0
-    overlap: bool = field(default=True, kw_only=True)  # colocated scheduling only
+    overlap: bool = field(default=False, kw_only=True)  # colocated scheduling only
 
     def load(self) -> int:
         """Outstanding tokens: prompts to prefill here, plus outputs still to generate."""
@@ -224,8 +240,7 @@ class _Run:
             raise ValueError(f"the {inst.kind} plan is infeasible at a simulated batch")
         inst.busy_until = now + t
         inst.steps += 1
-        # vLLM v0.34.0 EngineCore.step_with_batch_queue (PP=1) and SGLang v1.0.0
-        # Scheduler.event_loop_overlap schedule one batch ahead. Freeze admissions
+        # A two-slot executor can issue one batch ahead. Freeze admissions
         # here, before arrivals during this step and before completions free slots.
         # Token counts and costs are evaluated once, when that batch executes.
         next_admissions = None

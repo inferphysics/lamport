@@ -176,11 +176,11 @@ Shipping prefill efficiency changes TPOT accuracy by under a point. AMD's end-to
 
 `lamport pd` sizes capacity with the serving simulator: continuous batching, chunked prefill and queueing. `python experiments/public_calibration/serving.py` replays every published vLLM run at concurrency ≥ 32 with outputs up to 1,024 tokens, 186 runs on six GPUs, through that simulator.
 
-**How each run is replayed:**
-- closed loop, as `vllm bench serve --max-concurrency C --request-rate inf` runs: C clients, each issuing its next request when the previous one finishes;
-- lengths uniform in [0.8L, L] with `--ignore-eos`;
-- 2·C warm-up requests and 10·C measured ones;
-- the run's model, TP and formats, with vLLM's default 8,192-token budget.
+The replay simulates C closed-loop clients with no pacing. Each client issues its next request when the previous one finishes. It draws lengths uniformly in [0.8L, L] with `--ignore-eos`, uses the run's model, TP and formats, and assumes a shared budget of 8,192 tokens per step.
+
+**Where measurement begins.** InferenceX [requests a separate warm-up](https://github.com/SemiAnalysisAI/InferenceX/blob/770268c51c2b368e9d669096041c003520f14c3a/benchmarks/benchmark_lib.sh#L363-L375) and [waits for it to finish before starting the clock](https://github.com/SemiAnalysisAI/InferenceX/blob/770268c51c2b368e9d669096041c003520f14c3a/utils/bench_serving/benchmark_serving.py#L541-L614). The [earlier benchmark client](https://github.com/kimbochen/bench_serving/blob/85845dd0e6f03c06df3153678f71f79b883edb75/benchmark_serving.py#L669-L740) also waits for any warm-up it runs. In both cases the first measured clients can submit together. We approximate that burst as C simultaneous arrivals. Their prompts compete for the first step's token budget, so even requests arriving together can see different TTFTs.
+
+The simulator carries no prefix cache across phases. It keeps the last 10·C requests from the same seeded 12·C draws for comparability, discarding the first 2·C before simulation. Previously those draws were served in the same loop. Filtering them out of the summary still left their decodes in the measured queue.
 
 Neither the throughput nor the TTFT at this concurrency was ever fitted. Mean TPOT was fitted, through a simpler formula, so it is a check of the simulator, not of the fit.
 
@@ -188,15 +188,15 @@ Median absolute error (median signed error):
 
 | Machine | Runs | Output tokens/s per GPU: calibrated | uncalibrated | Median TTFT: calibrated | + serving overhead | Mean TPOT: calibrated |
 |---|---|---|---|---|---|---|
-| 8× H100 | 20 | **5%** (+4%) | 65% (+65%) | 45% (−45%) | 21% (−8%) | 5% (−4%) |
-| 8× H200 | 27 | **9%** (+9%) | 81% (+81%) | 44% (−44%) | 27% (−16%) | 9% (−9%) |
-| 8× B200 | 46 | **16%** (−12%) | 62% (+62%) | 42% (−42%) | 15% (−4%) | 18% (+14%) |
-| 8× MI300X | 29 | **12%** (−5%) | 122% (+122%) | 40% (−28%) | 17% (−9%) | 12% (+3%) |
-| 8× MI325X | 26 | **22%** (+22%) | 111% (+111%) | 55% (−55%) | 42% (−42%) | 17% (−17%) |
-| 8× MI355X | 38 | **10%** (+0%) | 85% (+85%) | 45% (−45%) | 12% (−11%) | 10% (−0%) |
+| 8× H100 | 20 | **5%** (+5%) | 67% (+67%) | 44% (−44%) | 20% (−8%) | 5% (−5%) |
+| 8× H200 | 27 | **11%** (+11%) | 83% (+83%) | 43% (−43%) | 25% (−15%) | 9% (−9%) |
+| 8× B200 | 46 | **15%** (−11%) | 63% (+63%) | 41% (−41%) | 14% (−3%) | 18% (+14%) |
+| 8× MI300X | 29 | **11%** (−4%) | 124% (+124%) | 40% (−27%) | 19% (−9%) | 12% (+3%) |
+| 8× MI325X | 26 | **23%** (+23%) | 112% (+112%) | 54% (−54%) | 42% (−42%) | 18% (−18%) |
+| 8× MI355X | 38 | **10%** (+2%) | 87% (+87%) | 44% (−44%) | 12% (−10%) | 10% (−0%) |
 
 **What it shows:**
-- **Capacity is right to within 5–22%** with the public calibrations. Uncalibrated, the simulator over-predicts throughput by 1.6–2.2×.
+- **Capacity is right to within 5–23%** with the public calibrations. Uncalibrated, the simulator over-predicts throughput by 1.6–2.2×.
 - **TTFT under load is under-predicted.** Even with the per-request serving overhead added, it's 12–42% off, low on all six machines. Synchronised arrivals in these closed-loop runs, and scheduler effects the simulator doesn't model, are the likely causes.
 - **So a TTFT-bound `lamport pd` answer is optimistic.** Plan it with a margin, or validate with `lamport bench`.
 

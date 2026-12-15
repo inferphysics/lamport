@@ -238,6 +238,22 @@ At a 10 ms target (173 decisions) the calibrated pick is the best measured choic
 
 What this shows is a choice among configurations someone actually ran, on GPUs, for decode at fixed concurrency. It doesn't show a measured speedup of a Lamport plan over an engine's default. That is what `lamport bench ab` measures on your hardware.
 
+## Importing furiosa-perf results
+
+[furiosa-perf](https://github.com/furiosa-ai/furiosa-perf) is FuriosaAI's serving benchmark for RNGD (and vLLM on GPUs). Every point it measures is a self-describing `record.json`. It holds the model, the device count, the TP/PP/DP layout in cards, the backend version, the fixed input and output lengths, the concurrency, and the client's TPOT and TTFT statistics. `lamport calibrate import` turns such results into a corpus:
+
+```sh
+lamport calibrate import results/ --machine furiosa-rngd8 -o rngd.yaml
+lamport calibrate public rngd.yaml --machine furiosa-rngd8 --engine furiosa-llm --held-out
+```
+
+- **What is read.** Only fixed-length baseline points (`vllm bench serve`) that furiosa-perf judged valid. Scenario points (AIPerf multi-turn traffic with think time) are skipped and listed, because the corpus predicts a fixed-length closed loop.
+- **Rows per point.** As for InferenceMAX: mean TPOT (fitted), median TTFT (fitted only by `--prefill`) and output throughput (validation).
+- **Models.** A Hugging Face ID maps to `models/` by dropping the organisation, lower-casing and stripping precision and instruct suffixes (`furiosa-ai/Qwen3-32B-FP8` → `qwen3-32b`), or by `--model-map HF_ID=DIR`.
+- **Formats.** The weight format is taken from the name (`FP8` or BF16) unless `--weights` is given. The KV-cache format is not in the records; `--kv` sets it (default BF16).
+- **Layouts.** Pipeline stages are kept: corpus points take `pp`.
+- **Memory tier.** Public calibration reads weights from a machine's largest fast tier. On RNGD that is HBM, not the 256 MB of SRAM.
+
 ## Limits
 
 - **Engine-specific.** Each calibration is for one engine, over the versions in the corpus (listed in its `environment` field). vLLM's host time and kernels change between releases.

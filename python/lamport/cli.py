@@ -342,9 +342,66 @@ def _calibrate_public(args: argparse.Namespace) -> int:
     return 0
 
 
+def _calibrate_import(args: argparse.Namespace) -> int:
+    from lamport import importers  # noqa: PLC0415
+
+    if args.source != "furiosa-perf":
+        raise SystemExit("calibrate import: --from furiosa-perf is the supported format")
+    if not args.path or not args.machine:
+        raise SystemExit("calibrate import: give results directories and --machine")
+    root = Path(args.root or ".")
+    if not (root / "machines" / f"{args.machine}.yaml").is_file():
+        raise SystemExit(f"calibrate import: no machines/{args.machine}.yaml")
+    mapping = {}
+    for item in args.model_map or []:
+        hf, sep, name = item.partition("=")
+        if not sep:
+            raise SystemExit(f"calibrate import: --model-map takes HF_ID=DIR, not {item!r}")
+        mapping[hf] = name
+    try:
+        rows, skipped = importers.furiosa_perf(
+            args.path, machine=args.machine, models=root / "models", model_map=mapping,
+            weight_format=args.weights, kv_format=args.kv, source_url=args.source_url or "",
+        )  # fmt: skip
+    except ValueError as e:
+        raise SystemExit(f"calibrate import: {e}") from e
+    for line in skipped:
+        print(f"skipped {line}", file=sys.stderr)
+    if not rows:
+        raise SystemExit("calibrate import: no valid fixed-length points found")
+    header = (
+        f"# Imported from furiosa-perf by 'lamport calibrate import'; {len(rows)} rows.\n"
+        "# Mean TPOT is fitted; median TTFT only by --prefill; throughput validates.\n"
+    )
+    text = header + json.dumps({"points": rows}, indent=1) + "\n"
+    if args.output:
+        Path(args.output).write_text(text, encoding="utf-8")
+        n = sum(r["metric"] == "tpot" for r in rows)
+        print(f"wrote {args.output}: {n} points ({len(rows)} rows), {len(skipped)} skipped")
+        print(f"next: lamport calibrate public {args.output} --machine {args.machine} "
+              f"--engine {rows[0]['engine']}")  # fmt: skip
+    else:
+        print(text, end="")
+    return 0
+
+
+def _add_import_args(cal: argparse.ArgumentParser) -> None:
+    cal.add_argument("--root", default=None, help="public: repository root (machines/, models/)")
+    cal.add_argument("--from", dest="source", default="furiosa-perf",
+                     help="import: results format (furiosa-perf)")  # fmt: skip
+    cal.add_argument("--model-map", action="append", metavar="HF_ID=DIR",
+                     help="import: models/ directory for a Hugging Face model ID")  # fmt: skip
+    cal.add_argument("--weights", default=None,
+                     help="import: weight format (default from the model name)")  # fmt: skip
+    cal.add_argument("--kv", default="bf16", help="import: KV-cache format (not in the records)")
+    cal.add_argument("--source-url", default=None, help="import: where the results are published")
+
+
 def _calibrate(args: argparse.Namespace) -> int:
     if args.action == "public":
         return _calibrate_public(args)
+    if args.action == "import":
+        return _calibrate_import(args)
     if args.list:
         raise SystemExit(f"calibrate {args.action}: --list is only for 'calibrate public'")
     if len(args.path) != 1:
@@ -1608,10 +1665,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     cal = sub.add_parser(
         "calibrate",
-        help="calibration: 'kit MACHINE', 'fit MEASUREMENTS' or "
-        "'public [--list | CORPUS... --machine M]'",
+        help="calibration: 'kit MACHINE', 'fit MEASUREMENTS', "
+        "'public [--list | CORPUS... --machine M]' or 'import RESULTS... --machine M'",
     )
-    cal.add_argument("action", choices=["kit", "fit", "public"])
+    cal.add_argument("action", choices=["kit", "fit", "public", "import"])
     cal.add_argument(
         "path",
         nargs="*",
@@ -1642,7 +1699,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     cal.add_argument("--held-out", action="store_true",
                      help="public: also report leave-one-source-out error")  # fmt: skip
-    cal.add_argument("--root", default=None, help="public: repository root (machines/, models/)")
+    _add_import_args(cal)
     cal.set_defaults(command="calibrate", func=_calibrate)
 
     _add_vendor_parser(sub)

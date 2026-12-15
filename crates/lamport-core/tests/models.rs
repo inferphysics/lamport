@@ -24,6 +24,7 @@ fn dense_and_moe_totals_are_exact() {
         ("llama-3.1-8b", 16_060_522_496_u64),
         ("llama-3.1-70b", 141_107_412_992),
         ("qwen3-30b-a3b", 61_064_245_248),
+        ("qwen3-32b", 65_524_246_528),
         // Hermes-3 fine-tune: identical architecture to Llama-3.1-405B (Meta's repo is gated).
         ("llama-3.1-405b", 811_706_777_600),
         ("mistral-7b-v0.1", 14_483_464_192),

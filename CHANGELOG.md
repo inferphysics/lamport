@@ -5,6 +5,8 @@ Notable changes per release. Release notes with examples are on the [releases pa
 ## Unreleased
 
 ### Added
+- **`lamport calibrate import --from furiosa-perf`** (#107): FuriosaAI's furiosa-perf results (`record.json`) become a public-calibration corpus. Corpus points take `pp`, and public calibration reads weights from a machine's largest fast tier (HBM on RNGD). `models/qwen3-32b` added (exact parameter count).
+- **RNGD against FuriosaAI's published figures** (#108): `experiments/rngd/published_check.py` and a section in the accuracy statement. Lamport is optimistic by about 1.1–2.4× on the current SDK; the range comes from unpublished prompt lengths. Validation only, not fitted.
 - **Hackathon.** [HACKATHON.md](HACKATHON.md) sets out nine scored challenges. `experiments/hackathon/score.py` scores each one as a single number, and [the leaderboard](docs/hackathon/leaderboard.md) records the baselines and entries.
 - **The serving simulator, validated under load.** `experiments/public_calibration/serving.py` replays 186 published vLLM runs at 32–256 concurrent requests through the simulator `lamport pd` uses.
   - Calibrated, output throughput per GPU is 5–24% off by median, against 53–121% uncalibrated; it was never fitted.

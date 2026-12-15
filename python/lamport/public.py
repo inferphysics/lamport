@@ -105,6 +105,7 @@ class Point:
     isl: int
     osl: int
     dp: int = 1
+    pp: int = 1
     expert_parallel: bool = False
     weight_format: str = "bf16"
     kv_format: str = "bf16"
@@ -120,7 +121,7 @@ def _req(d: Mapping[str, Any], key: str, where: str) -> Any:
 
 
 _POINT_KEYS = {
-    "id", "source", "engine", "engine_version", "model", "machine", "tp", "dp",
+    "id", "source", "engine", "engine_version", "model", "machine", "tp", "pp", "dp",
     "expert_parallel", "weight_format", "kv_format", "expert_format", "metric", "statistic",
     "value", "unit", "concurrency", "isl", "osl", "notes",
 }  # fmt: skip
@@ -168,7 +169,8 @@ def load_corpus(path: str | Path) -> list[Point]:
             id=pid, source=source, engine=str(_req(d, "engine", where)),
             engine_version=str(d.get("engine_version", "")), model=str(_req(d, "model", where)),
             machine=str(_req(d, "machine", where)), tp=int(_req(d, "tp", where)),
-            dp=int(d.get("dp", 1)), expert_parallel=bool(d.get("expert_parallel", False)),
+            dp=int(d.get("dp", 1)), pp=int(d.get("pp", 1)),
+            expert_parallel=bool(d.get("expert_parallel", False)),
             weight_format=str(d.get("weight_format", "bf16")),
             kv_format=str(d.get("kv_format", "bf16")),
             expert_format=None if d.get("expert_format") is None else str(d["expert_format"]),
@@ -177,7 +179,7 @@ def load_corpus(path: str | Path) -> list[Point]:
             isl=int(_req(d, "isl", where)), osl=int(_req(d, "osl", where)),
             notes=str(d.get("notes", "")),
         )  # fmt: skip
-        if min(p.tp, p.dp, p.concurrency, p.isl, p.osl) < 1:
+        if min(p.tp, p.pp, p.dp, p.concurrency, p.isl, p.osl) < 1:
             raise ValueError(f"{where}: tp, dp, concurrency, isl and osl must be >= 1")
         out.append(p)
     return out
@@ -199,11 +201,15 @@ class Space:
 
 
 def _fast_tier(m: dict[str, Any]) -> dict[str, Any]:
-    for t in m["device"]["tiers"]:
-        if "weights" in t.get("uses", []) and t.get("kind") in ("hbm", "gddr", "sram"):
-            tier: dict[str, Any] = t
-            return tier
-    raise ValueError(f"{m['name']}: no fast weight tier")
+    """The largest fast tier that holds weights: the one published runs read them from (HBM on
+    RNGD, not its 256 MB of SRAM; the only one on a GPU)."""
+    kinds = ("hbm", "gddr", "sram")
+    fast = [t for t in m["device"]["tiers"]
+            if "weights" in t.get("uses", []) and t.get("kind") in kinds]  # fmt: skip
+    if not fast:
+        raise ValueError(f"{m['name']}: no fast weight tier")
+    tier: dict[str, Any] = max(fast, key=lambda t: float(t["capacity_bytes"]))
+    return tier
 
 
 def _nominal_bw(m: dict[str, Any], tier: dict[str, Any]) -> float:
@@ -340,7 +346,7 @@ class Predictor:
 
 def _plan(p: Point, tier: str) -> str:
     return json.dumps({
-        "tp": p.tp, "pp": 1, "dp": p.dp, "expert_parallel": p.expert_parallel,
+        "tp": p.tp, "pp": p.pp, "dp": p.dp, "expert_parallel": p.expert_parallel,
         "weight_format": p.weight_format, "kv_format": p.kv_format,
         **({"expert_format": p.expert_format} if p.expert_format else {}),
         "act_format": "bf16", "default_placement": {tier: 1.0},

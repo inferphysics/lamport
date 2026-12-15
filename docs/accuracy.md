@@ -128,6 +128,22 @@ Each extra pipeline stage added about 2.2 ms, because vLLM runs every stage as i
 - **Absolute numbers hold for realistic models, not for a 1B model:** replayed request for request through the serving simulator, measured TPOT is within −6% to +8% for Llama-3.1-8B (TP1, TP2, TP4, DP4) and +8% for Qwen3-30B-A3B. Gemma-3-1B is 18–41% optimistic: about 2.3 ms per step is missing on one GPU, more with pipeline stages. That's a fixed step cost the public calibration, fitted on 8B–120B models, doesn't capture, and it's not yet attributed (sampling over Gemma's 262k-token vocabulary and its two attention types are candidates). Predictions for models under about 3B parameters are less reliable until it is. For the same reason TP1 is still ordered before TP4 for Gemma-3-1B, wrongly.
 - **On NVLink GPUs the engine default is hard to beat:** Lamport agreed with TP over all GPUs for every realistic model tried. Its measured gain came from replicas for a small model. Predicted gains on PCIe GPUs and for MoE expert parallelism are not measured yet.
 
+## FuriosaAI RNGD: against published figures
+
+RNGD has no calibration yet. `machines/furiosa-rngd8.yaml` is built from FuriosaAI's documentation and its answers on [its forum](https://forums.furiosa.ai/t/551). FuriosaAI has published a few end-to-end figures. `python experiments/rngd/published_check.py` predicts them uncalibrated, with the same serving prediction public calibration uses: closed-loop decode, with the other requests' prompts mixed in.
+
+| Published (FuriosaAI) | SDK | ms/token, published | ms/token, Lamport (uncalibrated) | Published / predicted |
+|---|---|---|---|---|
+| [Qwen3-32B FP8, 4 cards, batch 32](https://furiosa.ai/blog/rngd-serves-up-to-7-4x-more-slo-compliant-users-than-rtx-pro-6000) | March 2026 | 29 | 12.6–23.1 | 1.3–2.3× |
+| Qwen3-32B FP8, 4 cards, batch 64 | March 2026 | 43 | 17.7–38.7 | 1.1–2.4× |
+| Qwen3-32B FP8, 4 cards, batch 32 | February 2026 | 43 | 12.6–23.1 | 1.9–3.4× |
+| Qwen3-32B FP8, 4 cards, batch 64 | February 2026 | 53 | 17.7–38.7 | 1.4–3.0× |
+| [Llama-3.1-8B BF16, 1 card, 1 user](https://furiosa.ai/blog/press-release-furiosaai-ends-2024-on-a-high-note-llama-3-1-performance-sdk-release-leadership-expansion) | December 2024 | 17–25 | 10.8–11.1 | 1.5–2.3× |
+
+Lamport is optimistic on RNGD, by about 1.1–2.4× against the current SDK. The range is wide because the posts don't give prompt and output lengths. The predictions span 1,024/1,024, 2,048/512 and 4,096/1,024 tokens, and at batch 32–64 the prompt work mixed into the steps decides most of the spread. Published ms/token is batch over output throughput, from rounded figures. The same hardware got 25–47% faster in one month of SDK releases, so RNGD's speed depends on the software as much as the chip, and a calibration holds only for the SDK version it was fitted on.
+
+These figures are not fitted: their conditions are incomplete. A calibration needs runs with known lengths. `lamport calibrate import --from furiosa-perf` turns furiosa-perf results into a corpus that `lamport calibrate public` fits ([design](design/public-calibration.md#importing-furiosa-perf-results)).
+
 ## What we do and don't claim
 
 | We claim | We don't claim |

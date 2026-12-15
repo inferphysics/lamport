@@ -348,6 +348,7 @@ fn gemma_sliding_layers() {
 /// element counts (summed from the safetensors headers and matching `vision_config`) are added to
 /// verify `total_size` to the byte.
 #[test]
+#[allow(clippy::too_many_lines)] // a table of checkpoint cases
 fn qwen35_matches_checkpoint_bytes() {
     struct Case {
         name: &'static str,

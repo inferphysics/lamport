@@ -2,8 +2,9 @@ name: ci
 
 # Cost: pull requests run Linux only (rust + python; frameworks only when export code changes).
 # Merges into main don't re-run CI: the pull request already tested that code (squash merges).
-# macOS, Windows, frameworks and the benchmarks run weekly, on release tags, and on demand
-# (Actions tab -> ci -> Run workflow). Docs-only changes don't trigger CI. Pull requests from
+# Windows, frameworks and the benchmarks run weekly, on release tags, and on demand
+# (Actions tab -> ci -> Run workflow). macOS runs in its own workflow (macos.yml), so a missing
+# macOS runner can't fail this one. Docs-only changes don't trigger CI. Pull requests from
 # outside contributors wait for a maintainer's approval before CI runs (repository setting).
 on:
   push:
@@ -44,8 +45,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Linux on pull requests; all three OSes weekly, on tags and on demand.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "windows-2022", "macos-15"]') }}
+        # Linux on pull requests; Linux and Windows weekly, on tags and on demand (macOS: macos.yml).
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "windows-2022"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

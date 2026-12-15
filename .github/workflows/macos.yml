@@ -1,0 +1,36 @@
+# macOS tests (issue #132). Separate from ci.yml because GitHub's macOS runners are often
+# unavailable: a cancelled macOS job here doesn't mark the main CI run as failed. Same steps as
+# ci.yml's python job. Weekly, on release tags, and on demand.
+name: macos
+
+on:
+  push:
+    tags: ["v*"]
+  schedule:
+    - cron: "30 3 * * 1" # Mondays 03:30 UTC, after ci
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - run: uv run --no-sync maturin develop --uv --release
+      - run: uv run --no-sync ruff check python tests experiments tools
+      - run: uv run --no-sync ruff format --check python tests experiments tools
+      - run: uv run --no-sync mypy
+      - run: uv run --no-sync pytest -q
+      - run: uv run --no-sync lamport check machines/*.yaml
+      - run: uv run --no-sync python experiments/headroom/checks.py

@@ -2,6 +2,11 @@
 
 Notable changes per release. Release notes with examples are on the [releases page](https://github.com/inferphysics/lamport/releases). Predictions are uncalibrated by default in every release; public calibrations and their held-out errors are in the [accuracy statement](docs/accuracy.md).
 
+## Unreleased
+
+### Added
+- **Dev container** (#121): `.devcontainer/` with Python 3.12, uv, Rust and the CMake/libclang toolchain HiGHS needs, so building from source needs only Docker. CI builds the image and runs the test suite inside it, and publishes `ghcr.io/inferphysics/lamport-dev` from `main` and releases ([CONTRIBUTING](CONTRIBUTING.md#dev-container)).
+
 ## 0.4.0 (2026-12-15)
 
 ### Added

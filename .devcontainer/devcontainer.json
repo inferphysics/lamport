@@ -1,0 +1,36 @@
+{
+  // Lamport dev container (issue #121). See CONTRIBUTING.md, "Dev container".
+  "name": "Lamport",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": "..",
+    // Reuse layers from the image CI publishes, so a first build is mostly a download.
+    "cacheFrom": "ghcr.io/inferphysics/lamport-dev:main"
+  },
+  "workspaceFolder": "/workspaces/lamport",
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/lamport,type=bind",
+  // Build output lives in named volumes, not in your checkout: the host .venv holds
+  // host-OS binaries, and builds through a Windows or macOS bind mount are slow. On first
+  // use each volume is seeded from the image's warm copy.
+  "mounts": [
+    "source=lamport-dev-venv,target=/home/dev/venv,type=volume",
+    "source=lamport-dev-target,target=/home/dev/target,type=volume",
+    "source=lamport-dev-cargo-registry,target=/home/dev/.cargo/registry,type=volume"
+  ],
+  "remoteUser": "dev",
+  "updateRemoteUserUID": true,
+  // Bring the environment in line with your checkout's lock files and Rust sources.
+  "postCreateCommand": "uv sync --locked && uv run --no-sync maturin develop --uv --release",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "rust-lang.rust-analyzer",
+        "ms-python.python",
+        "charliermarsh.ruff"
+      ],
+      "settings": {
+        "python.defaultInterpreterPath": "/home/dev/venv/bin/python"
+      }
+    }
+  }
+}

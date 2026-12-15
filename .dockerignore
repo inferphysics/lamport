@@ -1,0 +1,16 @@
+.git
+.venv
+target
+results
+data
+!data/traces/MANIFEST.md
+**/__pycache__
+.pytest_cache
+.mypy_cache
+.ruff_cache
+dist
+build
+*.egg-info
+*.so
+*.pyd
+*.log

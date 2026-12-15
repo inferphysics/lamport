@@ -1,0 +1,109 @@
+# Build, test and publish the Lamport dev-container image (issue #121).
+#
+# Pull requests that touch the environment build the image and run the test suite inside it
+# against the checked-out tree; nothing is pushed. Pushes to main and published releases also
+# publish ghcr.io/inferphysics/lamport-dev with a build-provenance attestation. This workflow
+# is not part of the required `ci` check.
+name: devcontainer
+
+on:
+  pull_request:
+    paths:
+      - .devcontainer/**
+      - .dockerignore
+      - .github/workflows/devcontainer.yml
+      - Cargo.lock
+      - Cargo.toml
+      - uv.lock
+      - pyproject.toml
+  push:
+    branches: [main]
+    paths:
+      - .devcontainer/**
+      - .dockerignore
+      - .github/workflows/devcontainer.yml
+      - Cargo.lock
+      - Cargo.toml
+      - uv.lock
+      - pyproject.toml
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: devcontainer-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/inferphysics/lamport-dev
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: .devcontainer/Dockerfile
+          load: true
+          tags: lamport-dev:test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Test inside the image, with the checkout mounted as in the dev container
+        run: |
+          sudo chown -R 1000:1000 "$GITHUB_WORKSPACE"
+          docker run --rm -v "$GITHUB_WORKSPACE:/workspaces/lamport" lamport-dev:test bash -c '
+            set -e
+            uv sync --locked
+            uv run --no-sync maturin develop --uv --release
+            uv run --no-sync pytest -q
+            uv run --no-sync lamport check machines/*.yaml'
+
+  publish:
+    needs: build
+    if: github.event_name != 'pull_request' && github.repository == 'inferphysics/lamport'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=sha,prefix=sha-
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+      - id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: .devcontainer/Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true

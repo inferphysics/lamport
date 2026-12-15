@@ -92,6 +92,7 @@ Notable changes per release. Release notes with examples are on the [releases pa
 - **Dense models are searched with independent replicas** ([decision 0012](docs/decisions/0012-dense-replicas-in-search.md), #81). The split search now enumerates `dp` for dense models, not only MoE. On 4× H100 SXM, measured with vLLM 0.32: Gemma-3-1B now plans as 4 replicas (measured 1.70× faster per token than the TP4 default, where the old pick, PP4, was 2.4× slower), and Llama-3.1-8B stays TP4 (measured 1.15× faster than 4 replicas).
 
 ### Fixed
+- Wheels declare their runtime dependencies, NumPy and PyYAML; a clean install failed on the first command (#114).
 - `lamport plan` printed "(calibrated model, uncalibrated)" without a calibration (#97).
 - The serving replay seeded its runs with Python's per-process `hash()`, so Challenge 3 scores varied between runs (#79).
 

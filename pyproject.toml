@@ -9,7 +9,9 @@ readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.10"
 dynamic = ["version"]
-dependencies = []
+# Public calibration (--calibration public, calibrate public) needs NumPy; silicon cost files and
+# calibration corpora are YAML. SciPy is only for the NumPy reference model (the reference extra).
+dependencies = ["numpy>=2.0", "pyyaml>=6.0.2"]
 classifiers = [
   "Programming Language :: Rust",
   "Programming Language :: Python :: 3",
@@ -17,8 +19,8 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-# The NumPy reference model (test oracle and experiments); the product path needs none of these.
-reference = ["numpy>=2.0", "scipy>=1.14", "pyyaml>=6.0.2"]
+# The NumPy reference model (test oracle and experiments).
+reference = ["scipy>=1.14"]
 
 [project.scripts]
 lamport = "lamport.cli:main"

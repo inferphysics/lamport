@@ -342,15 +342,39 @@ def _calibrate_public(args: argparse.Namespace) -> int:
     return 0
 
 
+def _import_tt(
+    args: argparse.Namespace, root: Path, mfile: Path, mapping: dict[str, str]
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """``--from tt-inference-server``: one model_performance_reference.json, its hardware key
+    (``--device``, else the one whose Lamport machine is ``--machine``) and optional specs."""
+    from lamport import importers  # noqa: PLC0415
+
+    if len(args.path) != 1:
+        raise SystemExit("calibrate import: give one model_performance_reference.json")
+    device = args.device or next(
+        (k for k, v in importers.TT_DEVICES.items() if v == args.machine), None
+    )
+    if device is None:
+        raise SystemExit(f"calibrate import: name the file's hardware key for {args.machine} "
+                         "with --device")  # fmt: skip
+    devices = int(machine.load(mfile).data["device_count"])
+    return importers.tt_inference_server(
+        args.path[0], machine=args.machine, device=device, devices=devices,
+        models=root / "models", spec=args.spec, model_map=mapping,
+        weight_format=args.weights, kv_format=args.kv, source_url=args.source_url or "",
+    )  # fmt: skip
+
+
 def _calibrate_import(args: argparse.Namespace) -> int:
     from lamport import importers  # noqa: PLC0415
 
-    if args.source != "furiosa-perf":
-        raise SystemExit("calibrate import: --from furiosa-perf is the supported format")
+    if args.source not in ("furiosa-perf", "tt-inference-server"):
+        raise SystemExit("calibrate import: --from furiosa-perf or tt-inference-server")
     if not args.path or not args.machine:
-        raise SystemExit("calibrate import: give results directories and --machine")
+        raise SystemExit("calibrate import: give the results and --machine")
     root = Path(args.root or ".")
-    if not (root / "machines" / f"{args.machine}.yaml").is_file():
+    mfile = root / "machines" / f"{args.machine}.yaml"
+    if not mfile.is_file():
         raise SystemExit(f"calibrate import: no machines/{args.machine}.yaml")
     mapping = {}
     for item in args.model_map or []:
@@ -359,10 +383,13 @@ def _calibrate_import(args: argparse.Namespace) -> int:
             raise SystemExit(f"calibrate import: --model-map takes HF_ID=DIR, not {item!r}")
         mapping[hf] = name
     try:
-        rows, skipped = importers.furiosa_perf(
-            args.path, machine=args.machine, models=root / "models", model_map=mapping,
-            weight_format=args.weights, kv_format=args.kv, source_url=args.source_url or "",
-        )  # fmt: skip
+        if args.source == "furiosa-perf":
+            rows, skipped = importers.furiosa_perf(
+                args.path, machine=args.machine, models=root / "models", model_map=mapping,
+                weight_format=args.weights, kv_format=args.kv, source_url=args.source_url or "",
+            )  # fmt: skip
+        else:
+            rows, skipped = _import_tt(args, root, mfile, mapping)
     except ValueError as e:
         raise SystemExit(f"calibrate import: {e}") from e
     for line in skipped:
@@ -370,8 +397,8 @@ def _calibrate_import(args: argparse.Namespace) -> int:
     if not rows:
         raise SystemExit("calibrate import: no valid fixed-length points found")
     header = (
-        f"# Imported from furiosa-perf by 'lamport calibrate import'; {len(rows)} rows.\n"
-        "# Mean TPOT is fitted; median TTFT only by --prefill; throughput validates.\n"
+        f"# Imported from {args.source} by 'lamport calibrate import'; {len(rows)} rows.\n"
+        "# TPOT is fitted; TTFT only by --prefill; throughput validates.\n"
     )
     text = header + json.dumps({"points": rows}, indent=1) + "\n"
     if args.output:
@@ -388,11 +415,17 @@ def _calibrate_import(args: argparse.Namespace) -> int:
 def _add_import_args(cal: argparse.ArgumentParser) -> None:
     cal.add_argument("--root", default=None, help="public: repository root (machines/, models/)")
     cal.add_argument("--from", dest="source", default="furiosa-perf",
-                     help="import: results format (furiosa-perf)")  # fmt: skip
+                     help="import: results format (furiosa-perf, tt-inference-server)")  # fmt: skip
+    cal.add_argument("--device", default=None,
+                     help="import, tt-inference-server: hardware key, e.g. p300x2")  # fmt: skip
+    cal.add_argument("--spec", default=None,
+                     help="import, tt-inference-server: release_model_spec.json, for each run's "
+                     "data-parallel layout")  # fmt: skip
     cal.add_argument("--model-map", action="append", metavar="HF_ID=DIR",
                      help="import: models/ directory for a Hugging Face model ID")  # fmt: skip
     cal.add_argument("--weights", default=None,
-                     help="import: weight format (default from the model name)")  # fmt: skip
+                     help="import: weight format (default: from the model name for "
+                     "furiosa-perf, BF16 for tt-inference-server)")  # fmt: skip
     cal.add_argument("--kv", default="bf16", help="import: KV-cache format (not in the records)")
     cal.add_argument("--source-url", default=None, help="import: where the results are published")
 

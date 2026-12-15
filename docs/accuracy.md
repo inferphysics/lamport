@@ -157,7 +157,7 @@ tt-inference-server publishes measured results beside its theoretical targets ([
 | 8192/128, 1 | 8.6 | 8.7 (+1%) | 5.2 (−40%) | 573 | 186 (−68%) |
 | 2048/128, 32 | 11.6 | 13.5 (+16%) | 10.0 (−14%) | 3434 | 753 (−78%) |
 
-If the weights are BF16, decode is within 1–16%. If they are BLOCKFP8, Lamport is about 1.6× optimistic at one user. Prefill is 2.6–4.6× optimistic either way. Tenstorrent publishes only a BLOCKFP8 compute peak, so Lamport prices BF16 matmuls at that peak, and its serving overhead (`t0`) is zero until calibrated. One model on one machine is not an accuracy figure. `lamport calibrate import --from tt-inference-server` ([#125](https://github.com/inferphysics/lamport/issues/125)) will turn these results into a corpus to fit.
+If the weights are BF16, decode is within 1–16%. If they are BLOCKFP8, Lamport is about 1.6× optimistic at one user. Prefill is 2.6–4.6× optimistic either way. Tenstorrent publishes only a BLOCKFP8 compute peak, so Lamport prices BF16 matmuls at that peak, and its serving overhead (`t0`) is zero until calibrated. One model on one machine is not an accuracy figure. `lamport calibrate import --from tt-inference-server` turns these results into a corpus to fit ([design](design/public-calibration.md#importing-tt-inference-server-results)). With only these 4 points, from one source, a fit has no held-out runs, so none ships yet.
 
 ## What we do and don't claim
 

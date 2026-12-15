@@ -522,3 +522,142 @@ fn qwen35_text_only_and_options() {
         .to_string();
     assert!(bad.contains("text_config"), "{bad}");
 }
+
+/// Gemma 4 (`gemma4`, `gemma4_unified`): sliding layers at `head_dim` 256, full-attention layers
+/// at `global_head_dim` 512 with `num_global_key_value_heads`, QK norm and sandwich norms, and on
+/// 26B-A4B a dense MLP beside 128 routed experts (top 8) with Gemma 4's scaled router.
+///
+/// Full-attention layers have `attention_k_eq_v`: the checkpoint has no value projection there,
+/// but vLLM loads the key weights into both halves of its fused projection and caches K and V
+/// (`vllm/model_executor/models/gemma4.py`), so the spec counts that projection. The checkpoint
+/// also stores one `layer_scalar` per layer. The language-model elements below are summed from
+/// the safetensors headers; the rest is the vision tower and the multimodal embedders, which
+/// are not modelled. 12B ships one `model.safetensors` (no index); its size is its header's.
+#[test]
+fn gemma4_matches_checkpoint_bytes() {
+    struct Case {
+        name: &'static str,
+        language_model_elements: u64,
+        other_elements: u64,
+        checkpoint_bytes: u64,
+        sliding: u64,
+        full: u64,
+        kv_heads: (u64, u64), // (sliding, full)
+        hidden: u64,
+        moe: bool,
+    }
+    let cases = [
+        Case {
+            name: "gemma-4-31b",
+            language_model_elements: 30_697_345_340,
+            other_elements: 575_743_536,
+            checkpoint_bytes: 62_546_177_752,
+            sliding: 50,
+            full: 10,
+            kv_heads: (16, 4),
+            hidden: 5376,
+            moe: false,
+        },
+        Case {
+            name: "gemma-4-26b-a4b",
+            language_model_elements: 25_233_141_790,
+            other_elements: 572_794_416,
+            checkpoint_bytes: 51_611_872_412,
+            sliding: 25,
+            full: 5,
+            kv_heads: (8, 2),
+            hidden: 2816,
+            moe: true,
+        },
+        Case {
+            name: "gemma-4-12b",
+            language_model_elements: 11_907_350_320,
+            other_elements: 52_379_904,
+            checkpoint_bytes: 2 * (11_907_350_320 + 52_379_904),
+            sliding: 40,
+            full: 8,
+            kv_heads: (8, 1),
+            hidden: 3840,
+            moe: false,
+        },
+    ];
+    for c in cases {
+        let m = spec(c.name);
+        let s = m.summary();
+        assert!(m.tied_embeddings, "{}", c.name);
+        let layers = c.sliding + c.full;
+        assert_eq!(u64::from(s.layers), layers, "{}", c.name);
+        // The value projection vLLM duplicates on full layers, absent from the checkpoint.
+        let v_dup = c.full * c.hidden * c.kv_heads.1 * 512;
+        assert_eq!(
+            s.total_params - v_dup + layers,
+            c.language_model_elements,
+            "{}",
+            c.name
+        );
+        assert_eq!(
+            2 * (c.language_model_elements + c.other_elements),
+            c.checkpoint_bytes,
+            "{}",
+            c.name
+        );
+        // K and V cached on every layer: 2 x 16 x 256 per sliding layer, 2 x 4 x 512 per full.
+        assert_eq!(
+            s.kv_elements_per_token,
+            c.sliding * 2 * c.kv_heads.0 * 256 + c.full * 2 * c.kv_heads.1 * 512,
+            "{}",
+            c.name
+        );
+        let windows: Vec<Option<u32>> = m
+            .groups
+            .iter()
+            .filter(|g| g.role == LayerRole::Decoder)
+            .flat_map(|g| std::iter::repeat_n(g.window, g.len() as usize))
+            .collect();
+        assert_eq!(
+            windows.iter().filter(|w| **w == Some(1024)).count() as u64,
+            c.sliding
+        );
+        assert_eq!(
+            m.groups
+                .iter()
+                .any(|g| matches!(g.ffn, lamport_core::model::Ffn::Moe { .. })),
+            c.moe,
+            "{}",
+            c.name
+        );
+    }
+}
+
+/// Gemma 4 options that no supported checkpoint uses are refused, not mis-modelled.
+#[test]
+fn gemma4_refuses_unmodelled_options() {
+    let base = |extra: &str| {
+        format!(
+            r#"{{"model_type": "gemma4_text", "hidden_size": 256, "vocab_size": 1000,
+            "num_hidden_layers": 2, "num_attention_heads": 4, "num_key_value_heads": 2,
+            "head_dim": 64, "global_head_dim": 128, "num_global_key_value_heads": 1,
+            "intermediate_size": 512, "sliding_window": 64,
+            "layer_types": ["sliding_attention", "full_attention"]{extra}}}"#
+        )
+    };
+    let ok = ModelSpec::from_hf_config_str("g", &base("")).unwrap();
+    assert_eq!(ok.summary().kv_elements_per_token, 2 * 2 * 64 + 2 * 128);
+    for extra in [
+        r#", "hidden_size_per_layer_input": 64"#,
+        r#", "num_kv_shared_layers": 1"#,
+        r#", "use_double_wide_mlp": true"#,
+    ] {
+        let err = ModelSpec::from_hf_config_str("g", &base(extra)).unwrap_err();
+        assert!(err.to_string().contains("not modelled"), "{err}");
+    }
+    let no_types = base("").replace(
+        r#""layer_types": ["sliding_attention", "full_attention"]"#,
+        r#""rms_norm_eps": 1e-6"#,
+    );
+    assert!(!no_types.contains("layer_types"));
+    assert!(ModelSpec::from_hf_config_str("g", &no_types).is_err());
+    // Without attention_k_eq_v, full layers keep num_key_value_heads.
+    let kv = ModelSpec::from_hf_config_str("g", &base(r#", "attention_k_eq_v": false"#)).unwrap();
+    assert_eq!(kv.summary().kv_elements_per_token, 2 * 2 * 64 + 2 * 2 * 128);
+}

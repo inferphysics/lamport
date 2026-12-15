@@ -514,6 +514,7 @@ fn ffn_tensors(f: &Ffn, h: u64, out: &mut Vec<Tensor>) -> Option<MoeShape> {
             router_bias,
             expert_bias,
             shared_gate,
+            scaled_router,
         } => {
             let e = u64::from(experts);
             let i = u64::from(expert_intermediate);
@@ -543,6 +544,15 @@ fn ffn_tensors(f: &Ffn, h: u64, out: &mut Vec<Tensor>) -> Option<MoeShape> {
                 out.push(Tensor {
                     class: TensorClass::Router,
                     params: h,
+                    shard: Shard::Replicate,
+                    count: 1,
+                });
+            }
+            if scaled_router {
+                // Gemma 4's router input and per-expert scales and branch norms: vectors.
+                out.push(Tensor {
+                    class: TensorClass::Norm,
+                    params: 4 * h + e,
                     shard: Shard::Replicate,
                     count: 1,
                 });

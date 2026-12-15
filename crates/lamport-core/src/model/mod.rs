@@ -159,6 +159,11 @@ pub enum Ffn {
         /// A sigmoid gate (`hidden → 1`) scales the shared expert's output (Qwen3-Next).
         #[serde(default)]
         shared_gate: bool,
+        /// Gemma 4: the router scales its input (`hidden`) and each expert's weight
+        /// (`experts`), and three RMSNorms wrap the dense and expert branches (`3 × hidden`).
+        /// Vectors, costed with norms.
+        #[serde(default)]
+        scaled_router: bool,
     },
 }
 
@@ -529,11 +534,15 @@ impl Ffn {
                 router_bias,
                 expert_bias,
                 shared_gate,
+                scaled_router,
                 ..
             } => {
                 let e = u64::from(experts);
                 let i = u64::from(expert_intermediate);
                 let bias = if expert_bias { 2 * i + hidden } else { 0 };
+                if scaled_router {
+                    add(out, TensorClass::Norm, 4 * hidden + e);
+                }
                 add(out, TensorClass::Expert, e * (3 * hidden * i + bias));
                 add(
                     out,

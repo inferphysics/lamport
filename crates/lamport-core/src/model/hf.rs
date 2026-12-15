@@ -7,6 +7,7 @@
 //! |---|---|
 //! | dense GQA | `llama`, `mistral`, `qwen2`, `qwen3` |
 //! | dense GQA + sandwich norms + sliding windows | `gemma2`, `gemma3_text`, `gemma3` (its `text_config`) |
+//! | as Gemma 3, wider global layers, optional parallel MoE | `gemma4`, `gemma4_unified` (their `text_config`), `gemma4_text`, `gemma4_unified_text` |
 //! | MoE | `qwen3_moe`, `mixtral` |
 //! | MoE + chunked attention | `llama4` (its `text_config`), `llama4_text` |
 //! | Gated DeltaNet + gated attention + dense/MoE + MTP | `qwen3_next`, `qwen3_5` (its `text_config`), `qwen3_5_text`, `qwen3_5_moe` (its `text_config`), `qwen3_5_moe_text` |
@@ -52,7 +53,7 @@ pub enum SpecError {
     },
 }
 
-const SUPPORTED: &str = "llama, mistral, qwen2, qwen3, gemma2, gemma3, gemma3_text, qwen3_moe, mixtral, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_oss, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2";
+const SUPPORTED: &str = "llama, mistral, qwen2, qwen3, gemma2, gemma3, gemma3_text, gemma4, gemma4_unified, gemma4_text, gemma4_unified_text, qwen3_moe, mixtral, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_oss, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2";
 
 /// The subset of HF config fields the adapters read.
 #[derive(Debug, Default, Deserialize)]
@@ -120,6 +121,15 @@ struct HfConfig {
     // Vision-language models
     vision_config: Option<VisionConfig>,
     mm_tokens_per_image: Option<u32>,
+    // Gemma 4
+    global_head_dim: Option<u32>,
+    num_global_key_value_heads: Option<u32>,
+    attention_k_eq_v: Option<bool>,
+    enable_moe_block: Option<bool>,
+    top_k_experts: Option<u32>,
+    hidden_size_per_layer_input: Option<u32>,
+    num_kv_shared_layers: Option<u32>,
+    use_double_wide_mlp: Option<bool>,
 }
 
 /// The vision tower fields of a Gemma 3 config (`vision_config`, a SigLIP model).
@@ -395,6 +405,87 @@ fn dense_ffn(c: &HfConfig, bias: bool) -> Result<Ffn, SpecError> {
     })
 }
 
+/// Gemma 4 (`gemma4_text`; the unified 12B's text model is the same): Gemma 3's sandwich norms
+/// and QK norm, sliding layers at `head_dim`, and full-attention layers at `global_head_dim`
+/// with `num_global_key_value_heads` when `attention_k_eq_v` is set (HF's
+/// `Gemma4TextConfig.per_layer_config`). With `attention_k_eq_v`, a full layer's checkpoint has
+/// no value projection: vLLM loads the key weights into both halves of its fused QKV projection
+/// and caches K and V separately, so the layer is costed as ordinary GQA (`models/README.md`).
+/// `enable_moe_block` runs the dense MLP on every token beside `num_experts` routed experts
+/// (`top_k_experts` per token) with Gemma 4's scaled router. Per-layer input embeddings,
+/// cross-layer KV sharing and double-wide MLPs are not modelled and are refused.
+fn gemma4(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
+    let refuse = |field: &'static str| {
+        Err(SpecError::Field {
+            field,
+            message: "not modelled (no published Gemma 4 checkpoint we support uses it)".into(),
+        })
+    };
+    if c.hidden_size_per_layer_input.unwrap_or(0) > 0 {
+        return refuse("hidden_size_per_layer_input");
+    }
+    if c.num_kv_shared_layers.unwrap_or(0) > 0 {
+        return refuse("num_kv_shared_layers");
+    }
+    if c.use_double_wide_mlp == Some(true) {
+        return refuse("use_double_wide_mlp");
+    }
+    let types = c.layer_types.as_ref().ok_or(SpecError::Field {
+        field: "layer_types",
+        message: "missing (Gemma 4 lists each layer's attention)".into(),
+    })?;
+    if types.len() != k.n_layers as usize {
+        return Err(SpecError::Field {
+            field: "layer_types",
+            message: format!("{} entries for {} layers", types.len(), k.n_layers),
+        });
+    }
+    let bias = c.attention_bias.unwrap_or(false);
+    let sliding = k.gqa(bias, bias, true);
+    let k_eq_v = c.attention_k_eq_v.unwrap_or(true);
+    let global = Attention::Gqa {
+        heads: k.heads,
+        kv_heads: if k_eq_v {
+            c.num_global_key_value_heads.unwrap_or(k.kv_heads)
+        } else {
+            k.kv_heads
+        },
+        head_dim: c.global_head_dim.unwrap_or(512),
+        qkv_bias: bias,
+        out_bias: bias,
+        qk_norm: true,
+        sinks: false,
+        gate: false,
+    };
+    let ffn = if c.enable_moe_block == Some(true) {
+        Ffn::Moe {
+            experts: req(c.num_experts, "num_experts")?,
+            top_k: req(c.top_k_experts, "top_k_experts")?,
+            expert_intermediate: req(c.moe_intermediate_size, "moe_intermediate_size")?,
+            shared_intermediate: req(c.intermediate_size, "intermediate_size")?,
+            router_bias: false,
+            expert_bias: false,
+            shared_gate: false,
+            scaled_router: true,
+        }
+    } else {
+        dense_ffn(c, false)?
+    };
+    let layers = types.iter().map(|t| {
+        let a = if t == "full_attention" {
+            global
+        } else {
+            sliding
+        };
+        (a, ffn)
+    });
+    let mut groups = group_layers(layers, LayerRole::Decoder, 0);
+    for g in &mut groups {
+        g.extra_norms = true;
+    }
+    Ok((groups, true))
+}
+
 /// Llama, Mistral, Qwen2, Qwen3. Returns the groups and the default for tied embeddings.
 fn dense_gqa(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
     let bias = c.attention_bias.unwrap_or(false);
@@ -463,6 +554,7 @@ fn moe_gqa(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool)
         router_bias: false,
         expert_bias: false,
         shared_gate: false,
+        scaled_router: false,
     };
     let step = c.decoder_sparse_step.unwrap_or(1).max(1);
     let mlp_only = c.mlp_only_layers.clone().unwrap_or_default();
@@ -496,6 +588,7 @@ fn gpt_oss(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool
         router_bias: true,
         expert_bias: true,
         shared_gate: false,
+        scaled_router: false,
     };
     let layers = (0..k.n_layers).map(|_| (attention, moe));
     Ok((group_layers(layers, LayerRole::Decoder, 0), false))
@@ -524,6 +617,7 @@ fn llama4(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool)
         router_bias: false,
         expert_bias: false,
         shared_gate: false,
+        scaled_router: false,
     };
     let dense = Ffn::Dense {
         intermediate: req(c.intermediate_size_mlp, "intermediate_size_mlp")?,
@@ -614,6 +708,7 @@ fn qwen3_hybrid(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, 
             router_bias: false,
             expert_bias: false,
             shared_gate: shared > 0,
+            scaled_router: false,
         };
         let step = c.decoder_sparse_step.unwrap_or(1).max(1);
         let mlp_only = c.mlp_only_layers.clone().unwrap_or_default();
@@ -674,6 +769,7 @@ fn mla_moe(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool)
         router_bias: c.topk_method.as_deref() == Some("noaux_tc"),
         expert_bias: false,
         shared_gate: false,
+        scaled_router: false,
     };
     let first_dense = c.first_k_dense_replace.unwrap_or(0);
     let freq = c.moe_layer_freq.unwrap_or(1).max(1);
@@ -754,12 +850,27 @@ impl ModelSpec {
                     "qwen3_5_moe_text"
                 }
             }
+            // Gemma 4 (`gemma4`, and the encoder-free `gemma4_unified`): only `text_config` is
+            // modelled; the vision and audio towers or embedders are not counted
+            // (`models/README.md`).
+            "gemma4" | "gemma4_unified" => {
+                let outer_tied = c.tie_word_embeddings;
+                let mut text = *c.text_config.take().ok_or(SpecError::Field {
+                    field: "text_config",
+                    message: "missing".into(),
+                })?;
+                text.tie_word_embeddings = text.tie_word_embeddings.or(outer_tied);
+                c = text;
+                "gemma4_text"
+            }
+            "gemma4_unified_text" => "gemma4_text",
             other => other,
         };
         let adapter: Adapter = match mt {
             "llama" | "mistral" | "qwen2" | "qwen3" => dense_gqa,
             "qwen3_moe" | "mixtral" => moe_gqa,
             "gemma2" | "gemma3_text" => gemma,
+            "gemma4_text" => gemma4,
             "llama4" => llama4,
             "qwen3_next" | "qwen3_5_text" | "qwen3_5_moe_text" => qwen3_hybrid,
             "gpt_oss" => gpt_oss,

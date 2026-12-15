@@ -20,6 +20,11 @@ A record names a Hugging Face model (``furiosa-ai/Qwen3-32B-FP8``); it maps to a
 suffixes (``qwen3-32b``), or by an explicit ``--model-map``. The weight format is taken from the
 name (``-FP8`` is FP8, otherwise BF16) unless given; the KV-cache format is not in the record and
 defaults to BF16.
+
+**tt-inference-server** (github.com/tenstorrent/tt-inference-server) publishes its sweep results in
+``model_performance_reference.json``: per model and hardware key, points with ``theoretical``
+and, where an implementation was measured, ``measured`` targets (``ttft_ms``, ``tput_user``,
+``tput``). Only measured entries are read (:func:`tt_inference_server`).
 """
 
 from __future__ import annotations
@@ -153,4 +158,133 @@ def furiosa_perf(
         if tput:
             rows.append({"id": f"{base}-tput", **common, "metric": "throughput",
                          "statistic": "mean", "value": tput, "unit": "tok/s"})  # fmt: skip
+    return rows, skipped
+
+
+# --------------------------------------------------------------------------------------------
+# tt-inference-server (Tenstorrent)
+
+#: tt-inference-server hardware keys with a Lamport machine file.
+TT_DEVICES = {"p150x4": "tenstorrent-p150x4", "p300x2": "tenstorrent-p300x2"}
+
+
+def _tt_layout(
+    spec: Mapping[str, Any] | None,
+    hf_id: str,
+    device: str,
+    impl: str | None,
+    entry: Mapping[str, Any],
+) -> int:
+    """Data-parallel replicas of one measured point, from ``release_model_spec.json``: the
+    matching ``perf_reference`` entry's ``data_parallel``, else the spec's
+    ``vllm_args.data_parallel_size``, else 1. The point's own ``impl``, or the default one."""
+    if spec is None:
+        return 1
+    impls = (spec.get("model_specs") or {}).get(hf_id, {}).get(device.upper(), {})
+    impls = next(iter(impls.values()), {}) if impls else {}  # one inference engine per device
+    chosen = impls.get(impl) if impl else None
+    if chosen is None:
+        chosen = next(
+            (v for v in impls.values() if (v.get("device_model_spec") or {}).get("default_impl")),
+            None,
+        )
+    if chosen is None:
+        return 1
+    dms = chosen.get("device_model_spec") or {}
+    for ref in dms.get("perf_reference") or []:
+        same = all(ref.get(k) in (None, entry.get(k)) for k in ("isl", "osl", "max_concurrency"))
+        if same and ref.get("data_parallel"):
+            return int(ref["data_parallel"])
+    return int((dms.get("vllm_args") or {}).get("data_parallel_size") or 1)
+
+
+def tt_inference_server(
+    reference: str | Path,
+    *,
+    machine: str,
+    device: str,
+    devices: int,
+    models: Path,
+    spec: str | Path | None = None,
+    model_map: Mapping[str, str] | None = None,
+    weight_format: str | None = None,
+    kv_format: str = "bf16",
+    source_url: str = "",
+    source_kind: str = "primary-vendor",
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Corpus rows from tt-inference-server's ``model_performance_reference.json``.
+
+    Only ``targets.measured`` entries are read, never ``theoretical`` ones (an analytical
+    ceiling, not a measurement), and only text generation. ``device`` is the file's hardware key
+    (``p300x2``) and ``devices`` the machine file's device count. Each run spans the whole
+    device: ``tp = devices / dp``, with ``dp`` from ``spec`` (``release_model_spec.json``) when
+    given, else 1. TPOT is ``1000 / tput_user`` (the file's definition for vLLM) and TTFT is the
+    mean ``ttft_ms``. A run whose prompt count is at most its concurrency, or that runs one
+    request at a time, starts its requests together and none arrives during decode, so its
+    points are ``single_batch``. Returns the rows and one line per entry skipped, with the
+    reason.
+    """
+    ref = json.loads(Path(reference).read_text(encoding="utf-8"))
+    sp = json.loads(Path(spec).read_text(encoding="utf-8")) if spec else None
+    mapping = dict(model_map or {})
+    rows: list[dict[str, Any]] = []
+    skipped: list[str] = []
+    seen: set[str] = set()
+    for hf_id, by_device in ref.items():
+        for i, entry in enumerate((by_device or {}).get(device) or []):
+            where = f"{hf_id} {device}[{i}]"
+            measured = (entry.get("targets") or {}).get("measured")
+            if not measured:
+                continue  # theoretical targets only: not a measurement
+            if (entry.get("task_type") or "text") != "text":
+                skipped.append(f"{where}: {entry.get('task_type')} task, not text generation")
+                continue
+            try:
+                model = model_dir(hf_id, models, mapping)
+            except ValueError as e:
+                skipped.append(f"{where}: {e}")
+                continue
+            impl = entry.get("impl")
+            dp = _tt_layout(sp, hf_id, device, impl, entry)
+            if devices % dp:
+                skipped.append(f"{where}: data_parallel {dp} doesn't divide {devices} devices")
+                continue
+            isl, osl = int(entry["isl"]), int(entry["osl"])
+            conc = int(entry["max_concurrency"])
+            prompts = int(entry.get("num_prompts") or conc)
+            tag = f"tt-{model}-{device}-{impl or 'default'}-i{isl}-o{osl}-c{conc}"
+            base = re.sub(r"[^\w.-]+", "-", tag)
+            if base in seen:
+                skipped.append(f"{where}: duplicate of an earlier entry ({base})")
+                continue
+            seen.add(base)
+            wf = weight_format or "bf16"
+            common = {
+                "source": {
+                    "url": source_url or "tt-inference-server model_performance_reference.json",
+                    "kind": source_kind, "evidence": "raw-file",
+                },
+                "engine": "vllm", "model": model, "machine": machine,
+                "tp": devices // dp, **({"dp": dp} if dp > 1 else {}),
+                "weight_format": wf, "kv_format": kv_format,
+                "concurrency": conc, "isl": isl, "osl": osl,
+                "single_batch": conc == 1 or prompts <= conc,
+                "notes": f"tt-inference-server {device} {impl or 'default impl'}; {hf_id}; "
+                f"{prompts} prompts; weight format {'given' if weight_format else 'assumed'}, "
+                "KV format assumed",
+            }  # fmt: skip
+            tput_user = measured.get("tput_user")
+            if not tput_user:
+                skipped.append(f"{where}: no measured tput_user")
+                continue
+            rows.append({"id": base, **common, "metric": "tpot", "statistic": "mean",
+                         "value": 1000.0 / float(tput_user), "unit": "ms"})  # fmt: skip
+            if measured.get("ttft_ms"):
+                rows.append({"id": f"{base}-ttft", **common, "metric": "ttft",
+                             "statistic": "mean", "value": float(measured["ttft_ms"]),
+                             "unit": "ms"})  # fmt: skip
+            if measured.get("tput"):
+                rows.append({"id": f"{base}-tput", **common, "metric": "throughput",
+                             "statistic": "mean", "value": float(measured["tput"]),
+                             "unit": "tok/s"})  # fmt: skip
     return rows, skipped

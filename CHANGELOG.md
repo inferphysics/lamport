@@ -8,6 +8,7 @@ Notable changes per release. Release notes with examples are on the [releases pa
 - **Qwen3.6** (`qwen3.6-27b`, `qwen3.6-35b-a3b`): pinned configs; Qwen3.5's architecture with new weights, matching both checkpoints to the byte (#139).
 - **Dev container** (#121): `.devcontainer/` with Python 3.12, uv, Rust and the CMake/libclang toolchain HiGHS needs, so building from source needs only Docker. CI builds the image and runs the test suite inside it, and publishes `ghcr.io/inferphysics/lamport-dev` from `main` and releases ([CONTRIBUTING](CONTRIBUTING.md#dev-container)).
 - **Tenstorrent p300x2** (TT-QuietBox 2, 4 Blackhole chips) machine file, and a check against tt-inference-server's measured results ([accuracy](docs/accuracy.md#tenstorrent-blackhole-against-measured-results); #124).
+- **`lamport calibrate import --from tt-inference-server`** (#125): the `measured` entries in Tenstorrent's tt-inference-server `model_performance_reference.json` become a public-calibration corpus. Each run's layout comes from `release_model_spec.json` (`--spec`), and theoretical targets are never read ([design](docs/design/public-calibration.md#importing-tt-inference-server-results)).
 - **`single_batch` corpus points:** a run that sends all its prompts at once is predicted with no prompts arriving during decode, and with its prompts queued for prefill (#124).
 
 ### Fixed

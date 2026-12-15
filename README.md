@@ -47,7 +47,7 @@ Lamport never compiles and never changes model math.
 **Install a prebuilt wheel** from the [latest release](https://github.com/inferphysics/lamport/releases/latest) (Linux x86_64 and aarch64, Windows x64; Python ≥ 3.10. The macOS wheel is still pending GitHub runner capacity, so build from source on macOS for now), and clone the repository for the model, machine and workload files the examples use:
 
 ```sh
-pip install https://github.com/inferphysics/lamport/releases/download/v0.3.1/lamport-0.3.1-cp310-abi3-manylinux_2_28_x86_64.whl
+pip install https://github.com/inferphysics/lamport/releases/download/v0.4.0/lamport-0.4.0-cp310-abi3-manylinux_2_28_x86_64.whl
 git clone https://github.com/inferphysics/lamport && cd lamport
 ```
 
@@ -196,7 +196,7 @@ flowchart LR
 
 ## Status and limits
 
-**v0.3.1.** Lamport is a planner, not a runtime: plans are applied as launch settings (`lamport serve`) and checked on your hardware (`lamport bench`).
+**v0.4.0.** Lamport is a planner, not a runtime: plans are applied as launch settings (`lamport serve`) and checked on your hardware (`lamport bench`).
 
 - **Predictions are uncalibrated by default** ([accuracy statement](docs/accuracy.md)): 39–60% optimistic against 1,116 published GPU measurements.
   - The shipped public calibrations bring the held-out error to 5–15% by benchmark run (29% on MI325X) and 8–37% on a model outside the corpus. Against NVIDIA's and AMD's own numbers, never fitted, the error is 5–17%.

@@ -359,6 +359,8 @@ fn qwen35_matches_checkpoint_bytes() {
         v_heads: u64,
         kv_heads: u64,
         expected_active_approx: Option<f64>,
+        /// Qwen3.5 stores `A_log` and the gated norm in FP32; Qwen3.6 stores everything in BF16.
+        fp32_linear: bool,
     }
     let cases = [
         Case {
@@ -371,6 +373,7 @@ fn qwen35_matches_checkpoint_bytes() {
             v_heads: 32,
             kv_heads: 4,
             expected_active_approx: None,
+            fp32_linear: true,
         },
         Case {
             name: "qwen3.5-27b",
@@ -382,6 +385,7 @@ fn qwen35_matches_checkpoint_bytes() {
             v_heads: 48,
             kv_heads: 4,
             expected_active_approx: None,
+            fp32_linear: true,
         },
         Case {
             name: "qwen3.5-35b-a3b",
@@ -393,6 +397,7 @@ fn qwen35_matches_checkpoint_bytes() {
             v_heads: 32,
             kv_heads: 2,
             expected_active_approx: Some(3.0e9),
+            fp32_linear: true,
         },
         Case {
             name: "qwen3.5-397b-a17b",
@@ -404,6 +409,33 @@ fn qwen35_matches_checkpoint_bytes() {
             v_heads: 64,
             kv_heads: 2,
             expected_active_approx: Some(17.0e9),
+            fp32_linear: true,
+        },
+        // Qwen3.6 (#136 follow-up): the Qwen3.5 architecture and shapes with new weights, every
+        // tensor in BF16 (element counts from the safetensors headers; same as Qwen3.5's).
+        Case {
+            name: "qwen3.6-27b",
+            total_size_bytes: 55_562_855_904,
+            vision_elements: 460_730_096,
+            tied: false,
+            linear_layers: 48,
+            full_layers: 16,
+            v_heads: 48,
+            kv_heads: 4,
+            expected_active_approx: None,
+            fp32_linear: false,
+        },
+        Case {
+            name: "qwen3.6-35b-a3b",
+            total_size_bytes: 71_903_645_408,
+            vision_elements: 446_571_248,
+            tied: false,
+            linear_layers: 30,
+            full_layers: 10,
+            v_heads: 32,
+            kv_heads: 2,
+            expected_active_approx: Some(3.0e9),
+            fp32_linear: false,
         },
     ];
     for c in cases {
@@ -411,7 +443,11 @@ fn qwen35_matches_checkpoint_bytes() {
         let s = m.summary();
         assert_eq!(m.tied_embeddings, c.tied, "{}", c.name);
         // Every element is BF16 (2 B), plus FP32 A_log (v_heads) and norm (128) on linear layers.
-        let f32_extra_bytes = 2 * c.linear_layers * (c.v_heads + 128);
+        let f32_extra_bytes = if c.fp32_linear {
+            2 * c.linear_layers * (c.v_heads + 128)
+        } else {
+            0
+        };
         let bytes = 2 * (s.total_params + s.mtp_params + c.vision_elements) + f32_extra_bytes;
         assert_eq!(bytes, c.total_size_bytes, "{}", c.name);
         assert_eq!(

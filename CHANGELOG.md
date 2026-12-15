@@ -5,6 +5,7 @@ Notable changes per release. Release notes with examples are on the [releases pa
 ## Unreleased
 
 ### Added
+- **Qwen3.6** (`qwen3.6-27b`, `qwen3.6-35b-a3b`): pinned configs; Qwen3.5's architecture with new weights, matching both checkpoints to the byte (#139).
 - **Dev container** (#121): `.devcontainer/` with Python 3.12, uv, Rust and the CMake/libclang toolchain HiGHS needs, so building from source needs only Docker. CI builds the image and runs the test suite inside it, and publishes `ghcr.io/inferphysics/lamport-dev` from `main` and releases ([CONTRIBUTING](CONTRIBUTING.md#dev-container)).
 - **Tenstorrent p300x2** (TT-QuietBox 2, 4 Blackhole chips) machine file, and a check against tt-inference-server's measured results ([accuracy](docs/accuracy.md#tenstorrent-blackhole-against-measured-results); #124).
 - **`single_batch` corpus points:** a run that sends all its prompts at once is predicted with no prompts arriving during decode, and with its prompts queued for prefill (#124).

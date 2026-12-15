@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" role="img" aria-label="Lamport: decide where every byte of an LLM lives, then measure whether you were right">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0f1a08"/>
+      <stop offset="0.55" stop-color="#1c3009"/>
+      <stop offset="1" stop-color="#3F6B12"/>
+    </linearGradient>
+    <linearGradient id="bar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.10"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.04"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="320" rx="20" fill="url(#bg)"/>
+  <g fill="none" stroke="#ffffff" stroke-opacity="0.05">
+    <path d="M0 80H1200M0 160H1200M0 240H1200"/>
+    <path d="M150 0V320M300 0V320M450 0V320M600 0V320M750 0V320M900 0V320M1050 0V320"/>
+  </g>
+
+  <text x="64" y="138" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="76" font-weight="800" fill="#ffffff" letter-spacing="-2">Lamport</text>
+  <text x="66" y="186" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="24" fill="#e6efd9">Decide where every byte of an LLM lives,</text>
+  <text x="66" y="218" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="24" fill="#e6efd9">then measure whether you were right.</text>
+  <text x="66" y="266" font-family="JetBrains Mono, Consolas, Menlo, monospace" font-size="16" fill="#a9c98a">deployment planner · pre-silicon sizer · vLLM / SGLang launch</text>
+
+  <!-- Memory tiers: what Lamport places -->
+  <g font-family="JetBrains Mono, Consolas, Menlo, monospace" font-size="14">
+    <g transform="translate(720 64)">
+      <rect width="420" height="52" rx="10" fill="url(#bar)" stroke="#ffffff" stroke-opacity="0.18"/>
+      <text x="16" y="31" fill="#cfe3b8">SRAM</text>
+      <rect x="110" y="14" width="120" height="24" rx="5" fill="#8fc24f"/>
+      <text x="170" y="31" fill="#10200a" text-anchor="middle">weights</text>
+      <rect x="240" y="14" width="70" height="24" rx="5" fill="#c9e3a6"/>
+      <text x="275" y="31" fill="#10200a" text-anchor="middle">KV</text>
+    </g>
+    <g transform="translate(720 132)">
+      <rect width="420" height="52" rx="10" fill="url(#bar)" stroke="#ffffff" stroke-opacity="0.18"/>
+      <text x="16" y="31" fill="#cfe3b8">HBM</text>
+      <rect x="110" y="14" width="170" height="24" rx="5" fill="#8fc24f"/>
+      <text x="195" y="31" fill="#10200a" text-anchor="middle">experts</text>
+      <rect x="290" y="14" width="110" height="24" rx="5" fill="#c9e3a6"/>
+      <text x="345" y="31" fill="#10200a" text-anchor="middle">KV cache</text>
+    </g>
+    <g transform="translate(720 200)">
+      <rect width="420" height="52" rx="10" fill="url(#bar)" stroke="#ffffff" stroke-opacity="0.18"/>
+      <text x="16" y="31" fill="#cfe3b8">Host</text>
+      <rect x="110" y="14" width="90" height="24" rx="5" fill="none" stroke="#c9e3a6" stroke-dasharray="4 3"/>
+      <text x="155" y="31" fill="#c9e3a6" text-anchor="middle">cold</text>
+    </g>
+    <text x="930" y="290" fill="#a9c98a" text-anchor="middle">tp=4 · dp=2 · ep · 4.2 ms/token</text>
+  </g>
+</svg>

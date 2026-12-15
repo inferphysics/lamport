@@ -1,10 +1,10 @@
 # Accuracy statement
 
-What Lamport's numbers can and cannot be trusted for, as of v0.3 (December 2026). The sources are the [headroom report](headroom-report.md), the [cost model](design/cost-model.md) and the test suite.
+What Lamport's numbers can and cannot be trusted for, as of v0.4 (December 2026). The sources are the [headroom report](headroom-report.md), the [cost model](design/cost-model.md) and the test suite.
 
 ## Short version
 
-- **Exact:** the mathematics. Parameter counts, the search and the placement are exact, and an independent reference implementation checks the cost model. The [exact parts](#exact) section has the details.
+- **Exact:** the mathematics. Parameter counts, the search and the placement are exact, and an independent reference implementation checks the cost model. The [exact parts](#exact-parts) section has the details.
 - **Not yet calibrated by default:** absolute speed. Uncalibrated, predicted times are 39–60% too optimistic against 1,116 published GPU measurements. Use uncalibrated predictions to **compare options on one machine**, not as promises of absolute speed.
 - **Public calibrations** (`calibrations/public/`, [design](design/public-calibration.md)) fit three machine parameters to published vLLM results. Held out by benchmark run, median error is 5–15% on five of six GPUs (29% on MI325X). On a model absent from the fit, it is 8–9% on H100 and H200, and 20–37% on B200 and AMD. Against NVIDIA's and AMD's own published numbers, never fitted, it is 5–17%, down from 36–55%.
 - **Holds up for ranking:** the experiments' main findings survive the error sources measured so far, and differences within 10% are reported as ties, not wins.

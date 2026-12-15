@@ -126,6 +126,29 @@ def test_mean_includes_prefill_median_does_not() -> None:
     )
 
 
+def test_single_batch_decodes_without_arrivals_and_queues_its_prefills() -> None:
+    base = machine.load(ROOT / "machines" / f"{H100}.yaml").data
+    sp = public.space(base, ("t0",))
+    pr = public.Predictor(ROOT, base, sp)
+    x = np.array([0.01])
+    p = _point(0, concurrency=32, isl=2048, osl=128)
+    single = replace(p, single_batch=True)
+    assert pr.predict(single, x) == pytest.approx(
+        pr.predict(replace(p, statistic="median"), x), rel=1e-12
+    )
+    assert pr.predict(p, x) > pr.predict(single, x)
+    ttft = replace(single, metric="ttft")
+    one = pr.predict(replace(ttft, concurrency=1), x) - 0.01
+    assert pr.predict(ttft, x) == pytest.approx(33 / 2 * one + 0.01, rel=1e-12)
+
+
+def test_corpus_reads_single_batch(tmp_path: Path) -> None:
+    (p,) = public.load_corpus(_corpus(tmp_path, single_batch=True))
+    assert p.single_batch
+    (q,) = public.load_corpus(_corpus(tmp_path))
+    assert not q.single_batch
+
+
 def _corpus(tmp_path: Path, **override: object) -> Path:
     d = {
         "id": "a", "engine": "vllm", "model": "llama-3.1-8b", "machine": H100, "tp": 1,

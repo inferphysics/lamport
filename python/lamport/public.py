@@ -111,6 +111,9 @@ class Point:
     kv_format: str = "bf16"
     expert_format: str | None = None
     engine_version: str = ""
+    # All requests start together and none follows (a benchmark whose prompt count is at most
+    # its concurrency): no prompt arrives while the batch decodes.
+    single_batch: bool = False
     notes: str = ""
 
 
@@ -123,7 +126,7 @@ def _req(d: Mapping[str, Any], key: str, where: str) -> Any:
 _POINT_KEYS = {
     "id", "source", "engine", "engine_version", "model", "machine", "tp", "pp", "dp",
     "expert_parallel", "weight_format", "kv_format", "expert_format", "metric", "statistic",
-    "value", "unit", "concurrency", "isl", "osl", "notes",
+    "value", "unit", "concurrency", "isl", "osl", "single_batch", "notes",
 }  # fmt: skip
 _UNITS = {"ms": 1e-3, "s": 1.0, "tok/s": 1.0}
 
@@ -177,7 +180,7 @@ def load_corpus(path: str | Path) -> list[Point]:
             metric=metric,  # type: ignore[arg-type]
             statistic=statistic, value=value, concurrency=int(_req(d, "concurrency", where)),
             isl=int(_req(d, "isl", where)), osl=int(_req(d, "osl", where)),
-            notes=str(d.get("notes", "")),
+            single_batch=bool(d.get("single_batch", False)), notes=str(d.get("notes", "")),
         )  # fmt: skip
         if min(p.tp, p.pp, p.dp, p.concurrency, p.isl, p.osl) < 1:
             raise ValueError(f"{where}: tp, dp, concurrency, isl and osl must be >= 1")
@@ -311,6 +314,14 @@ class Predictor:
             return float(r["cycle"])
 
         c = p.concurrency
+        if p.metric == "ttft" and p.single_batch:
+            # All C prompts queue at once and prefill in order, in chunks of the engine's budget:
+            # request k waits for k prompts, so the mean wait is (C + 1) / 2 prompts.
+            one = sum(
+                step([], min(PREFILL_CHUNK, p.isl - start), start)
+                for start in range(0, p.isl, PREFILL_CHUNK)
+            )
+            return (c + 1) / 2 * one + _values(self.sp, x).get("t0", 0.0)
         if p.metric == "ttft":
             # The prompt, in chunks of the engine's budget, alongside the other C - 1 requests
             # decoding; plus the per-request serving overhead (HTTP, tokenisation, scheduling,
@@ -327,7 +338,7 @@ class Predictor:
             # whole prompt or is pure decode (not every step a sliver of prefill: for MoE that
             # would touch every expert on every step).
             r = (c - 1) / p.osl
-            mixed = p.statistic == "mean" or p.metric == "throughput"
+            mixed = (p.statistic == "mean" or p.metric == "throughput") and not p.single_batch
             if not mixed or r == 0:
                 t = decode
             elif r <= 1:

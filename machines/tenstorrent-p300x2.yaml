@@ -1,0 +1,51 @@
+# Tenstorrent TT-QuietBox 2: 2 x p300c cards, 4 Blackhole chips in all (two per card), joined by
+# Ethernet within and between cards. Built from public documentation
+# (docs.tenstorrent.com/systems/quietbox/quietbox-bh-2/specifications.html, read 2026-12-15, #124).
+# Collectives use the measured Blackhole line fit, as for P150x4; the chip-to-chip layout the
+# software uses on p300x2 is not stated, so the topology is an assumption. Checked against
+# tt-inference-server's measured results in experiments/tenstorrent/published_check.py.
+schema: machine-v1
+name: tenstorrent-p300x2
+description: "TT-QuietBox 2: 2x Tenstorrent p300c (4 Blackhole chips), Ethernet between chips"
+cost_kind: layerwise
+device_count: 4
+device:
+  paths:
+    - id: sram
+      read_bytes_per_s: 90.6TB/s
+      latency_ns: 10
+      source: {ref: "Derived: Galaxy page 2.9 PB/s SRAM bandwidth for 32 chips (tenstorrent.com/hardware/galaxy, search summary only; no per-chip figure in the docs); latency assumed", confidence: vendor_claim}
+    - id: gddr
+      read_bytes_per_s: 512GB/s
+      latency_ns: 600
+      source: {ref: "p300c: 512 GB/s per Blackhole ASIC, 8 channels x 32 bits at 16 Gb/s (QuietBox 2 specifications); latency assumed", confidence: vendor_doc}
+  tiers:
+    - name: sram
+      kind: sram
+      path: sram
+      capacity_bytes: 180MB
+      kv_formats: [bf16, fp8]
+      uses: [weights, kv, scratch]
+      source: {ref: "p300c: 360 MB per card, 1.5 MB per Tensix core, 120 cores per chip = 180 MB per chip (QuietBox 2 specifications)", confidence: vendor_doc}
+    - name: gddr
+      kind: gddr
+      path: gddr
+      capacity_bytes: 32GB
+      kv_formats: [bf16, fp8]
+      uses: [weights, kv, scratch]
+      source: {ref: "p300c: 64 GB GDDR6 per card, 32 GB per chip (QuietBox 2 specifications)", confidence: vendor_doc}
+  compute:
+    peak_flops_per_s: {mxint8: 664e12}
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+    source: {ref: "Assumed equal to p150's 664 TFLOPS BLOCKFP8 per chip (docs.tenstorrent.com/aibs/blackhole/): same 120 Tensix cores at 1.35 GHz per chip; p300c's own peak is not published. Efficiencies are defaults until calibrated", confidence: assumed}
+topology:
+  - level: card
+    devices: 4
+    bytes_per_s: 58GB/s
+    hop_ns: 2600
+    source: {ref: "Measured line all_reduce fit on Blackhole LoudBox, 3.1 us + 4.1 us x (N-1) + 2(N-1)/N x bytes / 58 GB/s (tt-metal tech_reports/CCLs/CCL_bandwidth.md and results/SUMMARY_blackhole_loudbox_bfloat16_8192.md at 40428ff). Lamport's ring model 2(N-1) x hop + 2(N-1)/N x bytes / bw matches it with bw 58 GB/s and hop 2.6 us at N=4. Line rate is 50 GB/s per link per direction", confidence: measured}
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+vendor_rules:
+  - {rule: "tensor parallel across the cards of a mesh (TT-Metalium / tt-inference-server deployments)", source: "Tenstorrent documentation; not verified per model"}

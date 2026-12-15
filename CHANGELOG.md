@@ -6,6 +6,11 @@ Notable changes per release. Release notes with examples are on the [releases pa
 
 ### Added
 - **Dev container** (#121): `.devcontainer/` with Python 3.12, uv, Rust and the CMake/libclang toolchain HiGHS needs, so building from source needs only Docker. CI builds the image and runs the test suite inside it, and publishes `ghcr.io/inferphysics/lamport-dev` from `main` and releases ([CONTRIBUTING](CONTRIBUTING.md#dev-container)).
+- **Tenstorrent p300x2** (TT-QuietBox 2, 4 Blackhole chips) machine file, and a check against tt-inference-server's measured results ([accuracy](docs/accuracy.md#tenstorrent-blackhole-against-measured-results); #124).
+- **`single_batch` corpus points:** a run that sends all its prompts at once is predicted with no prompts arriving during decode, and with its prompts queued for prefill (#124).
+
+### Fixed
+- **Tenstorrent p150x4 figures** (#124), corrected by Tenstorrent: Ethernet is 50 GB/s per link per direction (the file had summed the ports to 400 GB/s), collectives use tt-metal's measured line all-reduce fit (58 GB/s, about 2.6 µs per step), p150a SRAM is 210 MB, and P150x4 runs as a (1, 4) line.
 
 ## 0.4.0 (2026-12-15)
 

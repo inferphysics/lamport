@@ -1,5 +1,6 @@
-# FuriosaAI RNGD server: 8 RNGD cards (one chip per card) under PCIe Gen5 switches with direct
-# peer-to-peer; no dedicated chip-to-chip links. Built from public documentation (FuriosaAI
+# FuriosaAI RNGD server: 8 RNGD cards (one chip per card) under two PCIe Gen5 switches (four cards
+# each) with direct peer-to-peer; no dedicated chip-to-chip links. Link figures within a switch
+# from FuriosaAI's forum reply (2026-12-15). Built from public documentation (FuriosaAI
 # developer docs, rngd-server page, Hot Chips 2024 slides; read 2026-12-11). Not checked against
 # hardware: calibrate before use.
 schema: machine-v1
@@ -36,14 +37,22 @@ device:
     peak_flops_per_s: {bf16: 256e12, fp8: 512e12, int8: 512e12, int4: 1024e12}
     efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
     source: {ref: "BF16 256 TFLOPS, FP8 512 TFLOPS, INT8 512 TOPS, INT4 1024 TOPS per chip (developer.furiosa.ai; Hot Chips 2024). Server: 4096 TFLOPS FP8 for 8 cards, so dense. Efficiencies are defaults until calibrated", confidence: vendor_doc}
-topology:
-  - level: server
-    devices: 8
-    bytes_per_s: 50GB/s
+topology:                       # innermost first
+  - level: switch
+    devices: 4
+    bytes_per_s: 54GB/s
     hop_ns: 2000
-    source: {ref: "PCIe Gen5 x16 peer-to-peer through switches (Hot Chips 2024): 63 GB/s per direction theoretical, ~50 GB/s achieved assumed; switch layout and latency not published, assumed", confidence: assumed}
+    source: {ref: "NXT RNGD Server: 8 cards under two PCIe Gen5 switches, four per switch; P2P under one switch ~50 GiB/s (~54 GB/s) per direction with ACS disabled, ~31 GiB/s with ACS enabled (furiosa-hal-bench; FuriosaAI, forums.furiosa.ai/t/551, 2026-12-15). Hop latency not published, assumed", confidence: vendor_doc}
+  - level: server
+    devices: 2
+    bytes_per_s: 25GB/s
+    hop_ns: 4000
+    shared: true
+    source: {ref: "Between the two switch groups P2P goes through the CPU root complex and is 'noticeably slower' (FuriosaAI, forums.furiosa.ai/t/551); no figure published. 25 GB/s per direction over each switch's shared Gen5 x16 uplink and 4 us per hop assumed until furiosa-hal-bench p2p --dst-npu 4 is measured", confidence: assumed}
 capabilities:
   hal_level: 0
   decode_from_host: false
 vendor_rules:
-  - {rule: "tensor parallel within a server (Furiosa-LLM)", source: "FuriosaAI documentation; not verified per model"}
+  - {rule: "Furiosa-LLM supports tensor, pipeline and data parallelism across cards over PCIe", source: "FuriosaAI Model Parallelism guide; forums.furiosa.ai/t/551"}
+  - {rule: "tensor-parallel degree is counted in PEs (8 per card): Lamport's tp=k across cards is Furiosa TP=8k; TP below one card (1-4 PEs) is not modelled", source: "forums.furiosa.ai/t/551"}
+  - {rule: "tensor parallelism is fixed when the model artifact is compiled (fxb build --tensor-parallel-size); pipeline and data parallelism are set at serving time", source: "forums.furiosa.ai/t/551"}

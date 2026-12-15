@@ -58,6 +58,8 @@ git clone https://github.com/inferphysics/lamport && cd lamport
 uv sync && uv run maturin develop --uv --release
 ```
 
+Or skip the toolchain: the **[dev container](#dev-container)** needs only Docker.
+
 With a wheel installed, drop the `uv run` prefix from the commands below.
 
 **Plan a MoE model on an 8×H100 node for a real traffic mix, and get the launch commands:**
@@ -243,6 +245,23 @@ cargo test --workspace                   # Rust tests
 uv run pytest                            # Python tests, including Rust/reference parity
 uv run lamport check machines/*.yaml     # validate the machine files
 ```
+
+### Dev container
+
+If installing Rust, CMake and libclang is a problem (Windows, locked-down machines), use the dev container: Docker is the only requirement. Every push to `main` and every release publishes a ready-built image, `ghcr.io/inferphysics/lamport-dev` (tags `main`, `sha-<commit>` and the version).
+
+- **VS Code:** install the Dev Containers extension, open the repository and run **Dev Containers: Reopen in Container**.
+- **Any shell:** from the repository root,
+
+```sh
+docker pull ghcr.io/inferphysics/lamport-dev:main
+docker run -it --rm -v "$PWD:/workspaces/lamport" \
+  -v lamport-dev-venv:/home/dev/venv -v lamport-dev-target:/home/dev/target \
+  ghcr.io/inferphysics/lamport-dev:main \
+  bash -c "uv sync --locked && uv run --no-sync maturin develop --uv --release && exec bash"
+```
+
+In PowerShell, write `${PWD}` for `$PWD` and end lines with a backtick instead of `\`. Inside, the commands above work as written, for example `uv run --no-sync pytest -q`. Build output stays in the named volumes, not in your checkout. Details and building the image yourself: [CONTRIBUTING.md](CONTRIBUTING.md#dev-container).
 
 ## License
 

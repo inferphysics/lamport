@@ -42,12 +42,23 @@ def test_full_host() -> None:
     assert report.weakest_confidence == "assumed"
     data = report.machine.data
     assert data["device_count"] == data["topology"][0]["devices"] == 8
-    assert data["device"] == machine.load(TRILLIUM).data["device"]
+    # The TPU itself is unchanged. Only the full VM adds a host path and buffer.
+    chip = data["device"]
+    hbm, host = chip["tiers"]
+    local, pcie = chip["paths"]
+    assert {**chip, "paths": [local], "tiers": [hbm]} == machine.load(TRILLIUM).data["device"]
+    assert host["path"] == pcie["id"] == "pcie"
+    assert host["kind"] == "host" and host["uses"] == ["scratch"]
+    assert not data["capabilities"]["decode_from_host"]
+    rate = 32e9 * 8 * 128 / 130 / 8
+    assert pcie["read_bytes_per_s"] == pytest.approx(rate, rel=1e-12)
+    assert pcie["write_bytes_per_s"] == pytest.approx(rate, rel=1e-12)
+    total = data["vendor_totals"]["tiers"]["host"]["capacity_bytes"]
+    assert total == 8 * host["capacity_bytes"] == 1440 * GIB
     assert data["vendor_totals"]["tiers"]["hbm"]["capacity_bytes"] == 250 * GIB
 
 
-def _decode(model: str, tp: int) -> dict[str, Any]:
-    config = ROOT / "models" / model / "config.json"
+def _resident(tp: int) -> str:
     plan = {
         "tp": tp,
         "weight_format": "bf16",
@@ -56,9 +67,58 @@ def _decode(model: str, tp: int) -> dict[str, Any]:
         "default_placement": {"hbm": 1.0},
         "placement": {"kv": {"hbm": 1.0}},
     }
+    return json.dumps(plan)
+
+
+def _decode(model: str, tp: int) -> dict[str, Any]:
+    config = ROOT / "models" / model / "config.json"
     cm = _core.CostModel(str(config), str(FULL_HOST))
-    result: dict[str, Any] = json.loads(cm.step(json.dumps(plan), '{"contexts": [4096]}'))
+    result: dict[str, Any] = json.loads(cm.step(_resident(tp), '{"contexts": [4096]}'))
     return result
+
+
+@pytest.mark.parametrize("mode", ["engine", "hal"])
+def test_host_cannot_rescue_an_oversized_decode(mode: str) -> None:
+    """Keep the two-session boundary even with 180 GiB of extra scratch."""
+    cm = _core.CostModel(str(ROOT / "models/llama-3.1-8b/config.json"), str(FULL_HOST))
+    plan = _resident(1)
+    small = cm.place(plan, json.dumps({"contexts": [52 * 1024] * 2}), mode)
+    assert small is not None
+    assert json.loads(small)["step"]["capacity_used"].get("host", 0) == 0
+    assert cm.place(plan, json.dumps({"contexts": [54 * 1024] * 2}), mode) is None
+
+
+@pytest.mark.parametrize(
+    ("model", "tp", "mib", "over_budget"),
+    [
+        ("llama-3.1-8b", 4, 128, True),
+        ("llama-3.1-8b", 8, 64, False),
+        ("qwen3-30b-a3b", 4, 96, True),
+        ("qwen3-30b-a3b", 8, 96, True),
+    ],
+)
+def test_serial_restore_window(model: str, tp: int, mib: int, over_budget: bool) -> None:
+    """Qwen's four KV heads replicate at TP8. Llama's eight still shard."""
+    cm = _core.CostModel(str(ROOT / "models" / model / "config.json"), str(FULL_HOST))
+    plan = _resident(tp)
+    state = '{"contexts":[4096]}'
+    full = json.loads(cm.step(plan, state))
+    empty = json.loads(cm.step(plan, '{"contexts":[0]}'))
+    assert full["feasible"] and empty["feasible"]
+    size = full["capacity_used"]["hbm"] - empty["capacity_used"]["hbm"]
+    # Full rank-local copies, before padding or metadata.
+    assert size == mib * 1024**2
+    if model == "qwen3-30b-a3b":
+        # 2,048 prefixes per rank would consume the entire physical host,
+        # exceeding the memory exposed to this VM even before OS reservations.
+        vm = machine.load(FULL_HOST).data["vendor_totals"]["tiers"]["host"]
+        assert vm["capacity_bytes"] // (8 * size) == 1920
+        assert 8 * 2048 * size == 1536 * GIB
+    data = json.loads(cm.analyse(plan, state, tpot_target_s=full["tpot"] + 0.003))
+    (bound,) = data["streaming"]
+    assert bound["path"] == "pcie"
+    assert bound["serial_bytes"] == pytest.approx(32e9 * 128 / 130 * 0.003)
+    assert (size > bound["serial_bytes"]) is over_budget
 
 
 def test_large_model_needs_the_full_slice() -> None:

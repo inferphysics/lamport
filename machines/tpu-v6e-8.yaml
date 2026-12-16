@@ -20,6 +20,18 @@
 # port on interior ranks. Never use all four ports for a 2x4 corner.
 # Assume 1 us per hop, as in the book's v5e example. No v6e latency
 # measurement is implied. See experiments/trillium/check.py for TPOT.
+#
+# Host staging ceiling for the single-VM allocation only. Each TPU has a
+# Gen5 x8 port. Per direction, 32 GT/s x 8 x (128/130) / 8 gives the coded
+# byte rate, before packet overhead. Intel doc 863931, Fig. 12 (Gen5 x8):
+# https://cdrdv2-public.intel.com/863931/863931_Platform%20Evaluation%20Guide%20for%20Multi-ARC%20Solution_Rev1p0.pdf#page=20
+# Google's chip page lists 1536 GiB on the physical host. Compute Engine
+# exposes 1440 GiB to this VM. With equal staging on all eight chips the
+# ceiling is 180 GiB each, before OS, allocator and runtime use.
+# Neither a pinned pool size nor a sustained rate is known. Two NUMA nodes,
+# shared host reads, DMA startup and protocol overhead can only tighten
+# these bounds. See experiments/trillium/restore.py for a serial copy test.
+# Host buffers are scratch only. Active KV and weights must still fit HBM.
 schema: machine-v1
 name: tpu-v6e-8
 description: "Google Cloud TPU v6e-8 (Trillium), single-host 2x4 slice, approximate ICI mesh"
@@ -29,8 +41,9 @@ vendor_totals:
   per: machine
   tiers:
     hbm: {capacity_bytes: 250GiB}
+    host: {capacity_bytes: 1440GiB}
   source:
-    ref: "Usable total derived from the Compute Engine ct6e-standard-8t row (256 GiB physical) minus 8 x (32 - 31.25) GiB per the Cloud TPU v6e reservation note."
+    ref: "Compute Engine ct6e-standard-8t instance memory (1440 GiB) and HBM (256 GiB physical) minus 8 x (32 - 31.25) GiB of HBM per the Cloud TPU v6e reservation note."
     confidence: vendor_doc
 device:
   paths:
@@ -38,6 +51,13 @@ device:
       read_bytes_per_s: 1638GB/s
       source:
         ref: "Google Cloud TPU v6e, chip specifications, HBM bandwidth per chip (decimal GB/s). Streaming roofline only."
+        confidence: vendor_doc
+    - id: pcie
+      read_bytes_per_s: 31507692307.69231
+      write_bytes_per_s: 31507692307.69231
+      duplex: full
+      source:
+        ref: "Cloud TPU v6e, Host interface (PCIe Gen5 x8 per chip). Intel 863931 Fig. 12 for encoding and line rate. One-way streaming ceiling only."
         confidence: vendor_doc
   tiers:
     - name: hbm
@@ -48,6 +68,14 @@ device:
       uses: [weights, kv, scratch]
       source:
         ref: "Google Cloud TPU v6e, note after the specifications table. User-allocatable HBM per chip after system and libtpu reservations."
+        confidence: vendor_doc
+    - name: host
+      kind: host
+      path: pcie
+      capacity_bytes: 180GiB
+      uses: [scratch]
+      source:
+        ref: "Compute Engine ct6e-standard-8t, 1440 GiB instance memory / 8 TPUs. Equal-share upper bound for staging across the full VM, before reserves."
         confidence: vendor_doc
   compute:
     peak_flops_per_s:

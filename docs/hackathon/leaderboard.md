@@ -48,6 +48,8 @@ On every merged hackathon pull request, a maintainer:
 
 1. re-runs the challenge's scorer on `main` after the merge (`python experiments/hackathon/score.py ...`, or the challenge's own check for 6, 7 and 9);
 2. adds or updates the row above with the re-run score, not the one in the pull request;
-3. mirrors the table on [zenedgex.in/lamport/hackathon](https://zenedgex.in/lamport/hackathon/#leaderboard) and posts the update in [Discussions](https://github.com/inferphysics/lamport/discussions/50), tagging the contributor.
+3. posts the update in [Discussions](https://github.com/inferphysics/lamport/discussions/50), tagging the contributor.
+
+This page is the only leaderboard. The [docs site](https://zenedgex.in/lamport/docs/hackathon/leaderboard/) publishes it, and the [hackathon page](https://zenedgex.in/lamport/hackathon/) links here.
 
 Ties go to the earlier merged pull request.

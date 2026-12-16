@@ -11,6 +11,7 @@ Notable changes per release. Release notes with examples are on the [releases pa
 - **Tenstorrent p300x2** (TT-QuietBox 2, 4 Blackhole chips) machine file, and a check against tt-inference-server's measured results ([accuracy](docs/accuracy.md#tenstorrent-blackhole-against-measured-results); #124).
 - **`lamport calibrate import --from tt-inference-server`** (#125): the `measured` entries in Tenstorrent's tt-inference-server `model_performance_reference.json` become a public-calibration corpus. Each run's layout comes from `release_model_spec.json` (`--spec`), and theoretical targets are never read ([design](docs/design/public-calibration.md#importing-tt-inference-server-results)).
 - **`single_batch` corpus points:** a run that sends all its prompts at once is predicted with no prompts arriving during decode, and with its prompts queued for prefill (#124).
+- **Tenstorrent per-model check** (`experiments/tenstorrent/per_model.py`; #142): every measured p300x2 result for a model Lamport ships, 22 points. Dense decode fits BF16 weights; MoE decode is 3–6× slower than predicted, so MoE points stay out of any Tenstorrent calibration ([accuracy](docs/accuracy.md#every-measured-model)).
 
 ### Fixed
 - **Tenstorrent p150x4 figures** (#124), corrected by Tenstorrent: Ethernet is 50 GB/s per link per direction (the file had summed the ports to 400 GB/s), collectives use tt-metal's measured line all-reduce fit (58 GB/s, about 2.6 µs per step), p150a SRAM is 210 MB, and P150x4 runs as a (1, 4) line.

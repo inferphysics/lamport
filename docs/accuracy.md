@@ -159,6 +159,25 @@ tt-inference-server publishes measured results beside its theoretical targets ([
 
 If the weights are BF16, decode is within 1–16%. If they are BLOCKFP8, Lamport is about 1.6× optimistic at one user. Prefill is 2.6–4.6× optimistic either way. Tenstorrent publishes only a BLOCKFP8 compute peak, so Lamport prices BF16 matmuls at that peak, and its serving overhead (`t0`) is zero until calibrated. One model on one machine is not an accuracy figure. `lamport calibrate import --from tt-inference-server` turns these results into a corpus to fit ([design](design/public-calibration.md#importing-tt-inference-server-results)). With only these 4 points, from one source, a fit has no held-out runs, so none ships yet.
 
+### Every measured model
+
+The same file, at a later commit, has measured p300x2 results for five more models Lamport ships: Gemma 4 and Qwen3.6, 22 points in all. `python experiments/tenstorrent/per_model.py model_performance_reference.json` predicts them all, uncalibrated, from the pinned file ([fb0c4be](https://github.com/tenstorrent/tt-inference-server/blob/fb0c4bef3c2a36a5c59a30797973ba02c20c4e56/reference_config/benchmarking/benchmark_targets/model_performance_reference.json)). Each cell is the median of predicted ÷ measured, so 1.00 is exact and below 1 is optimistic.
+
+| Model | Type | Points | TPOT, BF16 weights | TPOT, BLOCKFP8 | TTFT, BF16 weights |
+|---|---|---|---|---|---|
+| Llama-3.1-8B-Instruct | dense | 4 | 1.06 | 0.61 | 0.35 |
+| gemma-4-31B-it | dense | 5 | 1.08 | 0.59 | 0.23 |
+| Qwen3.6-27B | dense | 1 | 1.34 | 0.73 | 0.18 |
+| gemma-4-12B-it | dense | 6 | 0.77 | 0.44 | 0.26 |
+| gemma-4-26B-A4B-it | MoE | 5 | 0.35 | 0.22 | 0.10 |
+| Qwen3.6-35B-A3B | MoE | 1 | 0.17 | 0.11 | 0.17 |
+
+- **Dense decode fits BF16 weights.** Three of the four dense models are within 8% at BF16; with BLOCKFP8 they would be 1.4–2.3× faster than measured. Lamport assumes BF16 for these runs until Tenstorrent says otherwise.
+- **MoE decode is 3–6× slower than Lamport predicts.** Lamport reads only the routed experts' weights each step. At batch 1, Qwen3.6-35B-A3B measures 23 ms per token, against about 3 ms for the routed experts and about 35 ms for every expert. Why isn't known yet: we've asked Tenstorrent in [discussion #424](https://github.com/tenstorrent/vllm-tt-plugin/discussions/424#discussioncomment-20440136).
+- **TTFT is 3–10× optimistic** for every model, for the reasons above: BF16 prefill priced at the BLOCKFP8 peak, and no serving overhead.
+
+Until the MoE path is understood, MoE points are kept out of any Tenstorrent calibration: a fit would absorb the gap into the bandwidth and overhead it shares with dense models. Fitting bandwidth, hop latency and overhead to the TPOT points at BF16 doesn't help yet, even in-sample. All 22 points give a median error of 27.6%, against 22.5% uncalibrated. The 16 dense points give 15.5%, against 14.7%. So no Tenstorrent calibration ships yet.
+
 ## What we do and don't claim
 
 | We claim | We don't claim |

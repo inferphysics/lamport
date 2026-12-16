@@ -1,4 +1,4 @@
-"""Validation, vendor-totals, staging-tier, and wide-EP checks for ``machines/gb200-nvl72.yaml``.
+"""Validation, vendor-totals, Grace LPDDR5X offload, and wide-EP checks for ``gb200-nvl72.yaml``.
 
 Primary sources:
 - https://www.nvidia.com/en-us/data-center/gb200-nvl72/
@@ -6,17 +6,19 @@ Primary sources:
 - https://docs.nvidia.com/networking/display/bf3dpu/specifications
 - https://arxiv.org/abs/2607.16100 (Shen et al., July 2026)
 
-See ``experiments/gb200/check.py`` for uncalibrated decode TPOT checks against published
-SemiAnalysis InferenceMAX GB200 NVL72 disaggregated decode runs.
+See ``experiments/gb200/check.py`` for uncalibrated decode TPOT checks fetched at run time from
+published SemiAnalysis InferenceMAX GB200 NVL72 disaggregated decode runs.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
-from lamport import _core, machine
+from lamport import _core, machine, planner
 
 ROOT = Path(__file__).resolve().parents[2]
 GB200 = ROOT / "machines" / "gb200-nvl72.yaml"
@@ -42,7 +44,7 @@ def test_gb200_nvl72_validates_and_matches_published_totals() -> None:
     # Per-device paths and tiers (fastest first).
     paths = {p["id"]: p for p in data["device"]["paths"]}
     tiers = {t["name"]: t for t in data["device"]["tiers"]}
-    assert [t["name"] for t in data["device"]["tiers"]] == ["hbm", "host", "nvme"]
+    assert [t["name"] for t in data["device"]["tiers"]] == ["hbm", "lpddr5x", "nvme"]
     assert paths["hbm"]["read_bytes_per_s"] == pytest.approx(8e12)
     assert paths["nvlink_c2c"]["read_bytes_per_s"] == pytest.approx(450e9)
     assert paths["nvlink_c2c"]["write_bytes_per_s"] == pytest.approx(450e9)
@@ -52,11 +54,14 @@ def test_gb200_nvl72_validates_and_matches_published_totals() -> None:
     assert paths["pcie_storage"]["via"] == ["bluefield3_pcie"]
 
     assert tiers["hbm"]["capacity_bytes"] == pytest.approx(186e9)
-    assert tiers["host"]["capacity_bytes"] == pytest.approx(240e9)
-    assert tiers["host"]["uses"] == ["scratch"]
+    assert tiers["lpddr5x"]["kind"] == "lpddr"
+    assert tiers["lpddr5x"]["path"] == "nvlink_c2c"
+    assert tiers["lpddr5x"]["capacity_bytes"] == pytest.approx(240e9)
+    assert tiers["lpddr5x"]["uses"] == ["weights", "kv"]
+    assert tiers["lpddr5x"]["kv_formats"] == ["bf16", "fp16", "fp8"]
     assert tiers["nvme"]["capacity_bytes"] == pytest.approx(3.84e12)
     assert tiers["nvme"]["uses"] == ["scratch"]
-    assert not data["capabilities"]["decode_from_host"]
+    assert data["capabilities"]["decode_from_host"] is True
 
     # Shared nodes reflect the 2-GPU-per-Superchip sharing ratio.
     nodes = {n["id"]: n for n in data["shared_nodes"]}
@@ -74,8 +79,8 @@ def test_gb200_nvl72_validates_and_matches_published_totals() -> None:
 
 
 @pytest.mark.parametrize("mode", ["engine", "hal"])
-def test_scratch_tiers_do_not_rescue_oversized_hbm_decode(mode: str) -> None:
-    """Host LPDDR5X and local NVMe are scratch-only and cannot hold active weights or KV."""
+def test_grace_lpddr5x_offload_and_nvme_scratch_boundary(mode: str) -> None:
+    """Grace LPDDR5X accepts weight/KV offload over coherent NVLink-C2C; NVMe stays scratch-only."""
     cm = _core.CostModel(str(ROOT / "models/llama-3.1-70b/config.json"), str(GB200))
     plan = json.dumps(
         {
@@ -89,13 +94,38 @@ def test_scratch_tiers_do_not_rescue_oversized_hbm_decode(mode: str) -> None:
             "placement": {"kv": {"hbm": 1.0}},
         }
     )
-    # 70B BF16 (~141 GB) + 256k tokens KV (~86 GB) exceeds 186 GB HBM3e.
-    assert cm.place(plan, json.dumps({"contexts": [256 * 1024]}), mode) is None
-    fits = cm.place(plan, json.dumps({"contexts": [4096]}), mode)
-    assert fits is not None
-    used = json.loads(fits)["step"]["capacity_used"]
-    assert used.get("host", 0) == 0
+    # 70B BF16 (~141 GB) + 256k tokens KV (~86 GB) exceeds 186 GB HBM3e, so Lamport spills
+    # cleanly onto coherent Grace LPDDR5X (240 GB/GPU) while leaving scratch-only NVMe unused.
+    offloaded = cm.place(plan, json.dumps({"contexts": [256 * 1024]}), mode)
+    assert offloaded is not None
+    used = json.loads(offloaded)["step"]["capacity_used"]
+    assert used.get("lpddr5x", 0) > 0
     assert used.get("nvme", 0) == 0
+
+    # Exceeding HBM3e + Grace LPDDR5X (186 GB + 240 GB) remains infeasible; NVMe cannot rescue it.
+    assert cm.place(plan, json.dumps({"contexts": [1_200_000]}), mode) is None
+
+
+def test_planner_offloads_to_grace_lpddr5x_over_nvlink_c2c() -> None:
+    """End-to-end planner uses Grace LPDDR5X over NVLink-C2C when weights exceed single-GPU HBM."""
+    result = planner.plan(
+        ROOT / "models" / "llama-3.1-70b",
+        GB200,
+        concurrency=1,
+        context=4096,
+        devices=1,
+    )
+    assert result is not None
+    ir = result["ir"]
+    assert ir["prediction"]["feasible"]
+    # Parallel HBM + NVLink-C2C reads place a share of weights on lpddr5x.
+    shares = [
+        tiers.get("lpddr5x", 0.0)
+        for stage in ir["placement"]
+        for cls, tiers in stage["classes"].items()
+        if cls != "kv"
+    ]
+    assert max(shares) > 0
 
 
 def test_wide_ep_deepseek_and_streaming_bounds() -> None:
@@ -123,3 +153,30 @@ def test_wide_ep_deepseek_and_streaming_bounds() -> None:
     analysis = json.loads(cm.analyse(plan, state, tpot_target_s=step["tpot"] + 0.005))
     paths = {entry["path"] for entry in analysis["streaming"]}
     assert {"nvlink_c2c", "pcie_storage"} <= paths
+
+
+def test_check_script_evaluates_fetched_record_without_embedded_data() -> None:
+    """``experiments/gb200/check.py`` fetches by record ID and parses API-shaped records."""
+    path = ROOT / "experiments" / "gb200" / "check.py"
+    spec = importlib.util.spec_from_file_location("gb200_check", path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    synthetic: dict[str, Any] = {
+        "id": "0",
+        "hardware": "gb200",
+        "precision": "fp8",
+        "decode_tp": 8,
+        "decode_ep": 1,
+        "num_decode_gpu": 8,
+        "decode_dp_attention": False,
+        "isl": 1024,
+        "osl": 1024,
+        "conc": 4,
+        "run_url": "https://example.invalid/run/0",
+        "metrics": {"mean_tpot": 0.010},
+    }
+    label, pred_ms, obs_ms, url = mod.evaluate_record("deepseek-v3", synthetic)
+    assert "TP8" in label and pred_ms > 0.0 and obs_ms == pytest.approx(10.0)
+    assert url == "https://example.invalid/run/0"

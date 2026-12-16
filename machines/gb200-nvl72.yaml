@@ -37,23 +37,24 @@
 #   directly measure one-way inter-GPU remote-store latency L_remote_store = 0.792 us (792 ns)
 #   on a GB200 NVL72 system (giving a Speed-of-Light AllReduce floor of 1.404 us with
 #   L_L2_RTT = 0.306 us).
-# - Coherent host memory & local NVMe staging: Each GB200 Superchip pairs 2 Blackwell GPUs with
-#   1 Grace CPU over 900 GB/s bidirectional (450 GB/s per direction) NVLink-C2C. NVIDIA's
-#   GB200 NVL72 table lists up to 480 GB LPDDR5X per Grace CPU (240 GB equal-share upper bound
-#   per GPU; 36 x 480 GB = 17,280 GB, rounded to 17 TB in the rack column) and 14 TB/s aggregate
-#   LPDDR5X bandwidth across the 36 Grace CPUs (388.89 GB/s per Grace CPU, vs up to 512 GB/s in
-#   the single-Superchip column). Each 4-GPU compute tray also integrates 2 BlueField-3 DPUs
-#   (1 per Grace CPU; PCIe Gen5 x16 = 32 GT/s x 16 x (128/130) / 8 = 63.015 GB/s coded line
-#   rate per direction) fronting 4 x 3.84 TB E1.S NVMe SSDs in RAID0 (3.84 TB equal-share
-#   upper bound per GPU; 276.48 TB per rack). Both host and nvme tiers are scratch/staging only
-#   (decode_from_host: false); active weights and KV cache remain resident in HBM3e.
+# - Coherent Grace LPDDR5X & local NVMe: Each GB200 Superchip pairs 2 Blackwell GPUs with
+#   1 Grace CPU over 900 GB/s bidirectional (450 GB/s per direction) coherent NVLink-C2C.
+#   As in machines/gh200.yaml, Grace LPDDR5X is directly GPU-addressable over coherent C2C and
+#   is modelled as an lpddr placement tier usable for weights and KV (decode_from_host: true).
+#   NVIDIA's GB200 NVL72 table lists up to 480 GB LPDDR5X per Grace CPU (240 GB equal-share
+#   upper bound per GPU; 36 x 480 GB = 17,280 GB, rounded to 17 TB in the rack column) and
+#   14 TB/s aggregate LPDDR5X bandwidth across the 36 Grace CPUs (388.89 GB/s per Grace CPU,
+#   vs up to 512 GB/s in the single-Superchip column). Each 4-GPU compute tray also integrates
+#   2 BlueField-3 DPUs (1 per Grace CPU; PCIe Gen5 x16 = 32 GT/s x 16 x (128/130) / 8 =
+#   63.015 GB/s coded line rate per direction) fronting 4 x 3.84 TB E1.S NVMe SSDs in RAID0
+#   (3.84 TB equal-share upper bound per GPU; 276.48 TB per rack), kept as scratch/staging only.
 # - Shared nodes: grace_lpddr5x and bluefield3_pcie are each shared by the 2 GPUs of a GB200
 #   Superchip (devices: [0, 1]), so Lamport's symmetric node_sharers applies the exact 2-GPU
 #   sharing cap for every plan spanning 2..72 GPUs without duplicating 36 identical entries.
 # - Streaming roofline: hbm, nvlink_c2c, and pcie_storage omit latency_ns (streaming roofline
 #   ceilings only), matching tpu-v6e-8.yaml and groqrack-64.yaml.
 # - Not calibrated on hardware: see experiments/gb200/check.py for uncalibrated TPOT checks
-#   against published SemiAnalysis InferenceMAX GB200 NVL72 disaggregated decode benchmarks.
+#   fetched at run time from SemiAnalysis InferenceMAX GB200 NVL72 disaggregated decode runs.
 schema: machine-v1
 name: gb200-nvl72
 description: "NVIDIA DGX GB200 NVL72 (72x Blackwell B200 GPUs and 36x Grace CPUs across 18 compute trays), single 72-GPU NVLink 5 domain"
@@ -63,7 +64,7 @@ vendor_totals:
   per: machine
   tiers:
     hbm: {capacity_bytes: 13.4TB, read_bytes_per_s: 576TB/s}
-    host: {capacity_bytes: 17280GB}
+    lpddr5x: {capacity_bytes: 17280GB}
     nvme: {capacity_bytes: 276.48TB}
   peak_flops_per_s:
     fp4: 720e15
@@ -109,13 +110,14 @@ device:
       source:
         ref: "186 GB HBM3e per Blackwell GPU (372 GB per 2-GPU GB200 Superchip; 13.4 TB across 72 GPUs; https://www.nvidia.com/en-us/data-center/gb200-nvl72/; corroborated by 189,471 MiB CUDA-visible HBM3e in Graddon et al., arXiv:2610.20354 Table I)."
         confidence: vendor_doc
-    - name: host
-      kind: host
+    - name: lpddr5x
+      kind: lpddr
       path: nvlink_c2c
       capacity_bytes: 240GB
-      uses: [scratch]
+      kv_formats: [bf16, fp16, fp8]
+      uses: [weights, kv]
       source:
-        ref: "Up to 480 GB ECC LPDDR5X per Grace CPU / 2 Blackwell GPUs per GB200 Superchip = 240 GB equal-share upper bound per GPU before OS/runtime reserves (https://www.nvidia.com/en-us/data-center/gb200-nvl72/). Host staging/scratch only; decode_from_host is false."
+        ref: "Up to 480 GB ECC LPDDR5X per Grace CPU / 2 Blackwell GPUs per GB200 Superchip = 240 GB equal-share upper bound per GPU before OS/runtime reserves (https://www.nvidia.com/en-us/data-center/gb200-nvl72/). Coherently GPU-addressable over NVLink-C2C for weight and KV offload (as in machines/gh200.yaml)."
         confidence: vendor_doc
     - name: nvme
       kind: nvme
@@ -123,7 +125,7 @@ device:
       capacity_bytes: 3.84TB
       uses: [scratch]
       source:
-        ref: "4 x 3.84 TB E1.S NVMe SSDs in RAID0 per 4-GPU DGX GB200 compute tray = 3.84 TB equal-share upper bound per GPU (276.48 TB across 18 trays; https://docs.nvidia.com/dgx-superpod/reference-architecture-scalable-infrastructure-gb200/latest/dgx-superpod-components.html). Local staging/data-cache scratch only; decode_from_host is false."
+        ref: "4 x 3.84 TB E1.S NVMe SSDs in RAID0 per 4-GPU DGX GB200 compute tray = 3.84 TB equal-share upper bound per GPU (276.48 TB across 18 trays; https://docs.nvidia.com/dgx-superpod/reference-architecture-scalable-infrastructure-gb200/latest/dgx-superpod-components.html). Local staging/data-cache scratch only."
         confidence: vendor_doc
   compute:
     peak_flops_per_s:
@@ -162,10 +164,11 @@ shared_nodes:
       confidence: vendor_doc
 capabilities:
   hal_level: 0
-  decode_from_host: false
+  # Grace LPDDR5X is GPU-addressable over coherent NVLink-C2C, so decode may read weights and KV from it.
+  decode_from_host: true
 vendor_rules:
-  - rule: "all 72 Blackwell GPUs share one flat NVLink 5 domain (72x1 topology) for tensor parallelism and wide expert parallelism (e.g., TP4/TP8 dense or DP32+EP32 / DP48+EP48 MoE decode), with active weights and KV cache resident in HBM3e"
-    source: "NVIDIA DGX SuperPOD with DGX GB200 Reference Architecture (dgx-superpod-components.html); SemiAnalysis InferenceMAX GB200 NVL72 benchmarks"
+  - rule: "all 72 Blackwell GPUs share one flat NVLink 5 domain (72x1 topology) for tensor parallelism and wide expert parallelism (e.g., TP4/TP8 dense or DP32+EP32 / DP48+EP48 MoE decode), with Grace LPDDR5X coherently addressable over NVLink-C2C for weight and KV offload"
+    source: "NVIDIA DGX SuperPOD with DGX GB200 Reference Architecture (dgx-superpod-components.html); NVIDIA GB200 NVL72 Specifications"
 source:
   ref: "NVIDIA GB200 NVL72 Specifications (https://www.nvidia.com/en-us/data-center/gb200-nvl72/), DGX SuperPOD with DGX GB200 Reference Architecture (https://docs.nvidia.com/dgx-superpod/reference-architecture-scalable-infrastructure-gb200/latest/dgx-superpod-components.html), BlueField-3 Specifications (https://docs.nvidia.com/networking/display/bf3dpu/specifications), and Shen et al., arXiv:2607.16100"
   confidence: vendor_doc

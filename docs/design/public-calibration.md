@@ -236,6 +236,9 @@ shipped settings. A fitted profile can have just one independent run behind it.
 Compare the per-machine errors with the default before drawing conclusions. This
 experiment does not qualify a profile for distribution under the held-out tests above.
 
+See the [transfer check and MI355X kernel trace](../../experiments/public_calibration/README.md)
+for the held-out results and the limits of applying a profile to another workload.
+
 ## Ranking and choices
 
 `python experiments/public_calibration/ranking.py` asks whether the calibrated model orders configurations correctly, and what its choice is worth. InferenceMAX measures one model at several tensor-parallel sizes on one GPU, engine image, workload and concurrency. Over vLLM and TensorRT-LLM that gives 271 groups and 1,255 pairs. Every prediction is **held out**: each benchmark run is predicted by a calibration fitted to the machine's other runs.

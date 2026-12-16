@@ -5,6 +5,30 @@ Notable changes per release. Release notes with examples are on the [releases pa
 ## Unreleased
 
 ### Added
+- **Gemma 4** (`gemma-4-12b`, `gemma-4-26b-a4b`, `gemma-4-31b`; #136): `gemma4` and `gemma4_unified` configs, with wider full-attention layers on their own KV heads and, on 26B-A4B, a dense MLP beside 128 routed experts. Full layers that reuse the key as the value are costed as vLLM runs them (both projections, both cache halves). The language model matches each checkpoint to the element; vision and audio encoders are not modelled.
+- **Qwen3.6** (`qwen3.6-27b`, `qwen3.6-35b-a3b`): pinned configs; Qwen3.5's architecture with new weights, matching both checkpoints to the byte (#139).
+- **Dev container** (#121): `.devcontainer/` with Python 3.12, uv, Rust and the CMake/libclang toolchain HiGHS needs, so building from source needs only Docker. CI builds the image and runs the test suite inside it, and publishes `ghcr.io/inferphysics/lamport-dev` from `main` and releases ([CONTRIBUTING](CONTRIBUTING.md#dev-container)).
+- **Tenstorrent p300x2** (TT-QuietBox 2, 4 Blackhole chips) machine file, and a check against tt-inference-server's measured results ([accuracy](docs/accuracy.md#tenstorrent-blackhole-against-measured-results); #124).
+- **`lamport calibrate import --from tt-inference-server`** (#125): the `measured` entries in Tenstorrent's tt-inference-server `model_performance_reference.json` become a public-calibration corpus. Each run's layout comes from `release_model_spec.json` (`--spec`), and theoretical targets are never read ([design](docs/design/public-calibration.md#importing-tt-inference-server-results)).
+- **`lamport calibrate public --json`** (#44, #55, by muziyongshixin): the fit as JSON on stdout (schema `calib-public-v1`), for scripts and CI.
+- **`single_batch` corpus points:** a run that sends all its prompts at once is predicted with no prompts arriving during decode, and with its prompts queued for prefill (#124).
+- **Tenstorrent per-model check** (`experiments/tenstorrent/per_model.py`; #142): every measured p300x2 result for a model Lamport ships, 22 points. Dense decode fits BF16 weights; MoE decode is 3–6× slower than predicted, so MoE points stay out of any Tenstorrent calibration ([accuracy](docs/accuracy.md#every-measured-model)).
+
+### Fixed
+- **Tenstorrent p150x4 figures** (#124), corrected by Tenstorrent: Ethernet is 50 GB/s per link per direction (the file had summed the ports to 400 GB/s), collectives use tt-metal's measured line all-reduce fit (58 GB/s, about 2.6 µs per step), p150a SRAM is 210 MB, and P150x4 runs as a (1, 4) line.
+
+## 0.4.0 (2026-12-15)
+
+### Added
+- **First measurements on hardware** (#87, #89): 42 vLLM runs on 1× and 4× H100 SXM, every run with its flags in `experiments/hardware/`, and `experiments/hardware/replay.py`, which replays them request for request through the serving simulator. TPOT is within 8% for Llama-3.1-8B and Qwen3-30B-A3B and 18–41% optimistic for Gemma-3-1B ([accuracy](docs/accuracy.md#measured-on-hardware)).
+- **New machine files:** Google TPU v6e (1 and 8 chips, checked against published decode times; #71), Intel Gaudi 3 (8 cards over RoCE; #57), and 8× L40S and 8× H100 PCIe hosts (#54).
+- **New models:** Qwen3.5 (`qwen3_5`, `qwen3_5_moe`) with exact checkpoint parity (#58), and Qwen3-32B (#107).
+- **SGLang public calibration:** a sourced SGLang corpus (106 points) and an 8× MI300X SGLang calibration (#60).
+- **A sourced 3 nm silicon model** (`silicon/`), with each figure labelled (#59).
+- **`lamport calibrate public --list`** shows every shipped calibration with its measured accuracy (#53).
+- **Worked guide:** Qwen3-30B-A3B on 2× H100 with `--calibration public` (#56).
+- **`lamport calibrate import --from furiosa-perf`** (#107): FuriosaAI's furiosa-perf results (`record.json`) become a public-calibration corpus. Corpus points take `pp`, and public calibration reads weights from a machine's largest fast tier (HBM on RNGD). `models/qwen3-32b` added (exact parameter count).
+- **RNGD against FuriosaAI's published figures** (#108): `experiments/rngd/published_check.py` and a section in the accuracy statement. Lamport is optimistic by about 1.1–2.4× on the current SDK; the range comes from unpublished prompt lengths. Validation only, not fitted.
 - **Hackathon.** [HACKATHON.md](HACKATHON.md) sets out nine scored challenges. `experiments/hackathon/score.py` scores each one as a single number, and [the leaderboard](docs/hackathon/leaderboard.md) records the baselines and entries.
 - **The serving simulator, validated under load.** `experiments/public_calibration/serving.py` replays 186 published vLLM runs at 32–256 concurrent requests through the simulator `lamport pd` uses.
   - Calibrated, output throughput per GPU is 5–24% off by median, against 53–121% uncalibrated; it was never fitted.
@@ -73,6 +97,19 @@ Notable changes per release. Release notes with examples are on the [releases pa
 - Repaired mis-encoded comments in `placement.rs`.
 - The cost model's tensor-parallel all-reduce count now follows from which halves a layer has; whole layers are unchanged.
 - `sizing.cheapest_with_confidence`, `sizing.frontier`, `sizing.floors`, `sizing.load_confidence` (slow or fast side), and `lamport.tdist` (Student t CDF and quantile, no new dependency).
+
+### Changed
+- **Block-scaled formats** use their native compute peak, and attention runs at the activation format's peak (#64); public calibrations refitted after it (#73).
+- **Machine files built from datasheets** are labelled `vendor_doc`, never `measured`, unless generated on the host (#67).
+- **Silicon figures published as a range** are taken at the midpoint of the range, which is recorded (#68).
+- **RNGD server topology** (#104): `machines/furiosa-rngd8.yaml` now models two 4-card PCIe switch groups at FuriosaAI's reported ~54 GB/s, joined by a slower link through the CPU root complex (assumed until measured), and records Furiosa-LLM's parallelism rules. Llama-3.1-70B TP across all 8 cards goes from 10.3 to 13.6 ms/token (uncalibrated) and now ties TP4 with 2 replicas.
+- **Pipeline stages pay the engine's step overhead** ([decision 0013](docs/decisions/0013-pp-stage-engine-overhead.md), #83). In engine mode each extra pipeline stage now adds `c0` in series, as vLLM v1 runs every stage as its own worker step. Measured on 4× H100 SXM (vLLM 0.32, Gemma-3-1B): PP4 took 12.4 ms per token against 5.15 ms for TP4, where the old prediction had PP4 faster. PP2 and PP4 now predict 4.05 and 6.51 ms (were 2.85 and 2.90), ordered below every TP and DP option as measured. Still optimistic: about 2.2 ms per stage measured against 1.2 ms charged. Golden vectors `dense-pp-groups` and `per-layer-placement` updated.
+- **Dense models are searched with independent replicas** ([decision 0012](docs/decisions/0012-dense-replicas-in-search.md), #81). The split search now enumerates `dp` for dense models, not only MoE. On 4× H100 SXM, measured with vLLM 0.32: Gemma-3-1B now plans as 4 replicas (measured 1.70× faster per token than the TP4 default, where the old pick, PP4, was 2.4× slower), and Llama-3.1-8B stays TP4 (measured 1.15× faster than 4 replicas).
+
+### Fixed
+- Wheels declare their runtime dependencies, NumPy and PyYAML; a clean install failed on the first command (#114).
+- `lamport plan` printed "(calibrated model, uncalibrated)" without a calibration (#97).
+- The serving replay seeded its runs with Python's per-process `hash()`, so Challenge 3 scores varied between runs (#79).
 
 ## 0.3.1 (2026-12-11)
 

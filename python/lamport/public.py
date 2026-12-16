@@ -105,11 +105,15 @@ class Point:
     isl: int
     osl: int
     dp: int = 1
+    pp: int = 1
     expert_parallel: bool = False
     weight_format: str = "bf16"
     kv_format: str = "bf16"
     expert_format: str | None = None
     engine_version: str = ""
+    # All requests start together and none follows (a benchmark whose prompt count is at most
+    # its concurrency): no prompt arrives while the batch decodes.
+    single_batch: bool = False
     notes: str = ""
 
 
@@ -120,9 +124,9 @@ def _req(d: Mapping[str, Any], key: str, where: str) -> Any:
 
 
 _POINT_KEYS = {
-    "id", "source", "engine", "engine_version", "model", "machine", "tp", "dp",
+    "id", "source", "engine", "engine_version", "model", "machine", "tp", "pp", "dp",
     "expert_parallel", "weight_format", "kv_format", "expert_format", "metric", "statistic",
-    "value", "unit", "concurrency", "isl", "osl", "notes",
+    "value", "unit", "concurrency", "isl", "osl", "single_batch", "notes",
 }  # fmt: skip
 _UNITS = {"ms": 1e-3, "s": 1.0, "tok/s": 1.0}
 
@@ -168,16 +172,17 @@ def load_corpus(path: str | Path) -> list[Point]:
             id=pid, source=source, engine=str(_req(d, "engine", where)),
             engine_version=str(d.get("engine_version", "")), model=str(_req(d, "model", where)),
             machine=str(_req(d, "machine", where)), tp=int(_req(d, "tp", where)),
-            dp=int(d.get("dp", 1)), expert_parallel=bool(d.get("expert_parallel", False)),
+            dp=int(d.get("dp", 1)), pp=int(d.get("pp", 1)),
+            expert_parallel=bool(d.get("expert_parallel", False)),
             weight_format=str(d.get("weight_format", "bf16")),
             kv_format=str(d.get("kv_format", "bf16")),
             expert_format=None if d.get("expert_format") is None else str(d["expert_format"]),
             metric=metric,  # type: ignore[arg-type]
             statistic=statistic, value=value, concurrency=int(_req(d, "concurrency", where)),
             isl=int(_req(d, "isl", where)), osl=int(_req(d, "osl", where)),
-            notes=str(d.get("notes", "")),
+            single_batch=bool(d.get("single_batch", False)), notes=str(d.get("notes", "")),
         )  # fmt: skip
-        if min(p.tp, p.dp, p.concurrency, p.isl, p.osl) < 1:
+        if min(p.tp, p.pp, p.dp, p.concurrency, p.isl, p.osl) < 1:
             raise ValueError(f"{where}: tp, dp, concurrency, isl and osl must be >= 1")
         out.append(p)
     return out
@@ -199,11 +204,15 @@ class Space:
 
 
 def _fast_tier(m: dict[str, Any]) -> dict[str, Any]:
-    for t in m["device"]["tiers"]:
-        if "weights" in t.get("uses", []) and t.get("kind") in ("hbm", "gddr", "sram"):
-            tier: dict[str, Any] = t
-            return tier
-    raise ValueError(f"{m['name']}: no fast weight tier")
+    """The largest fast tier that holds weights: the one published runs read them from (HBM on
+    RNGD, not its 256 MB of SRAM; the only one on a GPU)."""
+    kinds = ("hbm", "gddr", "sram")
+    fast = [t for t in m["device"]["tiers"]
+            if "weights" in t.get("uses", []) and t.get("kind") in kinds]  # fmt: skip
+    if not fast:
+        raise ValueError(f"{m['name']}: no fast weight tier")
+    tier: dict[str, Any] = max(fast, key=lambda t: float(t["capacity_bytes"]))
+    return tier
 
 
 def _nominal_bw(m: dict[str, Any], tier: dict[str, Any]) -> float:
@@ -305,6 +314,14 @@ class Predictor:
             return float(r["cycle"])
 
         c = p.concurrency
+        if p.metric == "ttft" and p.single_batch:
+            # All C prompts queue at once and prefill in order, in chunks of the engine's budget:
+            # request k waits for k prompts, so the mean wait is (C + 1) / 2 prompts.
+            one = sum(
+                step([], min(PREFILL_CHUNK, p.isl - start), start)
+                for start in range(0, p.isl, PREFILL_CHUNK)
+            )
+            return (c + 1) / 2 * one + _values(self.sp, x).get("t0", 0.0)
         if p.metric == "ttft":
             # The prompt, in chunks of the engine's budget, alongside the other C - 1 requests
             # decoding; plus the per-request serving overhead (HTTP, tokenisation, scheduling,
@@ -321,7 +338,7 @@ class Predictor:
             # whole prompt or is pure decode (not every step a sliver of prefill: for MoE that
             # would touch every expert on every step).
             r = (c - 1) / p.osl
-            mixed = p.statistic == "mean" or p.metric == "throughput"
+            mixed = (p.statistic == "mean" or p.metric == "throughput") and not p.single_batch
             if not mixed or r == 0:
                 t = decode
             elif r <= 1:
@@ -340,7 +357,7 @@ class Predictor:
 
 def _plan(p: Point, tier: str) -> str:
     return json.dumps({
-        "tp": p.tp, "pp": 1, "dp": p.dp, "expert_parallel": p.expert_parallel,
+        "tp": p.tp, "pp": p.pp, "dp": p.dp, "expert_parallel": p.expert_parallel,
         "weight_format": p.weight_format, "kv_format": p.kv_format,
         **({"expert_format": p.expert_format} if p.expert_format else {}),
         "act_format": "bf16", "default_placement": {tier: 1.0},
@@ -831,3 +848,90 @@ def resolve(spec: str, machine_name: str, engine: str | None = None) -> Resolved
     if index.is_file():
         acc = json.loads(index.read_text(encoding="utf-8")).get(f"{machine_name}.{eng}")
     return Resolved(path, machine_name, eng, acc)
+
+
+def shipped(directory: str | Path | None = None) -> list[Resolved]:
+    """Every shipped public calibration listed in ``index.json``, sorted by key."""
+    d = public_dir() if directory is None else Path(directory)
+    index = d / "index.json"
+    if not index.is_file():
+        raise ValueError(f"no public calibration index at {index}")
+    raw = json.loads(index.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"{index}: expected a JSON object")
+    out: list[Resolved] = []
+    for key in sorted(raw):
+        machine_name, sep, engine = key.rpartition(".")
+        if not sep or not machine_name or not engine:
+            raise ValueError(f"{index}: key {key!r} must be '<machine>.<engine>'")
+        acc = raw[key]
+        if acc is not None and not isinstance(acc, dict):
+            raise ValueError(f"{index}: entry for {key!r} must be an object")
+        out.append(Resolved(d / f"{key}.calib.yaml", machine_name, engine, acc))
+    return out
+
+
+def _pct(value: Any) -> str:
+    return "-" if value is None else f"{100 * float(value):.0f}%"
+
+
+def _format_ttft(ttft: Mapping[str, Any] | None) -> str:
+    if not ttft:
+        return "-"
+    if not ttft.get("prefill_shipped"):
+        return "default"
+    parts = [f"{_pct(ttft.get('held_out_run'))} run"]
+    if ttft.get("held_out_model") is not None:
+        parts.append(f"{_pct(ttft['held_out_model'])} model")
+    return " / ".join(parts)
+
+
+def _format_external(external: Sequence[Mapping[str, Any]] | None) -> str:
+    if not external:
+        return "-"
+    return ", ".join(f"{e['source']} {_pct(e.get('median_abs'))} ({e['points']})" for e in external)
+
+
+def format_shipped(entries: Sequence[Resolved]) -> str:
+    """Plain-text table of shipped public calibrations and their measured accuracy."""
+    if not entries:
+        return "no shipped public calibrations found"
+    headers = (
+        "machine",
+        "engine",
+        "points",
+        "sources",
+        "uncal",
+        "held-out run",
+        "held-out model",
+        "ttft (prefill)",
+        "external",
+    )
+    right = {2, 3, 4, 5, 6}
+    rows: list[tuple[str, ...]] = []
+    for r in entries:
+        a = r.accuracy or {}
+        pts = "-" if a.get("points") is None else str(a["points"])
+        srcs = "-" if a.get("sources") is None else str(a["sources"])
+        rows.append(
+            (
+                r.machine,
+                r.engine,
+                pts,
+                srcs,
+                _pct(a.get("uncalibrated")),
+                _pct(a.get("held_out_run")),
+                _pct(a.get("held_out_model")),
+                _format_ttft(a.get("ttft")),
+                _format_external(a.get("external")),
+            )
+        )
+    widths = [max(len(h), *(len(row[i]) for row in rows)) for i, h in enumerate(headers)]
+
+    def fmt(cells: tuple[str, ...]) -> str:
+        return "  ".join(
+            f"{c:>{w}s}" if i in right else f"{c:<{w}s}"
+            for i, (c, w) in enumerate(zip(cells, widths, strict=True))
+        ).rstrip()
+
+    return "\n".join([fmt(headers), *(fmt(row) for row in rows)])

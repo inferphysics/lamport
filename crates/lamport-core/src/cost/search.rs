@@ -19,7 +19,8 @@ pub struct SplitSpace {
     pub devices: u32,
     /// Largest pipeline depth, if limited.
     pub max_pp: Option<u32>,
-    /// Allow attention data parallelism (MoE models).
+    /// Allow data parallelism: attention data parallel within one engine for MoE models,
+    /// independent replicas for dense models (decision 0012).
     pub allow_dp: bool,
     /// Allow expert parallelism (MoE models).
     pub allow_ep: bool,
@@ -116,7 +117,7 @@ pub fn candidates(model: &Inventory, base: &Plan, space: &SplitSpace, batch: usi
             continue;
         }
         let rest = space.devices / tp;
-        let dps = if moe && space.allow_dp {
+        let dps = if space.allow_dp {
             divisors(rest)
         } else {
             vec![1]

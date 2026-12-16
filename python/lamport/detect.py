@@ -12,7 +12,8 @@ tools, so a machine file can be generated from saved outputs (``--from``) for a 
 
 Every figure carries a source and confidence: ``measured`` for what this host reported,
 ``vendor_doc`` for datasheet figures, ``assumed`` for the rest (latencies, achieved PCIe and host
-DRAM bandwidth), to be replaced by ``lamport calibrate``.
+DRAM bandwidth), to be replaced by ``lamport calibrate``. A file built from a hand-written GPU list
+(``measured_on_host=False``, ``tools/datasheet_machines.py``) has no ``measured`` figure.
 """
 
 from __future__ import annotations
@@ -285,6 +286,26 @@ def run_tools() -> tuple[str, str]:
 FABRIC = {"nvlink": ("NVLink", "nvidia-smi"), "xgmi": ("xGMI", "amd-smi")}
 
 
+def _host_figures(
+    tool: str, memory_mib: int, host_memory_bytes: int | None, *, measured_on_host: bool
+) -> tuple[dict[str, str], int, str, str]:
+    """Source of the per-GPU memory, and host memory with its ref and confidence."""
+    if measured_on_host:
+        memory_src = {"ref": f"reported by {tool} on this host", "confidence": "measured"}
+    else:
+        memory_src = {
+            "ref": f"{memory_mib} MiB per GPU, the usable memory {tool} reports for this "
+            "model; given, not measured on a host",
+            "confidence": "assumed",
+        }
+    if host_memory_bytes is None:
+        return memory_src, 64 * 1024**3, "host memory unknown; 64 GiB assumed", "assumed"
+    if not measured_on_host:
+        ref = f"{host_memory_bytes / 1024**3:,.0f} GiB of host memory, assumed"
+        return memory_src, host_memory_bytes, ref, "assumed"
+    return memory_src, host_memory_bytes, "this host's memory", "measured"
+
+
 def machine(
     gpus: list[Gpu],
     topology: str | list[list[bool]],
@@ -294,11 +315,17 @@ def machine(
     host_share: float = 0.5,
     gpu: str | None = None,
     fabric: str = "nvlink",
+    measured_on_host: bool = True,
 ) -> dict[str, Any]:
     """A ``machine-v1`` document for these GPUs. ``topology`` is ``nvidia-smi topo -m`` text, or
     the matrix of direct fabric links (``fabric``: ``nvlink`` or ``xgmi``). ``host_share`` of
     host memory is offered to the GPUs as a weight/KV tier (split evenly), the rest is left to
-    the OS and engine."""
+    the OS and engine.
+
+    ``measured_on_host`` says where ``gpus`` and ``host_memory_bytes`` came from. True: reported
+    by ``nvidia-smi``/``amd-smi`` and the OS on a real host, labelled ``measured``. False: given
+    by hand to build a machine file from datasheet figures, so they are labelled ``assumed`` and
+    the file contains no ``measured`` figure."""
     fabric_name, tool = FABRIC[fabric]
     names = {g.name for g in gpus}
     if len(names) != 1:
@@ -323,15 +350,16 @@ def machine(
     if pcie_theory <= 0:
         raise DetectError(f"unknown PCIe link: gen {g0.pcie_gen} x{g0.pcie_width}")
     pcie = pcie_theory * PCIE_ACHIEVED
-    measured = {"ref": f"reported by {tool} on this host", "confidence": "measured"}
+    memory_src, host_bytes, host_ref, host_conf = _host_figures(
+        tool, g0.memory_mib, host_memory_bytes, measured_on_host=measured_on_host
+    )
     doc = {"ref": spec.source, "confidence": "vendor_doc"}
-    host_ref = "this host's memory"
-    host_bytes = host_memory_bytes
-    if host_bytes is None:
-        host_bytes, host_ref = 64 * 1024**3, "host memory unknown; 64 GiB assumed"
     topo_levels: list[dict[str, Any]] = []
     if n == 1:
-        single = {"ref": "single device", "confidence": "measured"}
+        single = {
+            "ref": "single device",
+            "confidence": "measured" if measured_on_host else "assumed",
+        }
         topo_levels.append(
             {"level": "node", "devices": 1, "bytes_per_s": 0, "hop_ns": 0, "source": single}
         )
@@ -367,7 +395,8 @@ def machine(
                  "source": {"ref": f"{spec.source}; latency assumed", "confidence": "vendor_doc"}},
                 {"id": "pcie", "read_bytes_per_s": pcie, "write_bytes_per_s": pcie,
                  "duplex": "full", "latency_ns": 1000, "via": ["host_dram"],
-                 "source": {"ref": f"PCIe Gen{g0.pcie_gen} x{g0.pcie_width} ({tool}), "
+                 "source": {"ref": f"PCIe Gen{g0.pcie_gen} x{g0.pcie_width} "
+                                   f"({tool if measured_on_host else 'given'}), "
                                    f"{PCIE_ACHIEVED:.0%} of theoretical assumed",
                             "confidence": "assumed"}},
             ],
@@ -375,12 +404,12 @@ def machine(
                 {"name": "hbm", "kind": spec.memory_kind, "path": "hbm",
                  "capacity_bytes": g0.memory_mib * 1024 * 1024, "kv_page_tokens": 16,
                  "kv_formats": spec.kv_formats, "uses": ["weights", "kv", "scratch"],
-                 "source": measured},
+                 "source": memory_src},
                 {"name": "host", "kind": "host", "path": "pcie",
                  "capacity_bytes": int(host_bytes * host_share / n),
                  "kv_formats": spec.kv_formats, "uses": ["weights", "kv"],
                  "source": {"ref": f"{host_share:.0%} of {host_ref}, split over {n} GPUs",
-                            "confidence": "measured" if host_memory_bytes else "assumed"}},
+                            "confidence": host_conf}},
             ],
             "compute": {
                 "peak_flops_per_s": dict(spec.peak_flops_per_s),

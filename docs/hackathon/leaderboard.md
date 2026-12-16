@@ -10,10 +10,10 @@ Scores come from `python experiments/hackathon/score.py`, re-run by a maintainer
 | 2 | Calibrate your GPU | H100 public calibration on NVIDIA NIM: 9.2% (uncalibrated 35.9%) | lower |
 | 3 | TTFT under load | 29.0% (throughput guard 13.8%) | lower |
 | 4 | Model transfer, B200 and AMD | 29.4% (held-out-run guard 16.4%) | lower |
-| 5 | New hardware | MI355X file: 75% of figures not assumed | higher, plus a trust check |
+| 5 | New hardware | MI355X file: 50% of figures not assumed (75% before [#67](https://github.com/inferphysics/lamport/issues/67) relabelled two hand-given figures from `measured` to `assumed`) | higher, plus a trust check |
 | 6 | New models | parameter count exact | pass |
 | 7 | Grow the corpus | no SGLang calibration yet | ship one, with its held-out error |
-| 8 | Cheapest chip | 11,889 with 13 assumed figures (illustrative file, fractile-like grid) | fewest assumed figures, then lowest cost |
+| 8 | Cheapest chip | 11,889 with 13 assumed figures (illustrative file, fractile-like grid, before the midpoint rule of [#68](https://github.com/inferphysics/lamport/issues/68)) | fewest assumed figures, then lowest cost |
 | 9 | Planner speed | `cargo bench -p lamport-core` on CI | lower, results unchanged |
 
 ## Entries
@@ -22,9 +22,13 @@ Merged entries only, scored by a maintainer's re-run on `main`. A place isn't a 
 
 | Challenge | Who | Score | Notes | PR | Merged |
 |---|---|---|---|---|---|
-| 3 TTFT under load | @muziyongshixin | 25.5% (baseline 29.0%) | Throughput 13.1% (guard ≤ 14.3%), 186 runs. Block-scaled formats now use their native compute peak and attention runs at the activation format's peak. Provisional until final held-out scoring. | [#64](https://github.com/inferphysics/lamport/pull/64) | 13 Dec |
+| 3 TTFT under load | @ntbaoheyhey | 22.0% (baseline 29.0%) | Throughput 12.3% (guard ≤ 14.3%), 186 runs. The replay now starts the measured requests on an idle queue, as InferenceX waits for its warm-up to finish before the clock starts; before, warm-up decodes ran into the measured window. Builds on #64. It changes the replay harness, so every Challenge 3 entry is scored with it on `main` from now on. Provisional until final held-out scoring. | [#103](https://github.com/inferphysics/lamport/pull/103) | 15 Dec |
+| 3 TTFT under load | @muziyongshixin | 22.4% (baseline 29.0%); led until #103 | Throughput 12.0% (guard ≤ 14.3%), 186 runs, re-scored after the calibration refit in [#73](https://github.com/inferphysics/lamport/pull/73) and on the fixed replay seeds of [#80](https://github.com/inferphysics/lamport/pull/80). Block-scaled formats now use their native compute peak and attention runs at the activation format's peak. Provisional until final held-out scoring. | [#64](https://github.com/inferphysics/lamport/pull/64) | 13 Dec |
 | 5 New hardware | @muziyongshixin | 67% sourced | `gaudi3x8-roce`: Intel Gaudi 3, 8 cards on a RoCE mesh, with Intel FP8 throughput trust checks. | [#57](https://github.com/inferphysics/lamport/pull/57) | 13 Dec |
+| 5 New hardware | @lyjlcbhtq | 67% sourced | `tpu-v6e-8`: Google TPU v6e (Trillium), 2×4 slice with an approximate ICI mesh, plus `tpu-v6e-1` (80%, one chip). Trust checks against published TPU decode times: Lamport predicts 31–71% too fast, reported as measured. Tied with #57 at 67%; ties go to the earlier merged PR. | [#71](https://github.com/inferphysics/lamport/pull/71) | 14 Dec |
 | 6 New models | @muziyongshixin | pass | Qwen3.5 (`qwen3_5`, `qwen3_5_moe`), parameter counts exact against the published checkpoints. | [#58](https://github.com/inferphysics/lamport/pull/58) | 13 Dec |
+| 7 Grow the corpus | @muziyongshixin | SGLang shipped on 8× MI300X: 28% held-out run, 32% held-out model (uncalibrated 70%) | 106 sourced SGLang points (SGLang Cookbook at pinned commits, LMSYS blog) across B200, MI300X, A100 and H100. B200's SGLang fit is reproducible but not shipped (55% held-out model). | [#60](https://github.com/inferphysics/lamport/pull/60) | 13 Dec |
+| 8 Cheapest chip | @muziyongshixin | 2,258 USD at 9.99 ms/token, 7 assumed figures | `silicon/n3-sourced.yaml`: 26 figures, 19 sourced to papers, vendor documents and analyst estimates. Re-scored under the midpoint rule for ranges ([#68](https://github.com/inferphysics/lamport/issues/68)): was 2,249 with the low ends of three published ranges. | [#59](https://github.com/inferphysics/lamport/pull/59) | 13 Dec |
 
 ## Good first issues
 
@@ -32,8 +36,8 @@ Smaller tasks for a first pull request, each labelled `good first issue`. The fi
 
 | Issue | Task | First merged PR |
 |---|---|---|
-| [#41](https://github.com/inferphysics/lamport/issues/41) | Machine files for 8× L40S and 8× H100 PCIe hosts, built from the shipped datasheet figures the way the H200 and B200 files were. | open |
-| [#42](https://github.com/inferphysics/lamport/issues/42) | `lamport calibrate public --list`: list the shipped public calibrations with their measured accuracy, read from `calibrations/public/index.json`. | open |
+| [#41](https://github.com/inferphysics/lamport/issues/41) | Machine files for 8× L40S and 8× H100 PCIe hosts, built from the shipped datasheet figures the way the H200 and B200 files were. | [#54](https://github.com/inferphysics/lamport/pull/54) by @muziyongshixin, 13 Dec |
+| [#42](https://github.com/inferphysics/lamport/issues/42) | `lamport calibrate public --list`: list the shipped public calibrations with their measured accuracy, read from `calibrations/public/index.json`. | [#53](https://github.com/inferphysics/lamport/pull/53) by @muziyongshixin, 14 Dec |
 | [#43](https://github.com/inferphysics/lamport/issues/43) | A worked guide: plan Qwen3-30B-A3B on 2× H100 with `--calibration public`, then check it with `lamport bench ab`. | [#56](https://github.com/inferphysics/lamport/pull/56) by @muziyongshixin, 13 Dec |
 | [#44](https://github.com/inferphysics/lamport/issues/44) | A JSON output option for `lamport calibrate public`, so the fit can be scripted. | open |
 | [#45](https://github.com/inferphysics/lamport/issues/45) | NVIDIA's NIM page has A100 rows. Add them as an external check for an `a100x8-nvlink` calibration, once one exists. | open |

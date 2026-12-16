@@ -175,7 +175,7 @@ def _plan_checked(args: argparse.Namespace) -> int:
         f"{prov['bound']['gap']:.2f}x its split's lower bound "
         + (
             f"(calibrated model, {str(prov['calibration'])[:12]})"
-            if prov.get("calibration")
+            if prov.get("calibration") not in (None, "", "uncalibrated")
             else "(uncalibrated model)"
         )
     )
@@ -305,10 +305,29 @@ def _print_public_fit(
     print(f"wrote {out}")
 
 
+def _calibrate_public_list(args: argparse.Namespace) -> int:
+    if args.path:
+        raise SystemExit("calibrate public --list: takes no corpus paths")
+    if args.machine or args.engine or args.output or args.prefill or args.held_out or args.json:
+        raise SystemExit("calibrate public --list: cannot be combined with fitting options")
+    directory = None if args.root is None else Path(args.root) / public.PUBLIC_DIR
+    try:
+        entries = public.shipped(directory)
+    except ValueError as e:
+        raise SystemExit(f"calibrate public: {e}") from e
+    print(public.format_shipped(entries))
+    return 0
+
+
 def _calibrate_public(args: argparse.Namespace) -> int:
+    if args.list:
+        return _calibrate_public_list(args)
+    if not args.path:
+        raise SystemExit("calibrate public: give at least one corpus path (or --list)")
     if not args.machine:
         raise SystemExit("calibrate public: --machine is required")
-    root = Path(args.root)
+    args.engine = args.engine or "vllm"
+    root = Path(args.root or ".")
     pts = [p for path in args.path for p in public.load_corpus(path)]
     names = tuple(n.strip() for n in args.params.split(",") if n.strip())
     sel = [p for p in pts if p.machine == args.machine and p.engine == args.engine
@@ -348,11 +367,113 @@ def _calibrate_public(args: argparse.Namespace) -> int:
     return 0
 
 
+def _import_tt(
+    args: argparse.Namespace, root: Path, mfile: Path, mapping: dict[str, str]
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """``--from tt-inference-server``: one model_performance_reference.json, its hardware key
+    (``--device``, else the one whose Lamport machine is ``--machine``) and optional specs."""
+    from lamport import importers  # noqa: PLC0415
+
+    if len(args.path) != 1:
+        raise SystemExit("calibrate import: give one model_performance_reference.json")
+    device = args.device or next(
+        (k for k, v in importers.TT_DEVICES.items() if v == args.machine), None
+    )
+    if device is None:
+        raise SystemExit(f"calibrate import: name the file's hardware key for {args.machine} "
+                         "with --device")  # fmt: skip
+    devices = int(machine.load(mfile).data["device_count"])
+    return importers.tt_inference_server(
+        args.path[0], machine=args.machine, device=device, devices=devices,
+        models=root / "models", spec=args.spec, model_map=mapping,
+        weight_format=args.weights, kv_format=args.kv, source_url=args.source_url or "",
+    )  # fmt: skip
+
+
+def _calibrate_import(args: argparse.Namespace) -> int:
+    from lamport import importers  # noqa: PLC0415
+
+    if args.source not in ("furiosa-perf", "tt-inference-server"):
+        raise SystemExit("calibrate import: --from furiosa-perf or tt-inference-server")
+    if not args.path or not args.machine:
+        raise SystemExit("calibrate import: give the results and --machine")
+    root = Path(args.root or ".")
+    mfile = root / "machines" / f"{args.machine}.yaml"
+    if not mfile.is_file():
+        raise SystemExit(f"calibrate import: no machines/{args.machine}.yaml")
+    mapping = {}
+    for item in args.model_map or []:
+        hf, sep, name = item.partition("=")
+        if not sep:
+            raise SystemExit(f"calibrate import: --model-map takes HF_ID=DIR, not {item!r}")
+        mapping[hf] = name
+    try:
+        if args.source == "furiosa-perf":
+            rows, skipped = importers.furiosa_perf(
+                args.path, machine=args.machine, models=root / "models", model_map=mapping,
+                weight_format=args.weights, kv_format=args.kv, source_url=args.source_url or "",
+            )  # fmt: skip
+        else:
+            rows, skipped = _import_tt(args, root, mfile, mapping)
+    except ValueError as e:
+        raise SystemExit(f"calibrate import: {e}") from e
+    for line in skipped:
+        print(f"skipped {line}", file=sys.stderr)
+    if not rows:
+        raise SystemExit("calibrate import: no valid fixed-length points found")
+    header = (
+        f"# Imported from {args.source} by 'lamport calibrate import'; {len(rows)} rows.\n"
+        "# TPOT is fitted; TTFT only by --prefill; throughput validates.\n"
+    )
+    text = header + json.dumps({"points": rows}, indent=1) + "\n"
+    if args.output:
+        Path(args.output).write_text(text, encoding="utf-8")
+        n = sum(r["metric"] == "tpot" for r in rows)
+        print(f"wrote {args.output}: {n} points ({len(rows)} rows), {len(skipped)} skipped")
+        print(f"next: lamport calibrate public {args.output} --machine {args.machine} "
+              f"--engine {rows[0]['engine']}")  # fmt: skip
+    else:
+        print(text, end="")
+    return 0
+
+
+def _add_public_report_args(cal: argparse.ArgumentParser) -> None:
+    cal.add_argument("--held-out", action="store_true",
+                     help="public: also report leave-one-source-out error")  # fmt: skip
+    cal.add_argument(
+        "--json",
+        action="store_true",
+        help="public: print fit estimates, 95%% intervals and errors as JSON on stdout",
+    )
+
+
+def _add_import_args(cal: argparse.ArgumentParser) -> None:
+    cal.add_argument("--root", default=None, help="public: repository root (machines/, models/)")
+    cal.add_argument("--from", dest="source", default="furiosa-perf",
+                     help="import: results format (furiosa-perf, tt-inference-server)")  # fmt: skip
+    cal.add_argument("--device", default=None,
+                     help="import, tt-inference-server: hardware key, e.g. p300x2")  # fmt: skip
+    cal.add_argument("--spec", default=None,
+                     help="import, tt-inference-server: release_model_spec.json, for each run's "
+                     "data-parallel layout")  # fmt: skip
+    cal.add_argument("--model-map", action="append", metavar="HF_ID=DIR",
+                     help="import: models/ directory for a Hugging Face model ID")  # fmt: skip
+    cal.add_argument("--weights", default=None,
+                     help="import: weight format (default: from the model name for "
+                     "furiosa-perf, BF16 for tt-inference-server)")  # fmt: skip
+    cal.add_argument("--kv", default="bf16", help="import: KV-cache format (not in the records)")
+    cal.add_argument("--source-url", default=None, help="import: where the results are published")
+
+
 def _calibrate(args: argparse.Namespace) -> int:
     if args.action == "public":
         return _calibrate_public(args)
     if args.json:
         raise SystemExit(f"calibrate {args.action}: --json is only for 'calibrate public'")
+    if args.action == "import":
+        return _calibrate_import(args)
+    if args.list:
+        raise SystemExit(f"calibrate {args.action}: --list is only for 'calibrate public'")
     if len(args.path) != 1:
         raise SystemExit(f"calibrate {args.action}: give one path")
     args.path = args.path[0]
@@ -1612,41 +1733,43 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     _add_size_parser(sub)
 
-    p = sub.add_parser(
+    cal = sub.add_parser(
         "calibrate",
-        help="calibration: 'kit MACHINE', 'fit MEASUREMENTS' or 'public CORPUS... --machine M'",
+        help="calibration: 'kit MACHINE', 'fit MEASUREMENTS', "
+        "'public [--list | CORPUS... --machine M]' or 'import RESULTS... --machine M'",
     )
-    p.add_argument("action", choices=["kit", "fit", "public"])
-    p.add_argument(
+    cal.add_argument("action", choices=["kit", "fit", "public", "import"])
+    cal.add_argument(
         "path",
-        nargs="+",
+        nargs="*",
         help="machine file (kit), filled-in measurements (fit), or published-measurement "
         "corpus files (public; e.g. calibrations/public/corpus/inferencemax.yaml)",
     )
-    p.add_argument("-o", "--output", help="write here instead of stdout")
-    p.add_argument("--machine", help="public: machine file stem under machines/")
-    p.add_argument("--engine", default="vllm", help="public: fit this engine's points")
-    p.add_argument(
+    cal.add_argument("-o", "--output", help="write here instead of stdout")
+    cal.add_argument(
+        "--list",
+        action="store_true",
+        help="public: list shipped public calibrations and their measured accuracy",
+    )
+    cal.add_argument("--machine", help="public: machine file stem under machines/")
+    cal.add_argument(
+        "--engine", default=None, help="public: fit this engine's points (default vllm)"
+    )
+    cal.add_argument(
         "--params",
         default="bw,hop,c0",
         help="public: parameters to fit, from bw, hop, c0, layer, decode, prefill "
         "(default bw,hop,c0: the set that holds up on held-out models)",
     )
-    p.add_argument(
+    cal.add_argument(
         "--prefill",
         action="store_true",
         help="public: also fit prefill efficiency from TTFT (decode held); it beat "
         "the default on held-out data for B200 and MI300X/MI355X, not on H100/H200",
     )
-    p.add_argument("--held-out", action="store_true",
-                   help="public: also report leave-one-source-out error")  # fmt: skip
-    p.add_argument(
-        "--json",
-        action="store_true",
-        help="public: print fit estimates, 95%% intervals and errors as JSON on stdout",
-    )
-    p.add_argument("--root", default=".", help="public: repository root (machines/, models/)")
-    p.set_defaults(func=_calibrate)
+    _add_public_report_args(cal)
+    _add_import_args(cal)
+    cal.set_defaults(command="calibrate", func=_calibrate)
 
     _add_vendor_parser(sub)
     _add_report_parser(sub)
@@ -1659,7 +1782,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if argv and argv[0] in ("serve", "bench") and "--" in argv:
         cut = argv.index("--")
         argv, extra = argv[:cut], argv[cut + 1 :]
-    args = parser.parse_args(argv)
+    if argv and argv[0] == "calibrate":
+        # parse_intermixed_args lets options precede nargs="*" paths on Python < 3.12.8.
+        args = cal.parse_intermixed_args(argv[1:])
+    else:
+        args = parser.parse_args(argv)
     if extra:
         args.extra = extra
     if public.is_public(getattr(args, "calibration", None)):

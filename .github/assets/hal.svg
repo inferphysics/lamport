@@ -1,0 +1,138 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 600" role="img" aria-label="How accelerator vendors connect through the HAL: Lamport's planner, calibration and vendor-neutral export talk to the vendor's backend through the HAL, in process or isolated behind lamport hal-serve; level L0 is describe, metrics and estimate, level L1 adds reserve, release, compile, load and run; lamport hal-conformance gates each level; the vendor keeps serving through its own engine plugin, and vendor data stays in a private workspace">
+  <defs>
+    <marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#3F6B12"/>
+    </marker>
+    <marker id="o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#b8860b"/>
+    </marker>
+    <linearGradient id="hal" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2c4d0d"/>
+      <stop offset="1" stop-color="#1c3009"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="600" rx="18" fill="#fbfdf8" stroke="#dfe9d2"/>
+
+  <g font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif">
+    <!-- Headings -->
+    <g font-size="13" font-weight="700" letter-spacing="1.5">
+      <text x="190" y="44" text-anchor="middle" fill="#3F6B12">LAMPORT</text>
+      <text x="600" y="44" text-anchor="middle" fill="#3F6B12">HAL</text>
+      <text x="1010" y="44" text-anchor="middle" fill="#7a5a00">YOUR STACK</text>
+    </g>
+
+    <!-- Lamport side -->
+    <g font-size="15">
+      <g transform="translate(40 66)">
+        <rect width="300" height="74" rx="10" fill="#ffffff" stroke="#9cbf78"/>
+        <text x="16" y="30" font-weight="700" fill="#1c3009">Plan · size</text>
+        <text x="16" y="54" font-size="12" fill="#5b6b4c">splits, tier budgets, cheapest design</text>
+      </g>
+      <g transform="translate(40 156)">
+        <rect width="300" height="74" rx="10" fill="#ffffff" stroke="#9cbf78"/>
+        <text x="16" y="30" font-weight="700" fill="#1c3009">Calibrate</text>
+        <text x="16" y="54" font-size="12" fill="#5b6b4c">fit the machine file to your measurements</text>
+      </g>
+      <g transform="translate(40 246)">
+        <rect width="300" height="74" rx="10" fill="#ffffff" stroke="#9cbf78"/>
+        <text x="16" y="30" font-weight="700" fill="#1c3009">Vendor-neutral export</text>
+        <text x="16" y="54" font-size="12" fill="#5b6b4c">parallelism · stages · per-tier budgets</text>
+      </g>
+    </g>
+
+    <!-- HAL band -->
+    <rect x="410" y="60" width="380" height="344" rx="14" fill="url(#hal)"/>
+    <g font-size="12" fill="#ffffff">
+      <g transform="translate(428 78)">
+        <rect width="344" height="96" rx="9" fill="#3F6B12" stroke="#6f9c3c"/>
+        <text x="14" y="24" font-size="14" font-weight="700">L0 · sizing and validation</text>
+        <text x="14" y="46" font-family="JetBrains Mono, Consolas, Menlo, monospace" fill="#e6f1d8">describe · metrics · estimate</text>
+        <text x="14" y="70" fill="#d6e8c2">pre-silicon and customer sizing, prediction</text>
+        <text x="14" y="86" fill="#d6e8c2">checks · about one engineer-week</text>
+      </g>
+      <g transform="translate(428 186)">
+        <rect width="344" height="96" rx="9" fill="#3F6B12" stroke="#6f9c3c"/>
+        <text x="14" y="24" font-size="14" font-weight="700">L1 · budgets applied</text>
+        <text x="14" y="46" font-family="JetBrains Mono, Consolas, Menlo, monospace" fill="#e6f1d8">reserve · release · compile · load · run</text>
+        <text x="14" y="70" fill="#d6e8c2">your compiler takes Lamport's tier budgets as</text>
+        <text x="14" y="86" fill="#d6e8c2">hints and reports bytes used or infeasible</text>
+      </g>
+      <g transform="translate(428 294)">
+        <rect width="166" height="94" rx="9" fill="none" stroke="#a9c98a" stroke-dasharray="4 3"/>
+        <text x="12" y="24" font-size="13" font-weight="700">In process</text>
+        <text x="12" y="46" fill="#d6e8c2">Python Backend</text>
+        <text x="12" y="62" fill="#d6e8c2">protocol, a</text>
+        <text x="12" y="78" fill="#d6e8c2">module:fixture</text>
+      </g>
+      <g transform="translate(606 294)">
+        <rect width="166" height="94" rx="9" fill="none" stroke="#a9c98a" stroke-dasharray="4 3"/>
+        <text x="12" y="24" font-size="13" font-weight="700">Isolated</text>
+        <text x="12" y="46" font-family="JetBrains Mono, Consolas, Menlo, monospace" fill="#e6f1d8">lamport hal-serve</text>
+        <text x="12" y="62" fill="#d6e8c2">token-checked local</text>
+        <text x="12" y="78" fill="#d6e8c2">socket, own process</text>
+      </g>
+    </g>
+
+    <!-- Vendor side -->
+    <g font-size="15">
+      <g transform="translate(860 66)">
+        <rect width="300" height="74" rx="10" fill="#fff7e0" stroke="#d9b45a"/>
+        <text x="16" y="30" font-weight="700" fill="#5a4300">Your HAL backend</text>
+        <text x="16" y="54" font-size="12" fill="#7a6328">a thin adapter over your runtime</text>
+      </g>
+      <g transform="translate(860 156)">
+        <rect width="300" height="74" rx="10" fill="#fff7e0" stroke="#d9b45a"/>
+        <text x="16" y="30" font-weight="700" fill="#5a4300">Compiler · runtime</text>
+        <text x="16" y="54" font-size="12" fill="#7a6328">owns kernels and physical layout</text>
+      </g>
+      <g transform="translate(860 246)">
+        <rect width="300" height="74" rx="10" fill="#fff7e0" stroke="#d9b45a"/>
+        <text x="16" y="30" font-weight="700" fill="#5a4300">Silicon, or your simulator</text>
+        <text x="16" y="54" font-size="12" fill="#7a6328">pre-silicon works at L0</text>
+      </g>
+      <g transform="translate(860 336)">
+        <rect width="300" height="68" rx="10" fill="#ffffff" stroke="#d9b45a" stroke-dasharray="5 4"/>
+        <text x="16" y="28" font-weight="700" fill="#5a4300">Your engine plugin</text>
+        <text x="16" y="50" font-size="12" fill="#7a6328">keeps serving production traffic</text>
+      </g>
+    </g>
+    <g stroke="#d9b45a" stroke-width="1.6">
+      <line x1="1010" y1="140" x2="1010" y2="156"/>
+      <line x1="1010" y1="230" x2="1010" y2="246"/>
+    </g>
+
+    <!-- Calls across the HAL -->
+    <g stroke="#3F6B12" stroke-width="2" fill="none">
+      <path d="M340 103H408" marker-end="url(#g)"/>
+      <path d="M792 103H858" marker-end="url(#g)"/>
+      <path d="M858 193H792" marker-end="url(#g)"/>
+      <path d="M408 193H342" marker-end="url(#g)"/>
+    </g>
+    <g font-size="11" fill="#3F6B12" font-style="italic" text-anchor="middle">
+      <text x="374" y="96">calls</text>
+      <text x="825" y="96">calls</text>
+      <text x="825" y="186">results</text>
+      <text x="374" y="186">metrics</text>
+    </g>
+
+    <!-- Export path to the compiler -->
+    <path d="M190 320V438H1180V193H1164" fill="none" stroke="#b8860b" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#o)"/>
+    <rect x="420" y="424" width="360" height="28" rx="14" fill="#fbfdf8"/>
+    <text x="600" y="443" text-anchor="middle" font-size="13" fill="#7a5a00" font-family="JetBrains Mono, Consolas, Menlo, monospace">lamport plan --export → your compiler</text>
+
+    <!-- Bottom strip: conformance and privacy -->
+    <g transform="translate(40 478)">
+      <rect width="540" height="80" rx="12" fill="#eef5e4" stroke="#9cbf78"/>
+      <text x="18" y="30" font-size="15" font-weight="700" fill="#1c3009">✓ lamport hal-conformance</text>
+      <text x="18" y="54" font-size="12" fill="#3d4b30">12 checks gate each level: typed errors, level gates, lifetimes,</text>
+      <text x="18" y="70" font-size="12" fill="#3d4b30">budgets, ordering, concurrency. In process or through the socket.</text>
+    </g>
+    <g transform="translate(620 478)">
+      <rect width="540" height="80" rx="12" fill="#fff7e0" stroke="#d9b45a"/>
+      <text x="18" y="30" font-size="15" font-weight="700" fill="#5a4300">🔒 lamport vendor init</text>
+      <text x="18" y="54" font-size="12" fill="#5a4300">A private workspace on your machines: unpublished figures,</text>
+      <text x="18" y="70" font-size="12" fill="#5a4300">prices and calibrations never leave it, and a guard refuses commits.</text>
+    </g>
+  </g>
+</svg>

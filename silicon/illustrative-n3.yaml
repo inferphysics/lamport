@@ -7,13 +7,15 @@ description: "Illustrative 3 nm-class accelerator: public and assumed figures, s
 currency: USD
 wafer:
   price:
-    value: 25000
-    source: {ref: "TSMC N3 300 mm wafer, USD 25,000-27,000 (TrendForce, reported 2025-10-08); low end", confidence: estimate}
+    value: 26000
+    range: [25000, 27000]
+    source: {ref: "TSMC N3 300 mm wafer, USD 25,000-27,000 (TrendForce, reported 2025-10-08); midpoint of the reported range", confidence: estimate}
   diameter_mm: 300
   edge_exclusion_mm: 3
   defect_density_per_cm2:
-    value: 0.1
-    source: {ref: "TSMC N5 D0 0.10-0.11 per cm2 (AnandTech, 2020, quoting TSMC); taken for a mature N3", confidence: estimate}
+    value: 0.105
+    range: [0.10, 0.11]
+    source: {ref: "TSMC N5 D0 0.10-0.11 per cm2 (AnandTech, 2020, quoting TSMC); midpoint, taken for a mature N3", confidence: estimate}
   yield_alpha:
     value: 3
     source: {ref: "Assumed: negative-binomial clustering parameter; 1 to 5 is the usual range, no N3 figure found", confidence: assumed}
@@ -56,9 +58,10 @@ memory:
     per: 1GB
     source: {ref: "HBM3E 36 GB stack about USD 300 (siliconanalysts.com, 2026, analyst estimate; prices vary widely)", confidence: estimate}
   lpddr:
-    price: 8
+    price: 14.4
+    range: [7.8, 21]
     per: 1GB
-    source: {ref: "LPDDR5X USD 7.8-21 per GB (press, 2026, during a price spike); low end", confidence: estimate}
+    source: {ref: "LPDDR5X USD 7.8-21 per GB (press, 2026, during a price spike); midpoint of the reported range", confidence: estimate}
   stacked_dram:
     price: 15
     per: 1GB

@@ -34,7 +34,11 @@ def test_plan_corsair_with_export(tmp_path: Path, capsys: pytest.CaptureFixture[
     assert ir["prediction"]["feasible"]
     assert ir["provenance"]["bound"]["gap"] >= 1.0
     assert len(ir["provenance"]["machine_sha256"]) == 64
-    assert "predicted:" in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "predicted:" in printed
+    assert ir["provenance"]["calibration"] == "uncalibrated"
+    assert "(uncalibrated model)" in printed
+    assert "calibrated model," not in printed
 
 
 def test_plan_returns_none_when_nothing_fits() -> None:

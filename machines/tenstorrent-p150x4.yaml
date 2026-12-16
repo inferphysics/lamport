@@ -1,11 +1,13 @@
-# Tenstorrent Blackhole: 4 x p150 cards (one Blackhole chip per card), cabled in a ring / 2x2 mesh
-# as validated in Tenstorrent's multi-card topology docs. Built from public documentation
-# (docs.tenstorrent.com, read 2026-12-11). Not checked against hardware: calibrate before use.
+# Tenstorrent Blackhole: 4 x p150 cards (one Blackhole chip per card). The validated cabling is an
+# eight-cable ring (docs.tenstorrent.com/aibs/blackhole/multi-card-topologies.html), but the
+# software runs P150x4 as a (1, 4) line under FABRIC_1D (Tenstorrent, vllm-tt-plugin discussion
+# #424), so collectives use the measured line fit below. Built from public documentation (read
+# 2026-12-11, corrected 2026-12-15, #124). Not checked against hardware: calibrate before use.
 # Blackhole's BLOCKFP8 (8-bit mantissas sharing a block exponent) is written as mxint8, Lamport's
 # closest block-scaled 8-bit format; no other per-format peak is published.
 schema: machine-v1
 name: tenstorrent-p150x4
-description: "4x Tenstorrent Blackhole p150 (1 chip per card), QSFP-DD Ethernet ring / 2x2 mesh"
+description: "4x Tenstorrent Blackhole p150 (1 chip per card), QSFP-DD Ethernet, run as a (1, 4) line"
 cost_kind: layerwise
 device_count: 4
 device:
@@ -22,10 +24,10 @@ device:
     - name: sram
       kind: sram
       path: sram
-      capacity_bytes: 180MB
+      capacity_bytes: 210MB
       kv_formats: [bf16, fp8]
       uses: [weights, kv, scratch]
-      source: {ref: "120 Tensix cores x 1.5 MB = 180 MB per chip (docs.tenstorrent.com/aibs/blackhole/)", confidence: vendor_doc}
+      source: {ref: "p150a: 210 MB available SRAM per device (tt-metal ttnn/tutorials/ttnn_intro.ipynb; Tenstorrent, vllm-tt-plugin discussion #424). The card spec page (docs.tenstorrent.com/aibs/blackhole/) lists 180 MB, as for p100a", confidence: vendor_doc}
     - name: gddr
       kind: gddr
       path: gddr
@@ -40,9 +42,9 @@ device:
 topology:
   - level: card
     devices: 4
-    bytes_per_s: 400GB/s
-    hop_ns: 1000
-    source: {ref: "Derived: 4x QSFP-DD 800G per p150 = 3.2 Tb/s = 400 GB/s per direction (docs.tenstorrent.com/aibs/blackhole/multi-card-topologies.html); hop latency not published, assumed", confidence: assumed}
+    bytes_per_s: 58GB/s
+    hop_ns: 2600
+    source: {ref: "Measured line all_reduce fit on Blackhole LoudBox, 3.1 us + 4.1 us x (N-1) + 2(N-1)/N x bytes / 58 GB/s (tt-metal tech_reports/CCLs/CCL_bandwidth.md and results/SUMMARY_blackhole_loudbox_bfloat16_8192.md at 40428ff). Lamport's ring model 2(N-1) x hop + 2(N-1)/N x bytes / bw matches it with bw 58 GB/s and hop 2.6 us at N=4. Line rate is 50 GB/s per link per direction", confidence: measured}
 capabilities:
   hal_level: 0
   decode_from_host: false

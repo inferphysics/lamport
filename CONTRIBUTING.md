@@ -20,6 +20,26 @@ uv run maturin develop --uv --release    # build the Rust core into the environm
 
 Rebuild with `maturin develop` after changing Rust code; the Python tests use the built extension.
 
+Only want to *run* Lamport? The release wheels install with `pip` and need no Rust, CMake or libclang (see the README).
+
+### Dev container
+
+If installing the toolchain is a problem (Windows, locked-down machines), use the dev container instead: Docker is the only requirement. In VS Code, install the Dev Containers extension, open the repository and run **Dev Containers: Reopen in Container**. The first start builds the environment (reusing layers from `ghcr.io/inferphysics/lamport-dev` when it can) and runs `uv sync` and `maturin develop`. Then the usual commands work, for example `uv run --no-sync pytest -q`.
+
+Without VS Code, use the published image (built from `main` by `.github/workflows/devcontainer.yml`):
+
+```sh
+docker pull ghcr.io/inferphysics/lamport-dev:main
+docker run -it --rm -v "$PWD:/workspaces/lamport" \
+  -v lamport-dev-venv:/home/dev/venv -v lamport-dev-target:/home/dev/target \
+  ghcr.io/inferphysics/lamport-dev:main \
+  bash -c "uv sync --locked && uv run --no-sync maturin develop --uv --release && exec bash"
+```
+
+To build the image yourself instead (for example after changing the Dockerfile), run `docker build -f .devcontainer/Dockerfile -t lamport-dev .` and use `lamport-dev` in place of the image name.
+
+(In PowerShell, use `${PWD}` in place of `$PWD`.) Build output stays in the named volumes, not in your checkout, because the host's `.venv` holds host-OS binaries and builds through a Windows or macOS bind mount are slow.
+
 Install the pre-commit guard, which refuses commits that add files from a private vendor workspace (a directory holding a `.lamport-private` marker):
 
 ```sh

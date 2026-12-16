@@ -8,12 +8,17 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
-MODEL_TYPE_ALIASES = {"kimi_k2": "deepseek_v3", "llama4_text": "llama4"}
+MODEL_TYPE_ALIASES = {
+    "kimi_k2": "deepseek_v3",
+    "llama4_text": "llama4",
+    "gemma4_unified_text": "gemma4_text",
+}
 """Model types that reuse another architecture unchanged (Kimi-K2 is DeepseekV3ForCausalLM;
-``llama4_text`` is the language model of ``llama4``)."""
+``llama4_text`` is the language model of ``llama4``; Gemma 4 12B's unified text model is
+``gemma4_text``'s)."""
 
 
-GEMMA = ("gemma2", "gemma3_text")
+GEMMA = ("gemma2", "gemma3_text", "gemma4_text")
 """Gemma: sandwich norms (four hidden-size norms per layer) and tied embeddings by default."""
 
 QWEN3_HYBRID = ("qwen3_next", "qwen3_5_text", "qwen3_5_moe_text")
@@ -28,6 +33,8 @@ def text_config(c: dict[str, Any]) -> dict[str, Any]:
     inner = {
         "llama4": "llama4",
         "gemma3": "gemma3_text",
+        "gemma4": "gemma4_text",
+        "gemma4_unified": "gemma4_text",
         "qwen3_5": "qwen3_5_text",
         "qwen3_5_moe": "qwen3_5_moe_text",
     }.get(c.get("model_type", ""))
@@ -67,6 +74,31 @@ def vision(c: dict[str, Any]) -> tuple[int, int, float] | None:
              + n * (2 * patches * sum(layer_mm.values()) + 4 * patches * patches * d)
              + 2 * c["mm_tokens_per_image"] * d * h)  # fmt: skip
     return matmul, rest, float(flops)
+
+
+_GEMMA4_REFUSED = ("hidden_size_per_layer_input", "num_kv_shared_layers", "use_double_wide_mlp")
+
+
+def layer_config(c: dict[str, Any], mt: str, i: int) -> dict[str, Any]:
+    """Decoder layer ``i``'s attention config. Gemma 4's full-attention layers use
+    ``global_head_dim`` and, with ``attention_k_eq_v`` (default on), ``num_global_key_value_heads``
+    (HF's ``Gemma4TextConfig.per_layer_config``). The checkpoint then has no value projection;
+    vLLM loads the key weights into both halves of its fused QKV and caches K and V, so the layer
+    is costed as ordinary GQA. Options no supported checkpoint uses are refused."""
+    if mt != "gemma4_text":
+        return c
+    for key in _GEMMA4_REFUSED:
+        if c.get(key):
+            raise ValueError(f"{key}: not modelled (no supported Gemma 4 checkpoint uses it)")
+    types = c.get("layer_types")
+    if types is None or len(types) != c["num_hidden_layers"]:
+        raise ValueError("layer_types: Gemma 4 lists each layer's attention")
+    if types[i] != "full_attention":
+        return c
+    out = dict(c, head_dim=c.get("global_head_dim") or 512)
+    if c.get("attention_k_eq_v", True) and c.get("num_global_key_value_heads"):
+        out["num_key_value_heads"] = c["num_global_key_value_heads"]
+    return out
 
 
 def is_linear(c: dict[str, Any], mt: str, i: int) -> bool:
@@ -130,7 +162,7 @@ def _attention(c: dict[str, Any], mt: str, linear: bool = False) -> tuple[Counte
             p["attn_qkv"] += (nh + 2 * nkv) * d
         if bias and mt != "qwen2":
             p["attn_out"] += h
-        if mt in ("qwen3", "qwen3_moe", "gemma3_text", *QWEN3_HYBRID):
+        if mt in ("qwen3", "qwen3_moe", "gemma3_text", "gemma4_text", *QWEN3_HYBRID):
             p["norm"] += 2 * d
         if mt == "gpt_oss":
             p["norm"] += nh  # attention sinks, one logit per head
@@ -140,8 +172,8 @@ def _attention(c: dict[str, Any], mt: str, linear: bool = False) -> tuple[Counte
 
 
 def _is_moe(c: dict[str, Any], mt: str, i: int) -> bool:
-    if mt in ("mixtral", "gpt_oss"):
-        return True
+    if mt in ("mixtral", "gpt_oss", "gemma4_text"):  # Gemma 4: per checkpoint, every layer
+        return mt != "gemma4_text" or bool(c.get("enable_moe_block"))
     if mt == "llama4":
         if c.get("moe_layers") is not None:
             return i in c["moe_layers"]
@@ -173,10 +205,14 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[Counter[str], int]:
     elif mt in ("qwen3_moe", "qwen3_next", "qwen3_5_moe_text"):
         e, ie = c["num_experts"], c["moe_intermediate_size"]
         shared = c.get("shared_expert_intermediate_size") or 0
+    elif mt == "gemma4_text":  # the dense MLP runs on every token beside the experts
+        e, ie, shared = c["num_experts"], c["moe_intermediate_size"], c["intermediate_size"]
     else:
         e, ie = c["n_routed_experts"], c["moe_intermediate_size"]
         shared = (c.get("n_shared_experts") or 0) * ie
-    k = c["num_experts_per_tok"]
+    k = c["top_k_experts"] if mt == "gemma4_text" else c["num_experts_per_tok"]
+    if mt == "gemma4_text":  # router input and per-expert scales, three branch norms
+        p["norm"] += 4 * h + e
     shared_gate = h if mt in ("qwen3_next", "qwen3_5_moe_text") and shared else 0
     expert_bias = (2 * ie + h) if mt == "gpt_oss" else 0  # gate/up and down biases
     p["expert"] += e * (3 * h * ie + expert_bias)
@@ -208,7 +244,7 @@ def summary(c: dict[str, Any]) -> dict[str, Any]:
     active, kv, ssm, conv = v * h, 0, 0, 0
     for i in range(n):
         linear = is_linear(c, mt, i)
-        ap, kvl, amm = _attention(c, mt, linear)
+        ap, kvl, amm = _attention(layer_config(c, mt, i), mt, linear)
         fp, fa = _ffn(c, mt, _is_moe(c, mt, i))
         total += ap + fp + Counter({"norm": (4 if mt in GEMMA else 2) * h})
         active += amm + fa

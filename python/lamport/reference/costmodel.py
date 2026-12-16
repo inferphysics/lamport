@@ -881,6 +881,16 @@ class CostModel:
         r.padding_waste = 1.0 - float(np.sum(state.contexts)) / (b * s)
         return r
 
+    def stage_overhead(self, plan: Plan, hal: bool) -> float:
+        """Engine step overhead each extra pipeline stage pays in series (§5, decision 0013).
+
+        Engines run every stage as its own worker step, so a token pays c0 per stage. Not in HAL
+        mode or on dataflow machines, whose stages aren't engine workers.
+        """
+        if plan.pp > 1 and not hal and self.mv.cost_kind != "dataflow":
+            return self.calib.c0_s
+        return 0.0
+
     def _step(self, plan: Plan, state: State, hal: bool = False) -> StepResult:
         if plan.devices > self.mv.m["device_count"]:
             raise ValueError(
@@ -940,8 +950,13 @@ class CostModel:
             a, b = self.mv.level_for(2 * plan.tp * plan.dp)
             tokens, _ = self._tokens(state, plan)
             hop = a + max(tokens) * self.model.hidden * fmt_bytes(plan.act_format) / b
-        loop = sum(stage_times) + (plan.pp - 1) * hop + (hop if plan.pp > 1 else 0.0) + t_cpu
-        cycle = max(g * max(stage_times), g * t_cpu, loop)
+        loop = (
+            sum(stage_times)
+            + (plan.pp - 1) * (hop + self.stage_overhead(plan, hal))
+            + (hop if plan.pp > 1 else 0.0)
+            + t_cpu
+        )
+        cycle = max(g * (max(stage_times) + self.stage_overhead(plan, hal)), g * t_cpu, loop)
         tps = state.tokens_per_step()
         used, limit = self._capacity(plan, state, by_stage)
         feasible = all(used[t] <= limit[t] * (1 + 1e-9) for t in used)

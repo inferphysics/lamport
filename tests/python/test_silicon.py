@@ -229,3 +229,26 @@ def test_chiplets_bad_max(tmp_path: Path) -> None:
     doc["chiplets"]["max"] = 0
     with pytest.raises(ValueError, match=r"chiplets\.max"):
         load_silicon(_write(tmp_path, doc))
+
+
+def test_a_published_range_is_taken_at_its_midpoint(tmp_path: Path) -> None:
+    """Issue #68: ``range: [lo, hi]`` pins the value to its midpoint, in figures and rates."""
+    doc = json.loads(json.dumps(DOC))
+    doc["wafer"]["price"] = {"value": 21000, "range": [20000, 22000], "source": SRC}
+    doc["memory"]["stacked_dram"] = {"price": 12, "range": [10, 14], "per": "1GB", "source": SRC}
+    book = load_silicon(_write(tmp_path, doc))
+    assert book.wafer_price == 21000
+
+    for bad, match in [
+        ({"value": 20000, "range": [20000, 22000]}, "midpoint: 21000"),  # the low end
+        ({"value": 22000, "range": [20000, 22000]}, "midpoint: 21000"),  # the high end
+        ({"value": 21000, "range": [22000, 20000]}, "lo < hi"),
+        ({"value": 21000, "range": [21000]}, r"\[lo, hi\]"),
+    ]:
+        doc["wafer"]["price"] = {**bad, "source": SRC}
+        with pytest.raises(ValueError, match=match):
+            load_silicon(_write(tmp_path, doc))
+    doc["wafer"]["price"] = {"value": 21000, "range": [20000, 22000], "source": SRC}
+    doc["memory"]["stacked_dram"] = {"price": 10, "range": [10, 14], "per": "1GB", "source": SRC}
+    with pytest.raises(ValueError, match=r"memory\.stacked_dram\.price"):
+        load_silicon(_write(tmp_path, doc))

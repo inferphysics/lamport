@@ -24,6 +24,7 @@ fn dense_and_moe_totals_are_exact() {
         ("llama-3.1-8b", 16_060_522_496_u64),
         ("llama-3.1-70b", 141_107_412_992),
         ("qwen3-30b-a3b", 61_064_245_248),
+        ("qwen3-32b", 65_524_246_528),
         // Hermes-3 fine-tune: identical architecture to Llama-3.1-405B (Meta's repo is gated).
         ("llama-3.1-405b", 811_706_777_600),
         ("mistral-7b-v0.1", 14_483_464_192),
@@ -347,6 +348,7 @@ fn gemma_sliding_layers() {
 /// element counts (summed from the safetensors headers and matching `vision_config`) are added to
 /// verify `total_size` to the byte.
 #[test]
+#[allow(clippy::too_many_lines)] // a table of checkpoint cases
 fn qwen35_matches_checkpoint_bytes() {
     struct Case {
         name: &'static str,
@@ -358,6 +360,8 @@ fn qwen35_matches_checkpoint_bytes() {
         v_heads: u64,
         kv_heads: u64,
         expected_active_approx: Option<f64>,
+        /// Qwen3.5 stores `A_log` and the gated norm in FP32; Qwen3.6 stores everything in BF16.
+        fp32_linear: bool,
     }
     let cases = [
         Case {
@@ -370,6 +374,7 @@ fn qwen35_matches_checkpoint_bytes() {
             v_heads: 32,
             kv_heads: 4,
             expected_active_approx: None,
+            fp32_linear: true,
         },
         Case {
             name: "qwen3.5-27b",
@@ -381,6 +386,7 @@ fn qwen35_matches_checkpoint_bytes() {
             v_heads: 48,
             kv_heads: 4,
             expected_active_approx: None,
+            fp32_linear: true,
         },
         Case {
             name: "qwen3.5-35b-a3b",
@@ -392,6 +398,7 @@ fn qwen35_matches_checkpoint_bytes() {
             v_heads: 32,
             kv_heads: 2,
             expected_active_approx: Some(3.0e9),
+            fp32_linear: true,
         },
         Case {
             name: "qwen3.5-397b-a17b",
@@ -403,6 +410,33 @@ fn qwen35_matches_checkpoint_bytes() {
             v_heads: 64,
             kv_heads: 2,
             expected_active_approx: Some(17.0e9),
+            fp32_linear: true,
+        },
+        // Qwen3.6 (#136 follow-up): the Qwen3.5 architecture and shapes with new weights, every
+        // tensor in BF16 (element counts from the safetensors headers; same as Qwen3.5's).
+        Case {
+            name: "qwen3.6-27b",
+            total_size_bytes: 55_562_855_904,
+            vision_elements: 460_730_096,
+            tied: false,
+            linear_layers: 48,
+            full_layers: 16,
+            v_heads: 48,
+            kv_heads: 4,
+            expected_active_approx: None,
+            fp32_linear: false,
+        },
+        Case {
+            name: "qwen3.6-35b-a3b",
+            total_size_bytes: 71_903_645_408,
+            vision_elements: 446_571_248,
+            tied: false,
+            linear_layers: 30,
+            full_layers: 10,
+            v_heads: 32,
+            kv_heads: 2,
+            expected_active_approx: Some(3.0e9),
+            fp32_linear: false,
         },
     ];
     for c in cases {
@@ -410,7 +444,11 @@ fn qwen35_matches_checkpoint_bytes() {
         let s = m.summary();
         assert_eq!(m.tied_embeddings, c.tied, "{}", c.name);
         // Every element is BF16 (2 B), plus FP32 A_log (v_heads) and norm (128) on linear layers.
-        let f32_extra_bytes = 2 * c.linear_layers * (c.v_heads + 128);
+        let f32_extra_bytes = if c.fp32_linear {
+            2 * c.linear_layers * (c.v_heads + 128)
+        } else {
+            0
+        };
         let bytes = 2 * (s.total_params + s.mtp_params + c.vision_elements) + f32_extra_bytes;
         assert_eq!(bytes, c.total_size_bytes, "{}", c.name);
         assert_eq!(
@@ -483,4 +521,143 @@ fn qwen35_text_only_and_options() {
         .unwrap_err()
         .to_string();
     assert!(bad.contains("text_config"), "{bad}");
+}
+
+/// Gemma 4 (`gemma4`, `gemma4_unified`): sliding layers at `head_dim` 256, full-attention layers
+/// at `global_head_dim` 512 with `num_global_key_value_heads`, QK norm and sandwich norms, and on
+/// 26B-A4B a dense MLP beside 128 routed experts (top 8) with Gemma 4's scaled router.
+///
+/// Full-attention layers have `attention_k_eq_v`: the checkpoint has no value projection there,
+/// but vLLM loads the key weights into both halves of its fused projection and caches K and V
+/// (`vllm/model_executor/models/gemma4.py`), so the spec counts that projection. The checkpoint
+/// also stores one `layer_scalar` per layer. The language-model elements below are summed from
+/// the safetensors headers; the rest is the vision tower and the multimodal embedders, which
+/// are not modelled. 12B ships one `model.safetensors` (no index); its size is its header's.
+#[test]
+fn gemma4_matches_checkpoint_bytes() {
+    struct Case {
+        name: &'static str,
+        language_model_elements: u64,
+        other_elements: u64,
+        checkpoint_bytes: u64,
+        sliding: u64,
+        full: u64,
+        kv_heads: (u64, u64), // (sliding, full)
+        hidden: u64,
+        moe: bool,
+    }
+    let cases = [
+        Case {
+            name: "gemma-4-31b",
+            language_model_elements: 30_697_345_340,
+            other_elements: 575_743_536,
+            checkpoint_bytes: 62_546_177_752,
+            sliding: 50,
+            full: 10,
+            kv_heads: (16, 4),
+            hidden: 5376,
+            moe: false,
+        },
+        Case {
+            name: "gemma-4-26b-a4b",
+            language_model_elements: 25_233_141_790,
+            other_elements: 572_794_416,
+            checkpoint_bytes: 51_611_872_412,
+            sliding: 25,
+            full: 5,
+            kv_heads: (8, 2),
+            hidden: 2816,
+            moe: true,
+        },
+        Case {
+            name: "gemma-4-12b",
+            language_model_elements: 11_907_350_320,
+            other_elements: 52_379_904,
+            checkpoint_bytes: 2 * (11_907_350_320 + 52_379_904),
+            sliding: 40,
+            full: 8,
+            kv_heads: (8, 1),
+            hidden: 3840,
+            moe: false,
+        },
+    ];
+    for c in cases {
+        let m = spec(c.name);
+        let s = m.summary();
+        assert!(m.tied_embeddings, "{}", c.name);
+        let layers = c.sliding + c.full;
+        assert_eq!(u64::from(s.layers), layers, "{}", c.name);
+        // The value projection vLLM duplicates on full layers, absent from the checkpoint.
+        let v_dup = c.full * c.hidden * c.kv_heads.1 * 512;
+        assert_eq!(
+            s.total_params - v_dup + layers,
+            c.language_model_elements,
+            "{}",
+            c.name
+        );
+        assert_eq!(
+            2 * (c.language_model_elements + c.other_elements),
+            c.checkpoint_bytes,
+            "{}",
+            c.name
+        );
+        // K and V cached on every layer: 2 x 16 x 256 per sliding layer, 2 x 4 x 512 per full.
+        assert_eq!(
+            s.kv_elements_per_token,
+            c.sliding * 2 * c.kv_heads.0 * 256 + c.full * 2 * c.kv_heads.1 * 512,
+            "{}",
+            c.name
+        );
+        let windows: Vec<Option<u32>> = m
+            .groups
+            .iter()
+            .filter(|g| g.role == LayerRole::Decoder)
+            .flat_map(|g| std::iter::repeat_n(g.window, g.len() as usize))
+            .collect();
+        assert_eq!(
+            windows.iter().filter(|w| **w == Some(1024)).count() as u64,
+            c.sliding
+        );
+        assert_eq!(
+            m.groups
+                .iter()
+                .any(|g| matches!(g.ffn, lamport_core::model::Ffn::Moe { .. })),
+            c.moe,
+            "{}",
+            c.name
+        );
+    }
+}
+
+/// Gemma 4 options that no supported checkpoint uses are refused, not mis-modelled.
+#[test]
+fn gemma4_refuses_unmodelled_options() {
+    let base = |extra: &str| {
+        format!(
+            r#"{{"model_type": "gemma4_text", "hidden_size": 256, "vocab_size": 1000,
+            "num_hidden_layers": 2, "num_attention_heads": 4, "num_key_value_heads": 2,
+            "head_dim": 64, "global_head_dim": 128, "num_global_key_value_heads": 1,
+            "intermediate_size": 512, "sliding_window": 64,
+            "layer_types": ["sliding_attention", "full_attention"]{extra}}}"#
+        )
+    };
+    let ok = ModelSpec::from_hf_config_str("g", &base("")).unwrap();
+    assert_eq!(ok.summary().kv_elements_per_token, 2 * 2 * 64 + 2 * 128);
+    for extra in [
+        r#", "hidden_size_per_layer_input": 64"#,
+        r#", "num_kv_shared_layers": 1"#,
+        r#", "use_double_wide_mlp": true"#,
+    ] {
+        let err = ModelSpec::from_hf_config_str("g", &base(extra)).unwrap_err();
+        assert!(err.to_string().contains("not modelled"), "{err}");
+    }
+    let no_types = base("").replace(
+        r#""layer_types": ["sliding_attention", "full_attention"]"#,
+        r#""rms_norm_eps": 1e-6"#,
+    );
+    assert!(!no_types.contains("layer_types"));
+    assert!(ModelSpec::from_hf_config_str("g", &no_types).is_err());
+    // Without attention_k_eq_v, full layers keep num_key_value_heads.
+    let kv = ModelSpec::from_hf_config_str("g", &base(r#", "attention_k_eq_v": false"#)).unwrap();
+    assert_eq!(kv.summary().kv_elements_per_token, 2 * 2 * 64 + 2 * 2 * 128);
 }

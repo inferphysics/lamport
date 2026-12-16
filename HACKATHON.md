@@ -111,7 +111,7 @@ Add sourced, published measurements to `calibrations/public/corpus/` (format in 
 
 ### 8. Design the cheapest chip
 
-Use the silicon cost model (`docs/design/silicon-cost.md`) to find the cheapest accelerator design that serves Llama-3.1-70B (FP8, 32 concurrent requests, 4k context) at 10 ms/token. Start from `silicon/illustrative-n3.yaml` and replace assumed figures with sourced ones. Entries are ranked first by how few figures are still assumed, then by cost.
+Use the silicon cost model (`docs/design/silicon-cost.md`) to find the cheapest accelerator design that serves Llama-3.1-70B (FP8, 32 concurrent requests, 4k context) at 10 ms/token. Start from `silicon/illustrative-n3.yaml` and replace assumed figures with sourced ones. Entries are ranked first by how few figures are still assumed, then by cost. A figure published as a range is taken at its midpoint, with `range: [lo, hi]` beside it (`docs/design/silicon-cost.md`); the scorer refuses a file that picks one end, and a sizing output made with a different silicon file.
 
 ```sh
 lamport size --model models/llama-3.1-70b --machine machines/fractile-like.yaml \

@@ -108,3 +108,26 @@ def test_ch8_sizing_scores_and_uses_zero_host_memory(
     assert step["realisable_engine"] is True
     assert step["capacity_used"]["host"] == 0.0
     assert step["tpot"] == pytest.approx(best["tpot_s"], rel=1e-9)
+
+
+def test_ch8_scorer_refuses_an_end_of_a_range_or_a_stale_sizing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Issue #68: one end of a published range isn't scored, nor a sizing made from another file."""
+    score = _score_mod()
+    text = SOURCED.read_text(encoding="utf-8")
+    picked = tmp_path / "picked.yaml"
+    picked.write_text(text.replace("; midpoint of the reported range", "; low end", 1),
+                      encoding="utf-8")  # fmt: skip
+    doc = json.loads(SIZING.read_text(encoding="utf-8"))
+    doc["prices_sha256"] = load_silicon(picked).sha256
+    sized = tmp_path / "sizing.json"
+    sized.write_text(json.dumps(doc), encoding="utf-8")
+    assert score.chip(sized, picked) == 1
+    assert "taken at its midpoint" in capsys.readouterr().err
+
+    # The shipped sizing output was made with the shipped file, and with no other.
+    assert score.chip(SIZING, picked) == 1
+    assert "prices_sha256 differs" in capsys.readouterr().err
+    assert score.chip(SIZING, SOURCED) == 0
+    assert "3 published as a range, taken at the midpoint" in capsys.readouterr().out

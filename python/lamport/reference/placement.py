@@ -364,6 +364,8 @@ class _Milp:
             alpha, beta = mv.level_for(2 * plan.tp * plan.dp)
             act = fmt_bytes(plan.act_format)
             objective += plan.pp * (alpha + self.max_tokens * cm.model.hidden * act / beta)
+            # Each extra stage's engine step overhead (decision 0013): placement-independent.
+            objective += (plan.pp - 1) * cm.stage_overhead(plan, self.mode == "hal")
         return PlacementResult(placed, step, objective, message)
 
 

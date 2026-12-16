@@ -126,6 +126,29 @@ def test_mean_includes_prefill_median_does_not() -> None:
     )
 
 
+def test_single_batch_decodes_without_arrivals_and_queues_its_prefills() -> None:
+    base = machine.load(ROOT / "machines" / f"{H100}.yaml").data
+    sp = public.space(base, ("t0",))
+    pr = public.Predictor(ROOT, base, sp)
+    x = np.array([0.01])
+    p = _point(0, concurrency=32, isl=2048, osl=128)
+    single = replace(p, single_batch=True)
+    assert pr.predict(single, x) == pytest.approx(
+        pr.predict(replace(p, statistic="median"), x), rel=1e-12
+    )
+    assert pr.predict(p, x) > pr.predict(single, x)
+    ttft = replace(single, metric="ttft")
+    one = pr.predict(replace(ttft, concurrency=1), x) - 0.01
+    assert pr.predict(ttft, x) == pytest.approx(33 / 2 * one + 0.01, rel=1e-12)
+
+
+def test_corpus_reads_single_batch(tmp_path: Path) -> None:
+    (p,) = public.load_corpus(_corpus(tmp_path, single_batch=True))
+    assert p.single_batch
+    (q,) = public.load_corpus(_corpus(tmp_path))
+    assert not q.single_batch
+
+
 def _corpus(tmp_path: Path, **override: object) -> Path:
     d = {
         "id": "a", "engine": "vllm", "model": "llama-3.1-8b", "machine": H100, "tp": 1,
@@ -337,9 +360,9 @@ def test_qwen3_2xh100_guide_commands(capsys: pytest.CaptureFixture[str], tmp_pat
     )
     assert rc == 0
     out = capsys.readouterr().out
-    assert "5% on held-out benchmark runs, 10% on a held-out model" in out
+    assert "5% on held-out benchmark runs, 9% on a held-out model" in out
     assert "split: tp=2 dp=1 pp=1 ep=False groups=1" in out
-    assert "16.721 ms/token" in out
+    assert "16.689 ms/token" in out
     assert "tp=1 dp=2 pp=1 ep=True groups=1: 1.039x" in out
     launch_path = tmp_path / "qwen3-2xh100.vllm.json"
     launch = serve.load(launch_path)
@@ -561,7 +584,124 @@ def test_fit_report_sanitizes_non_finite_floats() -> None:
     assert decoded["errors"]["in_sample"]["median_abs"] is None
 
 
-@pytest.mark.parametrize("action", ["kit", "fit"])
+@pytest.mark.parametrize("action", ["kit", "fit", "import"])
 def test_cli_calibrate_json_only_for_public(action: str) -> None:
     with pytest.raises(SystemExit, match="only for 'calibrate public'"):
         main(["calibrate", action, "dummy.yaml", "--json"])
+
+
+def test_shipped_reads_index_json() -> None:
+    d = ROOT / "calibrations" / "public"
+    index = json.loads((d / "index.json").read_text(encoding="utf-8"))
+    entries = public.shipped(d)
+    assert [f"{e.machine}.{e.engine}" for e in entries] == sorted(index)
+    for entry in entries:
+        assert entry.path.is_file()
+        assert entry.accuracy == index[f"{entry.machine}.{entry.engine}"]
+
+
+def test_cli_calibrate_public_list(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    index_path = ROOT / "calibrations" / "public" / "index.json"
+    index = json.loads(index_path.read_text(encoding="utf-8"))
+    # Works from outside the repository checkout (falls back to the shipped directory).
+    monkeypatch.chdir(tmp_path)
+    rc = main(["calibrate", "public", "--list"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    lines = out.strip().splitlines()
+    assert len(lines) == len(index) + 1
+    assert lines[0].startswith("machine")
+    assert "held-out run" in lines[0] and "held-out model" in lines[0]
+    for key, entry in index.items():
+        machine_name, _, engine = key.rpartition(".")
+        row = next(line for line in lines[1:] if line.split()[:2] == [machine_name, engine])
+        assert f"{100 * entry['held_out_run']:.0f}%" in row
+        assert f"{100 * entry['uncalibrated']:.0f}%" in row
+        assert str(entry["points"]) in row
+        for ext in entry["external"]:
+            assert ext["source"] in row
+        if entry["ttft"] and entry["ttft"]["prefill_shipped"]:
+            assert f"{100 * entry['ttft']['held_out_run']:.0f}% run" in row
+        else:
+            assert "default" in row
+
+
+def test_cli_calibrate_public_list_edge_cases(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pub = tmp_path / "calibrations" / "public"
+    pub.mkdir(parents=True)
+    # Missing held_out_model, no ttft, no external.
+    (pub / "index.json").write_text(
+        json.dumps(
+            {
+                "a100x8-nvlink.sglang": {
+                    "points": 12,
+                    "sources": 2,
+                    "uncalibrated": 0.4,
+                    "held_out_run": 0.08,
+                    "held_out_model": None,
+                    "external": [],
+                    "ttft": None,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert main(["calibrate", "public", "--list", "--root", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "a100x8-nvlink" in out and "sglang" in out and "8%" in out and "40%" in out
+
+    # Empty index.
+    (pub / "index.json").write_text("{}", encoding="utf-8")
+    assert main(["calibrate", "public", "--list", "--root", str(tmp_path)]) == 0
+    assert "no shipped public calibrations found" in capsys.readouterr().out
+
+    # Missing index file.
+    (pub / "index.json").unlink()
+    with pytest.raises(SystemExit, match="no public calibration index"):
+        main(["calibrate", "public", "--list", "--root", str(tmp_path)])
+
+
+@pytest.mark.parametrize(
+    ("argv", "match"),
+    [
+        (["calibrate", "public", "--list", "some.yaml"], "takes no corpus paths"),
+        (["calibrate", "public", "some.yaml", "--list"], "takes no corpus paths"),
+        (["calibrate", "public", "--list", "--machine", H100], "cannot be combined"),
+        (["calibrate", "public", "--list", "--engine", "vllm"], "cannot be combined"),
+        (["calibrate", "public", "--list", "-o", "out.yaml"], "cannot be combined"),
+        (["calibrate", "public", "--list", "--prefill"], "cannot be combined"),
+        (["calibrate", "public", "--list", "--held-out"], "cannot be combined"),
+        (["calibrate", "public", "--list", "--json"], "cannot be combined"),
+        (["calibrate", "kit", "--list"], "only for 'calibrate public'"),
+        (["calibrate", "public", "--machine", H100], "give at least one corpus path"),
+    ],
+)
+def test_cli_calibrate_public_list_flag_errors(argv: list[str], match: str) -> None:
+    with pytest.raises(SystemExit, match=match):
+        main(argv)
+
+
+def test_cli_calibrate_public_options_before_corpus(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Options before positional corpus paths work across Python versions (intermixed args)."""
+    pts = _synthetic(np.array([0.75, 1e-5, 1e-3]), ("bw", "hop", "c0"))
+    rows = [
+        {"id": p.id, "engine": p.engine, "model": p.model, "machine": p.machine, "tp": p.tp,
+         "metric": p.metric, "value": p.value, "unit": "s", "concurrency": p.concurrency,
+         "isl": p.isl, "osl": p.osl, "weight_format": p.weight_format,
+         "source": {"url": p.source.url, "kind": p.source.kind, "evidence": "raw-file"}}
+        for p in pts
+    ]  # fmt: skip
+    corpus = tmp_path / "c.yaml"
+    corpus.write_text(json.dumps({"points": rows}), encoding="utf-8")
+    out = tmp_path / "o.calib.yaml"
+    rc = main(["calibrate", "public", "--machine", H100, "--root", str(ROOT),
+               "-o", str(out), str(corpus)])  # fmt: skip
+    assert rc == 0
+    assert "18 points from 4 sources" in capsys.readouterr().out
+    assert json.loads(_core.load_calibration(str(out))[0])["machine"] == H100

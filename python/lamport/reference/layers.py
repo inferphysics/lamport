@@ -30,6 +30,7 @@ from lamport.reference.model import (
     _is_moe,
     gdn_state,
     is_linear,
+    layer_config,
     mtp_layers,
     text_config,
     vision,
@@ -228,7 +229,7 @@ def _attention(
     ]
     if bias and mt != "qwen2":
         t.append(Tensor("attn_out", h, "replicate"))
-    if mt in ("qwen3", "qwen3_moe", "gemma3_text", *QWEN3_HYBRID):  # Llama 4's has no weights
+    if mt in ("qwen3", "qwen3_moe", "gemma3_text", "gemma4_text", *QWEN3_HYBRID):  # not Llama 4
         t.append(Tensor("norm", 2 * d, "replicate"))
     if mt == "gpt_oss":
         t.insert(0, Tensor("norm", nh, "replicate"))  # attention sinks
@@ -249,6 +250,8 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[list[Tensor], Moe | Non
     elif mt in ("qwen3_moe", "qwen3_next", "qwen3_5_moe_text"):
         e, ie = c["num_experts"], c["moe_intermediate_size"]
         shared = c.get("shared_expert_intermediate_size") or 0
+    elif mt == "gemma4_text":  # the dense MLP runs on every token beside the experts
+        e, ie, shared = c["num_experts"], c["moe_intermediate_size"], c["intermediate_size"]
     else:
         e, ie = c["n_routed_experts"], c["moe_intermediate_size"]
         shared = (c.get("n_shared_experts") or 0) * ie
@@ -259,9 +262,12 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[list[Tensor], Moe | Non
         t.append(Tensor("norm", e, "replicate"))
     if mt in ("qwen3_next", "qwen3_5_moe_text") and shared:
         t.append(Tensor("router", h, "replicate"))  # the shared expert's sigmoid gate
+    if mt == "gemma4_text":  # router input and per-expert scales, three branch norms: vectors
+        t.append(Tensor("norm", 4 * h + e, "replicate"))
     if shared:
         t.append(Tensor("shared_expert", 3 * h * shared, "intermediate"))
-    return t, Moe(e, c["num_experts_per_tok"], per, 3 * h * shared)
+    k = c["top_k_experts"] if mt == "gemma4_text" else c["num_experts_per_tok"]
+    return t, Moe(e, k, per, 3 * h * shared)
 
 
 def _typed_spans(
@@ -338,7 +344,7 @@ def _layer(
     linear: bool = False,
 ) -> Layer:
     h = c["hidden_size"]
-    at, kv, kvh, dec, pre = _attention(c, mt, linear)
+    at, kv, kvh, dec, pre = _attention(layer_config(c, mt, i) if not mtp else c, mt, linear)
     ft, m = _ffn(c, mt, moe)
     extra = [Tensor("norm", (4 if mt in GEMMA else 2) * h, "replicate")]
     if mtp:
@@ -403,7 +409,8 @@ def from_config(name: str, c: dict[str, Any]) -> ModelLayers:
         dataclasses.replace(
             _layer(c, mt, i, _is_moe(c, mt, i), False, window=sp[i][0], chunk=sp[i][1],
                    linear=is_linear(c, mt, i)),
-            lora=lora_targets(c, mt, is_linear(c, mt, i), _is_moe(c, mt, i), mlp),
+            lora=lora_targets(layer_config(c, mt, i), mt, is_linear(c, mt, i), _is_moe(c, mt, i),
+                              mlp),
         )
         for i in range(n)
     )  # fmt: skip

@@ -142,13 +142,15 @@ wheels = [
 [[package]]
 name = "lamport"
 source = { editable = "." }
-
-[package.optional-dependencies]
-reference = [
+dependencies = [
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "pyyaml" },
+]
+
+[package.optional-dependencies]
+reference = [
     { name = "scipy", version = "1.15.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },
     { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
@@ -168,8 +170,8 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "numpy", marker = "extra == 'reference'", specifier = ">=2.0" },
-    { name = "pyyaml", marker = "extra == 'reference'", specifier = ">=6.0.2" },
+    { name = "numpy", specifier = ">=2.0" },
+    { name = "pyyaml", specifier = ">=6.0.2" },
     { name = "scipy", marker = "extra == 'reference'", specifier = ">=1.14" },
 ]
 provides-extras = ["reference"]

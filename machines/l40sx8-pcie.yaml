@@ -27,7 +27,7 @@
           "host_dram"
         ],
         "source": {
-          "ref": "PCIe Gen4 x16 (nvidia-smi), 80% of theoretical assumed",
+          "ref": "PCIe Gen4 x16 (given), 80% of theoretical assumed",
           "confidence": "assumed"
         }
       }
@@ -49,8 +49,8 @@
           "scratch"
         ],
         "source": {
-          "ref": "reported by nvidia-smi on this host",
-          "confidence": "measured"
+          "ref": "46068 MiB per GPU, the usable memory nvidia-smi reports for this model; given, not measured on a host",
+          "confidence": "assumed"
         }
       },
       {
@@ -67,8 +67,8 @@
           "kv"
         ],
         "source": {
-          "ref": "50% of this host's memory, split over 8 GPUs",
-          "confidence": "measured"
+          "ref": "50% of 2,048 GiB of host memory, assumed, split over 8 GPUs",
+          "confidence": "assumed"
         }
       }
     ],

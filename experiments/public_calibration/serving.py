@@ -5,9 +5,9 @@ Usage: ``python experiments/public_calibration/serving.py [--limit N]`` (after
 
 ``lamport pd`` sizes capacity with the serving simulator (continuous batching, chunked prefill,
 queueing). InferenceMAX measured that regime: ``vllm bench serve --max-concurrency C
---request-rate inf``, random lengths in [0.8L, L] with ``--ignore-eos``, 2*C warm-up and 10*C
-measured requests. This replays each vLLM run at concurrency >= 32 (nominal output <= 1,024
-tokens, to bound the run time) through the simulator, closed loop, with the run's model, TP and
+--request-rate inf``, random lengths in [0.8L, L] with ``--ignore-eos``, 10*C measured
+requests after any warm-up drains. We replay vLLM runs at concurrency >= 32 (nominal output
+<= 1,024 tokens to bound run time) in a closed loop with the published model, TP and
 formats, vLLM's default token budget, and the shipped public calibration (and the uncalibrated
 model, for comparison). It compares, per run:
 
@@ -24,6 +24,7 @@ import argparse
 import json
 import random
 import sys
+import zlib
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -44,6 +45,12 @@ def _nominal(x: int) -> int:
     return round(x / 0.9)
 
 
+def run_seed(run_id: str) -> int:
+    """The replay's seed for a run: a stable hash of its id. Python's ``hash()`` is randomised per
+    process (``PYTHONHASHSEED``), which made every replay draw different lengths."""
+    return zlib.crc32(run_id.encode("utf-8")) & 0xFFFF
+
+
 def requests(isl: int, osl: int, n: int, seed: int) -> list[sim.Req]:
     """``n`` requests with lengths uniform in [0.8L, L] (``--random-range-ratio 0.8``)."""
     rng = random.Random(seed)
@@ -60,10 +67,12 @@ def replay(p: public.Point, calibration: Path | None) -> dict[str, float]:
     tier = public.space(machine.load(ROOT / "machines" / f"{p.machine}.yaml").data, ()).tier
     inst = sim.Instance("colocated", public._plan(p, tier), p.concurrency, BUDGET)
     c = p.concurrency
-    reqs = requests(p.isl, p.osl, 12 * c, seed=hash(p.id) & 0xFFFF)
-    r = sim.simulate(sim.cached(cm.step_time), [inst], reqs, concurrency=c,
-                     measure=slice(2 * c, None))  # fmt: skip
+    reqs = requests(p.isl, p.osl, 12 * c, seed=run_seed(p.id))
+    # InferenceX awaits every warm-up before starting its timer. Keep the same
+    # seeded suffix, but let the first C measured requests compete for the full
+    # prefill budget together. There is no persistent prefix cache in this model.
     measured = reqs[2 * c :]
+    r = sim.simulate(sim.cached(cm.step_time), [inst], measured, concurrency=c)
     t0 = min(q.arrival for q in measured)
     t1 = max(q.finish or 0.0 for q in measured)
     out = sum(q.output for q in measured)

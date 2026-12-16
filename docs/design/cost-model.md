@@ -94,14 +94,17 @@ t_cpu(B_g)      = c0 + c1·B_g        # per micro-batch: schedule, sample, detok
 
 **Pipeline parallel.** `pp` stages; `G` in-flight groups of `B_g` requests:
 ```
-cycle = max( G · max_s t_stage(s, B_g),                                   # device stage bottleneck
+cycle = max( G · (max_s t_stage(s, B_g) + c_stage),                       # device stage bottleneck
              G · t_cpu(B_g),                                              # host scheduler as its own stage
-             Σ_s t_stage(s, B_g) + Σ_{s<pp} hop_s + hop_return + t_cpu(B_g) )   # one group's autoregressive loop
+             Σ_s t_stage(s, B_g) + Σ_{s<pp} hop_s + hop_return + t_cpu(B_g)
+               + (pp − 1) · c_stage )                                     # one group's autoregressive loop
+c_stage = c0 in engine mode with pp > 1, on non-dataflow machines; else 0
 TPOT_mean  = cycle / tokens_per_step
 throughput = G · B_g · tokens_per_step / cycle
 ```
 - Each stage, and the engine's serial scheduler, serves all G groups per cycle. The last term is the loop that one group must complete before its next token.
 - With `pp = 1` and `G = 1`, this reduces to `t_stage + t_cpu`.
+- **Per-stage engine overhead** (`c_stage`, decision 0013). An engine runs every pipeline stage as its own worker step: in vLLM v1 each PP rank runs `execute_model` and waits for the previous stage's tensors. So every extra stage pays the engine's fixed step overhead in series. HAL backends and dataflow machines, whose stages aren't engine workers, don't pay it. Measured on 4× H100 SXM (vLLM 0.32, Gemma-3-1B), each extra stage cost about 2.2 ms against a calibrated `c0` of 1.2 ms, so the term is still optimistic.
 - `G` and `B_g` are **decision variables**, constrained by per-stage KV capacity (each stage holds the KV of all `G·B_g` requests for its layers).
 - Property test: throughput is non-decreasing in G until the stage bound binds.
 
@@ -230,6 +233,7 @@ The NumPy reference (`python/lamport/reference/costmodel.py`) settles these poin
 - **Sharding** (`reference/layers.py`):
   - query heads, MLP intermediate and the LM head split by `tp`;
   - KV heads split by `tp` and are replicated once `tp` exceeds the KV-head count;
+  - **Gemma 4** (`gemma4_text`, #136): sliding layers use `head_dim` and `num_key_value_heads`; full-attention layers use `global_head_dim` and, with `attention_k_eq_v`, `num_global_key_value_heads`. Such a layer's checkpoint has no value projection, but vLLM fills its fused QKV's value half with the key weights and caches K and V, so it is costed as ordinary GQA (weights, FLOPs and KV both halves). The 26B-A4B MoE layer runs the dense MLP on every token beside its routed experts, as an always-on shared expert; the router's input and per-expert scales and the three branch norms are vectors, costed with norms;
   - MLA down-projections and latent caches are replicated across TP;
   - with expert parallelism, whole experts split over the `tp·dp` devices of a stage; without it, each expert splits by intermediate.
   - **Expert placement over EP devices** (P18): contiguous blocks by default (vLLM's `linear`). With `redundant_experts = R > 0`, EPLB-style balancing (`balanced_experts`): `R` times, one more replica for the expert with the highest load per replica; then replicas, largest load first, to the least-loaded device with a free slot and no copy of that expert; `(E + R)/ep` slots per device, which must divide evenly. A replica with share `s` of expert `e` is touched with probability `1 − (1 − s·p_e)^(ρT)`; busiest-device load, EP dispatch and stored bytes (`(E+R)/ep` copies) follow. Not combinable with per-expert tiers. The search tries `R = r·ep` for `r` in `--redundant-experts-per-rank`.

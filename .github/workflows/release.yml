@@ -62,6 +62,10 @@ jobs:
           "$BIN/lamport" check machines/h100-host.yaml machines/corsair-1card.yaml
           "$BIN/lamport" plan --model models/llama-3.1-8b --machine machines/h100x8-nvlink.yaml \
             --concurrency 8 --context 2048 --engine vllm -o "$RUNNER_TEMP/plan.json"
+          # The NumPy/PyYAML path (#114): shipped public calibrations.
+          "$BIN/lamport" calibrate public --list
+          "$BIN/lamport" plan --model models/llama-3.1-8b --machine machines/h100x8-nvlink.yaml \
+            --concurrency 8 --context 2048 --calibration public -o "$RUNNER_TEMP/plan-cal.json"
       - uses: actions/upload-artifact@v4
         with:
           name: wheel-${{ matrix.name }}

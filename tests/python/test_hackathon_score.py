@@ -62,9 +62,9 @@ def test_calibration_score_matches_the_published_external_check(
     assert rc == 0
     out = capsys.readouterr().out
     assert "h100x8-nvlink: 236 held-out points" in out
-    assert "9.5% calibrated" in out  # 9.2% -> 9.5% after fixing FP8 attention to act_format peak
+    assert "9.6% calibrated" in out  # 9.2% at 6864c14; 9.6% after #64 and the refit
 
 
 def test_machine_file_score(capsys: pytest.CaptureFixture[str]) -> None:
     assert _score().machine_file(ROOT / "machines" / "mi355x8-xgmi.yaml") == 0
-    assert "75% sourced" in capsys.readouterr().out
+    assert "50% sourced" in capsys.readouterr().out  # 75% before #67 relabelled given figures

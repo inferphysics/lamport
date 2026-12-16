@@ -1428,7 +1428,7 @@
      "hbm": 23197384704.0,
      "host": 0.0
     },
-    "cycle": 0.022912631277744608,
+    "cycle": 0.02441263127774461,
     "feasible": true,
     "layers": [
      {
@@ -2162,9 +2162,9 @@
     ],
     "t_cpu": 0.00054,
     "t_draft": 0.0,
-    "throughput": 698.3047824603649,
+    "throughput": 655.3984213322449,
     "tokens_per_step": 1.0,
-    "tpot": 0.022912631277744608
+    "tpot": 0.02441263127774461
    },
    "id": "dense-pp-groups",
    "machine": "h100x8-nvlink",
@@ -6166,7 +6166,7 @@
      "sram": 60817408.0,
      "stacked_dram": 1272315904.0
     },
-    "cycle": 0.0008510863360000001,
+    "cycle": 0.001351086336,
     "feasible": true,
     "layers": [
      {
@@ -6466,9 +6466,9 @@
     ],
     "t_cpu": 0.00051,
     "t_draft": 0.0,
-    "throughput": 2349.937856363376,
+    "throughput": 1480.29030174427,
     "tokens_per_step": 1.0,
-    "tpot": 0.0008510863360000001
+    "tpot": 0.001351086336
    },
    "id": "per-layer-placement",
    "machine": "fractile-like",

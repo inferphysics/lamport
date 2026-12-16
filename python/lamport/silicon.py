@@ -78,6 +78,33 @@ def _num(d: Mapping[str, Any], key: str, where: str, *, positive: bool = False) 
     return float(v)
 
 
+def _midpoint(d: Mapping[str, Any], value_key: str, where: str) -> None:
+    """A figure published as a range is taken at its midpoint (issue #68).
+
+    ``range: [lo, hi]`` records the published range, in the figure's own units. The value must be
+    ``(lo + hi) / 2``, so no file can pick the end of a range that favours it.
+    """
+    if "range" not in d:
+        return
+    r = d["range"]
+    if (
+        not isinstance(r, list)
+        or len(r) != 2
+        or any(isinstance(x, bool) or not isinstance(x, (int, float)) for x in r)
+        or not all(math.isfinite(x) for x in r)
+    ):
+        raise ValueError(f"{where}.range must be [lo, hi], two finite numbers")
+    lo, hi = float(r[0]), float(r[1])
+    if not 0 <= lo < hi:
+        raise ValueError(f"{where}.range must have 0 <= lo < hi")
+    mid = (lo + hi) / 2
+    if not math.isclose(float(d[value_key]), mid, rel_tol=1e-9):
+        raise ValueError(
+            f"{where}.{value_key} is {d[value_key]}, but a range is taken at its midpoint: "
+            f"{mid:g} for [{lo:g}, {hi:g}]"
+        )
+
+
 def _per(d: Mapping[str, Any], dim: str | None, where: str) -> float:
     if "per" not in d:
         raise ValueError(f"{where}: missing 'per'")
@@ -92,17 +119,21 @@ def _rate(d: Any, value_key: str, dim: str | None, where: str) -> float:
     """``value_key`` per ``per`` as a rate per base unit, with its source checked."""
     if not isinstance(d, dict):
         raise ValueError(f"{where}: expected a mapping")
-    _keys(d, {value_key, "per", "source"}, where)
+    _keys(d, {value_key, "per", "range", "source"}, where)
     _src(d, where)
-    return _num(d, value_key, where) / _per(d, dim, where)
+    v = _num(d, value_key, where)
+    _midpoint(d, value_key, where)
+    return v / _per(d, dim, where)
 
 
 def _figure(d: Any, value_key: str, where: str, *, positive: bool = False) -> float:
     if not isinstance(d, dict):
         raise ValueError(f"{where}: expected a mapping")
-    _keys(d, {value_key, "source"}, where)
+    _keys(d, {value_key, "range", "source"}, where)
     _src(d, where)
-    return _num(d, value_key, where, positive=positive)
+    v = _num(d, value_key, where, positive=positive)
+    _midpoint(d, value_key, where)
+    return v
 
 
 @dataclass(frozen=True)

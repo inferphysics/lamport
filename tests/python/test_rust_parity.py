@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 MODELS = [
     "llama-3.1-8b", "llama-3.1-70b", "qwen3-30b-a3b", "deepseek-v3", "mistral-7b-v0.1",
     "gpt-oss-20b", "deepseek-v3.2", "llama-4-scout", "qwen3-next-80b-a3b", "qwen3.5-27b",
-    "qwen3.5-35b-a3b", "gemma-2-9b", "gemma-3-4b",
+    "qwen3.5-35b-a3b", "gemma-2-9b", "gemma-3-4b", "gemma-4-31b", "gemma-4-26b-a4b",
 ]  # fmt: skip
 MACHINES = sorted(p.stem for p in (ROOT / "machines").glob("*.yaml"))
 N_CASES = 150
@@ -28,6 +28,7 @@ EK = {
     "gpt-oss-20b": (32, 4),
     "deepseek-v3.2": (256, 8),
     "llama-4-scout": (16, 1),
+    "gemma-4-26b-a4b": (128, 8),
     "qwen3-next-80b-a3b": (512, 10),
     "qwen3.5-35b-a3b": (256, 8),
 }
@@ -381,6 +382,33 @@ def test_qwen35_parity(model: str, state_format: str | None) -> None:
             "config_path": str(path),
             "state": {"contexts": [256.0, 4096.0, 16384.0], "prefill_tokens": 1024,
                       "prefill_context": 512, "spec_k": 1, "acceptance": [0.75]},
+        }  # fmt: skip
+        ref, rust = _reference(c), _rust(c)
+        assert isinstance(ref, dict) and isinstance(rust, dict), (ref, rust)
+        _close(rust, ref, f"{model} {plan}")
+
+
+@pytest.mark.parametrize("model", ["gemma-4-31b", "gemma-4-26b-a4b", "gemma-4-12b"])
+def test_gemma4_parity(model: str) -> None:
+    """Gemma 4 (#136): sliding layers at head_dim 256 and full layers at global_head_dim 512 with
+    their own KV heads, QK norm, and on 26B-A4B the dense MLP beside routed experts with the
+    scaled router. Rust matches the NumPy reference to 1e-9 across TP, PP, EP and LoRA, with
+    contexts on both sides of the 1,024-token window."""
+    path = ROOT / "models" / model / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    splits: list[dict[str, Any]] = (
+        [{"tp": 4, "weight_format": "fp8"},
+         {"tp": 2, "dp": 4, "expert_parallel": True, "weight_format": "fp8"}]
+        if "a4b" in model
+        else [{"tp": 2, "pp": 2, "groups_in_flight": 2, "lora": {"adapters": 4, "rank": 16}},
+              {"tp": 8}, {"tp": 4, "weight_format": "fp8"}]
+    )  # fmt: skip
+    for plan in splits:
+        c = {
+            "model": model, "machine": "h100x8-nvlink", "cfg": cfg, "plan": plan, "hal": False,
+            "config_path": str(path),
+            "state": {"contexts": [256.0, 4096.0, 65536.0], "prefill_tokens": 2048,
+                      "prefill_context": 512},
         }  # fmt: skip
         ref, rust = _reference(c), _rust(c)
         assert isinstance(ref, dict) and isinstance(rust, dict), (ref, rust)

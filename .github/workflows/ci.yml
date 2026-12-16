@@ -2,14 +2,14 @@ name: ci
 
 # Cost: pull requests run Linux only (rust + python; frameworks only when export code changes).
 # Merges into main don't re-run CI: the pull request already tested that code (squash merges).
-# macOS, Windows, frameworks and the benchmarks run weekly, on release tags, and on demand
-# (Actions tab -> ci -> Run workflow). Docs-only changes don't trigger CI. Pull requests from
+# Windows, frameworks and the benchmarks run weekly, on release tags, and on demand
+# (Actions tab -> ci -> Run workflow). macOS runs in its own workflow (macos.yml), so a missing
+# macOS runner can't fail this one. Docs-only changes don't trigger CI. Pull requests from
 # outside contributors wait for a maintainer's approval before CI runs (repository setting).
 on:
   push:
     tags: ["v*"]
   pull_request:
-    paths-ignore: ["docs/**", "**/*.md"]
   schedule:
     - cron: "0 3 * * 1" # Mondays 03:00 UTC
   workflow_dispatch:
@@ -23,6 +23,8 @@ concurrency:
 
 jobs:
   rust:
+    needs: changes
+    if: always() && (github.event_name != 'pull_request' || needs.changes.outputs.code == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -36,13 +38,15 @@ jobs:
       - run: cargo test --workspace --locked
 
   python:
+    needs: changes
+    if: always() && (github.event_name != 'pull_request' || needs.changes.outputs.code == 'true')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        # Linux on pull requests; all three OSes weekly, on tags and on demand.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "windows-2022", "macos-15"]') }}
+        # Linux on pull requests; Linux and Windows weekly, on tags and on demand (macOS: macos.yml).
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "windows-2022"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -59,11 +63,13 @@ jobs:
       - run: uv run --no-sync python experiments/headroom/checks.py
 
   changes:
-    # Whether a pull request touches what the frameworks job tests (git diff, no extra action).
+    # Whether a pull request touches code at all (docs-only PRs skip rust and python), and what the
+    # frameworks job tests (git diff, no extra action).
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
+      code: ${{ steps.diff.outputs.code }}
       frameworks: ${{ steps.diff.outputs.frameworks }}
     steps:
       - uses: actions/checkout@v4
@@ -71,6 +77,11 @@ jobs:
           fetch-depth: 0
       - id: diff
         run: |
+          if git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -qvE '^docs/|\.md$'; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
           if git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -qE \
             '^(python/lamport/(frameworks|model|cli)\.py|python/lamport/reference/layers\.py|models/|tests/python/test_framework_loading\.py|tests/frameworks-requirements\.txt|\.github/workflows/ci\.yml)'; then
             echo "frameworks=true" >> "$GITHUB_OUTPUT"
@@ -117,3 +128,17 @@ jobs:
         with:
           name: bench-${{ github.sha }}
           path: bench.txt
+
+  ci:
+    # The one required check for branch protection: passes when every job above succeeded or was
+    # skipped (docs-only pull requests skip rust and python; frameworks and bench run when relevant).
+    if: always()
+    needs: [changes, rust, python, frameworks]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: |
+          echo '${{ toJSON(needs) }}'
+          if [ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" = "true" ]; then
+            exit 1
+          fi

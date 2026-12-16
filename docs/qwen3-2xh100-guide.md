@@ -18,7 +18,7 @@ Everything in sections 1–4 runs on a laptop CPU with no GPU or network access.
 - **Machine:** `machines/h100x8-nvlink.yaml` with `--devices 2` — a 2-GPU NVLink 4 slice (80 GB HBM3, 3.35 TB/s nominal HBM bandwidth, 450 GB/s per-direction NVLink per GPU).
   - Using `machines/h100x8-nvlink.yaml --devices 2` rather than a custom file lets `--calibration public` match the machine's `name` (`h100x8-nvlink`) to its shipped calibration. If your host is PCIe-only rather than NVLink SXM, generate a machine file with `lamport detect -o machines/this-host.yaml` and calibrate on your hardware instead — the NVLink public calibration does not describe a PCIe host.
 - **Workload:** `workloads/azure-conv-2023.yaml` — lognormal fit to the Azure 2023 conversation trace (concurrency 64; prompt length median 1,020, p99 4,142; output length median 129, p99 601; steady-state mean context 1,357 tokens).
-- **Calibration:** `--calibration public` — resolves `calibrations/public/h100x8-nvlink.vllm.calib.yaml` (SHA-256 `2be8d3941113`), fitted to 85 published vLLM points from 5 InferenceMAX runs, and prints its measured accuracy from `calibrations/public/index.json`.
+- **Calibration:** `--calibration public` — resolves `calibrations/public/h100x8-nvlink.vllm.calib.yaml` (SHA-256 `2ffb944a7bf4`), fitted to 85 published vLLM points from 5 InferenceMAX runs, and prints its measured accuracy from `calibrations/public/index.json`.
 
 With a prebuilt release wheel installed, drop the `uv run` prefix from the commands below.
 
@@ -37,15 +37,15 @@ uv run lamport plan \
 Output (v0.3.1):
 
 ```text
-public calibration for h100x8-nvlink (vllm): TPOT median error 5% on held-out benchmark runs, 10% on a held-out model, 9% against NVIDIA NIM (never fitted); fitted to published results, not your deployment
+public calibration for h100x8-nvlink (vllm): TPOT median error 5% on held-out benchmark runs, 9% on a held-out model, 10% against NVIDIA NIM (never fitted); fitted to published results, not your deployment
   TTFT: prefill left at the model's default (a fitted value didn't beat it on held-out data)
 split: tp=2 dp=1 pp=1 ep=False groups=1
-predicted: 16.721 ms/token, 3827 tok/s, 1.01x its split's lower bound (calibrated model, 2be8d3941113)
+predicted: 16.689 ms/token, 3835 tok/s, 1.01x its split's lower bound (calibrated model, 2ffb944a7bf4)
 stage 0 time: memory 74%, sync 15%, overhead 1%, head 1%, host 9%; layers limited by read:hbm 48
-unloaded TTFT (1357-token prompt): 0.017 s; goodput at target 3827 tok/s; $0.363 per million tokens
+unloaded TTFT (1357-token prompt): 0.017 s; goodput at target 3835 tok/s; $0.362 per million tokens
 memory per device (hbm, stage 0): weights 28.45, room for KV 38.61 of 67.06 GiB
-under load (simulated, Poisson): keeps up to 20.76 req/s (decode alone: 23.73); at 80% of that, TTFT p50 28 ms, p99 66 ms, TPOT 16.1 ms
-streaming from pcie at 20.00 ms/token: 909.7 MB/step overlapped, 163.9 MB/step serial
+under load (simulated, Poisson): keeps up to 20.80 req/s (decode alone: 23.77); at 80% of that, TTFT p50 28 ms, p99 65 ms, TPOT 16.1 ms
+streaming from pcie at 20.00 ms/token: 908.2 MB/step overlapped, 165.6 MB/step serial
 search: 5 splits, 3 placed, 2 pruned
 ties (within the 10% paired-error band, count as no difference):
   tp=1 dp=2 pp=1 ep=True groups=1: 1.039x
@@ -88,7 +88,7 @@ Running the exact same command without `--calibration public`, and with `--weigh
 | Configuration | Split | TPOT | Throughput | Stage 0 time (mem / sync / host) | Unloaded TTFT | Weights / KV room per GPU | $/Mtok (at $2.50/GPU-hr) |
 |---|---|---|---|---|---|---|---|
 | BF16, uncalibrated | `tp=2 dp=1` | 11.497 ms | 5,567 tok/s | 88% / 2% / 7% | 12 ms | 28.45 / 38.61 GiB | $0.249 |
-| **BF16, `--calibration public`** | **`tp=2 dp=1`** | **16.721 ms** | **3,827 tok/s** | **74% / 15% / 9%** | **17 ms** | **28.45 / 38.61 GiB** | **$0.363** |
+| **BF16, `--calibration public`** | **`tp=2 dp=1`** | **16.689 ms** | **3,835 tok/s** | **74% / 15% / 9%** | **17 ms** | **28.45 / 38.61 GiB** | **$0.362** |
 | FP8, `--calibration public` (`--weights fp8 --kv fp8`) | `tp=2 dp=1` | 10.485 ms | 6,104 tok/s | 59% / 24% / 14% | 11 ms | 14.22 / 52.83 GiB | $0.228 |
 
 Without calibration, Lamport is 31% too fast on TPOT (11.5 ms vs 16.7 ms) because nominal HBM bandwidth is assumed, NVLink all-reduce latency is 12× too low (sync is 2% instead of 15%), and host overhead is under-counted. Switching weights and KV cache to FP8 halves the HBM weight read (14.22 GiB/GPU), cuts predicted TPOT to 10.485 ms, and raises simulated Poisson capacity from 20.76 req/s to 33.11 req/s (`tp=1 dp=2 ep=True` stays a tie at `1.034×`).
@@ -196,7 +196,7 @@ p99 TTFT                 ...         ...      ...    [..., ...]     ...
 
 - **Verdict:** a metric is called `better` or `worse` only when its 95% confidence interval excludes `1.000`. Otherwise it prints `no significant difference` (for this BF16 plan, baseline and plan share `tp=2`, so the default A/B tests the effect of `--max-num-seqs 64` against vLLM's default batch cap).
 - **Warnings:** lines prefixed with `!` flag failed requests or requests that ended shorter than their requested output length (`ended_short`, which happens if an engine ignores `min_tokens`/`ignore_eos` and makes throughput non-comparable). Do not trust a run that reports warnings.
-- **Checking prediction accuracy against your run:** inspect `plan.summary.tpot_s.mean` and `plan.summary.output_tok_s` in `ab-qwen3-2xh100.json` against Lamport's calibrated prediction (16.721 ms TPOT, 3,827 tok/s). Note that `lamport bench ab` replays mixed prefill and decode at concurrency 64, whereas the planner's `predicted` TPOT is the steady-state decode step (and `under load` simulates Poisson arrivals). If your measured mean TPOT is far outside the ±10–19% held-out-model band, run `lamport calibrate kit machines/h100x8-nvlink.yaml` and `lamport calibrate fit` on your host.
+- **Checking prediction accuracy against your run:** inspect `plan.summary.tpot_s.mean` and `plan.summary.output_tok_s` in `ab-qwen3-2xh100.json` against Lamport's calibrated prediction (16.689 ms TPOT, 3,835 tok/s). Note that `lamport bench ab` replays mixed prefill and decode at concurrency 64, whereas the planner's `predicted` TPOT is the steady-state decode step (and `under load` simulates Poisson arrivals). If your measured mean TPOT is far outside the ±9–19% held-out-model band, run `lamport calibrate kit machines/h100x8-nvlink.yaml` and `lamport calibrate fit` on your host.
 
 ### Comparing a tied split
 

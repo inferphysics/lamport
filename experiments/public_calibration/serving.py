@@ -1,6 +1,6 @@
 """Replay published high-concurrency runs through Lamport's serving simulator.
 
-Usage: ``python experiments/public_calibration/serving.py [--limit N]`` (after
+Usage: ``python experiments/public_calibration/serving.py [--limit N] [--prefill-from PATH]`` (after
 ``fetch_inferencemax.py``).
 
 ``lamport pd`` sizes capacity with the serving simulator (continuous batching, chunked prefill,
@@ -21,9 +21,12 @@ Writes ``results/public_calibration/serving.json`` and prints a summary table.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import random
+import re
 import sys
+import tempfile
 import zlib
 from collections import defaultdict
 from pathlib import Path
@@ -79,15 +82,126 @@ def replay(p: public.Point, calibration: Path | None) -> dict[str, float]:
     return {"ttft": r.ttft["p50"], "tpot": r.tpot["mean"], "tput_per_gpu": out / (t1 - t0) / p.tp}
 
 
+ProfileKey = tuple[str, str, str, str, str, str | None, bool, int, int]
+
+
+def profile_key(p: public.Point) -> ProfileKey:
+    """Share a prefill efficiency across TP sizes, not models, formats or engine images."""
+    return (
+        p.machine,
+        p.engine_version,
+        p.model,
+        p.weight_format,
+        p.kv_format,
+        p.expert_format,
+        p.expert_parallel,
+        p.pp,
+        p.dp,
+    )
+
+
+def _run_id(p: public.Point) -> str | None:
+    """InferenceX links a GitHub Actions run, sometimes with an attempt suffix."""
+    m = re.fullmatch(
+        r"https://github\.com/[^/]+/[^/]+/actions/runs/(\d+)(?:/attempts/\d+)?/?",
+        p.source.url,
+    )
+    return m[1] if m else None
+
+
+def profile_groups(
+    samples: list[public.Point], runs: list[public.Point]
+) -> dict[ProfileKey, list[public.Point]]:
+    """Exclude whole replay runs before reading fit values or applying a reporting limit."""
+    held_out = {_run_id(p) for p in runs}
+    if None in held_out:
+        raise ValueError("prefill profiling requires InferenceX run URLs for all replay points")
+    wanted = {profile_key(p) for p in runs}
+    groups: dict[ProfileKey, list[public.Point]] = defaultdict(list)
+    for p in samples:
+        if p.engine != "vllm" or not public.prefill_point(p) or p.statistic != "median":
+            continue
+        run = _run_id(p)
+        if run is not None and run not in held_out and profile_key(p) in wanted:
+            groups[profile_key(p)].append(p)
+    return groups
+
+
+def fit_profiles(
+    samples: list[public.Point], runs: list[public.Point], index: dict[str, Any], directory: Path
+) -> dict[ProfileKey, Path]:
+    """Override only identifiable prefill efficiencies in temporary copies for the replay."""
+    profiles: dict[ProfileKey, Path] = {}
+    for key, points in profile_groups(samples, runs).items():
+        name = key[0]
+        base = machine.load(ROOT / "machines" / f"{name}.yaml").data
+        space = public.space(base, ())
+        path = ROOT / "calibrations" / "public" / f"{name}.vllm.calib.yaml"
+        doc = json.loads(_core.load_calibration(str(path))[0])
+        fixed = {
+            "bw": doc["tier_read_bytes_per_s"][space.tier]["value"] / space.nominal_bw,
+            "hop": doc["alpha_s"][space.level]["value"],
+            "c0": doc["c0_s"]["value"],
+            "t0": index[name + ".vllm"]["ttft"]["serving_overhead_s"],
+        }
+        sp = public.space(base, ("prefill",), fixed)
+        predictor = public.Predictor(ROOT, base, sp)
+        usable = []
+        for p in points:
+            try:
+                predictor.predict(p, sp.start)
+            except ValueError:
+                continue  # Same infeasible-point filter as evaluate._usable.
+            usable.append(p)
+        if len(usable) < 2:
+            continue
+        fit = public.fit_points(ROOT, name, usable, ("prefill",), fixed=fixed)
+        (eff,) = fit.estimates
+        if not eff.identified:
+            continue
+        n = len(usable)
+        doc["efficiency"]["prefill"] = dict(value=eff.value, lo=eff.lo, hi=eff.hi, n=n)
+        digest = doc["data_sha256"] + public.corpus_sha256(usable)
+        doc["data_sha256"] = hashlib.sha256(digest.encode()).hexdigest()
+        doc["environment"] += f"; prefill replay only: {n} low-concurrency points"
+        out = directory / f"profile-{len(profiles)}.yaml"
+        public.write_calibration(doc, out)
+        profiles[key] = out
+        print(f"prefill {key}: {eff.value:.3f}, {n} points from {fit.sources} source(s)")
+    return profiles
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=0, help="at most this many runs per machine")
+    ap.add_argument(
+        "--prefill-from",
+        type=Path,
+        help="experiment with model-specific prefill from a saved InferenceX corpus, "
+        "excluding every replay source",
+    )
     args = ap.parse_args()
     pts = public.load_corpus(CORPUS)
     index = json.loads((ROOT / "calibrations" / "public" / "index.json").read_text("utf-8"))
     by_id = {p.id: p for p in pts}
     runs = [p for p in pts if p.engine == "vllm" and p.metric == "tpot"
             and p.concurrency >= MIN_CONCURRENCY and _nominal(p.osl) <= MAX_OSL]  # fmt: skip
+    if args.prefill_from is None:
+        return report(runs, by_id, index, args.limit, {})
+    samples = public.load_corpus(args.prefill_from)
+    with tempfile.TemporaryDirectory() as tmp:
+        profiles = fit_profiles(samples, runs, index, Path(tmp))
+        print(f"Experimental prefill profiles: {len(profiles)}. Unmatched runs use shipped values.")
+        return report(runs, by_id, index, args.limit, profiles)
+
+
+def report(
+    runs: list[public.Point],
+    by_id: dict[str, public.Point],
+    index: dict[str, Any],
+    limit: int,
+    profiles: dict[ProfileKey, Path],
+) -> int:
     per_machine: dict[str, list[public.Point]] = defaultdict(list)
     for p in sorted(runs, key=lambda q: q.id):
         per_machine[p.machine].append(p)
@@ -95,13 +209,14 @@ def main() -> int:
     skipped: dict[str, int] = defaultdict(int)
     for name, mine in sorted(per_machine.items()):
         cal = ROOT / "calibrations" / "public" / f"{name}.vllm.calib.yaml"
-        for p in mine[: args.limit or None]:
+        for p in mine[: limit or None]:
             ttft = by_id.get(f"{p.id}-ttft")
             tput = by_id.get(f"{p.id}-tput")
             if ttft is None or tput is None:
                 continue
+            profile = profiles.get(profile_key(p), cal)
             try:
-                got = {k: replay(p, c) for k, c in (("calibrated", cal), ("uncalibrated", None))}
+                got = {"calibrated": replay(p, profile), "uncalibrated": replay(p, None)}
             except ValueError:
                 skipped[name] += 1  # the plan doesn't fit at this batch on Lamport's reserve
                 continue
@@ -114,9 +229,10 @@ def main() -> int:
                          "concurrency": p.concurrency, "isl": _nominal(p.isl),
                          "osl": _nominal(p.osl), "published": want, **got})  # fmt: skip
     RESULTS.mkdir(parents=True, exist_ok=True)
-    (RESULTS / "serving.json").write_bytes(
-        json.dumps({"rows": rows, "skipped": skipped}, indent=1).encode("utf-8")
-    )
+    result: dict[str, Any] = {"rows": rows, "skipped": skipped}
+    if profiles:
+        result["prefill_profiles"] = len(profiles)
+    (RESULTS / "serving.json").write_bytes(json.dumps(result, indent=1).encode("utf-8"))
     print("| Machine | Runs | Median TTFT [uncal.] | TTFT + serving overhead | Mean TPOT [uncal.] "
           "| Output/GPU [uncal.] |")  # fmt: skip
     print("|---|---|---|---|---|---|")

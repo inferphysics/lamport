@@ -26,6 +26,8 @@ fn halves_partition_every_layer() {
         "qwen3-next-80b-a3b",
         "qwen3.5-27b",
         "qwen3.5-35b-a3b",
+        "glm-4.5",
+        "glm-4.7-flash",
     ] {
         let inv = inventory(model);
         let (a, f) = (inv.part(Part::Attention), inv.part(Part::Ffn));

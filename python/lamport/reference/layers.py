@@ -207,7 +207,7 @@ def tp_units(
             ("linear-attention key heads", a["linear_num_key_heads"], False, False),
             ("linear-attention value heads", a["linear_num_value_heads"], False, False),
         ]
-    elif mt.startswith("deepseek"):
+    elif mt.startswith("deepseek") or mt == "glm4_moe_lite":
         out.append(("query heads", a["num_attention_heads"], False, False))
     else:
         nh = a["num_attention_heads"]
@@ -258,7 +258,7 @@ def _attention(
             Tensor("attn_out", vh * vd * h, "heads"),
         ]
         return gdn, 0, vh, 0, 0
-    if mt.startswith("deepseek"):
+    if mt.startswith("deepseek") or mt == "glm4_moe_lite":
         nope, rope, v = c["qk_nope_head_dim"], c["qk_rope_head_dim"], c["v_head_dim"]
         kvl = c["kv_lora_rank"]
         t: list[Tensor] = []
@@ -294,9 +294,11 @@ def _attention(
         Tensor("attn_qkv", h * 2 * nkv * d + (2 * nkv * d if qkv_bias else 0), "kv_heads"),
         Tensor("attn_out", nh * d * h, "heads"),
     ]
-    if bias and mt != "qwen2":
+    if bias and mt not in ("qwen2", "glm4_moe"):
         t.append(Tensor("attn_out", h, "replicate"))
-    if mt in ("qwen3", "qwen3_moe", "gemma3_text", "gemma4_text", *QWEN3_HYBRID):  # not Llama 4
+    if mt in ("qwen3", "qwen3_moe", "gemma3_text", "gemma4_text", *QWEN3_HYBRID) or (
+        mt == "glm4_moe" and c.get("use_qk_norm", False)
+    ):  # not Llama 4
         t.append(Tensor("norm", 2 * d, "replicate"))
     if mt == "gpt_oss":
         t.insert(0, Tensor("norm", nh, "replicate"))  # attention sinks
@@ -350,7 +352,7 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[list[Tensor], Moe | Non
         shared = (c.get("n_shared_experts") or 0) * ie
     per = 3 * h * ie + ((2 * ie + h) if mt == "gpt_oss" else 0)
     t = [Tensor("expert", per, "expert", count=e), Tensor("router", h * e, "replicate")]
-    if c.get("topk_method") == "noaux_tc" or mt == "gpt_oss":
+    if c.get("topk_method") == "noaux_tc" or mt in ("gpt_oss", "glm4_moe", "glm4_moe_lite"):
         # Per-expert score bias: a vector, not a matmul (counted with norms for compute).
         t.append(Tensor("norm", e, "replicate"))
     if mt in ("qwen3_next", "qwen3_5_moe_text") and shared:
@@ -493,7 +495,7 @@ def lora_targets(
             return ((h, nh * d, "col"), (h, nkv * d, "kv"), (h, nkv * d, "kv"), (nh * d, h, "row"))
         i = c["intermediate_size"]
         return ((h, i, "col"), (i, h, "row")) if mlp else ()
-    if mt.startswith("deepseek"):
+    if mt.startswith("deepseek") or mt == "glm4_moe_lite":
         nope, rope, v = c["qk_nope_head_dim"], c["qk_rope_head_dim"], c["v_head_dim"]
         kvl = c["kv_lora_rank"]
         if c.get("q_lora_rank"):

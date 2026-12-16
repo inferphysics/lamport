@@ -113,6 +113,23 @@ def test_mla_moe_with_dense_layers_and_mtp() -> None:
     assert any("MTP layers" in n for n in doc["notes"])
 
 
+def test_glm4_moe_and_lite_exports() -> None:
+    doc = export(ir(8, ep=True, layers=92), "glm-4.5", "jax-shardy")
+    names = by_name(doc)
+    assert names["model.layers.{i}.mlp.gate_proj.weight"][0]["layers"] == [0, 3]
+    assert names["model.layers.{i}.mlp.experts.gate_up_proj"][0]["layers"] == [3, 92]
+    assert one(doc, "q_proj.bias")["partition_spec"] == ["tp"]
+    assert "model.layers.{i}.self_attn.o_proj.bias" not in names
+    assert any("MTP layers" in n for n in doc["notes"])
+
+    flash = export(ir(4, ep=True, layers=47), "glm-4.7-flash", "torch-dtensor")
+    fnames = by_name(flash)
+    assert fnames["model.layers.{i}.mlp.gate_proj.weight"][0]["layers"] == [0, 1]
+    assert fnames["model.layers.{i}.mlp.experts.gate_up_proj"][0]["layers"] == [1, 47]
+    assert one(flash, "q_b_proj.weight")["style"] == "colwise"
+    assert one(flash, "kv_a_proj_with_mqa.weight")["placements"] == ["Replicate()", "Replicate()"]
+
+
 def test_tied_gemma_has_no_lm_head() -> None:
     doc = export(ir(4, layers=62), "gemma-3-27b", "jax-shardy")
     assert not any(p["name"] == "lm_head.weight" for p in doc["params"])

@@ -47,6 +47,11 @@ def test_every_candidate_splits_every_unit_whole(model: str) -> None:
         ("llama-3.1-70b", 24),  # 64 query heads
         ("qwen3-30b-a3b", 12),  # 32 query heads
         ("nemotron-nano-9b-v2", 16),  # 8 Mamba-2 groups / 40 query heads
+        ("glm-4.5", 3),  # 8 KV heads
+        ("glm-4.5", 64),  # 96 query heads
+        ("glm-4.5-air", 64),  # 96 query heads
+        ("glm-4.7-flash", 8),  # MLA: 20 query heads
+        ("glm-4.7-flash", 5),  # shared-expert intermediate 1536
     ],
 )
 def test_known_refusals(model: str, tp: int) -> None:
@@ -113,3 +118,20 @@ def test_mamba2_bc_replicates_with_one_group(groups: int, bc: str) -> None:
         ("norm", 2 * gn * k, bc),
         ("attn_out", inner * h, "heads"),
     ]
+
+
+def test_glm47_flash_on_eight_devices_skips_tp8(tmp_path: Path) -> None:
+    """GLM-4.7-Flash has 20 MLA query heads: TP8 is illegal on an 8-GPU host; planning for vLLM
+    and SGLang picks a realisable split with TP <= 4."""
+    out = tmp_path / "plan.json"
+    rc = main([
+        "plan", "--model", str(ROOT / "models" / "glm-4.7-flash"),
+        "--machine", str(ROOT / "machines" / "h100x8-nvlink.yaml"), "--devices", "8",
+        "--concurrency", "64", "--context", "4096", "--engine", "vllm", "--engine", "sglang",
+        "-o", str(out),
+    ])  # fmt: skip
+    assert rc == 0
+    assert json.loads(out.read_text(encoding="utf-8"))["split"]["tp"] != 8
+    for engine in ("vllm", "sglang"):
+        launch = json.loads(out.with_suffix(f".{engine}.json").read_text(encoding="utf-8"))
+        assert launch["realisable"], (engine, launch["unrealised"])

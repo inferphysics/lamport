@@ -51,6 +51,10 @@ def mach(name: str) -> dict[str, Any]:
         "qwen3.5-397b-a17b",
         "gemma-2-27b",
         "gemma-3-27b",
+        "glm-4.5",
+        "glm-4.5-air",
+        "glm-4.7",
+        "glm-4.7-flash",
     ],
 )
 def test_totals_match_rust_summary(name: str) -> None:
@@ -96,6 +100,12 @@ CASES = [
     ("qwen3.5-27b", "h100x8-nvlink", [Plan(tp=4), Plan(tp=4, state_format="fp32")]),
     ("qwen3.5-35b-a3b", "h100x8-nvlink",
      [Plan(tp=8), Plan(tp=4, dp=2, expert_parallel=True, state_format="fp32")]),
+    # GLM-4 MoE (GQA + QKV bias + QK norm + MoE + MTP) and GLM-4 MoE Lite (MLA + MoE + MTP).
+    ("glm-4.5-air", "h100x8-nvlink", [Plan(tp=8), Plan(tp=4, dp=2, expert_parallel=True)]),
+    ("glm-4.7", "b200x8-nvlink",
+     [Plan(tp=8), Plan(tp=2, weight_format="nvfp4", kv_format="bf16")]),
+    ("glm-4.7-flash", "b200x8-nvlink",
+     [Plan(tp=1), Plan(tp=4), Plan(tp=2, dp=2, expert_parallel=True)]),
 ]  # fmt: skip
 
 

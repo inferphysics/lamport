@@ -797,3 +797,187 @@ fn nemotron_h_relu2_mlp_is_not_gated() {
         .total_params;
     assert_eq!(total, total2);
 }
+
+/// GLM-4 MoE (`glm4_moe`: GLM-4.5, GLM-4.5-Air, GLM-4.6, GLM-4.7) and GLM-4 MoE Lite
+/// (`glm4_moe_lite`: GLM-4.7-Flash). Each checkpoint's `model.safetensors.index.json` `total_size`
+/// reports the total stored element count (matching the Hugging Face safetensors headers: all
+/// tensors BF16 except each MoE and MTP layer's router `e_score_correction_bias` in FP32). As in
+/// DeepSeek-V3, the MTP layer of GLM-4.5, GLM-4.5-Air, GLM-4.7 and GLM-4.7-Flash stores its own
+/// copies of `embed_tokens` and `shared_head.head` (`2 * vocab * hidden`), which serving engines
+/// share with the main model; GLM-4.6 omits those two duplicated tensors in its MTP layer.
+#[test]
+#[allow(clippy::too_many_lines)] // a table of checkpoint cases
+fn glm4_matches_checkpoint_elements() {
+    struct Case {
+        name: &'static str,
+        main_elements: u64,
+        mtp_elements: u64,
+        checkpoint_elements: u64,
+        dense_layers: u32,
+        moe_layers: u32,
+        kv_per_token: u64,
+        expected_active_approx: f64,
+        experts: u64,
+        f32_router_bias_elements: u64,
+    }
+    let cases = [
+        Case {
+            name: "glm-4.5",
+            main_elements: 352_797_829_024,
+            mtp_elements: 3_988_069_792,
+            checkpoint_elements: 358_337_791_296,
+            dense_layers: 3,
+            moe_layers: 89,
+            kv_per_token: 92 * 2 * 8 * 128,
+            expected_active_approx: 32.0e9,
+            experts: 160,
+            f32_router_bias_elements: 90 * 160, // 89 MoE + 1 MTP
+        },
+        Case {
+            name: "glm-4.5-air",
+            main_elements: 106_852_251_264,
+            mtp_elements: 2_375_059_584,
+            checkpoint_elements: 110_468_824_832,
+            dense_layers: 1,
+            moe_layers: 45,
+            kv_per_token: 46 * 2 * 8 * 128,
+            expected_active_approx: 12.0e9,
+            experts: 128,
+            f32_router_bias_elements: 46 * 128, // 45 MoE + 1 MTP
+        },
+        Case {
+            name: "glm-4.7",
+            main_elements: 352_797_829_024,
+            mtp_elements: 3_988_069_792,
+            checkpoint_elements: 358_337_791_296,
+            dense_layers: 3,
+            moe_layers: 89,
+            kv_per_token: 92 * 2 * 8 * 128,
+            expected_active_approx: 32.0e9,
+            experts: 160,
+            f32_router_bias_elements: 90 * 160, // 89 MoE + 1 MTP
+        },
+        Case {
+            name: "glm-4.7-flash",
+            main_elements: 29_943_393_920,
+            mtp_elements: 643_706_176,
+            checkpoint_elements: 31_221_488_576,
+            dense_layers: 1,
+            moe_layers: 46,
+            kv_per_token: 47 * (512 + 64),
+            expected_active_approx: 3.0e9,
+            experts: 64,
+            f32_router_bias_elements: 47 * 64, // 46 MoE + 1 MTP
+        },
+    ];
+    for c in cases {
+        let m = spec(c.name);
+        let s = m.summary();
+        assert!(!m.tied_embeddings, "{}", c.name);
+        assert_eq!(s.total_params, c.main_elements, "{}", c.name);
+        assert_eq!(s.mtp_params, c.mtp_elements, "{}", c.name);
+        let emb_head = 2 * u64::from(m.vocab) * u64::from(m.hidden);
+        assert_eq!(
+            s.total_params + s.mtp_params + emb_head,
+            c.checkpoint_elements,
+            "{}",
+            c.name
+        );
+        assert_eq!(s.layers, c.dense_layers + c.moe_layers, "{}", c.name);
+        assert_eq!(s.kv_elements_per_token, c.kv_per_token, "{}", c.name);
+        assert_eq!(m.groups.len(), 3, "{}", c.name); // dense prefix, MoE, MTP
+        assert_eq!((m.groups[0].start, m.groups[0].end), (0, c.dense_layers));
+        assert_eq!(
+            (m.groups[1].start, m.groups[1].end),
+            (c.dense_layers, c.dense_layers + c.moe_layers)
+        );
+        assert_eq!(m.groups[2].role, LayerRole::Mtp);
+        assert_eq!(
+            (u64::from(c.moe_layers) + 1) * c.experts,
+            c.f32_router_bias_elements,
+            "{}",
+            c.name
+        );
+        // Non-embedding/head active parameters: Z.ai model cards report ~32B (GLM-4.5/4.7),
+        // ~12B (GLM-4.5-Air), and ~3B (GLM-4.7-Flash; exact non-embedding active is 3.26B).
+        let active_no_head = s.active_matmul_params - u64::from(m.vocab) * u64::from(m.hidden);
+        assert!(
+            ((active_no_head as f64) - c.expected_active_approx).abs() / c.expected_active_approx
+                < 0.10,
+            "{}: active_no_head {active_no_head} vs {}",
+            c.name,
+            c.expected_active_approx
+        );
+    }
+
+    // GLM-4.6 (zai-org/GLM-4.6 @ be72194883d968d7923a07e2f61681ea9a2826d1) uses the exact same
+    // architecture as GLM-4.7, but its MTP layer omits duplicate embed_tokens/shared_head.head:
+    // main = 352,797,829,024 (index total_size), main + mtp = 356,785,898,816 (HF safetensors).
+    let glm47 = spec("glm-4.7").summary();
+    assert_eq!(glm47.total_params, 352_797_829_024);
+    assert_eq!(glm47.total_params + glm47.mtp_params, 356_785_898_816);
+}
+
+/// GLM-4 options (`use_qk_norm`, `attention_bias` on QKV only without `o_proj` bias, zero MTP
+/// layers) and invalid config rejections (`top_k > experts`, MLA `attention_bias`).
+#[test]
+fn glm4_options_and_rejections() {
+    let base = |extra: &str| {
+        format!(
+            r#"{{"model_type": "glm4_moe", "hidden_size": 256, "vocab_size": 1000,
+            "num_hidden_layers": 4, "num_attention_heads": 8, "num_key_value_heads": 2,
+            "head_dim": 32, "intermediate_size": 512, "moe_intermediate_size": 128,
+            "n_routed_experts": 8, "n_shared_experts": 1, "num_experts_per_tok": 2,
+            "first_k_dense_replace": 1, "num_nextn_predict_layers": 1{extra}}}"#
+        )
+    };
+    let plain = ModelSpec::from_hf_config_str("p", &base(""))
+        .unwrap()
+        .summary();
+    let qk = ModelSpec::from_hf_config_str("q", &base(r#", "use_qk_norm": true"#))
+        .unwrap()
+        .summary();
+    // QK norm adds 2 * head_dim per decoder layer and per MTP layer.
+    assert_eq!(qk.total_params - plain.total_params, 4 * 2 * 32);
+    assert_eq!(qk.mtp_params - plain.mtp_params, 2 * 32);
+
+    // attention_bias adds Q/K/V biases only: (8 + 2*2) * 32 per layer, no o_proj bias.
+    let biased = ModelSpec::from_hf_config_str("b", &base(r#", "attention_bias": true"#))
+        .unwrap()
+        .summary();
+    assert_eq!(biased.total_params - plain.total_params, 4 * (8 + 4) * 32);
+    assert_eq!(biased.mtp_params - plain.mtp_params, (8 + 4) * 32);
+
+    let no_mtp = ModelSpec::from_hf_config_str(
+        "n",
+        &base("").replace(
+            r#""num_nextn_predict_layers": 1"#,
+            r#""num_nextn_predict_layers": 0"#,
+        ),
+    )
+    .unwrap()
+    .summary();
+    assert_eq!(no_mtp.mtp_params, 0);
+
+    // top_k > experts is refused.
+    let bad_k = base("").replace(
+        r#""num_experts_per_tok": 2"#,
+        r#""num_experts_per_tok": 16"#,
+    );
+    let err = ModelSpec::from_hf_config_str("bad_k", &bad_k)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("num_experts_per_tok"), "{err}");
+
+    // glm4_moe_lite refuses attention_bias: true (MLA biases are not modelled).
+    let bad_mla = r#"{"model_type": "glm4_moe_lite", "hidden_size": 256, "vocab_size": 1000,
+        "num_hidden_layers": 2, "num_attention_heads": 4, "intermediate_size": 512,
+        "moe_intermediate_size": 128, "n_routed_experts": 8, "n_shared_experts": 1,
+        "num_experts_per_tok": 2, "first_k_dense_replace": 1, "q_lora_rank": 64,
+        "kv_lora_rank": 64, "qk_nope_head_dim": 32, "qk_rope_head_dim": 16,
+        "v_head_dim": 32, "attention_bias": true}"#;
+    let err = ModelSpec::from_hf_config_str("bad_mla", bad_mla)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("attention_bias"), "{err}");
+}

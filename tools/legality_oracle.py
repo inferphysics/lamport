@@ -105,6 +105,36 @@ RULES: dict[str, tuple[str, str]] = {
 }
 
 
+def _ffn_facts(tc: dict[str, Any]) -> tuple[list[int], list[int], int, int]:
+    """Dense MLPs, shared experts, MoE intermediate width, and routed expert count."""
+    mt = tc["model_type"]
+    dense: list[int] = []
+    shared: list[int] = []
+    moe_inter, experts = 0, 0
+    if tc.get("n_routed_experts"):
+        experts, moe_inter = tc["n_routed_experts"], tc["moe_intermediate_size"]
+        if tc.get("first_k_dense_replace", 0) > 0:
+            dense = [tc["intermediate_size"]]
+        if tc.get("n_shared_experts"):
+            shared = [moe_inter * tc["n_shared_experts"]]
+    elif mt.startswith("llama4"):
+        experts, moe_inter = tc["num_local_experts"], tc["intermediate_size"]
+        shared = [tc["intermediate_size"]]
+        if tc.get("interleave_moe_layer_step", 1) > 1:
+            dense = [tc["intermediate_size_mlp"]]
+    elif mt == "gpt_oss":
+        experts, moe_inter = tc["num_local_experts"], tc["intermediate_size"]
+    elif tc.get("num_experts"):
+        experts, moe_inter = tc["num_experts"], tc["moe_intermediate_size"]
+        if tc.get("shared_expert_intermediate_size"):
+            shared = [tc["shared_expert_intermediate_size"]]
+        if mt.startswith("gemma4") and tc.get("enable_moe_block"):
+            dense = [tc["intermediate_size"]]
+    else:
+        dense = [tc["intermediate_size"]]
+    return dense, shared, moe_inter, experts
+
+
 def facts(c: dict[str, Any]) -> dict[str, Any]:
     """The quantities vLLM's rules test, from one HF config."""
     tc = c.get("text_config", c)
@@ -116,28 +146,8 @@ def facts(c: dict[str, Any]) -> dict[str, Any]:
     if tc.get("num_global_key_value_heads"):
         kv.append(tc["num_global_key_value_heads"])
     f["kv"] = [] if mla else kv
-    dense: list[int] = []
-    moe_inter, experts = 0, 0
-    if mla:
-        shared = tc["moe_intermediate_size"] * (tc.get("n_shared_experts") or 1)
-        dense = [tc["intermediate_size"], shared]
-        moe_inter, experts = tc["moe_intermediate_size"], tc["n_routed_experts"]
-    elif mt.startswith("llama4"):
-        experts, moe_inter = tc["num_local_experts"], tc["intermediate_size"]
-        dense = [tc["intermediate_size"]]  # shared expert
-        if tc.get("interleave_moe_layer_step", 1) > 1:
-            dense.append(tc["intermediate_size_mlp"])
-    elif mt == "gpt_oss":
-        experts, moe_inter = tc["num_local_experts"], tc["intermediate_size"]
-    elif tc.get("num_experts"):
-        experts, moe_inter = tc["num_experts"], tc["moe_intermediate_size"]
-        if tc.get("shared_expert_intermediate_size"):
-            dense.append(tc["shared_expert_intermediate_size"])
-        if mt.startswith("gemma4") and tc.get("enable_moe_block"):
-            dense.append(tc["intermediate_size"])
-    else:
-        dense = [tc["intermediate_size"]]
-    f.update(dense=dense, moe_inter=moe_inter, experts=experts)
+    dense, shared, moe_inter, experts = _ffn_facts(tc)
+    f.update(dense=dense + shared, moe_inter=moe_inter, experts=experts)
     f["gdn"] = None
     if tc.get("linear_num_value_heads"):
         f["gdn"] = (tc["linear_num_key_heads"], tc["linear_num_value_heads"])
@@ -153,7 +163,7 @@ def facts(c: dict[str, Any]) -> dict[str, Any]:
     if q.get("quant_method") == "fp8" and q.get("weight_block_size"):
         b = q["weight_block_size"][0]
         v, qk = tc["v_head_dim"], tc["qk_nope_head_dim"] + tc["qk_rope_head_dim"]
-        rows = [f["q"] * v, *dense]  # row-parallel inputs: o_proj, dense and shared down_proj
+        rows = [f["q"] * v, *f["dense"]]  # row-parallel inputs: o_proj, dense and shared down_proj
         cols = [f["q"] * qk, f["q"] * (v + tc["qk_nope_head_dim"])]  # q_b_proj, kv_b_proj
         f["fp8"] = (b, rows + cols)
     return f
@@ -232,7 +242,8 @@ SGLANG_RULES: dict[str, tuple[str, str]] = {
     ),
     "tp_gt_experts": (
         "engine",
-        "models/qwen3_moe.py (moe_tp), qwen2_moe.py and deepseek_v2.py (tp): tp > experts",
+        "models/qwen3_moe.py (moe_tp), qwen2_moe.py, deepseek_v2.py, glm4_moe.py and "
+        "glm4_moe_lite.py (tp): tp > experts",
     ),
     "gdn_v_heads": ("engine", "models/qwen3_next.py in_proj_ba: divide(num_v_heads, attn_tp)"),
     "gdn_k_heads": (
@@ -262,28 +273,7 @@ def sglang_facts(c: dict[str, Any]) -> dict[str, Any]:
     if tc.get("num_global_key_value_heads"):
         kv.append(tc["num_global_key_value_heads"])
     f["kv"] = [] if mla else kv
-    dense: list[int] = []  # MLPs on the full TP group
-    shared: list[int] = []  # shared experts
-    experts, moe_inter = 0, 0
-    if mla:
-        experts, moe_inter = tc["n_routed_experts"], tc["moe_intermediate_size"]
-        dense = [tc["intermediate_size"]]
-        shared = [moe_inter * (tc.get("n_shared_experts") or 1)]
-    elif mt.startswith("llama4"):
-        experts, moe_inter = tc["num_local_experts"], tc["intermediate_size"]
-        shared = [tc["intermediate_size"]]
-        if tc.get("interleave_moe_layer_step", 1) > 1:
-            dense = [tc["intermediate_size_mlp"]]
-    elif mt == "gpt_oss":
-        experts, moe_inter = tc["num_local_experts"], tc["intermediate_size"]
-    elif tc.get("num_experts"):
-        experts, moe_inter = tc["num_experts"], tc["moe_intermediate_size"]
-        if tc.get("shared_expert_intermediate_size"):
-            shared = [tc["shared_expert_intermediate_size"]]
-        if mt.startswith("gemma4") and tc.get("enable_moe_block"):
-            dense = [tc["intermediate_size"]]
-    else:
-        dense = [tc["intermediate_size"]]
+    dense, shared, moe_inter, experts = _ffn_facts(tc)
     f.update(dense=dense, shared=shared, experts=experts, moe_inter=moe_inter)
     f["gdn"] = None
     if tc.get("linear_num_value_heads"):
@@ -351,7 +341,15 @@ def _fp8_moe_misaligned(f: dict[str, Any], g: dict[str, int]) -> bool:
     return shard % b["bn"] != 0 or (n > 1 and shard % b["bk"] != 0)
 
 
-_FULL_TP_EXPERT_CAP = ("qwen3_next", "qwen3_5_moe_text", "deepseek_v3", "deepseek_v32", "kimi_k2")
+_FULL_TP_EXPERT_CAP = (
+    "qwen3_next",
+    "qwen3_5_moe_text",
+    "deepseek_v3",
+    "deepseek_v32",
+    "kimi_k2",
+    "glm4_moe",
+    "glm4_moe_lite",
+)
 
 
 def _sglang_moe_refusals(f: dict[str, Any], g: dict[str, int]) -> list[str]:
@@ -359,8 +357,9 @@ def _sglang_moe_refusals(f: dict[str, Any], g: dict[str, int]) -> list[str]:
         return []
     r = ["moe_intermediate"] * bool(f["moe_inter"] % g["moe_tp"])
     r += ["moe_experts"] * bool(f["experts"] % g["moe_ep"])
-    # qwen3_moe.py checks moe_tp; qwen2_moe.py (Qwen3-Next, Qwen3.5 MoE) and deepseek_v2.py
-    # (DeepSeek-V3/V3.2, Kimi-K2) check the full TP size.
+    # qwen3_moe.py checks moe_tp; qwen2_moe.py (Qwen3-Next, Qwen3.5 MoE), deepseek_v2.py
+    # (DeepSeek-V3/V3.2, Kimi-K2), glm4_moe.py and glm4_moe_lite.py (GLM-4 MoE) check the full
+    # TP size.
     if (f["mt"] == "qwen3_moe" and g["moe_tp"] > f["experts"]) or (
         f["mt"] in _FULL_TP_EXPERT_CAP and g["full"] > f["experts"]
     ):

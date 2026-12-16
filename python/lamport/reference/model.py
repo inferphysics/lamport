@@ -185,7 +185,7 @@ def _attention(c: dict[str, Any], mt: str, linear: bool = False) -> tuple[Counte
         p["norm"] += (2 * kh * kd + vh * vd) * c["linear_conv_kernel_dim"] + 2 * vh + vd
         p["attn_out"] += vh * vd * h
         return p, 0, p["attn_qkv"] + p["attn_out"]
-    if mt.startswith("deepseek"):
+    if mt.startswith("deepseek") or mt == "glm4_moe_lite":
         nh = c["num_attention_heads"]
         nope, rope, v = c["qk_nope_head_dim"], c["qk_rope_head_dim"], c["v_head_dim"]
         kvl = c["kv_lora_rank"]
@@ -215,9 +215,11 @@ def _attention(c: dict[str, Any], mt: str, linear: bool = False) -> tuple[Counte
         bias = c.get("attention_bias", False)
         if mt == "qwen2" or bias:
             p["attn_qkv"] += (nh + 2 * nkv) * d
-        if bias and mt != "qwen2":
+        if bias and mt not in ("qwen2", "glm4_moe"):
             p["attn_out"] += h
-        if mt in ("qwen3", "qwen3_moe", "gemma3_text", "gemma4_text", *QWEN3_HYBRID):
+        if mt in ("qwen3", "qwen3_moe", "gemma3_text", "gemma4_text", *QWEN3_HYBRID) or (
+            mt == "glm4_moe" and c.get("use_qk_norm", False)
+        ):
             p["norm"] += 2 * d
         if mt == "gpt_oss":
             p["norm"] += nh  # attention sinks, one logit per head
@@ -236,7 +238,7 @@ def _is_moe(c: dict[str, Any], mt: str, i: int) -> bool:
     if mt in ("qwen3_moe", "qwen3_next", "qwen3_5_moe_text"):
         step = c.get("decoder_sparse_step") or 1
         return i not in (c.get("mlp_only_layers") or []) and (i + 1) % step == 0
-    if mt.startswith("deepseek"):
+    if mt.startswith("deepseek") or mt in ("glm4_moe", "glm4_moe_lite"):
         first_dense = c.get("first_k_dense_replace") or 0
         return i >= first_dense and i % (c.get("moe_layer_freq") or 1) == 0
     return False
@@ -273,7 +275,11 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[Counter[str], int]:
     expert_bias = (2 * ie + h) if mt == "gpt_oss" else 0  # gate/up and down biases
     p["expert"] += e * (3 * h * ie + expert_bias)
     p["shared_expert"] += 3 * h * shared
-    router_bias = c.get("topk_method") == "noaux_tc" or mt == "gpt_oss"
+    router_bias = c.get("topk_method") == "noaux_tc" or mt in (
+        "gpt_oss",
+        "glm4_moe",
+        "glm4_moe_lite",
+    )
     p["router"] += h * e + (e if router_bias else 0) + shared_gate
     active = k * (3 * h * ie + expert_bias) + 3 * h * shared + h * e + shared_gate
     return p, active

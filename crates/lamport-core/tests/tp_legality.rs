@@ -75,6 +75,11 @@ fn known_refusals() {
             16,
             "8 Mamba-2 groups / 40 query heads",
         ),
+        ("glm-4.5", 3, 3, "8 KV heads"),
+        ("glm-4.5", 64, 64, "96 query heads"),
+        ("glm-4.5-air", 64, 64, "96 query heads"),
+        ("glm-4.7-flash", 8, 8, "MLA: 20 query heads"),
+        ("glm-4.7-flash", 5, 5, "shared-expert intermediate 1536"),
     ];
     for (model, devices, tp, why) in cases {
         assert!(
@@ -93,6 +98,10 @@ fn legal_splits_stay() {
         ("qwen3.5-27b", 4, 4),
         ("gemma-3-1b", 4, 4),
         ("nemotron-nano-9b-v2", 8, 8),
+        ("glm-4.5", 8, 8),
+        ("glm-4.5", 16, 16),
+        ("glm-4.5-air", 8, 8),
+        ("glm-4.7-flash", 4, 4),
     ] {
         assert!(
             tps(&inventory(model), devices).contains(&tp),

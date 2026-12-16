@@ -178,6 +178,22 @@ architectures:
     groups:
       attn: "tp"
       vision_attn: "tp"
+  Glm4MoeForCausalLM:
+    extra:
+      - id: glm4_moe_tp_le_experts
+        on: {primitive: fused_moe}
+        group: dense
+        check: "group <= experts"
+        source: {file: models/glm4_moe.py, symbol: Glm4MoeSparseMoeBlock.__init__,
+                 cond: "self.tp_size > config.n_routed_experts"}
+  Glm4MoeLiteForCausalLM:
+    extra:
+      - id: glm4_moe_lite_tp_le_experts
+        on: {primitive: fused_moe}
+        group: dense
+        check: "group <= experts"
+        source: {file: models/glm4_moe_lite.py, symbol: Glm4MoeLiteSparseMoeBlock.__init__,
+                 cond: "self.tp_size > config.n_routed_experts"}
   GptOssForCausalLM:
     extra:
       - id: gpt_oss_experts

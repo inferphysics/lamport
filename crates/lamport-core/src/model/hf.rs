@@ -13,7 +13,8 @@
 //! | Gated DeltaNet + gated attention + dense/MoE + MTP | `qwen3_next`, `qwen3_5` (its `text_config`), `qwen3_5_text`, `qwen3_5_moe` (its `text_config`), `qwen3_5_moe_text` |
 //! | GQA + sinks + MoE | `gpt_oss` |
 //! | Mamba-2 / GQA / relu² MLP hybrid, one mixer per layer | `nemotron_h` |
-//! | MLA + MoE + MTP | `deepseek_v2`, `deepseek_v3`, `kimi_k2` (DeepseekV3ForCausalLM) |
+//! | GQA + optional QK norm + dense prefix + MoE + MTP | `glm4_moe` |
+//! | MLA + MoE + MTP | `deepseek_v2`, `deepseek_v3`, `deepseek_v32`, `kimi_k2` (DeepseekV3ForCausalLM), `glm4_moe_lite` |
 
 use std::path::Path;
 
@@ -54,7 +55,7 @@ pub enum SpecError {
     },
 }
 
-const SUPPORTED: &str = "llama, mistral, qwen2, qwen3, gemma2, gemma3, gemma3_text, gemma4, gemma4_unified, gemma4_text, gemma4_unified_text, qwen3_moe, mixtral, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_oss, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2, nemotron_h";
+const SUPPORTED: &str = "llama, mistral, qwen2, qwen3, gemma2, gemma3, gemma3_text, gemma4, gemma4_unified, gemma4_text, gemma4_unified_text, qwen3_moe, mixtral, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_oss, glm4_moe, glm4_moe_lite, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2, nemotron_h";
 
 /// The subset of HF config fields the adapters read.
 #[derive(Debug, Default, Deserialize)]
@@ -71,6 +72,7 @@ struct HfConfig {
     intermediate_size: Option<u32>,
     tie_word_embeddings: Option<bool>,
     attention_bias: Option<bool>,
+    use_qk_norm: Option<bool>,
     mlp_bias: Option<bool>,
     // MoE (Qwen / Mixtral)
     num_experts: Option<u32>,
@@ -372,23 +374,18 @@ struct Common {
     n_layers: u32,
     heads: u32,
     kv_heads: u32,
-    head_dim: u32,
+    /// Query/KV head dimension for GQA adapters (`None` when omitted and `hidden % heads != 0`,
+    /// which MLA models such as `glm4_moe_lite` do not need).
+    head_dim: Option<u32>,
 }
 
 impl Common {
     fn from_config(c: &HfConfig) -> Result<Self, SpecError> {
         let hidden = req(c.hidden_size, "hidden_size")?;
         let heads = req(c.num_attention_heads, "num_attention_heads")?;
-        let head_dim = if let Some(d) = c.head_dim {
-            d
-        } else if hidden % heads == 0 {
-            hidden / heads
-        } else {
-            return Err(SpecError::Field {
-                field: "head_dim",
-                message: "missing and hidden_size is not divisible by heads".into(),
-            });
-        };
+        let head_dim = c
+            .head_dim
+            .or_else(|| (hidden % heads == 0).then_some(hidden / heads));
         Ok(Self {
             hidden,
             n_layers: req(c.num_hidden_layers, "num_hidden_layers")?,
@@ -398,17 +395,24 @@ impl Common {
         })
     }
 
-    fn gqa(&self, qkv_bias: bool, out_bias: bool, qk_norm: bool) -> Attention {
-        Attention::Gqa {
+    fn head_dim(&self) -> Result<u32, SpecError> {
+        self.head_dim.ok_or_else(|| SpecError::Field {
+            field: "head_dim",
+            message: "missing and hidden_size is not divisible by heads".into(),
+        })
+    }
+
+    fn gqa(&self, qkv_bias: bool, out_bias: bool, qk_norm: bool) -> Result<Attention, SpecError> {
+        Ok(Attention::Gqa {
             heads: self.heads,
             kv_heads: self.kv_heads,
-            head_dim: self.head_dim,
+            head_dim: self.head_dim()?,
             qkv_bias,
             out_bias,
             qk_norm,
             sinks: false,
             gate: false,
-        }
+        })
     }
 }
 
@@ -456,7 +460,7 @@ fn gemma4(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool)
         });
     }
     let bias = c.attention_bias.unwrap_or(false);
-    let sliding = k.gqa(bias, bias, true);
+    let sliding = k.gqa(bias, bias, true)?;
     let k_eq_v = c.attention_k_eq_v.unwrap_or(true);
     let global = Attention::Gqa {
         heads: k.heads,
@@ -505,9 +509,9 @@ fn gemma4(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool)
 fn dense_gqa(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
     let bias = c.attention_bias.unwrap_or(false);
     let attention = match mt {
-        "qwen2" => k.gqa(true, false, false),
-        "qwen3" => k.gqa(bias, bias, true),
-        _ => k.gqa(bias, bias, false),
+        "qwen2" => k.gqa(true, false, false)?,
+        "qwen3" => k.gqa(bias, bias, true)?,
+        _ => k.gqa(bias, bias, false)?,
     };
     let ffn = dense_ffn(c, c.mlp_bias.unwrap_or(false))?;
     let layers = (0..k.n_layers).map(|_| (attention, ffn));
@@ -521,7 +525,7 @@ fn dense_gqa(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, boo
 /// by default. The embedding's √hidden scaling and the logit soft-capping have no weights.
 fn gemma(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
     let bias = c.attention_bias.unwrap_or(false);
-    let attention = k.gqa(bias, bias, mt == "gemma3_text");
+    let attention = k.gqa(bias, bias, mt == "gemma3_text")?;
     let ffn = dense_ffn(c, false)?;
     let mut groups = group_layers(
         (0..k.n_layers).map(|_| (attention, ffn)),
@@ -539,9 +543,9 @@ fn moe_gqa(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool)
     let mixtral = mt == "mixtral";
     let bias = c.attention_bias.unwrap_or(false);
     let attention = if mixtral {
-        k.gqa(false, false, false)
+        k.gqa(false, false, false)?
     } else {
-        k.gqa(bias, bias, true)
+        k.gqa(bias, bias, true)?
     };
     let (experts, expert_intermediate) = if mixtral {
         (
@@ -583,7 +587,7 @@ fn moe_gqa(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool)
 
 /// gpt-oss: GQA with biases and per-head sinks; every layer MoE with biased experts and router.
 fn gpt_oss(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
-    let mut attention = k.gqa(true, true, false);
+    let mut attention = k.gqa(true, true, false)?;
     if let Attention::Gqa { sinks, .. } = &mut attention {
         *sinks = true;
     }
@@ -614,7 +618,7 @@ fn gpt_oss(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool
 /// shared expert of the same size, and dense layers of `intermediate_size_mlp`.
 fn llama4(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
     let bias = c.attention_bias.unwrap_or(false);
-    let attention = k.gqa(bias, bias, false);
+    let attention = k.gqa(bias, bias, false)?;
     let experts = req(c.num_local_experts, "num_local_experts")?;
     let top_k = req(c.num_experts_per_tok, "num_experts_per_tok")?;
     if top_k > experts {
@@ -716,7 +720,7 @@ fn nemotron_h(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, b
         conv_bias: c.use_conv_bias.unwrap_or(true),
     };
     let bias = c.attention_bias.unwrap_or(false);
-    let attn = k.gqa(bias, bias, false);
+    let attn = k.gqa(bias, bias, false)?;
     let mlp = Ffn::Dense {
         intermediate: req(c.intermediate_size, "intermediate_size")?,
         bias: c.mlp_bias.unwrap_or(false),
@@ -753,7 +757,7 @@ fn nemotron_h(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, b
 /// vLLM reads it, Qwen3.5 to 0), each a full-attention layer matching the model's FFN kind.
 fn qwen3_hybrid(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
     let bias = c.attention_bias.unwrap_or(false);
-    let mut full = k.gqa(bias, bias, true);
+    let mut full = k.gqa(bias, bias, true)?;
     if let Attention::Gqa { gate, .. } = &mut full {
         *gate = c.attn_output_gate.unwrap_or(true);
     }
@@ -845,8 +849,60 @@ fn qwen3_hybrid(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, 
     Ok((groups, false))
 }
 
-/// DeepSeek-V2/V3: MLA attention, dense first layers, MoE with shared experts, MTP layers.
+/// GLM-4 MoE (`glm4_moe`: GLM-4.5, GLM-4.5-Air, GLM-4.6, GLM-4.7): GQA with Q/K/V biases
+/// (no `o_proj` bias) when `attention_bias` is set and optional per-head QK RMSNorm
+/// (`use_qk_norm`), `first_k_dense_replace` dense layers followed by MoE layers with shared
+/// experts and a per-expert router bias (`e_score_correction_bias`), plus DeepSeek-style MTP
+/// layers (`num_nextn_predict_layers`).
+fn glm4_moe(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
+    let qkv_bias = c.attention_bias.unwrap_or(false);
+    let qk_norm = c.use_qk_norm.unwrap_or(false);
+    let attention = k.gqa(qkv_bias, false, qk_norm)?;
+    let experts = req(c.n_routed_experts, "n_routed_experts")?;
+    let top_k = req(c.num_experts_per_tok, "num_experts_per_tok")?;
+    if top_k > experts {
+        return Err(SpecError::Field {
+            field: "num_experts_per_tok",
+            message: format!("{top_k} > {experts} experts"),
+        });
+    }
+    let expert_intermediate = req(c.moe_intermediate_size, "moe_intermediate_size")?;
+    let moe = Ffn::Moe {
+        experts,
+        top_k,
+        expert_intermediate,
+        shared_intermediate: c.n_shared_experts.unwrap_or(0) * expert_intermediate,
+        router_bias: true,
+        expert_bias: false,
+        shared_gate: false,
+        scaled_router: false,
+    };
+    let first_dense = c.first_k_dense_replace.unwrap_or(0);
+    let freq = c.moe_layer_freq.unwrap_or(1).max(1);
+    let mut layers = Vec::with_capacity(k.n_layers as usize);
+    for i in 0..k.n_layers {
+        let is_moe = i >= first_dense && i % freq == 0;
+        layers.push((attention, if is_moe { moe } else { dense_ffn(c, false)? }));
+    }
+    let mut groups = group_layers(layers, LayerRole::Decoder, 0);
+    let mtp = c.num_nextn_predict_layers.unwrap_or(0);
+    groups.extend(group_layers(
+        (0..mtp).map(|_| (attention, moe)),
+        LayerRole::Mtp,
+        k.n_layers,
+    ));
+    Ok((groups, false))
+}
+
+/// DeepSeek-V2/V3 and GLM-4 MoE Lite (`glm4_moe_lite`, GLM-4.7-Flash): MLA attention, dense first
+/// layers, MoE with shared experts, MTP layers.
 fn mla_moe(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
+    if c.attention_bias == Some(true) {
+        return Err(SpecError::Field {
+            field: "attention_bias",
+            message: "attention biases are not modelled for MLA".into(),
+        });
+    }
     let attention = Attention::Mla {
         heads: k.heads,
         q_lora_rank: c.q_lora_rank,
@@ -865,13 +921,21 @@ fn mla_moe(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool)
             None
         },
     };
+    let experts = req(c.n_routed_experts, "n_routed_experts")?;
+    let top_k = req(c.num_experts_per_tok, "num_experts_per_tok")?;
+    if top_k > experts {
+        return Err(SpecError::Field {
+            field: "num_experts_per_tok",
+            message: format!("{top_k} > {experts} experts"),
+        });
+    }
     let expert_intermediate = req(c.moe_intermediate_size, "moe_intermediate_size")?;
     let moe = Ffn::Moe {
-        experts: req(c.n_routed_experts, "n_routed_experts")?,
-        top_k: req(c.num_experts_per_tok, "num_experts_per_tok")?,
+        experts,
+        top_k,
         expert_intermediate,
         shared_intermediate: c.n_shared_experts.unwrap_or(0) * expert_intermediate,
-        router_bias: c.topk_method.as_deref() == Some("noaux_tc"),
+        router_bias: c.topk_method.as_deref() == Some("noaux_tc") || mt == "glm4_moe_lite",
         expert_bias: false,
         shared_gate: false,
         scaled_router: false,
@@ -979,7 +1043,8 @@ impl ModelSpec {
             "llama4" => llama4,
             "qwen3_next" | "qwen3_5_text" | "qwen3_5_moe_text" => qwen3_hybrid,
             "gpt_oss" => gpt_oss,
-            "deepseek_v2" | "deepseek_v3" | "deepseek_v32" | "kimi_k2" => mla_moe,
+            "glm4_moe" => glm4_moe,
+            "deepseek_v2" | "deepseek_v3" | "deepseek_v32" | "kimi_k2" | "glm4_moe_lite" => mla_moe,
             "nemotron_h" => nemotron_h,
             _ => return Err(SpecError::Unsupported(model_type)),
         };

@@ -19,7 +19,7 @@ MODELS = [
     "llama-3.1-8b", "llama-3.1-70b", "qwen3-30b-a3b", "deepseek-v3", "mistral-7b-v0.1",
     "gpt-oss-20b", "deepseek-v3.2", "llama-4-scout", "qwen3-next-80b-a3b", "qwen3.5-27b",
     "qwen3.5-35b-a3b", "gemma-2-9b", "gemma-3-4b", "gemma-4-31b", "gemma-4-26b-a4b",
-    "nemotron-nano-9b-v2",
+    "nemotron-nano-9b-v2", "glm-4.5", "glm-4.5-air", "glm-4.7-flash",
 ]  # fmt: skip
 MACHINES = sorted(p.stem for p in (ROOT / "machines").glob("*.yaml"))
 N_CASES = 150
@@ -32,6 +32,9 @@ EK = {
     "gemma-4-26b-a4b": (128, 8),
     "qwen3-next-80b-a3b": (512, 10),
     "qwen3.5-35b-a3b": (256, 8),
+    "glm-4.5": (160, 8),
+    "glm-4.5-air": (128, 8),
+    "glm-4.7-flash": (64, 4),
 }
 
 
@@ -90,7 +93,7 @@ def _case(rng: np.random.Generator) -> dict[str, Any]:
         state["prefill_context"] = int(rng.integers(0, 32768))
     if "vision_config" in cfg and rng.random() < 0.6:
         state["prefill_images"] = float(rng.integers(1, 5))
-    if model == "deepseek-v3" and rng.random() < 0.5:
+    if model in ("deepseek-v3", "glm-4.5", "glm-4.5-air", "glm-4.7-flash") and rng.random() < 0.5:
         state["spec_k"] = 1
         state["acceptance"] = [float(rng.uniform(0.5, 0.95))]
     if moe and rng.random() < 0.5:

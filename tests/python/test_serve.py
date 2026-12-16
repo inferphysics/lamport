@@ -163,6 +163,8 @@ def test_unrealisable_plans_are_refused(tmp_path: Path, monkeypatch: pytest.Monk
         ("qwen3.5-35b-a3b", "h100x8-nvlink", {"workload": str(WORKLOAD)}),  # MoE hybrid GDN
         ("gemma-3-27b", "h100x8-nvlink", {"workload": str(WORKLOAD)}),  # sandwich norms, windows
         ("gemma-2-9b", "h100-host", {"concurrency": 32, "context": 8192}),
+        ("glm-4.5-air", "h100x8-nvlink", {"workload": str(WORKLOAD)}),  # glm4_moe
+        ("glm-4.7-flash", "h100x8-nvlink", {"workload": str(WORKLOAD)}),  # glm4_moe_lite (MLA)
     ],
 )  # fmt: skip
 def test_planner_output_passes_the_allow_list(

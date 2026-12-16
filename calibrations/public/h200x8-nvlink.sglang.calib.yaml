@@ -1,0 +1,38 @@
+# Public calibration (lamport calibrate public): fitted to published measurements,
+# not to this deployment. See docs/design/public-calibration.md.
+{
+  "schema": "calib-v1",
+  "machine": "h200x8-nvlink",
+  "data_sha256": "6bbe55bc7ad0d9374b359081012172a6f473f6a9fe49724c2c4796f6778e8734",
+  "environment": "public calibration: sglang (gemma4 branch, lmsysorg/sglang:v0.5.12-cu130, lmsysorg/sglang:v0.5.22-cu130@sha256:e3a4f06001a29542fc4a8638536d9ffc5eb9c9942b08603c09b19a56eae4a1ae, lmsysorg/sglang:v0.5.9-cu130); 21 points from 4 sources",
+  "tier_read_bytes_per_s": {
+    "hbm": {
+      "value": 3583644576040.203,
+      "lo": 2429063090447.3677,
+      "hi": 4800000000000.0,
+      "n": 21
+    }
+  },
+  "efficiency": {},
+  "c0_s": {
+    "value": 0.0036394596322707946,
+    "lo": 0.0018444861020718213,
+    "hi": 0.007181223214450061,
+    "n": 21
+  },
+  "c1_s": {
+    "value": 5e-06,
+    "lo": 5e-06,
+    "hi": 5e-06,
+    "n": 0
+  },
+  "alpha_s": {
+    "nvlink": {
+      "value": 8.730111917551564e-06,
+      "lo": 1.4446642473076342e-06,
+      "hi": 5.275610179667322e-05,
+      "n": 21
+    }
+  },
+  "beta_bytes_per_s": {}
+}

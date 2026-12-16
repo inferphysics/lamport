@@ -173,6 +173,23 @@ pub enum TierKind {
     RemoteStore,
 }
 
+impl TierKind {
+    /// Canonical snake_case name matching the JSON/YAML schema and calibration keys.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            TierKind::Sram => "sram",
+            TierKind::Hbm => "hbm",
+            TierKind::Gddr => "gddr",
+            TierKind::Lpddr => "lpddr",
+            TierKind::Ddr => "ddr",
+            TierKind::StackedDram => "stacked_dram",
+            TierKind::Host => "host",
+            TierKind::Nvme => "nvme",
+            TierKind::RemoteStore => "remote_store",
+        }
+    }
+}
+
 /// What a tier may hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

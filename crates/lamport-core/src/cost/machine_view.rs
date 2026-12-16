@@ -14,22 +14,138 @@ pub struct MachineView<'m> {
     paths: HashMap<&'m str, &'m AccessPath>,
     tiers: HashMap<&'m str, &'m Tier>,
     nodes: HashMap<&'m str, &'m SharedNode>,
+    tier_index: HashMap<&'m str, usize>,
+    tier_bw_by_idx: Vec<f64>,
+    tier_path_by_idx: Vec<usize>,
+    path_latency_by_idx: Vec<f64>,
+    path_via_by_idx: Vec<Vec<usize>>,
+    all_paths_bw_val: f64,
+    weights_bound_val: bool,
 }
 
 impl<'m> MachineView<'m> {
     /// Index a machine.
     pub fn new(m: &'m Machine) -> Self {
+        let paths: HashMap<&'m str, &'m AccessPath> =
+            m.device.paths.iter().map(|p| (p.id.as_str(), p)).collect();
+        let tiers: HashMap<&'m str, &'m Tier> = m
+            .device
+            .tiers
+            .iter()
+            .map(|t| (t.name.as_str(), t))
+            .collect();
+        let nodes: HashMap<&'m str, &'m SharedNode> =
+            m.shared_nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+        let path_index: HashMap<&'m str, usize> = m
+            .device
+            .paths
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.id.as_str(), i))
+            .collect();
+        let node_index: HashMap<&'m str, usize> = m
+            .shared_nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.id.as_str(), i))
+            .collect();
+        let tier_index: HashMap<&'m str, usize> = m
+            .device
+            .tiers
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.name.as_str(), i))
+            .collect();
+        let tier_path_by_idx: Vec<usize> = m
+            .device
+            .tiers
+            .iter()
+            .map(|t| path_index.get(t.path.as_str()).copied().unwrap_or(0))
+            .collect();
+        let tier_bw_by_idx: Vec<f64> = m
+            .device
+            .tiers
+            .iter()
+            .map(|t| {
+                let bw = paths
+                    .get(t.path.as_str())
+                    .map_or(0.0, |p| p.read_bytes_per_s.get());
+                t.read_bytes_per_s.map_or(bw, |cap| bw.min(cap.get()))
+            })
+            .collect();
+        let path_latency_by_idx: Vec<f64> = m
+            .device
+            .paths
+            .iter()
+            .map(|p| p.latency_ns.get() * 1e-9)
+            .collect();
+        let path_via_by_idx: Vec<Vec<usize>> = m
+            .device
+            .paths
+            .iter()
+            .map(|p| {
+                p.via
+                    .iter()
+                    .filter_map(|id| node_index.get(id.as_str()).copied())
+                    .collect()
+            })
+            .collect();
+        let all_paths_bw_val: f64 = m
+            .device
+            .paths
+            .iter()
+            .map(|p| p.read_bytes_per_s.get())
+            .sum();
+        let weights_bound_val =
+            m.cost_kind == CostKind::InMemoryCompute && m.device.weights_bound_to_compute;
         Self {
             m,
-            paths: m.device.paths.iter().map(|p| (p.id.as_str(), p)).collect(),
-            tiers: m
-                .device
-                .tiers
-                .iter()
-                .map(|t| (t.name.as_str(), t))
-                .collect(),
-            nodes: m.shared_nodes.iter().map(|n| (n.id.as_str(), n)).collect(),
+            paths,
+            tiers,
+            nodes,
+            tier_index,
+            tier_bw_by_idx,
+            tier_path_by_idx,
+            path_latency_by_idx,
+            path_via_by_idx,
+            all_paths_bw_val,
+            weights_bound_val,
         }
+    }
+
+    pub(crate) fn tier_idx(&self, name: &str) -> Result<usize, CostError> {
+        self.tier_index
+            .get(name)
+            .copied()
+            .ok_or_else(|| CostError::Plan(format!("unknown tier {name:?}")))
+    }
+
+    pub(crate) fn num_tiers(&self) -> usize {
+        self.tier_bw_by_idx.len()
+    }
+
+    pub(crate) fn num_paths(&self) -> usize {
+        self.path_latency_by_idx.len()
+    }
+
+    pub(crate) fn tier_bw_idx(&self, idx: usize) -> f64 {
+        self.tier_bw_by_idx[idx]
+    }
+
+    pub(crate) fn tier_path_idx(&self, idx: usize) -> usize {
+        self.tier_path_by_idx[idx]
+    }
+
+    pub(crate) fn path_latency_idx(&self, idx: usize) -> f64 {
+        self.path_latency_by_idx[idx]
+    }
+
+    pub(crate) fn path_via_idx(&self, idx: usize) -> &[usize] {
+        &self.path_via_by_idx[idx]
+    }
+
+    pub(crate) fn all_paths_bw(&self) -> f64 {
+        self.all_paths_bw_val
     }
 
     /// Tier names, fastest first.
@@ -95,7 +211,7 @@ impl<'m> MachineView<'m> {
 
     /// True for in-memory-compute machines whose resident weights have no read cost.
     pub fn weights_bound(&self) -> bool {
-        self.m.cost_kind == CostKind::InMemoryCompute && self.m.device.weights_bound_to_compute
+        self.weights_bound_val
     }
 
     /// `(α seconds, β bytes/s)` for a group of `n` consecutive devices, innermost first. On a

@@ -114,3 +114,95 @@ pub fn busiest(groups: &DeviceExperts, p: &[f64]) -> f64 {
         .map(|g| g.iter().map(|&(e, s)| p[e] * s).sum::<f64>())
         .fold(f64::NEG_INFINITY, f64::max)
 }
+
+/// Zero-allocation moments for contiguous blocks (no redundant replicas).
+pub(crate) fn device_moments_contiguous(
+    experts: usize,
+    ep: usize,
+    p: &[f64],
+    tokens: f64,
+    rho: f64,
+    per_expert: f64,
+    mask: Option<&dyn Fn(usize) -> bool>,
+) -> (Vec<f64>, Vec<f64>) {
+    let (base, rem) = (experts / ep, experts % ep);
+    let mut mu = Vec::with_capacity(ep);
+    let mut var = Vec::with_capacity(ep);
+    let mut start = 0;
+    for d in 0..ep {
+        let n = base + usize::from(d < rem);
+        let (mut m, mut v) = (0.0, 0.0);
+        for (e, &pe) in p.iter().enumerate().skip(start).take(n) {
+            if mask.is_some_and(|f| !f(e)) {
+                continue;
+            }
+            let t = touched_probability(pe, tokens, rho);
+            m += t;
+            v += t * (1.0 - t);
+        }
+        mu.push(m * per_expert);
+        var.push(v * per_expert * per_expert);
+        start += n;
+    }
+    (mu, var)
+}
+
+/// Zero-allocation grouped `(mu, var, count)` for uniform popularity + contiguous blocks.
+/// Accumulates with the exact summation and multiplication order of [`device_moments`]
+/// so the moments are bit-identical (`to_bits`).
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap
+)]
+pub(crate) fn uniform_contiguous_groups(
+    experts: usize,
+    ep: usize,
+    top_k: f64,
+    tokens: f64,
+    rho: f64,
+    per_expert: f64,
+) -> [(f64, f64, i32); 2] {
+    let (base, rem) = (experts / ep, experts % ep);
+    let t = touched_probability(top_k / experts as f64, tokens, rho);
+    let tv = t * (1.0 - t);
+    let (mut m_base, mut v_base) = (0.0, 0.0);
+    for _ in 0..base {
+        m_base += t;
+        v_base += tv;
+    }
+    let g0 = if rem > 0 {
+        (
+            (m_base + t) * per_expert,
+            (v_base + tv) * per_expert * per_expert,
+            rem as i32,
+        )
+    } else {
+        (0.0, 0.0, 0)
+    };
+    let rest = ep - rem;
+    let g1 = if rest > 0 {
+        (
+            m_base * per_expert,
+            v_base * per_expert * per_expert,
+            rest as i32,
+        )
+    } else {
+        (0.0, 0.0, 0)
+    };
+    [g0, g1]
+}
+
+/// Zero-allocation busiest load for contiguous blocks.
+pub(crate) fn busiest_contiguous(experts: usize, ep: usize, p: &[f64]) -> f64 {
+    let (base, rem) = (experts / ep, experts % ep);
+    let mut best = f64::NEG_INFINITY;
+    let mut start = 0;
+    for d in 0..ep {
+        let n = base + usize::from(d < rem);
+        let load: f64 = p[start..start + n].iter().sum();
+        best = best.max(load);
+        start += n;
+    }
+    best
+}

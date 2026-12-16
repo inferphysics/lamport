@@ -6,10 +6,12 @@
 //! check D) while placing far fewer candidates. Errors from the solver propagate; only plan
 //! errors (a split the machine can't host) skip a candidate.
 
-use std::collections::HashMap;
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashMap};
 
-use super::inventory::{Inventory, Layer};
-use super::placement::{Mode, Placed};
+use super::inventory::Inventory;
+use super::placement::{Mode, Placed, PlacementContext};
+use super::step::StepLoad;
 use super::{CostError, CostModel, Plan, State};
 
 /// The declared split space (recorded in the plan's provenance).
@@ -210,7 +212,8 @@ pub fn group_state(state: &State, plan: &Plan) -> State {
 
 /// Layers per stage minimising the slowest stage, for per-layer times `t` and an extra `tail`
 /// on the last stage (the LM head). Exact min–max contiguous partition by dynamic programming,
-/// every stage at least one layer; ties prefer the earliest feasible cut. O(pp · L²).
+/// every stage at least one layer; ties prefer the earliest feasible cut. O(pp · L) for
+/// non-negative layer times.
 ///
 /// # Panics
 /// If `pp` is 0 or exceeds the layer count.
@@ -218,28 +221,48 @@ pub fn balance_stages(t: &[f64], tail: f64, pp: usize) -> Vec<u32> {
     let l = t.len();
     assert!(pp >= 1 && pp <= l, "1 <= pp <= layers");
     let mut prefix = vec![0.0; l + 1];
+    let mut non_neg = true;
     for i in 0..l {
+        if t[i] < 0.0 {
+            non_neg = false;
+        }
         prefix[i + 1] = prefix[i] + t[i];
     }
-    // best[s][i]: minimal max stage time covering layers [0, i) with s stages (not the last).
+    // best[s * stride + i]: minimal max stage time covering layers [0, i) with s stages (not the last).
     let inf = f64::INFINITY;
-    let mut best = vec![vec![inf; l + 1]; pp];
-    let mut cut = vec![vec![0usize; l + 1]; pp];
-    best[0][0] = 0.0;
+    let stride = l + 1;
+    let mut best = vec![inf; pp * stride];
+    let mut cut = vec![0usize; pp * stride];
+    best[0] = 0.0;
     for s in 1..pp {
+        let prev_row = (s - 1) * stride;
+        let cur_row = s * stride;
+        let mut start_j = s - 1;
         for i in s..=l - (pp - s) {
-            for j in (s - 1)..i {
-                let v = best[s - 1][j].max(prefix[i] - prefix[j]);
-                if v < best[s][i] {
-                    best[s][i] = v;
-                    cut[s][i] = j;
+            let mut best_v = inf;
+            let mut best_j = start_j;
+            for j in start_j..i {
+                let a = best[prev_row + j];
+                if non_neg && a >= best_v {
+                    break;
                 }
+                let v = a.max(prefix[i] - prefix[j]);
+                if v < best_v {
+                    best_v = v;
+                    best_j = j;
+                }
+            }
+            best[cur_row + i] = best_v;
+            cut[cur_row + i] = best_j;
+            if non_neg {
+                start_j = best_j;
             }
         }
     }
+    let last_row = (pp - 1) * stride;
     let (mut opt, mut end) = (inf, 0);
     for i in (pp - 1)..l {
-        let v = best[pp - 1][i].max(prefix[l] - prefix[i] + tail);
+        let v = best[last_row + i].max(prefix[l] - prefix[i] + tail);
         if v < opt {
             opt = v;
             end = i;
@@ -248,7 +271,7 @@ pub fn balance_stages(t: &[f64], tail: f64, pp: usize) -> Vec<u32> {
     let mut bounds = vec![l, end];
     let mut i = end;
     for s in (1..pp).rev() {
-        i = cut[s][i];
+        i = cut[s * stride + i];
         bounds.push(i);
     }
     bounds.reverse();
@@ -367,26 +390,29 @@ impl CostModel<'_> {
     fn stage_keys(&self, one: &Plan, st: &State, pp: usize) -> Result<StageKeys, CostError> {
         let l = self.model.layers.len();
         let bst = self.padded(st)?;
-        // Layer type ids: layers equal but for their index share one.
-        let mut types: Vec<Layer> = Vec::new();
-        let mut type_of = Vec::with_capacity(l);
-        for layer in &self.model.layers {
-            let k = Layer {
-                index: 0,
-                ..layer.clone()
-            };
-            let id = types.iter().position(|t| *t == k).unwrap_or_else(|| {
-                types.push(k);
-                types.len() - 1
-            });
-            type_of.push(id);
-        }
-        let layer_lb: Vec<f64> = types
+        let load = StepLoad::new(&bst, one);
+        let type_of = self.layer_types();
+        let unique = self.unique_layers();
+        let type_terms: Vec<super::LayerTerms> = unique
             .iter()
-            .map(|t| self.layer_bound(t, one, &bst))
+            .map(|&u| self.layer_terms_with_load(&self.model.layers[u], one, &bst, &load))
             .collect::<Result<_, _>>()?;
-        let head_lb = self.head_bound(one, &bst);
-        let forced = self.forced_read_bound(&types, one, &bst)?;
+        let all_bw = self.mv.all_paths_bw();
+        let weights_bound = self.mv.weights_bound();
+        let layer_lb: Vec<f64> = type_terms
+            .iter()
+            .map(|lt| {
+                let read = lt.read[2]
+                    + if weights_bound {
+                        0.0
+                    } else {
+                        lt.read[0] + lt.read[1]
+                    };
+                lt.t_comp.max(read / all_bw) + lt.t_const
+            })
+            .collect();
+        let head_lb = self.head_bound_with_load(one, &load);
+        let forced = self.forced_read_bound_from_terms(&type_terms, one);
         let mut keys: HashMap<(Vec<usize>, bool, bool), usize> = HashMap::new();
         let mut out = StageKeys {
             index: vec![vec![usize::MAX; l + 1]; l + 1],
@@ -428,31 +454,24 @@ impl CostModel<'_> {
 
     /// The capacity-forced read bound of [`ForcedReads`], when it applies: not on machines
     /// that read weights in place (dataflow) and not with LoRA slots (stored, not all read).
-    fn forced_read_bound(
+    fn forced_read_bound_from_terms(
         &self,
-        types: &[Layer],
+        type_terms: &[super::LayerTerms],
         one: &Plan,
-        st: &State,
-    ) -> Result<Option<ForcedReads>, CostError> {
+    ) -> Option<ForcedReads> {
         if self.mv.weights_bound() || one.lora.is_some() {
-            return Ok(None);
+            return None;
         }
-        let mut dense = Vec::with_capacity(types.len());
-        let mut fixed = Vec::with_capacity(types.len());
-        for t in types {
-            let lt = self.layer_terms(t, one, st)?;
-            dense.push(lt.read[0]);
-            fixed.push(lt.t_const);
-        }
-        let limits = self.tier_limits();
+        let dense: Vec<f64> = type_terms.iter().map(|lt| lt.read[0]).collect();
+        let fixed: Vec<f64> = type_terms.iter().map(|lt| lt.t_const).collect();
+        let limits = self.tier_limits_slice();
         let mut paths: Vec<(f64, f64)> = Vec::new();
-        for path in &self.mv.m.device.paths {
+        for p in 0..self.mv.num_paths() {
             let mut others = 0.0;
             let mut bw: f64 = 0.0;
-            for (name, cap) in &limits {
-                let tier = self.mv.tier(name)?;
-                if tier.path == path.id {
-                    bw = bw.max(self.mv.tier_bw(tier));
+            for (t, &cap) in limits.iter().enumerate() {
+                if self.mv.tier_path_idx(t) == p {
+                    bw = bw.max(self.mv.tier_bw_idx(t));
                 } else {
                     others += cap;
                 }
@@ -461,11 +480,11 @@ impl CostModel<'_> {
                 paths.push((others, bw));
             }
         }
-        Ok(Some(ForcedReads {
+        Some(ForcedReads {
             dense,
             fixed,
             paths,
-        }))
+        })
     }
 
     /// The partition of `l` layers into `pp` stages minimising the step time for stage costs
@@ -524,13 +543,14 @@ impl CostModel<'_> {
     }
 
     /// Re-place `placed` with its stages rebalanced from its own per-layer times (up to three
-    /// rounds); returns the better of the two.
-    fn rebalance(
+    /// rounds); returns the better of the two. Reuses `ctx`'s precomputed terms and skips rounds
+    /// whose exact LP relaxation already cannot beat the incumbent `placed.step.tpot`.
+    fn rebalance_with_ctx(
         &self,
         split: &Plan,
         mut placed: Placed,
-        state: &State,
-        mode: Mode,
+        eval_state: &State,
+        ctx: &PlacementContext<'_, '_>,
     ) -> Result<Placed, CostError> {
         for _ in 0..3 {
             let step = &placed.step;
@@ -543,11 +563,22 @@ impl CostModel<'_> {
             if new == sizes {
                 break;
             }
+            // Fast exact per-stage LP lower-bound check before running a full rebalance MILP:
+            // every stage's MILP time is >= its LP relaxation time, so max_s(stage_lp) bounds
+            // the pipeline bottleneck tightly.
+            let Some(stage_lp) = ctx.relaxation_stage_times(&new)? else {
+                break;
+            };
+            let lp_total: f64 = stage_lp.iter().sum();
+            let lp_tpot = self.pipeline_bound(split, eval_state, &stage_lp, lp_total)?;
+            if lp_tpot >= placed.step.tpot * (1.0 + 1e-12) {
+                break;
+            }
             let cand = Plan {
                 stage_layers: Some(new),
                 ..split.clone()
             };
-            match self.place(&cand, &group_state(state, &cand), mode) {
+            match ctx.place_for_stages(&cand, eval_state) {
                 Ok(Some(r)) if r.step.feasible && r.step.tpot < placed.step.tpot => placed = r,
                 Ok(_) | Err(CostError::Plan(_)) => break,
                 Err(e) => return Err(e),
@@ -598,69 +629,52 @@ impl CostModel<'_> {
         state: &State,
     ) -> Result<(State, Vec<f64>), CostError> {
         let st = self.padded(&group_state(state, plan))?;
+        let load = StepLoad::new(&st, plan);
         #[allow(clippy::cast_possible_truncation)]
         let sizes = plan.stages(self.model.layers.len() as u32)?;
-        let mut cache: Vec<(super::Layer, f64)> = Vec::new();
+        let all_bw = self.mv.all_paths_bw();
+        let weights_bound = self.mv.weights_bound();
+        let type_lb: Vec<f64> = self
+            .unique_layers()
+            .iter()
+            .map(|&u| {
+                let lt = self.layer_terms_with_load(&self.model.layers[u], plan, &st, &load)?;
+                let read = lt.read[2]
+                    + if weights_bound {
+                        0.0
+                    } else {
+                        lt.read[0] + lt.read[1]
+                    };
+                Ok(lt.t_comp.max(read / all_bw) + lt.t_const)
+            })
+            .collect::<Result<_, CostError>>()?;
+        let layer_types = self.layer_types();
         let mut stage_times = Vec::with_capacity(sizes.len());
         let mut i = 0usize;
         for n in sizes {
             let mut total = 0.0;
-            for layer in &self.model.layers[i..i + n as usize] {
-                let key = super::Layer {
-                    index: 0,
-                    ..layer.clone()
-                };
-                let v = if let Some((_, v)) = cache.iter().find(|(k, _)| *k == key) {
-                    *v
-                } else {
-                    let v = self.layer_bound(layer, plan, &st)?;
-                    cache.push((key, v));
-                    v
-                };
-                total += v;
+            for &tid in &layer_types[i..i + n as usize] {
+                total += type_lb[tid];
             }
             stage_times.push(total);
             i += n as usize;
         }
-        let head = self.head_bound(plan, &st);
+        let head = self.head_bound_with_load(plan, &load);
         if let Some(last) = stage_times.last_mut() {
             *last += head;
         }
         Ok((st, stage_times))
     }
 
-    /// A lower bound on one layer's time: reads at the sum of every path's bandwidth, capacity
-    /// ignored, never below compute.
-    fn layer_bound(&self, layer: &Layer, plan: &Plan, st: &State) -> Result<f64, CostError> {
-        let lt = self.layer_terms(layer, plan, st)?;
-        let read = lt.read[2]
-            + if self.mv.weights_bound() {
-                0.0
-            } else {
-                lt.read[0] + lt.read[1]
-            };
-        Ok(lt.t_comp.max(read / self.all_paths_bw()) + lt.t_const)
-    }
-
-    /// A lower bound on the LM head's time, as [`Self::layer_bound`].
-    fn head_bound(&self, plan: &Plan, st: &State) -> f64 {
-        let (head_bytes, head_comp, _) = self.head_terms(plan, st);
+    /// A lower bound on the LM head's time, as [`Self::bound_stage_times`].
+    fn head_bound_with_load(&self, plan: &Plan, load: &StepLoad) -> f64 {
+        let (head_bytes, head_comp, _) = self.head_terms_with_load(plan, load);
         let head_read = if self.mv.weights_bound() {
             0.0
         } else {
-            head_bytes / self.all_paths_bw()
+            head_bytes / self.mv.all_paths_bw()
         };
         head_comp.max(head_read)
-    }
-
-    fn all_paths_bw(&self) -> f64 {
-        self.mv
-            .m
-            .device
-            .paths
-            .iter()
-            .map(|p| p.read_bytes_per_s.get())
-            .sum()
     }
 
     /// Tighter lower bound: the LP relaxation of placement (capacity included), with
@@ -722,7 +736,7 @@ impl CostModel<'_> {
     ///
     /// # Errors
     /// If the solver fails.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub fn search_within(
         &self,
         base: &Plan,
@@ -750,85 +764,241 @@ impl CostModel<'_> {
         let n = scored.len();
         scored.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         let (mut best, mut placed, mut pruned): (Option<Placed>, usize, usize) = (None, 0, 0);
-        let mut feasible: Vec<Placed> = Vec::new();
-        for (bound, _, plan) in scored {
-            if let (true, Some(b)) = (prune, &best) {
-                let inc = b.step.tpot * (1.0 + tie_band) * (1.0 - 1e-9);
-                if bound >= inc {
-                    pruned += 1;
-                    continue;
-                }
-                // The relaxation's capacity rows are the even split's: a valid bound for that
-                // split only.
-                let exact = space.stages == Stages::Exact && plan.pp > 1;
-                if !exact {
-                    match self.lp_bound(&plan, state, mode)? {
-                        Some(lp) if lp < inc => {}
-                        _ => {
+        let mut best_order = usize::MAX;
+        let mut feasible: Vec<(usize, Placed)> = Vec::new();
+
+        // Best-first branch-and-bound on the tight LP relaxation when pruning:
+        // - always exact for `Stages::Even`,
+        // - also exact for `Stages::Rebalanced` on homogeneous models (single layer type),
+        //   where even-stage LP order never skips a hybrid rebalancing win.
+        let use_best_first = prune
+            && (space.stages == Stages::Even
+                || (space.stages == Stages::Rebalanced && self.unique_layers().len() == 1));
+        if use_best_first {
+            let mut heap: BinaryHeap<LpCandidate<'_, '_>> = BinaryHeap::new();
+            let mut iter = scored.into_iter().enumerate().peekable();
+            loop {
+                let inc = best
+                    .as_ref()
+                    .map(|b| b.step.tpot * (1.0 + tie_band) * (1.0 - 1e-9));
+                while let Some(&(idx, (split_lb, _, _))) = iter.peek() {
+                    if inc.is_some_and(|lim| split_lb >= lim) {
+                        pruned += n - idx;
+                        iter.by_ref().for_each(drop);
+                        break;
+                    }
+                    if heap.peek().is_some_and(|top| top.lp_bound <= split_lb) {
+                        break;
+                    }
+                    let Some((order, (_, _, plan))) = iter.next() else {
+                        break;
+                    };
+                    let gst = group_state(state, &plan);
+                    let padded = self.padded(&gst)?;
+                    #[allow(clippy::cast_possible_truncation)]
+                    let even_sizes = plan.stages(self.model.layers.len() as u32)?;
+                    let ctx = match PlacementContext::new(self, &plan, &padded, mode) {
+                        Ok(c) => c,
+                        Err(CostError::Plan(_)) => continue,
+                        Err(e) => return Err(e),
+                    };
+                    let Some(cap_total) = ctx.capacity_lower_bound(&even_sizes) else {
+                        pruned += 1;
+                        continue;
+                    };
+                    if let Some(lim) = inc {
+                        let cap_tpot = self.pipeline_bound(
+                            &plan,
+                            &gst,
+                            &[cap_total / f64::from(plan.pp)],
+                            cap_total,
+                        )?;
+                        if cap_tpot >= lim {
                             pruned += 1;
                             continue;
                         }
                     }
+                    let Some(lp_total) = ctx.relaxation_for_stages(&even_sizes)? else {
+                        pruned += 1;
+                        continue;
+                    };
+                    let lp_bound = self.pipeline_bound(
+                        &plan,
+                        &gst,
+                        &[lp_total / f64::from(plan.pp)],
+                        lp_total,
+                    )?;
+                    if inc.is_some_and(|lim| lp_bound >= lim) {
+                        pruned += 1;
+                        continue;
+                    }
+                    heap.push(LpCandidate {
+                        lp_bound,
+                        order,
+                        plan,
+                        gst,
+                        ctx,
+                    });
                 }
-            }
-            let r = match self.place(&plan, &group_state(state, &plan), mode) {
-                Ok(r) => r,
-                Err(CostError::Plan(_)) => continue,
-                Err(e) => return Err(e),
-            };
-            placed += 1;
-            let mut r = r.filter(|r| r.step.feasible);
-            let exact = if space.stages == Stages::Exact && plan.pp > 1 {
-                // Only a partition that beats both this split's even placement and the best
-                // plan so far (within the tie band, when ties are kept) matters.
-                let even = r.as_ref().map(|e| e.step.tpot);
-                let inc = best.as_ref().map(|b| b.step.tpot * (1.0 + tie_band));
-                let limit = match (even, inc) {
-                    (Some(a), Some(b)) => Some(a.min(b)),
-                    (a, b) => a.or(b),
+                let Some(cand) = heap.pop() else {
+                    break;
                 };
-                self.exact_stages(&plan, state, mode, limit)?
-            } else {
-                None
-            };
-            if let Some(x) = exact.filter(|x| r.as_ref().is_none_or(|e| x.step.tpot < e.step.tpot))
-            {
-                r = Some(x);
-            }
-            let Some(mut r) = r else {
-                continue;
-            };
-            if space.stages == Stages::Rebalanced && plan.pp > 1 {
-                r = self.rebalance(&plan, r, state, mode)?;
-            }
-            if let Some(l) = ttft {
-                let t = crate::analysis::unloaded_ttft(
-                    self,
-                    &r.plan,
-                    l.prompt_tokens,
-                    l.images,
-                    mode == Mode::Hal,
-                )?;
-                if t.is_nan() || t > l.target_s {
+                if inc.is_some_and(|lim| cand.lp_bound >= lim) {
+                    pruned += 1 + heap.len();
+                    if let Some(&(idx, _)) = iter.peek() {
+                        pruned += n - idx;
+                    }
+                    break;
+                }
+                let r = match cand.ctx.place_for_stages(&cand.plan, &cand.gst) {
+                    Ok(r) => r,
+                    Err(CostError::Plan(_)) => continue,
+                    Err(e) => return Err(e),
+                };
+                placed += 1;
+                let Some(mut r) = r.filter(|r| r.step.feasible) else {
                     continue;
+                };
+                if space.stages == Stages::Rebalanced && cand.plan.pp > 1 {
+                    r = self.rebalance_with_ctx(&cand.plan, r, &cand.gst, &cand.ctx)?;
+                }
+                if let Some(l) = ttft {
+                    let t = crate::analysis::unloaded_ttft(
+                        self,
+                        &r.plan,
+                        l.prompt_tokens,
+                        l.images,
+                        mode == Mode::Hal,
+                    )?;
+                    if t.is_nan() || t > l.target_s {
+                        continue;
+                    }
+                }
+                let better = best.as_ref().is_none_or(|b| {
+                    r.step.tpot < b.step.tpot
+                        || (r.step.tpot.to_bits() == b.step.tpot.to_bits()
+                            && cand.order < best_order)
+                });
+                if better {
+                    if let Some(old) = best.replace(r) {
+                        feasible.push((best_order, old));
+                    }
+                    best_order = cand.order;
+                } else if tie_band > 0.0 {
+                    feasible.push((cand.order, r));
                 }
             }
-            if best.as_ref().is_none_or(|b| r.step.tpot < b.step.tpot) {
-                if let Some(old) = best.replace(r) {
-                    feasible.push(old);
+        } else {
+            for (idx, (bound, _, plan)) in scored.into_iter().enumerate() {
+                let inc = if let (true, Some(b)) = (prune, &best) {
+                    let inc = b.step.tpot * (1.0 + tie_band) * (1.0 - 1e-9);
+                    if bound >= inc {
+                        pruned += n - idx;
+                        break;
+                    }
+                    Some(inc)
+                } else {
+                    None
+                };
+                let gst = group_state(state, &plan);
+                let padded = self.padded(&gst)?;
+                #[allow(clippy::cast_possible_truncation)]
+                let even_sizes = plan.stages(self.model.layers.len() as u32)?;
+                let ctx = match PlacementContext::new(self, &plan, &padded, mode) {
+                    Ok(c) => c,
+                    Err(CostError::Plan(_)) => continue,
+                    Err(e) => return Err(e),
+                };
+                let exact = space.stages == Stages::Exact && plan.pp > 1;
+                if let Some(inc) = inc
+                    && !exact
+                {
+                    let Some(cap_total) = ctx.capacity_lower_bound(&even_sizes) else {
+                        pruned += 1;
+                        continue;
+                    };
+                    let cap_tpot = self.pipeline_bound(
+                        &plan,
+                        &gst,
+                        &[cap_total / f64::from(plan.pp)],
+                        cap_total,
+                    )?;
+                    if cap_tpot >= inc {
+                        pruned += 1;
+                        continue;
+                    }
+                    if let Some(total) = ctx.relaxation_for_stages(&even_sizes)? {
+                        let lp =
+                            self.pipeline_bound(&plan, &gst, &[total / f64::from(plan.pp)], total)?;
+                        if lp >= inc {
+                            pruned += 1;
+                            continue;
+                        }
+                    } else {
+                        pruned += 1;
+                        continue;
+                    }
                 }
-            } else if tie_band > 0.0 {
-                feasible.push(r);
+                let r = match ctx.place_for_stages(&plan, &gst) {
+                    Ok(r) => r,
+                    Err(CostError::Plan(_)) => continue,
+                    Err(e) => return Err(e),
+                };
+                placed += 1;
+                let mut r = r.filter(|r| r.step.feasible);
+                let exact_res = if exact {
+                    let even = r.as_ref().map(|e| e.step.tpot);
+                    let inc = best.as_ref().map(|b| b.step.tpot * (1.0 + tie_band));
+                    let limit = match (even, inc) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (a, b) => a.or(b),
+                    };
+                    self.exact_stages(&plan, state, mode, limit)?
+                } else {
+                    None
+                };
+                if let Some(x) =
+                    exact_res.filter(|x| r.as_ref().is_none_or(|e| x.step.tpot < e.step.tpot))
+                {
+                    r = Some(x);
+                }
+                let Some(mut r) = r else {
+                    continue;
+                };
+                if space.stages == Stages::Rebalanced && plan.pp > 1 {
+                    r = self.rebalance_with_ctx(&plan, r, &gst, &ctx)?;
+                }
+                if let Some(l) = ttft {
+                    let t = crate::analysis::unloaded_ttft(
+                        self,
+                        &r.plan,
+                        l.prompt_tokens,
+                        l.images,
+                        mode == Mode::Hal,
+                    )?;
+                    if t.is_nan() || t > l.target_s {
+                        continue;
+                    }
+                }
+                if best.as_ref().is_none_or(|b| r.step.tpot < b.step.tpot) {
+                    if let Some(old) = best.replace(r) {
+                        feasible.push((best_order, old));
+                    }
+                    best_order = idx;
+                } else if tie_band > 0.0 {
+                    feasible.push((idx, r));
+                }
             }
         }
         let mut ties = Vec::new();
         if let Some(b) = &best {
             let limit = b.step.tpot * (1.0 + tie_band);
-            ties = feasible
+            let mut kept: Vec<(usize, Placed)> = feasible
                 .into_iter()
-                .filter(|p| p.step.tpot <= limit)
+                .filter(|(_, p)| p.step.tpot <= limit)
                 .collect();
-            ties.sort_by(|a, b| a.step.tpot.total_cmp(&b.step.tpot));
+            kept.sort_by(|a, b| a.1.step.tpot.total_cmp(&b.1.step.tpot).then(a.0.cmp(&b.0)));
+            ties = kept.into_iter().map(|(_, p)| p).collect();
         }
         Ok(SearchResult {
             best,
@@ -837,6 +1007,38 @@ impl CostModel<'_> {
             placed,
             pruned,
         })
+    }
+}
+
+/// Priority-queue entry ordered by smallest `(lp_bound, order)` (min-heap via reversed `Ord`).
+struct LpCandidate<'c, 'a> {
+    lp_bound: f64,
+    order: usize,
+    plan: Plan,
+    gst: State,
+    ctx: PlacementContext<'c, 'a>,
+}
+
+impl PartialEq for LpCandidate<'_, '_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.lp_bound.to_bits() == other.lp_bound.to_bits() && self.order == other.order
+    }
+}
+
+impl Eq for LpCandidate<'_, '_> {}
+
+impl PartialOrd for LpCandidate<'_, '_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for LpCandidate<'_, '_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .lp_bound
+            .total_cmp(&self.lp_bound)
+            .then(other.order.cmp(&self.order))
     }
 }
 

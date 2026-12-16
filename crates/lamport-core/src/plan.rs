@@ -451,11 +451,12 @@ impl PlanExport {
         let mut scratch = BTreeMap::new();
         let mut kv = Vec::new();
         for t in &cm.mv.m.device.tiers {
-            let kind = serde_json::to_value(t.kind)
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_owned))
-                .unwrap_or_default();
-            let r = cm.calib.reserve_fraction.get(&kind).copied().unwrap_or(0.0);
+            let r = cm
+                .calib
+                .reserve_fraction
+                .get(t.kind.as_str())
+                .copied()
+                .unwrap_or(0.0);
             scratch.insert(t.name.clone(), t.capacity_bytes.get() * r);
             let holds_kv = ir
                 .placement

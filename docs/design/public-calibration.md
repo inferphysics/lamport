@@ -64,6 +64,15 @@ Each point is predicted through the same Rust cost model `lamport plan` uses, wi
 - **Throughput at concurrency C:** C over the mean step.
 - **End-to-end latency of a static batch B:** one prefill of `B·isl` tokens, then `osl − 1` decode steps, summed by Simpson's rule as the context grows.
 
+### Matrix shape on ROCm
+
+When the published engine tag identifies an upstream `vllm/vllm-openai-rocm` image on a known [gfx942 device](https://rocm.docs.amd.com/en/latest/reference/gpu-specs.html) (MI300X or MI325X), the public predictor accounts for the physical MXFP4 routed matrices. vLLM [splits the intermediate width across TP](https://github.com/vllm-project/vllm/blob/v0.22.0/vllm/model_executor/layers/fused_moe/layer.py#L267) before [rounding the shard](https://github.com/vllm-project/vllm/blob/v0.22.0/vllm/model_executor/layers/quantization/mxfp4.py#L162-L177).
+
+- v0.17.0 and v0.18.0 [round both axes](https://github.com/vllm-project/vllm/blob/v0.17.0/vllm/model_executor/layers/quantization/mxfp4.py#L337-L342) to [128 on gfx942](https://github.com/vllm-project/vllm/blob/v0.18.0/vllm/model_executor/layers/quantization/utils/mxfp4_utils.py#L119-L124).
+- v0.19.0, v0.20.0, v0.21.0, v0.22.0 and v0.23.0 use [256 on that ROCm path](https://github.com/vllm-project/vllm/blob/v0.22.0/vllm/model_executor/layers/fused_moe/oracle/mxfp4.py#L680-L682).
+
+For instance a 2880 × 2880 expert projection at TP 8 gives a 2880 × 360 local matrix, physically 2944 × 384 or 3072 × 512. The estimate charges all padded elements to the existing expert format and assumes dense work over that shape. Masked tail work and transaction reuse can differ. Other engines, unreviewed tags and gfx950 (where the backend can differ) keep the logical shape. This rule has no fitted coefficient. Ordinary plans only apply it if the caller supplies [the physical alignment](cost-model.md).
+
 ## The fit
 
 - **Parameters,** per machine and engine (`--params`, default `bw,hop,c0`):

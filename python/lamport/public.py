@@ -355,11 +355,35 @@ class Predictor:
         return t_pf + n * (lo + 4 * mid + hi) / 6
 
 
+def _expert_alignment(p: Point) -> int | None:
+    """Known vLLM ROCm MXFP4 layouts on gfx942, in elements per axis.
+
+    See docs/design/public-calibration.md for the versioned allocation code.
+    No inference on gfx950 (AITER), unknown versions or other engines.
+    """
+    if (
+        p.engine != "vllm"
+        or (p.expert_format or p.weight_format) != "mxfp4"
+        or p.machine not in ("mi300x8-xgmi", "mi325x8-xgmi")
+    ):
+        return None
+    image, _, tag = p.engine_version.rpartition(":")
+    if image != "vllm/vllm-openai-rocm":
+        return None
+    if tag in ("v0.17.0", "v0.18.0"):
+        return 128
+    if tag in ("v0.19.0", "v0.20.0", "v0.21.0", "v0.22.0", "v0.23.0"):
+        return 256
+    return None
+
+
 def _plan(p: Point, tier: str) -> str:
+    align = _expert_alignment(p)
     return json.dumps({
         "tp": p.tp, "pp": p.pp, "dp": p.dp, "expert_parallel": p.expert_parallel,
         "weight_format": p.weight_format, "kv_format": p.kv_format,
         **({"expert_format": p.expert_format} if p.expert_format else {}),
+        **({"expert_alignment": align} if align is not None else {}),
         "act_format": "bf16", "default_placement": {tier: 1.0},
         "placement": {"kv": {tier: 1.0}},
     })  # fmt: skip

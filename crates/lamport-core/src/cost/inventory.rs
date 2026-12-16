@@ -41,6 +41,8 @@ pub struct MoeShape {
     pub top_k: u32,
     /// Parameters of one routed expert.
     pub params_per_expert: u64,
+    /// Logical intermediate width of one routed expert before TP sharding.
+    pub intermediate: u32,
 }
 
 /// One layer as the cost model sees it.
@@ -569,6 +571,7 @@ fn ffn_tensors(f: &Ffn, h: u64, out: &mut Vec<Tensor>) -> Option<MoeShape> {
                 experts,
                 top_k,
                 params_per_expert: per,
+                intermediate: expert_intermediate,
             })
         }
     }

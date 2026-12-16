@@ -11,6 +11,7 @@ pub mod stats;
 mod step;
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU16;
 
 use serde::{Deserialize, Serialize};
 
@@ -80,6 +81,10 @@ pub struct Plan {
     /// gpt-oss ships); the weight format when absent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expert_format: Option<NumFormat>,
+    /// Physical matrix alignment, in elements, for routed experts (per TP shard).
+    /// None costs the logical checkpoint dimensions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expert_alignment: Option<NonZeroU16>,
     /// KV format.
     pub kv_format: NumFormat,
     /// Recurrent SSM-state format of linear-attention layers (Gated DeltaNet); BF16 when absent,
@@ -141,6 +146,7 @@ impl Default for Plan {
             stage_layers: None,
             weight_format: NumFormat::Bf16,
             expert_format: None,
+            expert_alignment: None,
             kv_format: NumFormat::Bf16,
             state_format: None,
             act_format: NumFormat::Bf16,

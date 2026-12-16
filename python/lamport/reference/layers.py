@@ -57,6 +57,7 @@ class Moe:
     top_k: int
     params_per_expert: int
     shared_params: int
+    intermediate: int
 
 
 @dataclass(frozen=True)
@@ -267,7 +268,7 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[list[Tensor], Moe | Non
     if shared:
         t.append(Tensor("shared_expert", 3 * h * shared, "intermediate"))
     k = c["top_k_experts"] if mt == "gemma4_text" else c["num_experts_per_tok"]
-    return t, Moe(e, k, per, 3 * h * shared)
+    return t, Moe(e, k, per, 3 * h * shared, ie)
 
 
 def _typed_spans(

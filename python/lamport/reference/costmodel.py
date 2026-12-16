@@ -95,6 +95,13 @@ class Plan:
     redundant_experts: int = 0
     lora: Mapping[str, int] | None = None  # {"adapters": slots, "rank": max rank}
 
+    expert_alignment: int | None = None  # physical matrix granularity per routed-expert shard
+
+    def __post_init__(self) -> None:
+        a = self.expert_alignment
+        if a is not None and (type(a) is not int or not 1 <= a <= 65535):
+            raise ValueError("expert_alignment must be an integer in [1, 65535]")
+
     @property
     def devices(self) -> int:
         return self.tp * self.dp * self.pp
@@ -110,6 +117,7 @@ class Plan:
             "stage_layers": None if self.stage_layers is None else list(self.stage_layers),
             "weight_format": self.weight_format, "kv_format": self.kv_format,
             **({"expert_format": self.expert_format} if self.expert_format else {}),
+            **({"expert_alignment": self.expert_alignment} if self.expert_alignment else {}),
             **({"state_format": self.state_format} if self.state_format else {}),
             "act_format": self.act_format, "compute_format": self.compute_format,
             "placement": {k: dict(v) for k, v in self.placement.items()},
@@ -556,6 +564,19 @@ class CostModel:
                     reads[tier] = reads.get(tier, 0.0) + lora * f
         return reads
 
+    def _expert_elements(self, layer: Layer, plan: Plan) -> int:
+        """Full expert including any local matrix padding and the original biases."""
+        moe = layer.moe
+        assert moe is not None
+        a = plan.expert_alignment
+        if a is None:
+            return moe.params_per_expert
+        h, i = self.model.hidden, moe.intermediate
+        block = a if plan.expert_parallel else a * max(1, plan.tp)
+        hp = (h + a - 1) // a * a
+        ip = (i + block - 1) // block * block
+        return moe.params_per_expert + 3 * (hp * ip - h * i)
+
     def _expert_reads(
         self, layer: Layer, plan: Plan, state: State, t_ep: float, reads: dict[str, float]
     ) -> tuple[float, bool]:
@@ -569,7 +590,9 @@ class CostModel:
         mv = self.mv
         p = self._popularity(layer, state)
         ep = self._ep_size(plan)
-        per_expert = moe.params_per_expert * fmt_bytes(plan.expert_format or plan.weight_format)
+        per_expert = self._expert_elements(layer, plan) * fmt_bytes(
+            plan.expert_format or plan.weight_format
+        )
         if ep == 1:
             per_expert /= plan.tp
         ptouch = touched_probability(p, t_ep, self.calib.rho)
@@ -656,9 +679,11 @@ class CostModel:
                 busiest = max(
                     sum(p[e] * s for e, s in g) for g in self._expert_devices(layer, plan, p)
                 )
-                expert_flops = 2.0 * t_ep * busiest * moe.params_per_expert
+                expert_flops = 2.0 * t_ep * busiest * self._expert_elements(layer, plan)
             else:
-                expert_flops = 2.0 * t_dev * moe.top_k * moe.params_per_expert / plan.tp
+                expert_flops = (
+                    2.0 * t_dev * moe.top_k * self._expert_elements(layer, plan) / plan.tp
+                )
         n_decode = len(ctx) * (1 + state.spec_k)
         prefill = state.prefill_tokens if t_dev > n_decode else 0
         attn = (
@@ -748,7 +773,9 @@ class CostModel:
             assert layer.moe is not None
             ep = self._ep_size(plan)
             eb = fmt_bytes(plan.expert_format or plan.weight_format)
-            per_expert = t.params * eb * (1.0 if ep > 1 else 1.0 / plan.tp)
+            per_expert = (
+                self._expert_elements(layer, plan) * eb * (1.0 if ep > 1 else 1.0 / plan.tp)
+            )
             tiers = self._expert_tier_list(plan, layer.moe.experts)
             if tiers is None:
                 slots = self._expert_slots(layer, plan)

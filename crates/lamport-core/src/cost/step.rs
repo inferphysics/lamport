@@ -140,6 +140,27 @@ impl<'a> CostModel<'a> {
         Ok(())
     }
 
+    /// All three routed matrices, before the existing TP share. Round the local
+    /// intermediate, never the global width alone. Preserve the logical biases.
+    #[allow(clippy::cast_precision_loss)]
+    fn expert_elements(&self, moe: MoeShape, plan: &Plan) -> f64 {
+        let logical = moe.params_per_expert as f64;
+        let Some(a) = plan.expert_alignment else {
+            return logical;
+        };
+        let h = self.model.hidden;
+        let i = u64::from(moe.intermediate);
+        let a = u64::from(a.get());
+        let block = if plan.expert_parallel {
+            a
+        } else {
+            a * u64::from(plan.tp.max(1))
+        };
+        let hp = h.div_ceil(a) * a;
+        let ip = i.div_ceil(block) * block;
+        logical + 3.0 * (hp as f64 * ip as f64 - h as f64 * i as f64)
+    }
+
     fn ep_size(plan: &Plan) -> u32 {
         if plan.expert_parallel {
             plan.tp * plan.dp
@@ -386,7 +407,7 @@ impl<'a> CostModel<'a> {
         let p = Self::popularity(layer, state)?;
         let ep = Self::ep_size(plan);
         #[allow(clippy::cast_precision_loss)]
-        let mut per_expert = moe.params_per_expert as f64 * fmt_bytes(plan.experts_format());
+        let mut per_expert = self.expert_elements(moe, plan) * fmt_bytes(plan.experts_format());
         if ep == 1 {
             per_expert /= f64::from(plan.tp);
         }
@@ -514,10 +535,10 @@ impl<'a> CostModel<'a> {
         if let Some(moe) = layer.moe {
             if Self::ep_size(plan) > 1 {
                 let busiest = Self::busiest_load(layer, plan, state)?;
-                expert_flops = 2.0 * load.ep_tokens * busiest * moe.params_per_expert as f64;
+                expert_flops = 2.0 * load.ep_tokens * busiest * self.expert_elements(moe, plan);
             } else {
                 expert_flops =
-                    2.0 * load.tokens * f64::from(moe.top_k) * moe.params_per_expert as f64
+                    2.0 * load.tokens * f64::from(moe.top_k) * self.expert_elements(moe, plan)
                         / f64::from(plan.tp);
             }
         }
@@ -654,7 +675,7 @@ impl<'a> CostModel<'a> {
             let moe = layer.moe.expect("expert tensor in a MoE layer");
             let ep = Self::ep_size(plan);
             #[allow(clippy::cast_precision_loss)]
-            let per = t.params as f64
+            let per = self.expert_elements(moe, plan)
                 * fmt_bytes(plan.experts_format())
                 * if ep > 1 {
                     1.0
@@ -910,7 +931,7 @@ impl<'a> CostModel<'a> {
         if let Some(moe) = layer.moe {
             let p = Self::popularity(layer, state)?;
             let ep = Self::ep_size(plan);
-            let per_e = moe.params_per_expert as f64
+            let per_e = self.expert_elements(moe, plan)
                 * fmt_bytes(plan.experts_format())
                 * if ep > 1 {
                     1.0

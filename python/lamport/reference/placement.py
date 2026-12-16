@@ -93,11 +93,10 @@ def layer_terms(cm: CostModel, layer: Layer, plan: Plan, state: State) -> LayerT
     kv_stored = plan.groups_in_flight * stored_bytes(layer, ranks, state, kvb, sb) * share
     e_read = e_stored = 0.0
     if layer.moe is not None:
-        moe = layer.moe
         p = cm._popularity(layer, state)
         ep = cm._ep_size(plan)
         per = (
-            moe.params_per_expert
+            cm._expert_elements(layer, plan)
             * fmt_bytes(plan.expert_format or plan.weight_format)
             * (1.0 if ep > 1 else 1.0 / plan.tp)
         )

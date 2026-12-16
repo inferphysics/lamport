@@ -44,7 +44,7 @@ def _leaf_paths(node: Any, prefix: str = "") -> set[str]:
     return set()
 
 
-def test_n7_3ddram_sourced_loads_strictly_with_zero_assumed_figures() -> None:
+def test_n7_3ddram_sourced_loads_strictly_and_preserves_all_parameters() -> None:
     book = load_silicon(SOURCED)
     assert book.compute_format == "bf16"
     assert book.currency == "USD"
@@ -55,8 +55,8 @@ def test_n7_3ddram_sourced_loads_strictly_with_zero_assumed_figures() -> None:
     confs: list[str] = []
     mod._confidences(src_raw, confs)
     assert len(confs) == 26
-    assert confs.count("assumed") == 0
-    assert mod._count_ranges(src_raw) == 4
+    assert confs.count("assumed") == 2
+    assert mod._count_ranges(src_raw) == 3
     assert mod._range_ends(src_raw) == []
 
 
@@ -82,8 +82,8 @@ def test_ch8_n7_3ddram_sizing_scores_and_uses_zero_host_memory(
     rc = _score_mod().chip(SIZING, SOURCED)
     assert rc == 0
     out = capsys.readouterr().out
-    assert "0 of 26 silicon figures assumed" in out
-    assert "4 published as a range, taken at the midpoint" in out
+    assert "2 of 26 silicon figures assumed" in out
+    assert "3 published as a range, taken at the midpoint" in out
     assert "| 8 cheapest chip |" in out
 
     doc = json.loads(SIZING.read_text(encoding="utf-8"))

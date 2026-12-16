@@ -1,14 +1,16 @@
 # Sourced 7 nm-class 3D-DRAM silicon cost model for Challenge 8 (`lamport size --prices silicon/n7-3ddram-sourced.yaml`).
 # Anchored at 7 nm FinFET to match the ATLAS 7 nm 3D-DRAM test chip (arXiv:2604.08044, Sec. 3.4,
-# Table 3 & Table 4) and paired with the peer-reviewed AccelStack 3D hybrid-bonded DRAM recurring
-# cost model (Bai et al., IEEE/ACM ICCAD 2025, doi:10.1109/ICCAD66269.2025.11240867).
+# Table 3 & Table 4) and paired with the AccelStack 3D hybrid-bonded DRAM recurring cost model
+# (Bai et al., IEEE/ACM ICCAD 2025, doi:10.1109/ICCAD66269.2025.11240867).
 # Preserves all 26 parameters of `silicon/illustrative-n3.yaml` and the BF16 compute basis (`format: bf16`).
 #
-# 0 of 26 figures remain `assumed` (13 paper, 2 vendor_doc, 11 estimate); 4 published ranges are
-# taken strictly at their midpoint per issue #68 (`wafer.price`, `memory.lpddr`,
-# `memory.stacked_dram`, `power.pj_per_bit.stacked_dram`).
+# 2 of 26 figures remain `assumed` (honestly labelled with their derivations in `ref`):
+#   1. `memory.stacked_dram`: derived from AccelStack ICCAD 2025 artifact recurring cost (no public price sheet)
+#   2. `power.static_w`: Google TPU v4 (7 nm) measured minimum/idle power proxy (ATLAS omits static/leakage power)
+# 3 published ranges are taken strictly at their midpoint per issue #68 (`wafer.price`,
+# `memory.lpddr`, `power.pj_per_bit.stacked_dram`).
 schema: silicon-v1
-description: "Sourced 7 nm-class 3D-DRAM accelerator cost model (0 of 26 figures assumed; BF16 compute basis)"
+description: "Sourced 7 nm-class 3D-DRAM accelerator cost model (2 of 26 figures assumed; BF16 compute basis)"
 currency: USD
 wafer:
   price:
@@ -68,9 +70,8 @@ memory:
     source: {ref: "LPDDR5X USD 7.8-21 per GB (press, 2026, during a price spike); midpoint of the reported range", confidence: estimate}
   stacked_dram:
     price: 14.53
-    range: [9.63, 19.43]
     per: 1GB
-    source: {ref: "Bai et al., AccelStack: A Cost-Driven Analysis of 3D-Stacked LLM Accelerators, IEEE/ACM ICCAD 2025 (doi:10.1109/ICCAD66269.2025.11240867; open PDF https://baichen318.github.io/misc/c20-paper.pdf Sec. III-D Eqs. 12-13, Sec. IV-A1 & Fig. 11; open artifact https://github.com/baichen318/accel-stack main.py & parameter.ini): recurring cost (DRAM dies + 3D hybrid bonding) for 64 GB 4-die hybrid-bonded 3D-stacked DRAM spans $9.63/GB (4-chiplet WoW: $472.24 DRAM + $144.19 HB) through $11.57/GB (4-chiplet DoW) and $16.50/GB (monolithic WoW, Fig. 11: 40.58% DRAM + 12.39% 3D HB of $1,993.52) to $19.43/GB (monolithic DoW: $809.01 DRAM + $434.81 HB); midpoint of the reported HVM range", confidence: paper}
+    source: {ref: "Derived from AccelStack (Bai et al., IEEE/ACM ICCAD 2025, doi:10.1109/ICCAD66269.2025.11240867; PDF https://baichen318.github.io/misc/c20-paper.pdf Sec. III-D Eqs. 12-13, Sec. IV-A1 & Fig. 11; artifact https://github.com/baichen318/accel-stack main.py & parameter.ini): evaluating the artifact's recurring manufacturing cost (DRAM dies + 3D hybrid bonding, excluding commercial margin) for 64 GB 4-die hybrid-bonded 3D-stacked DRAM across its four HVM configurations gives $9.63/GB (4-chiplet WoW), $11.57/GB (4-chiplet DoW), $16.50/GB (monolithic WoW, matching Fig. 11 shares 40.58% DRAM + 12.39% 3D HB), and $19.43/GB (monolithic DoW); midpoint $14.53/GB used as a grounded assumption where no public 3D-DRAM price sheet exists", confidence: assumed}
 packaging:
   per_device:
     price: 440
@@ -80,8 +81,8 @@ packaging:
     source: {ref: "Silicon Analysts CoWoS cost breakdown (https://siliconanalysts.com/analysis/cowos-packaging-cost-chiplet-vs-monolithic-2026, 2026): ($1,050 - $750) / (1,600 - 814 mm2) = $0.38/mm2 incremental interposer, substrate and packaging yield cost", confidence: estimate}
 power:
   static_w:
-    value: 19.36
-    source: {ref: "Li et al., ATLAS 7 nm 3D-DRAM LLM accelerator (arXiv:2604.08044v1, Apr 2026, Sec. 3.4 Table 3 p. 7 & Table 4(b) p. 11, https://arxiv.org/abs/2604.08044): fixed non-compute, non-memory on-die power reported per core as Core Ctrl. (0.73 W) + NoC (0.48 W) = 1.21 W/core x 16 cores = 19.36 W (invariant between ATLAS 16 TB/s and Stratum 32 TB/s in Table 4(b)); labelled estimate because ATLAS does not separately break out subthreshold leakage inside Matrix/Vector/SRAM/3D-DRAM blocks", confidence: estimate}
+    value: 90.0
+    source: {ref: "Derived proxy from Google TPU v4 (7 nm AI accelerator), Jouppi et al., ISCA 2023 (arXiv:2304.01433 Table 4, https://arxiv.org/abs/2304.01433): measured 90 W minimum/idle power on 7 nm accelerator silicon, applied as static power proxy for this 7 nm design (ATLAS arXiv:2604.08044 does not publish a separate static or leakage power figure)", confidence: assumed}
   pj_per_flop:
     format: bf16
     value: 0.204

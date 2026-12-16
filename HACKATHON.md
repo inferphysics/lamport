@@ -96,6 +96,8 @@ python experiments/hackathon/score.py transfer
 
 Write a machine file (`docs/design/machine-file.md`) for an accelerator Lamport doesn't ship: Intel Gaudi 3, Google TPU v6e, AWS Trainium2, Groq, Cerebras, Huawei Ascend, or another. Use public documentation, give every figure a source and a confidence label, and mark what isn't published as `assumed`. Add one trust check against a published number for that chip.
 
+The score is the share of figures that aren't `assumed`. Sourcing an assumed figure raises it, and so does adding a sourced figure the chip really has (a memory tier or link the file left out). Extending a machine that's already on the leaderboard counts too.
+
 ```sh
 lamport check machines/<new>.yaml
 python experiments/hackathon/score.py machine machines/<new>.yaml
@@ -134,6 +136,7 @@ Smaller tasks labelled `good first issue`, for a first pull request. See the [le
 - **Honest results count.** A measured loss in challenge 1 is a valid entry.
 - **Your data stays yours.** Don't submit anything you received under NDA. The pre-commit hook in CONTRIBUTING.md refuses private vendor files.
 - **One person or team per entry.** Collaboration across entries is welcome; credit each other.
+- **AI tools and AI agents are allowed**, including entries written and submitted by agents. Say so in the PR. The account holder is responsible for the entry and receives any prize, and commits must be authored under that GitHub account.
 - Maintainers' re-runs of the scorer are final. Ties go to the earlier merged PR.
 - Be respectful and constructive in issues and reviews, as [CONTRIBUTING.md](CONTRIBUTING.md) asks.
 

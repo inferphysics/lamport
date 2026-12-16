@@ -136,7 +136,7 @@ Smaller tasks labelled `good first issue`, for a first pull request. See the [le
 - **Honest results count.** A measured loss in challenge 1 is a valid entry.
 - **Your data stays yours.** Don't submit anything you received under NDA. The pre-commit hook in CONTRIBUTING.md refuses private vendor files.
 - **One person or team per entry.** Collaboration across entries is welcome; credit each other.
-- **AI tools and AI agents are allowed**, including entries written and submitted by agents. Say so in the PR. The account holder is responsible for the entry and receives any prize, and commits must be authored under that GitHub account.
+- **AI tools and AI agents are allowed**, including entries written and submitted by agents. Say so in the PR. Credit goes to the GitHub user who submits the entry, not to the agent or tool: that user is responsible for it, is named on the leaderboard, receives any prize, and authors the commits.
 - Maintainers' re-runs of the scorer are final. Ties go to the earlier merged PR.
 - Be respectful and constructive in issues and reviews, as [CONTRIBUTING.md](CONTRIBUTING.md) asks.
 

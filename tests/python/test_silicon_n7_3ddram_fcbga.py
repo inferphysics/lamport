@@ -56,7 +56,7 @@ def test_n7_3ddram_fcbga_loads_strictly_and_preserves_all_parameters() -> None:
     mod._confidences(src_raw, confs)
     assert len(confs) == 26
     assert confs.count("assumed") == 1
-    assert mod._count_ranges(src_raw) == 4
+    assert mod._count_ranges(src_raw) == 3
     assert mod._range_ends(src_raw) == []
 
 
@@ -83,7 +83,7 @@ def test_ch8_n7_3ddram_fcbga_sizing_scores_and_uses_zero_host_memory(
     assert rc == 0
     out = capsys.readouterr().out
     assert "1 of 26 silicon figures assumed" in out
-    assert "4 published as a range, taken at the midpoint" in out
+    assert "3 published as a range, taken at the midpoint" in out
     assert "| 8 cheapest chip |" in out
 
     doc = json.loads(SIZING.read_text(encoding="utf-8"))

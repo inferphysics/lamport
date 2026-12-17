@@ -176,9 +176,11 @@ device:
       kind: nvme
       path: pcie_storage
       capacity_bytes: 480GB
+      read_bytes_per_s: 15753846153.846155
+      write_bytes_per_s: 15753846153.846155
       uses: [scratch]
       source:
-        ref: "1 x 1.92 TB M.2 NVMe boot/OS SSD per 4-GPU DGX GB200 compute tray / 4 GPUs = 480 GB equal-share upper bound per GPU (34.56 TB across 18 trays; DGX SuperPOD GB200 Reference Architecture https://docs.nvidia.com/dgx-superpod/reference-architecture-scalable-infrastructure-gb200/latest/dgx-superpod-components.html, '1x 1.92TB M.2 NVMe for the OS image'; DGX GB User Guide https://docs.nvidia.com/dgx/dgxgb200-user-guide/hardware.html, 'Boot drive | 1x 1.92TB M.2 NVMe'). OS/scratch only; reuses pcie_storage ceiling."
+        ref: "1 x 1.92 TB M.2 NVMe boot/OS SSD per 4-GPU DGX GB200 compute tray / 4 GPUs = 480 GB equal-share upper bound per GPU (34.56 TB across 18 trays; DGX SuperPOD GB200 Reference Architecture https://docs.nvidia.com/dgx-superpod/reference-architecture-scalable-infrastructure-gb200/latest/dgx-superpod-components.html, '1x 1.92TB M.2 NVMe for the OS image'; DGX GB User Guide https://docs.nvidia.com/dgx/dgxgb200-user-guide/hardware.html, 'Boot drive | 1x 1.92TB M.2 NVMe'). Own interface ceiling capped at PCIe Gen5 x4 M.2 M-key coded line rate (32 GT/s x 4 lanes x (128/130) / 8 = 15.754 GB/s per direction; NVIDIA Grace Performance Tuning Guide https://docs.nvidia.com/dccpu/grace-perf-tuning-guide/ & BlueField-3 PCIe Bifurcation https://docs.nvidia.com/networking/display/bf3dpu/pcie-bifurcation-configuration-options). OS/scratch only; sustained drive throughput is lower."
         confidence: vendor_doc
   compute:
     peak_flops_per_s:

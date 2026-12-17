@@ -91,6 +91,9 @@ def test_gb200_nvl72_networking_and_boot_storage_specs() -> None:
     nodes = {n["id"]: n for n in data["shared_nodes"]}
 
     assert tiers["nvme_boot"]["capacity_bytes"] == pytest.approx(480e9)
+    assert tiers["nvme_boot"]["read_bytes_per_s"] == pytest.approx(
+        32e9 * 4 * 128 / 130 / 8, rel=1e-12
+    )
     assert tiers["nvme_boot"]["uses"] == ["scratch"]
     assert paths["cx7_ib"]["read_bytes_per_s"] == pytest.approx(50e9)
     assert paths["cx7_ib"]["write_bytes_per_s"] == pytest.approx(50e9)

@@ -33,6 +33,263 @@ const CAP_RHS: f64 = 1.0 - 1e-6;
 /// Slightly looser capacity pre-check threshold so rounding can never reject a feasible split.
 const PRECHECK_CAP_RHS: f64 = 1.0 - 1e-7;
 
+/// Threshold below which multiplication error-free transforms conservatively step by 1 ulp
+/// to remain sound across subnormal products.
+const SUBNORMAL_GUARD: f64 = 1e-290;
+
+/// IEEE-754 directed-downward addition (`add_down(a, b) <= a + b` in exact real arithmetic).
+#[inline]
+pub(crate) fn add_down(a: f64, b: f64) -> f64 {
+    let s = a + b;
+    if !s.is_finite() {
+        return s;
+    }
+    let v = s - a;
+    let err = (a - (s - v)) + (b - v);
+    if err < 0.0 { s.next_down() } else { s }
+}
+
+/// IEEE-754 directed-upward addition (`add_up(a, b) >= a + b` in exact real arithmetic).
+#[inline]
+pub(crate) fn add_up(a: f64, b: f64) -> f64 {
+    let s = a + b;
+    if !s.is_finite() {
+        return s;
+    }
+    let v = s - a;
+    let err = (a - (s - v)) + (b - v);
+    if err > 0.0 { s.next_up() } else { s }
+}
+
+/// IEEE-754 directed-downward subtraction (`sub_down(a, b) <= a - b` in exact real arithmetic).
+#[inline]
+pub(crate) fn sub_down(a: f64, b: f64) -> f64 {
+    add_down(a, -b)
+}
+
+/// IEEE-754 directed-downward multiplication (`mul_down(a, b) <= a * b` in exact real arithmetic).
+#[inline]
+pub(crate) fn mul_down(a: f64, b: f64) -> f64 {
+    if a == 0.0 || b == 0.0 {
+        return 0.0;
+    }
+    let p = a * b;
+    if !p.is_finite() {
+        return p;
+    }
+    if p.abs() < SUBNORMAL_GUARD {
+        return if p == 0.0 {
+            if (a > 0.0) == (b > 0.0) {
+                0.0
+            } else {
+                (-0.0_f64).next_down()
+            }
+        } else {
+            p.next_down()
+        };
+    }
+    let err = a.mul_add(b, -p);
+    if err < 0.0 { p.next_down() } else { p }
+}
+
+/// IEEE-754 directed-upward multiplication (`mul_up(a, b) >= a * b` in exact real arithmetic).
+#[inline]
+pub(crate) fn mul_up(a: f64, b: f64) -> f64 {
+    if a == 0.0 || b == 0.0 {
+        return 0.0;
+    }
+    let p = a * b;
+    if !p.is_finite() {
+        return p;
+    }
+    if p.abs() < SUBNORMAL_GUARD {
+        return if p == 0.0 {
+            if (a > 0.0) == (b > 0.0) {
+                0.0_f64.next_up()
+            } else {
+                0.0
+            }
+        } else {
+            p.next_up()
+        };
+    }
+    let err = a.mul_add(b, -p);
+    if err > 0.0 { p.next_up() } else { p }
+}
+
+/// IEEE-754 directed-downward division for `b > 0` (`div_down(a, b) <= a / b` in exact reals).
+#[inline]
+pub(crate) fn div_down(a: f64, b: f64) -> f64 {
+    debug_assert!(b > 0.0);
+    if a == 0.0 {
+        return 0.0;
+    }
+    let mut q = a / b;
+    if !q.is_finite() {
+        return q;
+    }
+    while mul_up(q, b) > a {
+        q = q.next_down();
+    }
+    q
+}
+
+/// Recorded LP matrix and bounds used to compute a Neumaier-Shcherbina (2004) certified
+/// dual lower bound in directed-rounded IEEE-754 arithmetic.
+struct LpRecord {
+    col_cost: Vec<f64>,
+    col_ub: Vec<f64>,
+    /// Rows that contain each unbounded (`z_k` / `z_h`) column with coefficient `+1.0`.
+    unbounded_rows: Vec<(usize, Vec<usize>)>,
+    row_lo: Vec<f64>,
+    row_hi: Vec<f64>,
+    /// Per-row entries `(col_idx, a_lo, a_hi)` enclosing the exact aggregated coefficient.
+    row_entries: Vec<Vec<(usize, f64, f64)>>,
+}
+
+impl LpRecord {
+    fn new(col_cap: usize, row_cap: usize) -> Self {
+        Self {
+            col_cost: Vec::with_capacity(col_cap),
+            col_ub: Vec::with_capacity(col_cap),
+            unbounded_rows: Vec::new(),
+            row_lo: Vec::with_capacity(row_cap),
+            row_hi: Vec::with_capacity(row_cap),
+            row_entries: Vec::with_capacity(row_cap),
+        }
+    }
+
+    fn add_col(&mut self, cost: f64, ub: f64) -> usize {
+        let idx = self.col_cost.len();
+        self.col_cost.push(cost);
+        self.col_ub.push(ub);
+        if ub.is_infinite() {
+            self.unbounded_rows.push((idx, Vec::new()));
+        }
+        idx
+    }
+
+    fn add_row(&mut self, lo: f64, hi: f64, entries: Vec<(usize, f64, f64)>) {
+        let r_idx = self.row_lo.len();
+        for &(col, a_lo, a_hi) in &entries {
+            if self.col_ub[col].is_infinite() {
+                debug_assert!(
+                    (a_lo - 1.0).abs() == 0.0 && (a_hi - 1.0).abs() == 0.0,
+                    "unbounded z columns only appear with exact +1.0 coefficient"
+                );
+                if let Some((_, rows)) = self.unbounded_rows.iter_mut().find(|(c, _)| *c == col) {
+                    rows.push(r_idx);
+                }
+            }
+        }
+        self.row_lo.push(lo);
+        self.row_hi.push(hi);
+        self.row_entries.push(entries);
+    }
+
+    /// Compute a mathematically certified lower bound on `min c^T x` over every feasible
+    /// primal `x` (including every feasible unaggregated LP or MILP solution) from HiGHS's
+    /// row dual vector `dual_rows`, using directed IEEE-754 rounding.
+    fn certify_dual_lower_bound(&self, dual_rows: &[f64]) -> f64 {
+        let m = self.row_lo.len();
+        let n = self.col_cost.len();
+        if dual_rows.len() != m {
+            return 0.0;
+        }
+
+        // Step 1: sanitize dual signs against row bound directions so every term y_i * (Ax)_i
+        // has a finite lower bound.
+        let mut y = Vec::with_capacity(m);
+        for i in 0..m {
+            let mut yi = dual_rows[i];
+            if !yi.is_finite()
+                || (yi > 0.0 && self.row_lo[i] == f64::NEG_INFINITY)
+                || (yi < 0.0 && self.row_hi[i] == f64::INFINITY)
+            {
+                yi = 0.0;
+            }
+            y.push(yi);
+        }
+
+        // Step 2: guarantee dual feasibility (c_j - (A^T y)_j >= 0) for every unbounded column
+        // (z_k, z_h). Each unbounded column appears only with +1.0 in >= rows (y_i >= 0) and
+        // no row contains two unbounded columns, so scaling its incident rows down guarantees
+        // exact dual feasibility in upward-rounded arithmetic.
+        for (col, rows) in &self.unbounded_rows {
+            let cj = self.col_cost[*col];
+            loop {
+                let mut s_up = 0.0;
+                for &ri in rows {
+                    if y[ri] < 0.0 {
+                        y[ri] = 0.0;
+                    }
+                    s_up = add_up(s_up, y[ri]);
+                }
+                if s_up <= cj {
+                    break;
+                }
+                let mut alpha = div_down(cj, s_up);
+                if alpha >= 1.0 {
+                    alpha = 1.0_f64.next_down();
+                }
+                if alpha <= 0.0 {
+                    for &ri in rows {
+                        y[ri] = 0.0;
+                    }
+                    break;
+                }
+                for &ri in rows {
+                    y[ri] = mul_down(y[ri], alpha);
+                }
+            }
+        }
+
+        // Step 3: accumulate downward-rounded row RHS contribution sum_i y_i * rhs_i.
+        let mut lb = 0.0_f64;
+        for i in 0..m {
+            let yi = y[i];
+            if yi > 0.0 {
+                lb = add_down(lb, mul_down(yi, self.row_lo[i]));
+            } else if yi < 0.0 {
+                lb = add_down(lb, mul_down(yi, self.row_hi[i]));
+            }
+        }
+
+        // Step 4: compute rigorous upper bound on (A^T y)_j for every column j, then add
+        // min_{0 <= x_j <= u_j} (c_j - (A^T y)_j) * x_j rounded downward.
+        let mut aty_up = vec![0.0_f64; n];
+        for (i, entries) in self.row_entries.iter().enumerate() {
+            let yi = y[i];
+            if yi == 0.0 {
+                continue;
+            }
+            if yi > 0.0 {
+                for &(j, _, a_hi) in entries {
+                    aty_up[j] = add_up(aty_up[j], mul_up(a_hi, yi));
+                }
+            } else {
+                for &(j, a_lo, _) in entries {
+                    aty_up[j] = add_up(aty_up[j], mul_up(a_lo, yi));
+                }
+            }
+        }
+        for j in 0..n {
+            let r_lo = sub_down(self.col_cost[j], aty_up[j]);
+            if r_lo < 0.0 {
+                let ub = self.col_ub[j];
+                if !ub.is_finite() {
+                    return 0.0;
+                }
+                if ub > 0.0 {
+                    lb = add_down(lb, mul_down(r_lo, ub));
+                }
+            }
+        }
+
+        if lb.is_finite() && lb > 0.0 { lb } else { 0.0 }
+    }
+}
+
 /// Placement mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -227,12 +484,17 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
     }
 
     /// Analytical lower bound on the total stage compute+read time (seconds, plus `t_const`),
-    /// proven `<= placement_relaxation`. Returns `None` if capacity pre-check proves infeasibility.
+    /// proven `<= placement_relaxation` using directed downward rounding. Returns `None` if
+    /// capacity pre-check proves infeasibility.
     #[allow(clippy::too_many_lines)]
     pub(crate) fn capacity_lower_bound(&self, sizes: &[u32]) -> Option<f64> {
         let mv = &self.cm.mv;
         let np = mv.num_paths();
-        let all_bw = mv.all_paths_bw();
+        let all_bw_up =
+            mv.m.device
+                .paths
+                .iter()
+                .fold(0.0_f64, |acc, p| add_up(acc, p.read_bytes_per_s.get()));
         let weights_bound = mv.weights_bound();
         let last = sizes.len() - 1;
         let layer_types = self.cm.layer_types();
@@ -248,7 +510,8 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             }
             for &ni in mv.path_via_idx(p) {
                 let node = &mv.m.shared_nodes[ni];
-                let nbw = node.bytes_per_s.get() / mv.node_sharers(node, self.plan.devices());
+                let nbw =
+                    (node.bytes_per_s.get() / mv.node_sharers(node, self.plan.devices())).next_up();
                 bw = bw.min(nbw);
             }
             path_bw.push(bw);
@@ -262,20 +525,19 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             .type_terms
             .iter()
             .map(|lt| {
-                let read = lt.read[2]
-                    + if weights_bound {
-                        0.0
-                    } else {
-                        lt.read[0] + lt.read[1]
-                    };
-                lt.t_comp.max(read / all_bw)
+                let read = if weights_bound {
+                    lt.read[2]
+                } else {
+                    add_down(lt.read[2], add_down(lt.read[0], lt.read[1]))
+                };
+                lt.t_comp.max(div_down(read, all_bw_up))
             })
             .collect();
         let head_roof = {
             let hr = if weights_bound {
                 0.0
             } else {
-                self.head_bytes / all_bw
+                div_down(self.head_bytes, all_bw_up)
             };
             self.head_comp.max(hr)
         };
@@ -296,17 +558,17 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             let mut w_stored = 0.0;
             let mut kv_stored = 0.0;
             for &tid in slice {
-                stage_roof += type_roof[tid];
+                stage_roof = add_down(stage_roof, type_roof[tid]);
                 let lt = &self.type_terms[tid];
-                stage_const += lt.t_const;
-                w_stored += lt.stored[0] + lt.stored[1];
-                kv_stored += lt.stored[2];
+                stage_const = add_down(stage_const, lt.t_const);
+                w_stored = add_down(w_stored, add_down(lt.stored[0], lt.stored[1]));
+                kv_stored = add_down(kv_stored, lt.stored[2]);
             }
             if has_head {
-                w_stored += self.head_bytes;
+                w_stored = add_down(w_stored, self.head_bytes);
             }
             if has_emb && !self.tied_shared {
-                w_stored += self.emb_bytes;
+                w_stored = add_down(w_stored, self.emb_bytes);
             }
 
             let mut stage_lb = stage_roof;
@@ -316,7 +578,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
                     let lt = &self.type_terms[tid];
                     for c in 0..3 {
                         if lt.stored[c] > 0.0 {
-                            items.push((lt.read[c] / lt.stored[c], lt.stored[c]));
+                            items.push((div_down(lt.read[c], lt.stored[c]), lt.stored[c]));
                         }
                     }
                 }
@@ -333,7 +595,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
                     let mut slow_bw_sum = 0.0;
                     for &bw in &path_bw {
                         if bw < thr {
-                            slow_bw_sum += bw;
+                            slow_bw_sum = add_up(slow_bw_sum, bw);
                         }
                     }
                     if slow_bw_sum <= 0.0 {
@@ -343,10 +605,10 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
                         if path_bw[self.tier_path[t]] >= thr
                             && (self.tier_hi[t][0] > 0.0 || self.tier_hi[t][2] > 0.0)
                         {
-                            fast_cap += lim * PRECHECK_CAP_RHS;
+                            fast_cap = add_up(fast_cap, mul_up(lim, PRECHECK_CAP_RHS));
                         }
                     }
-                    let excess = (w_stored + kv_stored) - fast_cap;
+                    let excess = sub_down(add_down(w_stored, kv_stored), fast_cap);
                     if excess <= 0.0 {
                         continue;
                     }
@@ -354,22 +616,24 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
                     let mut forced_read = 0.0;
                     for &(ratio, bytes) in &items {
                         let take = rem.min(bytes);
-                        forced_read += take * ratio;
-                        rem -= take;
+                        forced_read = add_down(forced_read, mul_down(take, ratio));
+                        rem = sub_down(rem, take);
                         if rem <= 0.0 {
                             break;
                         }
                     }
-                    stage_lb = stage_lb.max(forced_read / slow_bw_sum);
+                    stage_lb = stage_lb.max(div_down(forced_read, slow_bw_sum));
                 }
             }
-            total_s += stage_lb + stage_const;
+            total_s = add_down(total_s, add_down(stage_lb, stage_const));
         }
         Some(total_s)
     }
 
-    /// Solve the continuous LP relaxation of one stage by aggregating identical layer types.
-    /// Mathematically identical to the unaggregated continuous LP relaxation of that stage.
+    /// Solve the continuous LP relaxation of one stage by aggregating identical layer types,
+    /// returning a Neumaier-Shcherbina (2004) certified dual lower bound in directed-downward
+    /// IEEE-754 arithmetic (`<=` exact continuous LP optimum and `<=` any feasible unaggregated
+    /// LP or MILP solution).
     #[allow(
         clippy::cast_precision_loss,
         clippy::needless_range_loop,
@@ -388,55 +652,83 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             .filter_map(|(tid, &cnt)| (cnt > 0).then_some((tid, cnt as f64)))
             .collect();
         let nk = active.len();
+        let est_cols = nk * (3 * nt + 1 + np) + 2 * nt + 1;
+        let est_rows = nk * (4 + np + 3 * nt + self.node_k_us.len()) + nt + 4;
+        let mut rec = LpRecord::new(est_cols, est_rows);
 
         let mut x = Vec::with_capacity(nk * 3 * nt);
+        let mut x_idx = Vec::with_capacity(nk * 3 * nt);
         for _ in 0..nk {
             for c in 0..3 {
                 for t in 0..nt {
-                    x.push(pb.add_column(0.0, 0.0..=self.tier_hi[t][c]));
+                    let hi = self.tier_hi[t][c];
+                    x.push(pb.add_column(0.0, 0.0..=hi));
+                    x_idx.push(rec.add_col(0.0, hi));
                 }
             }
         }
-        let z: Vec<_> = active
-            .iter()
-            .map(|&(_, cnt)| pb.add_column(cnt, 0.0..))
-            .collect();
-        let u: Vec<_> = (0..nk * np)
-            .map(|_| pb.add_column(0.0, 0.0..=1.0))
-            .collect();
-        let xh: Vec<_> = if key.has_head {
-            (0..nt)
-                .map(|t| pb.add_column(0.0, 0.0..=self.weight_hi[t]))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let zh = key.has_head.then(|| pb.add_column(1.0, 0.0..));
-        let xe: Vec<_> = if key.has_emb {
-            (0..nt)
-                .map(|t| pb.add_column(0.0, 0.0..=self.weight_hi[t]))
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let mut z = Vec::with_capacity(nk);
+        let mut z_idx = Vec::with_capacity(nk);
+        for &(_, cnt) in &active {
+            z.push(pb.add_column(cnt, 0.0..));
+            z_idx.push(rec.add_col(cnt, f64::INFINITY));
+        }
+        let mut u = Vec::with_capacity(nk * np);
+        let mut u_idx = Vec::with_capacity(nk * np);
+        for _ in 0..nk * np {
+            u.push(pb.add_column(0.0, 0.0..=1.0));
+            u_idx.push(rec.add_col(0.0, 1.0));
+        }
+        let mut xh = Vec::with_capacity(if key.has_head { nt } else { 0 });
+        let mut xh_idx = Vec::with_capacity(if key.has_head { nt } else { 0 });
+        if key.has_head {
+            for t in 0..nt {
+                let hi = self.weight_hi[t];
+                xh.push(pb.add_column(0.0, 0.0..=hi));
+                xh_idx.push(rec.add_col(0.0, hi));
+            }
+        }
+        let zh = key.has_head.then(|| {
+            let col = pb.add_column(1.0, 0.0..);
+            let idx = rec.add_col(1.0, f64::INFINITY);
+            (col, idx)
+        });
+        let mut xe = Vec::with_capacity(if key.has_emb { nt } else { 0 });
+        let mut xe_idx = Vec::with_capacity(if key.has_emb { nt } else { 0 });
+        if key.has_emb {
+            for t in 0..nt {
+                let hi = self.weight_hi[t];
+                xe.push(pb.add_column(0.0, 0.0..=hi));
+                xe_idx.push(rec.add_col(0.0, hi));
+            }
+        }
         let xi = |k: usize, c: usize, t: usize| x[(k * 3 + c) * nt + t];
+        let xri = |k: usize, c: usize, t: usize| x_idx[(k * 3 + c) * nt + t];
 
         let mut row = Vec::with_capacity(3 * nt + 2);
         for (k, &(tid, _)) in active.iter().enumerate() {
             let lt = &self.type_terms[tid];
             for c in 0..3 {
                 row.clear();
+                let mut rec_row = Vec::with_capacity(nt);
                 for t in 0..nt {
                     row.push((xi(k, c, t), 1.0));
+                    rec_row.push((xri(k, c, t), 1.0, 1.0));
                 }
                 pb.add_row(1.0..=1.0, &row);
+                rec.add_row(1.0, 1.0, rec_row);
             }
-            pb.add_row(lt.t_comp * US.., [(z[k], 1.0)]);
+            let comp_rhs = lt.t_comp * US;
+            pb.add_row(comp_rhs.., [(z[k], 1.0)]);
+            rec.add_row(comp_rhs, f64::INFINITY, vec![(z_idx[k], 1.0, 1.0)]);
             for pi in 0..np {
                 let lat = self.path_lat_us[pi];
                 row.clear();
                 row.push((z[k], 1.0));
                 row.push((u[k * np + pi], -lat));
+                let mut rec_row = Vec::with_capacity(3 * nt + 2);
+                rec_row.push((z_idx[k], 1.0, 1.0));
+                rec_row.push((u_idx[k * np + pi], -lat, -lat));
                 for t in 0..nt {
                     if self.tier_path[t] != pi {
                         continue;
@@ -445,11 +737,18 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
                         let coef = lt.read[c] * self.tier_read_cost[t][c] * US;
                         if coef != 0.0 {
                             row.push((xi(k, c, t), -coef));
+                            rec_row.push((xri(k, c, t), -coef, -coef));
                             pb.add_row(0.0.., [(u[k * np + pi], 1.0), (xi(k, c, t), -1.0)]);
+                            rec.add_row(
+                                0.0,
+                                f64::INFINITY,
+                                vec![(u_idx[k * np + pi], 1.0, 1.0), (xri(k, c, t), -1.0, -1.0)],
+                            );
                         }
                     }
                 }
                 pb.add_row(0.0.., &row);
+                rec.add_row(0.0, f64::INFINITY, rec_row);
             }
             for (ni, &k_us) in self.node_k_us.iter().enumerate() {
                 if self.node_tiers[ni].is_empty() {
@@ -457,61 +756,98 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
                 }
                 row.clear();
                 row.push((z[k], 1.0));
+                let mut rec_row = Vec::with_capacity(3 * self.node_tiers[ni].len() + 1);
+                rec_row.push((z_idx[k], 1.0, 1.0));
                 for &t in &self.node_tiers[ni] {
                     for c in 0..3 {
-                        row.push((xi(k, c, t), -lt.read[c] * k_us));
+                        let coef = -lt.read[c] * k_us;
+                        row.push((xi(k, c, t), coef));
+                        rec_row.push((xri(k, c, t), coef, coef));
                     }
                 }
                 pb.add_row(0.0.., &row);
+                rec.add_row(0.0, f64::INFINITY, rec_row);
             }
         }
         if key.has_head {
-            let zh = zh.expect("has_head");
+            let (zh_col, zh_ridx) = zh.expect("has_head");
             row.clear();
-            for &c in &xh {
+            let mut rec_row = Vec::with_capacity(nt);
+            for (t, &c) in xh.iter().enumerate() {
                 row.push((c, 1.0));
+                rec_row.push((xh_idx[t], 1.0, 1.0));
             }
             pb.add_row(1.0..=1.0, &row);
-            pb.add_row(self.head_comp * US.., [(zh, 1.0)]);
+            rec.add_row(1.0, 1.0, rec_row);
+            let head_comp_rhs = self.head_comp * US;
+            pb.add_row(head_comp_rhs.., [(zh_col, 1.0)]);
+            rec.add_row(head_comp_rhs, f64::INFINITY, vec![(zh_ridx, 1.0, 1.0)]);
             row.clear();
-            row.push((zh, 1.0));
+            row.push((zh_col, 1.0));
+            let mut rec_row = Vec::with_capacity(nt + 1);
+            rec_row.push((zh_ridx, 1.0, 1.0));
             for (t, &c) in xh.iter().enumerate() {
-                row.push((c, -self.head_bytes * self.tier_read_cost[t][0] * US));
+                let coef = -self.head_bytes * self.tier_read_cost[t][0] * US;
+                row.push((c, coef));
+                rec_row.push((xh_idx[t], coef, coef));
             }
             pb.add_row(0.0.., &row);
+            rec.add_row(0.0, f64::INFINITY, rec_row);
         }
         if key.has_emb {
             row.clear();
-            for &c in &xe {
+            let mut rec_row = Vec::with_capacity(nt);
+            for (t, &c) in xe.iter().enumerate() {
                 row.push((c, 1.0));
+                rec_row.push((xe_idx[t], 1.0, 1.0));
             }
             pb.add_row(1.0..=1.0, &row);
+            rec.add_row(1.0, 1.0, rec_row);
         }
         for t in 0..nt {
             let limit = self.tier_limits[t];
             row.clear();
+            let mut rec_row = Vec::with_capacity(nk * 3 + 2);
             for (k, &(tid, cnt)) in active.iter().enumerate() {
                 let lt = &self.type_terms[tid];
                 for c in 0..3 {
-                    let v = cnt * lt.stored[c] / limit;
+                    // Match `build_full_milp`'s per-layer coefficient `stored / limit`, and
+                    // enclose `cnt * (stored / limit)` in `[a_lo, a_hi]` for exact dual certification.
+                    let per_layer = lt.stored[c] / limit;
+                    let v = cnt * per_layer;
                     if v != 0.0 {
                         row.push((xi(k, c, t), v));
+                        rec_row.push((
+                            xri(k, c, t),
+                            mul_down(cnt, per_layer),
+                            mul_up(cnt, per_layer),
+                        ));
                     }
                 }
             }
             if key.has_head {
-                row.push((xh[t], self.head_bytes / limit));
+                let h_coef = self.head_bytes / limit;
+                row.push((xh[t], h_coef));
+                rec_row.push((xh_idx[t], h_coef, h_coef));
             }
             if key.has_emb && !self.tied_shared {
-                row.push((xe[t], self.emb_bytes / limit));
+                let e_coef = self.emb_bytes / limit;
+                row.push((xe[t], e_coef));
+                rec_row.push((xe_idx[t], e_coef, e_coef));
             }
             pb.add_row(..=CAP_RHS, &row);
+            rec.add_row(f64::NEG_INFINITY, CAP_RHS, rec_row);
         }
-        Ok(solve_problem(pb, false)?.map(|(_, obj)| obj))
+        let Some((dual_rows, raw_obj)) = solve_lp_with_duals(pb)? else {
+            return Ok(None);
+        };
+        let certified = rec.certify_dual_lower_bound(&dual_rows);
+        // Never exceed either the certified dual bound or HiGHS's primal objective.
+        Ok(Some(certified.min(raw_obj.max(0.0))))
     }
 
     /// Stage-decomposed continuous LP relaxation for `sizes`, returning per-stage lower-bound
-    /// times (seconds, including each stage's `t_const`).
+    /// times (seconds, including each stage's `t_const`), rounded strictly downward.
     pub(crate) fn relaxation_stage_times(
         &self,
         sizes: &[u32],
@@ -534,7 +870,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             let mut stage_const = 0.0;
             for &tid in slice {
                 counts[tid] += 1;
-                stage_const += self.type_terms[tid].t_const;
+                stage_const = add_down(stage_const, self.type_terms[tid].t_const);
             }
             let key = StageLpKey {
                 counts,
@@ -551,16 +887,17 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             let Some(obj) = stage_obj else {
                 return Ok(None);
             };
-            stage_times.push(obj / US + stage_const);
+            stage_times.push(add_down(div_down(obj, US), stage_const));
         }
         Ok(Some(stage_times))
     }
 
-    /// Stage-decomposed continuous LP relaxation for `sizes` (summed across all stages).
+    /// Stage-decomposed continuous LP relaxation for `sizes` (summed across all stages, rounded
+    /// strictly downward).
     pub(crate) fn relaxation_for_stages(&self, sizes: &[u32]) -> Result<Option<f64>, CostError> {
         Ok(self
             .relaxation_stage_times(sizes)?
-            .map(|times| times.into_iter().sum()))
+            .map(|times| times.into_iter().fold(0.0, add_down)))
     }
 
     /// Build the exact full-model MILP (`RowProblem`) identical in layout and coefficients to
@@ -821,6 +1158,22 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
     }
 }
 
+fn solve_lp_with_duals(pb: RowProblem) -> Result<Option<(Vec<f64>, f64)>, CostError> {
+    let mut model = pb.optimise(Sense::Minimise);
+    model.make_quiet();
+    let solved = model.solve();
+    match solved.status() {
+        HighsModelStatus::Optimal => Ok(Some((
+            solved.get_solution().dual_rows().to_vec(),
+            solved.objective_value(),
+        ))),
+        HighsModelStatus::Infeasible => Ok(None),
+        other => Err(CostError::Plan(format!(
+            "placement solver failed: {other:?}"
+        ))),
+    }
+}
+
 fn solve_problem(pb: RowProblem, mip: bool) -> Result<Option<(Vec<f64>, f64)>, CostError> {
     let mut model = pb.optimise(Sense::Minimise);
     model.make_quiet();
@@ -875,5 +1228,248 @@ impl CostModel<'_> {
         let padded = self.padded(state)?;
         let ctx = PlacementContext::new(self, plan, &padded, mode)?;
         ctx.place_for_stages(plan, state)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::cost::Calib;
+    use crate::cost::inventory::Inventory;
+    use crate::machine::{Machine, NumFormat};
+    use crate::model::ModelSpec;
+
+    fn repo_root() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("workspace root")
+            .to_path_buf()
+    }
+
+    /// Reference unaggregated continuous LP relaxation (mirrors `main`'s formulation).
+    #[allow(clippy::too_many_lines, clippy::needless_range_loop)]
+    fn unaggregated_lp_relaxation(
+        cm: &CostModel<'_>,
+        plan: &Plan,
+        state: &State,
+        mode: Mode,
+    ) -> Option<f64> {
+        let padded = cm.padded(state).expect("padded state");
+        #[allow(clippy::cast_possible_truncation)]
+        let sizes = plan.stages(cm.model.layers.len() as u32).expect("stages");
+        let ctx = PlacementContext::new(cm, plan, &padded, mode).expect("ctx");
+        let layer_types = cm.layer_types();
+        let (nl, nt, np) = (layer_types.len(), ctx.tiers.len(), cm.mv.num_paths());
+        let mut pb = RowProblem::default();
+        let mut x = Vec::with_capacity(nl * 3 * nt);
+        for _ in 0..nl {
+            for c in 0..3 {
+                for t in 0..nt {
+                    x.push(pb.add_column(0.0, 0.0..=ctx.tier_hi[t][c]));
+                }
+            }
+        }
+        let z: Vec<_> = (0..nl).map(|_| pb.add_column(1.0, 0.0..)).collect();
+        let u: Vec<_> = (0..nl * np)
+            .map(|_| pb.add_column(0.0, 0.0..=1.0))
+            .collect();
+        let xh: Vec<_> = (0..nt)
+            .map(|t| pb.add_column(0.0, 0.0..=ctx.weight_hi[t]))
+            .collect();
+        let zh = pb.add_column(1.0, 0.0..);
+        let xe: Vec<_> = (0..nt)
+            .map(|t| pb.add_column(0.0, 0.0..=ctx.weight_hi[t]))
+            .collect();
+        let xi = |l: usize, c: usize, t: usize| x[(l * 3 + c) * nt + t];
+        let mut row = Vec::with_capacity(3 * nt + 2);
+        for (l, &tid) in layer_types.iter().enumerate() {
+            let lt = &ctx.type_terms[tid];
+            for c in 0..3 {
+                row.clear();
+                for t in 0..nt {
+                    row.push((xi(l, c, t), 1.0));
+                }
+                pb.add_row(1.0..=1.0, &row);
+            }
+            pb.add_row(lt.t_comp * US.., [(z[l], 1.0)]);
+            for pi in 0..np {
+                let lat = ctx.path_lat_us[pi];
+                row.clear();
+                row.push((z[l], 1.0));
+                row.push((u[l * np + pi], -lat));
+                for t in 0..nt {
+                    if ctx.tier_path[t] != pi {
+                        continue;
+                    }
+                    for c in 0..3 {
+                        let coef = lt.read[c] * ctx.tier_read_cost[t][c] * US;
+                        if coef != 0.0 {
+                            row.push((xi(l, c, t), -coef));
+                            pb.add_row(0.0.., [(u[l * np + pi], 1.0), (xi(l, c, t), -1.0)]);
+                        }
+                    }
+                }
+                pb.add_row(0.0.., &row);
+            }
+            for (ni, &k_us) in ctx.node_k_us.iter().enumerate() {
+                if ctx.node_tiers[ni].is_empty() {
+                    continue;
+                }
+                row.clear();
+                row.push((z[l], 1.0));
+                for &t in &ctx.node_tiers[ni] {
+                    for c in 0..3 {
+                        row.push((xi(l, c, t), -lt.read[c] * k_us));
+                    }
+                }
+                pb.add_row(0.0.., &row);
+            }
+        }
+        row.clear();
+        for &c in &xh {
+            row.push((c, 1.0));
+        }
+        pb.add_row(1.0..=1.0, &row);
+        row.clear();
+        for &c in &xe {
+            row.push((c, 1.0));
+        }
+        pb.add_row(1.0..=1.0, &row);
+        pb.add_row(ctx.head_comp * US.., [(zh, 1.0)]);
+        row.clear();
+        row.push((zh, 1.0));
+        for (t, &c) in xh.iter().enumerate() {
+            row.push((c, -ctx.head_bytes * ctx.tier_read_cost[t][0] * US));
+        }
+        pb.add_row(0.0.., &row);
+        let last = sizes.len() - 1;
+        let mut stage_start = 0usize;
+        for (s, &n) in sizes.iter().enumerate() {
+            let stage_end = stage_start + n as usize;
+            for t in 0..nt {
+                let limit = ctx.tier_limits[t];
+                row.clear();
+                for (l, &tid) in layer_types
+                    .iter()
+                    .enumerate()
+                    .take(stage_end)
+                    .skip(stage_start)
+                {
+                    let lt = &ctx.type_terms[tid];
+                    for c in 0..3 {
+                        row.push((xi(l, c, t), lt.stored[c] / limit));
+                    }
+                }
+                if s == last {
+                    row.push((xh[t], ctx.head_bytes / limit));
+                }
+                if s == 0 && !ctx.tied_shared {
+                    row.push((xe[t], ctx.emb_bytes / limit));
+                }
+                pb.add_row(..=CAP_RHS, &row);
+            }
+            stage_start = stage_end;
+        }
+        let (_, obj) = solve_problem(pb, false).expect("unagg lp")?;
+        let t_const: f64 = layer_types
+            .iter()
+            .map(|&tid| ctx.type_terms[tid].t_const)
+            .sum();
+        Some(obj / US + t_const)
+    }
+
+    #[test]
+    fn directed_rounding_encloses_exact_operations() {
+        let pairs = [
+            (1.0_f64, 1e-16_f64),
+            (1.0_f64, -1e-16_f64),
+            (1.0 / 3.0, 1.0 / 7.0),
+            (-1.0 / 3.0, 1.0 / 7.0),
+            (1e12, 1e-4),
+            (1e-300, 1e-20),
+            (-1e-300, 1e-20),
+        ];
+        for (a, b) in pairs {
+            assert!(add_down(a, b) <= a + b);
+            assert!(add_up(a, b) >= a + b);
+            assert!(mul_down(a, b) <= a * b);
+            assert!(mul_up(a, b) >= a * b);
+            assert!(sub_down(a, b) <= a - b);
+        }
+        for (a, b) in [(1.0_f64, 3.0_f64), (10.0, 7.0), (-1.0, 3.0), (1e-5, 1e6)] {
+            let q = div_down(a, b);
+            assert!(mul_up(q, b) <= a, "div_down({a}, {b}) = {q}");
+        }
+    }
+
+    #[test]
+    fn certified_aggregated_lp_never_exceeds_unaggregated_or_milp() {
+        let root = repo_root();
+        let cases = [
+            ("gemma-3-1b", "corsair-2card-bridged", 4, 1, 4, 16, 4096),
+            ("gemma-3-1b", "h100-host", 1, 1, 1, 32, 4096),
+            ("qwen3.5-4b", "h100x8-nvlink", 2, 1, 4, 32, 4096),
+            ("qwen3.5-4b", "h100-host", 1, 1, 1, 64, 8192),
+            ("llama-3.1-8b", "h100x8-nvlink", 4, 1, 2, 64, 8192),
+            ("llama-3.1-8b", "corsair-1card", 4, 1, 2, 16, 4096),
+        ];
+        for (model_name, machine_name, tp, dp, pp, conc, ctx_len) in cases {
+            let spec = ModelSpec::from_hf_config_path(
+                root.join("models").join(model_name).join("config.json"),
+            )
+            .expect("model");
+            let model = Inventory::from_spec(&spec);
+            let m = Machine::load(root.join("machines").join(format!("{machine_name}.yaml")))
+                .expect("machine")
+                .machine;
+            let cm = CostModel::new(&model, &m, Calib::default());
+            let mut plan = Plan {
+                tp,
+                pp,
+                dp,
+                ..Plan::default()
+            };
+            if machine_name.starts_with("corsair") {
+                plan.weight_format = NumFormat::Mxint8;
+                plan.compute_format = Some(NumFormat::Mxint8);
+            }
+            let state = State {
+                contexts: vec![f64::from(ctx_len); conc],
+                ..State::default()
+            };
+            for mode in [Mode::Hal, Mode::Engine] {
+                let agg = cm
+                    .placement_relaxation(&plan, &state, mode)
+                    .expect("agg lp");
+                let unagg = unaggregated_lp_relaxation(&cm, &plan, &state, mode);
+                assert_eq!(agg.is_some(), unagg.is_some());
+                if let (Some(a), Some(u)) = (agg, unagg) {
+                    // Certified dual lower bound must never exceed unaggregated LP optimum
+                    // beyond solver primal feasibility tolerance and must stay tight.
+                    assert!(
+                        a <= u,
+                        "{model_name}@{machine_name} {mode:?}: agg {a:.17e} > unagg {u:.17e}"
+                    );
+                    assert!(
+                        a >= u * (1.0 - 1e-6),
+                        "{model_name}@{machine_name} {mode:?}: agg {a:.17e} too loose vs {u:.17e}"
+                    );
+                }
+                let lp_tpot = cm.lp_bound(&plan, &state, mode).expect("lp_bound");
+                if let Some(placed) = cm.place(&plan, &state, mode).expect("place")
+                    && placed.step.feasible
+                {
+                    let lb = lp_tpot.expect("feasible split has lp_bound");
+                    assert!(
+                        lb <= placed.step.tpot,
+                        "{model_name}@{machine_name} {mode:?}: lp_bound {lb:.17e} > tpot {:.17e}",
+                        placed.step.tpot
+                    );
+                }
+            }
+        }
     }
 }

@@ -10,7 +10,7 @@ use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
 use super::inventory::Inventory;
-use super::placement::{Mode, Placed, PlacementContext};
+use super::placement::{Mode, Placed, PlacementContext, add_down, div_down, mul_down};
 use super::step::StepLoad;
 use super::{CostError, CostModel, Plan, State};
 
@@ -564,14 +564,14 @@ impl CostModel<'_> {
                 break;
             }
             // Fast exact per-stage LP lower-bound check before running a full rebalance MILP:
-            // every stage's MILP time is >= its LP relaxation time, so max_s(stage_lp) bounds
-            // the pipeline bottleneck tightly.
+            // every stage's MILP time is >= its certified downward-rounded LP relaxation time,
+            // so `lp_tpot > placed.step.tpot` strictly proves no improving placement exists.
             let Some(stage_lp) = ctx.relaxation_stage_times(&new)? else {
                 break;
             };
-            let lp_total: f64 = stage_lp.iter().sum();
-            let lp_tpot = self.pipeline_bound(split, eval_state, &stage_lp, lp_total)?;
-            if lp_tpot >= placed.step.tpot * (1.0 + 1e-12) {
+            let lp_total: f64 = stage_lp.iter().copied().fold(0.0, add_down);
+            let lp_tpot = self.pipeline_bound_down(split, eval_state, &stage_lp, lp_total)?;
+            if lp_tpot > placed.step.tpot {
                 break;
             }
             let cand = Plan {
@@ -608,6 +608,35 @@ impl CostModel<'_> {
             .copied()
             .fold(f64::NEG_INFINITY, f64::max);
         Ok((g * max_stage).max(g * t_cpu).max(loop_t) / st.tokens_per_step()?)
+    }
+
+    /// Directed-downward-rounded [`Self::pipeline_bound`], guaranteeing the returned TPOT bound
+    /// is `<=` the exact real pipeline lower bound so pruning can never drop an exact tie.
+    fn pipeline_bound_down(
+        &self,
+        plan: &Plan,
+        st: &State,
+        stage_times: &[f64],
+        total: f64,
+    ) -> Result<f64, CostError> {
+        #[allow(clippy::cast_precision_loss)]
+        let t_cpu = add_down(
+            self.calib.c0_s,
+            mul_down(self.calib.c1_s, st.batch() as f64),
+        );
+        let hop = self.hop_time(plan, st)?.next_down().max(0.0);
+        let g = f64::from(plan.groups_in_flight);
+        let loop_t = if plan.pp > 1 {
+            add_down(add_down(total, mul_down(f64::from(plan.pp), hop)), t_cpu)
+        } else {
+            add_down(total, t_cpu)
+        };
+        let max_stage = stage_times
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
+        let num = mul_down(g, max_stage).max(mul_down(g, t_cpu)).max(loop_t);
+        Ok(div_down(num, st.tokens_per_step()?))
     }
 
     /// Cheap lower bound on TPOT for any placement of `plan`'s split: per layer,
@@ -692,8 +721,8 @@ impl CostModel<'_> {
         let Some(total) = self.placement_relaxation(plan, &st, mode)? else {
             return Ok(None);
         };
-        let per_stage = total / f64::from(plan.pp);
-        self.pipeline_bound(plan, &st, &[per_stage], total)
+        let per_stage = div_down(total, f64::from(plan.pp));
+        self.pipeline_bound_down(plan, &st, &[per_stage], total)
             .map(Some)
     }
 
@@ -767,7 +796,18 @@ impl CostModel<'_> {
         let mut best_order = usize::MAX;
         let mut feasible: Vec<(usize, Placed)> = Vec::new();
 
-        // Best-first branch-and-bound on the tight LP relaxation when pruning:
+        let can_prune_certified = |bound: f64, order: usize, inc: Option<f64>, best_ord: usize| {
+            let Some(lim) = inc else {
+                return false;
+            };
+            if tie_band == 0.0 && order > best_ord {
+                bound >= lim
+            } else {
+                bound > lim
+            }
+        };
+
+        // Best-first branch-and-bound on the certified downward-rounded LP relaxation when pruning:
         // - always exact for `Stages::Even`,
         // - also exact for `Stages::Rebalanced` on homogeneous models (single layer type),
         //   where even-stage LP order never skips a hybrid rebalancing win.
@@ -778,11 +818,9 @@ impl CostModel<'_> {
             let mut heap: BinaryHeap<LpCandidate<'_, '_>> = BinaryHeap::new();
             let mut iter = scored.into_iter().enumerate().peekable();
             loop {
-                let inc = best
-                    .as_ref()
-                    .map(|b| b.step.tpot * (1.0 + tie_band) * (1.0 - 1e-9));
+                let inc = best.as_ref().map(|b| b.step.tpot * (1.0 + tie_band));
                 while let Some(&(idx, (split_lb, _, _))) = iter.peek() {
-                    if inc.is_some_and(|lim| split_lb >= lim) {
+                    if inc.is_some_and(|lim| split_lb > lim * (1.0 + 1e-12)) {
                         pruned += n - idx;
                         iter.by_ref().for_each(drop);
                         break;
@@ -806,14 +844,14 @@ impl CostModel<'_> {
                         pruned += 1;
                         continue;
                     };
-                    if let Some(lim) = inc {
-                        let cap_tpot = self.pipeline_bound(
+                    if inc.is_some() {
+                        let cap_tpot = self.pipeline_bound_down(
                             &plan,
                             &gst,
-                            &[cap_total / f64::from(plan.pp)],
+                            &[div_down(cap_total, f64::from(plan.pp))],
                             cap_total,
                         )?;
-                        if cap_tpot >= lim {
+                        if can_prune_certified(cap_tpot, order, inc, best_order) {
                             pruned += 1;
                             continue;
                         }
@@ -822,13 +860,13 @@ impl CostModel<'_> {
                         pruned += 1;
                         continue;
                     };
-                    let lp_bound = self.pipeline_bound(
+                    let lp_bound = self.pipeline_bound_down(
                         &plan,
                         &gst,
-                        &[lp_total / f64::from(plan.pp)],
+                        &[div_down(lp_total, f64::from(plan.pp))],
                         lp_total,
                     )?;
-                    if inc.is_some_and(|lim| lp_bound >= lim) {
+                    if can_prune_certified(lp_bound, order, inc, best_order) {
                         pruned += 1;
                         continue;
                     }
@@ -843,12 +881,22 @@ impl CostModel<'_> {
                 let Some(cand) = heap.pop() else {
                     break;
                 };
-                if inc.is_some_and(|lim| cand.lp_bound >= lim) {
+                if inc.is_some_and(|lim| cand.lp_bound > lim) {
                     pruned += 1 + heap.len();
-                    if let Some(&(idx, _)) = iter.peek() {
-                        pruned += n - idx;
+                    heap.clear();
+                    if iter.peek().is_none_or(|&(_, (split_lb, _, _))| {
+                        inc.is_some_and(|lim| split_lb > lim * (1.0 + 1e-12))
+                    }) {
+                        if let Some(&(idx, _)) = iter.peek() {
+                            pruned += n - idx;
+                        }
+                        break;
                     }
-                    break;
+                    continue;
+                }
+                if can_prune_certified(cand.lp_bound, cand.order, inc, best_order) {
+                    pruned += 1;
+                    continue;
                 }
                 let r = match cand.ctx.place_for_stages(&cand.plan, &cand.gst) {
                     Ok(r) => r,
@@ -891,12 +939,12 @@ impl CostModel<'_> {
         } else {
             for (idx, (bound, _, plan)) in scored.into_iter().enumerate() {
                 let inc = if let (true, Some(b)) = (prune, &best) {
-                    let inc = b.step.tpot * (1.0 + tie_band) * (1.0 - 1e-9);
-                    if bound >= inc {
+                    let lim = b.step.tpot * (1.0 + tie_band);
+                    if bound > lim * (1.0 + 1e-12) {
                         pruned += n - idx;
                         break;
                     }
-                    Some(inc)
+                    Some(lim)
                 } else {
                     None
                 };
@@ -910,27 +958,29 @@ impl CostModel<'_> {
                     Err(e) => return Err(e),
                 };
                 let exact = space.stages == Stages::Exact && plan.pp > 1;
-                if let Some(inc) = inc
-                    && !exact
-                {
+                if inc.is_some() && !exact {
                     let Some(cap_total) = ctx.capacity_lower_bound(&even_sizes) else {
                         pruned += 1;
                         continue;
                     };
-                    let cap_tpot = self.pipeline_bound(
+                    let cap_tpot = self.pipeline_bound_down(
                         &plan,
                         &gst,
-                        &[cap_total / f64::from(plan.pp)],
+                        &[div_down(cap_total, f64::from(plan.pp))],
                         cap_total,
                     )?;
-                    if cap_tpot >= inc {
+                    if can_prune_certified(cap_tpot, idx, inc, best_order) {
                         pruned += 1;
                         continue;
                     }
                     if let Some(total) = ctx.relaxation_for_stages(&even_sizes)? {
-                        let lp =
-                            self.pipeline_bound(&plan, &gst, &[total / f64::from(plan.pp)], total)?;
-                        if lp >= inc {
+                        let lp = self.pipeline_bound_down(
+                            &plan,
+                            &gst,
+                            &[div_down(total, f64::from(plan.pp))],
+                            total,
+                        )?;
+                        if can_prune_certified(lp, idx, inc, best_order) {
                             pruned += 1;
                             continue;
                         }

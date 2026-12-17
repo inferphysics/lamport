@@ -12,10 +12,39 @@ from typing import Any
 from lamport import _core
 
 
-def legality(config: str, engines: list[str], devices: int) -> dict[str, Any]:
-    """The ``legality-v1`` document for one model, a device count and some engines."""
-    doc: dict[str, Any] = json.loads(_core.legality(config, engines, devices))
+def legality(
+    config: str, engines: list[str], devices: int, codesign: list[int] | None = None
+) -> dict[str, Any]:
+    """The ``legality-v1`` document for one model, a device count (0: none) and some engines;
+    with ``codesign`` TP sizes, also the values each head count and width must take."""
+    doc: dict[str, Any] = json.loads(_core.legality(config, engines, devices, codesign or []))
     return doc
+
+
+def _codesign(doc: dict[str, Any]) -> list[str]:
+    tps = ", ".join(str(t) for t in doc["codesign_tp"])
+    lines = []
+    for e, body in doc["engines"].items():
+        if not body["codesign"]:
+            lines.append(f"{e}: no profile, no co-design answer")
+            continue
+        lines.append(f"Co-design for TP {tps} on {body['profile']}:")
+        for c in body["codesign"]:
+            parts = [str(x) for x in c["also"]]
+            if c["multiple_of"]:
+                parts.append(f"a multiple of {c['multiple_of']}")
+            if not parts:
+                need = "no simple pattern"
+            else:
+                need = ", ".join(parts[:-1]) + (" or " if len(parts) > 1 else "") + parts[-1]
+            mark = "ok" if c["passes"] else "fails"
+            near = " or ".join(str(x) for x in c["nearest"] if x is not None)
+            if near:
+                mark += f"; nearest passing {near}"
+            lines.append(
+                f"  {c['field']} of {c['module']}: {need} (model has {c['value']}: {mark})"
+            )
+    return lines
 
 
 def _split(s: dict[str, Any]) -> str:
@@ -25,6 +54,8 @@ def _split(s: dict[str, Any]) -> str:
 def render(doc: dict[str, Any], explain: bool = False) -> str:
     """A table: one row per split, one column per engine; with ``explain``, each refused
     split's rules, sources, nearest legal split and model counterfactuals."""
+    if not doc["devices"]:
+        return "\n".join(_codesign(doc)) + "\n"
     engines = list(doc["engines"])
     head = ", ".join(f"{e}: {doc['engines'][e]['profile'] or 'hand-coded rules'}" for e in engines)
     lines = [f"{doc['model']} on {doc['devices']} devices ({head})", ""]
@@ -56,6 +87,9 @@ def render(doc: dict[str, Any], explain: bool = False) -> str:
                     else (f" ({n['tp'] * n['dp'] * n['pp']} devices)")
                 )
                 lines.append(f"    {e}: nearest legal split: {_split(n)}{extra}")
+            for k in verdict.get("knob_fixes", []):
+                kind = "transparent" if k["transparent"] else "changes the service, opt in"
+                lines.append(f"    {e}: legal with {' '.join(k['flag'])} ({kind}: {k['note']})")
             for c in verdict.get("counterfactuals", []):
                 alts = " or ".join(str(x) for x in (c["below"], c["above"]) if x is not None)
                 if alts:
@@ -63,4 +97,6 @@ def render(doc: dict[str, Any], explain: bool = False) -> str:
                         f"    {e}: {c['rule']} would hold with {c['field']} = {alts}"
                         f" (model has {c['value']})"
                     )
+    if doc["codesign_tp"]:
+        lines += ["", *_codesign(doc)]
     return "\n".join(lines) + "\n"

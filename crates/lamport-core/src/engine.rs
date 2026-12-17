@@ -505,6 +505,14 @@ impl EngineLaunch {
             }
         }
 
+        // Launch knobs the plan opted into (engine profiles): their flags, and what they change.
+        for k in target.active_knobs() {
+            args.extend(k.flag.iter().cloned());
+            if !k.transparent {
+                approximations.push(format!("{}: {}", k.name, k.note));
+            }
+        }
+
         // Formats.
         match plan.weight_format {
             NumFormat::Bf16 => arg(&mut args, "--dtype", &"bfloat16"),

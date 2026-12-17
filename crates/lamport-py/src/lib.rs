@@ -102,11 +102,22 @@ fn model_spec(config_path: &str) -> PyResult<(String, String)> {
 /// Split legality for `engines` on `devices` devices (`legality-v1`): per engine its profile id
 /// (or `null` for an engine without one) and every split with its verdict, the rules a refused
 /// split breaks, the nearest legal split and model counterfactuals (`profile::explain`).
+/// With `codesign` TP sizes, also the co-design answer per engine (`EngineTarget::codesign`);
+/// `devices` 0 skips the per-split table.
 #[pyfunction]
-fn legality(config_path: &str, engines: Vec<String>, devices: u32) -> PyResult<String> {
+#[pyo3(signature = (config_path, engines, devices, codesign = vec![]))]
+#[allow(clippy::needless_pass_by_value)] // PyO3 extracts Python lists as owned Vecs
+fn legality(
+    config_path: &str,
+    engines: Vec<String>,
+    devices: u32,
+    codesign: Vec<u32>,
+) -> PyResult<String> {
     let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
-    if devices == 0 {
-        return Err(PyValueError::new_err("devices must be at least 1"));
+    if devices == 0 && codesign.is_empty() {
+        return Err(PyValueError::new_err(
+            "give devices, codesign TP sizes, or both",
+        ));
     }
     let spec = ModelSpec::from_hf_config_path(config_path).map_err(|e| bad(&e))?;
     let facts = lamport_core::model::facts::CheckpointFacts::from_hf_config_path(config_path)
@@ -120,7 +131,8 @@ fn legality(config_path: &str, engines: Vec<String>, devices: u32) -> PyResult<S
             e,
             serde_json::json!({
                 "profile": target.profile_id(),
-                "splits": target.explain(&inv, devices),
+                "splits": if devices > 0 { target.explain(&inv, devices) } else { Vec::new() },
+                "codesign": target.codesign(&codesign),
             }),
         );
     }
@@ -128,6 +140,7 @@ fn legality(config_path: &str, engines: Vec<String>, devices: u32) -> PyResult<S
         "schema": "legality-v1",
         "model": spec.name,
         "devices": devices,
+        "codesign_tp": codesign,
         "engines": out,
     }))
 }
@@ -431,8 +444,13 @@ impl PyCostModel {
                         max_model_len = None, usd_per_device_hour = None,
                         workload_sha256 = None, redundant_per_rank = vec![0],
                         uneven_pp = true, launch_options_json = None,
-                        images_per_request = 0.0, exact_pp = false))]
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+                        images_per_request = 0.0, exact_pp = false, knobs = vec![]))]
+    // PyO3 extracts Python lists as owned Vecs.
+    #[allow(
+        clippy::too_many_arguments,
+        clippy::too_many_lines,
+        clippy::needless_pass_by_value
+    )]
     fn plan(
         &self,
         base_plan_json: &str,
@@ -451,6 +469,7 @@ impl PyCostModel {
         launch_options_json: Option<&str>,
         images_per_request: f64,
         exact_pp: bool,
+        knobs: Vec<String>,
     ) -> PyResult<Option<String>> {
         use lamport_core::plan::{PlanExport, PlanIr, Provenance, Workload};
         let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
@@ -480,11 +499,15 @@ impl PyCostModel {
             .iter()
             .map(|e| {
                 let engine = lamport_core::engine::Engine::parse(e).map_err(|e| bad(&e))?;
-                Ok(lamport_core::profile::EngineTarget::new(
-                    engine,
-                    &self.spec,
-                    self.facts.clone(),
-                ))
+                if knobs.iter().any(|k| k == "text_only") && images_per_request > 0.0 {
+                    return Err(PyValueError::new_err(
+                        "knob text_only: the engine would refuse image input, but the workload \
+                         sends images",
+                    ));
+                }
+                lamport_core::profile::EngineTarget::new(engine, &self.spec, self.facts.clone())
+                    .with_knobs(&knobs)
+                    .map_err(|e| bad(&e))
             })
             .collect::<PyResult<Vec<_>>>()?;
         let space = SplitSpace {

@@ -155,6 +155,7 @@ def _plan_checked(args: argparse.Namespace) -> int:
         simulate_requests=args.sim_requests,
         kv_probability=args.kv_probability,
         exact_stages=args.exact_stages,
+        knobs=args.knob or (),
     )
     if result is None:
         print("no feasible plan: the model and KV do not fit this machine", file=sys.stderr)
@@ -1580,6 +1581,13 @@ def _add_plan_parser(sub: Any) -> None:
         choices=["vllm", "sglang"],
         help="also write launch settings for this engine (repeatable): <output>.<engine>.json",
     )
+    p.add_argument(
+        "--knob",
+        action="append",
+        help="opt into an engine launch knob from its profile (repeatable), e.g. text_only "
+        "(--limit-mm-per-prompt image 0) or vision_data_parallel (--mm-encoder-tp-mode data); "
+        "see 'lamport legal --explain'",
+    )
     p.add_argument("--max-model-len", type=int, help="longest request to accept (tokens)")
     p.add_argument("--usd-per-device-hour", type=float, help="device price, for $ per token")
     p.add_argument(
@@ -1724,7 +1732,10 @@ def _add_legal_parser(sub: Any) -> None:
         help="which splits each engine accepts on N devices, and why not (engine profiles)",
     )
     p.add_argument("--model", required=True, help="HF config.json or its directory")
-    p.add_argument("--devices", type=int, required=True, help="device count")
+    p.add_argument("--devices", type=int, default=0, help="device count: every split's verdict")
+    p.add_argument("--codesign", metavar="TP,TP,...",
+                   help="TP sizes a model must shard on: the values each head count and width "
+                   "must take, e.g. 6,12,24")  # fmt: skip
     p.add_argument("--engine", action="append", choices=["vllm", "sglang"],
                    help="engine to check (repeatable; default vllm)")  # fmt: skip
     p.add_argument("--explain", action="store_true",
@@ -1737,11 +1748,12 @@ def _add_legal_parser(sub: Any) -> None:
 def _legal(args: argparse.Namespace) -> int:
     from lamport import legal  # noqa: PLC0415
 
-    if args.devices < 1:
-        print("--devices must be at least 1", file=sys.stderr)
+    tps = [int(t) for t in args.codesign.split(",")] if args.codesign else []
+    if (args.devices < 1 and not tps) or any(t < 1 for t in tps):
+        print("give --devices N (N >= 1), --codesign TP,..., or both", file=sys.stderr)
         return 2
     doc = legal.legality(str(planner._config_path(args.model)), args.engine or ["vllm"],
-                         args.devices)  # fmt: skip
+                         args.devices, tps)  # fmt: skip
     print(json.dumps(doc, indent=1) if args.json else legal.render(doc, args.explain), end="")
     return 0
 

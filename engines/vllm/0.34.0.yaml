@@ -16,7 +16,7 @@ groups:
   dense: "tp"
   moe_tp: "ep ? 1 : tp * dp"          # fused_moe/config.py: TP flattened across DP without EP
   vocab: "tp"
-  vision: "tp"                         # default --mm-encoder-tp-mode weights
+  vision: "knob.vision_data_parallel ? 1 : tp"   # --mm-encoder-tp-mode data replicates the tower
   world: "tp * pp * dp"                # torch world of one instance (parallel_state.py)
 
 rules:
@@ -86,13 +86,13 @@ rules:
   - id: vision_heads
     on: {primitive: vision_attn}
     group: vision
-    check: "heads.q % group == 0"
+    check: "knob.text_only || heads.q % group == 0"
     source: {file: vllm/model_executor/models/siglip.py, symbol: SiglipAttention.__init__,
              cond: "divide(self.num_heads, tp_size)"}
   - id: vision_mlp
     on: {primitive: vision_mlp}
     group: vision
-    check: "part % group == 0"
+    check: "knob.text_only || part % group == 0"
     source: {file: vllm/model_executor/layers/linear.py, symbol: ColumnParallelLinear.__init__,
              cond: "divide(output_size, self.tp_size)"}
   - id: fp8_row
@@ -137,3 +137,18 @@ architectures:
         check: "group <= experts"
         source: {file: vllm/model_executor/models/qwen3_next.py, symbol: Qwen3NextSparseMoeBlock.__init__,
                  cond: "self.tp_size > config.num_experts"}
+
+knobs:
+  # vllm/config/multimodal.py mm_encoder_tp_mode; supported where the model sets
+  # supports_encoder_tp_data (qwen3_vl.py, mllama4.py); Gemma 3 falls back to weights.
+  vision_data_parallel:
+    flag: ["--mm-encoder-tp-mode", "data"]
+    kind: transparent
+    supported: [Qwen3_5ForConditionalGeneration, Qwen3_5MoeForConditionalGeneration,
+                Llama4ForConditionalGeneration]
+    note: "vision encoder replicated on every TP rank instead of sharded (uncosted: Lamport doesn't model this encoder)"
+  # vllm/model_executor/models/interfaces.py: no image per prompt skips building the tower.
+  text_only:
+    flag: ["--limit-mm-per-prompt", "{\"image\": 0}"]
+    kind: service_changing
+    note: "the engine refuses image input; only for text-only workloads"

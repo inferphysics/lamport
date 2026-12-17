@@ -148,6 +148,13 @@ t_sync = Σ_ops  α_level · hops(alg) + bytes_msg / β_level · factor(alg)
 ```
 - EP all-to-all uses the **maximum** routed tokens over devices (skew).
 - The algorithm is chosen per level and message size.
+- **Devices smaller than their link (`link_per_unit`).** When a level's `bytes_per_s` is the one link of a unit below it, shared by that unit's devices (one PCIe link per RNGD card, whose 8 PEs are the devices; #109), a group of `n` devices that crosses the level splits into `k = ⌈n / g⌉` units of `g` devices:
+  ```
+  t_allreduce = allreduce(bytes, g, α_in, β_in) + allreduce(bytes, k, α_out, β_unit)
+  t_all2all   = max(α_in + per_peer · (g − 1) / β_in,  α_out + g · per_peer · (n − g) / β_unit)
+  ```
+  The reduce runs inside each unit first, then across units over each unit's one link. In the all-to-all, the `g` devices of a unit share their link for the traffic leaving it, while traffic inside the unit runs at the same time. `α_out` and `β_unit` are the slowest hop and link from that level out to the `k` units. A group inside one unit, or a machine with no such level, costs exactly as before.
+- **Per-unit shared nodes.** A shared node written `devices: {per: card}` has one copy per unit of that level, shared by the unit's devices (a card's HBM, shared by its PEs). Plans fill units innermost first, so `min(n, devices per unit)` devices share each copy. A calibrated or swept read bandwidth for a tier also scales the per-unit shared nodes that only that tier's path goes through, since they are the same memory. Other shared nodes (host DRAM behind PCIe) are separate resources and are not scaled.
 
 ## 7. Moves and contention
 - Transfers carry deadlines:
@@ -233,6 +240,7 @@ The NumPy reference (`python/lamport/reference/costmodel.py`) settles these poin
 - **Sharding** (`reference/layers.py`):
   - query heads, MLP intermediate and the LM head split by `tp`;
   - KV heads split by `tp` and are replicated once `tp` exceeds the KV-head count;
+  - **pooled tiers** (`pool: {per: card}`, #109): a tier that is one memory per unit, shared by the unit's devices. The `s = gcd(tp, devices per unit)` devices of a TP group inside one unit store each distinct shard once: a replicated tensor costs each device `1/s` of it, and with `tp` above the KV-head count each device is charged `⌈s · kv_heads / tp⌉ / kv_heads / s` of the layer's KV instead of one head's worth. `capacity_bytes` stays the device's even share of the unit's memory. Without `pool`, every device stores its own copies;
   - **Gemma 4** (`gemma4_text`, #136): sliding layers use `head_dim` and `num_key_value_heads`; full-attention layers use `global_head_dim` and, with `attention_k_eq_v`, `num_global_key_value_heads`. Such a layer's checkpoint has no value projection, but vLLM fills its fused QKV's value half with the key weights and caches K and V, so it is costed as ordinary GQA (weights, FLOPs and KV both halves). The 26B-A4B MoE layer runs the dense MLP on every token beside its routed experts, as an always-on shared expert; the router's input and per-expert scales and the three branch norms are vectors, costed with norms;
   - MLA down-projections and latent caches are replicated across TP;
   - with expert parallelism, whole experts split over the `tp·dp` devices of a stage; without it, each expert splits by intermediate.

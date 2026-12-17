@@ -430,14 +430,17 @@ impl CostModel<'_> {
     }
 
     /// The capacity-forced read bound of [`ForcedReads`], when it applies: not on machines
-    /// that read weights in place (dataflow) and not with LoRA slots (stored, not all read).
+    /// that read weights in place (dataflow), not with LoRA slots (stored, not all read), and
+    /// not with a pooled tier, which stores a layer in fewer bytes than its devices read
+    /// (`cost-model.md` §14): its capacity would understate what it holds and the bound could
+    /// exceed the optimum.
     fn forced_read_bound(
         &self,
         types: &[Layer],
         one: &Plan,
         st: &State,
     ) -> Result<Option<ForcedReads>, CostError> {
-        if self.mv.weights_bound() || one.lora.is_some() {
+        if self.mv.weights_bound() || one.lora.is_some() || self.any_pooled() {
             return Ok(None);
         }
         let mut dense = Vec::with_capacity(types.len());

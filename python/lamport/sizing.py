@@ -142,8 +142,13 @@ def vary(m: dict[str, Any], param: str, value: float) -> dict[str, Any]:
             tier["capacity_bytes"] = value
         elif field == "read_bytes_per_s":
             path = next(p for p in out["device"]["paths"] if p["id"] == tier["path"])
+            old = float(path["read_bytes_per_s"])
             path["read_bytes_per_s"] = value
             tier.pop("read_bytes_per_s", None)
+            # A node behind only this path (a card's HBM shared by its PEs) is the same
+            # memory: it moves with the path, or a sweep could never lift a shared limit.
+            if old > 0:
+                machine.scale_exclusive_nodes(out, tier["path"], value / old)
         else:
             raise ValueError(f"unsupported tier field {field!r}")
     elif kind == "level":
@@ -417,6 +422,7 @@ def calibrate_machine(m: dict[str, Any], cal: SizingCalibration | None) -> dict[
     for name, r in cal.tier_ratio.items():
         tier = _tier(out, name)
         tier["read_bytes_per_s"] = r * _tier_nominal_bw(m, _tier(m, name))
+        machine.scale_exclusive_nodes(out, tier["path"], r)  # as calibrate::apply
     for name, r in cal.level_ratio.items():
         lv = _level(out, name)
         lv["bytes_per_s"] = r * float(lv["bytes_per_s"])

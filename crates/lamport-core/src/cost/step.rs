@@ -236,10 +236,23 @@ impl<'a> CostModel<'a> {
     }
 
     /// KV and recurrent-state bytes one layer keeps on one device of the busiest DP rank, per
-    /// in-flight group: its requests' (windowed) KV and one recurrent state each, plus the
-    /// prefill in progress.
+    /// in-flight group (its requests' windowed KV, one recurrent state each, and the prefill in
+    /// progress), charged to a tier whose copy `s` devices of the TP group share
+    /// (`MachineView::pool_sharers`; `s = 1` for a device's own tier): each distinct KV head once
+    /// (§14).
+    fn pooled_kv_bytes(
+        layer: &Layer,
+        ranks: &[Vec<f64>],
+        state: &State,
+        plan: &Plan,
+        s: u32,
+    ) -> f64 {
+        Self::rank_kv_bytes(layer, ranks, state, plan) * layer.kv_stored_share(plan.tp, s)
+    }
+
+    /// KV and recurrent-state bytes of the busiest DP rank's requests in one layer, all heads.
     #[allow(clippy::cast_precision_loss)]
-    fn stored_bytes(layer: &Layer, ranks: &[Vec<f64>], state: &State, plan: &Plan) -> f64 {
+    fn rank_kv_bytes(layer: &Layer, ranks: &[Vec<f64>], state: &State, plan: &Plan) -> f64 {
         let kv_tok = layer.kv_elements_per_token as f64 * fmt_bytes(plan.kv_format);
         let st = layer.state_bytes(fmt_bytes(plan.states_format()));
         let mut busiest = ranks
@@ -259,7 +272,7 @@ impl<'a> CostModel<'a> {
         }
         let prefill = if state.prefill_tokens > 0 { st } else { 0.0 }
             + layer.eff((state.prefill_context + state.prefill_tokens) as f64) * kv_tok;
-        (busiest + prefill) * layer.kv_share(plan.tp)
+        busiest + prefill
     }
 
     /// KV and recurrent-state bytes one layer reads in a step on one device, for requests at
@@ -381,9 +394,22 @@ impl<'a> CostModel<'a> {
 
     /// Bytes of `layer`'s preallocated LoRA slots on one device (BF16).
     pub fn lora_stored_bytes(layer: &Layer, plan: &Plan) -> f64 {
-        plan.lora.map_or(0.0, |l| {
-            f64::from(l.adapters) * Self::lora_elements(layer, plan) * 2.0
-        })
+        Self::lora_pooled_bytes(layer, plan, 1)
+    }
+
+    /// The same, charged to one device of a pooled tier shared by `s` TP peers: unsplit and
+    /// KV-head parts once per copy (§14).
+    #[allow(clippy::cast_precision_loss)]
+    pub fn lora_pooled_bytes(layer: &Layer, plan: &Plan, s: u32) -> f64 {
+        let Some(l) = plan.lora else {
+            return 0.0;
+        };
+        let d = layer.lora;
+        let elems = f64::from(l.rank)
+            * (d.full as f64 / f64::from(s)
+                + d.split as f64 / f64::from(plan.tp)
+                + d.kv as f64 * layer.kv_stored_share(plan.tp, s));
+        f64::from(l.adapters) * elems * 2.0
     }
 
     /// LoRA bytes one step reads in `layer`: the slots of the adapters in use, at most one per
@@ -593,20 +619,41 @@ impl<'a> CostModel<'a> {
         let ep_moe = layer.moe.is_some() && plan.expert_parallel;
         let mut total = 0.0;
         if plan.tp > 1 {
-            let (alpha, beta) = self.mv.level_for(plan.tp)?;
             // One all-reduce after attention and one after a TP-sharded FFN (none with expert
             // parallelism, whose all-to-all is below); a half layer (attention-FFN
             // disaggregation) has only its own.
             let n = f64::from(u8::from(layer.has_attention()))
                 + f64::from(u8::from(layer.has_ffn() && !ep_moe));
-            total += n * allreduce(load.tokens * h * ab, plan.tp, alpha, beta);
+            let nbytes = load.tokens * h * ab;
+            // Across a link_per_unit level the all-reduce runs in two levels (§6): inside each
+            // unit of g devices, then across the k units over each unit's one link.
+            total += n * if let Some(u) = self.mv.unit_split(plan.tp)? {
+                let (a_in, b_in) = self.mv.level_for(u.g)?;
+                allreduce(nbytes, u.g, a_in, b_in) + allreduce(nbytes, u.k, u.alpha, u.beta)
+            } else {
+                let (alpha, beta) = self.mv.level_for(plan.tp)?;
+                allreduce(nbytes, plan.tp, alpha, beta)
+            };
         }
         if ep_moe {
             let ep = Self::ep_size(plan);
-            let (alpha, beta) = self.mv.level_for(ep)?;
             let busiest = Self::busiest_load(layer, plan, state)?;
-            let recv = load.ep_tokens * busiest * h * ab * f64::from(ep - 1) / f64::from(ep);
-            total += 2.0 * (alpha + recv / beta);
+            // Across a link_per_unit level the g devices of a unit send their traffic to other
+            // units over its one link, while traffic inside the unit runs over the inner links at
+            // the same time.
+            total += 2.0
+                * if let Some(u) = self.mv.unit_split(ep)? {
+                    let per_peer = load.ep_tokens * busiest * h * ab / f64::from(ep);
+                    let (a_in, b_in) = self.mv.level_for(u.g)?;
+                    let inside = a_in + per_peer * f64::from(u.g - 1) / b_in;
+                    let across = u.alpha + f64::from(u.g) * per_peer * f64::from(ep - u.g) / u.beta;
+                    inside.max(across)
+                } else {
+                    let (alpha, beta) = self.mv.level_for(ep)?;
+                    let recv =
+                        load.ep_tokens * busiest * h * ab * f64::from(ep - 1) / f64::from(ep);
+                    alpha + recv / beta
+                };
         }
         Ok(total)
     }
@@ -655,19 +702,35 @@ impl<'a> CostModel<'a> {
         ))
     }
 
+    /// TP peers storing into one copy of `tier` (1 unless the tier is pooled, §14).
+    pub(crate) fn tier_sharers(&self, tier: &str, plan: &Plan) -> u32 {
+        self.mv
+            .tier(tier)
+            .map_or(1, |t| self.mv.pool_sharers(t, plan.tp))
+    }
+
+    /// True if any tier is pooled (`Tier::pool`).
+    pub(crate) fn any_pooled(&self) -> bool {
+        self.mv.m.device.tiers.iter().any(|t| t.pool.is_some())
+    }
+
+    /// Weight bytes of one layer charged to one device's capacity, per tier (first EP device
+    /// for experts). In a pooled tier, bytes the TP peers sharing it would each copy are
+    /// charged once over them (§14).
     fn layer_weight_bytes(&self, layer: &Layer, plan: &Plan, used: &mut HashMap<String, f64>) {
         let wb = fmt_bytes(plan.weight_format);
-        let lora = Self::lora_stored_bytes(layer, plan);
-        if lora > 0.0 {
+        if plan.lora.is_some() {
             for (tier, f) in self.fractions(plan, "attn_qkv", Some(layer.index)) {
+                let lora = Self::lora_pooled_bytes(layer, plan, self.tier_sharers(tier, plan));
                 *used.get_mut(tier.as_str()).expect("validated tier") += lora * f;
             }
         }
         for t in &layer.tensors {
             if t.shard != Shard::Expert {
-                #[allow(clippy::cast_precision_loss)]
-                let b = (t.params * t.count) as f64 * layer.shard_factor(t, plan.tp) * wb;
                 for (tier, f) in self.fractions(plan, class_name(t.class), Some(layer.index)) {
+                    let s = self.tier_sharers(tier, plan);
+                    #[allow(clippy::cast_precision_loss)]
+                    let b = (t.params * t.count) as f64 * layer.stored_factor(t, plan.tp, s) * wb;
                     *used.get_mut(tier.as_str()).expect("validated tier") += b * f;
                 }
                 continue;
@@ -788,9 +851,10 @@ impl<'a> CostModel<'a> {
                 names.iter().map(|n| ((*n).to_owned(), 0.0)).collect();
             for layer in *layers {
                 self.layer_weight_bytes(layer, plan, &mut used);
-                let kv = f64::from(plan.groups_in_flight)
-                    * Self::stored_bytes(layer, &ranks, state, plan);
+                let raw = Self::rank_kv_bytes(layer, &ranks, state, plan);
                 for (tier, f) in self.fractions(plan, "kv", Some(layer.index)) {
+                    let share = layer.kv_stored_share(plan.tp, self.tier_sharers(tier, plan));
+                    let kv = f64::from(plan.groups_in_flight) * (raw * share);
                     *used.get_mut(tier.as_str()).expect("validated tier") += kv * f;
                 }
             }
@@ -875,10 +939,11 @@ impl<'a> CostModel<'a> {
         let names: Vec<&str> = self.mv.tier_order().collect();
         let mut w: HashMap<String, f64> = names.iter().map(|n| ((*n).to_owned(), 0.0)).collect();
         self.layer_weight_bytes(layer, plan, &mut w);
-        let kv = f64::from(plan.groups_in_flight)
-            * Self::stored_bytes(layer, &Self::rank_contexts(state, plan), state, plan);
+        let raw = Self::rank_kv_bytes(layer, &Self::rank_contexts(state, plan), state, plan);
         let mut k: BTreeMap<String, f64> = names.iter().map(|n| ((*n).to_owned(), 0.0)).collect();
         for (tier, f) in self.fractions(plan, "kv", Some(layer.index)) {
+            let share = layer.kv_stored_share(plan.tp, self.tier_sharers(tier, plan));
+            let kv = f64::from(plan.groups_in_flight) * (raw * share);
             *k.get_mut(tier.as_str()).expect("validated tier") += kv * f;
         }
         Ok((w.into_iter().collect(), k))
@@ -925,9 +990,7 @@ impl<'a> CostModel<'a> {
         let per = f64::from(1 + state.spec_k);
         let prefill = load.tokens > load.contexts.len() as f64 * per;
         let kv_read = Self::kv_read_bytes(layer, &load.contexts, prefill, state, plan);
-        let kv_stored = f64::from(plan.groups_in_flight)
-            * Self::stored_bytes(layer, &Self::rank_contexts(state, plan), state, plan);
-        let (mut e_read, mut e_stored) = (0.0, 0.0);
+        let mut e_read = 0.0;
         if let Some(moe) = layer.moe {
             let p = Self::popularity(layer, state)?;
             let ep = Self::ep_size(plan);
@@ -942,7 +1005,6 @@ impl<'a> CostModel<'a> {
             let (mu, var) =
                 experts::device_moments(&groups, &p, load.ep_tokens, self.calib.rho, per_e, None);
             e_read = expected_max_normal(&mu, &var);
-            e_stored = f64::from(Self::expert_slots(moe, plan)) * per_e;
         }
         let t_comp = self.compute_time(layer, plan, state, &load)?;
         let overhead = if self.mv.m.cost_kind == CostKind::Dataflow {
@@ -953,13 +1015,42 @@ impl<'a> CostModel<'a> {
         let t_const = self.sync_time(layer, plan, state, &load)? + overhead;
         let requests = load.contexts.len() as f64 + if prefill { 1.0 } else { 0.0 };
         let lora_read = Self::lora_read_bytes(layer, plan, requests);
-        let lora_stored = Self::lora_stored_bytes(layer, plan);
         Ok(LayerTerms {
             read: [dense + lora_read, e_read, kv_read],
-            stored: [dense + lora_stored, e_stored, kv_stored],
+            stored: self.layer_stored(layer, plan, state, 1),
             t_comp,
             t_const,
         })
+    }
+
+    /// Bytes of one layer charged to one device's capacity per class `[weights, expert, kv]`,
+    /// for a tier whose copy `s` TP peers share (`s = 1`: the device's own; §14). KV for all
+    /// in-flight groups at the busiest DP rank. O(tensors + batch).
+    #[allow(clippy::cast_precision_loss)]
+    pub fn layer_stored(&self, layer: &Layer, plan: &Plan, state: &State, s: u32) -> [f64; 3] {
+        let dense: f64 = layer
+            .tensors
+            .iter()
+            .filter(|t| t.shard != Shard::Expert)
+            .map(|t| {
+                (t.params * t.count) as f64
+                    * layer.stored_factor(t, plan.tp, s)
+                    * fmt_bytes(plan.weight_format)
+            })
+            .sum();
+        let kv = f64::from(plan.groups_in_flight)
+            * Self::pooled_kv_bytes(layer, &Self::rank_contexts(state, plan), state, plan, s);
+        let experts = layer.moe.map_or(0.0, |moe| {
+            let per_e = moe.params_per_expert as f64
+                * fmt_bytes(plan.experts_format())
+                * if Self::ep_size(plan) > 1 {
+                    1.0
+                } else {
+                    1.0 / f64::from(plan.tp)
+                };
+            f64::from(Self::expert_slots(moe, plan)) * per_e
+        });
+        [dense + Self::lora_pooled_bytes(layer, plan, s), experts, kv]
     }
 
     /// LM head terms: `(bytes per device, compute seconds, max query tokens on a rank)`.

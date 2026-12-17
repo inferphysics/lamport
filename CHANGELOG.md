@@ -4,7 +4,15 @@ Notable changes per release. Release notes with examples are on the [releases pa
 
 ## Unreleased
 
+### Changed
+- **RNGD: the device is one PE** (#109). `furiosa-rngd8` now has 64 devices, 8 processing elements per card, so plans use Furiosa-LLM's tensor-parallel units directly. That allows TP 1, 2 or 4 inside one card and several replicas of a small model on one card. Per-PE figures are the chip's divided by 8, checked by `vendor_totals`. The card's 1.5 TB/s of HBM is one shared node of its 8 PEs, and its 48 GB one pooled tier. How the PEs share HBM, whether Furiosa-LLM replicates KV heads across a card's PEs, and the PE-to-PE link are not published and are marked `assumed`. Plans and corpora for this machine that use card units must multiply TP by 8. `calibrate import --from furiosa-perf` does this itself.
+
 ### Added
+- **`link_per_unit`** on a topology level: its bandwidth is one link per unit of the level below, shared by that unit's devices. A group crossing it all-reduces inside each unit first, then across units over that link, and EP all-to-all shares the link likewise (`cost-model.md` §6).
+- **Per-unit shared nodes,** `devices: {per: card}`: one copy per unit of a topology level, shared by that unit's devices.
+- Calibrating or sweeping a tier's read bandwidth (`calibrate fit`, `calibrate public`, `lamport size`) also scales the per-unit shared nodes that only that tier's path goes through. No other machine file has one, so results elsewhere are unchanged.
+- **Pooled tiers,** `pool: {per: card}` on a tier: one memory per unit shared by its devices. Bytes the devices of one tensor-parallel group in the unit would each copy (replicated tensors, KV heads when TP exceeds the KV-head count) are stored once per unit (`cost-model.md` §14). `furiosa-rngd8` pools each card's 48 GB of HBM.
+- `experiments/rngd/published_check.py --hbm-split` and `--pe-hbm`: sensitivity checks that give each PE a fixed eighth of its card's HBM bandwidth, or its own 6 GB with every copy stored.
 - **Gemma 4** (`gemma-4-12b`, `gemma-4-26b-a4b`, `gemma-4-31b`; #136): `gemma4` and `gemma4_unified` configs, with wider full-attention layers on their own KV heads and, on 26B-A4B, a dense MLP beside 128 routed experts. Full layers that reuse the key as the value are costed as vLLM runs them (both projections, both cache halves). The language model matches each checkpoint to the element; vision and audio encoders are not modelled.
 - **Qwen3.6** (`qwen3.6-27b`, `qwen3.6-35b-a3b`): pinned configs; Qwen3.5's architecture with new weights, matching both checkpoints to the byte (#139).
 - **SGLang public calibration on 8× B200** (hackathon challenge 7): 27 sourced SGLang Cookbook points for Qwen3-235B-A22B (nine runs, plain `--tp 8`, pinned commit) take the B200 SGLang corpus to four models and its held-out-model error from 55% to 25%, so `b200x8-nvlink.sglang.calib.yaml` ships. `models/qwen3-235b-a22b` added (exact parameter count).

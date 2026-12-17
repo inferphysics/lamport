@@ -279,6 +279,10 @@
             "type": "integer"
           },
           "type": "array"
+        },
+        {
+          "$ref": "#/$defs/PerUnit",
+          "description": "One copy of the node per unit of a topology level, shared by that unit's devices\n(written `{per: card}`), e.g. the HBM of a card whose PEs are the devices."
         }
       ],
       "description": "A set of device indices."
@@ -426,6 +430,20 @@
           "type": "string"
         }
       ]
+    },
+    "PerUnit": {
+      "additionalProperties": false,
+      "description": "One copy of a shared node per unit of a topology level.",
+      "properties": {
+        "per": {
+          "description": "Topology level name; each of its units has its own copy of the node.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "per"
+      ],
+      "type": "object"
     },
     "SchemaTag": {
       "description": "Schema tag; only `machine-v1` is accepted.",
@@ -632,6 +650,17 @@
           "description": "Access path id.",
           "type": "string"
         },
+        "pool": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PerUnit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The tier is one memory per unit of a topology level (written `{per: card}`), shared by\nthat unit's devices: `capacity_bytes` is the device's even share of it, and bytes the\ndevices of one tensor-parallel group in the unit would each hold a copy of (replicated\ntensors, replicated KV heads) are stored once (`cost-model.md` §14). Absent: the tier is\nthe device's own."
+        },
         "read_bytes_per_s": {
           "anyOf": [
             {
@@ -793,6 +822,10 @@
             }
           ],
           "description": "Point-to-point mesh (e.g. AMD Infinity Fabric): bandwidth of the direct link to each\npeer, per direction. A group spanning `k` units of this level gets\n`min(bytes_per_s, (k - 1) * link_bytes_per_s)`; absent = switched, every group gets\n`bytes_per_s`."
+        },
+        "link_per_unit": {
+          "description": "`bytes_per_s` is the link of one unit of the level below, shared by all its devices\n(e.g. one PCIe link per card whose PEs are the devices). A tensor-parallel group that\nspans this level all-reduces in two levels: inside each unit, then across units over\nthat one link (`cost-model.md` §6). Off by default: the bandwidth is per device.",
+          "type": "boolean"
         },
         "shared": {
           "default": false,

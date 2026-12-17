@@ -43,7 +43,13 @@ from lamport.reference.costmodel import (
     expected_max_normal,
     fmt_bytes,
 )
-from lamport.reference.layers import Layer, kv_read_bytes, stored_bytes
+from lamport.reference.layers import (
+    Layer,
+    kv_read_bytes,
+    kv_stored_share,
+    stored_bytes,
+    stored_factor,
+)
 
 Mode = Literal["hal", "engine"]
 CLASSES = ("weights", "expert", "kv")
@@ -117,6 +123,32 @@ def layer_terms(cm: CostModel, layer: Layer, plan: Plan, state: State) -> LayerT
     )
 
 
+def layer_stored(cm: CostModel, layer: Layer, plan: Plan, state: State, s: int) -> dict[str, float]:
+    """Bytes of one layer charged to one device per class, for a pooled tier whose copy ``s``
+    TP peers share (cost-model.md section 14): replicated tensors and KV heads once per copy.
+    ``s = 1`` equals ``layer_terms(...).stored``."""
+    wb, kvb, sb = (fmt_bytes(plan.weight_format), fmt_bytes(plan.kv_format),
+                   fmt_bytes(plan.states_format))  # fmt: skip
+    dense = sum(
+        t.params * t.count * stored_factor(t, layer, plan.tp, s) * wb
+        for t in layer.tensors
+        if t.shard != "expert"
+    )
+    ranks = cm._rank_contexts(state, plan)
+    kv = plan.groups_in_flight * stored_bytes(layer, ranks, state, kvb, sb)
+    kv *= kv_stored_share(layer, plan.tp, s)
+    e = 0.0
+    if layer.moe is not None:
+        ep = cm._ep_size(plan)
+        per = (
+            layer.moe.params_per_expert
+            * fmt_bytes(plan.expert_format or plan.weight_format)
+            * (1.0 if ep > 1 else 1.0 / plan.tp)
+        )
+        e = cm._expert_slots(layer, plan) * per
+    return {"weights": dense + cm.lora_stored_bytes(layer, plan, s), "expert": e, "kv": kv}
+
+
 class _Milp:
     """Builds and decodes the placement MILP for one split. See the module docstring."""
 
@@ -136,6 +168,21 @@ class _Milp:
             if key not in cache:
                 cache[key] = layer_terms(cm, layer, plan, state)
         self.terms = [cache[dataclasses.replace(layer, index=0)] for layer in self.layers]
+        # Stored bytes per layer and tier: the device's own unless the tier is pooled.
+        sharers = [cm._sharers(t, plan) for t in mv.tier_order]
+        memo: dict[tuple[Layer, int], dict[str, float]] = {}
+        self.stored: list[list[dict[str, float]]] = []
+        for layer, lt in zip(self.layers, self.terms, strict=True):
+            row = []
+            for s in sharers:
+                if s == 1:
+                    row.append(lt.stored)
+                    continue
+                pkey = (dataclasses.replace(layer, index=0), s)
+                if pkey not in memo:
+                    memo[pkey] = layer_stored(cm, layer, plan, state, s)
+                row.append(memo[pkey])
+            self.stored.append(row)
         self.nl, self.nc, self.nt, self.npath = (
             len(self.layers), len(CLASSES), len(self.tiers), len(self.paths),
         )  # fmt: skip
@@ -279,10 +326,10 @@ class _Milp:
                 # Rows are in units of the tier's limit (bytes would be ~1e12 next to time rows
                 # in microseconds, which breaks the solver's numerics).
                 row: dict[int, float] = {}
-                for li, lt in enumerate(self.terms):
+                for li, st in enumerate(self.stored):
                     if self.stage_of[li] == s:
                         for c, cls in enumerate(CLASSES):
-                            row[self.x(li, c, t)] = lt.stored[cls] / limit
+                            row[self.x(li, c, t)] = st[t][cls] / limit
                 if s == last:
                     row[self.h0 + t] = self.head_bytes / limit
                 if s == 0 and not tied_shared:

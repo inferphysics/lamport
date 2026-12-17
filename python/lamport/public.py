@@ -263,6 +263,9 @@ def apply(m: dict[str, Any], sp: Space, x: np.ndarray) -> tuple[dict[str, Any], 
     if "bw" in v:
         tier = next(t for t in out["device"]["tiers"] if t["name"] == sp.tier)
         tier["read_bytes_per_s"] = v["bw"] * sp.nominal_bw
+        # A node only this tier's path goes through (a card's HBM shared by its PEs) caps the
+        # same reads: scale it by the same fraction, or the fit couldn't move a shared limit.
+        machine.scale_exclusive_nodes(out, tier["path"], v["bw"])
     if "hop" in v:
         lvl = next(lv for lv in out["topology"] if lv["level"] == sp.level)
         lvl["hop_ns"] = v["hop"] * 1e9

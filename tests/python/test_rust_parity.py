@@ -213,6 +213,68 @@ def test_redundant_experts_parity(seed: int) -> None:
     _close(rust, ref, "step")
 
 
+@pytest.mark.parametrize(
+    ("model", "tp", "dp", "ep"),
+    [
+        ("llama-3.1-8b", 2, 1, False),  # inside one card
+        ("llama-3.1-8b", 8, 1, False),  # one whole card
+        ("llama-3.1-70b", 16, 1, False),  # two cards under one switch: two-level all-reduce
+        ("llama-3.1-70b", 32, 1, False),  # four cards
+        ("llama-3.1-405b", 64, 1, False),  # across both switch groups
+        ("qwen3-30b-a3b", 8, 2, True),  # EP over two cards
+        ("qwen3-30b-a3b", 4, 16, True),  # EP over the whole server
+    ],
+)
+def test_rngd_pe_devices_parity(model: str, tp: int, dp: int, ep: bool) -> None:
+    """furiosa-rngd8 models PEs as devices (issue #109): TP below a card, the two-level
+    all-reduce over each card's one PCIe link, EP across cards and the card's shared HBM node
+    all agree between Rust and the reference."""
+    cfg = json.loads((ROOT / "models" / model / "config.json").read_text(encoding="utf-8"))
+    c = {
+        "model": model, "machine": "furiosa-rngd8", "cfg": cfg, "hal": False,
+        "plan": {"tp": tp, "dp": dp, "pp": 1, "expert_parallel": ep, "weight_format": "fp8",
+                 "default_placement": {"hbm": 1.0}},
+        "state": {"contexts": [2048.0] * 16, "prefill_tokens": 512, "prefill_context": 0},
+    }  # fmt: skip
+    ref, rust = _reference(c), _rust(c)
+    assert not isinstance(ref, str) and not isinstance(rust, str), (ref, rust)
+    _close(rust, ref, f"rngd tp={tp} dp={dp} ep={ep}")
+    if tp > 8:
+        assert max(lc[2] for lc in rust["layers"]) > 0.0  # t_sync is charged
+
+
+def test_rngd_tp_across_cards_is_two_level_all_reduce() -> None:
+    """Across cards the all-reduce runs in two levels (issue #109, cost-model.md §6): inside each
+    card over the PE-to-PE level, then across the cards over each card's one PCIe link. TP 16
+    on furiosa-rngd8 must cost exactly that, from the machine file's own figures, and more than
+    TP 8 inside one card."""
+    m = ref_machine.load(ROOT / "machines" / "furiosa-rngd8.yaml")
+    layers_ = layers.from_config(
+        "llama-3.1-8b",
+        json.loads((ROOT / "models" / "llama-3.1-8b" / "config.json").read_text("utf-8")),
+    )
+    state = State(contexts=np.array([1024.0] * 8))
+
+    def sync(tp: int) -> float:
+        plan = Plan(tp=tp, weight_format="fp8", default_placement={"hbm": 1.0})
+        r = CostModel(layers_, m).step(plan, state)
+        assert r.feasible, r.notes
+        return float(sum(lc.t_sync for lc in r.layers))
+
+    card, switch = m["topology"][0], m["topology"][1]
+    assert switch["link_per_unit"]
+
+    def ar(nbytes: float, n: int, lvl: dict[str, Any]) -> float:
+        alpha, beta = float(lvl["hop_ns"]) * 1e-9, float(lvl["bytes_per_s"])
+        ring = 2 * (n - 1) * alpha + 2 * (n - 1) / n * nbytes / beta
+        return min(ring, alpha + (n - 1) * nbytes / beta)
+
+    nbytes = 8 * 4096 * 2  # 8 decode tokens x hidden 4096 x BF16 activations
+    per_layer = 2 * (ar(nbytes, 8, card) + ar(nbytes, 2, switch))  # attention + FFN
+    assert sync(16) == pytest.approx(len(layers_.layers) * per_layer, rel=1e-9)
+    assert sync(16) > sync(8) > 0.0
+
+
 ALTERNATING = {
     "model_type": "qwen2", "hidden_size": 2048, "vocab_size": 32000, "num_hidden_layers": 8,
     "num_attention_heads": 16, "num_key_value_heads": 4, "intermediate_size": 5632,

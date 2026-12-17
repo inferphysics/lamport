@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import jsonschema
+import numpy as np
 import pytest
 import yaml
-from lamport import _core, detect, gpu_specs, machine, planner
+from lamport import _core, detect, gpu_specs, machine, planner, public, sizing
 from lamport.cli import main
 from lamport.reference import machine as ref_machine
 from lamport.reference import units as ref_units
@@ -30,6 +32,38 @@ def test_rust_and_reference_agree(path: Path) -> None:
     rust = ref_machine.canonical(machine.load(path).data)
     ref = ref_machine.canonical(ref_machine.load(path))
     assert rust == ref
+
+
+def test_rngd_card_hbm_moves_with_the_hbm_path() -> None:
+    """furiosa-rngd8's card_hbm node sits behind only the PE's HBM path (issue #109): sweeping
+    or calibrating HBM bandwidth scales the shared node by the same ratio, so a shared limit
+    can move; a node another path also uses would not be touched."""
+
+    def node_bw(d: dict[str, Any]) -> float:
+        return float(next(n for n in d["shared_nodes"] if n["id"] == "card_hbm")["bytes_per_s"])
+
+    m = machine.load(ROOT / "machines" / "furiosa-rngd8.yaml").data
+    assert machine.exclusive_nodes(m, "hbm") == ["card_hbm"]
+    assert machine.exclusive_nodes(m, "sram") == []
+    assert machine.exclusive_nodes(m, "nowhere") == []
+
+    v = sizing.vary(m, "tier.hbm.read_bytes_per_s", 3.0e12)
+    assert node_bw(v) == pytest.approx(3.0e12)
+    assert node_bw(m) == pytest.approx(1.5e12)  # the input is not modified
+
+    sp = public.space(m, ("bw",))
+    out, _ = public.apply(m, sp, np.array([0.5]))
+    assert node_bw(out) == pytest.approx(0.75e12)
+
+    shared = json.loads(json.dumps(m))
+    sram = next(p for p in shared["device"]["paths"] if p["id"] == "sram")
+    sram["via"] = ["card_hbm"]
+    assert machine.exclusive_nodes(shared, "hbm") == []
+
+    # A host DRAM behind PCIe is a separate resource, not the tier's own memory: calibrating or
+    # sweeping the host tier must not move it (only per-unit nodes are scaled).
+    gpu = machine.load(ROOT / "machines" / "h100x8-nvlink.yaml").data
+    assert machine.exclusive_nodes(gpu, "pcie") == []
 
 
 @pytest.mark.parametrize("path", MACHINES, ids=lambda p: p.stem)

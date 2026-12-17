@@ -61,6 +61,79 @@ fn schema_is_up_to_date() {
     );
 }
 
+fn rngd() -> Machine {
+    Machine::load(repo_root().join("machines/furiosa-rngd8.yaml"))
+        .unwrap()
+        .machine
+}
+
+#[test]
+fn rngd_unit_split_follows_the_card_level() {
+    // card 8 PEs (256 GB/s, 0.5 us) / switch 4 cards (54 GB/s, 2 us, link_per_unit) /
+    // server 2 switch groups (25 GB/s, 4 us), issue #109.
+    let m = rngd();
+    let mv = lamport_core::cost::MachineView::new(&m);
+    for n in [1, 2, 4, 8] {
+        assert!(
+            mv.unit_split(n).unwrap().is_none(),
+            "TP {n} stays inside one card"
+        );
+    }
+    let s = mv.unit_split(16).unwrap().unwrap();
+    assert_eq!((s.g, s.k), (8, 2));
+    assert!((s.alpha - 2e-6).abs() < 1e-15 && (s.beta - 54e9).abs() < 1.0);
+    let s = mv.unit_split(32).unwrap().unwrap();
+    assert_eq!((s.g, s.k), (8, 4));
+    assert!((s.beta - 54e9).abs() < 1.0);
+    // Across the two switch groups: the slower root-complex path and its hop latency.
+    let s = mv.unit_split(64).unwrap().unwrap();
+    assert_eq!((s.g, s.k), (8, 8));
+    assert!((s.alpha - 4e-6).abs() < 1e-15 && (s.beta - 25e9).abs() < 1.0);
+    let s = mv.unit_split(40).unwrap().unwrap();
+    assert_eq!((s.g, s.k), (8, 5));
+    assert!(mv.unit_split(65).is_err());
+}
+
+#[test]
+fn rngd_card_hbm_is_shared_per_card() {
+    let m = rngd();
+    let mv = lamport_core::cost::MachineView::new(&m);
+    let node = &m.shared_nodes[0];
+    assert_eq!(node.id, "card_hbm");
+    for (plan, sharers) in [(1, 1.0), (2, 2.0), (4, 4.0), (8, 8.0), (16, 8.0), (64, 8.0)] {
+        assert!(
+            (mv.node_sharers(node, plan) - sharers).abs() < f64::EPSILON,
+            "plan of {plan} PEs"
+        );
+    }
+}
+
+#[test]
+fn per_unit_fields_are_checked() {
+    let text = std::fs::read_to_string(repo_root().join("machines/furiosa-rngd8.yaml")).unwrap();
+    let bad = text.replace("devices: {per: card}", "devices: {per: rack}");
+    let report = validate(&Machine::from_yaml_str(&bad).unwrap());
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|i| i.at == "shared_nodes[0].devices.per")
+    );
+    let bad = text.replacen(
+        "    hop_ns: 500\n",
+        "    hop_ns: 500\n    link_per_unit: true\n",
+        1,
+    );
+    assert_ne!(bad, text);
+    let report = validate(&Machine::from_yaml_str(&bad).unwrap());
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|i| i.at == "topology[0].link_per_unit")
+    );
+}
+
 fn corsair_text() -> String {
     std::fs::read_to_string(repo_root().join("machines/corsair-1card.yaml")).unwrap()
 }

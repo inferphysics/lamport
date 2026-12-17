@@ -130,17 +130,26 @@ Each extra pipeline stage added about 2.2 ms, because vLLM runs every stage as i
 
 ## FuriosaAI RNGD: against published figures
 
-RNGD has no calibration yet. `machines/furiosa-rngd8.yaml` is built from FuriosaAI's documentation and its answers on [its forum](https://forums.furiosa.ai/t/551). FuriosaAI has published a few end-to-end figures. `python experiments/rngd/published_check.py` predicts them uncalibrated, with the same serving prediction public calibration uses: closed-loop decode, with the other requests' prompts mixed in.
+RNGD has no calibration yet. `machines/furiosa-rngd8.yaml` is built from FuriosaAI's documentation and its answers on [its forum](https://forums.furiosa.ai/t/551). Its device is one PE, 8 per card, because Furiosa-LLM counts tensor parallelism in PEs ([#109](https://github.com/inferphysics/lamport/issues/109)). FuriosaAI has published a few end-to-end figures. `python experiments/rngd/published_check.py` predicts them uncalibrated, with the same serving prediction public calibration uses: closed-loop decode, with the other requests' prompts mixed in. A 4-card layout is TP 32 in PEs.
 
 | Published (FuriosaAI) | SDK | ms/token, published | ms/token, Lamport (uncalibrated) | Published / predicted |
 |---|---|---|---|---|
-| [Qwen3-32B FP8, 4 cards, batch 32](https://furiosa.ai/blog/rngd-serves-up-to-7-4x-more-slo-compliant-users-than-rtx-pro-6000) | March 2026 | 29 | 12.6–23.1 | 1.3–2.3× |
-| Qwen3-32B FP8, 4 cards, batch 64 | March 2026 | 43 | 17.7–38.7 | 1.1–2.4× |
-| Qwen3-32B FP8, 4 cards, batch 32 | February 2026 | 43 | 12.6–23.1 | 1.9–3.4× |
-| Qwen3-32B FP8, 4 cards, batch 64 | February 2026 | 53 | 17.7–38.7 | 1.4–3.0× |
-| [Llama-3.1-8B BF16, 1 card, 1 user](https://furiosa.ai/blog/press-release-furiosaai-ends-2024-on-a-high-note-llama-3-1-performance-sdk-release-leadership-expansion) | December 2024 | 17–25 | 10.8–11.1 | 1.5–2.3× |
+| [Qwen3-32B FP8, 4 cards, batch 32](https://furiosa.ai/blog/rngd-serves-up-to-7-4x-more-slo-compliant-users-than-rtx-pro-6000) | March 2026 | 29 | 17.2–34.7 | 0.8–1.7× |
+| Qwen3-32B FP8, 4 cards, batch 64 | March 2026 | 43 | 25.8–60.5 | 0.7–1.7× |
+| Qwen3-32B FP8, 4 cards, batch 32 | February 2026 | 43 | 17.2–34.7 | 1.2–2.5× |
+| Qwen3-32B FP8, 4 cards, batch 64 | February 2026 | 53 | 25.8–60.5 | 0.9–2.1× |
+| [Llama-3.1-8B BF16, 1 card, 1 user](https://furiosa.ai/blog/press-release-furiosaai-ends-2024-on-a-high-note-llama-3-1-performance-sdk-release-leadership-expansion) | December 2024 | 17–25 | 10.2–10.5 | 1.6–2.4× |
 
-Lamport is optimistic on RNGD, by about 1.1–2.4× against the current SDK. The range is wide because the posts don't give prompt and output lengths. The predictions span 1,024/1,024, 2,048/512 and 4,096/1,024 tokens, and at batch 32–64 the prompt work mixed into the steps decides most of the spread. Published ms/token is batch over output throughput, from rounded figures. The same hardware got 25–47% faster in one month of SDK releases, so RNGD's speed depends on the software as much as the chip, and a calibration holds only for the SDK version it was fitted on.
+Against the current SDK, Lamport's range now straddles the published figures, from about 1.7× optimistic to 1.4× pessimistic. Before the device became a PE it was 1.1–2.5× optimistic. The range is wide because the posts don't give prompt and output lengths. The predictions span 1,024/1,024, 2,048/512 and 4,096/1,024 tokens, and at batch 32–64 the prompt work mixed into the steps decides most of the spread. Published ms/token is batch over output throughput, from rounded figures. The same hardware got 25–47% faster in one month of SDK releases, so RNGD's speed depends on the software as much as the chip, and a calibration holds only for the SDK version it was fitted on.
+
+**Assumed, not published.** Qwen3-32B has 8 KV heads, so at TP 32 each head sits on 4 PEs.
+- **Storage:** the card's 48 GB is modelled as one pool, so a head shared by PEs of one card is stored once (`pool: {per: card}`).
+- **Reads:** each PE still reads it, which is most of why these predictions are slower than the card-level model's.
+- **Bandwidth:** any PE may draw the card's whole 1.5 TB/s, capped per card.
+
+FuriosaAI doesn't document how PEs share HBM, so two sensitivity runs bracket the choice:
+- `--hbm-split` gives each PE a fixed eighth of the bandwidth. Qwen3-32B moves by under 1%, and Llama-3.1-8B rises to 10.9–11.1 ms.
+- `--pe-hbm` gives each PE its own 6 GB with every copy stored. Qwen3-32B at batch 64 then doesn't fit at 4,096/1,024 tokens, although FuriosaAI ran batch 64.
 
 These figures are not fitted: their conditions are incomplete. A calibration needs runs with known lengths. `lamport calibrate import --from furiosa-perf` turns furiosa-perf results into a corpus that `lamport calibrate public` fits ([design](design/public-calibration.md#importing-furiosa-perf-results)).
 

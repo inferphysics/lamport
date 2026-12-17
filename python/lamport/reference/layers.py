@@ -491,3 +491,31 @@ def shard_factor(t: Tensor, layer: Layer, tp: int) -> float:
     if t.shard == "kv_heads":
         return math.ceil(layer.kv_heads / tp) / layer.kv_heads
     return 1.0
+
+
+def _heads_stored(layer: Layer, tp: int, s: int) -> float:
+    """Distinct KV heads of ``s`` consecutive devices of a TP group of ``tp``, as a fraction of
+    the layer's heads, per device (each head sits on ``tp / kv_heads`` devices when
+    ``tp > kv_heads``)."""
+    return -(-(s * layer.kv_heads) // tp) / layer.kv_heads / s
+
+
+def stored_factor(t: Tensor, layer: Layer, tp: int, s: int) -> float:
+    """Fraction of a (non-expert) tensor charged to one device when ``s`` TP peers store into
+    one pooled memory (cost-model.md section 14): their distinct shards once, split over them.
+    ``s = 1`` is :func:`shard_factor`."""
+    if t.shard in ("heads", "intermediate"):
+        return 1.0 / tp
+    if t.shard == "kv_heads":
+        return _heads_stored(layer, tp, s)
+    if t.shard == "expert":
+        return 1.0
+    return 1.0 / s
+
+
+def kv_stored_share(layer: Layer, tp: int, s: int) -> float:
+    """Fraction of a layer's KV charged to one device of a pooled tier shared by ``s`` TP peers:
+    distinct KV heads once; a latent (replicated) cache once over ``s``."""
+    if not layer.kv_heads:
+        return 1.0 / s
+    return _heads_stored(layer, tp, s)

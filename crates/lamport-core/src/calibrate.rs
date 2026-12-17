@@ -408,13 +408,27 @@ pub fn apply(
 ) -> Result<(Machine, crate::cost::Calib), CalibError> {
     let mut m = machine.clone();
     for (tier, f) in &c.tier_read_bytes_per_s {
-        let t = m
+        let t = machine
             .device
             .tiers
-            .iter_mut()
+            .iter()
             .find(|t| &t.name == tier)
             .ok_or_else(|| CalibError::Data(format!("unknown tier {tier:?}")))?;
-        t.read_bytes_per_s = Some(crate::units::BytesPerS(f.value));
+        // A per-unit shared node behind only this tier's path (the HBM of a card whose PEs are
+        // the devices) is the same memory, so it scales with the fitted bandwidth too.
+        if let Some(nominal) = machine.tier_read_bw(t)
+            && nominal > 0.0
+        {
+            let ratio = f.value / nominal;
+            for id in exclusive_nodes(machine, &t.path) {
+                if let Some(n) = m.shared_nodes.iter_mut().find(|n| n.id == id) {
+                    n.bytes_per_s = crate::units::BytesPerS(n.bytes_per_s.get() * ratio);
+                }
+            }
+        }
+        if let Some(t) = m.device.tiers.iter_mut().find(|t| &t.name == tier) {
+            t.read_bytes_per_s = Some(crate::units::BytesPerS(f.value));
+        }
     }
     for (kind, f) in &c.efficiency {
         let e = &mut m.device.compute.efficiency;
@@ -446,6 +460,34 @@ pub fn apply(
         calib.c1_s = b.value.max(0.0);
     }
     Ok((m, calib))
+}
+
+/// Per-unit shared nodes (`devices: {per: ...}`) on `path`'s `via` that no other path or store
+/// reaches through: memory of one unit shared by its devices, the same memory as the tier.
+/// Other nodes (a host DRAM behind PCIe) are separate resources and are left alone.
+fn exclusive_nodes<'m>(m: &'m Machine, path: &str) -> Vec<&'m str> {
+    let Some(p) = m.device.paths.iter().find(|p| p.id == path) else {
+        return Vec::new();
+    };
+    let per_unit = |id: &str| {
+        m.shared_nodes
+            .iter()
+            .any(|n| n.id == id && matches!(n.devices, crate::machine::DeviceSet::Per(_)))
+    };
+    let elsewhere = |id: &str| {
+        m.device
+            .paths
+            .iter()
+            .any(|q| q.id != path && q.via.iter().any(|v| v == id))
+            || m.shared_stores
+                .iter()
+                .any(|s| s.via.iter().any(|v| v == id))
+    };
+    p.via
+        .iter()
+        .map(String::as_str)
+        .filter(|id| per_unit(id) && !elsewhere(id))
+        .collect()
 }
 
 #[cfg(test)]

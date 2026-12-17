@@ -48,6 +48,9 @@ struct Builder<'c, 'a> {
     paths: Vec<String>,
     stage_of: Vec<usize>,
     terms: Vec<LayerTerms>,
+    /// Stored bytes per layer and tier, `[weights, expert, kv]`: `terms[l].stored` for a tier
+    /// of the device's own, once per copy for a pooled tier (`cost-model.md` §14).
+    stored: Vec<Vec<[f64; 3]>>,
     head_bytes: f64,
     /// Embedding plus vision encoder bytes, stored on the first stage.
     emb_bytes: f64,
@@ -87,6 +90,32 @@ impl<'c, 'a> Builder<'c, 'a> {
             }
         }
         let (head_bytes, head_comp, max_tokens) = cm.head_terms(plan, state);
+        // Pooled tiers: the per-layer stored bytes depend on the tier's sharers; memoised per
+        // distinct layer and sharer count.
+        let sharers: Vec<u32> = tiers.iter().map(|t| cm.tier_sharers(t, plan)).collect();
+        let mut memo: Vec<(super::Layer, u32, [f64; 3])> = Vec::new();
+        let mut stored = Vec::with_capacity(terms.len());
+        for (layer, lt) in cm.model.layers.iter().zip(&terms) {
+            let mut row = Vec::with_capacity(tiers.len());
+            for &s in &sharers {
+                if s == 1 {
+                    row.push(lt.stored);
+                    continue;
+                }
+                let key = super::Layer {
+                    index: 0,
+                    ..layer.clone()
+                };
+                if let Some((_, _, v)) = memo.iter().find(|(k, ks, _)| *ks == s && *k == key) {
+                    row.push(*v);
+                } else {
+                    let v = cm.layer_stored(layer, plan, state, s);
+                    memo.push((key, s, v));
+                    row.push(v);
+                }
+            }
+            stored.push(row);
+        }
         Ok(Self {
             cm,
             plan,
@@ -95,6 +124,7 @@ impl<'c, 'a> Builder<'c, 'a> {
             paths,
             stage_of,
             terms,
+            stored,
             head_bytes,
             emb_bytes: cm.embedding_bytes(plan),
             head_comp,
@@ -269,10 +299,10 @@ impl<'c, 'a> Builder<'c, 'a> {
                             .copied()
                             .unwrap_or(0.0));
                 let mut row = Vec::new();
-                for (l, lt) in self.terms.iter().enumerate() {
+                for (l, st) in self.stored.iter().enumerate() {
                     if self.stage_of[l] == s {
                         for c in 0..3 {
-                            row.push((xi(l, c, t), lt.stored[c] / limit));
+                            row.push((xi(l, c, t), st[t][c] / limit));
                         }
                     }
                 }

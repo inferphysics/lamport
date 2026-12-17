@@ -324,11 +324,38 @@ impl Layer {
 
     /// Fraction of the layer's KV one device holds (latent caches replicate across TP).
     pub fn kv_share(&self, tp: u32) -> f64 {
-        if self.kv_heads == 0 {
-            1.0
-        } else {
-            f64::from(self.kv_heads.div_ceil(tp)) / f64::from(self.kv_heads)
+        self.kv_stored_share(tp, 1)
+    }
+
+    /// Fraction of a non-expert tensor charged to one device's capacity when `s` devices of its
+    /// TP group store into one pooled memory (`Tier::pool`): what the `s` devices hold together,
+    /// each distinct shard once, split evenly over them. `s = 1` is [`Self::shard_factor`].
+    /// Needs `s | tp` (TP groups fill a unit innermost first; `MachineView::pool_sharers`).
+    pub fn stored_factor(&self, t: &Tensor, tp: u32, s: u32) -> f64 {
+        match t.shard {
+            Shard::Heads | Shard::Intermediate => 1.0 / f64::from(tp),
+            Shard::KvHeads => self.heads_stored(tp, s),
+            Shard::Replicate => 1.0 / f64::from(s),
+            Shard::Expert => 1.0,
         }
+    }
+
+    /// Fraction of the layer's KV charged to one device when `s` devices of its TP group share a
+    /// pooled memory: the distinct KV heads of the `s` devices, once, over `s`; a latent cache
+    /// (replicated) once over `s`. `s = 1` is the device's own share.
+    pub fn kv_stored_share(&self, tp: u32, s: u32) -> f64 {
+        if self.kv_heads == 0 {
+            1.0 / f64::from(s)
+        } else {
+            self.heads_stored(tp, s)
+        }
+    }
+
+    /// Distinct KV heads `s` consecutive devices of a TP group of `tp` hold, as a fraction of
+    /// the layer's heads, per device: `ceil(s * kv_heads / tp) / kv_heads / s`. With
+    /// `tp > kv_heads` each head sits on `tp / kv_heads` consecutive devices.
+    fn heads_stored(&self, tp: u32, s: u32) -> f64 {
+        f64::from((s * self.kv_heads).div_ceil(tp)) / f64::from(self.kv_heads) / f64::from(s)
     }
 
     /// The layer has attention work: projections, a KV cache or recurrent state.

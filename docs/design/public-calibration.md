@@ -293,8 +293,8 @@ lamport calibrate public rngd.yaml --machine furiosa-rngd8 --engine furiosa-llm 
 - **Rows per point.** As for InferenceMAX: mean TPOT (fitted), median TTFT (fitted only by `--prefill`) and output throughput (validation).
 - **Models.** A Hugging Face ID maps to `models/` by dropping the organisation, lower-casing and stripping precision and instruct suffixes (`furiosa-ai/Qwen3-32B-FP8` → `qwen3-32b`), or by `--model-map HF_ID=DIR`.
 - **Formats.** The weight format is taken from the name (`FP8` or BF16) unless `--weights` is given. The KV-cache format is not in the records; `--kv` sets it (default BF16).
-- **Layouts.** Pipeline stages are kept: corpus points take `pp`.
-- **Memory tier.** Public calibration reads weights from a machine's largest fast tier. On RNGD that is HBM, not the 256 MB of SRAM.
+- **Layouts.** Pipeline stages are kept: corpus points take `pp`. furiosa-perf counts layouts in cards; on a machine whose device is smaller than a card (`furiosa-rngd8`, one of 8 PEs), `tp` is multiplied by the devices per card, so a 4-card TP point becomes TP 32 in PEs, Furiosa-LLM's own unit (#109).
+- **Memory tier.** Public calibration reads weights from a machine's largest fast tier. On RNGD that is HBM, not the 256 MB of SRAM. The fitted bandwidth also scales the card's shared HBM node, which only that path goes through.
 
 ## Importing tt-inference-server results
 

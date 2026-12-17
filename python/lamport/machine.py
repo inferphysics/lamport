@@ -78,3 +78,27 @@ def schema() -> dict[str, Any]:
     """The machine file JSON Schema."""
     result: dict[str, Any] = json.loads(_core.machine_schema())
     return result
+
+
+def exclusive_nodes(m: dict[str, Any], path: str) -> list[str]:
+    """Per-unit shared nodes (``devices: {per: ...}``) on ``path``'s ``via`` that no other path
+    or shared store reaches through: memory of one unit shared by its devices, such as the HBM
+    of a card whose PEs are the devices. A calibrated read bandwidth for a tier on ``path``
+    scales them too (``lamport_core::calibrate::apply`` does the same). Other nodes, such as a
+    host DRAM behind PCIe, are separate resources and are not returned."""
+    paths = m["device"]["paths"]
+    own = next((p for p in paths if p["id"] == path), None)
+    if own is None:
+        return []
+    per_unit = {n["id"] for n in m.get("shared_nodes", []) if isinstance(n.get("devices"), dict)}
+    others = [v for p in paths if p["id"] != path for v in p.get("via", [])]
+    others += [v for s in m.get("shared_stores", []) for v in s.get("via", [])]
+    return [n for n in own.get("via", []) if n in per_unit and n not in others]
+
+
+def scale_exclusive_nodes(m: dict[str, Any], path: str, ratio: float) -> None:
+    """Multiply the bandwidth of ``path``'s exclusive shared nodes by ``ratio``, in place."""
+    ids = set(exclusive_nodes(m, path))
+    for node in m.get("shared_nodes", []):
+        if node["id"] in ids:
+            node["bytes_per_s"] = float(node["bytes_per_s"]) * ratio

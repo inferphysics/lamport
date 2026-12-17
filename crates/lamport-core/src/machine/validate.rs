@@ -131,6 +131,21 @@ pub fn validate(m: &Machine) -> Report {
         if l.link_bytes_per_s.is_some_and(|b| b.get() <= 0.0) {
             c.error(format!("topology[{i}].link_bytes_per_s"), "must be > 0");
         }
+        if l.link_per_unit {
+            if i == 0 {
+                c.error(
+                    format!("topology[{i}].link_per_unit"),
+                    "needs a level below whose units share the link; the innermost level's \
+                     units are single devices",
+                );
+            }
+            if l.link_bytes_per_s.is_some() {
+                c.error(
+                    format!("topology[{i}].link_per_unit"),
+                    "can't be combined with link_bytes_per_s (a mesh of per-device links)",
+                );
+            }
+        }
     }
     let levels: Vec<&str> = m.topology.iter().map(|l| l.level.as_str()).collect();
     if levels.iter().collect::<HashSet<_>>().len() != levels.len() {
@@ -171,21 +186,32 @@ pub fn validate(m: &Machine) -> Report {
         if s.bytes_per_s.get() <= 0.0 {
             c.error(format!("shared_nodes[{i}].bytes_per_s"), "must be > 0");
         }
-        if let DeviceSet::List(devs) = &s.devices {
-            if devs.is_empty() {
-                c.error(format!("shared_nodes[{i}].devices"), "must not be empty");
+        match &s.devices {
+            DeviceSet::List(devs) => {
+                if devs.is_empty() {
+                    c.error(format!("shared_nodes[{i}].devices"), "must not be empty");
+                }
+                for &dev in devs {
+                    if dev >= m.device_count {
+                        c.error(
+                            format!("shared_nodes[{i}].devices"),
+                            format!(
+                                "device {dev} is out of range (device_count {})",
+                                m.device_count
+                            ),
+                        );
+                    }
+                }
             }
-            for &dev in devs {
-                if dev >= m.device_count {
+            DeviceSet::Per(p) => {
+                if !m.topology.iter().any(|l| l.level == p.per) {
                     c.error(
-                        format!("shared_nodes[{i}].devices"),
-                        format!(
-                            "device {dev} is out of range (device_count {})",
-                            m.device_count
-                        ),
+                        format!("shared_nodes[{i}].devices.per"),
+                        format!("{:?} is not a topology level", p.per),
                     );
                 }
             }
+            DeviceSet::All(_) => {}
         }
     }
     let via_lists = d
@@ -215,6 +241,14 @@ pub fn validate(m: &Machine) -> Report {
     let mut prev_bw: Option<(String, f64)> = None;
     for (i, t) in d.tiers.iter().enumerate() {
         let at = format!("device.tiers[{i}]");
+        if let Some(p) = &t.pool
+            && !m.topology.iter().any(|l| l.level == p.per)
+        {
+            c.error(
+                format!("{at}.pool.per"),
+                format!("{:?} is not a topology level", p.per),
+            );
+        }
         if !tier_names.insert(t.name.as_str()) {
             c.error(
                 format!("{at}.name"),

@@ -90,6 +90,23 @@ def test_unknown_model_needs_a_map(tmp_path: Path) -> None:
     assert rows[0]["model"] == "qwen3-32b"
 
 
+def test_card_tp_becomes_pe_tp(tmp_path: Path) -> None:
+    """On furiosa-rngd8 the device is a PE (8 per card, issue #109): a 4-card TP record is TP 32,
+    and the CLI takes the factor from the machine file."""
+    m = machine.load(ROOT / "machines" / "furiosa-rngd8.yaml").data
+    assert importers.devices_per_card(m) == 8
+    assert importers.devices_per_card({"topology": [{"level": "nvlink", "devices": 8}]}) == 1
+    run = tmp_path / "results"
+    _record(run, "i1024-o1024-c16", conc=16, tpot_ms=30.0, parallel={"tp": 2, "pp": 2, "dp": 1})
+    rows, _ = importers.furiosa_perf(
+        [run], machine="furiosa-rngd8", models=ROOT / "models", per_card=8
+    )
+    assert {(r["tp"], r.get("pp", 1), r.get("dp", 1)) for r in rows} == {(16, 2, 1)}
+    assert "TP 2 cards = 16 devices" in rows[0]["notes"]
+    with pytest.raises(ValueError, match="per_card"):
+        importers.furiosa_perf([run], machine="furiosa-rngd8", models=ROOT / "models", per_card=0)
+
+
 def test_rngd_weights_are_read_from_hbm_not_sram() -> None:
     m = machine.load(ROOT / "machines" / "furiosa-rngd8.yaml").data
     assert public._fast_tier(m)["name"] == "hbm"
@@ -104,10 +121,11 @@ def test_import_then_fit_recovers_a_slower_machine(
     sp = public.space(base, ("bw", "hop", "c0"))
     pr = public.Predictor(ROOT, base, sp)
     run = tmp_path / "results"
+    # The records are 4 cards; the CLI imports them as TP 32 in PEs, so predict at that.
     for conc in (1, 4, 16, 32, 64):
         probe = public.Point(
             id="probe", source=public.Source("x", "primary-vendor", "", "raw-file"),
-            engine="furiosa-llm", model="qwen3-32b", machine="furiosa-rngd8", tp=4,
+            engine="furiosa-llm", model="qwen3-32b", machine="furiosa-rngd8", tp=32,
             metric="tpot", statistic="mean", value=1.0, concurrency=conc, isl=1024, osl=1024,
             weight_format="fp8",
         )  # fmt: skip

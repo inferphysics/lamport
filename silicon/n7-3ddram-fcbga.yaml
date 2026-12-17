@@ -85,11 +85,11 @@ packaging:
 power:
   static_w:
     value: 40.88
-    source: {ref: "Scaled from Jouppi et al. (Google), Ten Lessons From Three Generations Shaped Google's TPUv4i, ISCA 2021 (doi:10.1109/ISCA52012.2021.00010, open PDF https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf, Table 1 p. 2: 'Chip Technology: 7 nm', 'Idle Power (Watts) Chip: 55', 'Die Size (mm2): < 400'): 7 nm chip idle power density = 55 W / 400 mm2 = 0.1375 W/mm2 (lower bound, since TPUv4i's die is < 400 mm2, so its actual density is at least 0.1375 W/mm2); scaled to this design's 297.314 mm2 die (73.12 fixed + 0.274 SRAM + 159.42 compute + 51.00 stacked_dram iface + 13.50 links): 0.1375 W/mm2 x 297.314 mm2 = 40.88 W (lower bound; full-rate power is 311 W vs the 1,000 W cap, and even at 2x this density total power stays ~352 W, well below the 1,000 W cap; ATLAS arXiv:2604.08044 publishes no static/leakage power)", confidence: estimate}
+    source: {ref: "Scaled from Jouppi et al. (Google), Ten Lessons From Three Generations Shaped Google's TPUv4i, ISCA 2021 (doi:10.1109/ISCA52012.2021.00010, open PDF https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf, Table 1 p. 2: 'Chip Technology: 7 nm', 'Idle Power (Watts) Chip: 55', 'Die Size (mm2): < 400'): 7 nm chip idle power density = 55 W / 400 mm2 = 0.1375 W/mm2 (lower bound, since TPUv4i's die is < 400 mm2, so its actual density is at least 0.1375 W/mm2); scaled to this design's 297.314 mm2 die (73.12 fixed + 0.274 SRAM + 159.42 compute + 51.00 stacked_dram iface + 13.50 links): 0.1375 W/mm2 x 297.314 mm2 = 40.88 W (lower bound; full-rate power is 333 W vs the 1,000 W cap, and even at 2x this density total power stays ~374 W, well below the 1,000 W cap; ATLAS arXiv:2604.08044 publishes no static/leakage power)", confidence: estimate}
   pj_per_flop:
     format: bf16
-    value: 0.16
-    source: {ref: "Jouppi et al. (Google), Ten Lessons From Three Generations Shaped Google's TPUv4i, ISCA 2021 (doi:10.1109/ISCA52012.2021.00010, open PDF https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf, Table 2 p. 3, 'Energy per Operation: 45 nm [16] vs 7 nm'): native 7 nm BFloat16 add (0.110 pJ) + BFloat16 multiply (0.210 pJ) = 0.320 pJ per 2-FLOP BF16 FMA = 0.160 pJ/FLOP (ALU operation energy excluding array/control overhead; cf. ATLAS 7 nm FP16 systolic matrix engine 0.204 pJ/FLOP in arXiv:2604.08044 Fig. 15(b))", confidence: paper}
+    value: 0.204
+    source: {ref: "Li et al., ATLAS 7 nm systolic matrix engine (arXiv:2604.08044v1, Sec. 3.4, Table 3 & Fig. 15(b), https://arxiv.org/abs/2604.08044): 3.13 W at 15.36 TFLOPS FP16 = 0.204 pJ/FLOP at 7 nm (matrix-engine power divided by throughput, including systolic-array operand movement and control; cf. Table 4 Stratum: 1.67 W / 8.19 TFLOPS = 0.204 pJ/FLOP); FP16 used as a conservative same-node proxy for BF16", confidence: estimate}
   pj_per_bit:
     hbm:
       value: 0.9

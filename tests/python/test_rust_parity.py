@@ -105,7 +105,7 @@ def _case(rng: np.random.Generator) -> dict[str, Any]:
 def _reference(c: dict[str, Any]) -> dict[str, Any] | str:
     cm = CostModel(
         layers.from_config(c["model"], c["cfg"]),
-        ref_machine.load(ROOT / "machines" / f"{c['machine']}.yaml"),
+        ref_machine.load(c.get("machine_path") or ROOT / "machines" / f"{c['machine']}.yaml"),
     )
     p = dict(c["plan"])
     p["layer_placement"] = {int(k): v for k, v in p.get("layer_placement", {}).items()}
@@ -135,7 +135,7 @@ def _rust(c: dict[str, Any]) -> dict[str, Any] | str:
         out: dict[str, Any] = json.loads(
             _core.step(
                 str(c.get("config_path") or ROOT / "models" / c["model"] / "config.json"),
-                str(ROOT / "machines" / f"{c['machine']}.yaml"),
+                str(c.get("machine_path") or ROOT / "machines" / f"{c['machine']}.yaml"),
                 json.dumps(c["plan"]),
                 json.dumps(c["state"]),
                 "{}",
@@ -414,3 +414,40 @@ def test_gemma4_parity(model: str) -> None:
         ref, rust = _reference(c), _rust(c)
         assert isinstance(ref, dict) and isinstance(rust, dict), (ref, rust)
         _close(rust, ref, f"{model} {plan}")
+
+
+def test_equal_read_limits_name_the_same_bottleneck(tmp_path: Path) -> None:
+    """A path read by two tiers ties exactly with the shared node it passes (GB200's BlueField
+    PCIe): the times are summed per tier on the path and once on the node, so they differ in the
+    last bit. Rust and the reference must still name the same bottleneck (the path, found first)."""
+    text = (ROOT / "machines" / "gb200-nvl72.yaml").read_text(encoding="utf-8")
+    second = """    - name: nvme2
+      kind: nvme
+      path: pcie_storage
+      capacity_bytes: 480GB
+      uses: [scratch]
+      source: {ref: "test: a second tier on the same path", confidence: assumed}
+  compute:"""
+    assert text.count("\n  compute:") == 1
+    machine = tmp_path / "gb200-two-tiers.yaml"
+    machine.write_text(text.replace("\n  compute:", "\n" + second, 1), encoding="utf-8")
+    cfg = json.loads((ROOT / "models/llama-3.1-8b/config.json").read_text(encoding="utf-8"))
+    rng = np.random.default_rng(7)
+    named = set()
+    for _ in range(40):
+        w = float(rng.uniform(0.05, 0.95))
+        b = int(rng.integers(1, 65))
+        c: dict[str, Any] = {
+            "model": "llama-3.1-8b", "machine": "gb200-nvl72", "machine_path": machine,
+            "cfg": cfg, "hal": False,
+            "plan": {"tp": 1, "dp": 1, "pp": 1, "weight_format": "bf16", "kv_format": "bf16",
+                     "default_placement": {"nvme": w, "nvme2": 1.0 - w},
+                     "placement": {"kv": {"hbm": 1.0}, "lm_head": {"hbm": 1.0}}},
+            "state": {"contexts": [float(x) for x in rng.integers(1, 32768, size=b)]},
+        }  # fmt: skip
+        ref, rust = _reference(c), _rust(c)
+        assert not isinstance(ref, str), ref
+        assert not isinstance(rust, str), rust
+        _close(rust, ref, "tie")
+        named |= {lc[5] for lc in ref["layers"]}
+    assert "read:pcie_storage" in named, named

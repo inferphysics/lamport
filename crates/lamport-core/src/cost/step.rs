@@ -474,10 +474,10 @@ impl<'a> CostModel<'a> {
         let mut node_bytes = Ordered::default();
         for ((path, secs), (_, pb)) in path_time.0.iter().zip(&path_bytes.0) {
             let lat = self.mv.path_latency_s(path);
-            if secs + lat > best {
-                best = secs + lat;
+            if outranks(secs + lat, best) {
                 label = format!("read:{path}");
             }
+            best = best.max(secs + lat);
             for node in &self.mv.path(path).via {
                 node_bytes.add(node, *pb);
             }
@@ -485,10 +485,10 @@ impl<'a> CostModel<'a> {
         for (node, nbytes) in &node_bytes.0 {
             let n = self.mv.node(node);
             let secs = nbytes * self.mv.node_sharers(n, plan.devices()) / n.bytes_per_s.get();
-            if secs > best {
-                best = secs;
+            if outranks(secs, best) {
                 label = format!("node:{node}");
             }
+            best = best.max(secs);
         }
         Ok((best, label))
     }
@@ -1264,4 +1264,14 @@ fn allreduce(nbytes: f64, n: u32, alpha: f64, beta: f64) -> f64 {
     let ring = 2.0 * (nf - 1.0) * alpha + 2.0 * (nf - 1.0) / nf * nbytes / beta;
     let one_shot = alpha + (nf - 1.0) * nbytes / beta;
     ring.min(one_shot)
+}
+
+/// Relative margin within which two read limits are the same limit: rounding in how the times
+/// are summed (per tier, or once per shared node) mustn't decide which one is named.
+const TIE_REL: f64 = 1e-12;
+
+/// Whether a limit of `t` seconds replaces the current `best` as the named bottleneck: only when
+/// it is longer by more than [`TIE_REL`]; on a tie the first one found (paths, then nodes) stays.
+fn outranks(t: f64, best: f64) -> bool {
+    t > best * (1.0 + TIE_REL)
 }

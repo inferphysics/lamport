@@ -194,6 +194,16 @@ _UNSCALED_FORMAT = {
 }
 
 
+# Relative margin within which two read limits are the same limit (step.rs ``TIE_REL``): rounding
+# in how the times are summed mustn't decide which one is named.
+_TIE_REL = 1e-12
+
+
+def _outranks(t: float, best: float) -> bool:
+    """Whether a limit of ``t`` s replaces ``best`` as the bottleneck (ties keep the first)."""
+    return t > best * (1.0 + _TIE_REL)
+
+
 def _unscaled(fmt: str) -> str:
     return _UNSCALED_FORMAT.get(fmt, fmt)
 
@@ -639,16 +649,18 @@ class CostModel:
         node_bytes: dict[str, float] = {}
         for path, secs in path_time.items():
             lat = float(mv.paths[path].get("latency_ns", 0.0)) * 1e-9
-            if secs + lat > best:
-                best, label = secs + lat, f"read:{path}"
+            if _outranks(secs + lat, best):
+                label = f"read:{path}"
+            best = max(best, secs + lat)
             for node in mv.paths[path].get("via", []):
                 node_bytes[node] = node_bytes.get(node, 0.0) + path_bytes[path]
         for node, nbytes in node_bytes.items():
             secs = (
                 nbytes * mv.node_sharers(node, plan.devices) / float(mv.nodes[node]["bytes_per_s"])
             )
-            if secs > best:
-                best, label = secs, f"node:{node}"
+            if _outranks(secs, best):
+                label = f"node:{node}"
+            best = max(best, secs)
         return best, label
 
     def _compute_format(self, plan: Plan) -> str:

@@ -705,3 +705,58 @@ def test_cli_calibrate_public_options_before_corpus(
     assert rc == 0
     assert "18 points from 4 sources" in capsys.readouterr().out
     assert json.loads(_core.load_calibration(str(out))[0])["machine"] == H100
+
+
+def test_decode_params_identifiability_and_depth_transfer() -> None:
+    """tp == 1 identifies per-layer overhead; tp > 1 only falls back to (bw, hop, c0)."""
+    p_tp2 = _point(
+        0,
+        model="llama-3.1-70b",
+        machine="b200x8-nvlink",
+        tp=2,
+        value=0.01,
+        concurrency=8,
+        isl=922,
+        osl=922,
+        weight_format="fp8",
+    )
+    p_tp1 = replace(p_tp2, id="p1", tp=1)
+    assert public.decode_params([p_tp2]) == ("bw", "hop", "c0")
+    assert public.decode_params([p_tp1, p_tp2]) == ("bw", "hop", "layer")
+
+    # Synthetic 80-layer -> 36-layer transfer: fitting (bw, hop, layer) on 80-layer Llama with
+    # true overhead_layer_s = 50 us transfers cleanly to 36-layer gpt-oss.
+    base = machine.load(ROOT / "machines" / "b200x8-nvlink.yaml").data
+    truth_params = ("bw", "hop", "layer")
+    x_true = np.array([0.85, 7e-6, 5e-5])
+    sp = public.space(base, truth_params)
+    pr = public.Predictor(ROOT, base, sp)
+
+    train_pts: list[public.Point] = []
+    test_pts: list[public.Point] = []
+    idx = 0
+    for tp in (1, 2, 4, 8):
+        for c in (4, 16, 64):
+            s = public.Source(f"https://example.org/r{idx % 3}", "open-benchmark", "", "raw-file")
+            pt_l = replace(p_tp2, id=f"l{idx}", source=s, tp=tp, concurrency=c)
+            train_pts.append(replace(pt_l, value=pr.predict(pt_l, x_true)))
+            pt_g = replace(
+                pt_l,
+                id=f"g{idx}",
+                model="gpt-oss-120b",
+                weight_format="bf16",
+                expert_format="mxfp4",
+            )
+            test_pts.append(replace(pt_g, value=pr.predict(pt_g, x_true)))
+            idx += 1
+
+    f_layer = public.fit_points(ROOT, "b200x8-nvlink", train_pts, public.decode_params(train_pts))
+    f_c0 = public.fit_points(ROOT, "b200x8-nvlink", train_pts, ("bw", "hop", "c0"))
+    pr_c0 = public.Predictor(ROOT, base, public.space(base, ("bw", "hop", "c0")))
+
+    x_lay = np.array([e.value for e in f_layer.estimates])
+    x_c0 = np.array([e.value for e in f_c0.estimates])
+    err_layer = float(np.median([abs(pr.predict(p, x_lay) / p.value - 1) for p in test_pts]))
+    err_c0 = float(np.median([abs(pr_c0.predict(p, x_c0) / p.value - 1) for p in test_pts]))
+    assert err_layer < 0.02
+    assert err_c0 > 0.20

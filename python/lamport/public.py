@@ -52,8 +52,23 @@ from lamport import _core, machine, tdist
 Metric = Literal["itl", "tpot", "throughput", "e2e", "ttft"]
 METRICS: tuple[str, ...] = ("itl", "tpot", "throughput", "e2e", "ttft")
 PARAMS: tuple[str, ...] = ("bw", "hop", "c0", "layer", "decode", "prefill", "t0")
-DECODE_PARAMS: tuple[str, ...] = ("bw", "hop", "c0")  # stage 1: from TPOT
+DECODE_PARAMS: tuple[str, ...] = ("bw", "hop", "c0")  # stage 1: when tp > 1 only
+DECODE_PARAMS_LAYER: tuple[str, ...] = ("bw", "hop", "layer")  # stage 1: when tp == 1 present
 PREFILL_PARAMS: tuple[str, ...] = ("prefill", "t0")  # stage 2: from TTFT, decode held
+
+
+def decode_params(pts: Sequence[Point]) -> tuple[str, ...]:
+    """Default 3-parameter stage-1 set for ``pts``.
+
+    When ``pts`` includes ``tp == 1`` runs (zero collective sync), per-layer kernel overhead
+    ``layer`` is identifiable separately from collective ``hop`` latency and transfers across
+    model depths without absorbing ``L * overhead_layer`` into layer-independent ``c0``.
+    When every point has ``tp > 1``, ``layer`` and ``2 * hop`` are collinear in the one-shot
+    regime, so the fit falls back to ``("bw", "hop", "c0")``.
+    """
+    return DECODE_PARAMS_LAYER if any(p.tp == 1 for p in pts) else DECODE_PARAMS
+
+
 # Engine token budget per step for chunked prefill (vLLM's default max-num-batched-tokens for
 # online serving); a TTFT is the sum of the steps that prefill its prompt in chunks of it.
 PREFILL_CHUNK = 8192

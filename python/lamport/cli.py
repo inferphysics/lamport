@@ -329,9 +329,13 @@ def _calibrate_public(args: argparse.Namespace) -> int:
     args.engine = args.engine or "vllm"
     root = Path(args.root or ".")
     pts = [p for path in args.path for p in public.load_corpus(path)]
-    names = tuple(n.strip() for n in args.params.split(",") if n.strip())
     sel = [p for p in pts if p.machine == args.machine and p.engine == args.engine
            and p.metric in ("tpot", "itl", "e2e")]  # fmt: skip
+    names = (
+        tuple(n.strip() for n in args.params.split(",") if n.strip())
+        if args.params
+        else public.decode_params(sel)
+    )
     base = machine.load(root / "machines" / f"{args.machine}.yaml").data
     sp = public.space(base, names)
     pr = public.Predictor(root, base, sp)
@@ -1790,9 +1794,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     cal.add_argument(
         "--params",
-        default="bw,hop,c0",
+        default=None,
         help="public: parameters to fit, from bw, hop, c0, layer, decode, prefill "
-        "(default bw,hop,c0: the set that holds up on held-out models)",
+        "(default: bw,hop,layer when tp=1 points are present, else bw,hop,c0)",
     )
     cal.add_argument(
         "--prefill",

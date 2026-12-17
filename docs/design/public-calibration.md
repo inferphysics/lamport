@@ -89,7 +89,7 @@ For instance a 2880 × 2880 expert projection at TP 8 gives a 2880 × 360 local 
   - Residual scale is floored at 5%, because published numbers are rounded.
   - Bounded parameters step backwards for the gradient at their cap. `bw` starts at its cap, 1.0, and a forward step into the clip would freeze it there.
 - **Intervals.** 95%, from a cluster-robust (by source) sandwich covariance, with Student-t at sources − 1 degrees of freedom. Thirty rows from one benchmark run count as one witness, not thirty.
-- **Why three parameters.** With all six fitted, in-sample error is lower, but predicting a model held out of the fit gets worse. On H200 the held-out error was 22% and 38%, against 18–20% with `bw,hop,c0`. The efficiencies and per-layer overhead trade off against each other and absorb model-specific effects. The default is the set that transfers.
+- **Why three parameters.** With all six fitted, in-sample error is lower, but predicting a model held out of the fit gets worse. On H200 the held-out error was 22% and 38%, against 18–20% with `bw,hop,c0`. The efficiencies and per-layer overhead trade off against each other and absorb model-specific effects. The default keeps strictly three parameters (`decode_params`): when a machine's corpus includes `tp = 1` runs (where collective sync is zero), fitting `bw,hop,layer` separates per-layer kernel overhead (`L · overhead_layer`) from collective hop latency (`2 · L · hop` at `tp > 1`) and transfers cleanly across model depths without absorbing `L · overhead_layer` into layer-independent `c0`. When every point has `tp > 1` (e.g. H100's InferenceMAX subset), `layer` and `2 · hop` are collinear in the one-shot regime, so the default falls back to `bw,hop,c0`.
 
 ## Held-out accuracy
 

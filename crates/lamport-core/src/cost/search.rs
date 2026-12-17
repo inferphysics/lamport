@@ -32,7 +32,7 @@ pub struct SplitSpace {
     /// How layers are divided among pipeline stages ([`Stages`]).
     pub stages: Stages,
     /// Engines the plan must launch on: splits any of them refuses are skipped
-    /// ([`crate::profile::EngineTarget`]: the engine's profile, else its hand-coded rules).
+    /// ([`crate::profile::EngineTarget`]: the engine's profile).
     /// Empty = no engine rules beyond whole-unit sharding.
     pub targets: Vec<crate::profile::EngineTarget>,
 }
@@ -181,7 +181,7 @@ pub fn candidates(model: &Inventory, base: &Plan, space: &SplitSpace, batch: usi
                             expert_tiers: None,
                             ..base.clone()
                         };
-                        if space.targets.iter().all(|t| t.accepts(model, &plan)) {
+                        if space.targets.iter().all(|t| t.accepts(&plan)) {
                             out.push(plan);
                         }
                     }

@@ -1,6 +1,5 @@
-//! Engine targets (`profile::EngineTarget`): vLLM is judged by its profile, SGLang by its
-//! hand-coded rules until it has one; the search skips splits a target refuses, and the launch
-//! settings report them.
+//! Engine targets (`profile::EngineTarget`): each engine is judged by its profile (vLLM 0.34.0,
+//! SGLang 1.0.0); the search skips splits a target refuses, and the launch settings report them.
 
 use std::path::{Path, PathBuf};
 
@@ -34,20 +33,20 @@ fn split(tp: u32, dp: u32, ep: bool) -> Plan {
 
 #[test]
 fn gpt_oss_world_size_on_vllm() {
-    let (inv, t) = load("gpt-oss-120b", Engine::Vllm);
-    assert_eq!(t.profile_id().as_deref(), Some("vllm@0.34.0"));
+    let (_, t) = load("gpt-oss-120b", Engine::Vllm);
+    assert_eq!(t.profile_id(), "vllm@0.34.0");
     // One engine with DP 7: torch world 7, and 2880 % 7 != 0.
-    let r = t.refusals(&inv, &split(1, 7, true));
+    let r = t.refusals(&split(1, 7, true));
     assert_eq!(r.len(), 1, "{r:?}");
     assert!(
         r[0].contains("gpt_oss_world") && r[0].contains("gpt_oss.py"),
         "{r:?}"
     );
     // Seven independent replicas: each engine's world is 1.
-    assert_eq!(t.refusals(&inv, &split(1, 7, false)), Vec::<String>::new());
+    assert_eq!(t.refusals(&split(1, 7, false)), Vec::<String>::new());
     // Not a vLLM rule for other models.
-    let (inv, t) = load("qwen3-30b-a3b", Engine::Vllm);
-    assert_eq!(t.refusals(&inv, &split(1, 7, true)), Vec::<String>::new());
+    let (_, t) = load("qwen3-30b-a3b", Engine::Vllm);
+    assert_eq!(t.refusals(&split(1, 7, true)), Vec::<String>::new());
 }
 
 #[test]
@@ -64,7 +63,7 @@ fn fp8_and_vision_refusals_now_reach_the_search() {
             .map(|p| p.tp)
             .collect();
         assert!(!tps.contains(&n), "{model} TP{n} admitted");
-        let r = t.refusals(&inv, &split(n, 1, false));
+        let r = t.refusals(&split(n, 1, false));
         assert!(
             r.iter()
                 .any(|m| m.contains("fp8_") || m.contains("vision_")),
@@ -75,10 +74,16 @@ fn fp8_and_vision_refusals_now_reach_the_search() {
 
 #[test]
 fn sglang_experts_divide_over_ep() {
-    let (inv, t) = load("gpt-oss-120b", Engine::Sglang);
-    assert_eq!(t.profile_id(), None);
-    assert_eq!(t.refusals(&inv, &split(1, 7, true)).len(), 1);
-    assert_eq!(t.refusals(&inv, &split(1, 8, true)), Vec::<String>::new());
+    let (_, t) = load("gpt-oss-120b", Engine::Sglang);
+    assert_eq!(t.profile_id(), "sglang@1.0.0");
+    // One engine with --tp-size 7 --ep-size 7: 128 experts don't divide over 7 EP ranks.
+    let r = t.refusals(&split(1, 7, true));
+    assert!(
+        r.iter()
+            .any(|m| m.contains("moe_experts") && m.contains("fused_moe_triton/layer.py")),
+        "{r:?}"
+    );
+    assert_eq!(t.refusals(&split(1, 8, true)), Vec::<String>::new());
 }
 
 #[test]
@@ -94,11 +99,7 @@ fn search_for_an_engine_skips_its_refusals() {
         let legal = candidates(&inv, &Plan::default(), &space, 64);
         assert_ne!(legal.len(), 0);
         for p in &legal {
-            assert_eq!(
-                t.refusals(&inv, p),
-                Vec::<String>::new(),
-                "{engine:?} {p:?}"
-            );
+            assert_eq!(t.refusals(p), Vec::<String>::new(), "{engine:?} {p:?}");
         }
     }
 }

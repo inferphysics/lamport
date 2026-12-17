@@ -46,6 +46,33 @@ pub enum Role {
     Vision,
 }
 
+/// Which block of a layer a descriptor belongs to, for engines that shard attention and
+/// feed-forward tensors over different groups (SGLang under attention data parallelism).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Block {
+    /// Attention or the token mixer that replaces it (MLA, Gated DeltaNet, Mamba-2).
+    Attention,
+    /// The dense MLP, routed experts and shared experts.
+    Ffn,
+    /// The embedding, the LM head and the vision tower.
+    Other,
+}
+
+impl Block {
+    /// The block of a decoder module path as [`descriptors`] writes it
+    /// (`model.layers.*.<block>.<tensor>`).
+    fn of(module: &str) -> Self {
+        match module
+            .strip_prefix("model.layers.*.")
+            .and_then(|m| m.split('.').next())
+        {
+            Some("self_attn" | "linear_attn" | "mixer") => Self::Attention,
+            Some("mlp") => Self::Ffn,
+            _ => Self::Other,
+        }
+    }
+}
+
 /// Head counts a primitive shards.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Heads {
@@ -78,6 +105,8 @@ pub struct Descriptor {
     pub quant: Quant,
     /// Decoder, MTP or vision.
     pub role: Role,
+    /// Attention, feed-forward or other.
+    pub block: Block,
 }
 
 struct Builder<'a> {
@@ -108,6 +137,7 @@ impl Builder<'_> {
             experts,
             quant: self.facts.quant_for(module),
             role,
+            block: Block::of(module),
         });
     }
 }

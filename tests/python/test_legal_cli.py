@@ -44,10 +44,15 @@ def test_json_and_two_engines(capsys: pytest.CaptureFixture[str]) -> None:
     doc = json.loads(capsys.readouterr().out)
     assert doc["schema"] == "legality-v1"
     assert doc["engines"]["vllm"]["profile"] == "vllm@0.34.0"
-    assert doc["engines"]["sglang"]["profile"] is None
-    dp7 = next(s for s in doc["engines"]["vllm"]["splits"]
-               if s["split"] == {"tp": 1, "dp": 7, "pp": 1, "ep": True})  # fmt: skip
-    assert [r["rule"] for r in dp7["refusals"]] == ["gpt_oss_world"]
+    assert doc["engines"]["sglang"]["profile"] == "sglang@1.0.0"
+    dp7 = {"tp": 1, "dp": 7, "pp": 1, "ep": True}
+    vllm, sglang = (
+        next(s for s in doc["engines"][e]["splits"] if s["split"] == dp7)
+        for e in ("vllm", "sglang")
+    )
+    # vLLM places uneven experts but checks gpt-oss's world size; SGLang needs experts % EP.
+    assert [r["rule"] for r in vllm["refusals"]] == ["gpt_oss_world"]
+    assert [r["rule"] for r in sglang["refusals"]] == ["moe_experts", "gpt_oss_experts"]
 
 
 def test_plan_ir_records_the_target_verdict(tmp_path: Path) -> None:

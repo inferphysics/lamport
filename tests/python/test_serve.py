@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from lamport import planner, serve
 from lamport.cli import main
 
@@ -221,3 +222,34 @@ def test_linear_attention_state_format_is_set_on_both_engines(
     assert r is not None
     for launch in r["launch"].values():
         assert not set(flags.values()) & set(launch["args"])
+
+
+@pytest.mark.parametrize("profile", sorted((ROOT / "engines").glob("*/*.yaml")), ids=str)
+def test_every_profile_flag_is_allow_listed(profile: Path) -> None:
+    """Knob and architecture launch flags reach argv, so ``lamport serve`` must accept them."""
+    doc = yaml.safe_load(profile.read_text(encoding="utf-8"))
+    flags = [k["flag"] for k in doc.get("knobs", {}).values()]
+    flags += [
+        launch["flag"]
+        for arch in doc.get("architectures", {}).values()
+        for launch in arch.get("launch", [])
+    ]
+    assert flags
+    for flag in flags:
+        serve._validate_args(doc["engine"], flag)
+
+
+@pytest.mark.parametrize(
+    ("model", "flag"),
+    [("gemma-3-27b", "--enable-multimodal"), ("llama-4-scout", "--enable-multimodal")],
+)
+def test_sglang_serves_images_for_gemma3_and_llama4(model: str, flag: str) -> None:
+    """SGLang turns multimodal off for these by default; the plan serves images."""
+    r = planner.plan(
+        ROOT / "models" / model, ROOT / "machines" / "h100x8-nvlink.yaml",
+        mode="engine", engines=["vllm", "sglang"], workload=str(WORKLOAD),
+    )  # fmt: skip
+    assert r is not None
+    assert flag in r["launch"]["sglang"]["args"]
+    assert flag not in r["launch"]["vllm"]["args"]
+    serve.validate(r["launch"]["sglang"])

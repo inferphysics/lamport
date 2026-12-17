@@ -100,11 +100,11 @@ pub struct KnobFix {
 /// A refusal, serialised.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RefusalOut {
-    /// Rule id (`hand_coded` for an engine without a profile).
+    /// Rule id.
     pub rule: String,
     /// Module it failed on.
     pub module: String,
-    /// Source in the engine, or the hand-coded message.
+    /// Source in the engine.
     pub source: String,
 }
 
@@ -154,7 +154,7 @@ impl Profile {
         knobs: &std::collections::BTreeSet<String>,
         refusal: &Refusal,
     ) -> Vec<Counterfactual> {
-        let (cfg, sizes, _) = self.group_sizes(plan, knobs);
+        let (cfg, sizes, _) = self.group_sizes(plan, facts, knobs);
         let Some(rule) = self.active_rules(facts).find(|r| r.id == refusal.rule) else {
             return Vec::new();
         };
@@ -218,29 +218,8 @@ impl Profile {
 }
 
 impl EngineTarget {
-    fn records(&self, model: &Inventory, plan: &Plan) -> Vec<RefusalOut> {
-        let Some(p) = &self.profile else {
-            let mut out: Vec<RefusalOut> = model
-                .tp_units
-                .iter()
-                .filter(|u| !u.admits(plan.tp, plan.expert_parallel))
-                .map(|u| RefusalOut {
-                    rule: "whole_units".to_owned(),
-                    module: u.what.to_owned(),
-                    source: format!("{} {} don't split over TP {}", u.count, u.what, plan.tp),
-                })
-                .collect();
-            out.extend(
-                crate::engine::refusals(model, plan, self.engine)
-                    .into_iter()
-                    .map(|m| RefusalOut {
-                        rule: "hand_coded".to_owned(),
-                        module: String::new(),
-                        source: m,
-                    }),
-            );
-            return out;
-        };
+    fn records(&self, plan: &Plan) -> Vec<RefusalOut> {
+        let p = &self.profile;
         let mut seen = std::collections::BTreeSet::new();
         p.refusals_with(&self.descriptors, &self.facts, plan, &self.knobs)
             .into_iter()
@@ -260,12 +239,12 @@ impl EngineTarget {
     pub fn explain(&self, model: &Inventory, n: u32) -> Vec<Verdict> {
         let verdicts: Vec<(Split, Vec<RefusalOut>)> = domain(model, n)
             .into_iter()
-            .map(|s| (s, self.records(model, &s.plan())))
+            .map(|s| (s, self.records(&s.plan())))
             .collect();
         let legal_at = |m: u32| -> Vec<Split> {
             domain(model, m)
                 .into_iter()
-                .filter(|s| self.records(model, &s.plan()).is_empty())
+                .filter(|s| self.records(&s.plan()).is_empty())
                 .collect()
         };
         let here: Vec<Split> = verdicts
@@ -304,7 +283,8 @@ impl EngineTarget {
                             note: k.note,
                         })
                         .collect();
-                    if let Some(p) = &self.profile {
+                    {
+                        let p = &self.profile;
                         let plan = split.plan();
                         let mut seen = std::collections::BTreeSet::new();
                         for r in p.refusals_with(&self.descriptors, &self.facts, &plan, &self.knobs)
@@ -403,12 +383,10 @@ impl EngineTarget {
     /// reads, the values at which every rule reading it holds on that module for every TP size
     /// in `tps` (DP 1, PP 1, no EP), all else as in the model. Values are searched in
     /// `[1, 4·lcm(tps)]` and summarised as a multiple plus exceptions, with the nearest passing
-    /// values when the model's fails. Empty for an engine without a profile.
+    /// values when the model's fails.
     #[must_use]
     pub fn codesign(&self, tps: &[u32]) -> Vec<CodesignField> {
-        let Some(p) = &self.profile else {
-            return Vec::new();
-        };
+        let p = &self.profile;
         let lcm = tps
             .iter()
             .map(|t| u64::from((*t).max(1)))
@@ -469,7 +447,7 @@ impl EngineTarget {
         }
         let passes = |v: u64| {
             plans.iter().all(|plan| {
-                let (cfg, sizes, _) = p.group_sizes(plan, &self.knobs);
+                let (cfg, sizes, _) = p.group_sizes(plan, &self.facts, &self.knobs);
                 reading.iter().all(|r| {
                     sizes.get(r.group.as_str()).is_none_or(|&group| {
                         check_rule(r, d, group, &cfg, &self.knobs, &override_field(field, v))

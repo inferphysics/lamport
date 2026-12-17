@@ -61,10 +61,16 @@ fn query_heads_counterfactual_gives_both_sides() {
 }
 
 #[test]
-fn fallback_engine_explains_with_whole_units() {
+fn sglang_explains_with_its_profile() {
+    // Gemma 3 1B has 4 query heads: TP8 is refused by the SGLang profile, with a source, a
+    // counterfactual and a legal split at the same device count.
     let v = explain("gemma-3-1b", Engine::Sglang, 8);
     let tp8 = at(&v, 8, 1, 1);
-    assert!(tp8.refusals.iter().any(|r| r.rule == "whole_units"));
-    assert_eq!(tp8.counterfactuals.len(), 0);
+    assert!(
+        tp8.refusals
+            .iter()
+            .any(|r| r.rule == "q_heads" && r.source.contains("models/llama.py"))
+    );
+    assert!(tp8.counterfactuals.iter().any(|c| c.rule == "q_heads"));
     assert!(tp8.nearest.is_some_and(|s: Split| s.devices() == 8));
 }

@@ -637,7 +637,7 @@
           "type": "boolean"
         },
         "profile_id": {
-          "description": "The engine profile used (`vllm@0.34.0`); absent for hand-coded rules.",
+          "description": "The engine profile used (`vllm@0.34.0`).",
           "type": [
             "string",
             "null"

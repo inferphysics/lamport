@@ -66,7 +66,7 @@ pub struct TargetVerdict {
     /// Ids of the rules it breaks (empty when legal).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<String>,
-    /// The engine profile used (`vllm@0.34.0`); absent for hand-coded rules.
+    /// The engine profile used (`vllm@0.34.0`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_id: Option<String>,
     /// SHA-256 of the profile file.

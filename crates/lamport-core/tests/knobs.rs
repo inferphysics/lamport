@@ -43,12 +43,7 @@ fn gemma3_vision_is_fixed_only_by_text_only() {
 #[test]
 fn data_parallel_encoder_lifts_the_vision_rules() {
     let (_, _, t) = target("qwen3.5-27b");
-    let has_vision = |t: &EngineTarget| {
-        let inv = lamport_core::cost::Inventory::from_spec(&target("qwen3.5-27b").0);
-        t.refusals(&inv, &tp(32))
-            .iter()
-            .any(|r| r.contains("vision_"))
-    };
+    let has_vision = |t: &EngineTarget| t.refusals(&tp(32)).iter().any(|r| r.contains("vision_"));
     assert!(has_vision(&t));
     let dp = t.with_knobs(&["vision_data_parallel".to_owned()]).unwrap();
     assert!(!has_vision(&dp));

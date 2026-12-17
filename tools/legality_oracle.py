@@ -1,12 +1,13 @@
-"""Independent model of vLLM's tensor-parallel refusals, for the legality regression table.
+"""Independent model of vLLM's and SGLang's tensor-parallel refusals, for the legality tables.
 
-Engine profiles, rollout step R0.5 (``docs/design/engine-profiles.md`` §10.1). Each rule was
-read from vLLM's source at the pinned commit (``VLLM_COMMIT``); none comes from Lamport's
-inventory. The facts are read straight from each model's Hugging Face config, so this is a
-second implementation that Lamport's split search is tested against, not a copy of it.
+Engine profiles, rollout steps R0.5 and R4 (``docs/design/engine-profiles.md`` §10.1). Each rule
+was read from the engine's source at the pinned commit (``VLLM_COMMIT``, ``SGLANG_COMMIT``);
+none comes from Lamport's inventory or its profiles. The facts are read straight from each
+model's Hugging Face config, so this is a second implementation that Lamport's split search is
+tested against, not a copy of it.
 
-    python tools/legality_oracle.py            # rewrite tests/fixtures/legality/vllm-0.34.0.json
-    python tools/legality_oracle.py --check    # fail if the committed table is out of date
+    python tools/legality_oracle.py            # rewrite tests/fixtures/legality/*.json
+    python tools/legality_oracle.py --check    # fail if a committed table is out of date
 
 The domain is the splits Lamport's search enumerates with the default space: ``tp·dp·pp = n``
 for every device count ``n`` up to ``MAX_DEVICES``, ``pp`` at most the layer count, and an
@@ -38,6 +39,9 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "legality" / "vllm-0.34.0.json"
 VLLM_VERSION = "0.34.0"
 VLLM_COMMIT = "62d4bc3c7e33b1b6c906e233e6af2d3506c482ca"
+SGLANG_FIXTURE = ROOT / "tests" / "fixtures" / "legality" / "sglang-1.0.0.json"
+SGLANG_VERSION = "1.0.0"
+SGLANG_COMMIT = "168f85b3a1d85935da845cef2dd7fdd777329db1"
 MAX_DEVICES = 64
 
 # id -> (class, source at VLLM_COMMIT)
@@ -208,6 +212,202 @@ def refusals(f: dict[str, Any], tp: int, dp: int, pp: int, ep: bool) -> list[str
     return _layer_refusals(f, tp, ep) + _engine_refusals(f, tp, dp, pp, ep)
 
 
+# SGLang 1.0.0. Paths are under python/sglang/srt/ at SGLANG_COMMIT. Every rule is class
+# ``engine``: the table is compared with planning for SGLang only.
+SGLANG_RULES: dict[str, tuple[str, str]] = {
+    "q_heads": ("engine", "models/llama.py LlamaAttention: total_num_heads % attn_tp_size"),
+    "kv_heads": ("engine", "layers/linear.py QKVParallelLinear: divide(kv, tp) or divide(tp, kv)"),
+    "dense_mlp": (
+        "engine",
+        "layers/linear.py MergedColumnParallelLinear: output_size % tp, dense and shared MLPs "
+        "on the full TP group",
+    ),
+    "moe_intermediate": (
+        "engine",
+        "layers/moe/fused_moe_triton/layer.py FusedMoE: intermediate_size % moe_tp_size",
+    ),
+    "moe_experts": (
+        "engine",
+        "layers/moe/fused_moe_triton/layer.py FusedMoE: routed experts % moe_ep_size",
+    ),
+    "tp_gt_experts": (
+        "engine",
+        "models/qwen3_moe.py (moe_tp), qwen2_moe.py and deepseek_v2.py (tp): tp > experts",
+    ),
+    "gdn_v_heads": ("engine", "models/qwen3_next.py in_proj_ba: divide(num_v_heads, attn_tp)"),
+    "gdn_k_heads": (
+        "engine",
+        "models/qwen3_next.py: num_k_heads // attn_tp_size (unchecked; refused by Lamport)",
+    ),
+    "mamba_heads": ("engine", "layers/attention/mamba/mamba.py: num_heads % tp == 0"),
+    "mamba_groups": ("engine", "mamba.py: n_groups % tp == 0 or n_groups == 1"),
+    "vision_heads": ("engine", "layers/attention/vision.py VisionAttention: divide(heads, tp)"),
+    "vision_mlp": ("engine", "siglip.py, mllama4.py, qwen3_vl.py, gemma4_vision.py: MLP % tp"),
+    "fp8_block": (
+        "engine",
+        "layers/quantization/fp8.py validate_block_quant_shapes: shards and merged parts % block",
+    ),
+}
+
+
+def sglang_facts(c: dict[str, Any]) -> dict[str, Any]:
+    """The quantities SGLang's rules test, from one HF config."""
+    tc = c.get("text_config", c)
+    mt = tc["model_type"]
+    f: dict[str, Any] = {"mt": mt, "arch": (c.get("architectures") or [""])[0]}
+    f["layers"] = tc["num_hidden_layers"]
+    f["q"] = tc["num_attention_heads"]
+    mla = "kv_lora_rank" in tc
+    kv = [tc.get("num_key_value_heads") or tc["num_attention_heads"]]
+    if tc.get("num_global_key_value_heads"):
+        kv.append(tc["num_global_key_value_heads"])
+    f["kv"] = [] if mla else kv
+    dense: list[int] = []  # MLPs on the full TP group
+    shared: list[int] = []  # shared experts
+    experts, moe_inter = 0, 0
+    if mla:
+        experts, moe_inter = tc["n_routed_experts"], tc["moe_intermediate_size"]
+        dense = [tc["intermediate_size"]]
+        shared = [moe_inter * (tc.get("n_shared_experts") or 1)]
+    elif mt.startswith("llama4"):
+        experts, moe_inter = tc["num_local_experts"], tc["intermediate_size"]
+        shared = [tc["intermediate_size"]]
+        if tc.get("interleave_moe_layer_step", 1) > 1:
+            dense = [tc["intermediate_size_mlp"]]
+    elif mt == "gpt_oss":
+        experts, moe_inter = tc["num_local_experts"], tc["intermediate_size"]
+    elif tc.get("num_experts"):
+        experts, moe_inter = tc["num_experts"], tc["moe_intermediate_size"]
+        if tc.get("shared_expert_intermediate_size"):
+            shared = [tc["shared_expert_intermediate_size"]]
+        if mt.startswith("gemma4") and tc.get("enable_moe_block"):
+            dense = [tc["intermediate_size"]]
+    else:
+        dense = [tc["intermediate_size"]]
+    f.update(dense=dense, shared=shared, experts=experts, moe_inter=moe_inter)
+    f["gdn"] = None
+    if tc.get("linear_num_value_heads"):
+        f["gdn"] = (tc["linear_num_key_heads"], tc["linear_num_value_heads"])
+    f["mamba"] = (tc["mamba_num_heads"], tc["n_groups"]) if mt == "nemotron_h" else None
+    vc = c.get("vision_config")
+    f["vision"] = None
+    if vc and vc.get("intermediate_size"):
+        f["vision"] = (vc.get("num_attention_heads") or vc["num_heads"], vc["intermediate_size"])
+    q = c.get("quantization_config") or {}
+    f["fp8"] = None
+    if q.get("quant_method") == "fp8" and q.get("weight_block_size"):
+        bn, bk = q["weight_block_size"]
+        v, nope = tc["v_head_dim"], tc["qk_nope_head_dim"]
+        qk = nope + tc["qk_rope_head_dim"]
+        f["fp8"] = {
+            "bn": bn,
+            "bk": bk,
+            "attn_rows": [f["q"] * v],  # o_proj input
+            "attn_cols": [f["q"] * qk, f["q"] * (v + nope)],  # q_b_proj, kv_b_proj
+            "ffn": dense + shared,  # gate_up parts and down_proj inputs
+        }
+    return f
+
+
+def _sglang_groups(f: dict[str, Any], tp: int, dp: int, ep: bool) -> dict[str, int]:
+    """Group sizes in one SGLang engine. With EP: --tp-size tp*dp --attn-dp-size dp."""
+    world = tp * dp if ep else tp
+    g = {"attn": tp, "full": world, "moe_tp": 1 if ep else world, "moe_ep": world if ep else 1}
+    g["shared"] = world
+    g["vision_heads"], g["vision_mlp"] = tp, world
+    if f["mt"].startswith("gemma4"):
+        # gemma4_causal.py and gemma4_vision.py shard over get_parallel().tp_size.
+        g["attn"] = g["vision_heads"] = world
+    if f["mt"] == "qwen3_next":
+        g["shared"] = g["moe_tp"]  # shared expert fused into the MoE on CUDA (qwen2_moe.py)
+    if f["mt"].startswith("qwen3_5"):
+        g["vision_mlp"] = tp  # qwen3_vl.py: vision MLP on attention TP
+    return g
+
+
+def _fp8_refusal(f: dict[str, Any], g: dict[str, int]) -> bool:
+    b = f["fp8"]
+    if not b:
+        return False
+
+    def sharded(dim: int, n: int, block: int) -> bool:
+        return n > 1 and (dim % n != 0 or (dim // n) % block != 0)
+
+    a, w = g["attn"], g["full"]
+    bad = any(sharded(d, a, b["bk"]) for d in b["attn_rows"])
+    bad |= any(sharded(d, a, b["bn"]) for d in b["attn_cols"])
+    bad |= any(sharded(d, w, b["bk"]) for d in b["ffn"])  # down_proj inputs
+    # Merged gate_up: every part per partition, even unsharded.
+    bad |= any(d % w != 0 or (d // w) % b["bn"] != 0 for d in b["ffn"])
+    return bad
+
+
+def _fp8_moe_misaligned(f: dict[str, Any], g: dict[str, int]) -> bool:
+    """Strict block-FP8 MoE alignment (fp8.py create_fp8_moe_weight_), which SGLang can relax."""
+    b, n = f["fp8"], g["moe_tp"]
+    if not b or not f["experts"]:
+        return False
+    shard = f["moe_inter"] // n
+    return shard % b["bn"] != 0 or (n > 1 and shard % b["bk"] != 0)
+
+
+_FULL_TP_EXPERT_CAP = ("qwen3_next", "qwen3_5_moe_text", "deepseek_v3", "deepseek_v32", "kimi_k2")
+
+
+def _sglang_moe_refusals(f: dict[str, Any], g: dict[str, int]) -> list[str]:
+    if not f["experts"]:
+        return []
+    r = ["moe_intermediate"] * bool(f["moe_inter"] % g["moe_tp"])
+    r += ["moe_experts"] * bool(f["experts"] % g["moe_ep"])
+    # qwen3_moe.py checks moe_tp; qwen2_moe.py (Qwen3-Next, Qwen3.5 MoE) and deepseek_v2.py
+    # (DeepSeek-V3/V3.2, Kimi-K2) check the full TP size.
+    if (f["mt"] == "qwen3_moe" and g["moe_tp"] > f["experts"]) or (
+        f["mt"] in _FULL_TP_EXPERT_CAP and g["full"] > f["experts"]
+    ):
+        r.append("tp_gt_experts")
+    return r
+
+
+def _sglang_state_refusals(f: dict[str, Any], a: int) -> list[str]:
+    """Gated DeltaNet and Mamba-2 heads over attention TP."""
+    r: list[str] = []
+    if f["gdn"]:
+        k, v = f["gdn"]
+        r += ["gdn_v_heads"] * bool(v % a) + ["gdn_k_heads"] * bool(k % a)
+    if f["mamba"]:
+        heads, groups = f["mamba"]
+        r += ["mamba_heads"] * bool(heads % a) + ["mamba_groups"] * bool(groups != 1 and groups % a)
+    return r
+
+
+def sglang_refusals(f: dict[str, Any], tp: int, dp: int, pp: int, ep: bool) -> list[str]:
+    """Rule ids SGLang refuses this split for; empty if it runs."""
+    del pp  # no SGLang rule swept here reads it (nnodes is 1 without a machine)
+    g = _sglang_groups(f, tp, dp, ep)
+    a = g["attn"]
+    r: list[str] = []
+    if f["q"] % a:
+        r.append("q_heads")
+    if any(not _kv_ok(k, a) for k in f["kv"]):
+        r.append("kv_heads")
+    if any(d % g["full"] for d in f["dense"]) or any(s % g["shared"] for s in f["shared"]):
+        r.append("dense_mlp")
+    r += _sglang_moe_refusals(f, g) + _sglang_state_refusals(f, a)
+    if f["vision"]:
+        heads, inter = f["vision"]
+        if heads % g["vision_heads"]:
+            r.append("vision_heads")
+        elif inter % g["vision_mlp"]:
+            r.append("vision_mlp")
+    fp8 = _fp8_refusal(f, g)
+    if fp8:
+        r.append("fp8_block")
+    # Not encoded in the profile because it never decides a verdict: check that here.
+    if _fp8_moe_misaligned(f, g) and not r:
+        raise AssertionError(f"block-FP8 MoE alone decides {f['arch']} tp{tp} dp{dp} ep{ep}")
+    return r
+
+
 def domain(f: dict[str, Any], n: int) -> list[tuple[int, int, int, bool]]:
     """Splits of ``n`` devices in Lamport's default search space."""
     out = []
@@ -226,14 +426,27 @@ def key(tp: int, dp: int, pp: int, ep: bool) -> str:
     return f"{tp},{dp},{pp},{int(ep)}"
 
 
-def build(root: Path = ROOT) -> dict[str, Any]:
+ENGINES: dict[str, dict[str, Any]] = {
+    "vllm": {"fixture": FIXTURE, "version": VLLM_VERSION, "commit": VLLM_COMMIT, "rules": RULES},
+    "sglang": {
+        "fixture": SGLANG_FIXTURE,
+        "version": SGLANG_VERSION,
+        "commit": SGLANG_COMMIT,
+        "rules": SGLANG_RULES,
+    },
+}
+
+
+def build(root: Path = ROOT, engine: str = "vllm") -> dict[str, Any]:
+    e = ENGINES[engine]
+    read, refuse = (facts, refusals) if engine == "vllm" else (sglang_facts, sglang_refusals)
     models: dict[str, Any] = {}
     for cfg in sorted((root / "models").glob("*/config.json")):
-        f = facts(json.loads(cfg.read_text(encoding="utf-8")))
+        f = read(json.loads(cfg.read_text(encoding="utf-8")))
         refused = {}
         for n in range(1, MAX_DEVICES + 1):
             for s in domain(f, n):
-                if r := refusals(f, *s):
+                if r := refuse(f, *s):
                     refused[key(*s)] = r
         by_reason: dict[str, list[str]] = {}
         for k, r in refused.items():
@@ -241,12 +454,12 @@ def build(root: Path = ROOT) -> dict[str, Any]:
         models[cfg.parent.name] = dict(sorted(by_reason.items()))
     return {
         "schema": "legality-fixture-v1",
-        "engine": "vllm",
-        "version": VLLM_VERSION,
-        "commit": VLLM_COMMIT,
+        "engine": engine,
+        "version": e["version"],
+        "commit": e["commit"],
         "max_devices": MAX_DEVICES,
         "domain": "tp*dp*pp = n for n in 1..max_devices, pp <= layers, ep for MoE when tp*dp > 1",
-        "rules": {k: {"class": c, "source": s} for k, (c, s) in RULES.items()},
+        "rules": {k: {"class": c, "source": s} for k, (c, s) in e["rules"].items()},
         "models": models,
     }
 
@@ -264,22 +477,24 @@ def render(doc: dict[str, Any]) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument(
-        "--check", action="store_true", help="fail if the committed table is out of date"
-    )
+    ap.add_argument("--check", action="store_true", help="fail if a committed table is out of date")
     a = ap.parse_args()
-    text = render(build())
-    if a.check:
-        if not FIXTURE.exists() or FIXTURE.read_text(encoding="utf-8") != text:
-            rel = FIXTURE.relative_to(ROOT)
-            print(f"{rel} is out of date: run python tools/legality_oracle.py")
-            return 1
-        print(f"{FIXTURE.relative_to(ROOT)} is up to date")
-        return 0
-    FIXTURE.parent.mkdir(parents=True, exist_ok=True)
-    FIXTURE.write_text(text, encoding="utf-8", newline="\n")
-    print(f"wrote {FIXTURE.relative_to(ROOT)}")
-    return 0
+    stale = 0
+    for engine, e in ENGINES.items():
+        fixture: Path = e["fixture"]
+        text = render(build(engine=engine))
+        rel = fixture.relative_to(ROOT)
+        if a.check:
+            if not fixture.exists() or fixture.read_text(encoding="utf-8") != text:
+                print(f"{rel} is out of date: run python tools/legality_oracle.py")
+                stale = 1
+            else:
+                print(f"{rel} is up to date")
+            continue
+        fixture.parent.mkdir(parents=True, exist_ok=True)
+        fixture.write_text(text, encoding="utf-8", newline="\n")
+        print(f"wrote {rel}")
+    return stale
 
 
 if __name__ == "__main__":

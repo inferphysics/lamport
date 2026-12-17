@@ -596,8 +596,7 @@ impl PyCostModel {
         opts.max_model_len = opts.max_model_len.or(max_model_len);
         let mut launch = serde_json::Map::new();
         for (e, target) in engines.iter().zip(&targets) {
-            ir.targets
-                .insert(e.clone(), target.verdict(&self.inv, &best.plan));
+            ir.targets.insert(e.clone(), target.verdict(&best.plan));
         }
         for (e, target) in engines.into_iter().zip(&targets) {
             let l = lamport_core::engine::EngineLaunch::build(&cm, &best.plan, &ir, target, &opts)
@@ -613,15 +612,15 @@ impl PyCostModel {
     }
 
     /// Why `engine` (`"vllm"` or `"sglang"`) refuses the split in `plan_json`, as a JSON list of
-    /// messages (rule id, module, source); `[]` when the engine accepts it. vLLM is judged by its
-    /// embedded profile, SGLang by its hand-coded rules (`profile::EngineTarget`).
+    /// messages (rule id, module, source); `[]` when the engine accepts it, judged by the
+    /// engine's embedded profile (`profile::EngineTarget`).
     fn engine_refusals(&self, engine: &str, plan_json: &str) -> PyResult<String> {
         let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
         let engine = lamport_core::engine::Engine::parse(engine).map_err(|e| bad(&e))?;
         let plan: Plan = serde_json::from_str(plan_json).map_err(|e| bad(&e))?;
         let target =
             lamport_core::profile::EngineTarget::new(engine, &self.spec, self.facts.clone());
-        serde_json::to_string(&target.refusals(&self.inv, &plan)).map_err(|e| bad(&e))
+        serde_json::to_string(&target.refusals(&plan)).map_err(|e| bad(&e))
     }
 
     /// The model's whole-unit TP dimensions (`Inventory::tp_units`), as JSON

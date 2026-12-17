@@ -152,6 +152,9 @@ pub struct EngineConfig {
     pub attn_dp: u32,
     /// Nodes the instance spans.
     pub nnodes: u32,
+    /// Redundant expert replicas (vLLM EPLB `num_redundant_experts`, SGLang
+    /// `--ep-num-redundant-experts`); 0 without EP.
+    pub redundant: u32,
 }
 
 impl EngineConfig {
@@ -178,7 +181,7 @@ pub fn launch_config(
     machine: Option<&Machine>,
 ) -> (u32, EngineConfig) {
     let (tp, dp, pp) = (plan.tp.max(1), plan.dp.max(1), plan.pp.max(1));
-    let one = |tp, dp, ep, attn_dp| EngineConfig {
+    let one = |tp, dp, ep: bool, attn_dp| EngineConfig {
         engine,
         tp,
         dp,
@@ -186,6 +189,7 @@ pub fn launch_config(
         ep,
         attn_dp,
         nnodes: 1,
+        redundant: if ep { plan.redundant_experts } else { 0 },
     };
     let (replicas, mut c) = match (plan.expert_parallel, engine) {
         (false, _) => (dp, one(tp, 1, false, 1)),
@@ -209,32 +213,6 @@ fn devices_per_node(m: &Machine) -> u32 {
         }
     }
     n
-}
-
-/// Hand-coded refusals for an engine without a profile yet (SGLang, until the engine profiles'
-/// step R4), beyond whole-unit sharding ([`crate::cost::Inventory::tp_units`], checked for
-/// every engine by the search); one message per broken rule, empty when the engine accepts the
-/// split. vLLM's rules are in its profile (`engines/vllm/`, [`crate::profile`]).
-///
-/// - SGLang's fused MoE requires the expert slots to divide over the EP group
-///   (`layers/moe/fused_moe_triton/layer.py`); vLLM places uneven experts.
-#[must_use]
-pub fn refusals(model: &crate::cost::Inventory, plan: &Plan, engine: Engine) -> Vec<String> {
-    let (_, c) = launch_config(plan, engine, None);
-    let mut out = Vec::new();
-    if engine == Engine::Sglang {
-        let experts = model.layers.iter().find_map(|l| l.moe.map(|m| m.experts));
-        if let Some(e) = experts.filter(|_| c.ep) {
-            let slots = e + plan.redundant_experts;
-            if !slots.is_multiple_of(c.tp) {
-                out.push(format!(
-                    "experts: SGLang requires {slots} expert slots to divide over EP {}",
-                    c.tp
-                ));
-            }
-        }
-    }
-    out
 }
 
 /// Launch settings for one engine (`engine-launch-v1`).
@@ -358,7 +336,7 @@ impl EngineLaunch {
             );
         }
 
-        let refused = target.refusals(cm.model, plan);
+        let refused = target.refusals(plan);
         if !refused.is_empty() {
             realisable = false;
             unrealised.extend(refused);
@@ -505,7 +483,11 @@ impl EngineLaunch {
             }
         }
 
-        // Launch knobs the plan opted into (engine profiles): their flags, and what they change.
+        // Flags the engine needs to serve this architecture as planned (engine profiles), then
+        // the launch knobs the plan opted into: their flags, and what they change.
+        for flag in target.launch_flags() {
+            args.extend(flag);
+        }
         for k in target.active_knobs() {
             args.extend(k.flag.iter().cloned());
             if !k.transparent {

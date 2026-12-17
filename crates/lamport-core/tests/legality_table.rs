@@ -1,7 +1,7 @@
-//! The vLLM legality regression table (`tests/fixtures/legality/vllm-0.34.0.json`, written by
-//! `tools/legality_oracle.py` from vLLM's source rules, independently of Lamport). Planning for
-//! vLLM (its profile, `engines/vllm/0.34.0.yaml`) must admit exactly the splits the table calls
-//! legal. Rules marked `known_open` would be tolerated; since R2b there are none.
+//! The legality regression tables (`tests/fixtures/legality/<engine>-<version>.json`, written by
+//! `tools/legality_oracle.py` from each engine's source rules, independently of Lamport). Planning
+//! for an engine (its profile, `engines/<engine>/<version>.yaml`) must admit exactly the splits
+//! its table calls legal. Rules marked `known_open` would be tolerated; there are none.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -44,11 +44,18 @@ fn domain(inv: &Inventory, n: u32) -> Vec<String> {
     out
 }
 
-#[test]
-fn vllm_planning_matches_the_legality_table() {
+/// Mismatches between planning for `engine` and the table in `fixture`.
+fn mismatches(engine: Engine, fixture: &str) -> Vec<String> {
     let text =
-        std::fs::read_to_string(root().join("tests/fixtures/legality/vllm-0.34.0.json")).unwrap();
+        std::fs::read_to_string(root().join("tests/fixtures/legality").join(fixture)).unwrap();
     let doc: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        doc["engine"]
+            .as_str()
+            .map(Engine::parse)
+            .and_then(Result::ok),
+        Some(engine)
+    );
     let class: BTreeMap<&str, &str> = doc["rules"]
         .as_object()
         .unwrap()
@@ -72,7 +79,7 @@ fn vllm_planning_matches_the_legality_table() {
         let spec = ModelSpec::from_hf_config_path(&path).unwrap();
         let inv = Inventory::from_spec(&spec);
         let target = EngineTarget::new(
-            Engine::Vllm,
+            engine,
             &spec,
             CheckpointFacts::from_hf_config_path(&path).unwrap(),
         );
@@ -88,9 +95,11 @@ fn vllm_planning_matches_the_legality_table() {
             for k in domain(&inv, n) {
                 match (got.contains(&k), must_refuse.get(&k)) {
                     (true, Some(why)) => {
-                        failures.push(format!("{model} {k}: admitted, vLLM refuses ({why})"));
+                        failures.push(format!("{model} {k}: admitted, {engine:?} refuses ({why})"));
                     }
-                    (false, None) => failures.push(format!("{model} {k}: refused, vLLM accepts")),
+                    (false, None) => {
+                        failures.push(format!("{model} {k}: refused, {engine:?} accepts"));
+                    }
                     _ => {}
                 }
             }
@@ -100,6 +109,23 @@ fn vllm_planning_matches_the_legality_table() {
             );
         }
     }
+    failures
+}
+
+#[test]
+fn vllm_planning_matches_the_legality_table() {
+    let failures = mismatches(Engine::Vllm, "vllm-0.34.0.json");
+    assert!(
+        failures.is_empty(),
+        "{} mismatches:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn sglang_planning_matches_the_legality_table() {
+    let failures = mismatches(Engine::Sglang, "sglang-1.0.0.json");
     assert!(
         failures.is_empty(),
         "{} mismatches:\n{}",

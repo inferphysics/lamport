@@ -1,7 +1,7 @@
 """``lamport legal``: which splits an engine accepts, and why not (engine profiles §8).
 
-The verdicts come from the Rust evaluator (``_core.legality``): each engine's profile, or its
-hand-coded rules for an engine without one. This module only renders them.
+The verdicts come from the Rust evaluator (``_core.legality``) and each engine's profile
+(``engines/<engine>/<version>.yaml``). This module only renders them.
 """
 
 from __future__ import annotations
@@ -24,10 +24,7 @@ def legality(
 def _codesign(doc: dict[str, Any]) -> list[str]:
     tps = ", ".join(str(t) for t in doc["codesign_tp"])
     lines = []
-    for e, body in doc["engines"].items():
-        if not body["codesign"]:
-            lines.append(f"{e}: no profile, no co-design answer")
-            continue
+    for body in doc["engines"].values():
         lines.append(f"Co-design for TP {tps} on {body['profile']}:")
         for c in body["codesign"]:
             parts = [str(x) for x in c["also"]]
@@ -57,7 +54,7 @@ def render(doc: dict[str, Any], explain: bool = False) -> str:
     if not doc["devices"]:
         return "\n".join(_codesign(doc)) + "\n"
     engines = list(doc["engines"])
-    head = ", ".join(f"{e}: {doc['engines'][e]['profile'] or 'hand-coded rules'}" for e in engines)
+    head = ", ".join(f"{e}: {doc['engines'][e]['profile']}" for e in engines)
     lines = [f"{doc['model']} on {doc['devices']} devices ({head})", ""]
     rows = [doc["engines"][e]["splits"] for e in engines]
     width = max((len(_split(v["split"])) for v in rows[0]), default=5) + 2

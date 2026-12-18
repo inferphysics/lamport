@@ -37,6 +37,9 @@ Merged entries only, scored by a maintainer's re-run on `main`. A place isn't a 
 | 8 Cheapest chip | @zoupeng-ai | 2,257 USD at 9.99 ms/token, 2 assumed figures | `silicon/n7-3ddram-sourced.yaml`: builds on #144's 7 nm basis; stacked-DRAM price derived from AccelStack (ICCAD 2025) but kept `assumed`, as is static power. Same assumed count as #144, lower cost. Entry written with AI agents, disclosed. | [#162](https://github.com/inferphysics/lamport/pull/162) | 17 Dec |
 | 8 Cheapest chip | @Miniswarm | 2,378 USD at 9.99 ms/token, 2 assumed figures | `silicon/n7-atlas-sourced.yaml`: the whole file at 7 nm, so the ATLAS test-chip figures (arXiv 2604.08044) apply at their own node. Ranks first on fewer assumed figures, though it costs more than #59. Entry written by AI agents, disclosed. | [#144](https://github.com/inferphysics/lamport/pull/144) | 16 Dec |
 | 8 Cheapest chip | @muziyongshixin | 2,258 USD at 9.99 ms/token, 7 assumed figures | `silicon/n3-sourced.yaml`: 26 figures, 19 sourced to papers, vendor documents and analyst estimates. Re-scored under the midpoint rule for ranges ([#68](https://github.com/inferphysics/lamport/issues/68)): was 2,249 with the low ends of three published ranges. | [#59](https://github.com/inferphysics/lamport/pull/59) | 13 Dec |
+| 9 Planner speed | @Miniswarm | 4.9× faster on `search/moe-1t-h100x1024` (2.92 s → 0.59 s), results unchanged | `expected_max_normal` evaluates Φ once per distinct (μ, σ) instead of once per device; bit-identical to the old function (property tests against it). Maintainer re-run: `cargo bench -p lamport-core --bench search`, two interleaved rounds, base 959ae5f vs e5d5633 (the PR measured 6.5× on its machine). The dense search cases aren't sped up. Entry written by AI agents, disclosed. | [#159](https://github.com/inferphysics/lamport/pull/159) | 16 Dec |
+
+Challenge 3 on `main` today: 21.6% TTFT (throughput 12.2%) with the committed calibration files; #154's MI300X and MI325X shapes moved it from 22.0%. Those files are out of date: regenerating them with `experiments/public_calibration/evaluate.py`, with no other change, gives 17.3% (throughput 11.1%). An entry that regenerates the calibrations is compared with 17.3%.
 
 ## Good first issues
 
@@ -48,7 +51,7 @@ Smaller tasks for a first pull request, each labelled `good first issue`. The fi
 | [#42](https://github.com/inferphysics/lamport/issues/42) | `lamport calibrate public --list`: list the shipped public calibrations with their measured accuracy, read from `calibrations/public/index.json`. | [#53](https://github.com/inferphysics/lamport/pull/53) by @muziyongshixin, 14 Dec |
 | [#43](https://github.com/inferphysics/lamport/issues/43) | A worked guide: plan Qwen3-30B-A3B on 2× H100 with `--calibration public`, then check it with `lamport bench ab`. | [#56](https://github.com/inferphysics/lamport/pull/56) by @muziyongshixin, 13 Dec |
 | [#44](https://github.com/inferphysics/lamport/issues/44) | A JSON output option for `lamport calibrate public`, so the fit can be scripted. | open |
-| [#45](https://github.com/inferphysics/lamport/issues/45) | NVIDIA's NIM page has A100 rows. Add them as an external check for an `a100x8-nvlink` calibration, once one exists. | open |
+| [#45](https://github.com/inferphysics/lamport/issues/45) | NVIDIA's NIM page has A100 rows. Add them as an external check for an `a100x8-nvlink` calibration, once one exists. | [#158](https://github.com/inferphysics/lamport/pull/158) by @Miniswarm, 16 Dec: a reproducible-only SGLang fit for `a100x8-nvlink`, 11.0% median error on 32 NIM A100 rows it never saw (uncalibrated 40.5%). Not shipped: one model from one source. |
 
 ## How this page is updated
 
@@ -60,4 +63,4 @@ On every merged hackathon pull request, a maintainer:
 
 This page is the only leaderboard. The [docs site](https://zenedgex.in/lamport/docs/hackathon/leaderboard/) publishes it, and the [hackathon page](https://zenedgex.in/lamport/hackathon/) links here.
 
-Ties go to the earlier merged pull request.
+Entries with exactly the same score share the place, and any prize for it is split equally ([#181](https://github.com/inferphysics/lamport/pull/181), from 17 December 2026; before that the earlier merged pull request won).

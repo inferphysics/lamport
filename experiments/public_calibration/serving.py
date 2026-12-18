@@ -141,9 +141,12 @@ def fit_profiles(
         fixed = {
             "bw": doc["tier_read_bytes_per_s"][space.tier]["value"] / space.nominal_bw,
             "hop": doc["alpha_s"][space.level]["value"],
-            "c0": doc["c0_s"]["value"],
             "t0": index[name + ".vllm"]["ttft"]["serving_overhead_s"],
         }
+        if doc.get("c0_s") is not None:
+            fixed["c0"] = doc["c0_s"]["value"]
+        if doc.get("overhead_layer_s") is not None:
+            fixed["layer"] = doc["overhead_layer_s"]["value"]
         sp = public.space(base, ("prefill",), fixed)
         predictor = public.Predictor(ROOT, base, sp)
         usable = []

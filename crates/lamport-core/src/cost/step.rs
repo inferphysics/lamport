@@ -839,6 +839,96 @@ impl<'a> CostModel<'a> {
         p
     }
 
+    fn needs_software_dequant(&self, fmt: NumFormat) -> bool {
+        let peaks = &self.mv.m.device.compute.peak_flops_per_s;
+        if peaks.contains_key(&fmt) || peaks.contains_key(&fmt.unscaled()) {
+            return false;
+        }
+        let fallback_fmt = if peaks.contains_key(&NumFormat::Bf16) {
+            NumFormat::Bf16
+        } else {
+            peaks
+                .iter()
+                .map(|(&k, v)| (k, v.get()))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .expect("validated non-empty peaks")
+                .0
+        };
+        fmt.bits() < fallback_fmt.bits()
+    }
+
+    /// Unified per-element software weight dequantisation time across decode and prefill when
+    /// `software_dequant` and `software_dequant_tile_m` are both set: each touched expert (or
+    /// dense matrix) unpacks its elements at least once in decode and once per `tile_m` routed
+    /// tokens in prefill, at `effective_peak / (2 * tile_m)` elements/s.
+    #[allow(clippy::cast_precision_loss)]
+    fn dequant_time(
+        &self,
+        layer: &Layer,
+        plan: &Plan,
+        state: &State,
+        load: &StepLoad,
+        mm: f64,
+        peaks: (f64, f64),
+    ) -> Result<f64, CostError> {
+        let (Some(_), Some(tile_m)) = (plan.software_dequant, plan.software_dequant_tile_m) else {
+            return Ok(0.0);
+        };
+        if plan.compute_format.is_some() {
+            return Ok(0.0);
+        }
+        let (peak, expert_peak) = peaks;
+        let bm = f64::from(tile_m.get());
+        let mut t_deq = 0.0;
+        if let Some(moe) = layer.moe
+            && self.needs_software_dequant(plan.experts_format())
+        {
+            let pop = Self::validate_popularity(layer, state)?;
+            let per_exp = self.expert_elements(moe, plan);
+            let ep = Self::ep_size(plan);
+            let tiles = if ep > 1 {
+                let owned;
+                let p: &[f64] = if let Some(s) = pop {
+                    s
+                } else {
+                    let u = f64::from(moe.top_k) / f64::from(moe.experts);
+                    owned = vec![u; moe.experts as usize];
+                    &owned
+                };
+                let groups = Self::expert_devices(moe, plan, p)?;
+                groups
+                    .iter()
+                    .map(|g| {
+                        g.iter()
+                            .map(|&(e, share)| {
+                                let pe = p[e] * share;
+                                let pt = touched_probability(pe, load.ep_tokens, self.calib.rho);
+                                pt.max(load.ep_tokens * pe / bm)
+                            })
+                            .sum::<f64>()
+                    })
+                    .fold(0.0_f64, f64::max)
+            } else if let Some(p) = pop {
+                p.iter()
+                    .map(|&pe| {
+                        let pt = touched_probability(pe, load.tokens, self.calib.rho);
+                        pt.max(load.tokens * pe / bm)
+                    })
+                    .sum::<f64>()
+                    / f64::from(plan.tp)
+            } else {
+                let u = f64::from(moe.top_k) / f64::from(moe.experts);
+                let pt = touched_probability(u, load.tokens, self.calib.rho);
+                f64::from(moe.experts) * pt.max(load.tokens * u / bm) / f64::from(plan.tp)
+            };
+            t_deq += tiles * per_exp / (expert_peak / (2.0 * bm));
+        }
+        if mm > 0.0 && self.needs_software_dequant(plan.weight_format) {
+            t_deq += mm * (load.tokens / bm).max(1.0) / (peak / (2.0 * bm));
+        }
+        Ok(t_deq)
+    }
+
     fn dense_peak(&self, plan: &Plan) -> f64 {
         plan.compute_format.map_or_else(
             || self.weight_peak(plan.weight_format, None, plan.software_dequant),
@@ -923,9 +1013,9 @@ impl<'a> CostModel<'a> {
         let gemm_time = |flops: f64, p: f64| {
             flops * dec / (p * eff.decode) + flops * (1.0 - dec) / (p * eff.prefill)
         };
-        Ok(gemm_time(dense_gemm, peak)
-            + gemm_time(expert_flops, expert_peak)
-            + attn / (attn_peak * eff.attention))
+        let t_gemm = gemm_time(dense_gemm, peak) + gemm_time(expert_flops, expert_peak);
+        let t_deq = self.dequant_time(layer, plan, state, load, mm, (peak, expert_peak))?;
+        Ok(t_gemm.max(t_deq) + attn / (attn_peak * eff.attention))
     }
 
     fn sync_time(

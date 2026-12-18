@@ -90,6 +90,12 @@ pub struct Plan {
     /// e.g. vLLM Marlin on SM90 or Triton W4A16 on gfx942). In `(0, 1]`; `None` means 1.0.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub software_dequant: Option<f64>,
+    /// M-tile size (tokens) over which software-dequantised weights are unpacked once before
+    /// reuse (`BLOCK_SIZE_M` of the kernel, e.g. 64 for vLLM Marlin SM90, 128 for ROCm AITER
+    /// Triton gfx942). When set alongside `software_dequant`, applies the per-element unpack rate
+    /// `software_dequant * fallback_peak / (2 * tile_m)` consistently across decode and prefill.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub software_dequant_tile_m: Option<NonZeroU16>,
     /// KV format.
     pub kv_format: NumFormat,
     /// Recurrent SSM-state format of linear-attention layers (Gated DeltaNet); BF16 when absent,
@@ -153,6 +159,7 @@ impl Default for Plan {
             expert_format: None,
             expert_alignment: None,
             software_dequant: None,
+            software_dequant_tile_m: None,
             kv_format: NumFormat::Bf16,
             state_format: None,
             act_format: NumFormat::Bf16,

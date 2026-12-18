@@ -97,6 +97,7 @@ class Plan:
 
     expert_alignment: int | None = None  # physical matrix granularity per routed-expert shard
     software_dequant: float | None = None  # non-native narrow-weight GEMM rate in (0, 1]
+    software_dequant_tile_m: int | None = None  # M-tile (tokens) per weight unpack pass
 
     def __post_init__(self) -> None:
         a = self.expert_alignment
@@ -110,6 +111,9 @@ class Plan:
             or not (0.0 < float(sd) <= 1.0)
         ):
             raise ValueError("software_dequant must be a finite number in (0, 1]")
+        bm = self.software_dequant_tile_m
+        if bm is not None and (type(bm) is not int or not 1 <= bm <= 65535):
+            raise ValueError("software_dequant_tile_m must be an integer in [1, 65535]")
 
     @property
     def devices(self) -> int:
@@ -130,6 +134,11 @@ class Plan:
             **(
                 {"software_dequant": float(self.software_dequant)}
                 if self.software_dequant is not None
+                else {}
+            ),
+            **(
+                {"software_dequant_tile_m": self.software_dequant_tile_m}
+                if self.software_dequant_tile_m is not None
                 else {}
             ),
             **({"state_format": self.state_format} if self.state_format else {}),
@@ -704,6 +713,62 @@ class CostModel:
             p *= float(software_dequant)
         return p
 
+    def _needs_software_dequant(self, fmt: str) -> bool:
+        peaks = self.mv.compute["peak_flops_per_s"]
+        if fmt in peaks or _unscaled(fmt) in peaks:
+            return False
+        if "bf16" in peaks:
+            fallback_fmt = "bf16"
+        else:
+            fallback_fmt = min(peaks.items(), key=lambda kv: float(kv[1]))[0]
+        return fmt_bytes(fmt) < fmt_bytes(fallback_fmt)
+
+    def _dequant_time(
+        self,
+        layer: Layer,
+        plan: Plan,
+        state: State,
+        load: RankLoad,
+        *,
+        mm_params: float,
+        peak: float,
+        expert_peak: float,
+    ) -> float:
+        if (
+            plan.software_dequant is None
+            or plan.software_dequant_tile_m is None
+            or plan.compute_format
+        ):
+            return 0.0
+        _, t_dev, t_ep = load
+        bm = float(plan.software_dequant_tile_m)
+        t_deq = 0.0
+        experts_fmt = plan.expert_format or plan.weight_format
+        if layer.moe is not None and self._needs_software_dequant(experts_fmt):
+            p = self._popularity(layer, state)
+            per_exp = self._expert_elements(layer, plan)
+            if self._ep_size(plan) > 1:
+                groups = self._expert_devices(layer, plan, p)
+                tiles = max(
+                    sum(
+                        max(
+                            float(
+                                touched_probability(np.array([p[e] * s]), t_ep, self.calib.rho)[0]
+                            ),
+                            t_ep * p[e] * s / bm,
+                        )
+                        for e, s in g
+                    )
+                    for g in groups
+                )
+            else:
+                pt = touched_probability(p, t_dev, self.calib.rho)
+                tiles = float(np.sum(np.maximum(pt, t_dev * p / bm))) / plan.tp
+            t_deq += tiles * per_exp / (expert_peak / (2.0 * bm))
+        if mm_params > 0.0 and self._needs_software_dequant(plan.weight_format):
+            t_deq += mm_params * max(t_dev / bm, 1.0) / (peak / (2.0 * bm))
+        return t_deq
+
     def _dense_peak(self, plan: Plan) -> float:
         if plan.compute_format:
             return self.mv.peak(plan.compute_format)
@@ -771,11 +836,17 @@ class CostModel:
                 flops * dec / (p * eff["decode"]) + flops * (1 - dec) / (p * eff["prefill"])
             )
 
-        return float(
-            gemm_time(dense_gemm, peak)
-            + gemm_time(expert_flops, expert_peak)
-            + attn / (attn_peak * eff["attention"])
+        t_gemm = gemm_time(dense_gemm, peak) + gemm_time(expert_flops, expert_peak)
+        t_deq = self._dequant_time(
+            layer,
+            plan,
+            state,
+            load,
+            mm_params=mm_params,
+            peak=peak,
+            expert_peak=expert_peak,
         )
+        return float(max(t_gemm, t_deq) + attn / (attn_peak * eff["attention"]))
 
     def _sync_time(
         self, layer: Layer, plan: Plan, state: State, t_dev: float, t_ep: float

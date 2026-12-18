@@ -52,8 +52,59 @@ from lamport import _core, machine, tdist
 Metric = Literal["itl", "tpot", "throughput", "e2e", "ttft"]
 METRICS: tuple[str, ...] = ("itl", "tpot", "throughput", "e2e", "ttft")
 PARAMS: tuple[str, ...] = ("bw", "hop", "c0", "layer", "decode", "prefill", "t0")
-DECODE_PARAMS: tuple[str, ...] = ("bw", "hop", "c0")  # stage 1: from TPOT
+DECODE_PARAMS: tuple[str, ...] = ("bw", "hop", "c0")  # stage 1 fallback when tp=1 is absent
+DECODE_PARAMS_LAYER: tuple[str, ...] = ("bw", "hop", "layer")  # stage 1 when tp=1 pins per-layer
 PREFILL_PARAMS: tuple[str, ...] = ("prefill", "t0")  # stage 2: from TTFT, decode held
+# Assumed canonical Zipf's law (alpha = 1.0, confidence: assumed) for MoE expert activation skew
+# in public benchmarks. Serving studies document skewed/Zipfian expert loads (MoE-Infinity,
+# arXiv:2401.14361; Pre-gated MoE, arXiv:2308.12066; Lina, USENIX ATC 2023), though InferenceMAX
+# uses synthetic random-token prompts whose exact expert histogram has not been published.
+MOE_ZIPF_EXPONENT: float = 1.0
+
+
+def decode_params(pts: Sequence[Point]) -> tuple[str, ...]:
+    """Identifiable 3-parameter decode set: fit per-layer overhead when ``tp == 1`` is present
+    (separating ``L * overhead_layer_s`` from collective ``hop``; credit #171), else ``c0``."""
+    return DECODE_PARAMS_LAYER if any(p.tp == 1 for p in pts) else DECODE_PARAMS
+
+
+@functools.lru_cache(maxsize=64)
+def _zipf_expert_popularity(experts: int, top_k: int, exponent: float) -> tuple[float, ...]:
+    """Water-filled Zipf expert selection probabilities summing to ``top_k``, each in (0, 1]."""
+    weights = np.array([(i + 1) ** (-exponent) for i in range(experts)], dtype=float)
+    lo, hi = 0.0, float(top_k) / float(weights.min())
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        if float(np.minimum(1.0, mid * weights).sum()) < top_k:
+            lo = mid
+        else:
+            hi = mid
+    probs = np.minimum(1.0, 0.5 * (lo + hi) * weights)
+    uncapped = probs < 1.0
+    if np.any(uncapped):
+        rem = float(top_k) - float(probs[~uncapped].sum())
+        probs[uncapped] *= rem / float(probs[uncapped].sum())
+    probs = np.minimum(1.0, probs)
+    return tuple(float(v) for v in probs)
+
+
+@functools.lru_cache(maxsize=64)
+def default_expert_popularity(
+    root: Path, model: str, exponent: float = MOE_ZIPF_EXPONENT
+) -> tuple[float, ...] | None:
+    """Default Zipfian expert popularity for MoE models read from ``models/<model>/config.json``."""
+    cfg_path = root / "models" / model / "config.json"
+    if not cfg_path.is_file():
+        return None
+    raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+    tc = raw.get("text_config", raw)
+    experts = tc.get("num_local_experts") or tc.get("n_routed_experts") or tc.get("num_experts")
+    top_k = tc.get("num_experts_per_tok") or tc.get("top_k_experts") or tc.get("experts_per_token")
+    if not experts or not top_k or int(experts) <= 1 or int(top_k) >= int(experts):
+        return None
+    return _zipf_expert_popularity(int(experts), int(top_k), exponent)
+
+
 # Engine token budget per step for chunked prefill (vLLM's default max-num-batched-tokens for
 # online serving); a TTFT is the sum of the steps that prefill its prompt in chunks of it.
 PREFILL_CHUNK = 8192
@@ -305,9 +356,16 @@ class Predictor:
     def predict(self, p: Point, x: np.ndarray) -> float:
         cm = self._cm(p.model, x)
         plan = _plan(p, self.sp.tier)
+        pop = default_expert_popularity(self.root, p.model)
 
         def step(contexts: list[float], prefill: int = 0, prefill_ctx: int = 0) -> float:
-            st = {"contexts": contexts, "prefill_tokens": prefill, "prefill_context": prefill_ctx}
+            st: dict[str, Any] = {
+                "contexts": contexts,
+                "prefill_tokens": prefill,
+                "prefill_context": prefill_ctx,
+            }
+            if pop is not None:
+                st["expert_popularity"] = list(pop)
             r = json.loads(cm.step(plan, json.dumps(st)))
             if not r["feasible"]:
                 raise ValueError(f"{p.id}: configuration does not fit on {p.machine}")
@@ -418,15 +476,30 @@ def _software_dequant(p: Point) -> float | None:
     return None
 
 
+def _software_dequant_tile_m(p: Point) -> int | None:
+    """Kernel M-tile (tokens per weight unpack pass) for reviewed software-dequantised MXFP4 MoE
+    kernels: ``BLOCK_SIZE_M = 64`` for vLLM Marlin on SM90, ``128`` for ROCm AITER Triton on
+    gfx942."""
+    if _software_dequant(p) is None:
+        return None
+    if p.machine in ("h100x8-nvlink", "h100x8-pcie", "h200x8-nvlink"):
+        return 64
+    if p.machine in ("mi300x8-xgmi", "mi325x8-xgmi"):
+        return 128
+    return None
+
+
 def _plan(p: Point, tier: str) -> str:
     align = _expert_alignment(p)
     dequant = _software_dequant(p)
+    tile_m = _software_dequant_tile_m(p)
     return json.dumps({
         "tp": p.tp, "pp": p.pp, "dp": p.dp, "expert_parallel": p.expert_parallel,
         "weight_format": p.weight_format, "kv_format": p.kv_format,
         **({"expert_format": p.expert_format} if p.expert_format else {}),
         **({"expert_alignment": align} if align is not None else {}),
         **({"software_dequant": dequant} if dequant is not None else {}),
+        **({"software_dequant_tile_m": tile_m} if tile_m is not None else {}),
         "act_format": "bf16", "default_placement": {tier: 1.0},
         "placement": {"kv": {tier: 1.0}},
     })  # fmt: skip

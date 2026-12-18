@@ -54,9 +54,11 @@ SGLANG_EXTERNAL = frozenset({"a100x8-nvlink"})
 ENGINE = "vllm"
 
 
-def _predictor(name: str) -> tuple[dict[str, Any], public.Space, public.Predictor]:
+def _predictor(
+    name: str, params: tuple[str, ...] = PARAMS
+) -> tuple[dict[str, Any], public.Space, public.Predictor]:
     base = machine.load(ROOT / "machines" / f"{name}.yaml").data
-    sp = public.space(base, PARAMS)
+    sp = public.space(base, params)
     return base, sp, public.Predictor(ROOT, base, sp)
 
 
@@ -109,11 +111,12 @@ def _ttft_scores(
     """Fit ``names`` to the TTFT points (decode held at stage 1) and score it held out by run
     and by model; when a run or model is held out, stage 1 is refitted without it too. The TTFT
     fits are robust (Huber); the stage-1 TPOT refits are not."""
+    decode_names = tuple(e.name for e in f1.estimates)
     f2 = public.fit_points(ROOT, name, ttft, names, fixed=_fixed(f1), robust=True)
 
     def stage1_without(url: str) -> dict[str, float]:
         rest = [p for p in tpot if p.source.url != url]
-        return _fixed(public.fit_points(ROOT, name, rest, PARAMS))
+        return _fixed(public.fit_points(ROOT, name, rest, decode_names))
 
     held = public.leave_one_source_out(ROOT, name, ttft, names, fixed_for=stage1_without,
                                        robust=True)  # fmt: skip
@@ -124,7 +127,7 @@ def _ttft_scores(
         rest2 = [p for p in ttft if p.model != model]
         if not rest1 or not rest2:
             continue
-        fx = _fixed(public.fit_points(ROOT, name, rest1, PARAMS))
+        fx = _fixed(public.fit_points(ROOT, name, rest1, decode_names))
         g = public.fit_points(ROOT, name, rest2, names, fixed=fx, robust=True)
         prm = public.Predictor(ROOT, base, public.space(base, names, fx))
         lomo += [prm.predict(p, _x(g)) / p.value - 1 for p in ttft if p.model == model]
@@ -135,11 +138,13 @@ def _med(e: list[float]) -> float:
     return float(np.median(np.abs(e))) if e else math.inf
 
 
-def _shipped_predictor(base: dict[str, Any], f2: public.Fit | None) -> public.Predictor:
+def _shipped_predictor(
+    base: dict[str, Any], f2: public.Fit | None, decode_names: tuple[str, ...] = PARAMS
+) -> public.Predictor:
     """Stage-1 parameters (``_x`` of the stage-1 fit) on the file as shipped: prefill
     efficiency from ``f2`` if given, else the default."""
     final = {} if f2 is None else {"prefill": _fixed(f2)["prefill"]}
-    return public.Predictor(ROOT, base, public.space(base, PARAMS, final))
+    return public.Predictor(ROOT, base, public.space(base, decode_names, final))
 
 
 def _stage2(
@@ -154,6 +159,7 @@ def _stage2(
     also be identified, and the file as shipped must not push stage 1's in-sample TPOT median
     |error| (on ``tpot``, the points ``f1`` was fitted to) past stage 1's own held-out-run TPOT
     error (``tpot_loso``): mean TPOT mixes in prefill steps, so prefill efficiency moves it."""
+    decode_names = tuple(e.name for e in f1.estimates)
     sp = public.space(base, public.PREFILL_PARAMS, _fixed(f1))
     pr = public.Predictor(ROOT, base, sp)
     ttft, dropped = _usable([p for p in pts if _prefill(p)], pr, sp)
@@ -165,7 +171,7 @@ def _stage2(
     identified = next(e.identified for e in f2.estimates if e.name == "prefill")
     # The same two numbers ``evaluate`` reports as in_sample and in_sample_as_shipped.
     tpot_stage1 = _med(list(f1.errors()))
-    fpr = _shipped_predictor(base, f2)
+    fpr = _shipped_predictor(base, f2, decode_names)
     tpot_shipped = _med([fpr.predict(p, _x(f1)) / p.value - 1 for p in tpot])
     ship = beats and identified and tpot_shipped <= tpot_loso
     unc_sp = public.space(base, ())
@@ -215,6 +221,22 @@ def _require_sglang_models(name: str, points: Sequence[public.Point]) -> None:
         )
 
 
+def _decode_scores(
+    name: str, pts: list[public.Point], decode_names: tuple[str, ...]
+) -> tuple[dict[str, Any], public.Space, public.Predictor, public.Fit, list[float], list[float]]:
+    base, sp, pr = _predictor(name, decode_names)
+    f = public.fit_points(ROOT, name, pts, decode_names)
+    loso = [h.error for h in public.leave_one_source_out(ROOT, name, pts, decode_names)]
+    lomo: list[float] = []
+    for model in sorted({p.model for p in pts}):
+        rest = [p for p in pts if p.model != model]
+        if not rest:
+            continue
+        g = public.fit_points(ROOT, name, rest, decode_names)
+        lomo += [pr.predict(p, _x(g)) / p.value - 1 for p in pts if p.model == model]
+    return base, sp, pr, f, loso, lomo
+
+
 def evaluate(
     name: str,
     fit_pts: list[public.Point],
@@ -222,14 +244,21 @@ def evaluate(
     engine: str = ENGINE,
     ship: bool = True,
 ) -> dict[str, Any]:
-    base, sp, pr = _predictor(name)
     mine = [p for p in fit_pts if p.machine == name and p.engine == engine]
+    decode_names = public.decode_params([p for p in mine if _decode(p)])
+    base, sp, pr = _predictor(name, decode_names)
     pts, dropped = _usable([p for p in mine if _decode(p)], pr, sp)
     if ship and engine == "sglang":
         _require_sglang_models(name, pts)
-    f = public.fit_points(ROOT, name, pts, PARAMS)
-    loso = public.leave_one_source_out(ROOT, name, pts, PARAMS)
-    f2, ttft = _stage2(name, base, mine, pts, f, ext, _med([h.error for h in loso]))
+    base, sp, pr, f, loso, lomo = _decode_scores(name, pts, decode_names)
+    # Keep baseline c0 whenever switching to per-layer overhead regresses both held-out tests
+    # (mirroring stage 2's held-out shipping gate, e.g. where fixed c0 dominates L * layer).
+    if decode_names != PARAMS:
+        b_base, b_sp, b_pr, b_f, b_loso, b_lomo = _decode_scores(name, pts, PARAMS)
+        if _med(loso) > _med(b_loso) and (not lomo or _med(lomo) > _med(b_lomo)):
+            decode_names = PARAMS
+            base, sp, pr, f, loso, lomo = b_base, b_sp, b_pr, b_f, b_loso, b_lomo
+    f2, ttft = _stage2(name, base, mine, pts, f, ext, _med(loso))
     guard = ttft.get("tpot_guard")
     if guard is None:
         print(f"{name} ({engine}): stage 2 not fitted ({ttft['points']} TTFT points, < 2 sources)")
@@ -245,16 +274,9 @@ def evaluate(
             doc, ROOT / "calibrations" / "public" / f"{name}.{engine}.calib.yaml"
         )
     uncal = [u / p.value - 1 for u, p in zip(f.uncalibrated, pts, strict=True)]
-    lomo: list[float] = []
-    for model in sorted({p.model for p in pts}):
-        rest = [p for p in pts if p.model != model]
-        if not rest:
-            continue
-        g = public.fit_points(ROOT, name, rest, PARAMS)
-        lomo += [pr.predict(p, _x(g)) / p.value - 1 for p in pts if p.model == model]
     # The shipped file: decode from stage 1, prefill efficiency from stage 2. Mean TPOT mixes in
     # prefill steps, so in-sample and external decode accuracy are scored on the file as shipped.
-    fpr = _shipped_predictor(base, f2)
+    fpr = _shipped_predictor(base, f2, decode_names)
     ext_pts, ext_dropped = _usable([p for p in ext if p.machine == name and _decode(p)], pr, sp)
     by_source: dict[str, dict[str, Any]] = {}
     for p in ext_pts:
@@ -276,7 +298,7 @@ def evaluate(
         "uncalibrated": _stats(uncal),
         "in_sample": _stats(list(f.errors())),
         "in_sample_as_shipped": _stats([fpr.predict(p, _x(f)) / p.value - 1 for p in pts]),
-        "leave_one_source_out": _stats([h.error for h in loso]),
+        "leave_one_source_out": _stats(loso),
         "leave_one_model_out": _stats(lomo),
         "external": {
             url: {"calibrated": _stats(d["cal"]), "uncalibrated": _stats(d["uncal"])}

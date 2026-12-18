@@ -258,27 +258,27 @@ for the held-out results and the limits of applying a profile to another workloa
 
 | Predicted gap | Pairs | Correctly ordered |
 |---|---|---|
-| ≤ 5% | 25 | 52% |
-| 5–10% | 33 | 79% |
-| 10–20% | 98 | 93% |
-| 20–30% | 174 | 96% |
-| > 30% | 925 | 99.8% |
-| **> 10% (outside the tie band)** | 1,197 | **98.7%** |
-| **> 20% (the cost model's target: ≥ 95%)** | 1,099 | **99.2%** |
+| ≤ 5% | 26 | 65% |
+| 5–10% | 37 | 76% |
+| 10–20% | 106 | 96% |
+| 20–30% | 168 | 93% |
+| > 30% | 918 | 99.8% |
+| **> 10% (outside the tie band)** | 1,192 | **98.6%** |
+| **> 20% (the cost model's target: ≥ 95%)** | 1,086 | **98.8%** |
 
-This is the evidence for the 10% tie band: inside it, ordering is little better than a coin flip. The median paired error is 8% (90th percentile 27%), against 23% (55%) uncalibrated. By machine, the 90th percentile is 13% on H100, 20% on H200, 26% on B200 and MI325X, 33% on MI355X and 39% on MI300X.
+This is the evidence for the 10% tie band: inside it, only 71% of pairs are ordered correctly, against 98.6% outside. The median paired error is 8% (90th percentile 27%), against 21% (52%) uncalibrated. By machine, the 90th percentile is 12% on H100, 20% on H200, 25% on MI325X, 26% on B200, 36% on MI355X and 40% on MI300X.
 
 **Choosing a configuration.** The decision is the tensor-parallel size with the most output tokens per GPU whose TPOT meets a target. It is scored against the best measured choice in each group where some size meets the target:
 
 | Rule, 20 ms TPOT target (254 decisions) | Best measured choice | Missed the target | Declined (predicted none meets it) | Output per GPU lost when it met the target |
 |---|---|---|---|---|
-| Lamport, calibrated | **219 (86%)** | 18 (7%) | 1 | 1.9% |
-| Lamport, calibrated, 10% safety margin | 201 (79%) | **10 (4%)** | 3 | 5.1% |
-| Lamport, uncalibrated | 159 (63%) | 94 (37%) | 0 | 0.2% |
+| Lamport, calibrated | **215 (85%)** | 22 (9%) | 0 | 2.0% |
+| Lamport, calibrated, 10% safety margin | 195 (77%) | **11 (4%)** | 2 | 5.9% |
+| Lamport, uncalibrated | 159 (63%) | 95 (37%) | 0 | 0% |
 | Always TP=8 | 16 (6%) | 2 (1%) | 0 | **56%** |
 | Smallest TP that holds the model | 140 (55%) | 114 (45%) | 0 | 0% |
 
-At a 10 ms target (173 decisions) the calibrated pick is the best measured choice in 64% of decisions and misses in 13%. At 40 ms (270 decisions) those are 93% and 3%. A tighter target leaves less room for the model's error. That is the case for picking with a margin, or with `lamport size --confidence`.
+At a 10 ms target (173 decisions) the calibrated pick is the best measured choice in 64% of decisions and misses in 14%. At 40 ms (270 decisions) those are 95% and 3%. A tighter target leaves less room for the model's error. That is the case for picking with a margin, or with `lamport size --confidence`.
 
 What this shows is a choice among configurations someone actually ran, on GPUs, for decode at fixed concurrency. It doesn't show a measured speedup of a Lamport plan over an engine's default. That is what `lamport bench ab` measures on your hardware.
 

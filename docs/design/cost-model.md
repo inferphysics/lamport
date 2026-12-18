@@ -219,7 +219,7 @@ Every bound is stated at a defined state and recorded in the plan IR's provenanc
 - **Paired error:** the error of the *ratio* between two plans on the same machine, measured on validation pairs.
   - Ties (P17) and the headroom verdict use the paired error, which is smaller than the absolute error because bias is shared.
   - The band is 10%. Measured on GPUs: 1,255 pairs of tensor-parallel sizes from published InferenceMAX runs, each predicted by a public calibration that never saw its run ([public calibration](public-calibration.md#ranking-and-choices)). Predicted gaps of 10% or less are ordered correctly 67% of the time (58 pairs); gaps above 10%, 98.7% (1,197 pairs). Memory-centric chips are not yet measured.
-- Ranking ≥ 95% correct for pairs with a predicted gap > 20%: measured 99.2% on the same GPU pairs (1,099 pairs).
+- Ranking ≥ 95% correct for pairs with a predicted gap > 20%: measured 98.8% on the same GPU pairs (1,086 pairs).
 
 ## 13. Properties tested
 - At a **fixed placement**: time is non-decreasing in B, c and slow-tier bytes, and non-increasing in bandwidth. Re-placement may legitimately break monotonicity.

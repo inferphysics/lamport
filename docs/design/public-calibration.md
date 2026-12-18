@@ -100,8 +100,8 @@ For instance a 2880 × 2880 expert projection at TP 8 gives a 2880 × 360 local 
 | 8× H100 SXM | 85 | 42% (−42%) | 4% | 5% | **9%** (19%) | 93% |
 | 8× H200 | 108 | 47% (−47%) | 6% | 7% | **8%** (23%) | 88% |
 | 8× B200 | 174 | 45% (−45%) | 11% | 11% | 33% (77%) | 7% |
-| 8× MI300X | 112 | 56% (−56%) | 14% | 15% | 20% (41%) | 50% |
-| 8× MI325X | 104 | 60% (−60%) | 17% | 29% | 32% (59%) | 34% |
+| 8× MI300X | 112 | 55% (−55%) | 13% | 14% | 17% (35%) | 54% |
+| 8× MI325X | 104 | 59% (−59%) | 18% | 28% | 27% (55%) | 40% |
 | 8× MI355X | 151 | 54% (−54%) | 11% | 12% | 37% (89%) | 7% |
 
 - **Held-out run:** each of the 5 benchmark runs per machine is predicted by a fit to the other runs.
@@ -113,7 +113,7 @@ For instance a 2880 × 2880 expert projection at TP 8 gives a 2880 × 360 local 
 |---|---|---|---|---|
 | H100 | NVIDIA NIM page (engine not stated; includes Llama-3.1-8B, absent from the fit) | 236 | **10%** (bias −6%) | 36% (−36%) |
 | H200 | NVIDIA NIM page | 81 | **17%** (bias +5%) | 36% (−36%) |
-| MI300X | AMD ROCm blog (vLLM 0.6.7, static batches, Llama-3.1-70B and 405B) | 32 | **5%** (bias −3%) | 55% (−55%) |
+| MI300X | AMD ROCm blog (vLLM 0.6.7, static batches, Llama-3.1-70B and 405B) | 32 | **5%** (bias −4%) | 55% (−55%) |
 
 **Fitted values (vLLM):**
 
@@ -122,8 +122,8 @@ For instance a 2880 × 2880 expert projection at TP 8 gives a 2880 × 360 local 
 | H100 | 82% [70, 95] | 25 µs [18, 35] | 1.2 ms [0.8, 1.9] |
 | H200 | 71% [60, 83] | 12 µs [7, 20] | 2.3 ms [1.9, 3.0] |
 | B200 | 68% [55, 84] | 25 µs [20, 30] | 0.4 ms [0.1, 2.3] |
-| MI300X | 48% [36, 66] | 7 µs [1, 45] | 3.9 ms [3.0, 5.0] |
-| MI325X | 62% [44, 87] | 1.4 µs [0, 66] | 6.8 ms [3.5, 13] |
+| MI300X | 49% [37, 65] | 8 µs [2, 40] | 3.7 ms [2.8, 4.9] |
+| MI325X | 61% [45, 84] | 1.6 µs [0, 81] | 6.6 ms [3.4, 13] |
 | MI355X | 53% [43, 66] | 29 µs [22, 38] | 1.0 ms [0.2, 4.6] |
 
 **How to read them.** They are *effective* values for the model as it stands, not hardware measurements. Two corroborate earlier estimates:
@@ -172,12 +172,12 @@ Median absolute TTFT error, concurrency ≤ 16. Each held-out column shows the f
 | 8× H100 | 54 | 67% | 27% (22%) | 62% (19%) | 0.42 [0.23, 0.76] | 31 ms | no |
 | 8× H200 | 68 | 63% | 40% (28%) | 87% (26%) | 0.36 [0.14, 0.89] | 39 ms | no |
 | 8× B200 | 104 | 77% | 18% (33%) | 26% (44%) | 0.29 [0.23, 0.36] | 29 ms | yes |
-| 8× MI300X | 70 | 76% | 18% (38%) | 24% (46%) | 0.20 [0.15, 0.28] | 37 ms | yes |
-| 8× MI325X | 64 | 71% | 16% (37%) | 46% (44%) | 0.19 [0.11, 0.33] | 31 ms | no |
+| 8× MI300X | 70 | 75% | 16% (37%) | 22% (46%) | 0.20 [0.15, 0.27] | 36 ms | yes |
+| 8× MI325X | 64 | 71% | 12% (37%) | 36% (43%) | 0.19 [0.11, 0.32] | 28 ms | yes |
 | 8× MI355X | 94 | 78% | 43% (40%) | 51% (53%) | 0.16 [0.12, 0.22] | 30 ms | no |
 
 **What it shows:**
-- On MI300X, vLLM prefill reaches about a fifth of peak, far below the 0.75 Lamport assumes. Calibrating it halves the TTFT error. B200 reaches under a third.
+- On MI300X and MI325X, vLLM prefill reaches about a fifth of peak, far below the 0.75 Lamport assumes. Calibrating it more than halves the held-out-run TTFT error. B200 reaches under a third.
 - On MI355X, since block-scaled formats run at their native FP4/FP8 peak (#64), the fitted prefill efficiency (0.16) no longer beats the default on held-out runs (43% against 40%), so it isn't shipped. MI355X TTFT is the weakest prediction here: 40–53% off.
 - On H100 and H200, Llama and gpt-oss call for opposite corrections. A fitted value transfers worse to the other model than the default does, so the default stays.
 
@@ -204,13 +204,13 @@ Median absolute error (median signed error):
 | 8× H100 | 20 | **5%** (+5%) | 67% (+67%) | 44% (−44%) | 20% (−8%) | 5% (−5%) |
 | 8× H200 | 27 | **11%** (+11%) | 83% (+83%) | 43% (−43%) | 25% (−15%) | 9% (−9%) |
 | 8× B200 | 46 | **15%** (−11%) | 63% (+63%) | 41% (−41%) | 14% (−3%) | 18% (+14%) |
-| 8× MI300X | 29 | **11%** (−4%) | 124% (+124%) | 40% (−27%) | 19% (−9%) | 12% (+3%) |
-| 8× MI325X | 26 | **23%** (+23%) | 112% (+112%) | 54% (−54%) | 42% (−42%) | 18% (−18%) |
+| 8× MI300X | 29 | **13%** (−4%) | 115% (+115%) | 39% (−26%) | 18% (−7%) | 11% (+4%) |
+| 8× MI325X | 26 | **13%** (−6%) | 112% (+112%) | 36% (−16%) | 15% (+11%) | 11% (+6%) |
 | 8× MI355X | 38 | **10%** (+2%) | 87% (+87%) | 44% (−44%) | 12% (−10%) | 10% (−0%) |
 
 **What it shows:**
-- **Capacity is right to within 5–23%** with the public calibrations. Uncalibrated, the simulator over-predicts throughput by 1.6–2.2×.
-- **TTFT under load is under-predicted.** Even with the per-request serving overhead added, it's 12–42% off, low on all six machines. Synchronised arrivals in these closed-loop runs, and scheduler effects the simulator doesn't model, are the likely causes.
+- **Capacity is right to within 5–15%** with the public calibrations. Uncalibrated, the simulator over-predicts throughput by 1.6–2.2×.
+- **TTFT under load is under-predicted.** Even with the per-request serving overhead added, it's 12–25% off, low on five of the six machines (MI325X is 15% off, high). Synchronised arrivals in these closed-loop runs, and scheduler effects the simulator doesn't model, are the likely causes.
 - **So a TTFT-bound `lamport pd` answer is optimistic.** Plan it with a margin, or validate with `lamport bench`.
 
 Six runs were skipped because their batch doesn't fit Lamport's KV reserve at that concurrency; the engine queues requests instead.

@@ -116,7 +116,7 @@ def test_gb200_nvl72_networking_and_boot_storage_specs() -> None:
     assert nodes["bluefield3_inband_nic"]["devices"] == [0, 1, 2, 3]
     assert nodes["bluefield3_inband_nic"]["bytes_per_s"] == pytest.approx(25e9)
     assert nodes["user_nfs_uplink"]["devices"] == "all"
-    assert nodes["user_nfs_uplink"]["bytes_per_s"] == pytest.approx(12.5e9)
+    assert nodes["user_nfs_uplink"]["bytes_per_s"] == pytest.approx(1.5625e9)
 
 
 @pytest.mark.parametrize("mode", ["engine", "hal"])

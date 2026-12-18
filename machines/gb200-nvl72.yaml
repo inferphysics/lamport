@@ -63,15 +63,11 @@
 #   (b) 2 x 200 GbE RoCEv2 storage-fabric ports (storagenet, left QSFP112 port per BlueField-3:
 #       25 GB/s per port, 50 GB/s per 4-GPU tray) into NVIDIA Spectrum-4 SN5600 switches
 #       carrying 16 x 800 Gbps non-blocking storage-appliance ingestion per 8-rack Scalable Unit
-#       (200 GB/s equal share per rack);
-#   (c) 2 x 200 GbE bonded in-band management Ethernet ports (dgxnet, right QSFP112 port per
-#       BlueField-3: 25 GB/s single active link ceiling per 4-GPU tray, redundant link excluded)
-#       reaching the SU-shared User Storage NFS appliance attached over 100GbE DR1 via SN2201
-#       leaf switches (1.5625 GB/s equal share per rack across an 8-rack Scalable Unit).
+#       (200 GB/s equal share per rack).
 # - Shared nodes: grace_lpddr5x and bluefield3_pcie are shared by the 2 GPUs of a GB200
-#   Superchip (devices: [0, 1]); bluefield3_storage_nic and bluefield3_inband_nic are shared by
-#   the 4 GPUs of a compute tray (devices: [0, 1, 2, 3]); sn5600_storage_fabric and
-#   user_nfs_uplink are shared across all 72 GPUs of the rack (devices: all).
+#   Superchip (devices: [0, 1]); bluefield3_storage_nic is shared by the 4 GPUs of a compute
+#   tray (devices: [0, 1, 2, 3]); sn5600_storage_fabric is shared across all 72 GPUs of the
+#   rack (devices: all).
 # - Streaming roofline: all device paths omit latency_ns (streaming roofline ceilings only),
 #   matching tpu-v6e-8.yaml and groqrack-64.yaml. None of the added scratch/fabric entries
 #   alter HBM3e or Grace LPDDR5X decode predictions.
@@ -137,14 +133,6 @@ device:
       via: [bluefield3_pcie, bluefield3_storage_nic, sn5600_storage_fabric]
       source:
         ref: "BlueField-3 DPU RoCEv2 storage-fabric port (left QSFP112 port, 'storagenet'): 200 Gb/s / 8 = 25 GB/s per direction per Superchip DPU (NVIDIA DGX GB200 Specifications https://www.nvidia.com/en-us/data-center/dgx-gb200/, '36x dual-port NVIDIA BlueField-3 VPI with 200 Gb/s NVIDIA InfiniBand and Ethernet'; DGX GB User Guide https://docs.nvidia.com/dgx/dgxgb200-user-guide/networking.html Table 1, 'BlueField-3 left port | QSFP | storagenet (Ethernet)'). Bound downstream by bluefield3_storage_nic (50 GB/s per 4-GPU tray) and sn5600_storage_fabric (200 GB/s per rack). Streaming ceiling only (latency_ns omitted)."
-        confidence: vendor_doc
-    - id: inband_nfs
-      read_bytes_per_s: 25GB/s
-      write_bytes_per_s: 25GB/s
-      duplex: full
-      via: [bluefield3_pcie, bluefield3_inband_nic, user_nfs_uplink]
-      source:
-        ref: "BlueField-3 DPU in-band management / user-NFS Ethernet port (right QSFP112 port, 'dgxnet'): same 200 Gb/s = 25 GB/s per direction DPU port line rate as storage_roce (DGX GB User Guide https://docs.nvidia.com/dgx/dgxgb200-user-guide/networking.html Table 1, 'BlueField-3 right port | QSFP | dgxnet (Ethernet)'; DGX SuperPOD GB200 Reference Architecture dgx-superpod-components.html). Bound downstream by bluefield3_inband_nic (25 GB/s active link per 4-GPU tray) and user_nfs_uplink (1.5625 GB/s equal share per rack across an 8-rack SU). Streaming ceiling only (latency_ns omitted)."
         confidence: vendor_doc
   tiers:
     - name: hbm
@@ -229,18 +217,6 @@ shared_nodes:
     devices: all
     source:
       ref: "DGX SuperPOD GB200 Reference Architecture (https://docs.nvidia.com/dgx-superpod/reference-architecture-scalable-infrastructure-gb200/latest/network-fabrics.html, Storage Network): 'Each scalable unit is designed to carry 16x 800Gbps non-blocking bandwidth to the storage appliances' over NVIDIA Spectrum-4 SN5600 64-port 800 GbE switches. Across an 8-rack Scalable Unit (dgx-superpod-components.html Table 1), 16 x 800 Gb/s / 8 racks / 8 bits/B = 200 GB/s per direction per GB200 NVL72 rack, shared by all 72 GPUs (2.78 GB/s equal share per GPU)."
-      confidence: vendor_doc
-  - id: bluefield3_inband_nic
-    bytes_per_s: 25GB/s
-    devices: [0, 1, 2, 3]
-    source:
-      ref: "DGX SuperPOD GB200 Reference Architecture (https://docs.nvidia.com/dgx-superpod/reference-architecture-scalable-infrastructure-gb200/latest/dgx-superpod-components.html, In-Band Management Network): 'The in-band management network connections for compute and management nodes operate at 200 Gbps and are bonded for resiliency.' Single active 200 Gb/s / 8 = 25 GB/s ceiling per direction shared by the 4 GPUs of one compute tray (6.25 GB/s equal share per GPU; redundant bonded link excluded). Representative tray [0, 1, 2, 3]."
-      confidence: vendor_doc
-  - id: user_nfs_uplink
-    bytes_per_s: 1.5625GB/s
-    devices: all
-    source:
-      ref: "DGX SuperPOD GB200 Reference Architecture (RA-11338-001; https://docs.nvidia.com/dgx-superpod/reference-architecture-scalable-infrastructure-gb200/latest/dgx-superpod-components.html, User Storage, and network-fabrics.html, Storage and In-band Ethernet Fabric Fig. 4.6 & In-Band Management Network underlay): one NFS User Storage appliance connects to the in-band SN2201 leaf switch pair with 100GbE DR1 connectivity (2x100GbE bonded for resiliency; single active 100 Gb/s link taken here, matching bluefield3_inband_nic) and is shared across the single-SU 8-rack Scalable Unit (576 GPUs; multi-SU deployments may share one customer-provided NFS server across more racks). Equal share per GB200 NVL72 rack in a 1-SU deployment: 100 Gb/s / 8 racks / 8 bits/B = 1.5625 GB/s per direction, shared by all 72 GPUs (21.7 MB/s equal share per GPU)."
       confidence: vendor_doc
 capabilities:
   hal_level: 0

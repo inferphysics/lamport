@@ -84,12 +84,19 @@ def test_gb200_nvl72_validates_and_matches_published_totals() -> None:
 
 
 def test_gb200_nvl72_networking_and_boot_storage_specs() -> None:
-    """ConnectX-7 IB, BlueField-3 storage/in-band fabrics, and M.2 boot NVMe match NVIDIA docs."""
+    """ConnectX-7 IB, BlueField-3 storage fabric, and M.2 boot NVMe match NVIDIA docs."""
     data = machine.load(GB200).data
     paths = {p["id"]: p for p in data["device"]["paths"]}
     tiers = {t["name"]: t for t in data["device"]["tiers"]}
     nodes = {n["id"]: n for n in data["shared_nodes"]}
 
+    assert set(paths) == {"hbm", "nvlink_c2c", "pcie_storage", "cx7_ib", "storage_roce"}
+    assert set(nodes) == {
+        "grace_lpddr5x",
+        "bluefield3_pcie",
+        "bluefield3_storage_nic",
+        "sn5600_storage_fabric",
+    }
     assert tiers["nvme_boot"]["capacity_bytes"] == pytest.approx(480e9)
     assert tiers["nvme_boot"]["read_bytes_per_s"] == pytest.approx(
         32e9 * 4 * 128 / 130 / 8, rel=1e-12
@@ -103,20 +110,10 @@ def test_gb200_nvl72_networking_and_boot_storage_specs() -> None:
         "bluefield3_storage_nic",
         "sn5600_storage_fabric",
     ]
-    assert paths["inband_nfs"]["read_bytes_per_s"] == pytest.approx(25e9)
-    assert paths["inband_nfs"]["via"] == [
-        "bluefield3_pcie",
-        "bluefield3_inband_nic",
-        "user_nfs_uplink",
-    ]
     assert nodes["bluefield3_storage_nic"]["devices"] == [0, 1, 2, 3]
     assert nodes["bluefield3_storage_nic"]["bytes_per_s"] == pytest.approx(50e9)
     assert nodes["sn5600_storage_fabric"]["devices"] == "all"
     assert nodes["sn5600_storage_fabric"]["bytes_per_s"] == pytest.approx(200e9)
-    assert nodes["bluefield3_inband_nic"]["devices"] == [0, 1, 2, 3]
-    assert nodes["bluefield3_inband_nic"]["bytes_per_s"] == pytest.approx(25e9)
-    assert nodes["user_nfs_uplink"]["devices"] == "all"
-    assert nodes["user_nfs_uplink"]["bytes_per_s"] == pytest.approx(1.5625e9)
 
 
 @pytest.mark.parametrize("mode", ["engine", "hal"])

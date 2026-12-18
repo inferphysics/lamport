@@ -34,6 +34,16 @@ fn fmt_bytes(f: NumFormat) -> f64 {
     f.bits() / 8.0
 }
 
+/// Accumulate `x` `n` times in left-to-right order, matching `Iterator::sum` on repeated values.
+#[inline]
+fn sum_repeated(x: f64, n: usize) -> f64 {
+    let mut acc = 0.0;
+    for _ in 0..n {
+        acc += x;
+    }
+    acc
+}
+
 /// Inline insertion-ordered index accumulator (preserves insertion order for tie labels,
 /// zero heap allocation for machines with <= 16 tiers/paths/nodes).
 struct IndexedAccum {
@@ -457,7 +467,7 @@ impl<'a> CostModel<'a> {
         let st = layer.state_bytes(fmt_bytes(plan.states_format()));
         let (mut busiest, max_n) = if let Some((c0, r0)) = load.uniform {
             let n = r0 as f64;
-            (n * layer.eff(c0) * kv_tok + n * st, n)
+            (sum_repeated(layer.eff(c0), r0) * kv_tok + n * st, n)
         } else {
             let b = load
                 .ranks
@@ -497,8 +507,8 @@ impl<'a> CostModel<'a> {
         let (main, index, req_base) = if let Some((c0, r0)) = load.uniform {
             let n = r0 as f64;
             (
-                n * layer.eff_read(c0) + layer.eff_read(pre),
-                n * c0 + pre,
+                sum_repeated(layer.eff_read(c0), r0) + layer.eff_read(pre),
+                sum_repeated(c0, r0) + pre,
                 n,
             )
         } else {
@@ -783,7 +793,8 @@ impl<'a> CostModel<'a> {
                 return Ok(experts::busiest_contiguous(moe.experts as usize, ep, p));
             }
             let max_per_dev = (moe.experts as usize).div_ceil(ep);
-            return Ok(max_per_dev as f64 * (f64::from(moe.top_k) / f64::from(moe.experts)));
+            let p = f64::from(moe.top_k) / f64::from(moe.experts);
+            return Ok(sum_repeated(p, max_per_dev));
         }
         let owned;
         let p: &[f64] = if let Some(s) = pop {
@@ -886,8 +897,7 @@ impl<'a> CostModel<'a> {
             0
         };
         let (eff_sum, ctx_sum) = if let Some((c0, r0)) = load.uniform {
-            let n = r0 as f64;
-            (n * layer.eff_read(c0), n * c0)
+            (sum_repeated(layer.eff_read(c0), r0), sum_repeated(c0, r0))
         } else {
             let ctx = &load.ranks[load.slow_idx];
             (
@@ -993,18 +1003,18 @@ impl<'a> CostModel<'a> {
         ))
     }
 
-    fn layer_weight_bytes_idx(
+    fn for_each_layer_weight_add(
         &self,
         layer: &Layer,
         plan: &Plan,
         lp: Option<&BTreeMap<String, Fractions>>,
-        used: &mut [f64],
+        mut add: impl FnMut(usize, f64),
     ) {
         let wb = fmt_bytes(plan.weight_format);
         let lora = Self::lora_stored_bytes(layer, plan);
         if lora > 0.0 {
             for (tier, f) in self.fractions_with_lp(plan, "attn_qkv", lp) {
-                used[self.mv.tier_idx(tier).expect("validated tier")] += lora * f;
+                add(self.mv.tier_idx(tier).expect("validated tier"), lora * f);
             }
         }
         for t in &layer.tensors {
@@ -1012,7 +1022,7 @@ impl<'a> CostModel<'a> {
                 #[allow(clippy::cast_precision_loss)]
                 let b = (t.params * t.count) as f64 * layer.shard_factor(t, plan.tp) * wb;
                 for (tier, f) in self.fractions_with_lp(plan, class_name(t.class), lp) {
-                    used[self.mv.tier_idx(tier).expect("validated tier")] += b * f;
+                    add(self.mv.tier_idx(tier).expect("validated tier"), b * f);
                 }
                 continue;
             }
@@ -1030,17 +1040,47 @@ impl<'a> CostModel<'a> {
                 None => {
                     let n = f64::from(Self::expert_slots(moe, plan));
                     for (tier, f) in self.fractions_with_lp(plan, "expert", lp) {
-                        used[self.mv.tier_idx(tier).expect("validated tier")] += n * per * f;
+                        add(self.mv.tier_idx(tier).expect("validated tier"), n * per * f);
                     }
                 }
                 Some(tiers) => {
                     let n0 = (moe.experts as usize).div_ceil(ep as usize);
                     for tier in &tiers[..n0] {
-                        used[self.mv.tier_idx(tier).expect("validated tier")] += per;
+                        add(self.mv.tier_idx(tier).expect("validated tier"), per);
                     }
                 }
             }
         }
+    }
+
+    fn layer_weight_bytes_idx(
+        &self,
+        layer: &Layer,
+        plan: &Plan,
+        lp: Option<&BTreeMap<String, Fractions>>,
+        used: &mut [f64],
+    ) {
+        self.for_each_layer_weight_add(layer, plan, lp, |ti, b| used[ti] += b);
+    }
+
+    /// Ordered `(tier_idx, bytes)` capacity additions for one layer (weights, then KV),
+    /// matching the exact accumulation order of per-layer capacity summation.
+    fn layer_capacity_adds(
+        &self,
+        layer: &Layer,
+        plan: &Plan,
+        lp: Option<&BTreeMap<String, Fractions>>,
+        load: &StepLoad,
+        state: &State,
+    ) -> Vec<(usize, f64)> {
+        let mut adds = Vec::with_capacity(layer.tensors.len() + 2);
+        self.for_each_layer_weight_add(layer, plan, lp, |ti, b| adds.push((ti, b)));
+        let kv = f64::from(plan.groups_in_flight)
+            * Self::stored_bytes_with_load(layer, load, state, plan);
+        for (tier, f) in self.fractions_with_lp(plan, "kv", lp) {
+            adds.push((self.mv.tier_idx(tier).expect("validated tier"), kv * f));
+        }
+        adds
     }
 
     /// Weight bytes one device holds per tier, for each pipeline stage (heads included on the
@@ -1489,25 +1529,19 @@ impl<'a> CostModel<'a> {
                     pos
                 } else {
                     let (c, not_ok) = self.layer_cost(layer, plan, lp, state, &load, hal)?;
-                    let mut cap = vec![0.0; nt];
-                    self.layer_weight_bytes_idx(layer, plan, lp, &mut cap);
-                    let kv = f64::from(plan.groups_in_flight)
-                        * Self::stored_bytes_with_load(layer, &load, state, plan);
-                    for (tier, f) in self.fractions_with_lp(plan, "kv", lp) {
-                        cap[self.mv.tier_idx(tier).expect("validated tier")] += kv * f;
-                    }
-                    cache.push((tid, lp, c, not_ok, cap));
+                    let cap_adds = self.layer_capacity_adds(layer, plan, lp, &load, state);
+                    cache.push((tid, lp, c, not_ok, cap_adds));
                     cache.len() - 1
                 };
-                let (_, _, c, not_ok, cap) = &cache[entry_idx];
+                let (_, _, c, not_ok, cap_adds) = &cache[entry_idx];
                 costs.push(LayerCost {
                     index: layer.index,
                     ..c.clone()
                 });
                 engine_ok &= !*not_ok;
                 total += c.t_layer;
-                for (u, &b) in stage_cap.iter_mut().zip(cap) {
-                    *u += b;
+                for &(ti, delta) in cap_adds {
+                    stage_cap[ti] += delta;
                 }
             }
             idx += n as usize;
@@ -1648,13 +1682,13 @@ pub struct LayerTerms {
 /// Bytes per tier, by name.
 pub type TierMap = BTreeMap<String, f64>;
 
-/// Cached per-layer cost and per-tier capacity footprint for a unique `(type_id, lp)`.
+/// Cached per-layer cost and ordered per-tier capacity increments for a unique `(type_id, lp)`.
 type CachedLayerEntry<'p> = (
     usize,
     Option<&'p BTreeMap<String, Fractions>>,
     LayerCost,
     bool,
-    Vec<f64>,
+    Vec<(usize, f64)>,
 );
 
 /// Best of ring and one-shot all-reduce (§6).
@@ -1673,4 +1707,209 @@ const TIE_REL: f64 = 1e-12;
 /// it is longer by more than [`TIE_REL`]; on a tie the first one found (paths, then nodes) stays.
 fn outranks(t: f64, best: f64) -> bool {
     t > best * (1.0 + TIE_REL)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::cost::inventory::{LoraDims, Tensor};
+    use crate::machine::Machine;
+    use crate::model::ModelSpec;
+
+    fn repo_root() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("workspace root")
+            .to_path_buf()
+    }
+
+    #[test]
+    fn busiest_load_and_uniform_step_load_sum_in_main_order() {
+        let root = repo_root();
+        let spec = ModelSpec::from_hf_config_path(root.join("models/kimi-k2/config.json"))
+            .expect("kimi-k2");
+        let inv = Inventory::from_spec(&spec);
+        let machine = Machine::load(root.join("machines/h100x8-nvlink.yaml"))
+            .expect("h100x8")
+            .machine;
+        let cm = CostModel::new(&inv, &machine, Calib::default());
+
+        // Pin item 1: Kimi K2 at EP=8 has 384 experts, top_k=8 -> 48 experts/device.
+        // Summing (8/384) 48 times gives 1.0000000000000007, whereas 48.0 * (8.0 / 384.0) is 1.0.
+        let plan = Plan {
+            tp: 8,
+            dp: 1,
+            pp: 1,
+            expert_parallel: true,
+            weight_format: NumFormat::Fp8,
+            kv_format: NumFormat::Bf16,
+            ..Plan::default()
+        };
+        let state_uniform = State {
+            contexts: vec![4096.0; 256],
+            ..State::default()
+        };
+        let moe_idx = inv
+            .layers
+            .iter()
+            .position(|l| l.moe.is_some())
+            .expect("kimi-k2 has MoE layers");
+        let moe_layer = &inv.layers[moe_idx];
+
+        let busiest = CostModel::busiest_load(moe_layer, &plan, &state_uniform).expect("busiest");
+        let expected_sum: f64 = std::iter::repeat_n(8.0_f64 / 384.0_f64, 48).sum();
+        let naive_mul: f64 = 48.0_f64 * (8.0_f64 / 384.0_f64);
+        assert_ne!(
+            expected_sum.to_bits(),
+            naive_mul.to_bits(),
+            "sanity: repeated sum must differ from n * x on Kimi K2 EP=8"
+        );
+        assert_eq!(busiest.to_bits(), expected_sum.to_bits());
+        assert_eq!(busiest, 1.000_000_000_000_000_7_f64);
+
+        // Full step with uniform popularity (None) must match explicit uniform popularity bit-for-bit.
+        let state_explicit = State {
+            expert_popularity: Some(vec![8.0_f64 / 384.0_f64; 384]),
+            ..state_uniform.clone()
+        };
+        let step_u = cm.step(&plan, &state_uniform, true).expect("step uniform");
+        let step_e = cm
+            .step(&plan, &state_explicit, true)
+            .expect("step explicit");
+        assert_eq!(step_u.tpot.to_bits(), step_e.tpot.to_bits());
+        assert_eq!(
+            step_u.layers[moe_idx].t_comp.to_bits(),
+            step_e.layers[moe_idx].t_comp.to_bits()
+        );
+
+        // Also pin the uniform StepLoad paths (stored_bytes, kv_read_bytes, compute_time)
+        // on a fractional context value where repeated summation differs from `n * x`.
+        let c = 1000.0_f64 + 1.0_f64 / 3.0_f64;
+        let repeat_n = 48usize;
+        let rep_sum: f64 = std::iter::repeat_n(c, repeat_n).sum();
+        #[allow(clippy::cast_precision_loss)]
+        let mul_sum = repeat_n as f64 * c;
+        assert_ne!(
+            rep_sum.to_bits(),
+            mul_sum.to_bits(),
+            "sanity: repeated context sum must differ from n * c"
+        );
+        let frac_state = State {
+            contexts: vec![c; repeat_n],
+            ..State::default()
+        };
+        let uniform_load = StepLoad::new(&frac_state, &plan);
+        assert!(uniform_load.uniform.is_some());
+        let explicit_load = StepLoad {
+            uniform: None,
+            ranks: vec![vec![c; repeat_n]],
+            slow_idx: 0,
+            tokens: uniform_load.tokens,
+            ep_tokens: uniform_load.ep_tokens,
+            max_tok: uniform_load.max_tok,
+            prefill: uniform_load.prefill,
+        };
+        let stored_u =
+            CostModel::stored_bytes_with_load(moe_layer, &uniform_load, &frac_state, &plan);
+        let stored_e =
+            CostModel::stored_bytes_with_load(moe_layer, &explicit_load, &frac_state, &plan);
+        assert_eq!(stored_u.to_bits(), stored_e.to_bits());
+
+        let kv_u = CostModel::kv_read_bytes_with_load(moe_layer, &uniform_load, &frac_state, &plan);
+        let kv_e =
+            CostModel::kv_read_bytes_with_load(moe_layer, &explicit_load, &frac_state, &plan);
+        assert_eq!(kv_u.to_bits(), kv_e.to_bits());
+
+        let comp_u = cm
+            .compute_time(moe_layer, &plan, &frac_state, &uniform_load)
+            .expect("comp uniform");
+        let comp_e = cm
+            .compute_time(moe_layer, &plan, &frac_state, &explicit_load)
+            .expect("comp explicit");
+        assert_eq!(comp_u.to_bits(), comp_e.to_bits());
+    }
+
+    #[test]
+    fn capacity_used_sums_weights_and_kv_in_main_order() {
+        let root = repo_root();
+        let machine = Machine::load(root.join("machines/h100x8-nvlink.yaml"))
+            .expect("h100x8")
+            .machine;
+        // Build a minimal 2-layer model where each layer contributes one weight tensor `w` and
+        // one KV term `kv` to the same tier such that `((S + w) + kv).to_bits() != (S + (w + kv)).to_bits()`:
+        // With `w = 2^30` (ULP 2^-22) and `kv = 0.75 * 2^-22`:
+        //   S = w + kv rounds up to 2^30 + 2^-22
+        //   grouped: S + (w + kv) = 2^31 + 2^-21
+        //   main:    (S + w) rounds ties-to-even down to 2^31, then + kv stays 2^31.
+        let w_params: u64 = 1 << 29; // 2^30 bytes in bf16
+        let ctx_len = 0.75 * 2.0_f64.powi(-23); // 0.75 * 2^-22 bytes with 1 kv elem in bf16
+        let make_layer = |index: u32| Layer {
+            index,
+            tensors: vec![Tensor {
+                class: TensorClass::Mlp,
+                params: w_params,
+                shard: Shard::Intermediate,
+                count: 1,
+            }],
+            kv_elements_per_token: 1,
+            kv_heads: 1,
+            attn_flops_decode: 0,
+            attn_flops_prefill: 0,
+            moe: None,
+            window: None,
+            chunk: None,
+            topk: None,
+            index_kv: 0,
+            index_flops: 0,
+            ssm_state: 0,
+            conv_state: 0,
+            state_flops: 0,
+            lora: LoraDims::default(),
+        };
+        let inv = Inventory {
+            layers: vec![make_layer(0), make_layer(1)],
+            mtp_layers: Vec::new(),
+            vocab: 1,
+            hidden: 1,
+            tied: true,
+            holds_embedding: false,
+            holds_head: false,
+            vision: None,
+            tp_units: Vec::new(),
+            lora_targets: Vec::new(),
+            model_type: String::new(),
+        };
+        let cm = CostModel::new(&inv, &machine, Calib::default());
+        let plan = Plan {
+            tp: 1,
+            dp: 1,
+            pp: 1,
+            weight_format: NumFormat::Bf16,
+            kv_format: NumFormat::Bf16,
+            ..Plan::default()
+        };
+        let state = State {
+            contexts: vec![ctx_len],
+            ..State::default()
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let w = w_params as f64 * 2.0;
+        let kv = ctx_len * 2.0;
+        let s = w + kv; // after layer 0
+        let main_order = (s + w) + kv;
+        let grouped_order = s + (w + kv);
+        assert_ne!(
+            main_order.to_bits(),
+            grouped_order.to_bits(),
+            "sanity: ((S + w) + kv) must differ from S + (w + kv)"
+        );
+
+        let res = cm.step(&plan, &state, true).expect("step");
+        let tier = cm.mv.first_tier();
+        assert_eq!(res.capacity_used[tier].to_bits(), main_order.to_bits());
+        assert_ne!(res.capacity_used[tier].to_bits(), grouped_order.to_bits());
+    }
 }

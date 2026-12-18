@@ -1,19 +1,19 @@
-# Sourced 7 nm-class monolithic 3D-DRAM + organic FC-BGA silicon cost model for Challenge 8
-# (`lamport size --prices silicon/n7-3ddram-fcbga.yaml`).
-# Matches the 7 nm process node of the ATLAS 3D-DRAM accelerator test chip (arXiv:2604.08044,
-# Sec. 3.4) and Google TPUv4i (Jouppi et al., ISCA 2021, 7 nm native BF16 inference ASIC), and uses
-# organic FC-BGA packaging rather than a 2.5D CoWoS silicon interposer because a monolithic
-# 3D-stacked DRAM chip has no off-chip HBM stacks and 3D hybrid-bonding cost is already accounted
-# for inside `memory.stacked_dram` (matching AccelStack ICCAD 2025 monolithic OS packaging).
+# Sourced 7 nm-class matched 6-layer wafer-on-wafer 3D-DRAM + organic FC-BGA silicon cost model
+# for Challenge 8 (`lamport size --prices silicon/n7-3ddram-fcbga.yaml`).
+# Scoped to the 8-device single-card TP8 design below (26 ATLAS channels x 6 DRAM layers =
+# 12.1875 GB, 1.625 TB/s, 16 MB SRAM, 116 TFLOPS BF16, 81.27 mm2 matched logic/DRAM footprint).
+# Reprice `area.fixed`, `memory.stacked_dram`, and `power.static_w` if resized.
+#
 # Preserves all 26 parameters of `silicon/illustrative-n3.yaml` and the BF16 compute basis
-# (`format: bf16`).
+# (`format: bf16`), sized with `--compute bf16` so every FLOP runs strictly at `peak.bf16`
+# (never borrowing uncharged FP8 throughput, matching TPUv4i's 1x bf16/8b MXU rate).
 #
 # Only 1 of 26 figures remains `assumed` (honestly labelled with its derivation in `ref`):
-#   1. `memory.stacked_dram`: AccelStack ICCAD 2025 recurring manufacturing cost midpoint ($14.53/GB;
-#      kept `assumed` without `range:` per maintainer review on #162 because no public 3D-DRAM price
-#      sheet exists).
+#   1. `memory.stacked_dram`: AccelStack ICCAD 2025 Eqs. 7 & 13 matched wafer-on-wafer recurring
+#      manufacturing cost ($5.39/GB; kept `assumed` without `range:` per maintainer review on #162
+#      because no public 3D-DRAM price sheet exists).
 schema: silicon-v1
-description: "Sourced 7 nm-class 3D-DRAM + organic FC-BGA accelerator cost model (1 of 26 figures assumed; BF16 compute basis)"
+description: "Sourced 7 nm 6-layer matched WoW 3D-DRAM + organic FC-BGA cost model (1 of 26 assumed; BF16 compute basis)"
 currency: USD
 wafer:
   price:
@@ -24,17 +24,17 @@ wafer:
   edge_exclusion_mm: 3
   defect_density_per_cm2:
     value: 0.09
-    source: {ref: "TSMC N7 defect density D0 = 0.09 per cm2 reported by TSMC (WikiChip Fuse, https://fuse.wikichip.org/news/2879/; AnandTech 16028, 2020; also cited for TSMC N7 in arXiv:2310.09568)", confidence: estimate}
+    source: {ref: "Feng & Ma, Chiplet Actuary, DAC 2022 Fig. 2 (https://arxiv.org/pdf/2203.12268#page=2) and TSMC N7 defect density D0 = 0.09 per cm2 (WikiChip Fuse, https://fuse.wikichip.org/news/2879/)", confidence: paper}
   yield_alpha:
     value: 10
     source: {ref: "Feng & Ma, Chiplet Actuary, DAC 2022 (arXiv:2203.12268v4 Sec. 2.2 Fig. 2 & parameter.ini, https://arxiv.org/abs/2203.12268): negative-binomial clustering parameter c = 10 for 3nm/5nm/7nm CMOS logic wafers", confidence: paper}
   reticle_mm2:
     value: 858
-    source: {ref: "Standard 26 mm x 33 mm scanner field = 858 mm2 (ASML Twinscan specification)", confidence: vendor_doc}
+    source: {ref: "Standard 26 mm x 33 mm scanner field = 858 mm2 (ASML Twinscan NXE:3600D, https://www.asml.com/en/products/euv-lithography-systems/twinscan-nxe-3600d)", confidence: vendor_doc}
 area:
   fixed:
-    mm2: 73.12
-    source: {ref: "Li et al., ATLAS 7 nm 3D-DRAM LLM accelerator model (arXiv:2604.08044v1, Apr 2026, Sec. 3.4 & Table 3 p. 7, https://arxiv.org/abs/2604.08044): 800 mm2 7 nm logic die minus 16 x 45.43 mm2 cores (726.88 mm2) = 73.12 mm2 residual die area", confidence: paper}
+    mm2: 18.28
+    source: {ref: "Scaled from Li et al., ATLAS 7 nm 3D-DRAM accelerator (arXiv:2604.08044v1, Apr 2026, Table 3 p. 7, https://arxiv.org/abs/2604.08044): 800 mm2 logic die minus 16 x 45.43 mm2 cores = 73.12 mm2 residual, or 73.12 / 16 = 4.57 mm2 per cluster (crediting @a88132100 #215 for per-cluster scaling of the ATLAS residual). Allocated across 4 clusters (ceil(26 / 8) clusters covering 26 channels): 4 x 4.57 = 18.28 mm2 (2.46x more conservative than area-proportional 9.14% x 81.27 = 7.43 mm2 and 2x more conservative than 2-core scaling 9.14 mm2)", confidence: estimate}
   sram:
     mm2: 0.274
     per: 1MB
@@ -43,7 +43,7 @@ area:
     format: bf16
     mm2: 318.84
     per: 1e15
-    source: {ref: "Jouppi et al. (Google), Ten Lessons From Three Generations Shaped Google's TPUv4i, ISCA 2021 (doi:10.1109/ISCA52012.2021.00010, open PDF https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf; credited to @Miniswarm #178 for introducing this 7 nm native-BF16 source): Table 1 p. 2 ('Chip Technology: 7 nm', 'Die Size (mm2): < 400', 'Peak TFLOPS / Chip: 138 (bf16/8b int)') and Sec. 7.A / Table 7 p. 12 ('Despite 4 MXUs per core in TPUv4i, the MXUs occupy only 11% of the die (Figure 6)'): 0.11 x 400 mm2 / 0.138 PFLOPS = 318.84 mm2/PFLOPS at the 400 mm2 die-size ceiling (conservative direction; MXU systolic arrays only, excluding VPU/sequencer)", confidence: paper}
+    source: {ref: "Jouppi et al. (Google), Ten Lessons From Three Generations Shaped Google's TPUv4i, ISCA 2021 (doi:10.1109/ISCA52012.2021.00010, open PDF https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf; credited to @Miniswarm #178 for introducing this 7 nm native-BF16 source): Table 1 p. 2 ('Chip Technology: 7 nm', 'Die Size (mm2): < 400', 'Peak TFLOPS / Chip: 138 (bf16/8b int)') and Sec. 7.A / Table 7 p. 12 ('MXUs occupy only 11% of the die'): 0.11 x 400 mm2 / 0.138 PFLOPS = 318.84 mm2/PFLOPS at the 400 mm2 die-size ceiling (conservative direction; MXU systolic arrays only, excluding VPU/sequencer)", confidence: paper}
   memory_interface:
     hbm:
       mm2: 10
@@ -72,20 +72,20 @@ memory:
     per: 1GB
     source: {ref: "LPDDR5X USD 7.8-21 per GB (press, 2026, during a price spike); midpoint of the reported range", confidence: estimate}
   stacked_dram:
-    price: 14.53
+    price: 5.39
     per: 1GB
-    source: {ref: "Derived from Bai, Fan, Zhu, Zhang & Xie, AccelStack: A Cost-Driven Analysis of 3D-Stacked LLM Accelerators, IEEE/ACM ICCAD 2025 (doi:10.1109/ICCAD66269.2025.11240867, open PDF https://baichen318.github.io/misc/c20-paper.pdf, artifact https://github.com/baichen318/accel-stack, Sec. III-D Eqs. 12-13, Sec. IV-A1, Fig. 11, main.py & parameter.ini): recurring manufacturing cost (DRAM dies RE + 3D hybrid bonding RE, excluding commercial margin) for a 64 GB 4-die hybrid-bonded 3D-DRAM stack across its four HVM configurations spans $9.63/GB (4-chiplet WoW: $472.24 DRAM + $144.19 3D HB), $11.57/GB (4-chiplet DoW: $472.24 + $268.01), $16.50/GB (monolithic WoW, matching Fig. 11's 40.58% DRAM + 12.39% 3D HB of $1,993.52), and $19.43/GB (monolithic DoW: $809.01 + $434.81); midpoint ($9.63 + $19.43)/2 = $14.53/GB, kept assumed without range because no public 3D-DRAM price sheet exists", confidence: assumed}
+    source: {ref: "Design-specific recurring manufacturing proxy for this 6-layer matched WoW stack (no public sales quote; kept assumed without range per #162; matched-wafer incremental formulation credited to @a88132100 #215). Bai et al., AccelStack, IEEE/ACM ICCAD 2025 Eqs. 7 & 13 (https://baichen318.github.io/misc/c20-paper.pdf#page=6) & pinned artifact parameter.ini / cost_model/chip_3d.py (https://github.com/baichen318/accel-stack/tree/77f0b31c3ad843460f0c2ec1019294529057ba33), paired with ATLAS Table 3 per-die 3D-DRAM density (800 mm2 x 4 dies = 80 GB and 256 channels = 16 TB/s, i.e. 0.025 GB/mm2 per layer and 0.32 ch/mm2). For 26 vertical channels across 6 matched DRAM layers on an 81.274 mm2 logic die (>= 81.25 mm2 DRAM and vertical I/O footprint): 12.1875 GB capacity and 1.625 TB/s bandwidth; 300 mm matched wafer (5 mm edge loss, 0.2 mm scribe) yields N = 707 sites; Y_logic = (1 + 0.09 x 81.27444 / 1000)^-10 = 0.929712; Y_dram = 0.975 x (1 + 0.058 x 81.27444 / 1000)^-10 = 0.930209; Eq. 13 (one systematic DRAM yield factor, 6 x WoW bonding at 0.95^6 = 0.735092) gives stack RE = (9500 + 6 x 3275.23 + 6 x 1000) / (707 x 0.929712 x 0.930209 x 0.95^6) = $78.2083. Including 0.99 organic attach yield and subtracting only the bare logic die already charged by Lamport ($13.3951): (78.2083 / 0.99 - 13.3951) / 12.1875 = $5.3828/GB, rounded up to $5.39/GB (includes scrapped logic; excludes NRE, separate test, and margin). Verified in tests/python/test_silicon_n7_3ddram_fcbga.py.", confidence: assumed}
 packaging:
   per_device:
     price: 8
     source: {ref: "Silicon Analysts Semiconductor Cost Guide (https://siliconanalysts.com/guide/semiconductor-costs, Nov 2026, Packaging Costs table): standard FC-BGA (flip-chip) baseline $8 per unit (no 2.5D CoWoS silicon interposer is needed when DRAM is vertically 3D hybrid-bonded onto the logic die with no off-chip HBM, matching AccelStack ICCAD 2025 monolithic organic-substrate packaging where 3D hybrid bonding is already included in memory.stacked_dram)", confidence: estimate}
   per_mm2:
     price: 0.0306
-    source: {ref: "Silicon Analysts packaging cost linear fit between the $8 FC-BGA baseline (https://siliconanalysts.com/guide/semiconductor-costs) and monolithic ~800 mm2 FC-BGA packaging/assembly $15-$50 (midpoint $32.50, https://siliconanalysts.com/analysis/cowos-packaging-cost-chiplet-vs-monolithic-2026, Monolithic ~800 mm2 cost table): ($32.50 - $8.00) / 800 mm2 = $0.030625/mm2 (rounded to $0.0306/mm2); reproduces $32.48 at 800 mm2 without double-counting the monolithic total (cf. AccelStack ICCAD 2025 Fig. 11 organic substrate RE cost 1.79% x $1,993.52 = $35.68 at 805 mm2) and stays conservatively above Meta MTIA v2 standard BGA ($5-$15 at 421 mm2, giving $20.88)", confidence: estimate}
+    source: {ref: "Silicon Analysts packaging cost linear fit between the $8 FC-BGA baseline (https://siliconanalysts.com/guide/semiconductor-costs) and monolithic ~800 mm2 FC-BGA packaging/assembly $15-$50 (midpoint $32.50, https://siliconanalysts.com/analysis/cowos-packaging-cost-chiplet-vs-monolithic-2026, Monolithic ~800 mm2 cost table): ($32.50 - $8.00) / 800 mm2 = $0.030625/mm2 (rounded to $0.0306/mm2); reproduces $32.48 at 800 mm2 without double-counting the monolithic total (cf. AccelStack ICCAD 2025 Fig. 11 organic substrate RE cost 1.79% x $1,993.52 = $35.68 at 805 mm2) and gives $10.49 at this design's 81.27 mm2 die", confidence: estimate}
 power:
   static_w:
-    value: 40.88
-    source: {ref: "Scaled from Jouppi et al. (Google), Ten Lessons From Three Generations Shaped Google's TPUv4i, ISCA 2021 (doi:10.1109/ISCA52012.2021.00010, open PDF https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf, Table 1 p. 2: 'Chip Technology: 7 nm', 'Idle Power (Watts) Chip: 55', 'Die Size (mm2): < 400'): 7 nm chip idle power density = 55 W / 400 mm2 = 0.1375 W/mm2 (lower bound, since TPUv4i's die is < 400 mm2, so its actual density is at least 0.1375 W/mm2); scaled to this design's 297.314 mm2 die (73.12 fixed + 0.274 SRAM + 159.42 compute + 51.00 stacked_dram iface + 13.50 links): 0.1375 W/mm2 x 297.314 mm2 = 40.88 W (lower bound; full-rate power is 333 W vs the 1,000 W cap, and even at 2x this density total power stays ~374 W, well below the 1,000 W cap; ATLAS arXiv:2604.08044 publishes no static/leakage power)", confidence: estimate}
+    value: 11.18
+    source: {ref: "Scaled from Jouppi et al. (Google), Ten Lessons From Three Generations Shaped Google's TPUv4i, ISCA 2021 (doi:10.1109/ISCA52012.2021.00010, open PDF https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf, Table 1 p. 2: 'Chip Technology: 7 nm', 'Idle Power (Watts) Chip: 55', 'Die Size (mm2): < 400'): 7 nm chip idle power density = 55 W / 400 mm2 = 0.1375 W/mm2 (lower bound, since TPUv4i's die is < 400 mm2, so its actual density is at least 0.1375 W/mm2); scaled to this design's 81.27444 mm2 die (18.28 fixed + 4.384 SRAM + 36.98544 compute + 8.125 stacked_dram iface + 13.50 links): 0.1375 W/mm2 x 81.27444 mm2 = 11.1752 W, rounded up to 11.18 W (lower bound; full-rate power is 172 W vs the 1,000 W cap, and even at 2x this density total power stays 183 W, well below the 1,000 W cap; ATLAS arXiv:2604.08044 publishes no static/leakage power)", confidence: estimate}
   pj_per_flop:
     format: bf16
     value: 0.204
@@ -114,7 +114,7 @@ chiplets:
   max: 4
   overhead_mm2:
     mm2: 15
-    source: {ref: "Naffziger et al. (AMD), ISCA 2021 (DOI 10.1145/3458817.3476163) & Feng & Ma, DAC 2022 (arXiv:2203.12268 Sec. 4.1): ~10% D2D interconnect and duplicated control/DFx silicon area overhead (~15 mm2 per ~150 mm2 chiplet; consistent with 8-16 UCIe-A 64-lane modules at 0.616 mm2 each in arXiv:2510.06513 p. 6 plus adapter/DFx)", confidence: paper}
+    source: {ref: "Naffziger et al. (AMD), ISCA 2021 (DOI 10.1145/3458817.3476163) & Feng & Ma, DAC 2022 (arXiv:2203.12268 Sec. 4.1): ~10% D2D interconnect and duplicated control/DFx silicon area overhead (~15 mm2 per ~150 mm2 chiplet; consistent with 8-16 UCIe-A 64-lane modules at 0.616 mm2 each in arXiv:2510.06513 p. 6 plus adapter/DFx; unused on this 81.27 mm2 monolithic die)", confidence: paper}
   assembly:
     price: 40
-    source: {ref: "Silicon Analysts CoWoS chiplet cost analysis (https://siliconanalysts.com/analysis/cowos-packaging-cost-chiplet-vs-monolithic-2026, 2026) & Feng & Ma, DAC 2022 (arXiv:2203.12268 Sec. 3.2): KGD wafer test ($5-$15/chiplet, midpoint $10) plus multi-die TCB bonding and silicon-interposer bonding yield scrap (~$30/chiplet on 2-4 chiplet packages)", confidence: estimate}
+    source: {ref: "Silicon Analysts CoWoS chiplet cost analysis (https://siliconanalysts.com/analysis/cowos-packaging-cost-chiplet-vs-monolithic-2026, 2026) & Feng & Ma, DAC 2022 (arXiv:2203.12268 Sec. 3.2): KGD wafer test ($5-$15/chiplet, midpoint $10) plus multi-die TCB bonding and silicon-interposer bonding yield scrap (~$30/chiplet on 2-4 chiplet packages; unused on this monolithic die)", confidence: estimate}

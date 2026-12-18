@@ -85,6 +85,11 @@ pub struct Plan {
     /// None costs the logical checkpoint dimensions.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expert_alignment: Option<NonZeroU16>,
+    /// Compute rate relative to the fallback format when a weight format is narrower than the
+    /// fallback compute format and absent from `peak_flops_per_s` (software-unpacked GEMMs,
+    /// e.g. vLLM Marlin on SM90 or Triton W4A16 on gfx942). In `(0, 1]`; `None` means 1.0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub software_dequant: Option<f64>,
     /// KV format.
     pub kv_format: NumFormat,
     /// Recurrent SSM-state format of linear-attention layers (Gated DeltaNet); BF16 when absent,
@@ -147,6 +152,7 @@ impl Default for Plan {
             weight_format: NumFormat::Bf16,
             expert_format: None,
             expert_alignment: None,
+            software_dequant: None,
             kv_format: NumFormat::Bf16,
             state_format: None,
             act_format: NumFormat::Bf16,

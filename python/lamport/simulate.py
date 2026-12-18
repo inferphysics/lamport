@@ -22,8 +22,8 @@ issues the next, as ``vllm bench serve --max-concurrency C`` does). The result
 gives TTFT and TPOT percentiles, throughput, and the share of requests meeting the targets.
 
 Approximations: when a step prefills pieces of several prompts, the cost model sees one prefill
-of their total tokens at the first piece's context; admission is capped by the batch size the
-plan was made for (which the planner checked fits in memory); a prompt is prefilled before
+of their total tokens at their token-weighted mean context; admission is capped by the batch size
+the plan was made for (which the planner checked fits in memory); a prompt is prefilled before
 its decode starts (no preemption).
 """
 
@@ -149,8 +149,9 @@ def _batch(inst: Instance, now: float,
         room -= n
     state: dict[str, Any] = {"contexts": contexts or [1.0]}
     if pieces:
-        state["prefill_tokens"] = sum(n for _, n in pieces)
-        state["prefill_context"] = pieces[0][0].prefilled
+        total_prefill = sum(n for _, n in pieces)
+        state["prefill_tokens"] = total_prefill
+        state["prefill_context"] = round(sum(n * r.prefilled for r, n in pieces) / total_prefill)
         images = sum(r.images for r, _ in pieces if r.prefilled == 0)
         if images:
             state["prefill_images"] = images

@@ -99,7 +99,7 @@ def split_bound(cm: CostModel, plan: Plan, state: State) -> float:
         i += n
     tokens, _ = cm._tokens(st, plan)
     head_flops = 2.0 * max(tokens) * cm.model.vocab * cm.model.hidden / plan.tp
-    peak = mv.peak(cm._compute_format(plan)) * float(mv.compute["efficiency"]["decode"])
+    peak = cm._dense_peak(plan) * float(mv.compute["efficiency"]["decode"])
     head_bytes = 0.0 if cm._weights_bound() else (
         cm.model.vocab * cm.model.hidden * fmt_bytes(plan.weight_format) / plan.tp
     )  # fmt: skip

@@ -377,13 +377,56 @@ def _expert_alignment(p: Point) -> int | None:
     return None
 
 
+_VLLM_SM90_MARLIN_TAGS = frozenset(
+    {"v0.17.0", "v0.18.0", "v0.19.0", "v0.20.0", "v0.21.0", "v0.22.0", "v0.23.0"}
+)
+_VLLM_GFX942_TRITON_TAGS = frozenset(
+    {"v0.17.0", "v0.18.0", "v0.19.0", "v0.20.0", "v0.21.0", "v0.22.0", "v0.23.0"}
+)
+
+
+def _software_dequant(p: Point) -> float | None:
+    """Known software-dequantised MXFP4 MoE compute rate (fraction of BF16 peak) for the kernel
+    dispatched by the published upstream vLLM image on GPUs without native FP4 matrix units.
+
+    See docs/design/public-calibration.md for the versioned dispatch sources and primary MoE
+    microbenchmark derivations. Returns None (1.0) for native-FP4 GPUs (B200, MI355X), newer
+    vLLM releases where Humming is prioritised on SM90 (>= v0.32.0), other engines, or
+    unreviewed image tags.
+    """
+    if p.engine != "vllm" or (p.expert_format or p.weight_format) != "mxfp4":
+        return None
+    image, _, tag = p.engine_version.rpartition(":")
+    if (
+        p.machine in ("h100x8-nvlink", "h100x8-pcie", "h200x8-nvlink")
+        and image == "vllm/vllm-openai"
+        and tag in _VLLM_SM90_MARLIN_TAGS
+    ):
+        # vLLM Humming blog (2026-10-21), humming-w4a16-moe-performance-en.svg (SM90 H200 MXFP4
+        # MoE, M=2048-8192): Humming Grouped is 1.900-2.212x (mean 2.091x) over vLLM Marlin ->
+        # Marlin / Humming = 1/2.091 = 0.478x (rounded 0.48); Humming W4A16 is 0.995x cuBLAS BF16.
+        return 0.48
+    if (
+        p.machine in ("mi300x8-xgmi", "mi325x8-xgmi")
+        and image == "vllm/vllm-openai-rocm"
+        and tag in _VLLM_GFX942_TRITON_TAGS
+    ):
+        # ROCm/aiter#8454 (MI300X gfx942 Triton moe_gemm_a16w4, M=8192 TP4/TP8 physical 256-padded
+        # w13/w2 geomean 221.2 TFLOPS) / ROCm/aiter#6778 (MI300X hipBLASLt BF16 M=4096 geomean
+        # 575.9 TFLOPS across 8 shapes) = 0.384x (rounded 0.38).
+        return 0.38
+    return None
+
+
 def _plan(p: Point, tier: str) -> str:
     align = _expert_alignment(p)
+    dequant = _software_dequant(p)
     return json.dumps({
         "tp": p.tp, "pp": p.pp, "dp": p.dp, "expert_parallel": p.expert_parallel,
         "weight_format": p.weight_format, "kv_format": p.kv_format,
         **({"expert_format": p.expert_format} if p.expert_format else {}),
         **({"expert_alignment": align} if align is not None else {}),
+        **({"software_dequant": dequant} if dequant is not None else {}),
         "act_format": "bf16", "default_placement": {tier: 1.0},
         "placement": {"kv": {tier: 1.0}},
     })  # fmt: skip

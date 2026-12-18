@@ -7,17 +7,17 @@
   "environment": "public calibration: sglang (lmsysorg/sglang-rocm:v0.5.12-rocm720-mi35x-20260517, lmsysorg/sglang-rocm:v0.5.20-rocm720-mi35x-20260924, lmsysorg/sglang:v0.5.12-rocm700-mi35x, lmsysorg/sglang:v0.5.14-rocm720-mi35x, lmsysorg/sglang:v0.5.22-rocm720-mi35x@sha256:c4b61360b251d62bb17da63f175d571ab22479eb46a144548d79f3ed3998ea11, lmsysorg/sglang:v0.5.9-rocm700-mi35x, rocm/sgl-dev:v0.5.8.post1-rocm720-mi35x-20260215, rocm/sgl-dev:v0.5.8.post1-rocm720-mi35x-20260218); 55 points from 8 sources",
   "tier_read_bytes_per_s": {
     "hbm": {
-      "value": 5951697879968.057,
-      "lo": 3848883594935.1426,
+      "value": 5951697879961.552,
+      "lo": 3848883594878.773,
       "hi": 8000000000000.0,
       "n": 55
     }
   },
   "efficiency": {},
   "c0_s": {
-    "value": 0.009067068620995935,
-    "lo": 0.00470932564621218,
-    "hi": 0.01745721989813423,
+    "value": 0.009067068621019409,
+    "lo": 0.004709325646254009,
+    "hi": 0.017457219898069566,
     "n": 55
   },
   "c1_s": {
@@ -28,9 +28,9 @@
   },
   "alpha_s": {
     "xgmi": {
-      "value": 2.8645658544803398e-06,
-      "lo": 2.2808645034556148e-07,
-      "hi": 3.597643578661778e-05,
+      "value": 2.864565854296928e-06,
+      "lo": 2.2808645032441305e-07,
+      "hi": 3.597643578534656e-05,
       "n": 55
     }
   },

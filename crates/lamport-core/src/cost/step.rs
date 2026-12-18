@@ -111,6 +111,13 @@ impl<'a> CostModel<'a> {
                 "lora adapters and rank must be >= 1".into(),
             ));
         }
+        if let Some(sd) = plan.software_dequant
+            && !(sd.is_finite() && sd > 0.0 && sd <= 1.0)
+        {
+            return Err(CostError::Plan(format!(
+                "software_dequant {sd} is not in (0, 1]"
+            )));
+        }
         let check = |what: &str, f: &Fractions| -> Result<(), CostError> {
             let total: f64 = f.values().sum();
             if (total - 1.0).abs() > 1e-9 {
@@ -515,6 +522,45 @@ impl<'a> CostModel<'a> {
         Ok(experts::busiest(&Self::expert_devices(moe, plan, &p)?, &p))
     }
 
+    /// Peak compute for a weight format, applying `software_dequant` when the format is narrower
+    /// than the fallback compute format and absent from `peak_flops_per_s`.
+    fn weight_peak(&self, fmt: NumFormat, cap: Option<f64>, software_dequant: Option<f64>) -> f64 {
+        let peaks = &self.mv.m.device.compute.peak_flops_per_s;
+        let native = peaks.contains_key(&fmt) || peaks.contains_key(&fmt.unscaled());
+        if native {
+            let p = self.mv.peak(fmt);
+            return match cap {
+                Some(c) => p.min(c),
+                None => p,
+            };
+        }
+        let (fallback_fmt, mut p) = if let Some(v) = peaks.get(&NumFormat::Bf16) {
+            (NumFormat::Bf16, v.get())
+        } else {
+            peaks
+                .iter()
+                .map(|(&k, v)| (k, v.get()))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .expect("validated non-empty peaks")
+        };
+        if let Some(c) = cap {
+            p = p.min(c);
+        }
+        if fmt.bits() < fallback_fmt.bits()
+            && let Some(factor) = software_dequant
+        {
+            p *= factor;
+        }
+        p
+    }
+
+    fn dense_peak(&self, plan: &Plan) -> f64 {
+        plan.compute_format.map_or_else(
+            || self.weight_peak(plan.weight_format, None, plan.software_dequant),
+            |cf| self.mv.peak(cf),
+        )
+    }
+
     #[allow(clippy::cast_precision_loss)]
     fn compute_time(
         &self,
@@ -523,7 +569,23 @@ impl<'a> CostModel<'a> {
         state: &State,
         load: &RankLoad,
     ) -> Result<f64, CostError> {
-        let peak = self.mv.peak(self.compute_format(plan));
+        let peaks = &self.mv.m.device.compute.peak_flops_per_s;
+        let peak = self.dense_peak(plan);
+        let act_peak = peaks
+            .get(&plan.act_format)
+            .or_else(|| peaks.get(&plan.act_format.unscaled()))
+            .map_or(peak, |v| v.get());
+        let expert_peak = if plan.compute_format.is_some() {
+            peak
+        } else {
+            let ef = plan.experts_format();
+            if ef == plan.weight_format {
+                peak
+            } else {
+                let cap = (ef.bits() < plan.act_format.bits()).then_some(act_peak);
+                self.weight_peak(ef, cap, plan.software_dequant)
+            }
+        };
         let eff = self.mv.m.device.compute.efficiency;
         let mm: f64 = layer
             .tensors
@@ -565,18 +627,16 @@ impl<'a> CostModel<'a> {
         attn += (n_decode + prefill as f64) * layer.state_flops as f64;
         attn /= f64::from(plan.tp);
         // LoRA: shrink and expand, 2 FLOPs per element per token.
-        let gemm = 2.0 * load.tokens * (mm + Self::lora_elements(layer, plan)) + expert_flops;
+        let dense_gemm = 2.0 * load.tokens * (mm + Self::lora_elements(layer, plan));
         let dec = n_decode / load.tokens.max(1.0);
         // Attention multiplies activations (Q) with K/V rather than low-bit weights: run it at
         // the activation format's peak when the device lists it (never faster than GEMM peak).
-        let peaks = &self.mv.m.device.compute.peak_flops_per_s;
-        let attn_peak = peaks
-            .get(&plan.act_format)
-            .or_else(|| peaks.get(&plan.act_format.unscaled()))
-            .map_or(peak, |v| v.get())
-            .min(peak);
-        Ok(gemm * dec / (peak * eff.decode)
-            + gemm * (1.0 - dec) / (peak * eff.prefill)
+        let attn_peak = act_peak.min(peak);
+        let gemm_time = |flops: f64, p: f64| {
+            flops * dec / (p * eff.decode) + flops * (1.0 - dec) / (p * eff.prefill)
+        };
+        Ok(gemm_time(dense_gemm, peak)
+            + gemm_time(expert_flops, expert_peak)
             + attn / (attn_peak * eff.attention))
     }
 
@@ -853,7 +913,7 @@ impl<'a> CostModel<'a> {
         let (toks, _) = Self::tokens(state, plan);
         let max_tok = toks.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         let flops = 2.0 * max_tok * v * h / f64::from(plan.tp);
-        let peak = self.mv.peak(self.compute_format(plan));
+        let peak = self.dense_peak(plan);
         Ok(t_read.max(flops / (peak * self.mv.m.device.compute.efficiency.decode)))
     }
 
@@ -975,9 +1035,7 @@ impl<'a> CostModel<'a> {
         let (toks, _) = Self::tokens(state, plan);
         let max_tok = toks.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         let flops = 2.0 * max_tok * v * h / f64::from(plan.tp);
-        let comp = flops
-            / (self.mv.peak(self.compute_format(plan))
-                * self.mv.m.device.compute.efficiency.decode);
+        let comp = flops / (self.dense_peak(plan) * self.mv.m.device.compute.efficiency.decode);
         (bytes, comp, max_tok)
     }
 

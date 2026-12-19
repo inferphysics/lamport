@@ -70,10 +70,52 @@ pub(super) fn marlin_padding(n: f64, top_k: u32, experts: u32, pop: Option<&[f64
         .into_iter()
         .find(|&b| n * k / e / b < 0.9)
         .unwrap_or(64.);
+    tile_padding(n, k / e, e, block, pop)
+}
+
+fn tile_padding(n: f64, p: f64, experts: f64, block: f64, pop: Option<&[f64]>) -> f64 {
     match pop {
         Some(probs) => probs.iter().map(|&p| unused_rows(n, p, block)).sum(),
-        None => e * unused_rows(n, k / e, block),
+        None => experts * unused_rows(n, p, block),
     }
+}
+
+/// Extra work in equivalent logical rows relative to the gfx942 benchmark.
+/// The published effective rate already includes its own partially filled tiles.
+/// A step with better tile utilization can therefore have a negative correction.
+pub(super) fn triton_row_delta(
+    n: f64,
+    top_k: u32,
+    experts: u32,
+    pop: Option<&[f64]>,
+    alignment: u16,
+    dequant: f64,
+) -> f64 {
+    // ROCm/aiter#8454, padded layout, 8192 tokens, top-6 of 384, block M=128.
+    static REFERENCE: std::sync::LazyLock<f64> =
+        std::sync::LazyLock::new(|| 1.0 + unused_rows(8192.0, 6.0 / 384.0, 128.0) / 128.0);
+    let e = f64::from(experts);
+    let k = f64::from(top_k);
+    let rows = n * k;
+    let mean = (rows / e).floor();
+    // At 512+ rows the tile also depends on the projection width.
+    // Keep the original estimate outside the verified common-tile path.
+    if mean >= 512.0 {
+        return 0.0;
+    }
+    let block = if alignment == 128 {
+        [16.0, 32.0, 64.0]
+            .into_iter()
+            .find(|&b| mean <= b)
+            .unwrap_or(128.0)
+    } else if mean <= 32.0 {
+        32.0
+    } else {
+        64.0
+    };
+    let padding = tile_padding(n, k / e, e, block, pop);
+    // Converting the logical rate to executed rows cannot exceed the BF16 peak.
+    (rows + padding) / REFERENCE.min(dequant.recip()) - rows
 }
 
 /// Grid points of the expected-maximum integral (matches the reference).

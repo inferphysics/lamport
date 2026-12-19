@@ -441,6 +441,25 @@ def _marlin_moe(p: Point) -> bool:
     )
 
 
+def _triton_moe(p: Point) -> bool:
+    """Assume the pinned gfx942 Triton path for these tags. See public-calibration.md."""
+    return (
+        p.engine == "vllm"
+        and p.model == "gpt-oss-120b"
+        and p.weight_format == "bf16"
+        and p.expert_format == "mxfp4"
+        and not p.expert_parallel
+        and p.pp == p.dp == 1
+        and p.tp in (1, 2, 4, 8)
+        and (p.machine, p.engine_version)
+        in {
+            ("mi300x8-xgmi", "vllm/vllm-openai-rocm:v0.17.0"),
+            ("mi325x8-xgmi", "vllm/vllm-openai-rocm:v0.17.0"),
+            ("mi325x8-xgmi", "vllm/vllm-openai-rocm:v0.22.0"),
+        }
+    )
+
+
 def _plan(p: Point, tier: str) -> str:
     align = _expert_alignment(p)
     dequant = _software_dequant(p)
@@ -450,6 +469,7 @@ def _plan(p: Point, tier: str) -> str:
         **({"expert_format": p.expert_format} if p.expert_format else {}),
         **({"expert_alignment": align} if align is not None else {}),
         **({"marlin_moe": True} if _marlin_moe(p) else {}),
+        **({"triton_moe": True} if _triton_moe(p) else {}),
         **({"software_dequant": dequant} if dequant is not None else {}),
         "act_format": "bf16", "default_placement": {tier: 1.0},
         "placement": {"kv": {tier: 1.0}},

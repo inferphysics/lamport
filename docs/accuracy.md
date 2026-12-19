@@ -6,7 +6,7 @@ What Lamport's numbers can and cannot be trusted for, as of v0.4 (December 2026)
 
 - **Exact:** the mathematics. Parameter counts, the search and the placement are exact, and an independent reference implementation checks the cost model. The [exact parts](#exact-parts) section has the details.
 - **Not yet calibrated by default:** absolute speed. Uncalibrated, predicted times are 39–60% too optimistic against 1,116 published GPU measurements. Use uncalibrated predictions to **compare options on one machine**, not as promises of absolute speed.
-- **Public calibrations** (`calibrations/public/`, [design](design/public-calibration.md)) fit three machine parameters to published vLLM results. Held out by benchmark run, median error is 5–15% on five of six GPUs (29% on MI325X). On a model absent from the fit, it is about 9% on H100 and H200, and 20–37% on B200 and AMD. Against NVIDIA's and AMD's own published numbers, never fitted, it is 5–15%, down from 36–55%.
+- **Public calibrations** (`calibrations/public/`, [design](design/public-calibration.md)) fit three machine parameters to published vLLM results. Held out by benchmark run, median error is 5–14% on five of six GPUs (26% on MI325X). On a model absent from the fit, it is about 9% on H100 and H200, and 16–37% on B200 and AMD. Against NVIDIA's and AMD's own published numbers, never fitted, it is 5–15%, down from 36–55%.
 - **Holds up for ranking:** the experiments' main findings survive the error sources measured so far, and differences within 10% are reported as ties, not wins.
 - **First runs on real hardware (13 December 2026):** 42 vLLM runs on 1× and 4× H100 SXM, replayed request for request through Lamport's serving simulator. TPOT is within 8% for Llama-3.1-8B (four configurations) and Qwen3-30B-A3B, and 18–41% optimistic for the 1B Gemma-3, whose fixed step cost the calibration underestimates. TP sizes and replicas were ranked correctly, and two planner errors were found and fixed. On NVLink GPUs no plan has yet beaten vLLM's default except by choosing replicas (1.70×, Gemma-3-1B). See [measured on hardware](#measured-on-hardware). Calibrating on your own hardware, with `lamport calibrate`, is still how absolute numbers become trustworthy.
 
@@ -70,13 +70,13 @@ Not fitted yet:
 | 8× H100 | 42% | 5% | 9% | 10% (NVIDIA NIM, 236 points) |
 | 8× H200 | 42% | 5% | 9% | 15% (NVIDIA NIM, 81 points) |
 | 8× B200 | 45% | 11% | 33% | — |
-| 8× MI300X | 56% | 15% | 20% | 5% (AMD ROCm blog, 32 points) |
-| 8× MI325X | 60% | 29% | 32% | — |
+| 8× MI300X | 55% | 14% | 16% | 5% (AMD ROCm blog, 32 points) |
+| 8× MI325X | 56% | 26% | 25% | — |
 | 8× MI355X | 54% | 12% | 37% | — |
 
-**Serving under load.** Lamport replayed 186 published runs at 32–256 concurrent requests. Median absolute error for output throughput per GPU ranges from 5% to 15% with calibration and from 60% to 113% without it. Throughput was never fitted. After adding serving overhead, median absolute TTFT error ranges from 8% to 21%. Four of six machines still underestimate TTFT ([details](design/public-calibration.md#serving-under-load)).
+**Serving under load.** Lamport replayed 186 published runs at 32–256 concurrent requests. Median absolute error for output throughput per GPU ranges from 5% to 15% with calibration and from 60% to 113% without it. Throughput was never fitted. After adding serving overhead, median absolute TTFT error ranges from 8% to 21%. Three of six machines still underestimate TTFT ([details](design/public-calibration.md#serving-under-load)).
 
-**TTFT.** H200, B200, MI300X and MI325X ship a fitted prefill efficiency for vLLM. At concurrency ≤ 16 these machines have median TTFT errors of 11–20% held out by run and 11–26% held out by model, against 58–77% uncalibrated. H100 and MI355X keep the default. Published vLLM TTFTs include 18–30 ms of per-request serving overhead, which Lamport reports separately ([details](design/public-calibration.md#prefill-from-ttft)). See the [SGLang results](design/public-calibration.md#sglang) for that engine.
+**TTFT.** H200, B200, MI300X and MI325X ship a fitted prefill efficiency for vLLM. At concurrency ≤ 16 these machines have median TTFT errors of 11–19% held out by run and 11–26% held out by model, against 58–77% uncalibrated. H100 and MI355X keep the default. Published vLLM TTFTs include 18–30 ms of per-request serving overhead, which Lamport reports separately ([details](design/public-calibration.md#prefill-from-ttft)). See the [SGLang results](design/public-calibration.md#sglang) for that engine.
 
 These figures describe vLLM as published (the versions are in each file), not your deployment. On B200 and AMD, a model outside the corpus can be off by a third, because MXFP4 experts and 4-bit weights reach a lower share of bandwidth than FP8 layers. The cost model's own targets apply to a calibration on your hardware: ≤ 15% TPOT error, ≤ 20% TTFT error, and ≥ 95% correct ranking for pairs predicted more than 20% apart. No such calibration has been run by the project. Public calibrations cover TTFT only through the prefill efficiency on the machines listed above; they do not model serving overhead.
 

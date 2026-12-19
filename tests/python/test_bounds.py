@@ -90,6 +90,11 @@ CASES = [
     ("mistral-7b-v0.1", "h100x8-nvlink", [Plan(tp=8), Plan(tp=4, pp=2)]),
     ("gpt-oss-120b", "h200x8-nvlink",
      [Plan(tp=8, weight_format="mxfp4", software_dequant=0.48, marlin_moe=True)]),
+    ("gpt-oss-120b", "mi325x8-xgmi", [
+        Plan(tp=4, expert_format="mxfp4", expert_alignment=a,
+             software_dequant=0.38, triton_moe=True)
+        for a in (128, 256)
+    ]),
     ("gpt-oss-120b", "h100x8-nvlink", [Plan(tp=8), Plan(tp=2, dp=4, expert_parallel=True)]),
     # Sparse attention: the 4096 and 8192 cases read only the top-2048 tokens' latent KV.
     ("deepseek-v3.2", "sn40l-16", [Plan(tp=16), Plan(tp=8, pp=2)]),

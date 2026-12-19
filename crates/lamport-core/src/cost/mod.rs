@@ -88,6 +88,10 @@ pub struct Plan {
     /// TP Marlin expert layout and grouped GEMM row tiles (vLLM MXFP4, BF16 input).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub marlin_moe: bool,
+    /// Triton TP W4A16 row tiles. The dequant rate is relative to the padded
+    /// gfx942 reference workload described in public-calibration.md.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub triton_moe: bool,
     /// Compute rate relative to the fallback format when a weight format is narrower than the
     /// fallback compute format and absent from `peak_flops_per_s` (software-unpacked GEMMs,
     /// e.g. vLLM Marlin on SM90 or Triton W4A16 on gfx942). In `(0, 1]`; `None` means 1.0.
@@ -156,6 +160,7 @@ impl Default for Plan {
             expert_format: None,
             expert_alignment: None,
             marlin_moe: false,
+            triton_moe: false,
             software_dequant: None,
             kv_format: NumFormat::Bf16,
             state_format: None,

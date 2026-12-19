@@ -333,6 +333,26 @@ impl<'a> CostModel<'a> {
                 "marlin_moe supplies its own TP layout, incompatible with expert_parallel or expert_alignment".into(),
             ));
         }
+        let peaks = &self.mv.m.device.compute.peak_flops_per_s;
+        if plan.triton_moe
+            && (plan.expert_parallel
+                || !peaks.contains_key(&NumFormat::Bf16)
+                || peaks.contains_key(&NumFormat::Mxfp4)
+                || peaks.contains_key(&NumFormat::Mxfp4.unscaled())
+                || !matches!(
+                    plan.expert_alignment.map(std::num::NonZeroU16::get),
+                    Some(128 | 256)
+                )
+                || plan.software_dequant.is_none()
+                || plan.weight_format != NumFormat::Bf16
+                || plan.act_format != NumFormat::Bf16
+                || plan.expert_format != Some(NumFormat::Mxfp4)
+                || plan.compute_format.is_some())
+        {
+            return Err(CostError::Plan(
+                "triton_moe requires TP, BF16, non-native MXFP4 experts, software_dequant and alignment 128 or 256".into(),
+            ));
+        }
         if let Some(sd) = plan.software_dequant
             && !(sd.is_finite() && sd > 0.0 && sd <= 1.0)
         {
@@ -895,15 +915,25 @@ impl<'a> CostModel<'a> {
                 let elements = self.expert_elements(moe, plan);
                 expert_flops =
                     2.0 * load.tokens * f64::from(moe.top_k) * elements / f64::from(plan.tp);
-                if plan.marlin_moe {
+                if plan.marlin_moe || plan.triton_moe {
                     let pop = Self::validate_popularity(layer, state)?;
                     if pop.is_some_and(|ps| ps.iter().any(|p| !(0.0..=1.0).contains(p))) {
                         return Err(CostError::State(
                             "expert_popularity must be in [0, 1]".into(),
                         ));
                     }
-                    let extra =
-                        super::stats::marlin_padding(load.tokens, moe.top_k, moe.experts, pop);
+                    let extra = if plan.triton_moe {
+                        super::stats::triton_row_delta(
+                            load.tokens,
+                            moe.top_k,
+                            moe.experts,
+                            pop,
+                            plan.expert_alignment.expect("validated alignment").get(),
+                            plan.software_dequant.expect("validated dequant rate"),
+                        )
+                    } else {
+                        super::stats::marlin_padding(load.tokens, moe.top_k, moe.experts, pop)
+                    };
                     // Padded rows execute matrix instructions, but don't add bias outputs,
                     // stored parameters, weight reads, KV or collective traffic.
                     let bias =

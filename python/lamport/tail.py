@@ -218,12 +218,15 @@ class TailPlanner:
             return math.inf, math.inf
         return (simulate._pct(ttft, 99), simulate._pct(tpot, 99) if tpot else 0.0)
 
+    def _instances(self, lay: disagg.Layout) -> tuple[list[Any], Any]:
+        return disagg._instances(self.sizer, lay)
+
     def check(self, lay: disagg.Layout, rate: float) -> Check:
         """Simulate every replication at ``rate`` and apply the acceptance rule."""
         s = self.sizer
         ttfts, tpots, stable = [], [], True
         for reqs in self._runs(rate):
-            insts, xfer = disagg._instances(s, lay)
+            insts, xfer = self._instances(lay)
             res = simulate.simulate(self.step_time, insts, reqs, transfer_s=xfer)
             self.simulations += 1
             stable &= res.stable
@@ -360,6 +363,89 @@ def report(r: dict[str, Any]) -> str:
         f"verdict: {r['verdict']}"
         + ("" if r["ratio"] is None else f" (certified ratio {r['ratio']:.2f})")
     )
+    lines.append("  covers sampling noise in the simulated P99s under Lamport's model, not the "
+                 "model's error against hardware")  # fmt: skip
+    return "\n".join(lines)
+
+
+class HeteroTailPlanner(TailPlanner):
+    """P99 acceptance for prefill on one machine and decode on another (#231).
+
+    The best ``candidates`` paired layouts (by analytic rate) are certified the same way as a
+    single machine's, each simulated instance on its own machine's cost model. Each machine
+    alone is certified with :class:`TailPlanner` on its own. The verdict compares the paired
+    certified rate with the two machines' certified rates added, on the same devices."""
+
+    def __init__(self, hs: disagg.HeteroSizer, **kw: Any) -> None:
+        super().__init__(hs.prefill, **kw)
+        self.hs, self.kw = hs, kw
+
+    def _instances(self, lay: disagg.Layout) -> tuple[list[Any], Any]:
+        return disagg.paired_instances(self.hs, lay)
+
+    def run(self) -> dict[str, Any]:
+        hs = self.hs
+        pairs = [x for p in hs.prefill.sizes() for d in hs.decode.sizes()
+                 if (x := hs.paired(p, d)) is not None]  # fmt: skip
+        screened = sorted(pairs, key=lambda x: (-x.requests_per_s, x.devices_used))
+        found = []
+        for lay in screened[: self.candidates]:
+            rate, at, lowest = self.certify(lay)
+            found.append(Candidate("paired", lay.requests_per_s, rate, at, lay, lowest))
+        best = max(found, key=lambda c: c.certified_rate, default=None)
+        alone = {"prefill_machine": TailPlanner(hs.prefill_alone, **self.kw).run(),
+                 "decode_machine": TailPlanner(hs.decode, **self.kw).run()}  # fmt: skip
+        rates = {k: max((v[kind]["certified_requests_per_s"] for kind in ("colocated",
+                         "disaggregated") if v[kind] is not None), default=0.0)
+                 for k, v in alone.items()}  # fmt: skip
+        separate = sum(rates.values())
+        paired = best.certified_rate if best else 0.0
+        s = self.sizer
+        return {
+            "schema": "pd-hetero-tail-v1",
+            "machines": {"prefill": str(hs.prefill.machine_path),
+                         "decode": str(hs.decode.machine_path)},
+            "targets": {"p99_ttft_s": s.ttft, "p99_tpot_s": s.tpot},
+            "confidence": self.confidence,
+            "per_metric_level": self.level,
+            "method": {
+                "replications": self.replications, "requests": self.requests,
+                "warmup": self.warmup, "iterations": self.iterations,
+                "candidates": self.candidates, "seed": self.seed,
+                "simulations": self.simulations + sum(v["method"]["simulations"]
+                                                      for v in alone.values()),
+                "covers": "simulated P99 sampling noise under Lamport's model, not the model's "
+                          "error against hardware",
+            },
+            "candidates": [_candidate(c) for c in found],
+            "paired": None if best is None else _candidate(best),
+            "separate": {"requests_per_s": separate,
+                         "by_machine": {k: {"certified_requests_per_s": rates[k],
+                                            "verdict": v["verdict"]}
+                                        for k, v in alone.items()}},
+            "ratio": None if separate == 0 else paired / separate,
+            "verdict": disagg._hetero_verdict(separate, paired),
+        }  # fmt: skip
+
+
+def hetero_report(r: dict[str, Any]) -> str:
+    """Plain-text summary of :meth:`HeteroTailPlanner.run`."""
+    t = r["targets"]
+    tpot = "" if t["p99_tpot_s"] is None else f", P99 TPOT <= {t['p99_tpot_s'] * 1e3:.1f} ms"
+    lines = [f"P99 targets: TTFT <= {t['p99_ttft_s'] * 1e3:.0f} ms{tpot} at {r['confidence']:.0%} "
+             f"confidence ({r['method']['simulations']} simulations)"]  # fmt: skip
+    for c in r["candidates"]:
+        lay = c["layout"]
+        shape = ", ".join(f"{n} x {lay['pools'][k]['devices']} dev ({k})"
+                          for k, n in lay["instances"].items())  # fmt: skip
+        lines.append(f"  paired {shape}: analytic {c['analytic_requests_per_s']:.2f} -> "
+                     f"certified {c['certified_requests_per_s']:.2f} req/s")  # fmt: skip
+    for k, v in r["separate"]["by_machine"].items():
+        lines.append(f"  {k.replace('_', ' ')} alone: certified "
+                     f"{v['certified_requests_per_s']:.2f} req/s")  # fmt: skip
+    lines.append(f"verdict: {r['verdict']}"
+                 + ("" if r["ratio"] is None else f" (certified paired / separate = "
+                    f"{r['ratio']:.2f}x)"))  # fmt: skip
     lines.append("  covers sampling noise in the simulated P99s under Lamport's model, not the "
                  "model's error against hardware")  # fmt: skip
     return "\n".join(lines)

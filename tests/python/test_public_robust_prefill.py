@@ -171,3 +171,83 @@ def test_stage2_refuses_unidentified_prefill(monkeypatch: pytest.MonkeyPatch) ->
     default = float(public.space(_base(), ("prefill",)).start[0])
     info = _gate(monkeypatch, default, identified=False)
     assert not info["shipped"]
+
+
+@pytest.mark.parametrize("case", ["accept", "unidentified", "no_model", "worse", "read_bound"])
+def test_conditional_bandwidth(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    """An otherwise good prefill fails the TPOT guard. Only the bandwidth may change."""
+    ev = _evaluate()
+    base = _base()
+
+    def predict(p: public.Point, fixed: dict[str, float]) -> float:
+        sp = public.space(base, (), fixed)
+        return public.Predictor(ROOT, base, sp).predict(p, sp.start)
+
+    def fitted(
+        pts: list[public.Point], params: dict[str, float], fixed: dict[str, float]
+    ) -> public.Fit:
+        est = tuple(public.Estimate(n, v, v, v, v, True) for n, v in params.items())
+        ys = tuple(predict(p, fixed | params) for p in pts)
+        return public.Fit(H100, est, tuple(pts), ys, ys, 2)
+
+    tpot = [_point(i, source=_src(i % 2), concurrency=i + 1) for i in range(8)]
+    target = DECODE | TRUTH | {"bw": 0.55}
+    tpot = [replace(p, value=predict(p, target)) for p in tpot]
+    first = fitted(tpot, DECODE, {})
+    ttft = [
+        _point(
+            i + 80,
+            source=_src(i),
+            metric="ttft",
+            statistic="median",
+            concurrency=1,
+            isl=1 if case == "read_bound" else 7000,
+        )
+        for i in range(2)
+    ]
+    second = fitted(ttft, TRUTH, DECODE)
+
+    def scores(*args: Any) -> tuple[public.Fit, list[float], list[float]]:
+        err = [0.1] if args[-1] == public.PREFILL_PARAMS else [0.3]
+        return second, err, [] if case == "no_model" else err
+
+    monkeypatch.setattr(ev, "_ttft_scores", scores)
+    fit = public.fit_points
+    calls = []
+
+    def track(*args: Any, **kw: Any) -> public.Fit:
+        calls.append(args[3])
+        assert tuple(args[2]) == first.points and args[3] == ("bw",)
+        assert kw["fixed"] == {
+            "hop": DECODE["hop"],
+            "c0": DECODE["c0"],
+            "prefill": TRUTH["prefill"],
+        }
+        result = fit(*args, **kw)
+        if case == "unidentified":
+            return replace(result, estimates=(replace(result.estimates[0], identified=False),))
+        if case == "worse":
+            return replace(result, predicted=tuple(1.5 * p.value for p in tpot))
+        return result
+
+    monkeypatch.setattr(public, "fit_points", track)
+    chosen, info = ev._stage2(H100, base, tpot + ttft, tpot, first, [], 0.02)
+    shipped = ev._shipped_decode(base, first, info)
+    guard = info["tpot_guard"]
+    assert guard["tpot_before_refit"] > 0.02
+    assert len(calls) == (0 if case == "no_model" else 1)
+    if case != "accept":
+        assert chosen is None and shipped is first
+        if case == "read_bound":
+            assert not info["bandwidth_refit"]["ttft_unchanged"]
+        return
+    assert chosen is second and info["shipped"]
+    assert guard["tpot_as_shipped_with_prefill"] <= 0.02
+    assert guard["tpot_as_shipped_with_prefill"] < guard["tpot_in_sample"]
+    assert shipped.estimates[1:] == first.estimates[1:]
+    sp = public.space(base, ())
+    bw = public.to_calibration(shipped, base, chosen)["tier_read_bytes_per_s"][sp.tier]
+    for key in ("value", "lo", "hi"):
+        assert bw[key] == pytest.approx(info["bandwidth_refit"]["estimate"][key] * sp.nominal_bw)
+    assert bw["n"] == len(tpot)
+    assert ev._ttft_index(info)["serving_overhead_s"] == TRUTH["t0"]

@@ -12,6 +12,70 @@ pub fn touched_probability(p: f64, tokens: f64, rho: f64) -> f64 {
     1.0 - (1.0 - p.clamp(0.0, 1.0)).powf(rho * tokens)
 }
 
+/// Expected unused rows in one expert's last block for X ~ Binomial(n, p).
+/// Starting at the mode avoids underflow of P(X=0) in a long prefill. Adjacent
+/// PMF ratios cancel the common normalizer. Stop when the tail is below roundoff.
+fn unused_rows(n: f64, p: f64, block: f64) -> f64 {
+    let pad = |x: f64| (block - x % block) % block;
+    if p <= 0.0 || n == 0.0 {
+        return 0.0;
+    }
+    if p >= 1.0 {
+        return pad(n);
+    }
+    // The nonconstant Fourier modes of X mod b are bounded by exp(-8 Var(X)/b²).
+    // For very large batches the expected padding is uniform to machine precision.
+    if 8.0 * n * p * (1.0 - p) > (block / f64::EPSILON).ln() * block * block {
+        return (block - 1.0) / 2.0;
+    }
+    // Count failures in the upper tail, keeping the iteration near zero even
+    // when a very large token count cannot be incremented exactly in f64.
+    let flip = p > 0.5;
+    let p = if flip { 1.0 - p } else { p };
+    let pad = |x: f64| {
+        if flip {
+            (x - n % block).rem_euclid(block)
+        } else {
+            pad(x)
+        }
+    };
+    let mode = ((n + 1.0) * p).floor().min(n);
+    let odds = p / (1.0 - p);
+    let (mut weight, mut unused) = (1.0, pad(mode));
+    for up in [false, true] {
+        let (mut x, mut mass) = (mode, 1.0);
+        while if up { x < n } else { x > 0.0 } {
+            mass *= if up {
+                (n - x) * odds / (x + 1.0)
+            } else {
+                x / ((n - x + 1.0) * odds)
+            };
+            if mass < f64::EPSILON {
+                break;
+            }
+            x += if up { 1.0 } else { -1.0 };
+            weight += mass;
+            unused += mass * pad(x);
+        }
+    }
+    unused / weight
+}
+
+/// vLLM fused_marlin_moe (BF16): choose the tile on the mean load, then
+/// align each expert separately. Only independence across tokens is assumed.
+pub(super) fn marlin_padding(n: f64, top_k: u32, experts: u32, pop: Option<&[f64]>) -> f64 {
+    let e = f64::from(experts);
+    let k = f64::from(top_k);
+    let block = [8., 16., 32., 48.]
+        .into_iter()
+        .find(|&b| n * k / e / b < 0.9)
+        .unwrap_or(64.);
+    match pop {
+        Some(probs) => probs.iter().map(|&p| unused_rows(n, p, block)).sum(),
+        None => e * unused_rows(n, k / e, block),
+    }
+}
+
 /// Grid points of the expected-maximum integral (matches the reference).
 const GRID: usize = 4097;
 
@@ -241,6 +305,37 @@ pub(crate) fn expected_max_normal_from_groups(groups: &[(f64, f64, i32)]) -> f64
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marlin_tile_boundaries() {
+        // Deterministic routes make the last block a known size.
+        for (n, b) in [
+            (7.0_f64, 8.0_f64),
+            (8., 16.),
+            (14., 16.),
+            (15., 32.),
+            (28., 32.),
+            (29., 48.),
+            (43., 48.),
+            (44., 64.),
+            (64., 64.),
+        ] {
+            let want = ((n / b).ceil() * b - n) * 4.;
+            assert!((marlin_padding(n, 4, 4, None) - want).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn marlin_binomial_limits() {
+        // Two tokens, two top-1 experts. Equal choices use one tile, different choices two.
+        assert!((marlin_padding(2., 1, 2, None) - 10.).abs() < 1e-12);
+        assert!((marlin_padding(2., 1, 3, Some(&[0., 0.75, 0.25])) - 9.).abs() < 1e-12);
+        assert!(unused_rows(0., 0.5, 8.).abs() < 1e-12);
+        assert!((unused_rows(1e12, 0.5, 64.) - 31.5).abs() < 1e-12);
+        for p in [1e-18, 1.0 - f64::EPSILON, 1.] {
+            assert!((0.0..=63.0).contains(&unused_rows(1e19, p, 64.)));
+        }
+    }
 
     #[test]
     fn ndtr_values() {

@@ -82,31 +82,31 @@
   "h200x8-nvlink.vllm": {
     "external": [
       {
-        "median_abs": 0.14066464627949893,
+        "median_abs": 0.14843560821685653,
         "points": 81,
         "source": "NVIDIA NIM"
       }
     ],
-    "held_out_model": 0.0787941569341245,
-    "held_out_run": 0.05946296142246854,
+    "held_out_model": 0.08951384765538944,
+    "held_out_run": 0.048292639613804145,
     "points": 108,
     "sources": 5,
     "ttft": {
       "external": [
         {
-          "median_abs": 0.4886291141731153,
+          "median_abs": 0.40914042315305205,
           "points": 24,
           "source": "NVIDIA NIM"
         }
       ],
-      "held_out_model": 0.29601778289797026,
-      "held_out_run": 0.17187266070525248,
+      "held_out_model": 0.10909385349936435,
+      "held_out_run": 0.10707723693013443,
       "points": 68,
-      "prefill_shipped": false,
-      "serving_overhead_s": 0.024968208516076392,
-      "uncalibrated": 0.614965752090876
+      "prefill_shipped": true,
+      "serving_overhead_s": 0.01756851212918999,
+      "uncalibrated": 0.5781542072411602
     },
-    "uncalibrated": 0.4460211822172878
+    "uncalibrated": 0.42031972465592804
   },
   "mi300x8-xgmi.sglang": {
     "external": [],

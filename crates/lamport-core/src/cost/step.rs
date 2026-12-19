@@ -328,6 +328,11 @@ impl<'a> CostModel<'a> {
                 "lora adapters and rank must be >= 1".into(),
             ));
         }
+        if plan.marlin_moe && (plan.expert_parallel || plan.expert_alignment.is_some()) {
+            return Err(CostError::Plan(
+                "marlin_moe supplies its own TP layout, incompatible with expert_parallel or expert_alignment".into(),
+            ));
+        }
         if let Some(sd) = plan.software_dequant
             && !(sd.is_finite() && sd > 0.0 && sd <= 1.0)
         {
@@ -369,18 +374,21 @@ impl<'a> CostModel<'a> {
     #[allow(clippy::cast_precision_loss)]
     fn expert_elements(&self, moe: MoeShape, plan: &Plan) -> f64 {
         let logical = moe.params_per_expert as f64;
-        let Some(a) = plan.expert_alignment else {
+        let (hidden_align, a) = if plan.marlin_moe {
+            (256, 128)
+        } else if let Some(n) = plan.expert_alignment {
+            (u64::from(n.get()), u64::from(n.get()))
+        } else {
             return logical;
         };
         let h = self.model.hidden;
         let i = u64::from(moe.intermediate);
-        let a = u64::from(a.get());
         let block = if plan.expert_parallel {
             a
         } else {
             a * u64::from(plan.tp.max(1))
         };
-        let hp = h.div_ceil(a) * a;
+        let hp = h.div_ceil(hidden_align) * hidden_align;
         let ip = i.div_ceil(block) * block;
         logical + 3.0 * (hp as f64 * ip as f64 - h as f64 * i as f64)
     }
@@ -884,9 +892,24 @@ impl<'a> CostModel<'a> {
                 let busiest = Self::busiest_load(layer, plan, state)?;
                 expert_flops = 2.0 * load.ep_tokens * busiest * self.expert_elements(moe, plan);
             } else {
+                let elements = self.expert_elements(moe, plan);
                 expert_flops =
-                    2.0 * load.tokens * f64::from(moe.top_k) * self.expert_elements(moe, plan)
-                        / f64::from(plan.tp);
+                    2.0 * load.tokens * f64::from(moe.top_k) * elements / f64::from(plan.tp);
+                if plan.marlin_moe {
+                    let pop = Self::validate_popularity(layer, state)?;
+                    if pop.is_some_and(|ps| ps.iter().any(|p| !(0.0..=1.0).contains(p))) {
+                        return Err(CostError::State(
+                            "expert_popularity must be in [0, 1]".into(),
+                        ));
+                    }
+                    let extra =
+                        super::stats::marlin_padding(load.tokens, moe.top_k, moe.experts, pop);
+                    // Padded rows execute matrix instructions, but don't add bias outputs,
+                    // stored parameters, weight reads, KV or collective traffic.
+                    let bias =
+                        moe.params_per_expert - 3 * self.model.hidden * u64::from(moe.intermediate);
+                    expert_flops += 2.0 * extra * (elements - bias as f64) / f64::from(plan.tp);
+                }
             }
         }
         let per = f64::from(1 + state.spec_k);

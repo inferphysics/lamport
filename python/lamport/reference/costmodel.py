@@ -98,10 +98,32 @@ class Plan:
     expert_alignment: int | None = None  # physical matrix granularity per routed-expert shard
     software_dequant: float | None = None  # non-native narrow-weight GEMM rate in (0, 1]
 
+    marlin_moe: bool = False
+    triton_moe: bool = False
+
     def __post_init__(self) -> None:
+        if type(self.marlin_moe) is not bool or (
+            self.marlin_moe and (self.expert_parallel or self.expert_alignment is not None)
+        ):
+            raise ValueError("marlin_moe requires TP and supplies its own expert alignment")
         a = self.expert_alignment
         if a is not None and (type(a) is not int or not 1 <= a <= 65535):
             raise ValueError("expert_alignment must be an integer in [1, 65535]")
+        if type(self.triton_moe) is not bool or (
+            self.triton_moe
+            and (
+                self.expert_parallel
+                or a not in (128, 256)
+                or self.software_dequant is None
+                or self.weight_format != "bf16"
+                or self.act_format != "bf16"
+                or self.expert_format != "mxfp4"
+                or self.compute_format is not None
+            )
+        ):
+            raise ValueError(
+                "triton_moe needs TP BF16, MXFP4, software_dequant and 128/256 alignment"
+            )
         sd = self.software_dequant
         if sd is not None and (
             isinstance(sd, bool)
@@ -127,6 +149,8 @@ class Plan:
             "weight_format": self.weight_format, "kv_format": self.kv_format,
             **({"expert_format": self.expert_format} if self.expert_format else {}),
             **({"expert_alignment": self.expert_alignment} if self.expert_alignment else {}),
+            **({"marlin_moe": True} if self.marlin_moe else {}),
+            **({"triton_moe": True} if self.triton_moe else {}),
             **(
                 {"software_dequant": float(self.software_dequant)}
                 if self.software_dequant is not None
@@ -588,16 +612,70 @@ class CostModel:
                     reads[tier] = reads.get(tier, 0.0) + lora * f
         return reads
 
+    def _tile_probabilities(self, layer: Layer, state: State) -> FloatArray:
+        p = self._popularity(layer, state)
+        if not np.all((p >= 0) & (p <= 1)):
+            raise ValueError("expert_popularity must be in [0, 1]")
+        return p
+
+    def _marlin_padding(self, layer: Layer, state: State, tokens: int) -> float:
+        """Compute the distribution modulo the tile via the binomial generating function."""
+        moe = layer.moe
+        assert moe is not None
+        avg = tokens * moe.top_k / moe.experts
+        block = next((b for b in (8, 16, 32, 48) if avg / b < 0.9), 64)
+        return self._tile_padding(self._tile_probabilities(layer, state), tokens, block)
+
+    def _triton_row_delta(self, layer: Layer, state: State, tokens: int, plan: Plan) -> float:
+        """Compare executed rows with the padded source of the software rate."""
+        moe = layer.moe
+        assert moe is not None and plan.software_dequant is not None
+        rows = tokens * moe.top_k
+        probs = self._tile_probabilities(layer, state)
+        mean = max(1, rows // moe.experts)
+        if mean >= 512:
+            return 0.0
+        lo, hi = (16, 128) if plan.expert_alignment == 128 else (32, 64)
+        block = min(hi, max(lo, 1 << (mean - 1).bit_length()))
+        unused = self._tile_padding(probs, tokens, block)
+        # Expected occupied blocks via the binomial survival function.
+        # P(X > j) = I_p(j+1, n-j). Use the regularized beta directly to
+        # retain precision when the two equivalent row counts nearly cancel.
+        j = np.arange(0, 8192, 128)
+        source = float(special.betainc(j + 1, 8192 - j, 6 / 384).sum())
+        return (rows + unused) / min(source, 1 / plan.software_dequant) - rows
+
+    @staticmethod
+    def _tile_padding(probabilities: FloatArray, tokens: int, block: int) -> float:
+        index = np.arange(block)
+        phase = 2 * np.pi * index / block
+        probs, counts = np.unique(probabilities, return_counts=True)
+        unused = 0.0
+        for p, count in zip(probs, counts, strict=True):
+            # Use the smaller tail to keep the phase small for near-certain routes.
+            q = min(p, 1 - p)
+            rows = index if p <= 0.5 else tokens % block - index
+            if tokens == 0 or q == 0:
+                unused += count * ((-int(rows[0])) % block)
+                continue
+            with np.errstate(divide="ignore"):
+                log_radius = 0.5 * np.log1p(-4 * q * (1 - q) * np.sin(phase / 2) ** 2)
+            angle = np.angle(1 - q + q * np.exp(-1j * phase))
+            pmf = np.fft.ifft(np.exp(tokens * log_radius + 1j * tokens * angle)).real
+            unused += count * float(pmf @ ((-rows) % block))
+        return float(unused)
+
     def _expert_elements(self, layer: Layer, plan: Plan) -> int:
         """Full expert including any local matrix padding and the original biases."""
         moe = layer.moe
         assert moe is not None
-        a = plan.expert_alignment
+        a = 128 if plan.marlin_moe else plan.expert_alignment
         if a is None:
             return moe.params_per_expert
+        ha = 256 if plan.marlin_moe else a
         h, i = self.model.hidden, moe.intermediate
         block = a if plan.expert_parallel else a * max(1, plan.tp)
-        hp = (h + a - 1) // a * a
+        hp = (h + ha - 1) // ha * ha
         ip = (i + block - 1) // block * block
         return moe.params_per_expert + 3 * (hp * ip - h * i)
 
@@ -705,6 +783,9 @@ class CostModel:
         return p
 
     def _dense_peak(self, plan: Plan) -> float:
+        peaks = self.mv.compute["peak_flops_per_s"]
+        if plan.triton_moe and ("bf16" not in peaks or "mxfp4" in peaks or "fp4" in peaks):
+            raise ValueError("triton_moe requires BF16 and non-native MXFP4 experts")
         if plan.compute_format:
             return self.mv.peak(plan.compute_format)
         return self._weight_peak(plan.weight_format, None, plan.software_dequant)
@@ -747,9 +828,16 @@ class CostModel:
                 )
                 expert_flops = 2.0 * t_ep * busiest * self._expert_elements(layer, plan)
             else:
-                expert_flops = (
-                    2.0 * t_dev * moe.top_k * self._expert_elements(layer, plan) / plan.tp
-                )
+                elements = self._expert_elements(layer, plan)
+                expert_flops = 2.0 * t_dev * moe.top_k * elements / plan.tp
+                if plan.marlin_moe or plan.triton_moe:
+                    extra = (
+                        self._triton_row_delta(layer, state, int(t_dev), plan)
+                        if plan.triton_moe
+                        else self._marlin_padding(layer, state, int(t_dev))
+                    )
+                    bias = moe.params_per_expert - 3 * self.model.hidden * moe.intermediate
+                    expert_flops += 2.0 * extra * (elements - bias) / plan.tp
         n_decode = len(ctx) * (1 + state.spec_k)
         prefill = state.prefill_tokens if t_dev > n_decode else 0
         attn = (

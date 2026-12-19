@@ -25,6 +25,7 @@ import json
 import math
 import sys
 from collections.abc import Sequence
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -136,10 +137,54 @@ def _med(e: list[float]) -> float:
 
 
 def _shipped_predictor(base: dict[str, Any], f2: public.Fit | None) -> public.Predictor:
-    """Stage-1 parameters (``_x`` of the stage-1 fit) on the file as shipped: prefill
-    efficiency from ``f2`` if given, else the default."""
+    """Use the supplied decode parameters and the prefill efficiency from f2, if any."""
     final = {} if f2 is None else {"prefill": _fixed(f2)["prefill"]}
     return public.Predictor(ROOT, base, public.space(base, PARAMS, final))
+
+
+def _refit_bandwidth(
+    base: dict[str, Any], f1: public.Fit, f2: public.Fit, tpot_loso: float,
+) -> dict[str, Any]:  # fmt: skip
+    """One conditional TPOT fit. Preserve both the low-load predictions and the original guard.
+
+    Mean TPOT includes mixed steps. Once prefill compute is known, the bandwidth that
+    explained those steps with default compute may no longer describe pure decode.
+    A changed TTFT would invalidate the prefill fit, so reject that case outright.
+    """
+    fixed = _fixed(f1)
+    del fixed["bw"]
+    fixed["prefill"] = _fixed(f2)["prefill"]
+    refit = public.fit_points(ROOT, f1.machine, f1.points, ("bw",), fixed=fixed)
+    (bw,) = refit.estimates
+    sp = public.space(base, (), _fixed(f1) | _fixed(f2) | {"bw": bw.value})
+    pr = public.Predictor(ROOT, base, sp)
+    unchanged = all(
+        pr.predict(p, sp.start) == pred for p, pred in zip(f2.points, f2.predicted, strict=True)
+    )
+    error = _med(list(refit.errors()))
+    return {
+        "estimate": asdict(bw),
+        "tpot": error,
+        "ttft_unchanged": unchanged,
+        "accepted": bw.identified
+        and unchanged
+        and error <= tpot_loso
+        and error < _med(list(f1.errors())),
+    }
+
+
+def _shipped_decode(base: dict[str, Any], f1: public.Fit, info: dict[str, Any]) -> public.Fit:
+    """Carry the conditional estimate and its interval into the file and external scores."""
+    refit = info.get("bandwidth_refit")
+    if not refit or not refit["accepted"]:
+        return f1
+    bw = public.Estimate(**refit["estimate"])
+    estimates = tuple(bw if e.name == "bw" else e for e in f1.estimates)
+    fixed = _fixed(f1) | {"bw": bw.value, "prefill": info["estimates"]["prefill"]["value"]}
+    sp = public.space(base, (), fixed)
+    pr = public.Predictor(ROOT, base, sp)
+    predictions = tuple(pr.predict(p, sp.start) for p in f1.points)
+    return replace(f1, estimates=estimates, predicted=predictions)
 
 
 def _stage2(
@@ -168,6 +213,18 @@ def _stage2(
     fpr = _shipped_predictor(base, f2)
     tpot_shipped = _med([fpr.predict(p, _x(f1)) / p.value - 1 for p in tpot])
     ship = beats and identified and tpot_shipped <= tpot_loso
+    initial = tpot_shipped
+    refit = None
+    # Unlike the ordinary gate, require actual evidence on both splits
+    # before trying to recover a blocked fit (including single-model corpora).
+    if loso and lomo and beats and identified and not ship:
+        refit = _refit_bandwidth(base, f1, f2, tpot_loso)
+        if refit["accepted"]:
+            ship = True
+            tpot_shipped = refit["tpot"]
+            fixed = _fixed(f1) | {"bw": refit["estimate"]["value"]}
+            sp = public.space(base, public.PREFILL_PARAMS, fixed)
+            pr = public.Predictor(ROOT, base, sp)
     unc_sp = public.space(base, ())
     unc = public.Predictor(ROOT, base, unc_sp)
     ext_pts, _ = _usable([p for p in ext if p.machine == name and _prefill(p)], pr, sp)
@@ -180,10 +237,12 @@ def _stage2(
         "points": len(ttft),
         "dropped_infeasible": dropped,
         "shipped": ship,
+        "bandwidth_refit": refit,
         "tpot_guard": {
             "beats_overhead_only": beats,
             "prefill_identified": identified,
             "tpot_in_sample": tpot_stage1,
+            "tpot_before_refit": initial,
             "tpot_as_shipped_with_prefill": tpot_shipped,
             "tpot_held_out_run": tpot_loso,
         },
@@ -230,6 +289,7 @@ def evaluate(
     f = public.fit_points(ROOT, name, pts, PARAMS)
     loso = public.leave_one_source_out(ROOT, name, pts, PARAMS)
     f2, ttft = _stage2(name, base, mine, pts, f, ext, _med([h.error for h in loso]))
+    shipped = _shipped_decode(base, f, ttft)
     guard = ttft.get("tpot_guard")
     if guard is None:
         print(f"{name} ({engine}): stage 2 not fitted ({ttft['points']} TTFT points, < 2 sources)")
@@ -240,7 +300,7 @@ def evaluate(
               f"tpot_held_out_run={100 * guard['tpot_held_out_run']:.1f}% "
               f"prefill_ships={ttft['shipped']}")  # fmt: skip
     if ship:
-        doc = public.to_calibration(f, base, f2)
+        doc = public.to_calibration(shipped, base, f2)
         public.write_calibration(
             doc, ROOT / "calibrations" / "public" / f"{name}.{engine}.calib.yaml"
         )
@@ -252,15 +312,15 @@ def evaluate(
             continue
         g = public.fit_points(ROOT, name, rest, PARAMS)
         lomo += [pr.predict(p, _x(g)) / p.value - 1 for p in pts if p.model == model]
-    # The shipped file: decode from stage 1, prefill efficiency from stage 2. Mean TPOT mixes in
-    # prefill steps, so in-sample and external decode accuracy are scored on the file as shipped.
+    # Keep the stage-1 held-out tests separate. Score in-sample and external
+    # predictions with exactly the parameters exported, including a conditional bw.
     fpr = _shipped_predictor(base, f2)
     ext_pts, ext_dropped = _usable([p for p in ext if p.machine == name and _decode(p)], pr, sp)
     by_source: dict[str, dict[str, Any]] = {}
     for p in ext_pts:
         key = p.source.url
         d = by_source.setdefault(key, {"cal": [], "uncal": []})
-        d["cal"].append(fpr.predict(p, _x(f)) / p.value - 1)
+        d["cal"].append(fpr.predict(p, _x(shipped)) / p.value - 1)
         d["uncal"].append(pr.predict(p, sp.start) / p.value - 1)
     return {
         "machine": name,
@@ -271,11 +331,12 @@ def evaluate(
         "models": sorted({p.model for p in pts}),
         "estimates": {
             e.name: {"value": e.value, "lo": e.lo, "hi": e.hi, "identified": e.identified}
-            for e in f.estimates
+            for e in shipped.estimates
         },
+        "stage1_estimates": {e.name: asdict(e) for e in f.estimates},
         "uncalibrated": _stats(uncal),
         "in_sample": _stats(list(f.errors())),
-        "in_sample_as_shipped": _stats([fpr.predict(p, _x(f)) / p.value - 1 for p in pts]),
+        "in_sample_as_shipped": _stats([fpr.predict(p, _x(shipped)) / p.value - 1 for p in pts]),
         "leave_one_source_out": _stats([h.error for h in loso]),
         "leave_one_model_out": _stats(lomo),
         "external": {

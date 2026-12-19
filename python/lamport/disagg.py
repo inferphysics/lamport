@@ -199,6 +199,7 @@ class Sizer:
         self.state_bytes = float(s["ssm_state_elements"]) * sb + float(s["conv_state_elements"]) * 2
         self._decode: dict[tuple[int, int], tuple[dict[str, Any], dict[str, Any]] | None] = {}
         self._prefill: dict[int, tuple[dict[str, Any], dict[str, Any]] | None] = {}
+        self.best: dict[str, Layout | None] = {}
 
     def sizes(self) -> list[int]:
         return [d for d in range(1, self.n + 1) if self.n % d == 0]
@@ -388,6 +389,7 @@ class Sizer:
         colo, dis = self.layouts()
         best_c = max(colo, key=lambda x: x.requests_per_s, default=None)
         best_d = max(dis, key=lambda x: x.requests_per_s, default=None)
+        self.best = {"colocated": best_c, "disaggregated": best_d}
         rc = best_c.requests_per_s if best_c else 0.0
         rd = best_d.requests_per_s if best_d else 0.0
         verdict = _verdict(rc, rd)
@@ -652,6 +654,7 @@ class HeteroSizer:
         # Each machine alone keeps its own KV path (the slowest link spanning it).
         self.prefill_alone = Sizer(model, prefill_machine, workload, calibration=calibration,
                                    **kwargs)  # fmt: skip
+        self.best_paired: Layout | None = None
 
     def paired(self, p: int, d: int) -> Layout | None:
         """The best paired layout with prefill instances of ``p`` devices and decode instances
@@ -672,6 +675,7 @@ class HeteroSizer:
         pairs = [x for p in self.prefill.sizes() for d in self.decode.sizes()
                  if (x := self.paired(p, d)) is not None]  # fmt: skip
         best = max(pairs, key=lambda x: (x.requests_per_s, -x.devices_used), default=None)
+        self.best_paired = best
         alone = {"prefill_machine": self.prefill_alone.run(), "decode_machine": self.decode.run()}
         rates = {k: _best_rate(v) for k, v in alone.items()}
         separate = sum(rates.values())
@@ -825,3 +829,112 @@ def hetero_report(r: dict[str, Any]) -> str:
     out.append(f"verdict: {r['verdict']}"
                + (f" (paired / separate = {ratio:.2f}x)" if ratio is not None else ""))  # fmt: skip
     return "\n".join(out)
+
+
+# --- Deployment record (deployment-v1, decision 0015) ---------------------------------------
+
+
+def _ir(got: tuple[dict[str, Any], dict[str, Any]] | None) -> dict[str, Any]:
+    if got is None:  # the same search found this plan while sizing
+        raise RuntimeError("the sized plan is no longer found")
+    ir: dict[str, Any] = got[0]["ir"]
+    return ir
+
+
+def _role(name: str, sizer: Sizer, pool: Pool, *, instances: int, first: int,
+          ir: dict[str, Any]) -> dict[str, Any]:  # fmt: skip
+    role = {
+        "name": name,
+        "machine_path": str(sizer.machine_path),
+        "instances": instances,
+        "devices_per_instance": pool.devices,
+        "first_device": first,
+        "requests_per_s_per_instance": pool.rate,
+        "plan": ir,
+    }
+    if pool.batch is not None:
+        role["batch"] = pool.batch
+    return role
+
+
+def _record(kind: str, sizer: Sizer, roles: list[dict[str, Any]], *,
+            links: list[dict[str, Any]], rate: float,
+            device_counts: dict[str, int]) -> dict[str, Any]:  # fmt: skip
+    """Assemble a ``deployment-v1`` record and validate it (schema, consistency, and that roles
+    sharing a machine fit it)."""
+    _, wsha = _core.load_workload(str(sizer.workload))
+    cap = {r["name"]: r["instances"] * r["requests_per_s_per_instance"] for r in roles}
+    targets: dict[str, Any] = {"ttft_s": sizer.ttft}
+    if sizer.tpot is not None:
+        targets["tpot_s"] = sizer.tpot
+    rec = {
+        "schema": "deployment-v1",
+        "lamport_version": roles[0]["plan"]["provenance"]["lamport_version"],
+        "kind": kind,
+        "workload": str(sizer.workload),
+        "workload_sha256": wsha,
+        "targets": targets,
+        "roles": roles,
+        "links": links,
+        "prediction": {"requests_per_s": rate, "binding_role": min(cap, key=lambda k: cap[k])},
+    }
+    text = _core.validate_deployment(json.dumps(rec), json.dumps(device_counts))
+    out: dict[str, Any] = json.loads(text)
+    return out
+
+
+def _machine_sha(sizer: Sizer) -> str:
+    _, sha = _core.load_machine(str(sizer.machine_path))
+    return str(sha)
+
+
+def deployment(sizer: Sizer, lay: Layout) -> dict[str, Any]:
+    """The ``deployment-v1`` record of a colocated or disaggregated layout on one machine."""
+    counts = {_machine_sha(sizer): sizer.n}
+    if lay.kind == "colocated":
+        pool = lay.pools["colocated"]
+        assert pool.batch is not None
+        ir = _ir(sizer.decode_plan(pool.devices, pool.batch))
+        roles = [
+            _role("colocated", sizer, pool, instances=lay.instances["colocated"], first=0, ir=ir)
+        ]
+        return _record(
+            "colocated", sizer, roles, links=[], rate=lay.requests_per_s, device_counts=counts
+        )
+    pre, dec = lay.pools["prefill"], lay.pools["decode"]
+    assert dec.batch is not None
+    n_p, n_d = lay.instances["prefill"], lay.instances["decode"]
+    roles = [
+        _role("prefill", sizer, pre, instances=n_p, first=0,
+              ir=_ir(sizer.prefill_plan(pre.devices))),
+        _role("decode", sizer, dec, instances=n_d, first=n_p * pre.devices,
+              ir=_ir(sizer.decode_plan(dec.devices, dec.batch))),
+    ]  # fmt: skip
+    bw = sizer._link_bytes_per_s()
+    if not math.isfinite(bw):
+        raise ValueError("this machine has no link between devices to carry the KV")
+    links = [{"from": "prefill", "to": "decode", "carries": "kv", "bytes_per_s": bw,
+              "latency_s": 0.0, "source": "machine_topology"}]  # fmt: skip
+    return _record(
+        "disaggregated", sizer, roles, links=links, rate=lay.requests_per_s, device_counts=counts
+    )
+
+
+def paired_deployment(hs: HeteroSizer, lay: Layout) -> dict[str, Any]:
+    """The ``deployment-v1`` record of a paired layout: prefill on one machine, decode on the
+    other, the KV over the given link."""
+    pre, dec = lay.pools["prefill"], lay.pools["decode"]
+    assert dec.batch is not None
+    p, d = hs.prefill, hs.decode
+    roles = [
+        _role("prefill", p, pre, instances=lay.instances["prefill"], first=0,
+              ir=_ir(p.prefill_plan(pre.devices))),
+        _role("decode", d, dec, instances=lay.instances["decode"], first=0,
+              ir=_ir(d.decode_plan(dec.devices, dec.batch))),
+    ]  # fmt: skip
+    links = [{"from": "prefill", "to": "decode", "carries": "kv", "bytes_per_s": hs.link[1],
+              "latency_s": hs.link[0], "source": "given"}]  # fmt: skip
+    counts = {_machine_sha(p): p.n, _machine_sha(d): d.n}
+    if len(counts) == 1:
+        raise ValueError("--decode-machine is the same machine file as --machine; drop it")
+    return _record("paired", p, roles, links=links, rate=lay.requests_per_s, device_counts=counts)

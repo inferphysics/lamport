@@ -966,7 +966,7 @@ _INPUT_ARGS = (
     "plan",
     "sizing",
 )
-_OUTPUT_ARGS = ("output", "export", "export_shardy", "export_dtensor")
+_OUTPUT_ARGS = ("output", "export", "export_shardy", "export_dtensor", "deployment")
 
 
 def _resolve_public(args: argparse.Namespace) -> None:
@@ -1233,6 +1233,21 @@ def _pd_mean(args: argparse.Namespace, sizer: disagg.Sizer) -> dict[str, Any]:
     return sizer.run()
 
 
+def _write_record(path: str | None, record: dict[str, Any] | None) -> None:
+    if path is not None and record is not None:
+        _write_json(path, record)
+        print(f"wrote {path} (deployment-v1)")
+
+
+def _pd_record(sizer: disagg.Sizer, result: dict[str, Any]) -> dict[str, Any]:
+    """The deployment record of the layout the verdict picks."""
+    kind = "disaggregated" if result["verdict"] == "disaggregate" else "colocated"
+    lay = sizer.best.get(kind)
+    if lay is None:
+        raise ValueError(f"no deployment record: {result['verdict']}")
+    return disagg.deployment(sizer, lay)
+
+
 def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
     """``lamport pd --decode-machine``: prefill on ``--machine``, decode on the other."""
     why = None
@@ -1272,10 +1287,18 @@ def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
     if args.output:
         _write_json(args.output, result)
         print(f"wrote {args.output}")
+    if args.deployment:
+        if result["verdict"] != "pair the machines" or hs.best_paired is None:
+            print(f"lamport pd: no deployment record written: the verdict is "
+                  f"'{result['verdict']}'; plan each machine with its own lamport pd",
+                  file=sys.stderr)  # fmt: skip
+            return 0
+        _write_json(args.deployment, disagg.paired_deployment(hs, hs.best_paired))
+        print(f"wrote {args.deployment} (deployment-v1)")
     return 0
 
 
-def _pd(args: argparse.Namespace) -> int:
+def _pd_formats(args: argparse.Namespace) -> dict[str, Any]:
     formats: dict[str, Any] = {"weight_format": args.weights, "kv_format": args.kv}
     if args.experts:
         formats["expert_format"] = args.experts
@@ -1283,6 +1306,11 @@ def _pd(args: argparse.Namespace) -> int:
         formats["state_format"] = args.state
     if _lora(args):
         formats["lora"] = _lora(args)
+    return formats
+
+
+def _pd(args: argparse.Namespace) -> int:
+    formats = _pd_formats(args)
     if args.decode_machine:
         return _pd_hetero(args, formats)
     for flag in ("decode_calibration", "link_bytes_per_s"):
@@ -1299,7 +1327,10 @@ def _pd(args: argparse.Namespace) -> int:
             max_model_len=args.max_model_len, engines=args.engine or (),
             simulate_requests=args.simulate, calibration=args.calibration,
         )  # fmt: skip
+        if args.tail and args.deployment:
+            raise ValueError("--deployment records the mean-target layout; drop --tail")
         result = _pd_tail(args, sizer) if args.tail else _pd_mean(args, sizer)
+        record = _pd_record(sizer, result) if args.deployment else None
     except (ValueError, bench.BenchError, OSError) as e:
         print(f"lamport pd: {e}", file=sys.stderr)
         return 2
@@ -1319,6 +1350,7 @@ def _pd(args: argparse.Namespace) -> int:
             print(f"{engine} router: {cmd}")
     elif args.engine:
         print("lamport pd: pass -o to write the launch files", file=sys.stderr)
+    _write_record(args.deployment, record)
     return 0
 
 
@@ -1396,6 +1428,12 @@ def _add_pd_parser(sub: Any) -> None:
         "--decode-machine",
         help="machine file for the decode instances, if different: pair the two machines or "
         "run each separately",
+    )
+    p.add_argument(
+        "--deployment",
+        metavar="FILE",
+        help="write the recommended layout as a deployment-v1 record (each role's machine, "
+        "plan and instances, and the link between them)",
     )
     p.add_argument(
         "--decode-calibration",

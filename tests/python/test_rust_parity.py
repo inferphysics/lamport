@@ -20,6 +20,7 @@ MODELS = [
     "gpt-oss-20b", "deepseek-v3.2", "llama-4-scout", "qwen3-next-80b-a3b", "qwen3.5-27b",
     "qwen3.5-35b-a3b", "gemma-2-9b", "gemma-3-4b", "gemma-4-31b", "gemma-4-26b-a4b",
     "nemotron-nano-9b-v2", "glm-4.5", "glm-4.5-air", "glm-4.7-flash",
+    "nemotron-3-nano-30b-a3b",
 ]  # fmt: skip
 MACHINES = sorted(p.stem for p in (ROOT / "machines").glob("*.yaml"))
 N_CASES = 150

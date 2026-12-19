@@ -189,7 +189,7 @@ def tp_units(
     out: list[TpUnit] = []
     if mt == NEMOTRON_H:
         # vLLM MambaMixer2: num_heads % tp == 0; n_groups % tp == 0 unless n_groups == 1 (then
-        # the single group is replicated per shard). Only "-" layers have an MLP.
+        # the single group is replicated per shard). Only "-" and "E" layers have an MLP.
         kind = nemotron_h_pattern(c)[i]
         if kind == "M":
             g = c["n_groups"]
@@ -199,6 +199,14 @@ def tp_units(
             nh = c["num_attention_heads"]
             out += [("query heads", nh, False, False),
                     ("KV heads", c.get("num_key_value_heads") or nh, True, False)]  # fmt: skip
+        elif kind == "E":
+            _, m = _ffn(c, mt, True)
+            assert m is not None
+            out += [
+                ("expert intermediate", m.intermediate, False, True),
+                ("shared-expert intermediate", m.shared_params // (2 * c["hidden_size"]),
+                 False, False),
+            ]  # fmt: skip
         else:
             out.append(("MLP intermediate", c["intermediate_size"], False, False))
         return out
@@ -347,12 +355,20 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[list[Tensor], Moe | Non
         shared = c.get("shared_expert_intermediate_size") or 0
     elif mt == "gemma4_text":  # the dense MLP runs on every token beside the experts
         e, ie, shared = c["num_experts"], c["moe_intermediate_size"], c["intermediate_size"]
+    elif mt == NEMOTRON_H:  # shared experts have their own width
+        e, ie = c["n_routed_experts"], c["moe_intermediate_size"]
+        n_shared = c.get("n_shared_experts") or 0
+        shared = n_shared * c["moe_shared_expert_intermediate_size"] if n_shared else 0
     else:
         e, ie = c["n_routed_experts"], c["moe_intermediate_size"]
         shared = (c.get("n_shared_experts") or 0) * ie
-    per = 3 * h * ie + ((2 * ie + h) if mt == "gpt_oss" else 0)
+    mats = 2 if mt == NEMOTRON_H else 3  # Nemotron-H relu² experts: up and down only
+    per = mats * h * ie + ((2 * ie + h) if mt == "gpt_oss" else 0)
     t = [Tensor("expert", per, "expert", count=e), Tensor("router", h * e, "replicate")]
-    if c.get("topk_method") == "noaux_tc" or mt in ("gpt_oss", "glm4_moe", "glm4_moe_lite"):
+    # Nemotron-H's router bias is a buffer, not a parameter: left out, as in the Rust adapter.
+    if mt != NEMOTRON_H and (
+        c.get("topk_method") == "noaux_tc" or mt in ("gpt_oss", "glm4_moe", "glm4_moe_lite")
+    ):
         # Per-expert score bias: a vector, not a matmul (counted with norms for compute).
         t.append(Tensor("norm", e, "replicate"))
     if mt in ("qwen3_next", "qwen3_5_moe_text") and shared:
@@ -360,9 +376,9 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[list[Tensor], Moe | Non
     if mt == "gemma4_text":  # router input and per-expert scales, three branch norms: vectors
         t.append(Tensor("norm", 4 * h + e, "replicate"))
     if shared:
-        t.append(Tensor("shared_expert", 3 * h * shared, "intermediate"))
+        t.append(Tensor("shared_expert", mats * h * shared, "intermediate"))
     k = c["top_k_experts"] if mt == "gemma4_text" else c["num_experts_per_tok"]
-    return t, Moe(e, k, per, 3 * h * shared, ie)
+    return t, Moe(e, k, per, mats * h * shared, ie)
 
 
 def _typed_spans(
@@ -429,7 +445,8 @@ def _indexer(c: dict[str, Any]) -> tuple[int, int, int] | None:
 
 def _nemotron_h_layer(c: dict[str, Any], i: int, kind: str) -> Layer:
     """Nemotron-H layer ``i``: one mixer behind one norm, ``M`` Mamba-2 (no KV, a per-request
-    state sharded by heads), ``*`` GQA attention, ``-`` a non-gated MLP."""
+    state sharded by heads), ``*`` GQA attention, ``-`` a non-gated MLP, ``E`` a MoE of
+    non-gated experts."""
     norm = Tensor("norm", c["hidden_size"], "replicate")
     if kind == "M":
         t, heads, flops = _mamba2(c)
@@ -439,8 +456,8 @@ def _nemotron_h_layer(c: dict[str, Any], i: int, kind: str) -> Layer:
     if kind == "*":
         at, kv, kvh, dec, pre = _attention(c, NEMOTRON_H)
         return Layer(i, (*at, norm), kv, kvh, dec, pre, None)
-    ft, _ = _ffn(c, NEMOTRON_H, False)
-    return Layer(i, (*ft, norm), 0, 0, 0, 0, None)
+    ft, m = _ffn(c, NEMOTRON_H, kind == "E")
+    return Layer(i, (*ft, norm), 0, 0, 0, 0, m)
 
 
 def _layer(
@@ -526,10 +543,11 @@ def from_config(name: str, c: dict[str, Any]) -> ModelLayers:
     mlp = not any(_is_moe(c, mt, i) for i in range(n))
     if mt == NEMOTRON_H:
         pattern = nemotron_h_pattern(c)
+        mlp = "E" not in pattern
         layers = tuple(
             dataclasses.replace(
                 _nemotron_h_layer(c, i, k),
-                lora=lora_targets(c, mt, k == "M", False, mlp, attention=k == "*"),
+                lora=lora_targets(c, mt, k == "M", k == "E", mlp, attention=k == "*"),
             )
             for i, k in enumerate(pattern)
         )

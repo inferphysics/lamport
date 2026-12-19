@@ -754,11 +754,31 @@ fn nemotron_h_state_is_context_independent() {
 
 #[test]
 fn nemotron_h_rejects_unmodelled_configs() {
+    let unknown = nemotron_h_config(256, 4, "M-X*", 512);
+    let e = ModelSpec::from_hf_config_str("e", &unknown)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("hybrid_override_pattern"), "{e}");
+    // An 'E' layer needs its MoE fields, and only one routing group is modelled.
     let moe = nemotron_h_config(256, 4, "M-E*", 512);
     let e = ModelSpec::from_hf_config_str("e", &moe)
         .unwrap_err()
         .to_string();
-    assert!(e.contains("hybrid_override_pattern"), "{e}");
+    assert!(e.contains("n_routed_experts"), "{e}");
+    for (key, field) in [
+        (r#""n_group": 2"#, "n_group"),
+        (r#""topk_group": 2"#, "topk_group"),
+        (r#""mlp_bias": true"#, "mlp_bias"),
+    ] {
+        let cfg = NEMOTRON_3_NANO_30B
+            .replace(&format!(r#""{field}": 1"#), key)
+            .replace(&format!(r#""{field}": false"#), key);
+        assert!(cfg.contains(key));
+        let e = ModelSpec::from_hf_config_str("g", &cfg)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains(field), "{e}");
+    }
     let short = nemotron_h_config(256, 5, "M-M*", 512);
     let e = ModelSpec::from_hf_config_str("s", &short)
         .unwrap_err()
@@ -982,4 +1002,79 @@ fn glm4_options_and_rejections() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("attention_bias"), "{err}");
+}
+
+/// `nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16` at bf77c3174f68ad409e1c2aa60daeb46e32d1c606.
+const NEMOTRON_3_NANO_30B: &str =
+    include_str!("../../../models/nemotron-3-nano-30b-a3b/config.json");
+
+/// Nemotron-H with MoE (`E`) layers: NVIDIA-Nemotron-3-Nano-30B-A3B, 23 Mamba-2, 23 MoE and 6
+/// attention layers. The count is the index's `total_parameters`, 31,577,937,344. The 13
+/// safetensors shard headers hold 2,944 more elements (31,577,940,288): the 23
+/// `e_score_correction_bias` vectors of 128, which the modelling code declares with
+/// `register_buffer`, so they are stored in the checkpoint but are not parameters.
+#[test]
+fn nemotron_h_moe_matches_checkpoint_elements() {
+    let m = ModelSpec::from_hf_config_str("nemotron-3-nano-30b-a3b", NEMOTRON_3_NANO_30B).unwrap();
+    let s = m.summary();
+    // Index `total_parameters`.
+    assert_eq!(s.total_params, 31_577_937_344);
+    // Shard header element sum: the parameters plus the 23 router bias buffers.
+    assert_eq!(s.total_params + 23 * 128, 31_577_940_288);
+    // Hand count per layer kind (h = 2688).
+    let h = 2688_u64;
+    let mamba = h * (2 * 4096 + 2 * 8 * 128 + 64) + 6144 * 4 + 6144 + 3 * 64 + 4096 + 4096 * h + h;
+    let attn = 32 * 128 * h + 2 * (2 * 128 * h) + 32 * 128 * h + h;
+    let moe = 128 * h + 128 * 2 * h * 1856 + 2 * h * 3712 + h;
+    assert_eq!(moe, 1_297_468_032);
+    assert_eq!(
+        s.total_params,
+        2 * 131_072 * h + 23 * mamba + 6 * attn + 23 * moe + h
+    );
+    // KV only from the 6 attention layers; Mamba state from the 23 Mamba-2 layers.
+    assert_eq!(s.kv_elements_per_token, 6 * 2 * 2 * 128);
+    assert_eq!(s.ssm_state_elements, 23 * 64 * 64 * 128);
+    let (mut n_m, mut n_e, mut n_a) = (0, 0, 0);
+    for g in &m.groups {
+        let n = g.end - g.start;
+        match (g.attention, g.ffn) {
+            (lamport_core::model::Attention::Mamba2 { .. }, lamport_core::model::Ffn::None) => {
+                n_m += n;
+            }
+            (
+                lamport_core::model::Attention::None,
+                lamport_core::model::Ffn::Moe {
+                    experts: 128,
+                    top_k: 6,
+                    expert_intermediate: 1856,
+                    shared_intermediate: 3712,
+                    router_bias: false,
+                    gated: false,
+                    ..
+                },
+            ) => n_e += n,
+            (lamport_core::model::Attention::Gqa { .. }, lamport_core::model::Ffn::None) => {
+                n_a += n;
+            }
+            other => panic!("unexpected layer {other:?}"),
+        }
+    }
+    assert_eq!((n_m, n_e, n_a), (23, 23, 6));
+}
+
+/// A non-gated MoE expert is up + down (2·h·I); the default (gated) is 3·h·I, and specs written
+/// before the field existed still load as gated.
+#[test]
+fn moe_gated_defaults_to_true() {
+    let f: lamport_core::model::Ffn = serde_json::from_str(
+        r#"{"kind": "moe", "experts": 4, "top_k": 2, "expert_intermediate": 8,
+            "shared_intermediate": 0, "router_bias": false}"#,
+    )
+    .unwrap();
+    assert_eq!(f.params_per_expert(16), 3 * 16 * 8);
+    assert!(!serde_json::to_string(&f).unwrap().contains("gated"));
+    let lamport_core::model::Ffn::Moe { gated, .. } = f else {
+        panic!()
+    };
+    assert!(gated);
 }

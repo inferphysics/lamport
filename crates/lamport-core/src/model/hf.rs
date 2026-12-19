@@ -12,7 +12,7 @@
 //! | MoE + chunked attention | `llama4` (its `text_config`), `llama4_text` |
 //! | Gated DeltaNet + gated attention + dense/MoE + MTP | `qwen3_next`, `qwen3_5` (its `text_config`), `qwen3_5_text`, `qwen3_5_moe` (its `text_config`), `qwen3_5_moe_text` |
 //! | GQA + sinks + MoE | `gpt_oss` |
-//! | Mamba-2 / GQA / relu² MLP hybrid, one mixer per layer | `nemotron_h` |
+//! | Mamba-2 / GQA / relu² MLP or relu² MoE hybrid, one mixer per layer | `nemotron_h` |
 //! | GQA + optional QK norm + dense prefix + MoE + MTP | `glm4_moe` |
 //! | MLA + MoE + MTP | `deepseek_v2`, `deepseek_v3`, `deepseek_v32`, `kimi_k2` (DeepseekV3ForCausalLM), `glm4_moe_lite` |
 
@@ -144,6 +144,9 @@ struct HfConfig {
     mamba_proj_bias: Option<bool>,
     use_bias: Option<bool>,
     mlp_hidden_act: Option<String>,
+    moe_shared_expert_intermediate_size: Option<u32>,
+    n_group: Option<u32>,
+    topk_group: Option<u32>,
 }
 
 /// The vision tower fields of a Gemma 3 config (`vision_config`, a SigLIP model).
@@ -486,6 +489,7 @@ fn gemma4(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool)
             expert_bias: false,
             shared_gate: false,
             scaled_router: true,
+            gated: true,
         }
     } else {
         dense_ffn(c, false)?
@@ -574,6 +578,7 @@ fn moe_gqa(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool)
         expert_bias: false,
         shared_gate: false,
         scaled_router: false,
+        gated: true,
     };
     let step = c.decoder_sparse_step.unwrap_or(1).max(1);
     let mlp_only = c.mlp_only_layers.clone().unwrap_or_default();
@@ -608,6 +613,7 @@ fn gpt_oss(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool
         expert_bias: true,
         shared_gate: false,
         scaled_router: false,
+        gated: true,
     };
     let layers = (0..k.n_layers).map(|_| (attention, moe));
     Ok((group_layers(layers, LayerRole::Decoder, 0), false))
@@ -637,6 +643,7 @@ fn llama4(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool)
         expert_bias: false,
         shared_gate: false,
         scaled_router: false,
+        gated: true,
     };
     let dense = Ffn::Dense {
         intermediate: req(c.intermediate_size_mlp, "intermediate_size_mlp")?,
@@ -660,10 +667,63 @@ fn llama4(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool)
     Ok((group_layers(layers, LayerRole::Decoder, 0), false))
 }
 
-/// Nemotron-H (NVIDIA Nemotron Nano v2): each layer holds one mixer behind one pre-norm, as
-/// `hybrid_override_pattern` spells it: `M` a Mamba-2 layer, `*` a GQA attention layer (explicit
-/// `head_dim`), `-` a non-gated relu² MLP (`up`, `down`). MoE (`E`) layers are not modelled.
-/// Embeddings untied by default.
+/// The MoE of a Nemotron-H `E` layer. Its fields are read only when the pattern has one, so the
+/// dense Nano v2 configs (whose MoE keys are absent or defaults) load unchanged.
+fn nemotron_h_moe(c: &HfConfig) -> Result<Ffn, SpecError> {
+    for (field, v) in [("n_group", c.n_group), ("topk_group", c.topk_group)] {
+        if v.unwrap_or(1) != 1 {
+            return Err(SpecError::Field {
+                field,
+                message: "grouped expert routing is not modelled (only 1)".into(),
+            });
+        }
+    }
+    if c.mlp_bias.unwrap_or(false) {
+        return Err(SpecError::Field {
+            field: "mlp_bias",
+            message: "biased MoE experts are not modelled".into(),
+        });
+    }
+    let experts = req(c.n_routed_experts, "n_routed_experts")?;
+    let top_k = req(c.num_experts_per_tok, "num_experts_per_tok")?;
+    if top_k > experts {
+        return Err(SpecError::Field {
+            field: "num_experts_per_tok",
+            message: format!("{top_k} > {experts} experts"),
+        });
+    }
+    let shared = c.n_shared_experts.unwrap_or(0);
+    Ok(Ffn::Moe {
+        experts,
+        top_k,
+        expert_intermediate: req(c.moe_intermediate_size, "moe_intermediate_size")?,
+        shared_intermediate: if shared == 0 {
+            0
+        } else {
+            shared
+                * req(
+                    c.moe_shared_expert_intermediate_size,
+                    "moe_shared_expert_intermediate_size",
+                )?
+        },
+        // `e_score_correction_bias` is a `register_buffer` here, not an `nn.Parameter`, so it is
+        // not counted (the index `total_parameters` leaves it out too).
+        router_bias: false,
+        expert_bias: false,
+        shared_gate: false,
+        scaled_router: false,
+        gated: false,
+    })
+}
+
+/// Nemotron-H (NVIDIA Nemotron Nano v2, Nemotron 3 Nano): each layer holds one mixer behind one
+/// pre-norm, as `hybrid_override_pattern` spells it: `M` a Mamba-2 layer, `*` a GQA attention
+/// layer (explicit `head_dim`), `-` a non-gated relu² MLP (`up`, `down`), `E` a MoE layer of
+/// non-gated relu² experts: `n_routed_experts` of `moe_intermediate_size`, `num_experts_per_tok`
+/// per token, `n_shared_experts` shared experts of `moe_shared_expert_intermediate_size` each,
+/// and a DeepSeek-V3-style router (`gate.weight`; its `e_score_correction_bias` is a buffer, not
+/// a parameter, and is not counted). Only one
+/// routing group is modelled (`n_group` = `topk_group` = 1). Embeddings untied by default.
 fn nemotron_h(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
     let pattern = c
         .hybrid_override_pattern
@@ -726,18 +786,24 @@ fn nemotron_h(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, b
         bias: c.mlp_bias.unwrap_or(false),
         gated: false,
     };
+    let moe = if pattern.contains('E') {
+        Some(nemotron_h_moe(c)?)
+    } else {
+        None
+    };
     let layers = pattern
         .chars()
         .enumerate()
-        .map(|(i, ch)| match ch {
-            'M' => Ok((mamba, Ffn::None)),
-            '*' => Ok((attn, Ffn::None)),
-            '-' => Ok((Attention::None, mlp)),
-            other => Err(SpecError::Field {
+        .map(|(i, ch)| match (ch, moe) {
+            ('M', _) => Ok((mamba, Ffn::None)),
+            ('*', _) => Ok((attn, Ffn::None)),
+            ('-', _) => Ok((Attention::None, mlp)),
+            ('E', Some(moe)) => Ok((Attention::None, moe)),
+            (other, _) => Err(SpecError::Field {
                 field: "hybrid_override_pattern",
                 message: format!(
-                    "layer {i}: {other:?} not supported (M = Mamba-2, * = attention, - = MLP; \
-                     MoE 'E' layers are not modelled)"
+                    "layer {i}: {other:?} not supported (M = Mamba-2, * = attention, - = MLP, \
+                     E = MoE)"
                 ),
             }),
         })
@@ -818,6 +884,7 @@ fn qwen3_hybrid(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, 
             expert_bias: false,
             shared_gate: shared > 0,
             scaled_router: false,
+            gated: true,
         };
         let step = c.decoder_sparse_step.unwrap_or(1).max(1);
         let mlp_only = c.mlp_only_layers.clone().unwrap_or_default();
@@ -876,6 +943,7 @@ fn glm4_moe(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, boo
         expert_bias: false,
         shared_gate: false,
         scaled_router: false,
+        gated: true,
     };
     let first_dense = c.first_k_dense_replace.unwrap_or(0);
     let freq = c.moe_layer_freq.unwrap_or(1).max(1);
@@ -939,6 +1007,7 @@ fn mla_moe(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool)
         expert_bias: false,
         shared_gate: false,
         scaled_router: false,
+        gated: true,
     };
     let first_dense = c.first_k_dense_replace.unwrap_or(0);
     let freq = c.moe_layer_freq.unwrap_or(1).max(1);

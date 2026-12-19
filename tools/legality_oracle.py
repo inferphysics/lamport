@@ -105,12 +105,22 @@ RULES: dict[str, tuple[str, str]] = {
 }
 
 
+def _nemotron_moe(tc: dict[str, Any]) -> tuple[list[int], list[int], int, int]:
+    """Nemotron-H: the dense MLP, or for Nemotron 3 "E" layers the routed and shared experts."""
+    if not tc.get("n_routed_experts"):
+        return [tc["intermediate_size"]], [], 0, 0
+    shared = tc["moe_shared_expert_intermediate_size"] * tc.get("n_shared_experts", 0)
+    return [], [shared] if shared else [], tc["moe_intermediate_size"], tc["n_routed_experts"]
+
+
 def _ffn_facts(tc: dict[str, Any]) -> tuple[list[int], list[int], int, int]:
     """Dense MLPs, shared experts, MoE intermediate width, and routed expert count."""
     mt = tc["model_type"]
     dense: list[int] = []
     shared: list[int] = []
     moe_inter, experts = 0, 0
+    if mt == "nemotron_h":
+        return _nemotron_moe(tc)
     if tc.get("n_routed_experts"):
         experts, moe_inter = tc["n_routed_experts"], tc["moe_intermediate_size"]
         if tc.get("first_k_dense_replace", 0) > 0:

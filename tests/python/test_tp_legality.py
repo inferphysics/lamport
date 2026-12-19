@@ -52,6 +52,8 @@ def test_every_candidate_splits_every_unit_whole(model: str) -> None:
         ("glm-4.5-air", 64),  # 96 query heads
         ("glm-4.7-flash", 8),  # MLA: 20 query heads
         ("glm-4.7-flash", 5),  # shared-expert intermediate 1536
+        ("nemotron-3-nano-30b-a3b", 16),  # 8 Mamba-2 groups
+        ("nemotron-3-nano-30b-a3b", 128),  # 64 Mamba-2 heads, 1,856-wide experts
     ],
 )
 def test_known_refusals(model: str, tp: int) -> None:
@@ -67,6 +69,7 @@ def test_known_refusals(model: str, tp: int) -> None:
         ("qwen3.5-27b", 4),
         ("gemma-3-1b", 4),
         ("nemotron-nano-9b-v2", 8),
+        ("nemotron-3-nano-30b-a3b", 8),
     ],
 )
 def test_legal_splits_stay(model: str, tp: int) -> None:

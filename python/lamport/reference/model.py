@@ -133,9 +133,17 @@ def nemotron_h_pattern(c: dict[str, Any]) -> str:
             f"hybrid_override_pattern: {len(pattern)} characters for "
             f"{c['num_hidden_layers']} layers"
         )
-    bad = sorted(set(pattern) - set("M*-"))
-    if bad:  # 'E' = the MoE Nemotron-H variants
-        raise ValueError(f"hybrid_override_pattern: {bad} not supported (M, *, - only)")
+    bad = sorted(set(pattern) - set("M*-E"))
+    if bad:
+        raise ValueError(f"hybrid_override_pattern: {bad} not supported (M, *, -, E only)")
+    if "E" in pattern:  # MoE layers (Nemotron 3 Nano): one routing group, unbiased experts
+        for key in ("n_group", "topk_group"):
+            if c.get(key, 1) != 1:
+                raise ValueError(f"{key}: grouped expert routing is not modelled (only 1)")
+        if c.get("mlp_bias"):
+            raise ValueError("mlp_bias: biased MoE experts are not modelled")
+        if c["num_experts_per_tok"] > c["n_routed_experts"]:
+            raise ValueError("num_experts_per_tok: more than n_routed_experts")
     if c.get("mamba_proj_bias"):
         raise ValueError("mamba_proj_bias: biased Mamba projections are not modelled")
     if c.get("use_bias"):
@@ -265,6 +273,10 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[Counter[str], int]:
         shared = c.get("shared_expert_intermediate_size") or 0
     elif mt == "gemma4_text":  # the dense MLP runs on every token beside the experts
         e, ie, shared = c["num_experts"], c["moe_intermediate_size"], c["intermediate_size"]
+    elif mt == NEMOTRON_H:  # shared experts have their own width
+        e, ie = c["n_routed_experts"], c["moe_intermediate_size"]
+        n_shared = c.get("n_shared_experts") or 0
+        shared = n_shared * c["moe_shared_expert_intermediate_size"] if n_shared else 0
     else:
         e, ie = c["n_routed_experts"], c["moe_intermediate_size"]
         shared = (c.get("n_shared_experts") or 0) * ie
@@ -273,15 +285,15 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[Counter[str], int]:
         p["norm"] += 4 * h + e
     shared_gate = h if mt in ("qwen3_next", "qwen3_5_moe_text") and shared else 0
     expert_bias = (2 * ie + h) if mt == "gpt_oss" else 0  # gate/up and down biases
-    p["expert"] += e * (3 * h * ie + expert_bias)
-    p["shared_expert"] += 3 * h * shared
-    router_bias = c.get("topk_method") == "noaux_tc" or mt in (
-        "gpt_oss",
-        "glm4_moe",
-        "glm4_moe_lite",
+    mats = 2 if mt == NEMOTRON_H else 3  # Nemotron-H relu² experts: up and down only
+    p["expert"] += e * (mats * h * ie + expert_bias)
+    p["shared_expert"] += mats * h * shared
+    # Nemotron-H keeps its router bias as a buffer, not a parameter: not counted.
+    router_bias = mt != NEMOTRON_H and (
+        c.get("topk_method") == "noaux_tc" or mt in ("gpt_oss", "glm4_moe", "glm4_moe_lite")
     )
     p["router"] += h * e + (e if router_bias else 0) + shared_gate
-    active = k * (3 * h * ie + expert_bias) + 3 * h * shared + h * e + shared_gate
+    active = k * (mats * h * ie + expert_bias) + mats * h * shared + h * e + shared_gate
     return p, active
 
 
@@ -315,7 +327,7 @@ def summary(c: dict[str, Any]) -> dict[str, Any]:
             elif kind == "*":
                 lp, lkv, la = _attention(c, mt)
             else:
-                lp, la = _ffn(c, mt, False)
+                lp, la = _ffn(c, mt, kind == "E")
                 lkv = 0
             total += lp + Counter({"norm": h})
             active += la

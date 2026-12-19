@@ -669,10 +669,13 @@ fn ffn_tensors(f: &Ffn, h: u64, out: &mut Vec<Tensor>) -> Option<MoeShape> {
             expert_bias,
             shared_gate,
             scaled_router,
+            gated,
         } => {
             let e = u64::from(experts);
             let i = u64::from(expert_intermediate);
-            let per = 3 * h * i + if expert_bias { 2 * i + h } else { 0 };
+            // gate (if gated) and up read h, down writes h
+            let mats = if gated { 3 } else { 2 };
+            let per = mats * h * i + if expert_bias { (mats - 1) * i + h } else { 0 };
             out.push(Tensor {
                 class: TensorClass::Expert,
                 params: per,
@@ -714,7 +717,7 @@ fn ffn_tensors(f: &Ffn, h: u64, out: &mut Vec<Tensor>) -> Option<MoeShape> {
             if shared_intermediate > 0 {
                 out.push(Tensor {
                     class: TensorClass::SharedExpert,
-                    params: 3 * h * u64::from(shared_intermediate),
+                    params: mats * h * u64::from(shared_intermediate),
                     shard: Shard::Intermediate,
                     count: 1,
                 });

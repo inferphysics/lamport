@@ -25,6 +25,7 @@ split: tp=4 dp=2 pp=1 ep=True groups=1
 predicted: 4.213 ms/token, 15189 tok/s, 1.01x its split's lower bound (uncalibrated model)
 stage 0 time: memory 65%, sync 9%, overhead 6%, head 1%, host 19%; layers limited by read:hbm 48
 unloaded TTFT (1357-token prompt): 0.006 s; goodput at target 15189 tok/s
+energy: 1489 tok/s per kW, 0.672 J per output token at 10.20 kW (devices at full rate, the rest idle; power figures: assumed)
 memory per device (hbm, stage 0): weights 7.49, room for KV 59.57 of 67.06 GiB
 under load (simulated, Poisson): keeps up to 67.68 req/s (decode alone: 94.16); at 80% of that, TTFT p50 9 ms, p99 27 ms, TPOT 4.6 ms
 streaming from pcie at 20.00 ms/token: 955.5 MB/step overlapped, 789.3 MB/step serial

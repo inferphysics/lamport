@@ -23,7 +23,7 @@ SKIP  lifetimes                    s2, s6 lifetimes             L1 check on an L
 SKIP  pending output and timeouts  s4 cancellation and timeouts L1 check on an L0 backend
 SKIP  ordering                     s4 ordering                  L1 check on an L0 backend
 SKIP  failure propagation          s4 errors, s6                L1 check on an L0 backend
-SKIP  concurrency                  s4 thread safety, s6             L1 check on an L0 backend
+SKIP  concurrency                  s4 thread safety, s6         L1 check on an L0 backend
 conforms to HAL L0; 7 skipped
 ```
 

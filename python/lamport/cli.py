@@ -172,7 +172,9 @@ def _plan_mix(args: argparse.Namespace) -> None:
                                     focus=focus)  # fmt: skip
     print(residency.plan_mix_report(rows, note, machine.load(args.machine).data["name"]))
     path = Path(args.output).with_suffix(".mix.json")
-    _write_json(str(path), {"models": [r.__dict__ for r in rows], "reconfig": note})
+    m = machine.load(args.machine)
+    _write_json(str(path), {"machine": {"path": str(args.machine), "sha256": m.sha256},
+                            "models": [r.__dict__ for r in rows], "reconfig": note})  # fmt: skip
     print(f"wrote {path}")
 
 

@@ -24,12 +24,12 @@ per-device weights at once.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import math
-import os
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -66,6 +66,8 @@ class MixResult:
     """The mix at its largest sustainable total rate."""
 
     machine: str
+    machine_path: str  # the machine file given, not the temporary hot-tier copy
+    machine_sha256: str
     requests_per_s: float
     cycle_s: float
     rho: float
@@ -119,19 +121,21 @@ def multi_model(machine_path: str | Path) -> dict[str, Any]:
     return dict(mm)
 
 
-def hot_machine(machine_path: str | Path) -> str:
+@contextlib.contextmanager
+def hot_machine(machine_path: str | Path) -> Iterator[str]:
     """A copy of the machine whose store tier may hold neither weights nor KV, so each plan
-    keeps everything in the hot tier, as it would while its model is active. Returns the path
-    of the copy (a temporary JSON file)."""
+    keeps everything in the hot tier, as it would while its model is active. Yields the path
+    of the copy, which lives in a temporary directory removed on exit (also on an error); it
+    is named after the machine, as machine files must be."""
     doc = copy.deepcopy(machine.load(machine_path).data)
     mm = doc["device"]["multi_model"]
     for t in doc["device"]["tiers"]:
         if t["name"] == mm["store_tier"]:
             t["uses"] = ["scratch"]
-    fd, path = tempfile.mkstemp(suffix=f".{doc['name']}.hot.json")
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(doc, f)
-    return path
+    with tempfile.TemporaryDirectory(prefix="lamport-hot-") as tmp:
+        path = Path(tmp) / f"{doc['name']}.json"
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        yield str(path)
 
 
 def _tier_bw(dev: dict[str, Any], tier: dict[str, Any]) -> float:
@@ -224,6 +228,7 @@ def _admit(
     workload: str | Path,
     mm: dict[str, Any],
     *,
+    hot_path: str,
     reconfig: float,
     ttft_target_s: float | None,
     tpot_target_s: float | None,
@@ -235,7 +240,6 @@ def _admit(
     dev = doc["device"]
     tiers = {t["name"]: t for t in dev["tiers"]}
     hot, store = tiers[mm["hot_tier"]], tiers[mm["store_tier"]]
-    hot_path = hot_machine(machine_path)
     load_bw = min(_tier_bw(dev, hot), _tier_bw(dev, store))
     results: list[ModelResult] = []
     sizers: dict[str, disagg.Sizer] = {}
@@ -245,6 +249,7 @@ def _admit(
         results.append(r)
         sz = disagg.Sizer(path, hot_path, workload, ttft_target_s=ttft_target_s,
                           tpot_target_s=tpot_target_s, **(sizer_kwargs or {}))  # fmt: skip
+        sz.machine_path = Path(machine_path)  # anything recorded names the machine given
         lay = _best(sz)
         if lay is None:
             r.reason = ("no layout meets the targets with the machine to itself, weights and "
@@ -321,28 +326,34 @@ def size_mix(
     if focus is not None and focus not in {p for p, _ in mix}:
         raise ValueError("--model must be one of the --mix models")
     reconfig, note = _reconfig(doc, reconfig_s)
-    results, sizers, used, cap = _admit(
-        mix, machine_path, workload, mm, reconfig=reconfig, ttft_target_s=ttft_target_s,
-        tpot_target_s=tpot_target_s, sizer_kwargs=sizer_kwargs,
-    )  # fmt: skip
-    live = [r for r in results if r.runs]
-    notes = [f"{r.model} does not run on this machine: {r.reason}" for r in results if not r.runs]
-    if focus is not None and not any(r.model == focus for r in live):
-        bad = next(r for r in results if r.model == focus)
-        raise ValueError(f"{focus} does not run on {doc['name']}: {bad.reason}")
-    if not live:
-        raise ValueError(f"no model of the mix runs on {doc['name']}")
-    total = sum(r.share for r in live)
-    for r in live:
-        r.share /= total
-    first = next(iter(sizers.values()))
-    targets = {"ttft_s": first.ttft, "tpot_s": first.tpot}
-    switch_s = sum(r.switch_in_s for r in live) if len(live) > 1 else 0.0
-    rate = _largest_rate(live, sizers, switch_s)
-    ok, rho = _fill(live, rate, sizers, switch_s, targets)
+    with hot_machine(machine_path) as hot_path:
+        results, sizers, used, cap = _admit(
+            mix, machine_path, workload, mm, hot_path=hot_path, reconfig=reconfig,
+            ttft_target_s=ttft_target_s, tpot_target_s=tpot_target_s, sizer_kwargs=sizer_kwargs,
+        )  # fmt: skip
+        live = [r for r in results if r.runs]
+        notes = [f"{r.model} does not run on this machine: {r.reason}"
+                 for r in results if not r.runs]  # fmt: skip
+        if focus is not None and not any(r.model == focus for r in live):
+            bad = next(r for r in results if r.model == focus)
+            raise ValueError(f"{focus} does not run on {doc['name']}: {bad.reason}")
+        if not live:
+            raise ValueError(f"no model of the mix runs on {doc['name']}")
+        total = sum(r.share for r in live)
+        for r in live:
+            r.share /= total
+        first = next(iter(sizers.values()))
+        targets = {"ttft_s": first.ttft, "tpot_s": first.tpot}
+        switch_s = sum(r.switch_in_s for r in live) if len(live) > 1 else 0.0
+        rate = _largest_rate(live, sizers, switch_s)
+        ok, rho = _fill(live, rate, sizers, switch_s, targets)
     cyc = polling.cycle_s(switch_s, rho) if ok else 0.0
-    return MixResult(doc["name"], rate, cyc, rho, switch_s, targets, results, note, used, cap,
-                     notes)  # fmt: skip
+    return MixResult(
+        machine=doc["name"], machine_path=str(machine_path),
+        machine_sha256=machine.load(machine_path).sha256, requests_per_s=rate, cycle_s=cyc,
+        rho=rho, switch_s=switch_s, targets=targets, models=results, reconfig_note=note,
+        store_used_bytes=used, store_bytes=cap, notes=notes,
+    )  # fmt: skip
 
 
 def report(r: MixResult) -> str:
@@ -415,25 +426,25 @@ def plan_mix(
     if focus is not None and focus not in {p for p, _ in mix}:
         raise ValueError("--model must be one of the --mix models")
     reconfig, note = _reconfig(doc, reconfig_s)
-    hot_path = hot_machine(machine_path)
     load_bw = min(_tier_bw(dev, hot), _tier_bw(dev, store))
     out: list[PlanMixModel] = []
-    for path, share in mix:
-        row = PlanMixModel(path, share, runs=False)
-        out.append(row)
-        res = planner.plan(path, hot_path, **plan_kwargs)
-        if res is None:
-            row.reason = f"no plan fits with weights and KV in {hot['name']}"
-            continue
-        cm = _core.CostModel(str(planner._config_path(path)), hot_path, "{}", None)
-        wb = hot_bytes(cm, res["plan"], mm["hot_tier"])
-        row.runs, row.weight_bytes_per_device = True, wb
-        row.switch_in_s = wb / load_bw + reconfig
-        row.tpot_s = float(res["ir"]["prediction"]["tpot_s"])
-        a = res["ir"].get("analysis") or {}
-        if "ttft_unloaded_s" in a:
-            row.ttft_unloaded_s = float(a["ttft_unloaded_s"])
-            row.ttft_cold_s = row.ttft_unloaded_s + row.switch_in_s
+    with hot_machine(machine_path) as hot_path:
+        for path, share in mix:
+            row = PlanMixModel(path, share, runs=False)
+            out.append(row)
+            res = planner.plan(path, hot_path, **plan_kwargs)
+            if res is None:
+                row.reason = f"no plan fits with weights and KV in {hot['name']}"
+                continue
+            cm = _core.CostModel(str(planner._config_path(path)), hot_path, "{}", None)
+            wb = hot_bytes(cm, res["plan"], mm["hot_tier"])
+            row.runs, row.weight_bytes_per_device = True, wb
+            row.switch_in_s = wb / load_bw + reconfig
+            row.tpot_s = float(res["ir"]["prediction"]["tpot_s"])
+            a = res["ir"].get("analysis") or {}
+            if "ttft_unloaded_s" in a:
+                row.ttft_unloaded_s = float(a["ttft_unloaded_s"])
+                row.ttft_cold_s = row.ttft_unloaded_s + row.switch_in_s
     bad = next((r for r in out if focus is not None and r.model == focus and not r.runs), None)
     if bad is not None:
         raise ValueError(f"{focus} does not run on {doc['name']}: {bad.reason}")

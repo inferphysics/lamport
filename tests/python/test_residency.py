@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -43,7 +44,8 @@ def test_sn40l_rule_comes_from_the_machine_file() -> None:
 
 
 def test_hot_copy_bars_weights_and_kv_from_the_store_tier() -> None:
-    doc = machine.load(residency.hot_machine(SN40L)).data
+    with residency.hot_machine(SN40L) as hot:
+        doc = machine.load(hot).data
     ddr = next(t for t in doc["device"]["tiers"] if t["name"] == "ddr")
     assert ddr["uses"] == ["scratch"]
     # the original is untouched
@@ -203,3 +205,43 @@ def test_plan_mix_reports_each_model_and_leaves_the_plan_valid(tmp_path: Path) -
     assert all(r["ttft_cold_s"] > r["ttft_unloaded_s"] for r in rows.values())
     schema = json.loads(Path("schemas/plan-v1.json").read_text())
     jsonschema.validate(json.loads(plan.read_text()), schema)
+
+
+def _leftovers() -> set[str]:
+    return {p.name for p in Path(tempfile.gettempdir()).glob("lamport-hot-*")}
+
+
+def test_no_hot_copy_is_left_behind() -> None:
+    before = _leftovers()
+    residency.size_mix([(SMALL, 1.0)], SN40L, WORKLOAD, ttft_target_s=2.0, tpot_target_s=0.05)
+    residency.plan_mix([(SMALL, 1.0)], SN40L, {"concurrency": 8, "context": 2048, "mode": "hal"})
+    with pytest.raises(ValueError, match=r"does not run"):
+        residency.size_mix(
+            [(SMALL, 0.5), (BIG, 0.5)], SN40L, WORKLOAD, ttft_target_s=2.0, tpot_target_s=0.05,
+            focus=BIG,
+        )  # fmt: skip
+    assert _leftovers() <= before
+
+
+def test_output_names_the_machine_given_not_the_hot_copy(tmp_path: Path) -> None:
+    res = residency.size_mix(
+        [(SMALL, 1.0)], SN40L, WORKLOAD, ttft_target_s=2.0, tpot_target_s=0.05
+    )  # fmt: skip
+    assert res.machine_path == SN40L
+    assert res.machine_sha256 == machine.load(SN40L).sha256
+    assert "lamport-hot" not in json.dumps(res.to_json())
+    plan = tmp_path / "plan.json"
+    code = cli.main([
+        "plan", "--model", SMALL, "--machine", SN40L, "--concurrency", "8", "--context", "2048",
+        "--mix", f"{SMALL}=1", "-o", str(plan),
+    ])  # fmt: skip
+    assert code == 0
+    side = json.loads((tmp_path / "plan.mix.json").read_text())
+    assert side["machine"] == {"path": SN40L, "sha256": machine.load(SN40L).sha256}
+    assert "lamport-hot" not in json.dumps(side)
+
+
+def test_pd_json_always_has_a_ttft_charge(tmp_path: Path) -> None:
+    out = tmp_path / "pd.json"
+    assert cli.main(_pd("-o", str(out))) == 0
+    assert json.loads(out.read_text())["targets"]["ttft_charge_s"] == 0

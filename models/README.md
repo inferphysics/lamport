@@ -14,6 +14,10 @@ without network access. Each directory name is the model name used by Lamport.
 | `deepseek-v3` | `deepseek-ai/DeepSeek-V3` | `e815299b0bcbac849fa540c768ef21845365c9eb` | 1,369,062,772,000 |
 | `llama-3.1-405b` | `NousResearch/Hermes-3-Llama-3.1-405B` (fine-tune with Llama-3.1-405B's architecture; Meta's repository is gated) | `b9fe8ede1f5075f171b2c0a235e20ae4aba33767` | 811,706,777,600 |
 | `mistral-7b-v0.1` | `mistralai/Mistral-7B-v0.1` (4,096-token sliding window on every layer) | `27d67f1b5f57dc0953326b2601d68371d40ea8da` | 14,483,464,192 |
+| `phi-3-mini-4k` | [`microsoft/Phi-3-mini-4k-instruct`](https://huggingface.co/microsoft/Phi-3-mini-4k-instruct/tree/f39ac1d28e925b323eae81227eaba4464caced4e) (`phi3`, 32 query and 32 KV heads) | `f39ac1d28e925b323eae81227eaba4464caced4e` | 7,642,159,104 |
+| `phi-3-medium-4k` | [`microsoft/Phi-3-medium-4k-instruct`](https://huggingface.co/microsoft/Phi-3-medium-4k-instruct/tree/48d87cd5e0523b430d77e93becd3655cd6897230) (`phi3`, 40 query and 10 KV heads) | `48d87cd5e0523b430d77e93becd3655cd6897230` | 27,920,476,160 |
+| `phi-4` | [`microsoft/phi-4`](https://huggingface.co/microsoft/phi-4/tree/2db69c1c3e91a05d2c64a3185acfbaf36f744e25) (`phi3`, full attention) | `2db69c1c3e91a05d2c64a3185acfbaf36f744e25` | 29,319,014,400 |
+| `phi-4-mini` | [`microsoft/Phi-4-mini-instruct`](https://huggingface.co/microsoft/Phi-4-mini-instruct/tree/cfbefacb99257ffa30c83adab238a50856ac3083) (`phi3`, tied input and output weights) | `cfbefacb99257ffa30c83adab238a50856ac3083` | 7,672,043,520 |
 | `gpt-oss-20b` | `openai/gpt-oss-20b` (`gpt_oss`; MXFP4 experts, BF16 elsewhere; 128-token windows on alternate layers) | `6cee5e81ee83917806bbde320786a8fb61efebee` | 13,761,264,768 |
 | `gpt-oss-120b` | `openai/gpt-oss-120b` (as above, 128 experts) | `b5c939de8f754692c1647ca79fbf85e8c1e70f8a` | 65,248,815,744 |
 | `deepseek-v3.2` | `deepseek-ai/DeepSeek-V3.2` (`deepseek_v32`; DeepSeek Sparse Attention: V3 plus a lightning indexer) | `a7e62ac04ecb2c0a54d736dc46601c5606cf10a6` | 1,370,793,842,752 |
@@ -51,5 +55,11 @@ Gemma 4's full-attention layers (`attention_k_eq_v`) ship no value projection: t
 
 The GLM-4 MoE checkpoints (`glm4_moe` and `glm4_moe_lite`) report element counts in `model.safetensors.index.json` `total_size` (matching the Hugging Face safetensors totals: all tensors BF16 except each MoE and MTP layer's router `e_score_correction_bias` in FP32). As in DeepSeek-V3, the MTP layer stores its own copies of `embed_tokens` and `shared_head.head` (`2 × vocab × hidden`) that serving engines share with the main model; adding those to `total_params + mtp_params` matches every checkpoint to 0 elements.
 
+The four Phi checkpoints use the text-only `phi3` decoder. Their indexes store two bytes per
+element. [Phi3Attention and Phi3MLP](https://github.com/huggingface/transformers/blob/v4.57.1/src/transformers/models/phi3/modeling_phi3.py)
+concatenate Q/K/V and gate/up rows respectively. The decoder uses the configured attention
+window on every layer when present. Only Phi-4 Mini shares its input and output weights
+among these four. The Phi-3 Mini 4K config has LF line endings here in place of CRLF.
+
 The config files are model metadata only (no weights). The models themselves are under their own
-licences (Llama 3.1 and Llama 4 Community Licenses, the Gemma Terms of Use, Apache-2.0 for Qwen3, Mistral and gpt-oss, the DeepSeek model licence, a modified MIT licence for Kimi-K2, the NVIDIA Open Model License for Nemotron Nano v2, MIT for GLM-4.5/4.7).
+licences (Llama 3.1 and Llama 4 Community Licenses, the Gemma Terms of Use, Apache-2.0 for Qwen3, Mistral and gpt-oss, MIT for the Phi models, the DeepSeek model licence, a modified MIT licence for Kimi-K2, the NVIDIA Open Model License for Nemotron Nano v2, MIT for GLM-4.5/4.7).

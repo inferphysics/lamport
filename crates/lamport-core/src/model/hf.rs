@@ -5,7 +5,7 @@
 //!
 //! | Adapter | `model_type` |
 //! |---|---|
-//! | dense GQA | `llama`, `mistral`, `qwen2`, `qwen3` |
+//! | dense GQA | `llama`, `mistral`, `phi3`, `qwen2`, `qwen3` |
 //! | dense GQA + sandwich norms + sliding windows | `gemma2`, `gemma3_text`, `gemma3` (its `text_config`) |
 //! | as Gemma 3, wider global layers, optional parallel MoE | `gemma4`, `gemma4_unified` (their `text_config`), `gemma4_text`, `gemma4_unified_text` |
 //! | MoE | `qwen3_moe`, `mixtral` |
@@ -55,7 +55,7 @@ pub enum SpecError {
     },
 }
 
-const SUPPORTED: &str = "llama, mistral, qwen2, qwen3, gemma2, gemma3, gemma3_text, gemma4, gemma4_unified, gemma4_text, gemma4_unified_text, qwen3_moe, mixtral, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_oss, glm4_moe, glm4_moe_lite, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2, nemotron_h";
+const SUPPORTED: &str = "llama, mistral, phi3, qwen2, qwen3, gemma2, gemma3, gemma3_text, gemma4, gemma4_unified, gemma4_text, gemma4_unified_text, qwen3_moe, mixtral, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_oss, glm4_moe, glm4_moe_lite, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2, nemotron_h";
 
 /// The subset of HF config fields the adapters read.
 #[derive(Debug, Default, Deserialize)]
@@ -240,7 +240,7 @@ fn group_layers(
 }
 
 /// Each decoder layer's attention span. `layer_types` (current HF configs) decides when present;
-/// otherwise Mistral/Mixtral window every layer by `sliding_window`, Qwen2/Qwen3 window layers
+/// otherwise Mistral/Mixtral/Phi-3 window every layer by `sliding_window`, Qwen2/Qwen3 window layers
 /// `>= max_window_layers` only when `use_sliding_window` is set, and Llama 4 chunks the RoPE
 /// layers (`no_rope_layers[i] == 1`; by default all but every `no_rope_layer_interval`-th) by
 /// `attention_chunk_size` when it is set, Gemma 2 windows the even layers, and Gemma 3 windows
@@ -283,7 +283,7 @@ fn spans(c: &HfConfig, mt: &str, n: u32) -> Result<Vec<Span>, SpecError> {
     }
     let all = |w: Option<u32>| vec![win(w); n as usize];
     Ok(match mt {
-        "mistral" | "mixtral" => all(c.sliding_window.filter(|&w| w > 0)),
+        "mistral" | "mixtral" | "phi3" => all(c.sliding_window.filter(|&w| w > 0)),
         "qwen2" | "qwen3" | "qwen3_moe" if c.use_sliding_window == Some(true) => {
             let (w, from) = (width()?, c.max_window_layers.unwrap_or(0));
             (0..n).map(|i| win((i >= from).then_some(w))).collect()
@@ -505,7 +505,9 @@ fn gemma4(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool)
     Ok((groups, true))
 }
 
-/// Llama, Mistral, Qwen2, Qwen3. Returns the groups and the default for tied embeddings.
+/// Llama, Mistral, Phi-3, Qwen2, Qwen3. Returns the groups and the default for tied embeddings.
+/// Phi-3 packs Q/K/V and gate/up into two matrices. Concatenating their output rows
+/// leaves both the element counts and the split by query and KV heads unchanged.
 fn dense_gqa(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
     let bias = c.attention_bias.unwrap_or(false);
     let attention = match mt {
@@ -1036,7 +1038,7 @@ impl ModelSpec {
             other => other,
         };
         let adapter: Adapter = match mt {
-            "llama" | "mistral" | "qwen2" | "qwen3" => dense_gqa,
+            "llama" | "mistral" | "phi3" | "qwen2" | "qwen3" => dense_gqa,
             "qwen3_moe" | "mixtral" => moe_gqa,
             "gemma2" | "gemma3_text" => gemma,
             "gemma4_text" => gemma4,

@@ -313,6 +313,25 @@ pub fn validate(m: &Machine) -> Report {
         ),
         _ => {}
     }
+    if let Some(mm) = &d.multi_model {
+        for (field, name) in [("hot_tier", &mm.hot_tier), ("store_tier", &mm.store_tier)] {
+            if !tier_names.contains(name.as_str()) {
+                c.error(
+                    format!("device.multi_model.{field}"),
+                    format!("{name:?} is not a tier of the device"),
+                );
+            }
+        }
+        if mm.hot_tier == mm.store_tier {
+            c.error(
+                "device.multi_model",
+                "hot_tier and store_tier must be different tiers",
+            );
+        }
+        if mm.source.trim().is_empty() {
+            c.error("device.multi_model.source", "a source is required");
+        }
+    }
     if m.capabilities.hal_level > 2 {
         c.error("capabilities.hal_level", "must be 0, 1 or 2");
     }

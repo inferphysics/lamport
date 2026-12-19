@@ -143,6 +143,25 @@ def _lora(args: argparse.Namespace) -> dict[str, int] | None:
     return {"adapters": args.max_loras, "rank": args.max_lora_rank}
 
 
+def _plan_residency(args: argparse.Namespace, a: Mapping[str, Any]) -> dict[str, Any] | None:
+    """``plan --mix``: the residency report and the unloaded TTFT with model switches."""
+    mixed = _mix_residency(args, {"machine": (args.machine, args.weights)})
+    if mixed is None:
+        return None
+    r = mixed["machine"]
+    mean, p99 = a["ttft_unloaded_s"] + r.focus_mean_s, a["ttft_unloaded_s"] + r.focus_p99_s
+    print(f"unloaded TTFT with model switches: mean {mean:.3f} s, P99 {p99:.3f} s")
+    return {"residency": r.to_json(), "ttft_with_switch_s": {"mean": mean, "p99": p99}}
+
+
+def _write_plan_residency(args: argparse.Namespace, sidecar: dict[str, Any] | None) -> None:
+    """The residency result goes beside the plan, not in it: ``plan-v1`` is a fixed schema."""
+    if sidecar is not None:
+        path = Path(args.output).with_suffix(".residency.json")
+        _write_json(str(path), sidecar)
+        print(f"wrote {path}")
+
+
 def _plan_checked(args: argparse.Namespace) -> int:
     result = planner.plan(
         args.model,
@@ -196,6 +215,7 @@ def _plan_checked(args: argparse.Namespace) -> int:
         )
     )
     a = ir["analysis"]
+    sidecar = _plan_residency(args, a)
     b = a["breakdown"]
     parts = {
         "memory": b["memory_bound_s"], "compute": b["compute_bound_s"], "sync": b["sync_s"],
@@ -239,6 +259,7 @@ def _plan_checked(args: argparse.Namespace) -> int:
             )
     Path(args.output).write_text(json.dumps(ir, indent=2), encoding="utf-8")
     print(f"wrote {args.output}")
+    _write_plan_residency(args, sidecar)
     if args.export:
         Path(args.export).write_text(json.dumps(result["export"], indent=2), encoding="utf-8")
         print(f"wrote {args.export}")
@@ -1319,6 +1340,11 @@ def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
     link = (args.link_latency_us * 1e-6,
             _core.parse_quantity("bytes_per_s", args.link_bytes_per_s))  # fmt: skip
     try:
+        res = _mix_residency(args, {
+            "prefill_machine": (args.machine, formats["weight_format"]),
+            "decode_machine": (args.decode_machine,
+                               (_decode_formats(args, formats) or formats)["weight_format"]),
+        })  # fmt: skip
         hs = disagg.HeteroSizer(
             args.model, args.machine, args.decode_machine, args.workload, link=link,
             decode_formats=_decode_formats(args, formats),
@@ -1331,7 +1357,14 @@ def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
             formats=formats, chunk=args.chunk, budget=args.budget,
             max_model_len=args.max_model_len,
         )  # fmt: skip
+        if res is not None:
+            # a request's TTFT includes a switch on the prefill machine (the model must be
+            # resident to prefill); decode-side switches are reported, not charged to TTFT
+            _charge_ttft(hs.prefill, _mix_charge(args, res["prefill_machine"]))
+            _charge_ttft(hs.prefill_alone, _mix_charge(args, res["prefill_machine"]))
         result = tail.HeteroTailPlanner(hs, **_tail_options(args)).run() if args.tail else hs.run()
+        if res is not None:
+            result["residency"] = _mix_json(res)
     except (ValueError, bench.BenchError, OSError) as e:
         print(f"lamport pd: {e}", file=sys.stderr)
         return 2
@@ -1372,17 +1405,50 @@ def _pd_formats(args: argparse.Namespace) -> dict[str, Any]:
     return formats
 
 
-def _pd_residency(args: argparse.Namespace, sizer: disagg.Sizer) -> residency.Residency | None:
-    """``--mix``: place the models and charge the mean switch time to the TTFT target."""
+def _mix_residency(
+    args: argparse.Namespace, machines: dict[str, tuple[str, str]]
+) -> dict[str, residency.Residency] | None:
+    """``--mix``: place the mix on each role's machine (``role -> (machine file, weight
+    format)``), with ``--model`` as the model the plan is for. Raises ``ValueError`` if
+    ``--model`` is not in the mix or does not run on a machine."""
     if not args.mix:
         return None
-    res = residency.place(
-        residency.parse_mix(args.mix), args.machine, args.weights, args.kv_reserve
-    )
-    sizer.ttft -= res.mean_switch_s
+    mix = residency.parse_mix(args.mix)
+    focus = next((p for p, _ in mix if residency.same_model(p, args.model)), None)
+    if focus is None:
+        raise ValueError("--model must be one of the --mix models")
+    reconfig = None if args.reconfig_ms is None else args.reconfig_ms / 1e3
+    out = {}
+    for role, (path, fmt) in machines.items():
+        out[role] = residency.place(
+            mix, path, fmt, args.kv_reserve, reconfig_s=reconfig, focus=focus
+        )
+        print(residency.report(out[role]))
+    return out
+
+
+def _mix_charge(args: argparse.Namespace, res: residency.Residency) -> float:
+    """The switch time to take off a TTFT target: the P99 under ``--tail``, else the mean."""
+    return res.focus_p99_s if getattr(args, "tail", False) else res.focus_mean_s
+
+
+def _charge_ttft(sizer: disagg.Sizer, charge: float) -> None:
+    sizer.ttft -= charge
     if sizer.ttft <= 0:
         raise ValueError("model-switch time alone exceeds the TTFT target")
-    print(residency.report(res))
+
+
+def _mix_json(res: dict[str, residency.Residency] | None) -> dict[str, Any] | None:
+    return None if res is None else {role: r.to_json() for role, r in res.items()}
+
+
+def _pd_residency(
+    args: argparse.Namespace, sizer: disagg.Sizer
+) -> dict[str, residency.Residency] | None:
+    """``--mix`` on one machine: charge the sized model's switch time to the TTFT target."""
+    res = _mix_residency(args, {"machine": (args.machine, args.weights)})
+    if res is not None:
+        _charge_ttft(sizer, _mix_charge(args, res["machine"]))
     return res
 
 
@@ -1412,7 +1478,7 @@ def _pd(args: argparse.Namespace) -> int:
         result = _pd_tail(args, sizer) if args.tail else _pd_mean(args, sizer)
         record = _pd_record(sizer, result) if args.deployment else None
         if res is not None:
-            result["residency"] = res.to_json()
+            result["residency"] = _mix_json(res)
     except (ValueError, bench.BenchError, OSError) as e:
         print(f"lamport pd: {e}", file=sys.stderr)
         return 2
@@ -1498,6 +1564,24 @@ def _add_afd_parser(sub: Any) -> None:
     )
     p.add_argument("-o", "--output", help="write the result as JSON")
     p.set_defaults(func=_afd)
+
+
+def _add_mix_args(p: argparse.ArgumentParser) -> None:
+    g = p.add_argument_group(
+        "multi-model residency",
+        "several models share the machine's memory tiers; switching to one that isn't "
+        "resident costs load_bytes/bw + reconfig_ns, and that time is charged to TTFT",
+    )
+    g.add_argument("--mix", action="append", metavar="MODEL=SHARE",
+                   help="a model of the mix and its share of requests (repeatable, include "
+                   "--model). Reports each model's tier, whether it runs on the machine at all, "
+                   "the switch rate, and the mean (P99 with --tail) switch time a request to "
+                   "--model pays")  # fmt: skip
+    g.add_argument("--kv-reserve", type=float, default=0.25,
+                   help="share of each tier kept free for KV (default 0.25)")  # fmt: skip
+    g.add_argument("--reconfig-ms", type=float,
+                   help="what-if: reconfiguration time per model switch, when the machine file "
+                   "has none or to test another value (reported as assumed)")  # fmt: skip
 
 
 def _add_pd_parser(sub: Any) -> None:
@@ -1593,20 +1677,7 @@ def _add_pd_parser(sub: Any) -> None:
         help="colocated token budget per step (vLLM max-num-batched-tokens)",
     )
     p.add_argument("--max-model-len", type=int, help="drop requests longer than this")
-    p.add_argument(
-        "--mix",
-        action="append",
-        metavar="MODEL=SHARE",
-        help="multi-model residency (repeatable): models sharing the machine and their request "
-        "shares. Reports tier placement and switch rate, and charges the mean switch time "
-        "(load_bytes/bw + reconfig_ns) to the TTFT target. --model is still the sized model",
-    )
-    p.add_argument(
-        "--kv-reserve",
-        type=float,
-        default=0.25,
-        help="with --mix: share of each tier kept free for KV (default 0.25)",
-    )
+    _add_mix_args(p)
     p.add_argument(
         "--simulate",
         type=int,
@@ -1860,6 +1931,7 @@ def _add_plan_parser(sub: Any) -> None:
         help="search every division of layers among pipeline stages, exactly and jointly with "
         "placement (seconds on dense models, minutes on large MoE models)",
     )
+    _add_mix_args(p)
     p.set_defaults(func=_plan)
 
 

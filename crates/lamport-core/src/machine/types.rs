@@ -133,6 +133,23 @@ pub struct Device {
     /// Dataflow reconfiguration time between graphs (`cost_kind: dataflow`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reconfig_ns: Option<Nanos>,
+    /// How the device holds several models, if it keeps only the active one in a fast tier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multi_model: Option<MultiModel>,
+}
+
+/// A device that keeps the weights of the active model in one tier and the others in another
+/// (SN40L: HBM and DDR). Without this, models share the weight tiers and stay resident while
+/// they fit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MultiModel {
+    /// Tier that holds the active model's weights only.
+    pub hot_tier: String,
+    /// Tier that holds every model; a switch loads the next model from it into `hot_tier`.
+    pub store_tier: String,
+    /// Where the rule comes from.
+    pub source: String,
 }
 
 /// Link duplex mode.

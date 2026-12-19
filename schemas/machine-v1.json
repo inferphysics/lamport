@@ -227,6 +227,17 @@
           "$ref": "#/$defs/Compute",
           "description": "Compute."
         },
+        "multi_model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MultiModel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the device holds several models, if it keeps only the active one in a fast tier."
+        },
         "paths": {
           "description": "Access paths. Tiers on one path share its bandwidth; different paths run in parallel.",
           "items": {
@@ -341,6 +352,30 @@
       },
       "required": [
         "period_ns"
+      ],
+      "type": "object"
+    },
+    "MultiModel": {
+      "additionalProperties": false,
+      "description": "A device that keeps the weights of the active model in one tier and the others in another\n(SN40L: HBM and DDR). Without this, models share the weight tiers and stay resident while\nthey fit.",
+      "properties": {
+        "hot_tier": {
+          "description": "Tier that holds the active model's weights only.",
+          "type": "string"
+        },
+        "source": {
+          "description": "Where the rule comes from.",
+          "type": "string"
+        },
+        "store_tier": {
+          "description": "Tier that holds every model; a switch loads the next model from it into `hot_tier`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "hot_tier",
+        "store_tier",
+        "source"
       ],
       "type": "object"
     },

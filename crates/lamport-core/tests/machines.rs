@@ -145,3 +145,26 @@ fn rejects_oversized_input() {
         Err(LoadError::TooLarge { .. })
     ));
 }
+
+fn sn40l_text() -> String {
+    std::fs::read_to_string(repo_root().join("machines/sn40l-8.yaml")).unwrap()
+}
+
+#[test]
+fn multi_model_tiers_must_exist_and_differ() {
+    let ok = validate(&Machine::from_yaml_str(&sn40l_text()).unwrap());
+    assert!(ok.ok(), "{:?}", ok.issues);
+
+    let text = sn40l_text().replace("store_tier: ddr", "store_tier: nowhere");
+    let report = validate(&Machine::from_yaml_str(&text).unwrap());
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|i| i.at == "device.multi_model.store_tier")
+    );
+
+    let text = sn40l_text().replace("store_tier: ddr", "store_tier: hbm");
+    let report = validate(&Machine::from_yaml_str(&text).unwrap());
+    assert!(report.issues.iter().any(|i| i.at == "device.multi_model"));
+}

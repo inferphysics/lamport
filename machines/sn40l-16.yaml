@@ -42,6 +42,7 @@ device:
       kv_formats: [bf16]
       uses: [weights, kv]
       source: {ref: "arXiv 2405.07518v2 Table II", confidence: paper}
+  multi_model: {hot_tier: hbm, store_tier: ddr, source: "arXiv 2405.07518v2 (composition of experts: the active model's weights in HBM, the other models in DDR)"}
   compute:
     peak_flops_per_s: {bf16: 638e12}
     efficiency: {decode: 0.6, prefill: 0.7, attention: 0.5}

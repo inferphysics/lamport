@@ -82,7 +82,13 @@ The machine file's `cost_kind` selects the step model.
 These are added to every kind:
 - **Shape buckets and padding:** if the machine declares `shape_buckets` (compiled batch × sequence shapes), every state is rounded up to its bucket. Time is computed at the padded shape, and admission uses buckets. Waste from padding is reported.
 - **Static move windows:** *dropped by decision 0009.* They constrained when runtime moves start; static plans make none.
-- **Multi-model residency** (SN40L's main use case): switching models costs `load_bytes/bw + reconfig_ns`. It is used by pool sizing when several models share devices. [v0.2]
+- **Multi-model residency** (SN40L's main use case; `lamport pd --mix`, `lamport plan --mix`). Several models share one machine; `residency.py` places them and charges the switch to TTFT.
+  - **Placement** follows the machine file. With `device.multi_model` (SN40L: `hot_tier: hbm`, `store_tier: ddr`) the hot tier holds the *active* model only and every model sits in the store tier; a model runs only if its weights per device fit the hot tier (less `--kv-reserve`, default 25%, kept for KV) and all models fit the store tier. Without it, models share the weight tiers: the fastest tier with room first (most requests per byte first), the last tier as backing store.
+  - **Switch time** of a model not resident in the hot tier is `weight_bytes/bw + reconfig_ns`, with `bw` the slower of the hot and store tiers' read bandwidth and `reconfig_ns` from the machine file. A dataflow machine without `reconfig_ns` costs it as zero and says so; `--reconfig-ms` tries another value and labels it assumed. Other cost kinds don't reconfigure.
+  - **Switch rate** assumes independent arrivals drawn from the mix and no batching by model: a request is a switch into model *j* with probability `p_j (1 - p_j)`, so a request *to the sized model* (share `p`) pays its switch time with probability `1 - p`. Batching by model would lower this; the figure is an upper estimate.
+  - **TTFT charge.** The mean charge is `(1 - p) * t_switch`; under `--tail` it is the P99, which is `t_switch` when `1 - p > 1%`, else zero. The charge is taken off the TTFT target before sizing. With `--decode-machine` it is charged on the prefill machine; the decode machine's placement is reported and its model-run verdict applies, but a decode-side switch is not charged to TTFT.
+  - **Which models run:** a model that doesn't fit is reported `DOES NOT RUN` with the reason, and the remaining models' shares are renormalised. If the sized model itself doesn't fit, the command fails.
+  - **Limits:** weights are taken as total parameters over all devices (sharding by plan is not searched per model), and the load is not overlapped with the previous model's decode.
 
 ## 5. Step, pipeline and speculative decode
 

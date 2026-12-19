@@ -1,0 +1,273 @@
+{
+  "params": [
+    "level.node.devices",
+    "tier.hbm.capacity_bytes",
+    "tier.hbm.read_bytes_per_s",
+    "peak.bf16",
+    "level.node.bytes_per_s"
+  ],
+  "grids": [
+    [
+      1.0,
+      2.0,
+      4.0
+    ],
+    [
+      120000000000.0
+    ],
+    [
+      5888000000000.0
+    ],
+    [
+      400000000000000.0,
+      428000000000000.0,
+      500000000000000.0
+    ],
+    [
+      168000000000.0
+    ]
+  ],
+  "currency": "USD",
+  "grid_size": 9,
+  "evaluated": 8,
+  "results": [
+    {
+      "tpot_target_s": 0.01,
+      "best": {
+        "values": [
+          2.0,
+          120000000000.0,
+          5888000000000.0,
+          428000000000000.0,
+          168000000000.0
+        ],
+        "cost": 3217.6321280542475,
+        "tpot_s": 0.009971734017481085,
+        "split": {
+          "tp": 2,
+          "dp": 1,
+          "pp": 1,
+          "expert_parallel": false,
+          "groups_in_flight": 1
+        },
+        "bottleneck": "compute",
+        "ttft_s": null,
+        "excluded": null
+      },
+      "steps": [
+        {
+          "param": "level.node.devices",
+          "direction": "down",
+          "value": 1.0,
+          "tpot_s": 0.017244824225438354,
+          "cost_delta": -1608.8160640271237,
+          "binding": true
+        },
+        {
+          "param": "level.node.devices",
+          "direction": "up",
+          "value": 4.0,
+          "tpot_s": 0.006924171770645312,
+          "cost_delta": 3217.6321280542475,
+          "binding": false
+        },
+        {
+          "param": "peak.bf16",
+          "direction": "down",
+          "value": 400000000000000.0,
+          "tpot_s": 0.010538202865371424,
+          "cost_delta": -9.600221977390447,
+          "binding": true
+        },
+        {
+          "param": "peak.bf16",
+          "direction": "up",
+          "value": 500000000000000.0,
+          "tpot_s": 0.00965997475443545,
+          "cost_delta": 25.11625537867667,
+          "binding": false
+        }
+      ],
+      "at_floor": [
+        "tier.hbm.capacity_bytes",
+        "tier.hbm.read_bytes_per_s",
+        "level.node.bytes_per_s"
+      ]
+    }
+  ],
+  "points": [
+    {
+      "values": [
+        1.0,
+        120000000000.0,
+        5888000000000.0,
+        500000000000000.0,
+        168000000000.0
+      ],
+      "cost": 1621.374191716462,
+      "tpot_s": 0.01657308309065141,
+      "split": {
+        "tp": 1,
+        "dp": 1,
+        "pp": 1,
+        "expert_parallel": false,
+        "groups_in_flight": 1
+      },
+      "bottleneck": "read:hbm",
+      "ttft_s": null,
+      "excluded": null
+    },
+    {
+      "values": [
+        2.0,
+        120000000000.0,
+        5888000000000.0,
+        500000000000000.0,
+        168000000000.0
+      ],
+      "cost": 3242.748383432924,
+      "tpot_s": 0.00965997475443545,
+      "split": {
+        "tp": 2,
+        "dp": 1,
+        "pp": 1,
+        "expert_parallel": false,
+        "groups_in_flight": 1
+      },
+      "bottleneck": "read:hbm",
+      "ttft_s": null,
+      "excluded": null
+    },
+    {
+      "values": [
+        4.0,
+        120000000000.0,
+        5888000000000.0,
+        500000000000000.0,
+        168000000000.0
+      ],
+      "cost": 6485.496766865848,
+      "tpot_s": 0.006792403443470306,
+      "split": {
+        "tp": 4,
+        "dp": 1,
+        "pp": 1,
+        "expert_parallel": false,
+        "groups_in_flight": 1
+      },
+      "bottleneck": "read:hbm",
+      "ttft_s": null,
+      "excluded": null
+    },
+    {
+      "values": [
+        2.0,
+        120000000000.0,
+        5888000000000.0,
+        400000000000000.0,
+        168000000000.0
+      ],
+      "cost": 3208.031906076857,
+      "tpot_s": 0.010538202865371424,
+      "split": {
+        "tp": 2,
+        "dp": 1,
+        "pp": 1,
+        "expert_parallel": false,
+        "groups_in_flight": 1
+      },
+      "bottleneck": "compute",
+      "ttft_s": null,
+      "excluded": null
+    },
+    {
+      "values": [
+        2.0,
+        120000000000.0,
+        5888000000000.0,
+        428000000000000.0,
+        168000000000.0
+      ],
+      "cost": 3217.6321280542475,
+      "tpot_s": 0.009971734017481085,
+      "split": {
+        "tp": 2,
+        "dp": 1,
+        "pp": 1,
+        "expert_parallel": false,
+        "groups_in_flight": 1
+      },
+      "bottleneck": "compute",
+      "ttft_s": null,
+      "excluded": null
+    },
+    {
+      "values": [
+        4.0,
+        120000000000.0,
+        5888000000000.0,
+        400000000000000.0,
+        168000000000.0
+      ],
+      "cost": 6416.063812153714,
+      "tpot_s": 0.007207406194590477,
+      "split": {
+        "tp": 4,
+        "dp": 1,
+        "pp": 1,
+        "expert_parallel": false,
+        "groups_in_flight": 1
+      },
+      "bottleneck": "compute",
+      "ttft_s": null,
+      "excluded": null
+    },
+    {
+      "values": [
+        4.0,
+        120000000000.0,
+        5888000000000.0,
+        428000000000000.0,
+        168000000000.0
+      ],
+      "cost": 6435.264256108495,
+      "tpot_s": 0.006924171770645312,
+      "split": {
+        "tp": 4,
+        "dp": 1,
+        "pp": 1,
+        "expert_parallel": false,
+        "groups_in_flight": 1
+      },
+      "bottleneck": "compute",
+      "ttft_s": null,
+      "excluded": null
+    },
+    {
+      "values": [
+        1.0,
+        120000000000.0,
+        5888000000000.0,
+        428000000000000.0,
+        168000000000.0
+      ],
+      "cost": 1608.8160640271237,
+      "tpot_s": 0.017244824225438354,
+      "split": {
+        "tp": 1,
+        "dp": 1,
+        "pp": 1,
+        "expert_parallel": false,
+        "groups_in_flight": 1
+      },
+      "bottleneck": "compute",
+      "ttft_s": null,
+      "excluded": null
+    }
+  ],
+  "warnings": [],
+  "ttft_target_s": null,
+  "prompt_tokens": null,
+  "calibration_sha256": null,
+  "prices_sha256": "e4298041b92e63d09edee7558b8c1bb09039a92e656568d05ac3ff75d82c6444"
+}

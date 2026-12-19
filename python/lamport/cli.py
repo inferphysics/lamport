@@ -24,6 +24,7 @@ from lamport import (
     planner,
     public,
     report,
+    residency,
     serve,
     silicon,
     sizing,
@@ -1228,7 +1229,19 @@ def _pd(args: argparse.Namespace) -> int:
             max_model_len=args.max_model_len, engines=args.engine or (),
             simulate_requests=args.simulate, calibration=args.calibration,
         )  # fmt: skip
+        res = None
+        if args.mix:
+            res = residency.place(
+                residency.parse_mix(args.mix), args.machine, args.weights, args.kv_reserve
+            )
+            # switch time is charged to TTFT: the sizing must meet the target without it
+            sizer.ttft -= res.mean_switch_s
+            if sizer.ttft <= 0:
+                raise ValueError("model-switch time alone exceeds the TTFT target")
+            print(residency.report(res))
         result = _pd_tail(args, sizer) if args.tail else _pd_mean(args, sizer)
+        if res is not None:
+            result["residency"] = res.to_json()
     except (ValueError, bench.BenchError, OSError) as e:
         print(f"lamport pd: {e}", file=sys.stderr)
         return 2
@@ -1350,6 +1363,20 @@ def _add_pd_parser(sub: Any) -> None:
         help="colocated token budget per step (vLLM max-num-batched-tokens)",
     )
     p.add_argument("--max-model-len", type=int, help="drop requests longer than this")
+    p.add_argument(
+        "--mix",
+        action="append",
+        metavar="MODEL=SHARE",
+        help="multi-model residency (repeatable): models sharing the machine and their request "
+        "shares. Reports tier placement and switch rate, and charges the mean switch time "
+        "(load_bytes/bw + reconfig_ns) to the TTFT target. --model is still the sized model",
+    )
+    p.add_argument(
+        "--kv-reserve",
+        type=float,
+        default=0.25,
+        help="with --mix: share of each tier kept free for KV (default 0.25)",
+    )
     p.add_argument(
         "--simulate",
         type=int,

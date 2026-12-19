@@ -5,6 +5,7 @@ Notable changes per release. Release notes with examples are on the [releases pa
 ## Unreleased
 
 ### Added
+- **Multi-model residency in `lamport pd`** (#233): `--mix MODEL=SHARE` (repeatable) places the models in the machine's weight tiers, derives the model-switch rate from the mix, and charges the mean switch time (`load_bytes/bw + reconfig_ns`) to the TTFT target. The JSON result gains a `residency` section.
 - **Gemma 4** (`gemma-4-12b`, `gemma-4-26b-a4b`, `gemma-4-31b`; #136): `gemma4` and `gemma4_unified` configs, with wider full-attention layers on their own KV heads and, on 26B-A4B, a dense MLP beside 128 routed experts. Full layers that reuse the key as the value are costed as vLLM runs them (both projections, both cache halves). The language model matches each checkpoint to the element; vision and audio encoders are not modelled.
 - **Qwen3.6** (`qwen3.6-27b`, `qwen3.6-35b-a3b`): pinned configs; Qwen3.5's architecture with new weights, matching both checkpoints to the byte (#139).
 - **SGLang public calibration on 8× B200** (hackathon challenge 7): 27 sourced SGLang Cookbook points for Qwen3-235B-A22B (nine runs, plain `--tp 8`, pinned commit) take the B200 SGLang corpus to four models and its held-out-model error from 55% to 25%, so `b200x8-nvlink.sglang.calib.yaml` ships. `models/qwen3-235b-a22b` added (exact parameter count).

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import copy
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -73,7 +74,7 @@ def test_records_carry_launches(records: dict[str, Any]) -> None:
 
 
 def test_inconsistent_launches_are_refused(records: dict[str, Any]) -> None:
-    cases = {
+    cases: dict[str, Callable[[dict[str, Any]], None]] = {
         "replicas": lambda lv: lv.update(replicas=lv["replicas"] + 1),
         "is for role": lambda lv: lv.update(role="decode"),
         "starts at device": lambda lv: lv.update(first_device=lv.get("first_device", 0) + 1),

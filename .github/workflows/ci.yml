@@ -41,7 +41,8 @@ jobs:
     needs: changes
     if: always() && (github.event_name != 'pull_request' || needs.changes.outputs.code == 'true')
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # pytest takes about 11 min on Linux and 40 min on Windows (2026-12-19).
+    timeout-minutes: ${{ matrix.os == 'windows-2022' && 75 || 45 }}
     strategy:
       fail-fast: false
       matrix:

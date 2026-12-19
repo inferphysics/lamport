@@ -15,6 +15,8 @@ use super::inventory::{Inventory, Layer, MoeShape, Shard};
 use super::stats::{expected_max_normal, expected_max_normal_from_groups, touched_probability};
 use super::{Calib, CostError, Fractions, LayerCost, MachineView, Plan, State, StepResult};
 
+pub(crate) type UniformEmaxCache = std::collections::HashMap<[(u64, u64, i32); 2], f64>;
+
 pub(super) fn class_name(c: TensorClass) -> &'static str {
     match c {
         TensorClass::Embedding => "embedding",
@@ -770,13 +772,14 @@ impl<'a> CostModel<'a> {
     }
 
     /// Expected expert reads of the slowest EP device for an unmasked expert set.
-    fn expert_emax_unmasked(
+    fn expert_emax_unmasked_cached(
         &self,
         layer: &Layer,
         plan: &Plan,
         state: &State,
         ep_tokens: f64,
         per_expert: f64,
+        cache: Option<&mut UniformEmaxCache>,
     ) -> Result<f64, CostError> {
         let moe = layer.moe.expect("caller checked");
         let ep = Self::ep_size(plan) as usize;
@@ -803,6 +806,20 @@ impl<'a> CostModel<'a> {
                 rho,
                 per_expert,
             );
+            if let Some(c) = cache
+                && groups.len() <= 2
+            {
+                let mut key = [(0u64, 0u64, 0i32); 2];
+                for (i, &(m, v, cnt)) in groups.iter().enumerate() {
+                    key[i] = (m.to_bits(), v.to_bits(), cnt);
+                }
+                if let Some(&hit) = c.get(&key) {
+                    return Ok(hit);
+                }
+                let val = expected_max_normal_from_groups(&groups);
+                c.insert(key, val);
+                return Ok(val);
+            }
             return Ok(expected_max_normal_from_groups(&groups));
         }
         let owned;
@@ -816,6 +833,72 @@ impl<'a> CostModel<'a> {
         let groups = Self::expert_devices(moe, plan, p)?;
         let (mu, var) = experts::device_moments(&groups, p, ep_tokens, rho, per_expert, None);
         Ok(expected_max_normal(&mu, &var))
+    }
+
+    pub(crate) fn layer_terms_with_load_cached(
+        &self,
+        layer: &Layer,
+        plan: &Plan,
+        state: &State,
+        load: &StepLoad,
+        cache: Option<&mut UniformEmaxCache>,
+    ) -> Result<LayerTerms, CostError> {
+        #[allow(clippy::cast_precision_loss)]
+        let dense: f64 = layer
+            .tensors
+            .iter()
+            .filter(|t| t.shard != Shard::Expert)
+            .map(|t| {
+                (t.params * t.count) as f64
+                    * layer.shard_factor(t, plan.tp)
+                    * fmt_bytes(plan.weight_format)
+            })
+            .sum();
+        let kv_read = Self::kv_read_bytes_with_load(layer, load, state, plan);
+        let kv_stored = f64::from(plan.groups_in_flight)
+            * Self::stored_bytes_with_load(layer, load, state, plan);
+        let (mut e_read, mut e_stored) = (0.0, 0.0);
+        if let Some(moe) = layer.moe {
+            let ep = Self::ep_size(plan);
+            let per_e = self.expert_elements(moe, plan)
+                * fmt_bytes(plan.experts_format())
+                * if ep > 1 {
+                    1.0
+                } else {
+                    1.0 / f64::from(plan.tp)
+                };
+            e_read =
+                self.expert_emax_unmasked_cached(layer, plan, state, load.ep_tokens, per_e, cache)?;
+            e_stored = f64::from(Self::expert_slots(moe, plan)) * per_e;
+        }
+        let t_comp = self.compute_time(layer, plan, state, load)?;
+        let overhead = if self.mv.m.cost_kind == CostKind::Dataflow {
+            0.0
+        } else {
+            self.calib.overhead_layer_s
+        };
+        let t_const = self.sync_time(layer, plan, state, load)? + overhead;
+        #[allow(clippy::cast_precision_loss)]
+        let requests = load.slow_len() as f64 + if load.prefill { 1.0 } else { 0.0 };
+        let lora_read = Self::lora_read_bytes(layer, plan, requests);
+        let lora_stored = Self::lora_stored_bytes(layer, plan);
+        Ok(LayerTerms {
+            read: [dense + lora_read, e_read, kv_read],
+            stored: [dense + lora_stored, e_stored, kv_stored],
+            t_comp,
+            t_const,
+        })
+    }
+
+    fn expert_emax_unmasked(
+        &self,
+        layer: &Layer,
+        plan: &Plan,
+        state: &State,
+        ep_tokens: f64,
+        per_expert: f64,
+    ) -> Result<f64, CostError> {
+        self.expert_emax_unmasked_cached(layer, plan, state, ep_tokens, per_expert, None)
     }
 
     /// Adds expected expert reads of the slowest EP device; returns `(t_cold, uses_cold)`.

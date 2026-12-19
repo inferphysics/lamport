@@ -1,219 +1,219 @@
 {
   "b200x8-nvlink.sglang": {
     "external": [],
-    "held_out_model": 0.24507885551091635,
-    "held_out_run": 0.18646918225963155,
+    "held_out_model": 0.20999987575291135,
+    "held_out_run": 0.20478356476459392,
     "points": 40,
     "sources": 6,
     "ttft": {
       "external": [],
-      "held_out_model": 0.5078527104453188,
-      "held_out_run": 0.46080509572637873,
+      "held_out_model": 0.4935877022726993,
+      "held_out_run": 0.4359223153045859,
       "points": 29,
       "prefill_shipped": true,
-      "serving_overhead_s": 0.10548175445587678,
-      "uncalibrated": 0.8581891203269815
+      "serving_overhead_s": 0.099125662751068,
+      "uncalibrated": 0.8581927870078896
     },
-    "uncalibrated": 0.6359637230364142
+    "uncalibrated": 0.6906663859829185
   },
   "b200x8-nvlink.vllm": {
     "external": [],
-    "held_out_model": 0.3322508151538842,
-    "held_out_run": 0.11438165418420887,
+    "held_out_model": 0.23098710733527134,
+    "held_out_run": 0.09432495657890022,
     "points": 174,
     "sources": 5,
     "ttft": {
       "external": [],
-      "held_out_model": 0.2612617557082067,
-      "held_out_run": 0.19198528533398934,
+      "held_out_model": 0.2547835091820053,
+      "held_out_run": 0.19502292935526694,
       "points": 104,
-      "prefill_shipped": true,
-      "serving_overhead_s": 0.029882149189447555,
-      "uncalibrated": 0.7671850533832543
+      "prefill_shipped": false,
+      "serving_overhead_s": 0.029601833888168994,
+      "uncalibrated": 0.767229469706447
     },
-    "uncalibrated": 0.4528224694275865
+    "uncalibrated": 0.46934333447651755
   },
   "h100x8-nvlink.vllm": {
     "external": [
       {
-        "median_abs": 0.10254973179612364,
+        "median_abs": 0.10254973180083699,
         "points": 236,
         "source": "NVIDIA NIM"
       }
     ],
-    "held_out_model": 0.08748116656504101,
-    "held_out_run": 0.039038692123790186,
+    "held_out_model": 0.0874811665834031,
+    "held_out_run": 0.03903869212269462,
     "points": 85,
     "sources": 5,
     "ttft": {
       "external": [
         {
-          "median_abs": 0.4735301154526571,
+          "median_abs": 0.47353011545158613,
           "points": 78,
           "source": "NVIDIA NIM"
         }
       ],
-      "held_out_model": 0.3613623624720833,
-      "held_out_run": 0.20405298303528585,
+      "held_out_model": 0.3613623623728133,
+      "held_out_run": 0.20405298303538072,
       "points": 54,
       "prefill_shipped": false,
-      "serving_overhead_s": 0.025119244391708755,
+      "serving_overhead_s": 0.02511924439174202,
       "uncalibrated": 0.5929237360247013
     },
     "uncalibrated": 0.4082567055373
   },
   "h200x8-nvlink.sglang": {
     "external": [],
-    "held_out_model": 0.178843418879727,
-    "held_out_run": 0.09132754214506877,
+    "held_out_model": 0.14082056439176138,
+    "held_out_run": 0.04334839215982522,
     "points": 21,
     "sources": 4,
     "ttft": {
       "external": [],
-      "held_out_model": 0.4652140978872486,
-      "held_out_run": 0.4253481078669502,
+      "held_out_model": 0.4521282412253126,
+      "held_out_run": 0.4101362982904941,
       "points": 12,
       "prefill_shipped": false,
-      "serving_overhead_s": 0.04312036027023281,
-      "uncalibrated": 0.6662566177594517
+      "serving_overhead_s": 0.03545483610968777,
+      "uncalibrated": 0.6664411440833383
     },
-    "uncalibrated": 0.38478695238095295
+    "uncalibrated": 0.4756620958218858
   },
   "h200x8-nvlink.vllm": {
     "external": [
       {
-        "median_abs": 0.14066464627949893,
+        "median_abs": 0.14066464627826192,
         "points": 81,
         "source": "NVIDIA NIM"
       }
     ],
-    "held_out_model": 0.0787941569341245,
-    "held_out_run": 0.05946296142246854,
+    "held_out_model": 0.07879415699202574,
+    "held_out_run": 0.059462961423488725,
     "points": 108,
     "sources": 5,
     "ttft": {
       "external": [
         {
-          "median_abs": 0.4886291141731153,
+          "median_abs": 0.48862911417331567,
           "points": 24,
           "source": "NVIDIA NIM"
         }
       ],
-      "held_out_model": 0.29601778289797026,
-      "held_out_run": 0.17187266070525248,
+      "held_out_model": 0.29601778287406755,
+      "held_out_run": 0.1718726607046428,
       "points": 68,
       "prefill_shipped": false,
-      "serving_overhead_s": 0.024968208516076392,
+      "serving_overhead_s": 0.024968208516072447,
       "uncalibrated": 0.614965752090876
     },
     "uncalibrated": 0.4460211822172878
   },
   "mi300x8-xgmi.sglang": {
     "external": [],
-    "held_out_model": 0.30355219036685205,
-    "held_out_run": 0.29335114586404715,
+    "held_out_model": 0.34211764620239044,
+    "held_out_run": 0.27620498817413786,
     "points": 34,
     "sources": 6,
     "ttft": {
       "external": [],
-      "held_out_model": 0.5376038585634215,
-      "held_out_run": 0.34935344565936455,
+      "held_out_model": 0.48316108677891934,
+      "held_out_run": 0.36147655334013196,
       "points": 21,
-      "prefill_shipped": true,
-      "serving_overhead_s": 0.0809980993602581,
-      "uncalibrated": 0.8390519323749512
+      "prefill_shipped": false,
+      "serving_overhead_s": 0.06865258943661177,
+      "uncalibrated": 0.8391391464314782
     },
-    "uncalibrated": 0.689605382169066
+    "uncalibrated": 0.7410997018599564
   },
   "mi300x8-xgmi.vllm": {
     "external": [
       {
-        "median_abs": 0.04593327769600175,
+        "median_abs": 0.04593327769574723,
         "points": 32,
         "source": "AMD ROCm blog"
       }
     ],
-    "held_out_model": 0.1580045928366039,
-    "held_out_run": 0.13255741815887245,
+    "held_out_model": 0.15800459284271579,
+    "held_out_run": 0.13255741816417466,
     "points": 112,
     "sources": 5,
     "ttft": {
       "external": [],
-      "held_out_model": 0.19290732044518444,
-      "held_out_run": 0.11548642184465374,
+      "held_out_model": 0.19290732044559988,
+      "held_out_run": 0.11548642180175239,
       "points": 70,
       "prefill_shipped": true,
-      "serving_overhead_s": 0.027100142089082596,
+      "serving_overhead_s": 0.027100142089139596,
       "uncalibrated": 0.7078709269174686
     },
     "uncalibrated": 0.5467163645034364
   },
   "mi325x8-xgmi.sglang": {
     "external": [],
-    "held_out_model": 0.2654204665423133,
-    "held_out_run": 0.2672094387431285,
+    "held_out_model": 0.27347954159998633,
+    "held_out_run": 0.2714359922007734,
     "points": 45,
     "sources": 8,
     "ttft": {
       "external": [],
-      "held_out_model": 0.6311228866605294,
-      "held_out_run": 0.5659636433535473,
+      "held_out_model": 0.6063363064227977,
+      "held_out_run": 0.606108527008695,
       "points": 27,
-      "prefill_shipped": true,
-      "serving_overhead_s": 0.1222471114418576,
+      "prefill_shipped": false,
+      "serving_overhead_s": 0.1280344155616285,
       "uncalibrated": 0.8751306328199896
     },
-    "uncalibrated": 0.7081254543529882
+    "uncalibrated": 0.7573254982859012
   },
   "mi325x8-xgmi.vllm": {
     "external": [],
-    "held_out_model": 0.2534149283356327,
-    "held_out_run": 0.2514558764614798,
+    "held_out_model": 0.2534149283255601,
+    "held_out_run": 0.25145587646367223,
     "points": 104,
     "sources": 5,
     "ttft": {
       "external": [],
-      "held_out_model": 0.17685708130825006,
-      "held_out_run": 0.19906171774749032,
+      "held_out_model": 0.17685708131539074,
+      "held_out_run": 0.19906171774758058,
       "points": 64,
       "prefill_shipped": true,
-      "serving_overhead_s": 0.018577054900924365,
+      "serving_overhead_s": 0.018577054900949394,
       "uncalibrated": 0.6818735641267035
     },
     "uncalibrated": 0.5846898501408616
   },
   "mi355x8-xgmi.sglang": {
     "external": [],
-    "held_out_model": 0.1331148024346529,
-    "held_out_run": 0.22479235448655577,
+    "held_out_model": 0.1332307715307871,
+    "held_out_run": 0.2105617007164995,
     "points": 55,
     "sources": 8,
     "ttft": {
       "external": [],
-      "held_out_model": 0.6111937060530391,
-      "held_out_run": 0.487005469083051,
+      "held_out_model": 0.5575513413193819,
+      "held_out_run": 0.4367482769472273,
       "points": 27,
-      "prefill_shipped": false,
-      "serving_overhead_s": 0.13438683635828472,
+      "prefill_shipped": true,
+      "serving_overhead_s": 0.12589188014819963,
       "uncalibrated": 0.8420086297477299
     },
-    "uncalibrated": 0.5661969914965808
+    "uncalibrated": 0.64446987662967
   },
   "mi355x8-xgmi.vllm": {
     "external": [],
-    "held_out_model": 0.3718957253514782,
-    "held_out_run": 0.12275779470287007,
+    "held_out_model": 0.2952320529354675,
+    "held_out_run": 0.1240296266470986,
     "points": 151,
     "sources": 5,
     "ttft": {
       "external": [],
-      "held_out_model": 0.5060240327675111,
-      "held_out_run": 0.3508267227197921,
+      "held_out_model": 0.5001441811526385,
+      "held_out_run": 0.35211154218835816,
       "points": 94,
       "prefill_shipped": false,
-      "serving_overhead_s": 0.029521875431021426,
-      "uncalibrated": 0.7764001035071435
+      "serving_overhead_s": 0.029432819037742874,
+      "uncalibrated": 0.7764540628447784
     },
-    "uncalibrated": 0.5397028792279854
+    "uncalibrated": 0.5485036826174858
   }
 }

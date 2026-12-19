@@ -956,6 +956,7 @@ def _vendor_init(args: argparse.Namespace) -> int:
 _INPUT_ARGS = (
     "machine",
     "prices",
+    "decode_prices",
     "calibration",
     "ffn_calibration",
     "decode_calibration",
@@ -1248,6 +1249,23 @@ def _pd_record(sizer: disagg.Sizer, result: dict[str, Any]) -> dict[str, Any]:
     return disagg.deployment(sizer, lay)
 
 
+def _pd_mix(args: argparse.Namespace, hs: disagg.HeteroSizer) -> dict[str, Any]:
+    """``--target-rps``: the cheapest count of each machine for each rate."""
+    if not (args.prices and args.decode_prices):
+        raise ValueError("--target-rps needs --prices (prefill machine) and --decode-prices")
+    books = sizing.load_prices(args.prices), sizing.load_prices(args.decode_prices)
+    if books[0].currency != books[1].currency:
+        raise ValueError(f"the price files are in different currencies "
+                         f"({books[0].currency}, {books[1].currency})")  # fmt: skip
+    cost_p = sizing.machine_cost(hs.prefill.m, books[0])
+    cost_d = sizing.machine_cost(hs.decode.m, books[1])
+    rates = [float(x) for x in args.target_rps.split(",")]
+    rows = disagg.size_mix(hs, rates, prefill_cost=cost_p, decode_cost=cost_d)
+    return {"currency": books[0].currency, "machine_cost": {"prefill": cost_p, "decode": cost_d},
+            "prices_sha256": {"prefill": books[0].sha256, "decode": books[1].sha256},
+            "rows": rows}  # fmt: skip
+
+
 def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
     """``lamport pd --decode-machine``: prefill on ``--machine``, decode on the other."""
     why = None
@@ -1283,7 +1301,15 @@ def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
     result["calibration_sha256"] = _calibration_note(args.calibration, "prefill machine: ")
     result["decode_calibration_sha256"] = _calibration_note(args.decode_calibration,
                                                             "decode machine: ")  # fmt: skip
+    if args.target_rps:
+        try:
+            result["mix"] = _pd_mix(args, hs)
+        except ValueError as e:
+            print(f"lamport pd: {e}", file=sys.stderr)
+            return 2
     print(disagg.hetero_report(result))
+    if "mix" in result:
+        print(disagg.mix_report(result["mix"]))
     if args.output:
         _write_json(args.output, result)
         print(f"wrote {args.output}")
@@ -1313,7 +1339,7 @@ def _pd(args: argparse.Namespace) -> int:
     formats = _pd_formats(args)
     if args.decode_machine:
         return _pd_hetero(args, formats)
-    for flag in ("decode_calibration", "link_bytes_per_s"):
+    for flag in ("decode_calibration", "link_bytes_per_s", "target_rps", "decode_prices"):
         if getattr(args, flag):
             print(f"lamport pd: --{flag.replace('_', '-')} needs --decode-machine",
                   file=sys.stderr)  # fmt: skip
@@ -1435,6 +1461,15 @@ def _add_pd_parser(sub: Any) -> None:
         help="write the recommended layout as a deployment-v1 record (each role's machine, "
         "plan and instances, and the link between them)",
     )
+    p.add_argument(
+        "--target-rps",
+        help="with --decode-machine: target request rates, comma-separated; sizes the cheapest "
+        "count of each machine for each (needs --prices and --decode-prices)",
+    )
+    p.add_argument(
+        "--prices", help="with --target-rps: prices-v1 or silicon-v1 file, prefill machine"
+    )
+    p.add_argument("--decode-prices", help="with --target-rps: price file for --decode-machine")
     p.add_argument(
         "--decode-calibration",
         help="calibration for --decode-machine (a file, or 'public[:engine]')",

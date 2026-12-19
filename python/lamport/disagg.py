@@ -938,3 +938,120 @@ def paired_deployment(hs: HeteroSizer, lay: Layout) -> dict[str, Any]:
     if len(counts) == 1:
         raise ValueError("--decode-machine is the same machine file as --machine; drop it")
     return _record("paired", p, roles, links=links, rate=lay.requests_per_s, device_counts=counts)
+
+
+# --- Sizing a mix (#228): the cheapest count of each machine for a target rate ---------------
+
+
+@dataclass(frozen=True)
+class MixOption:
+    """Whole machines of each type, the instances they hold, and what it costs."""
+
+    kind: str  # paired | prefill_machine_only | decode_machine_only
+    cost: float
+    machines: dict[str, int]  # machine copies: {"prefill": k} and/or {"decode": k}
+    instances: dict[str, int]
+    pools: dict[str, Pool]
+    requests_per_s: float  # what the instances sustain (at least the target)
+
+
+def _copies(instances: int, devices: int, per_machine: int) -> int:
+    """Machine copies to hold ``instances`` instances of ``devices`` devices; an instance
+    never spans two copies."""
+    per = per_machine // devices
+    return math.ceil(instances / per) if per > 0 else 0
+
+
+def _replicated(kind: str, lays: Sequence[Layout], rate: float, cost: float) -> MixOption | None:
+    """The cheapest number of copies of one machine, each running its best single-machine
+    layout (colocated, or prefill and decode within the copy), to sustain ``rate``."""
+    best: MixOption | None = None
+    for lay in lays:
+        if lay.requests_per_s <= 0:
+            continue
+        k = math.ceil(rate / lay.requests_per_s * (1 - 1e-12))
+        machine = "prefill" if kind.startswith("prefill") else "decode"
+        opt = MixOption(kind, k * cost, {machine: k},
+                        {n: k * c for n, c in lay.instances.items()}, lay.pools,
+                        k * lay.requests_per_s)  # fmt: skip
+        if best is None or _mix_key(opt) < _mix_key(best):
+            best = opt
+    return best
+
+
+def _mix_key(o: MixOption) -> tuple[float, int]:
+    """Cheapest first, then the fewest devices."""
+    return o.cost, sum(n * o.pools[k].devices for k, n in o.instances.items())
+
+
+def size_mix(
+    hs: HeteroSizer, rates: Sequence[float], *, prefill_cost: float, decode_cost: float
+) -> list[dict[str, Any]]:
+    """For each target rate: the cheapest paired mix (copies of the prefill machine running
+    prefill instances, copies of the decode machine running decode instances, the KV over the
+    link), and the cheapest way with only one machine type, each copy running that machine's
+    best layout. Costs are per machine copy (``sizing.machine_cost``)."""
+    p, d = hs.prefill, hs.decode
+    pools = []
+    for dd in d.sizes():
+        dec = d.decode_pool(dd)
+        if dec is None:
+            continue
+        for pp in p.sizes():
+            pre = p.prefill_pool(pp, dd)
+            if pre is not None:
+                pools.append((pre, dec))
+    alone_p, alone_d = hs.prefill_alone.layouts(), d.layouts()
+    rows = []
+    for rate in rates:
+        if rate <= 0:
+            raise ValueError("target rates must be > 0")
+        best: MixOption | None = None
+        for pre, dec in pools:
+            n_p = math.ceil(rate / pre.rate * (1 - 1e-12))
+            n_d = math.ceil(rate / dec.rate * (1 - 1e-12))
+            k_p, k_d = _copies(n_p, pre.devices, p.n), _copies(n_d, dec.devices, d.n)
+            opt = MixOption("paired", k_p * prefill_cost + k_d * decode_cost,
+                            {"prefill": k_p, "decode": k_d}, {"prefill": n_p, "decode": n_d},
+                            {"prefill": pre, "decode": dec},
+                            min(n_p * pre.rate, n_d * dec.rate))  # fmt: skip
+            if best is None or _mix_key(opt) < _mix_key(best):
+                best = opt
+        options = {
+            "paired": best,
+            "prefill_machine_only": _replicated(
+                "prefill_machine_only", [*alone_p[0], *alone_p[1]], rate, prefill_cost
+            ),
+            "decode_machine_only": _replicated(
+                "decode_machine_only", [*alone_d[0], *alone_d[1]], rate, decode_cost
+            ),
+        }
+        priced = {k: v.cost for k, v in options.items() if v is not None}
+        rows.append({
+            "requests_per_s": rate,
+            **{k: None if v is None else asdict(v) for k, v in options.items()},
+            "cheapest": min(priced, key=lambda k: priced[k]) if priced else None,
+        })  # fmt: skip
+    return rows
+
+
+def mix_report(mix: dict[str, Any]) -> str:
+    """Plain-text table of a mix sizing."""
+    cur = mix["currency"]
+    out = [f"machine copies: prefill machine {mix['machine_cost']['prefill']:,.0f} {cur}, "
+           f"decode machine {mix['machine_cost']['decode']:,.0f} {cur} each"]  # fmt: skip
+    for row in mix["rows"]:
+        out.append(f"at {row['requests_per_s']:g} req/s (cheapest: "
+                   f"{(row['cheapest'] or 'none').replace('_', ' ')}):")  # fmt: skip
+        for kind in ("paired", "prefill_machine_only", "decode_machine_only"):
+            o = row[kind]
+            if o is None:
+                out.append(f"  {kind.replace('_', ' ')}: no layout meets the targets")
+                continue
+            copies = ", ".join(f"{n} {k} machine{'s' if n != 1 else ''}"
+                               for k, n in o["machines"].items())  # fmt: skip
+            inst = ", ".join(f"{n} x {o['pools'][k]['devices']}-device {k}"
+                             for k, n in o["instances"].items())  # fmt: skip
+            out.append(f"  {kind.replace('_', ' ')}: {o['cost']:,.0f} {cur}; {copies}; {inst}; "
+                       f"sustains {o['requests_per_s']:.1f} req/s")  # fmt: skip
+    return "\n".join(out)

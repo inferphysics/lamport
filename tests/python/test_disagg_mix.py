@@ -1,0 +1,100 @@
+"""``lamport pd --decode-machine --target-rps`` (#228): the cheapest count of each machine for
+a target request rate, against buying only one machine type."""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+from typing import Any
+
+import pytest
+from lamport import disagg
+from lamport.cli import main
+
+ROOT = Path(__file__).resolve().parents[2]
+H100X8 = ROOT / "machines" / "h100x8-nvlink.yaml"
+SN40L8 = ROOT / "machines" / "sn40l-8.yaml"
+LLAMA8 = ROOT / "models" / "llama-3.1-8b"
+WORKLOAD = ROOT / "workloads" / "azure-code-2023.yaml"
+RATES = (5.0, 40.0, 300.0)
+
+
+@pytest.fixture(scope="module")
+def hs() -> disagg.HeteroSizer:
+    return disagg.HeteroSizer(LLAMA8, H100X8, SN40L8, WORKLOAD, link=(10e-6, 50e9),
+                              ttft_target_s=0.3, tpot_target_s=0.02)  # fmt: skip
+
+
+def _check(row: dict[str, Any], hs: disagg.HeteroSizer, cost: dict[str, float]) -> None:
+    per_machine = {"prefill": hs.prefill.n, "decode": hs.decode.n}
+    for kind in ("paired", "prefill_machine_only", "decode_machine_only"):
+        o = row[kind]
+        if o is None:
+            continue
+        assert o["requests_per_s"] >= row["requests_per_s"] * (1 - 1e-9)
+        assert o["cost"] == pytest.approx(sum(cost[m] * k for m, k in o["machines"].items()))
+        if kind == "paired":
+            for role in ("prefill", "decode"):
+                fit = per_machine[role] // o["pools"][role]["devices"]
+                # Whole instances per copy, and no copy more than needed.
+                assert o["instances"][role] <= o["machines"][role] * fit
+                assert o["instances"][role] > (o["machines"][role] - 1) * fit
+                assert (o["instances"][role] - 1) * o["pools"][role]["rate"] < row["requests_per_s"]
+    priced = {k: row[k]["cost"] for k in ("paired", "prefill_machine_only",
+                                          "decode_machine_only") if row[k]}  # fmt: skip
+    assert row["cheapest"] == min(priced, key=lambda k: priced[k])
+
+
+@pytest.mark.parametrize("decode_cost", [100.0, 1e6])
+def test_cheapest_mix_follows_the_prices(hs: disagg.HeteroSizer, decode_cost: float) -> None:
+    cost = {"prefill": 2400.0, "decode": decode_cost}
+    rows = disagg.size_mix(hs, RATES, prefill_cost=cost["prefill"], decode_cost=decode_cost)
+    assert [r["requests_per_s"] for r in rows] == list(RATES)
+    for row in rows:
+        _check(row, hs, cost)
+    if decode_cost >= 1e6:  # the decode machine is too dear to buy at all
+        assert all(r["cheapest"] == "prefill_machine_only" for r in rows)
+    # More traffic never costs less.
+    for kind in ("paired", "prefill_machine_only"):
+        costs = [r[kind]["cost"] for r in rows if r[kind]]
+        assert costs == sorted(costs)
+
+
+def test_paired_wins_when_decode_machines_are_cheap(hs: disagg.HeteroSizer) -> None:
+    rows = disagg.size_mix(hs, (300.0,), prefill_cost=1e6, decode_cost=1.0)
+    row = rows[0]
+    assert row["cheapest"] in {"paired", "decode_machine_only"}
+    assert row["prefill_machine_only"]["cost"] >= 1e6
+
+
+def test_copies_never_split_an_instance() -> None:
+    assert disagg._copies(5, 2, 8) == math.ceil(5 / 4)
+    assert disagg._copies(4, 2, 8) == 1
+    assert disagg._copies(1, 16, 8) == 0  # can't fit at all
+
+
+def _prices(tmp: Path, name: str, price: float, currency: str = "relative") -> str:
+    p = tmp / f"{name}.yaml"
+    p.write_text(f"schema: prices-v1\ndescription: test\ncurrency: {currency}\n"
+                 f"per_device:\n  price: {price}\n"
+                 "  source: {ref: test, confidence: assumed}\nprices: {}\n",
+                 encoding="utf-8")  # fmt: skip
+    return str(p)
+
+
+def test_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    base = ["pd", "--model", str(LLAMA8), "--machine", str(H100X8), "--workload", str(WORKLOAD),
+            "--ttft-target-ms", "300", "--tpot-target-ms", "20",
+            "--decode-machine", str(SN40L8), "--link-bytes-per-s", "50GB/s"]  # fmt: skip
+    a, b = _prices(tmp_path, "a", 300), _prices(tmp_path, "b", 250)
+    assert main([*base, "--target-rps", "5,40", "--prices", a, "--decode-prices", b]) == 0
+    out = capsys.readouterr().out
+    assert "at 5 req/s (cheapest:" in out and "at 40 req/s" in out
+    assert main([*base, "--target-rps", "5"]) == 2
+    assert "--decode-prices" in capsys.readouterr().err
+    usd = _prices(tmp_path, "usd", 250, currency="USD")
+    assert main([*base, "--target-rps", "5", "--prices", a, "--decode-prices", usd]) == 2
+    assert "different currencies" in capsys.readouterr().err
+    single = base[:-4]
+    assert main([*single, "--target-rps", "5"]) == 2
+    assert "needs --decode-machine" in capsys.readouterr().err

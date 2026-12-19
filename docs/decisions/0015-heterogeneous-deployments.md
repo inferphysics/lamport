@@ -24,7 +24,7 @@ Lamport plans and sizes. It does not run traffic, and it doesn't become a servin
 - `lamport pd --decode-machine` is the first mixed-vendor sizing (#221). `--simulate` runs each instance on its own machine's cost model.
 - To follow, in this order:
   - **plan IR per role:** a deployment record that names each role's machine, split and placement. Done for `pd` as `deployment-v1` ([design](../design/deployment-record.md), #227); `afd` follows;
-  - **inverse sizing over a mix:** the cheapest count of each machine meeting the targets;
+  - **inverse sizing over a mix:** the cheapest count of each machine meeting the targets. Done as `pd --target-rps` (#228);
   - **tail planning for mixed layouts;**
   - **export to the orchestrators that run mixed pools**, rather than a Lamport runtime.
 - Launch files stay per engine and per machine. A decode machine whose engine Lamport has no profile for gets a plan, not a launch file.

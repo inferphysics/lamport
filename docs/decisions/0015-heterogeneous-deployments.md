@@ -17,7 +17,7 @@ Lamport plans and sizes. It does not run traffic, and it doesn't become a servin
 2. **The link between machines is explicit.** The bandwidth and latency between two machines are inputs (`--link-bytes-per-s`, `--link-latency-us`), not read from either machine file, because they depend on how the machines are cabled. Every byte that crosses is charged to that link.
 3. **Calibration is per machine.** Each machine keeps its own calibration (`--decode-calibration`, `--ffn-calibration`). An output says which sides are calibrated.
 4. **Compare on the same hardware.** A mixed layout is judged against each machine running its own best layout on the same devices. That needs no prices. Price comparisons, when wanted, go through the price files that sizing already uses.
-5. **Refuse what isn't modelled.** A single-machine feature (P99 tail planning, engine launch files) is refused for a mixed deployment, with the reason, rather than run as if both sides were the same machine.
+5. **Refuse what isn't modelled.** A single-machine feature (engine launch files, at first also P99 tail planning) is refused for a mixed deployment, with the reason, rather than run as if both sides were the same machine.
 
 ## Consequences and next steps
 
@@ -25,6 +25,6 @@ Lamport plans and sizes. It does not run traffic, and it doesn't become a servin
 - To follow, in this order:
   - **plan IR per role:** a deployment record that names each role's machine, split and placement. Done for `pd` as `deployment-v1` ([design](../design/deployment-record.md), #227); `afd` follows;
   - **inverse sizing over a mix:** the cheapest count of each machine meeting the targets. Done as `pd --target-rps` (#228);
-  - **tail planning for mixed layouts;**
+  - **tail planning for mixed layouts.** Done as `pd --decode-machine --tail` (#231): paired candidates are certified with each instance on its own machine, against each machine's certified rate alone ([design](../design/tail.md#mixed-machines));
   - **export to the orchestrators that run mixed pools**, rather than a Lamport runtime.
 - Launch files stay per engine and per machine. A decode machine whose engine Lamport has no profile for gets a plan, not a launch file.

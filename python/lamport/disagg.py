@@ -703,6 +703,7 @@ class HeteroSizer:
         self.prefill_alone = Sizer(model, prefill_machine, workload, calibration=calibration,
                                    formats=pre, **kwargs)  # fmt: skip
         self.best_paired: Layout | None = None
+        self._steps: tuple[Callable[[str, str], float | None], ...] | None = None
 
     def kv_conversion_s(self, prompt: float, d: int) -> float:
         """Seconds to convert a ``prompt``-token request's KV to the decode format on a decode
@@ -713,6 +714,15 @@ class HeteroSizer:
             self._conv_rate[d] = _seconds_per_kv_byte(self.decode, d)
         per_token = self.prefill.kv_bytes_per_token + self.decode.kv_bytes_per_token
         return prompt * per_token * self._conv_rate[d]
+
+    def step_times(self) -> tuple[Callable[[str, str], float | None], ...]:
+        """Memoised step-time functions of the prefill and decode machines' cost models."""
+        if self._steps is None:
+            from lamport import simulate  # noqa: PLC0415
+
+            self._steps = (simulate.cached(self.prefill.cm.step_time),
+                           simulate.cached(self.decode.cm.step_time))  # fmt: skip
+        return self._steps
 
     def relayout_s(self, prompt: float, d: int) -> float:
         """Seconds to re-block a ``prompt``-token request's KV on arrival (page size or head
@@ -850,10 +860,10 @@ def _hetero_verdict(separate: float, paired: float) -> str:
     return "no layout meets the targets"
 
 
-def simulate_paired(
-    hs: HeteroSizer, lay: Layout, *, requests: int = 1500, seed: int = 0, iterations: int = 7
-) -> dict[str, Any]:
-    """Check a paired layout by simulation, each instance on its own machine's cost model."""
+def paired_instances(hs: HeteroSizer, lay: Layout) -> tuple[list[Any], Callable[[int], float]]:
+    """Simulator instances for a paired layout, each on its own machine's cost model, and its
+    KV hand-off time per prompt (layer-wise overlap uses each prompt's own prefill time, on a
+    128-token grid)."""
     from lamport import simulate  # noqa: PLC0415
 
     pre, dec = lay.pools["prefill"], lay.pools["decode"]
@@ -861,31 +871,40 @@ def simulate_paired(
     p_plan = hs.prefill.prefill_plan(pre.devices)
     d_plan = hs.decode.decode_plan(dec.devices, dec.batch)
     assert p_plan is not None and d_plan is not None
-    batch = dec.batch
-    p_step = simulate.cached(hs.prefill.cm.step_time)
-    d_step = simulate.cached(hs.decode.cm.step_time)
-    s = hs.prefill
+    p_step, d_step = hs.step_times()
+    s, batch = hs.prefill, dec.batch
     pre_s: dict[int, float] = {}
 
     def xfer(prompt: int) -> float:
         if not s.handoff.layerwise:
             return s.transfer_s(prompt, pre.devices, dec.devices)
-        key = -(-prompt // 128) * 128  # each prompt's prefill time, on a 128-token grid
+        key = -(-prompt // 128) * 128
         if key not in pre_s:
             pre_s[key] = prefill_time(s.cm, p_plan[1], key, s.chunk, images=s.images)[0]
         return s.transfer_s(prompt, pre.devices, dec.devices, pre_s[key])
 
+    insts = [simulate.Instance("prefill", json.dumps(p_plan[1]), 1, s.chunk, step_time=p_step)
+             for _ in range(lay.instances["prefill"])]  # fmt: skip
+    insts += [simulate.Instance("decode", json.dumps(d_plan[1]), batch, 0, step_time=d_step)
+              for _ in range(lay.instances["decode"])]  # fmt: skip
+    return insts, xfer
+
+
+def simulate_paired(
+    hs: HeteroSizer, lay: Layout, *, requests: int = 1500, seed: int = 0, iterations: int = 7
+) -> dict[str, Any]:
+    """Check a paired layout by simulation, each instance on its own machine's cost model."""
+    from lamport import simulate  # noqa: PLC0415
+
+    s = hs.prefill
+
     def run(rate: float) -> simulate.SimResult:
-        insts = [simulate.Instance("prefill", json.dumps(p_plan[1]), 1, s.chunk,
-                                   step_time=p_step)
-                 for _ in range(lay.instances["prefill"])]  # fmt: skip
-        insts += [simulate.Instance("decode", json.dumps(d_plan[1]), batch, 0,
-                                    step_time=d_step)
-                  for _ in range(lay.instances["decode"])]  # fmt: skip
+        insts, xfer = paired_instances(hs, lay)
         reqs = simulate.arrivals(str(s.workload), rate, requests, seed=seed,
                                  max_model_len=s.max_model_len, images=s.images)  # fmt: skip
-        return simulate.simulate(p_step, insts, reqs, transfer_s=xfer,
-                                 ttft_target_s=s.ttft, tpot_target_s=s.tpot)  # fmt: skip
+        return simulate.simulate(insts[0].step_time or s.cm.step_time, insts, reqs,
+                                 transfer_s=xfer, ttft_target_s=s.ttft,
+                                 tpot_target_s=s.tpot)  # fmt: skip
 
     def ok(r: simulate.SimResult) -> bool:
         return r.stable and r.ttft["mean"] <= s.ttft and (

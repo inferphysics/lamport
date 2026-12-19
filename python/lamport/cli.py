@@ -1217,15 +1217,17 @@ def _calibration_note(path: str | None, prefix: str = "") -> str | None:
     return str(sha)
 
 
+def _tail_options(args: argparse.Namespace) -> dict[str, Any]:
+    return {"confidence": args.confidence, "replications": args.replications,
+            "requests": args.requests, "warmup": args.warmup, "iterations": args.iterations,
+            "candidates": args.candidates, "cv": args.cv, "seed": args.seed,
+            "trace": None if args.trace is None else tail.load_trace(args.trace)}  # fmt: skip
+
+
 def _pd_tail(args: argparse.Namespace, sizer: disagg.Sizer) -> dict[str, Any]:
     if args.simulate:
         raise ValueError("--tail simulates already; drop --simulate")
-    return tail.TailPlanner(
-        sizer, confidence=args.confidence, replications=args.replications,
-        requests=args.requests, warmup=args.warmup, iterations=args.iterations,
-        candidates=args.candidates, cv=args.cv, seed=args.seed,
-        trace=None if args.trace is None else tail.load_trace(args.trace),
-    ).run()  # fmt: skip
+    return tail.TailPlanner(sizer, **_tail_options(args)).run()
 
 
 def _pd_mean(args: argparse.Namespace, sizer: disagg.Sizer) -> dict[str, Any]:
@@ -1275,16 +1277,23 @@ def _decode_formats(args: argparse.Namespace, formats: dict[str, Any]) -> dict[s
     return {**formats, **{k: v for k, v in over.items() if v}}
 
 
-def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
-    """``lamport pd --decode-machine``: prefill on ``--machine``, decode on the other."""
+def _hetero_refusal(args: argparse.Namespace) -> str | None:
+    """Why ``lamport pd --decode-machine`` can't run with these flags, or None."""
     why = None
     if args.link_bytes_per_s is None:
         why = "--decode-machine needs --link-bytes-per-s (per-device bandwidth between them)"
-    elif args.tail:
-        why = "--tail plans one machine; drop it with --decode-machine"
+    elif args.tail and (args.simulate or args.deployment or args.target_rps):
+        why = ("--tail simulates and certifies P99s; drop --simulate, --deployment and "
+               "--target-rps with it")  # fmt: skip
     elif args.engine:
         why = ("--engine writes launch files for one machine; drop it with --decode-machine "
                "(the decode machine's engine may not be one Lamport launches)")  # fmt: skip
+    return why
+
+
+def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
+    """``lamport pd --decode-machine``: prefill on ``--machine``, decode on the other."""
+    why = _hetero_refusal(args)
     if why:
         print(f"lamport pd: {why}", file=sys.stderr)
         return 2
@@ -1306,7 +1315,7 @@ def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
             formats=formats, chunk=args.chunk, budget=args.budget,
             max_model_len=args.max_model_len,
         )  # fmt: skip
-        result = hs.run()
+        result = tail.HeteroTailPlanner(hs, **_tail_options(args)).run() if args.tail else hs.run()
     except (ValueError, bench.BenchError, OSError) as e:
         print(f"lamport pd: {e}", file=sys.stderr)
         return 2
@@ -1319,7 +1328,7 @@ def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
         except ValueError as e:
             print(f"lamport pd: {e}", file=sys.stderr)
             return 2
-    print(disagg.hetero_report(result))
+    print(tail.hetero_report(result) if args.tail else disagg.hetero_report(result))
     if "mix" in result:
         print(disagg.mix_report(result["mix"]))
     if args.output:

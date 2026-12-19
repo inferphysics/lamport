@@ -1,0 +1,59 @@
+# 4x RTX 4090 24GB over PCIe Gen4 x16 in one host (the shipped rtx4090x4 class), measured.
+# Host: AMD EPYC 9255 24-core (48 threads, 1 NUMA node), 373 GiB DRAM, driver 595.112.07,
+# CUDA 13.0, torch 2.14.0+cu130, 4x RTX 4090 24564 MiB, no P2P. One session, 2026-12-19
+# 08:07-08:11Z, no capture errors. Every figure except `compute` (vendor datasheet) was measured
+# then; the capture script, a CPU-only replay and the raw output are in
+# experiments/rtx4090x4_measured/. This file does not replace the class profile
+# machines/rtx4090x4.yaml, which keeps its 256 GB class host tier and its assumed figures.
+schema: machine-v1
+name: rtx4090x4-measured
+description: "4x RTX 4090 24GB over PCIe Gen4, shared host DRAM (measured on an EPYC 9255 host, 373 GiB)"
+cost_kind: layerwise
+device_count: 4
+device:
+  paths:
+    - id: gddr
+      read_bytes_per_s: 921.3GB/s
+      source: {ref: "measured 2026-12-19: FP32 sum input-read rate on each of the 4 cards at 128/256/512 MiB, 21 samples each; median of the 12 medians 921.3 GB/s (range 885.7-940.7; the 512 MiB medians alone give 940.1); experiments/rtx4090x4_measured/raw/raw.json section gddr_read_sum", confidence: measured}
+    - id: pcie
+      read_bytes_per_s: 26.83GB/s
+      write_bytes_per_s: 26.35GB/s
+      latency_ns: 6270
+      via: [host_dram]
+      source: {ref: "measured 2026-12-19: pinned host->GPU (read) and GPU->pinned host (write) copies, 128/256/512 MiB per card, 21 samples each, identical on all 4 cards; latency_ns = median 4 KiB host->GPU copy including the driver call; two-way traffic at once not measured, so duplex stays at the schema default (half); raw.json section pcie_h2d_d2h", confidence: measured}
+  tiers:
+    - name: gddr
+      kind: gddr
+      path: gddr
+      capacity_bytes: 25757220864
+      kv_page_tokens: 16
+      kv_formats: [bf16, fp8]
+      uses: [weights, kv, scratch]
+      source: {ref: "measured 2026-12-19: nvidia-smi reports 24564 MiB on 4/4 cards; torch.cuda.mem_get_info total 25252724736 B on each", confidence: measured}
+    - name: host
+      kind: host
+      path: pcie
+      capacity_bytes: 50066510848
+      kv_formats: [bf16, fp8]
+      uses: [weights, kv]
+      source: {ref: "measured 2026-12-19: /proc/meminfo MemTotal 391144616 kB = 400532086784 B; per-device share = 50% of that over the 4 GPUs = 46.6 GiB, the value and the label lamport detect writes on this host", confidence: measured}
+  compute:
+    peak_flops_per_s: {bf16: 165.2e12, fp16: 165.2e12}
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+    source: {ref: "NVIDIA Ada GPU architecture whitepaper v2.1 App. A, dense tensor with FP32 accumulate (unchanged vendor figure; this file makes no measured-compute claim)", confidence: vendor_doc}
+topology:
+  - level: node
+    devices: 4
+    bytes_per_s: 22.13GB/s
+    hop_ns: 13120
+    source: {ref: "measured 2026-12-19: cuda:i->cuda:j tensor copy on all 12 ordered pairs, 256 MiB (22.04-22.16 GB/s) and 4 KiB (12.8-13.3 us, median 13120 ns including staging); can_device_access_peer is False on all 12 pairs, so the driver stages the copy through the host. An explicit two-leg relay (GPU i -> pinned host -> GPU j) measures 13.29 GB/s and 14.9 us: a planner that charges a peer copy as two PCIe legs should use that. raw.json sections d2d_pairs and d2d_staged_pairs; raw/nvidia-smi-topo.txt", confidence: measured}
+shared_nodes:
+  - id: host_dram
+    bytes_per_s: 300.5GB/s
+    devices: all
+    source: {ref: "measured 2026-12-19: STREAM 5.10 Triad, 24 of 48 threads, 3 x 6.0 GiB arrays (Triad 300.5, Copy 412.4, Scale 271.6, Add 300.2 GB/s); raw/stream.txt", confidence: measured}
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+vendor_rules:
+  - {rule: "vLLM tensor parallel = all GPUs, KV in GPU memory (common practice)", source: "vLLM documentation and common deployments"}

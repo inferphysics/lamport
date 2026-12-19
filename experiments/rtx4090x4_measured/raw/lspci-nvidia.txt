@@ -1,0 +1,8 @@
+41:00.0 VGA compatible controller: NVIDIA Corporation AD102 [GeForce RTX 4090] (rev a1) (prog-if 00 [VGA controller])
+41:00.1 Audio device: NVIDIA Corporation AD102 High Definition Audio Controller (rev a1)
+61:00.0 VGA compatible controller: NVIDIA Corporation AD102 [GeForce RTX 4090] (rev a1) (prog-if 00 [VGA controller])
+61:00.1 Audio device: NVIDIA Corporation AD102 High Definition Audio Controller (rev a1)
+81:00.0 VGA compatible controller: NVIDIA Corporation AD102 [GeForce RTX 4090] (rev a1) (prog-if 00 [VGA controller])
+81:00.1 Audio device: NVIDIA Corporation AD102 High Definition Audio Controller (rev a1)
+a1:00.0 VGA compatible controller: NVIDIA Corporation AD102 [GeForce RTX 4090] (rev a1) (prog-if 00 [VGA controller])
+a1:00.1 Audio device: NVIDIA Corporation AD102 High Definition Audio Controller (rev a1)

@@ -1,0 +1,34 @@
+errors {}
+capacity {'gpu_mem_get_info_total': [25252724736, 25252724736, 25252724736, 25252724736], 'gpu_total_memory_props': [25252724736, 25252724736, 25252724736, 25252724736], 'gpu_names': ['NVIDIA GeForce RTX 4090', 'NVIDIA GeForce RTX 4090', 'NVIDIA GeForce RTX 4090', 'NVIDIA GeForce RTX 4090'], 'host_MemTotal_bytes': 400532086784}
+peer_access [[None, False, False, False], [False, None, False, False], [False, False, None, False], [False, False, False, None]]
+gddr sum-read GB/s {'gpu0_134217728': 887.9, 'gpu0_268435456': 922.1, 'gpu0_536870912': 940.7, 'gpu1_134217728': 886.9, 'gpu1_268435456': 921.0, 'gpu1_536870912': 940.0, 'gpu2_134217728': 885.7, 'gpu2_268435456': 920.7, 'gpu2_536870912': 940.0, 'gpu3_134217728': 887.7, 'gpu3_268435456': 921.6, 'gpu3_536870912': 940.2}
+  median over 512MiB cards 940.1329569535759 median all 921.3
+gddr on-device copy GB/s (bytes copied) {'gpu0_536870912': 456.7, 'gpu1_536870912': 456.8, 'gpu2_536870912': 456.6, 'gpu3_536870912': 456.7}
+h2d 4096 latency ns per card median [5949, 6319, 6299, 6240] median of cards 6269.5
+h2d 65536 latency ns per card median [8432, 8813, 8793, 8673] median of cards 8733.0
+h2d 134217728 GB/s per card [26.81, 26.81, 26.81, 26.81] median of cards 26.812
+h2d 268435456 GB/s per card [26.83, 26.83, 26.84, 26.83] median of cards 26.833
+h2d 536870912 GB/s per card [26.84, 26.84, 26.84, 26.84] median of cards 26.839
+d2h 4096 latency ns per card median [5638, 5939, 5919, 5809] median of cards 5864.0
+d2h 65536 latency ns per card median [7941, 8263, 8242, 8232] median of cards 8237.0
+d2h 134217728 GB/s per card [26.33, 26.33, 26.33, 26.33] median of cards 26.332
+d2h 268435456 GB/s per card [26.35, 26.35, 26.35, 26.35] median of cards 26.35
+d2h 536870912 GB/s per card [26.36, 26.36, 26.36, 26.36] median of cards 26.359
+d2d_pairs 4096 latency ns {'0to1': 13260, '0to2': 13260, '0to3': 12989, '1to0': 12829, '1to2': 13230, '1to3': 13089, '2to0': 12919, '2to1': 13310, '2to3': 13120, '3to0': 12759, '3to1': 13180, '3to2': 13120} median of pairs 13120.0
+d2d_pairs 65536 latency ns {'0to1': 30014, '0to2': 29985, '0to3': 29935, '1to0': 29904, '1to2': 29825, '1to3': 29864, '2to0': 29944, '2to1': 29845, '2to3': 29855, '3to0': 28993, '3to1': 29874, '3to2': 29824} median of pairs 29869.0
+d2d_pairs 268435456 GB/s {'0to1': 22.11, '0to2': 22.11, '0to3': 22.04, '1to0': 22.13, '1to2': 22.11, '1to3': 22.16, '2to0': 22.11, '2to1': 22.16, '2to3': 22.14, '3to0': 22.13, '3to1': 22.15, '3to2': 22.13} median of pairs 22.126
+  all verified equal: True
+d2d_staged_pairs 4096 latency ns {'0to1': 14732, '0to2': 14672, '0to3': 14631, '1to0': 14612, '1to2': 15102, '1to3': 15012, '2to0': 14631, '2to1': 15093, '2to3': 15102, '3to0': 14441, '3to1': 15032, '3to2': 15002} median of pairs 14867.0
+d2d_staged_pairs 268435456 GB/s {'0to1': 13.29, '0to2': 13.29, '0to3': 13.29, '1to0': 13.29, '1to2': 13.29, '1to3': 13.29, '2to0': 13.29, '2to1': 13.29, '2to3': 13.29, '3to0': 13.29, '3to1': 13.29, '3to2': 13.29} median of pairs 13.291
+h2d 4 cards concurrent, aggregate GB/s 107.36 min 20002932 med 20003543 max 20004975 ns
+host cpu_count 48
+host copy threads1 GB/s copied 24.4 (x2 = read+write traffic) min 43177485 med 43965066 max 44983929 ns
+host copy threads2 GB/s copied 46.7 (x2 = read+write traffic) min 45208472 med 45993298 max 50020119 ns
+host copy threads4 GB/s copied 82.1 (x2 = read+write traffic) min 51027045 med 52315189 max 53508391 ns
+host copy threads8 GB/s copied 107.8 (x2 = read+write traffic) min 67075784 med 79656681 max 159396776 ns
+host copy threads12 GB/s copied 98.3 (x2 = read+write traffic) min 94968925 med 131115027 max 157074818 ns
+host copy threads16 GB/s copied 93.5 (x2 = read+write traffic) min 126941577 med 183715028 max 246009370 ns
+host copy threads24 GB/s copied 104.0 (x2 = read+write traffic) min 211598897 med 247696856 max 304268357 ns
+host copy threads48 GB/s copied 126.4 (x2 = read+write traffic) min 391502514 med 407806782 max 431226970 ns
+host sum-read all threads GB/s 3.0 threads 48
+bf16 matmul TFLOP/s {'gpu0': 161.9, 'gpu1': 160.4, 'gpu2': 161.3, 'gpu3': 161.7}

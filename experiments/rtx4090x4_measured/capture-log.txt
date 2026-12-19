@@ -1,0 +1,11 @@
+capacity done 0.6 s 
+peer_access done 0.0 s 
+gddr_read_sum done 0.1 s 
+gddr_copy done 0.3 s 
+pcie_h2d_d2h done 16.2 s 
+d2d_pairs done 5.7 s 
+d2d_staged_pairs done 6.4 s 
+h2d_concurrent done 5.7 s 
+host_dram_copy done 59.0 s 
+bf16_matmul done 0.5 s 
+CAPTURE_DONE errors: {}

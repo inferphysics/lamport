@@ -106,6 +106,15 @@ pub struct Link {
     pub latency_s: f64,
     /// Where the figures come from.
     pub source: LinkSource,
+    /// The connector's fixed cost per request, seconds (measured; 0 when not modelled).
+    #[serde(default)]
+    pub overhead_s: f64,
+    /// The receiver re-blocks the KV on arrival (page size or head layout differ).
+    #[serde(default)]
+    pub relayout: bool,
+    /// The KV streams layer by layer while the sender prefills, overlapping it.
+    #[serde(default)]
+    pub layerwise: bool,
     /// KV format change on arrival, when the roles keep their KV in different formats.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kv_conversion: Option<KvConversion>,
@@ -287,6 +296,9 @@ impl Deployment {
                     "link {:?} -> {:?} names a missing role",
                     l.from, l.to
                 ));
+            }
+            if !(l.overhead_s.is_finite() && l.overhead_s >= 0.0) {
+                return bad("a link's connector overhead must be finite and >= 0".into());
             }
             if !(l.bytes_per_s.is_finite()
                 && l.bytes_per_s > 0.0

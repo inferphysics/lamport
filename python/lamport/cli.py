@@ -1297,6 +1297,8 @@ def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
         hs = disagg.HeteroSizer(
             args.model, args.machine, args.decode_machine, args.workload, link=link,
             decode_formats=_decode_formats(args, formats),
+            handoff=disagg.Handoff(args.link_overhead_us * 1e-6, args.kv_relayout,
+                                   args.kv_layerwise),
             calibration=args.calibration, decode_calibration=args.decode_calibration,
             simulate_requests=args.simulate,
             ttft_target_s=args.ttft_target_ms / 1e3 if args.ttft_target_ms else None,
@@ -1350,7 +1352,8 @@ def _pd(args: argparse.Namespace) -> int:
     if args.decode_machine:
         return _pd_hetero(args, formats)
     for flag in ("decode_calibration", "link_bytes_per_s", "target_rps", "decode_prices",
-                 "decode_weights", "decode_kv", "decode_experts"):  # fmt: skip
+                 "decode_weights", "decode_kv", "decode_experts", "link_overhead_us",
+                 "kv_relayout", "kv_layerwise"):  # fmt: skip
         if getattr(args, flag):
             print(f"lamport pd: --{flag.replace('_', '-')} needs --decode-machine",
                   file=sys.stderr)  # fmt: skip
@@ -1481,6 +1484,25 @@ def _add_pd_parser(sub: Any) -> None:
         "--prices", help="with --target-rps: prices-v1 or silicon-v1 file, prefill machine"
     )
     p.add_argument("--decode-prices", help="with --target-rps: price file for --decode-machine")
+    p.add_argument(
+        "--link-overhead-us",
+        type=float,
+        default=0.0,
+        help="with --decode-machine: the KV connector's fixed cost per request, measured "
+        "(default 0, not modelled)",
+    )
+    p.add_argument(
+        "--kv-relayout",
+        action="store_true",
+        help="with --decode-machine: the decode side re-blocks the KV (page size or head layout "
+        "differ): one more read and write of it on arrival",
+    )
+    p.add_argument(
+        "--kv-layerwise",
+        action="store_true",
+        help="with --decode-machine: the KV streams layer by layer during prefill (LMCache, "
+        "Mooncake), so most of it is hidden; vLLM's NIXL connector sends after prefill",
+    )
     p.add_argument("--decode-weights", help="with --decode-machine: its weight format")
     p.add_argument(
         "--decode-kv", help="with --decode-machine: its KV format (converted on arrival)"

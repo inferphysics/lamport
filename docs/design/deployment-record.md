@@ -15,7 +15,7 @@ lamport pd --model models/llama-3.1-70b --machine machines/h100x8-nvlink.yaml \
 |---|---|
 | `kind` | `colocated` (one role), `disaggregated` (prefill and decode on one machine) or `paired` (on two machines) |
 | `roles[]` | One pool of identical instances each: `name` (`colocated`, `prefill`, `decode`), `machine_path`, `instances`, `devices_per_instance`, `first_device`, `requests_per_s_per_instance`, `batch` (decode and colocated), and `plan`: the `plan-v1` IR every instance runs |
-| `links[]` | `from` and `to` roles, what they carry (`kv`), `bytes_per_s` per device, `latency_s`, `source`: `given` (between machines, from `--link-bytes-per-s`) or `machine_topology` (the slowest level spanning one machine), and `kv_conversion` (`from`, `to`) when the roles keep KV in different formats |
+| `links[]` | `from` and `to` roles, what they carry (`kv`), `bytes_per_s` per device, `latency_s`, `source`: `given` (between machines, from `--link-bytes-per-s`) or `machine_topology` (the slowest level spanning one machine), `kv_conversion` (`from`, `to`) when the roles keep KV in different formats, and the hand-off: `overhead_s` (connector cost per request), `relayout` and `layerwise` |
 | `targets` | Mean TTFT and TPOT targets the deployment was sized for |
 | `prediction` | `requests_per_s` within the targets, and the `binding_role` whose capacity sets it |
 | `workload`, `workload_sha256`, `lamport_version` | Provenance |

@@ -88,7 +88,8 @@ def test_roles_name_their_machines(
     machines = [r["plan"]["provenance"]["machine"] for r in paired["roles"]]
     assert machines == ["h100x8-nvlink", "sn40l-8"]
     link = {"from": "prefill", "to": "decode", "carries": "kv", "bytes_per_s": 50e9,
-            "latency_s": 10e-6, "source": "given"}  # fmt: skip
+            "latency_s": 10e-6, "source": "given", "overhead_s": 0.0, "relayout": False,
+            "layerwise": False}  # fmt: skip
     assert paired["links"] == [link]
 
 

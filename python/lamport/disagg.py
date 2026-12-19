@@ -52,6 +52,15 @@ QUANTILES = 64
 
 
 @dataclass(frozen=True)
+class Handoff:
+    """How the KV hand-off between machines behaves beyond bytes over the link (#230)."""
+
+    overhead_s: float = 0.0  # the connector's fixed cost per request (measured)
+    relayout: bool = False  # the decode side re-blocks the KV (page size or head layout)
+    layerwise: bool = False  # layers stream while later layers prefill (overlapped)
+
+
+@dataclass(frozen=True)
 class Lengths:
     """Prompt lengths at equal-mass quantiles, and mean prompt and output lengths."""
 
@@ -156,13 +165,15 @@ class Sizer:
         calibration: str | Path | None = None,
         link: tuple[float, float] | None = None,
         kv_conversion: Callable[[float, int], float] | None = None,
+        handoff: Handoff | None = None,
     ) -> None:
         """``calibration``: a ``calib-v1`` file for ``machine_path``; every cost model the
         sizing uses (pools, prefill and decode times, the simulator) is then calibrated.
         ``link``: ``(latency_s, bytes_per_s per device)`` the KV crosses to reach decode, when
         decode runs on another machine; by default the slowest link spanning this machine.
         ``kv_conversion(prompt, d)``: seconds to convert a ``prompt``-token request's KV to the
-        decode instances' format on ``d`` devices, when the two formats differ."""
+        decode instances' format on ``d`` devices, when the two formats differ. ``handoff``:
+        connector overhead, re-blocking and layer-wise overlap (decode on another machine)."""
         self.model, self.machine_path, self.workload = model, machine_path, workload
         self.calibration = None if calibration is None else str(calibration)
         self.cm = _core.CostModel(
@@ -189,6 +200,7 @@ class Sizer:
         self.simulate_requests = simulate_requests
         self.link = link
         self.kv_conversion = kv_conversion
+        self.handoff = handoff or Handoff()
         self.len = lengths(workload, max_model_len)
         self.m = machine.load(machine_path).data
         self.n = int(self.m["device_count"])
@@ -197,6 +209,7 @@ class Sizer:
         kvb = size.get(self.base.get("kv_format", "bf16"), 2.0)
         sb = size.get(self.base.get("state_format") or "bf16", 2.0)
         s = json.loads(summary)
+        self.layers = max(1, int(s["layers"]))
         self.kv_bytes_per_token = float(s["kv_elements_per_token"]) * kvb
         # Linear-attention models also hand over each request's recurrent state (SSM state in
         # the plan's state format, convolution state in BF16).
@@ -214,17 +227,25 @@ class Sizer:
         levels = [lv for lv in self.m["topology"] if lv["devices"] > 1]
         return min((float(lv["bytes_per_s"]) for lv in levels), default=math.inf)
 
-    def transfer_s(self, prompt: float, p: int, d: int) -> float:
+    def transfer_s(self, prompt: float, p: int, d: int, prefill_s: float | None = None) -> float:
         """Seconds to hand a ``prompt``-token request's KV (and recurrent state) from a prefill
         instance of ``p`` devices to a decode instance of ``d``, in parallel over ``min(p, d)``
-        devices; not overlapped with prefill. Within one machine the latency is not charged
-        (as before); across machines it is the link's."""
+        devices. Within one machine the latency is not charged (as before); across machines it
+        is the link's, plus the connector's overhead. Not overlapped with prefill, unless the
+        hand-off is layer-wise and ``prefill_s`` (the prompt's prefill time) is given: then
+        each layer streams while later layers prefill, so only what the remaining
+        ``(L - 1) / L`` of the prefill can't hide is exposed, and never less than one layer's
+        share."""
         bw = min(p, d) * self._link_bytes_per_s()
         if not math.isfinite(bw):
             return 0.0
         lat = self.link[0] if self.link is not None else 0.0
+        wire = (prompt * self.kv_bytes_per_token + self.state_bytes) / bw
+        if self.handoff.layerwise and prefill_s is not None:
+            hidden = prefill_s * (self.layers - 1) / self.layers
+            wire = max(wire - hidden, wire / self.layers)
         conv = self.kv_conversion(prompt, d) if self.kv_conversion is not None else 0.0
-        return lat + (prompt * self.kv_bytes_per_token + self.state_bytes) / bw + conv
+        return lat + self.handoff.overhead_s + wire + conv
 
     def batches(self) -> list[int]:
         b, out = len(self.state["contexts"]), []
@@ -285,7 +306,11 @@ class Sizer:
         es, es2 = sum(s) / len(s), sum(x * x for x in s) / len(s)
         if not math.isfinite(es):
             return None
-        xfer = self.transfer_s(self.len.prompt_mean, p, d)
+        if self.handoff.layerwise:  # exposure depends on each prompt's own prefill time
+            xs = [self.transfer_s(x, p, d, t) for x, t in zip(self.len.prompts, s, strict=True)]
+            xfer = sum(xs) / len(xs)
+        else:
+            xfer = self.transfer_s(self.len.prompt_mean, p, d)
         slack = self.ttft - es - xfer
         if slack <= 0:
             return None
@@ -644,16 +669,21 @@ class HeteroSizer:
         calibration: str | Path | None = None,
         decode_calibration: str | Path | None = None,
         decode_formats: dict[str, Any] | None = None,
+        handoff: Handoff | None = None,
         simulate_requests: int = 0,
         **kwargs: Any,
     ) -> None:
-        """``link``: ``(latency_s, bytes_per_s per device)`` between the machines. ``kwargs``
+        """``link``: ``(latency_s, bytes_per_s per device)`` between the machines; ``handoff``:
+        the connector's overhead, re-blocking and layer-wise overlap (#230). ``kwargs``
         are ``Sizer``'s (targets, formats, chunk, budget, ...); ``formats`` is the prefill
         machine's, ``decode_formats`` the decode machine's (default: the same). When the KV
         formats differ, the KV crosses in the prefill format and is converted on the decode
         machine (``kv_conversion_s``)."""
         if link[1] <= 0 or link[0] < 0:
             raise ValueError("the link needs a positive bandwidth and a non-negative latency")
+        self.handoff = handoff or Handoff()
+        if not (math.isfinite(self.handoff.overhead_s) and self.handoff.overhead_s >= 0):
+            raise ValueError("the connector overhead must be finite and >= 0")
         self.link = link
         self.simulate_requests = simulate_requests
         pre = kwargs.pop("formats", None) or {"weight_format": "bf16", "kv_format": "bf16"}
@@ -663,9 +693,12 @@ class HeteroSizer:
         src, dst = (self.formats[r].get("kv_format", "bf16") for r in ("prefill", "decode"))
         self.kv_conversion = None if src == dst else _kv_conversion(src, dst, self.decode)
         self._conv_rate: dict[int, float] = {}
-        conv = None if self.kv_conversion is None else self.kv_conversion_s
+        arrive = (
+            None if self.kv_conversion is None and not self.handoff.relayout else self.arrival_s
+        )
         self.prefill = Sizer(model, prefill_machine, workload, calibration=calibration,
-                             link=link, kv_conversion=conv, formats=pre, **kwargs)  # fmt: skip
+                             link=link, kv_conversion=arrive, handoff=self.handoff, formats=pre,
+                             **kwargs)  # fmt: skip
         # Each machine alone keeps its own KV path (the slowest link spanning it).
         self.prefill_alone = Sizer(model, prefill_machine, workload, calibration=calibration,
                                    formats=pre, **kwargs)  # fmt: skip
@@ -680,6 +713,20 @@ class HeteroSizer:
             self._conv_rate[d] = _seconds_per_kv_byte(self.decode, d)
         per_token = self.prefill.kv_bytes_per_token + self.decode.kv_bytes_per_token
         return prompt * per_token * self._conv_rate[d]
+
+    def relayout_s(self, prompt: float, d: int) -> float:
+        """Seconds to re-block a ``prompt``-token request's KV on arrival (page size or head
+        layout differs between the two engines): one more read and write of it in the decode
+        format, through the decode plan's KV tiers, on ``d`` devices."""
+        if d not in self._conv_rate:
+            self._conv_rate[d] = _seconds_per_kv_byte(self.decode, d)
+        return prompt * 2 * self.decode.kv_bytes_per_token * self._conv_rate[d]
+
+    def arrival_s(self, prompt: float, d: int) -> float:
+        """Work on the decode machine before a handed-off request can decode: KV format
+        conversion when the formats differ, plus re-blocking when ``handoff.relayout``."""
+        t = self.kv_conversion_s(prompt, d) if self.kv_conversion is not None else 0.0
+        return t + (self.relayout_s(prompt, d) if self.handoff.relayout else 0.0)
 
     def paired(self, p: int, d: int) -> Layout | None:
         """The best paired layout with prefill instances of ``p`` devices and decode instances
@@ -715,6 +762,7 @@ class HeteroSizer:
             "machines": {"prefill": str(p.machine_path), "decode": str(d.machine_path)},
             "devices": {"prefill": p.n, "decode": d.n},
             "link": {"latency_s": self.link[0], "bytes_per_s": self.link[1]},
+            "handoff": asdict(self.handoff),
             "targets": {"ttft_s": p.ttft, "tpot_s": p.tpot},
             "lengths": {"prompt_mean": p.len.prompt_mean, "output_mean": p.len.output_mean},
             "assumptions": {
@@ -817,6 +865,15 @@ def simulate_paired(
     p_step = simulate.cached(hs.prefill.cm.step_time)
     d_step = simulate.cached(hs.decode.cm.step_time)
     s = hs.prefill
+    pre_s: dict[int, float] = {}
+
+    def xfer(prompt: int) -> float:
+        if not s.handoff.layerwise:
+            return s.transfer_s(prompt, pre.devices, dec.devices)
+        key = -(-prompt // 128) * 128  # each prompt's prefill time, on a 128-token grid
+        if key not in pre_s:
+            pre_s[key] = prefill_time(s.cm, p_plan[1], key, s.chunk, images=s.images)[0]
+        return s.transfer_s(prompt, pre.devices, dec.devices, pre_s[key])
 
     def run(rate: float) -> simulate.SimResult:
         insts = [simulate.Instance("prefill", json.dumps(p_plan[1]), 1, s.chunk,
@@ -827,8 +884,7 @@ def simulate_paired(
                   for _ in range(lay.instances["decode"])]  # fmt: skip
         reqs = simulate.arrivals(str(s.workload), rate, requests, seed=seed,
                                  max_model_len=s.max_model_len, images=s.images)  # fmt: skip
-        return simulate.simulate(p_step, insts, reqs,
-                                 transfer_s=lambda x: s.transfer_s(x, pre.devices, dec.devices),
+        return simulate.simulate(p_step, insts, reqs, transfer_s=xfer,
                                  ttft_target_s=s.ttft, tpot_target_s=s.tpot)  # fmt: skip
 
     def ok(r: simulate.SimResult) -> bool:
@@ -846,6 +902,17 @@ def simulate_paired(
             "at_analytic_rate": asdict(at), "requests": requests, "seed": seed}  # fmt: skip
 
 
+def _handoff_words(h: dict[str, Any]) -> str:
+    parts = []
+    if h["overhead_s"]:
+        parts.append(f"connector {h['overhead_s'] * 1e3:.2f} ms per request")
+    if h["relayout"]:
+        parts.append("KV re-blocked on arrival")
+    if h["layerwise"]:
+        parts.append("layer-wise, overlapped with prefill")
+    return "; " + ", ".join(parts) if parts else "; hand-off after prefill, no connector cost"
+
+
 def hetero_report(r: dict[str, Any]) -> str:
     """Plain-text summary of a paired-machine sizing."""
     t = r["targets"]
@@ -854,7 +921,7 @@ def hetero_report(r: dict[str, Any]) -> str:
         f"prefill machine: {Path(r['machines']['prefill']).stem} ({r['devices']['prefill']} "
         f"devices); decode machine: {Path(r['machines']['decode']).stem} "
         f"({r['devices']['decode']} devices); link {link['bytes_per_s'] / 1e9:.1f} GB/s per "
-        f"device, {link['latency_s'] * 1e6:.0f} us",
+        f"device, {link['latency_s'] * 1e6:.0f} us" + _handoff_words(r["handoff"]),
         f"targets: TTFT {t['ttft_s'] * 1e3:.0f} ms (mean), TPOT "
         + (f"{t['tpot_s'] * 1e3:.0f} ms" if t["tpot_s"] else "none"),
     ]
@@ -1009,6 +1076,7 @@ def paired_deployment(hs: HeteroSizer, lay: Layout) -> dict[str, Any]:
                             "source": "given"}  # fmt: skip
     if hs.kv_conversion is not None:
         link["kv_conversion"] = {"from": hs.kv_conversion["from"], "to": hs.kv_conversion["to"]}
+    link.update(asdict(hs.handoff))
     links = [link]
     counts = {_machine_sha(p): p.n, _machine_sha(d): d.n}
     if len(counts) == 1:

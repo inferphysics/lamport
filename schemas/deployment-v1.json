@@ -394,6 +394,22 @@
           "format": "double",
           "type": "number"
         },
+        "layerwise": {
+          "default": false,
+          "description": "The KV streams layer by layer while the sender prefills, overlapping it.",
+          "type": "boolean"
+        },
+        "overhead_s": {
+          "default": 0.0,
+          "description": "The connector's fixed cost per request, seconds (measured; 0 when not modelled).",
+          "format": "double",
+          "type": "number"
+        },
+        "relayout": {
+          "default": false,
+          "description": "The receiver re-blocks the KV on arrival (page size or head layout differ).",
+          "type": "boolean"
+        },
         "source": {
           "$ref": "#/$defs/LinkSource",
           "description": "Where the figures come from."

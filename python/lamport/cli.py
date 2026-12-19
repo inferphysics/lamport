@@ -185,6 +185,7 @@ def _plan_checked(args: argparse.Namespace) -> int:
     parts = {
         "memory": b["memory_bound_s"], "compute": b["compute_bound_s"], "sync": b["sync_s"],
         "cold experts": b["cold_expert_s"], "overhead": b["overhead_s"], "head": b["head_s"],
+        "vision encoder": b.get("encoder_s", 0.0), "draft": b.get("draft_s", 0.0),
         "host": b["host_s"],
     }  # fmt: skip
     total = sum(parts.values()) or 1.0

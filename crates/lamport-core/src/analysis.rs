@@ -103,6 +103,12 @@ pub struct Breakdown {
     pub overhead_s: f64,
     /// LM head (last stage only).
     pub head_s: f64,
+    /// Vision encoder for the step's images (first stage only).
+    #[serde(default)]
+    pub encoder_s: f64,
+    /// Speculative draft model (last stage only).
+    #[serde(default)]
+    pub draft_s: f64,
     /// Host time per step (scheduling, sampling).
     pub host_s: f64,
     /// Layers per bottleneck over the whole model (a read tier, `compute`, `cold_expert`).
@@ -237,8 +243,13 @@ fn breakdown(cm: &CostModel<'_>, plan: &Plan, step: &StepResult) -> Result<Break
         over += lc.t_layer - lc.t_read.max(lc.t_comp) - lc.t_sync - lc.t_cold;
         layers_total += lc.t_layer;
     }
-    let head = if critical + 1 == sizes.len() {
-        (step.stage_times[critical] - layers_total).max(0.0)
+    // A stage's time is its layers, plus the vision encoder on the first stage and the head
+    // and draft on the last (`step`); the head is what remains on the last stage.
+    let last = critical + 1 == sizes.len();
+    let encoder = if critical == 0 { step.t_encoder } else { 0.0 };
+    let draft = if last { step.t_draft } else { 0.0 };
+    let head = if last {
+        (step.stage_times[critical] - layers_total - encoder - draft).max(0.0)
     } else {
         0.0
     };
@@ -254,6 +265,8 @@ fn breakdown(cm: &CostModel<'_>, plan: &Plan, step: &StepResult) -> Result<Break
         cold_expert_s: cold,
         overhead_s: over.max(0.0),
         head_s: head,
+        encoder_s: encoder,
+        draft_s: draft,
         host_s: step.t_cpu,
         bottlenecks,
     })

@@ -120,6 +120,18 @@
           "minimum": 0,
           "type": "integer"
         },
+        "draft_s": {
+          "default": 0.0,
+          "description": "Speculative draft model (last stage only).",
+          "format": "double",
+          "type": "number"
+        },
+        "encoder_s": {
+          "default": 0.0,
+          "description": "Vision encoder for the step's images (first stage only).",
+          "format": "double",
+          "type": "number"
+        },
         "head_s": {
           "description": "LM head (last stage only).",
           "format": "double",

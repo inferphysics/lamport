@@ -93,11 +93,10 @@ def layer_terms(cm: CostModel, layer: Layer, plan: Plan, state: State) -> LayerT
     kv_stored = plan.groups_in_flight * stored_bytes(layer, ranks, state, kvb, sb) * share
     e_read = e_stored = 0.0
     if layer.moe is not None:
-        moe = layer.moe
         p = cm._popularity(layer, state)
         ep = cm._ep_size(plan)
         per = (
-            moe.params_per_expert
+            cm._expert_elements(layer, plan)
             * fmt_bytes(plan.expert_format or plan.weight_format)
             * (1.0 if ep > 1 else 1.0 / plan.tp)
         )
@@ -258,7 +257,7 @@ class _Milp:
         """LM head read every step on the last stage; the embedding is only stored."""
         mv = self.cm.mv
         flops = 2.0 * self.max_tokens * self.cm.model.vocab * self.cm.model.hidden / self.plan.tp
-        peak = mv.peak(self.cm._compute_format(self.plan))
+        peak = self.cm._dense_peak(self.plan)
         head_comp = flops / (peak * float(mv.compute["efficiency"]["decode"]))
         self.add({self.h0 + t: 1.0 for t in range(self.nt)}, 1.0, 1.0)
         self.add({self.e0 + t: 1.0 for t in range(self.nt)}, 1.0, 1.0)

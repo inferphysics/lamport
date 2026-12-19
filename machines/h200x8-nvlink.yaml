@@ -125,5 +125,14 @@
   "source": {
     "ref": "NVIDIA H200 product page (sparse halved; marked preliminary)",
     "confidence": "vendor_doc"
+  },
+  "power": {
+    "device_idle_w": 105.0,
+    "device_max_w": 700,
+    "host_w": 4600,
+    "source": {
+      "ref": "NVIDIA DGX H100/H200 user guide: 10.2 kW system max; H200 SXM up to 700 W (H200 datasheet); host_w = 10.2 kW - 8 x 700 W; device idle not published; assumed 15% of device_max_w",
+      "confidence": "assumed"
+    }
   }
 }

@@ -1,0 +1,179 @@
+{
+  "schema": "bench-result-v1",
+  "model": "openai/gpt-oss-20b",
+  "urls": [
+    "http://127.0.0.1:8000"
+  ],
+  "concurrency": 2,
+  "seed": 1002,
+  "warmup": 2,
+  "summary": {
+    "requests": 16,
+    "errors": 0,
+    "ended_short": 0,
+    "duration_s": 14.131497331196442,
+    "output_tok_s": 289.8489738208946,
+    "requests_per_s": 1.1322225539878696,
+    "ttft_s": {
+      "p50": 0.0579088949598372,
+      "p90": 0.073727234499529,
+      "p99": 0.0740125473937951
+    },
+    "tpot_s": {
+      "mean": 0.006699422640639229,
+      "p50": 0.006699159823120663,
+      "p90": 0.006818535860956591,
+      "p99": 0.006843653436266251
+    }
+  },
+  "records": [
+    {
+      "prompt_tokens": 512,
+      "output_tokens": 256,
+      "start_s": 1.7974279900081456,
+      "first_s": 1.8362643050495535,
+      "end_s": 3.5748194199986756,
+      "generated": 256,
+      "error": null
+    },
+    {
+      "prompt_tokens": 512,
+      "output_tokens": 256,
+      "start_s": 1.7975988942198455,
+      "first_s": 1.871224663220346,
+      "end_s": 3.5797833930701017,
+      "generated": 256,
+      "error": null
+    },
+    {
+      "prompt_tokens": 512,
+      "output_tokens": 256,
+      "start_s": 3.5748431351967156,
+      "first_s": 3.6167167010717094,
+      "end_s": 5.295710527105257,
+      "generated": 256,
+      "error": null
+    },
+    {
+      "prompt_tokens": 512,
+      "output_tokens": 256,
+      "start_s": 3.579801700077951,
+      "first_s": 3.6526309971231967,
+      "end_s": 5.300606009084731,
+      "generated": 256,
+      "error": null
+    },
+    {
+      "prompt_tokens": 512,
+      "output_tokens": 256,
+      "start_s": 5.295739641180262,
+      "first_s": 5.3384681770112365,
+      "end_s": 7.08469982421957,
+      "generated": 256,
+      "error": null
+    },
+    {
+      "prompt_tokens": 512,
+      "output_tokens": 256,
+      "start_s": 5.300626639043912,
+      "first_s": 5.374160672072321,
+      "end_s": 7.08960868511349,
+      "generated": 256,
+      "error": null
+    },
+    {
+      "prompt_tokens": 512,
+      "output_tokens": 256,
+      "start_s": 7.084739723009989,
+      "first_s": 7.127194002037868,
+      "end_s": 8.8599191471003,
+      "generated": 256,
+      "error": null
+    },
+    {
+      "prompt_tokens": 512,
+      "output_tokens": 256,
+      "start_s": 7.08963123918511,
+      "first_s": 7.162903092103079,
+      "end_s": 8.864835630171001,
+      "generated": 256,
+      "error": null
+    },
+    {
+      "prompt_tokens": 512,
+      "output_tokens": 256,
+      "start_s": 8.859944835072383,
+      "first_s": 8.902247078018263,
+      "end_s": 10.628661189228296,
+      "generated": 256,
+      "error": null
+    },
+    {
+      "prompt_tokens": 512,
+      "output_tokens": 256,
+      "start_s": 8.864857342094183,
+      "first_s": 8.938059873180464,
+      "end_s": 10.633592154132202,
+      "generated": 256,
+      "error": null
+    },
+    {
+      "prompt_tokens": 512,
+      "output_tokens": 256,
+      "start_s": 10.628687108168378,
+      "first_s": 10.671675601042807,
+      "end_s": 12.410573775181547,
+      "generated": 256,
+      "error": null
+    },
+    {
+      "prompt_tokens": 512,
+      "output_tokens": 256,
+      "start_s": 10.633613946149126,
+      "first_s": 10.707442646147683,
+      "end_s": 12.415455426089466,
+      "generated": 256,
+      "error": null
+    },
+    {
+      "prompt_tokens": 512,
+      "output_tokens": 256,
+      "start_s": 12.41060803621076,
+      "first_s": 12.453249403042719,
+      "end_s": 14.154122807085514,
+      "generated": 256,
+      "error": null
+    },
+    {
+      "prompt_tokens": 512,
+      "output_tokens": 256,
+      "start_s": 12.41547764907591,
+      "first_s": 12.489522640127689,
+      "end_s": 14.159013050142676,
+      "generated": 256,
+      "error": null
+    },
+    {
+      "prompt_tokens": 512,
+      "output_tokens": 256,
+      "start_s": 14.154150438029319,
+      "first_s": 14.196682292036712,
+      "end_s": 15.924014617223293,
+      "generated": 256,
+      "error": null
+    },
+    {
+      "prompt_tokens": 512,
+      "output_tokens": 256,
+      "start_s": 14.159035464050248,
+      "first_s": 14.232254459057003,
+      "end_s": 15.928925321204588,
+      "generated": 256,
+      "error": null
+    }
+  ],
+  "requests_from": {
+    "prompt_tokens": 512,
+    "output_tokens": 256
+  }
+}

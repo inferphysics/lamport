@@ -1,0 +1,270 @@
+# SGLang 1.0.0 tensor-parallel legality (engine-profile-v1; docs/design/engine-profiles.md §6).
+# Every rule was read from SGLang's source at `commit`; `source` gives the file (under
+# python/sglang/srt/), the enclosing symbol and the condition. Group sizes are per engine instance
+# (EngineConfig): without expert parallelism the plan's dp ranks are separate engines with
+# tp = the plan's tp and attn_dp = 1; with it, one engine runs tp = tp·dp, attn_dp = dp and
+# EP over the whole tp group (--tp-size, --attn-dp-size, --ep-size).
+#
+# Not encoded, because no verdict on a shipped model depends on them (tests/fixtures/legality/
+# sglang-1.0.0.json is checked against an oracle that evaluates the strict form):
+# - block-FP8 MoE alignment (quantization/fp8.py create_fp8_moe_weight_): SGLang refines the
+#   scale grid or keeps a blockwise tail depending on the MoE runner backend and platform, so the
+#   verdict isn't a function of the split. For DeepSeek-V3/V3.2 and Kimi-K2 every split whose
+#   expert shard misaligns is already refused by the dense and shared down_proj (fp8_row_ffn).
+# - (tp·pp) % nnodes (arg_groups/validation_hook.py check_server_args): legality is evaluated
+#   without a machine, so nnodes is 1.
+schema: engine-profile-v1
+engine: sglang
+version: "1.0.0"
+applies_to: ">=1.0.0,<1.1.0"
+commit: 168f85b3a1d85935da845cef2dd7fdd777329db1
+# CUDA and ROCm both fuse Qwen3-Next's shared expert into the MoE (qwen2_moe.py); the CPU path
+# doesn't, so CPU isn't covered by this line.
+platforms: [cuda, rocm]
+# SGLang builds MTP (NextN) layers only for speculative decoding, which Lamport doesn't launch.
+exclude_roles: [mtp]
+
+groups:
+  attn: "tp / attn_dp"            # attention TP (get_parallel().attn_tp_size)
+  dense: "tp"                     # dense and shared-expert MLPs: the full TP group ("tp")
+  moe_tp: "ep ? 1 : tp"           # moe_tp_size = tp / ep_size; Lamport's EP spans the TP group
+  moe_ep: "ep ? tp : 1"           # moe_ep_size
+  vision_attn: "knob.vision_data_parallel ? 1 : tp / attn_dp"   # VisionAttention: attn TP
+  vision_mlp: "knob.vision_data_parallel ? 1 : tp"              # SigLIP / Llama 4 MLP: "tp"
+
+rules:
+  - id: q_heads
+    on: {primitive: qkv}
+    group: attn
+    check: "heads.q % group == 0"
+    source: {file: models/llama.py, symbol: LlamaAttention.__init__,
+             cond: "assert self.total_num_heads % tp_size == 0"}
+  - id: kv_heads
+    on: {primitive: qkv}
+    group: attn
+    check: "group <= heads.kv ? heads.kv % group == 0 : group % heads.kv == 0"
+    source: {file: layers/linear.py, symbol: QKVParallelLinear.__init__,
+             cond: "divide(kv_tp_size, total_num_kv_heads) / divide(total_num_kv_heads, kv_tp_size)"}
+  - id: mla_q_heads
+    on: {primitive: column, part_of: attention}
+    group: attn
+    check: "heads.q == 0 || heads.q % group == 0"
+    source: {file: models/deepseek_v2.py, symbol: DeepseekV2AttentionMLA.__init__,
+             cond: "assert num_heads % attn_tp_size == 0"}
+  - id: attn_column_out
+    on: {primitive: column, part_of: attention}
+    group: attn
+    each_part: true
+    check: "part % group == 0"
+    source: {file: layers/linear.py, symbol: ColumnParallelLinear.__init__,
+             cond: "divide(self.output_size, tp_size) (parallel_group=\"attn_tp\")"}
+  - id: column_out
+    on: {primitive: column, part_of: ffn}
+    group: dense
+    each_part: true
+    check: "part % group == 0"
+    source: {file: layers/linear.py, symbol: MergedColumnParallelLinear.__init__,
+             cond: "assert all(output_size % tp_size == 0 for output_size in output_sizes)"}
+  - id: moe_intermediate
+    on: {primitive: fused_moe}
+    group: moe_tp
+    check: "part % group == 0"
+    source: {file: layers/moe/fused_moe_triton/layer.py, symbol: FusedMoE.__init__,
+             cond: "assert intermediate_size % self.moe_tp_size == 0"}
+  - id: moe_experts
+    on: {primitive: fused_moe}
+    group: moe_ep
+    check: "(experts + redundant) % group == 0"
+    source: {file: layers/moe/fused_moe_triton/layer.py, symbol: FusedMoE.__init__,
+             cond: "assert self._num_global_routed % storage_ep_size == 0"}
+  - id: gdn_v_heads
+    on: {primitive: gdn}
+    group: attn
+    check: "heads.kv % group == 0"
+    source: {file: models/qwen3_next.py, symbol: Qwen3GatedDeltaNet.__init__,
+             cond: "MergedColumnParallelLinear(output_sizes=[num_v_heads] * 2) (in_proj_ba)"}
+  - id: gdn_dims
+    on: {primitive: gdn}
+    group: attn
+    each_part: true
+    check: "part % group == 0"
+    source: {file: models/qwen3_next.py, symbol: Qwen3GatedDeltaNet.__init__,
+             cond: "in_proj_qkvz over [key_dim, key_dim, value_dim, value_dim] (parallel_group=\"attn_tp\")"}
+  - id: gdn_k_heads
+    on: {primitive: gdn}
+    group: attn
+    check: "heads.q % group == 0"
+    effect: refuse_unchecked
+    reason: "SGLang floor-divides num_k_heads by the attention TP size without a check, giving wrong shapes"
+    source: {file: models/qwen3_next.py, symbol: Qwen3GatedDeltaNet.__init__,
+             cond: "num_k_heads=self.num_k_heads // self.attn_tp_size"}
+  - id: mamba_heads
+    on: {primitive: mamba}
+    group: attn
+    check: "heads.q % group == 0"
+    source: {file: layers/attention/mamba/mamba.py, symbol: MambaMixer2.__init__,
+             cond: "assert num_heads % self.tp_size == 0"}
+  - id: mamba_groups
+    on: {primitive: mamba}
+    group: attn
+    check: "heads.kv == 1 || heads.kv % group == 0"
+    source: {file: layers/attention/mamba/mamba.py, symbol: MambaMixer2.__init__,
+             cond: "assert (n_groups % self.tp_size) == 0 or n_groups == 1"}
+  - id: vision_heads
+    on: {primitive: vision_attn}
+    group: vision_attn
+    check: "knob.text_only || heads.q % group == 0"
+    source: {file: layers/attention/vision.py, symbol: VisionAttention.__init__,
+             cond: "dist_utils.divide(num_dummy_heads + num_heads, self.tp_size)"}
+  - id: vision_mlp
+    on: {primitive: vision_mlp}
+    group: vision_mlp
+    check: "knob.text_only || part % group == 0"
+    source: {file: models/siglip.py, symbol: SiglipMLP.__init__,
+             cond: "ColumnParallelLinear(intermediate_size, parallel_group=\"tp\"): divide(output_size, tp_size)"}
+  - id: fp8_row_attn
+    on: {primitive: row, quant: fp8_block, part_of: attention}
+    group: attn
+    check: "group == 1 || in_dim % group == 0 && (in_dim / group) % quant.k == 0"
+    source: {file: layers/quantization/fp8.py, symbol: Fp8LinearMethod.validate_block_quant_shapes,
+             cond: "input_size_per_partition % block_k != 0"}
+  - id: fp8_row_ffn
+    on: {primitive: row, quant: fp8_block, part_of: ffn}
+    group: dense
+    check: "group == 1 || in_dim % group == 0 && (in_dim / group) % quant.k == 0"
+    source: {file: layers/quantization/fp8.py, symbol: Fp8LinearMethod.validate_block_quant_shapes,
+             cond: "input_size_per_partition % block_k != 0"}
+  - id: fp8_column_attn
+    on: {primitive: column, quant: fp8_block, merged: false, part_of: attention}
+    group: attn
+    check: "group == 1 || part % group == 0 && (part / group) % quant.n == 0"
+    source: {file: layers/quantization/fp8.py, symbol: Fp8LinearMethod.validate_block_quant_shapes,
+             cond: "output_partition_size % block_n != 0 (tp_size > 1)"}
+  - id: fp8_column_ffn
+    on: {primitive: column, quant: fp8_block, merged: false, part_of: ffn}
+    group: dense
+    check: "group == 1 || part % group == 0 && (part / group) % quant.n == 0"
+    source: {file: layers/quantization/fp8.py, symbol: Fp8LinearMethod.validate_block_quant_shapes,
+             cond: "output_partition_size % block_n != 0 (tp_size > 1)"}
+  # Unlike vLLM, SGLang checks every part of a merged column, even unsharded.
+  - id: fp8_merged_ffn
+    on: {primitive: column, quant: fp8_block, merged: true, part_of: ffn}
+    group: dense
+    each_part: true
+    check: "part % group == 0 && (part / group) % quant.n == 0"
+    source: {file: layers/quantization/fp8.py, symbol: Fp8LinearMethod.validate_block_quant_shapes,
+             cond: "len(output_partition_sizes) > 1: output_partition_size % block_n != 0"}
+
+architectures:
+  DeepseekV3ForCausalLM:
+    extra:
+      - id: deepseek_tp_le_experts
+        on: {primitive: fused_moe}
+        group: dense
+        check: "group <= experts"
+        source: {file: models/deepseek_v2.py, symbol: DeepseekV2MoE.__init__,
+                 cond: "self.tp_size > config.n_routed_experts"}
+  DeepseekV32ForCausalLM:
+    extra:
+      - id: deepseek_v32_tp_le_experts
+        on: {primitive: fused_moe}
+        group: dense
+        check: "group <= experts"
+        source: {file: models/deepseek_v2.py, symbol: DeepseekV2MoE.__init__,
+                 cond: "self.tp_size > config.n_routed_experts"}
+  # Gemma 4 shards attention and its vision tower over the full TP group (get_parallel().tp_size,
+  # QKVParallelLinear's default group), not attention TP.
+  Gemma4ForConditionalGeneration:
+    groups:
+      attn: "tp"
+      vision_attn: "tp"
+  Glm4MoeForCausalLM:
+    extra:
+      - id: glm4_moe_tp_le_experts
+        on: {primitive: fused_moe}
+        group: dense
+        check: "group <= experts"
+        source: {file: models/glm4_moe.py, symbol: Glm4MoeSparseMoeBlock.__init__,
+                 cond: "self.tp_size > config.n_routed_experts"}
+  Glm4MoeLiteForCausalLM:
+    extra:
+      - id: glm4_moe_lite_tp_le_experts
+        on: {primitive: fused_moe}
+        group: dense
+        check: "group <= experts"
+        source: {file: models/glm4_moe_lite.py, symbol: Glm4MoeLiteSparseMoeBlock.__init__,
+                 cond: "self.tp_size > config.n_routed_experts"}
+  GptOssForCausalLM:
+    extra:
+      - id: gpt_oss_experts
+        on: {primitive: fused_moe}
+        group: moe_ep
+        check: "experts % group == 0"
+        source: {file: models/gpt_oss.py, symbol: GptOssForCausalLM._load_mxfp4_experts_weights,
+                 cond: "assert self.config.num_local_experts % moe_ep_size == 0"}
+  Qwen3MoeForCausalLM:
+    extra:
+      - id: qwen3_moe_tp_le_experts
+        on: {primitive: fused_moe}
+        group: moe_tp
+        check: "group <= experts"
+        source: {file: models/qwen3_moe.py, symbol: Qwen3MoeSparseMoeBlock.__init__,
+                 cond: "self.tp_size > config.num_experts (moe_tp_size)"}
+  # The shared expert is fused into the MoE on CUDA and ROCm (enable_cuda_shared_expert_fusion),
+  # so it shards like the routed experts.
+  Qwen3NextForCausalLM:
+    groups:
+      dense: "ep ? 1 : tp"
+    extra:
+      - id: qwen3_next_tp_le_experts
+        on: {primitive: fused_moe}
+        group: attn
+        check: "tp <= experts"
+        source: {file: models/qwen2_moe.py, symbol: Qwen2MoeSparseMoeBlock.__init__,
+                 cond: "self.tp_size > config.num_experts (get_parallel().tp_size)"}
+  # The Qwen3-VL vision MLP is on attention TP (qwen3_vl.py _resolve_vision_parallel_group).
+  Qwen3_5ForConditionalGeneration:
+    groups:
+      vision_mlp: "knob.vision_data_parallel ? 1 : tp / attn_dp"
+  Qwen3_5MoeForConditionalGeneration:
+    groups:
+      vision_mlp: "knob.vision_data_parallel ? 1 : tp / attn_dp"
+    extra:
+      - id: qwen3_5_moe_tp_le_experts
+        on: {primitive: fused_moe}
+        group: attn
+        check: "tp <= experts"
+        source: {file: models/qwen2_moe.py, symbol: Qwen2MoeSparseMoeBlock.__init__,
+                 cond: "self.tp_size > config.num_experts (get_parallel().tp_size)"}
+  # configs/model_config.py disables multimodal for these unless --enable-multimodal; Lamport
+  # plans them serving images, as vLLM does by default.
+  Gemma3ForConditionalGeneration:
+    launch:
+      - flag: ["--enable-multimodal"]
+        source: {file: configs/model_config.py, symbol: ModelConfig.__init__,
+                 cond: "architectures[0] in mm_disabled_models: enable_multimodal = False"}
+  Llama4ForConditionalGeneration:
+    launch:
+      - flag: ["--enable-multimodal"]
+        unless: text_only
+        source: {file: configs/model_config.py, symbol: ModelConfig.__init__,
+                 cond: "architectures[0] in mm_disabled_models: enable_multimodal = False"}
+
+knobs:
+  # arg_groups/fields/mm.py mm_enable_dp_encoder; read by qwen3_vl.py
+  # (Qwen3VLForConditionalGeneration, the Qwen3.5 base). SigLIP, Llama 4's and Gemma 4's towers
+  # don't read it.
+  vision_data_parallel:
+    flag: ["--mm-enable-dp-encoder"]
+    kind: transparent
+    supported: [Qwen3_5ForConditionalGeneration, Qwen3_5MoeForConditionalGeneration]
+    note: "vision encoder replicated on every TP rank instead of sharded (uncosted: Lamport doesn't model this encoder)"
+  # arg_groups/fields/disagg.py language_model_only: the tower is never built (gemma4_mm.py,
+  # qwen3_vl.py). Llama 4 builds its tower only with --enable-multimodal (mllama4.py), which
+  # Lamport then leaves out. Gemma 3 always builds SigLIP (gemma3_mm.py).
+  text_only:
+    flag: ["--language-model-only"]
+    kind: service_changing
+    supported: [Gemma4ForConditionalGeneration, Qwen3_5ForConditionalGeneration,
+                Qwen3_5MoeForConditionalGeneration, Llama4ForConditionalGeneration]
+    note: "the engine refuses image input; only for text-only workloads"

@@ -1,0 +1,54 @@
+# One NVIDIA GH200 Grace Hopper Superchip (issue #1): Hopper GPU with HBM3, Grace CPU with
+# LPDDR5X, joined by NVLink-C2C. The GPU reads Grace memory directly over C2C (coherent), so the
+# LPDDR5X is a placement tier, not a staging area.
+# Primary source for memory and C2C figures: NVIDIA technical blog "NVIDIA Grace Hopper Superchip
+# Architecture In-Depth" (developer.nvidia.com), cross-checked with the GH200 product page.
+# This is the 96 GB HBM3 / 480 GB LPDDR5X part; the HBM3e GH200 (144 GB) is not described here.
+schema: machine-v1
+name: gh200
+description: "1x GH200 Grace Hopper Superchip: 96GB HBM3 + 480GB LPDDR5X over NVLink-C2C"
+cost_kind: layerwise
+device_count: 1
+device:
+  paths:
+    - id: hbm
+      read_bytes_per_s: 4TB/s
+      latency_ns: 600
+      source: {ref: "NVIDIA GH200 Grace Hopper Superchip datasheet (\"Read the Datasheet\" on the GH200 product page), spec table: 96GB HBM3, memory bandwidth up to 4TB/s (the 2022 architecture blog's 3000 GB/s predates the product); latency assumed", confidence: vendor_doc}
+    - id: c2c
+      read_bytes_per_s: 384GB/s
+      write_bytes_per_s: 384GB/s
+      duplex: full
+      latency_ns: 800
+      source: {ref: "NVIDIA GH200 Grace Hopper Superchip datasheet (\"Read the Datasheet\" on the GH200 product page), spec table: LPDDR5X 480GB at up to 384GB/s (512GB/s only on the 120GB and 240GB parts), below NVLink-C2C's 450 GB/s per direction (900GB/s total, same table), so Grace memory binds and the path carries its rate; latency assumed", confidence: vendor_doc}
+  tiers:
+    - name: hbm
+      kind: hbm
+      path: hbm
+      capacity_bytes: 96GB
+      kv_page_tokens: 16
+      kv_formats: [bf16, fp8]
+      uses: [weights, kv, scratch]
+      source: {ref: "NVIDIA Grace Hopper architecture blog: up to 96 GB HBM3 (nominal, not the usable size nvidia-smi reports)", confidence: vendor_doc}
+    - name: lpddr5x
+      kind: lpddr
+      path: c2c
+      capacity_bytes: 480GB
+      kv_formats: [bf16, fp8]
+      uses: [weights, kv]
+      source: {ref: "NVIDIA GH200 Grace Hopper Superchip datasheet (\"Read the Datasheet\" on the GH200 product page), spec table: LPDDR5X size 480GB on the GH200 480GB part (the 2022 blog says up to 512 GB)", confidence: vendor_doc}
+  compute:
+    peak_flops_per_s: {bf16: 990e12, fp16: 990e12, fp8: 1979e12}
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+    source: {ref: "NVIDIA GH200 Grace Hopper Superchip datasheet (\"Read the Datasheet\" on the GH200 product page), spec table: dense (without sparsity) BFLOAT16 and FP16 Tensor Core 990 teraFLOPS, FP8 1,979 teraFLOPS. Efficiencies are defaults until calibrated", confidence: vendor_doc}
+topology:
+  - {level: node, devices: 1, bytes_per_s: 0, hop_ns: 0, source: {ref: "single superchip", confidence: measured}}
+# On the 480 GB part Grace LPDDR5X delivers up to 384 GB/s (datasheet), below C2C's 450 GB/s per
+# direction, so memory binds. Its rate is on the c2c path; only this GPU reads it, so no shared node.
+shared_nodes: []
+capabilities:
+  hal_level: 0
+  # Grace memory is GPU-addressable over coherent C2C, so decode may read weights and KV from it.
+  decode_from_host: true
+vendor_rules:
+  - {rule: "Grace memory is addressable by the GPU; allocations may land in LPDDR5X or HBM3 by first touch", source: "NVIDIA Grace Hopper architecture blog"}

@@ -1,0 +1,24 @@
+schema: calib-v1
+machine: rtx4060-1
+data_sha256: db2d9315efa45d0856e4733eccb7691483406c683ef1d6a147427cbb8037b3d4
+environment: Windows x64, NVIDIA 610.88, llama.cpp b13368 Vulkan, F16 GGUF, f16 KV, FA on
+tier_read_bytes_per_s:
+  gddr:
+    value: 248462704502.09308
+    lo: 246418320187.89566
+    hi: 250507088816.2905
+    "n": 33
+efficiency: {}
+overhead_layer_s: null
+c0_s:
+  value: 0.00044057069133037613
+  lo: 0.00005051306390394466
+  hi: 0.0008306283187568075
+  "n": 9
+c1_s:
+  value: 0.0002521697153116924
+  lo: 0.00017710308991365342
+  hi: 0.00032723634070973143
+  "n": 9
+alpha_s: {}
+beta_bytes_per_s: {}

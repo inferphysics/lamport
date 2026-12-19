@@ -1,0 +1,139 @@
+points:
+- id: rtx4090x4-tpot-c2
+  source:
+    url: https://raw.githubusercontent.com/Miniswarm/lamport/dbbad0e712b708160bf1b4e2e7b86fa7f5fce023/experiments/rtx4090x4_calib/ch2/heldout-c2.json
+    kind: own-measurement
+    date: '2026-12-19'
+    evidence: raw-file
+  engine: vllm
+  engine_version: 0.34.0
+  model: gpt-oss-20b
+  machine: rtx4090x4
+  tp: 1
+  weight_format: bf16
+  kv_format: bf16
+  expert_format: mxfp4
+  concurrency: 2
+  isl: 512
+  osl: 256
+  metric: tpot
+  statistic: median
+  single_batch: false
+  value: 6.699159823120663
+  unit: ms
+  notes: Closed-loop held-out run, seed 1002, 16 counted requests
+- id: rtx4090x4-tpot-c4
+  source:
+    url: https://raw.githubusercontent.com/Miniswarm/lamport/dbbad0e712b708160bf1b4e2e7b86fa7f5fce023/experiments/rtx4090x4_calib/ch2/heldout-c4.json
+    kind: own-measurement
+    date: '2026-12-19'
+    evidence: raw-file
+  engine: vllm
+  engine_version: 0.34.0
+  model: gpt-oss-20b
+  machine: rtx4090x4
+  tp: 1
+  weight_format: bf16
+  kv_format: bf16
+  expert_format: mxfp4
+  concurrency: 4
+  isl: 512
+  osl: 256
+  metric: tpot
+  statistic: median
+  single_batch: false
+  value: 8.266498655190363
+  unit: ms
+  notes: Closed-loop held-out run, seed 1004, 32 counted requests
+- id: rtx4090x4-tpot-c6
+  source:
+    url: https://raw.githubusercontent.com/Miniswarm/lamport/dbbad0e712b708160bf1b4e2e7b86fa7f5fce023/experiments/rtx4090x4_calib/ch2/heldout-c6.json
+    kind: own-measurement
+    date: '2026-12-19'
+    evidence: raw-file
+  engine: vllm
+  engine_version: 0.34.0
+  model: gpt-oss-20b
+  machine: rtx4090x4
+  tp: 1
+  weight_format: bf16
+  kv_format: bf16
+  expert_format: mxfp4
+  concurrency: 6
+  isl: 512
+  osl: 256
+  metric: tpot
+  statistic: median
+  single_batch: false
+  value: 9.367603541114459
+  unit: ms
+  notes: Closed-loop held-out run, seed 1006, 48 counted requests
+- id: rtx4090x4-tpot-c12
+  source:
+    url: https://raw.githubusercontent.com/Miniswarm/lamport/dbbad0e712b708160bf1b4e2e7b86fa7f5fce023/experiments/rtx4090x4_calib/ch2/heldout-c12.json
+    kind: own-measurement
+    date: '2026-12-19'
+    evidence: raw-file
+  engine: vllm
+  engine_version: 0.34.0
+  model: gpt-oss-20b
+  machine: rtx4090x4
+  tp: 1
+  weight_format: bf16
+  kv_format: bf16
+  expert_format: mxfp4
+  concurrency: 12
+  isl: 512
+  osl: 256
+  metric: tpot
+  statistic: median
+  single_batch: false
+  value: 11.727844223416612
+  unit: ms
+  notes: Closed-loop held-out run, seed 1012, 96 counted requests
+- id: rtx4090x4-tpot-c20
+  source:
+    url: https://raw.githubusercontent.com/Miniswarm/lamport/dbbad0e712b708160bf1b4e2e7b86fa7f5fce023/experiments/rtx4090x4_calib/ch2/heldout-c20.json
+    kind: own-measurement
+    date: '2026-12-19'
+    evidence: raw-file
+  engine: vllm
+  engine_version: 0.34.0
+  model: gpt-oss-20b
+  machine: rtx4090x4
+  tp: 1
+  weight_format: bf16
+  kv_format: bf16
+  expert_format: mxfp4
+  concurrency: 20
+  isl: 512
+  osl: 256
+  metric: tpot
+  statistic: median
+  single_batch: false
+  value: 13.485891480619708
+  unit: ms
+  notes: Closed-loop held-out run, seed 1020, 160 counted requests
+- id: rtx4090x4-tpot-c24
+  source:
+    url: https://raw.githubusercontent.com/Miniswarm/lamport/dbbad0e712b708160bf1b4e2e7b86fa7f5fce023/experiments/rtx4090x4_calib/ch2/heldout-c24.json
+    kind: own-measurement
+    date: '2026-12-19'
+    evidence: raw-file
+  engine: vllm
+  engine_version: 0.34.0
+  model: gpt-oss-20b
+  machine: rtx4090x4
+  tp: 1
+  weight_format: bf16
+  kv_format: bf16
+  expert_format: mxfp4
+  concurrency: 24
+  isl: 512
+  osl: 256
+  metric: tpot
+  statistic: median
+  single_batch: false
+  value: 14.443101042735519
+  unit: ms
+  notes: Closed-loop held-out run, seed 1024, 192 counted requests

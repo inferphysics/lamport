@@ -1,0 +1,70 @@
+"""predicted_device_seconds per ch2-device-prediction.md + T603 stage 2 (60-sample guard dropped).
+Machine = repo machines/rtx4090x4.yaml (identical to the box's) with tier read_bytes_per_s set to
+the stage-1 bandwidth fit; calib = {c0_s: 0, c1_s: 0} (all other Calib fields default).
+Contexts = matched per-interval prior-context vectors from steps-fit.json; per-trial mean is
+increment-weighted (same weighting as the measured rate); trial means averaged equally."""
+import json, math, statistics, sys
+import yaml
+from lamport import _core, machine
+
+ROOT = "../.."  # run from experiments/rtx4090x4_calib
+CFG = f"{ROOT}/models/gpt-oss-20b/config.json"
+MPATH = f"{ROOT}/machines/rtx4090x4.yaml"
+s1 = yaml.safe_load(open("stage1/stage1.calib.yaml"))
+m = machine.load(MPATH).data
+for t in m["device"]["tiers"]:
+    if t["name"] in s1["tier_read_bytes_per_s"]:
+        print(f"tier {t['name']}: read_bytes_per_s {t.get('read_bytes_per_s')} -> "
+              f"{s1['tier_read_bytes_per_s'][t['name']]['value']}")
+        t["read_bytes_per_s"] = s1["tier_read_bytes_per_s"][t["name"]]["value"]
+calib = dict(c0_s=0.0, c1_s=0.0)
+cm = _core.CostModel.from_machine_json(CFG, json.dumps(m), json.dumps(calib))
+# cross-check: planner loading path with stage-1 calibration file and c0=c1=0
+cm_x = _core.CostModel(CFG, MPATH, json.dumps(calib), "stage1/stage1.calib.yaml")
+cm_unc = _core.CostModel.from_machine_json(CFG, json.dumps(machine.load(MPATH).data), json.dumps(calib))
+plan = dict(tp=1, pp=1, dp=1, expert_parallel=False, weight_format="bf16", kv_format="bf16",
+            expert_format="mxfp4", act_format="bf16", default_placement={"gddr": 1.0},
+            placement={"kv": {"gddr": 1.0}})
+if (plan["pp"], plan["dp"], plan.get("groups_in_flight", 1)) != (1, 1, 1):
+    raise ValueError("requires single-stage single-replica single-group")
+pj = json.dumps(plan)
+cache = {}
+
+
+def pred(ctx, model=cm):
+    key = (id(model), tuple(ctx))
+    if key not in cache:
+        st = json.dumps(dict(contexts=[float(c) for c in ctx], prefill_tokens=0, prefill_context=0))
+        r = json.loads(model.step(pj, st))
+        if (not r["feasible"] or r["t_cpu"] != 0 or r["t_draft"] != 0
+                or r["tokens_per_step"] != 1 or len(r["stage_times"]) != 1
+                or not math.isclose(r["cycle"], r["stage_times"][0])):
+            raise ValueError(f"inspect step result before fitting: {r}")
+        cache[key] = r["stage_times"][0]
+    return cache[key]
+
+
+d = json.load(open("steps-fit.json"))
+rows = []
+for row in d["rows"]:
+    B = row["batch"]
+    tm = []
+    for t in d["trials"]:
+        if t["batch"] != B:
+            continue
+        w = sum(n for n, _ in t["intervals"])
+        assert w == t["increments"]
+        tm.append(sum(n * pred(ctx) for n, ctx in t["intervals"]) / w)
+    p = statistics.mean(tm)
+    if not all(math.isfinite(x) and x > 0 for x in tm + [row["seconds"]]):
+        raise ValueError("invalid")
+    lockstep = statistics.mean(pred([512 + k] * B) for k in range(1, 256))
+    st640 = json.dumps(dict(contexts=[640.0] * B, prefill_tokens=0, prefill_context=0))
+    rx = json.loads(cm_x.step(pj, st640))
+    x1 = rx["stage_times"][0]; x0 = pred([640] * B)
+    print(f"B={B} measured={row['seconds']:.9f} predicted_device={p:.9f} trial_preds={[f'{v:.9f}' for v in tm]} "
+          f"residual_host={row['seconds']-p:.9f} | lockstep513-767={lockstep:.9f} "
+          f"| xcheck ctx640 from_machine_json={x0:.9f} CostModel(calibration_path)={x1:.9f} "
+          f"(t_cpu={rx['t_cpu']}) uncal_bw={pred([640]*B, cm_unc):.9f}")
+    rows.append(dict(batch=B, seconds=row["seconds"], predicted_device_seconds=p))
+json.dump(rows, open("steps-rows.json", "w"), indent=1)

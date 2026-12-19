@@ -1,0 +1,54 @@
+# An 8-superchip slice of the NVIDIA NVLink Switch System for GH200 (documented up to 256
+# superchips), not a shipping 8x GH200 product (issue #1). Per superchip: see machines/gh200.yaml.
+# NVLink between superchips is 450 GB/s per direction, as in h100x8-nvlink.
+schema: machine-v1
+name: gh200x8-nvlink
+description: "8-superchip slice of the GH200 NVLink Switch System (96GB HBM3 + 480GB LPDDR5X each)"
+cost_kind: layerwise
+device_count: 8
+device:
+  paths:
+    - id: hbm
+      read_bytes_per_s: 4TB/s
+      latency_ns: 600
+      source: {ref: "NVIDIA GH200 Grace Hopper Superchip datasheet (\"Read the Datasheet\" on the GH200 product page), spec table: 96GB HBM3, memory bandwidth up to 4TB/s (the 2022 architecture blog's 3000 GB/s predates the product); latency assumed", confidence: vendor_doc}
+    - id: c2c
+      read_bytes_per_s: 384GB/s
+      write_bytes_per_s: 384GB/s
+      duplex: full
+      latency_ns: 800
+      source: {ref: "NVIDIA GH200 Grace Hopper Superchip datasheet (\"Read the Datasheet\" on the GH200 product page), spec table: LPDDR5X 480GB at up to 384GB/s (512GB/s only on the 120GB and 240GB parts), below NVLink-C2C's 450 GB/s per direction (900GB/s total, same table), so Grace memory binds and the path carries its rate; latency assumed", confidence: vendor_doc}
+  tiers:
+    - name: hbm
+      kind: hbm
+      path: hbm
+      capacity_bytes: 96GB
+      kv_page_tokens: 16
+      kv_formats: [bf16, fp8]
+      uses: [weights, kv, scratch]
+      source: {ref: "NVIDIA Grace Hopper architecture blog: up to 96 GB HBM3", confidence: vendor_doc}
+    - name: lpddr5x
+      kind: lpddr
+      path: c2c
+      capacity_bytes: 480GB
+      kv_formats: [bf16, fp8]
+      uses: [weights, kv]
+      source: {ref: "NVIDIA GH200 Grace Hopper Superchip datasheet (\"Read the Datasheet\" on the GH200 product page), spec table: LPDDR5X size 480GB on the GH200 480GB part (the 2022 blog says up to 512 GB)", confidence: vendor_doc}
+  compute:
+    peak_flops_per_s: {bf16: 990e12, fp16: 990e12, fp8: 1979e12}
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+    source: {ref: "NVIDIA GH200 Grace Hopper Superchip datasheet (\"Read the Datasheet\" on the GH200 product page), spec table: dense (without sparsity) BFLOAT16 and FP16 Tensor Core 990 teraFLOPS, FP8 1,979 teraFLOPS. Efficiencies are defaults until calibrated", confidence: vendor_doc}
+topology:
+  - level: nvlink
+    devices: 8
+    bytes_per_s: 450GB/s
+    hop_ns: 2000
+    source: {ref: "NVIDIA Grace Hopper architecture blog: NVLink Switch System, a superchip pair exchanges up to 900 GB/s (bidirectional, halved here); hop latency assumed", confidence: vendor_doc}
+# Same as gh200.yaml: each superchip's Grace memory (384 GB/s on the 480 GB part) is below its C2C
+# link (450 GB/s per direction) and read only by its own GPU, so the rate is on the c2c path.
+shared_nodes: []
+capabilities:
+  hal_level: 0
+  decode_from_host: true
+vendor_rules:
+  - {rule: "tensor parallel inside the NVLink domain, KV in HBM first", source: "common practice, assumed"}

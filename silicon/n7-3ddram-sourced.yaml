@@ -1,0 +1,117 @@
+# Sourced 7 nm-class 3D-DRAM silicon cost model for Challenge 8 (`lamport size --prices silicon/n7-3ddram-sourced.yaml`).
+# Anchored at 7 nm FinFET to match the ATLAS 7 nm 3D-DRAM test chip (arXiv:2604.08044, Sec. 3.4,
+# Table 3 & Table 4) and paired with the AccelStack 3D hybrid-bonded DRAM recurring cost model
+# (Bai et al., IEEE/ACM ICCAD 2025, doi:10.1109/ICCAD66269.2025.11240867).
+# Preserves all 26 parameters of `silicon/illustrative-n3.yaml` and the BF16 compute basis (`format: bf16`).
+#
+# 2 of 26 figures remain `assumed` (honestly labelled with their derivations in `ref`):
+#   1. `memory.stacked_dram`: derived from AccelStack ICCAD 2025 artifact recurring cost (no public price sheet)
+#   2. `power.static_w`: Google TPU v4 (7 nm) measured minimum/idle power proxy (ATLAS omits static/leakage power)
+# 3 published ranges are taken strictly at their midpoint per issue #68 (`wafer.price`,
+# `memory.lpddr`, `power.pj_per_bit.stacked_dram`).
+schema: silicon-v1
+description: "Sourced 7 nm-class 3D-DRAM accelerator cost model (2 of 26 figures assumed; BF16 compute basis)"
+currency: USD
+wafer:
+  price:
+    value: 9500
+    range: [8100, 10900]
+    source: {ref: "TSMC N7 300 mm wafer, USD 8,100-10,900 (Silicon Analysts, 2026, https://siliconanalysts.com/guide/semiconductor-costs); midpoint of the reported range", confidence: estimate}
+  diameter_mm: 300
+  edge_exclusion_mm: 3
+  defect_density_per_cm2:
+    value: 0.09
+    source: {ref: "TSMC N7 defect density D0 = 0.09 per cm2 reported by TSMC (WikiChip Fuse, https://fuse.wikichip.org/news/2879/; AnandTech 16028, 2020; also used for 7 nm in AccelStack ICCAD 2025 parameter.ini and arXiv:2310.09568)", confidence: estimate}
+  yield_alpha:
+    value: 10
+    source: {ref: "Feng & Ma, Chiplet Actuary, DAC 2022 (arXiv:2203.12268v4 Sec. 2.2 Fig. 2 & parameter.ini, https://arxiv.org/abs/2203.12268): negative-binomial clustering parameter c = 10 for 3nm/5nm/7nm CMOS logic wafers", confidence: paper}
+  reticle_mm2:
+    value: 858
+    source: {ref: "Standard 26 mm x 33 mm scanner field = 858 mm2 (ASML Twinscan specification)", confidence: vendor_doc}
+area:
+  fixed:
+    mm2: 73.12
+    source: {ref: "Li et al., ATLAS 7 nm 3D-DRAM LLM accelerator (arXiv:2604.08044v1, Apr 2026, Sec. 3.4 & Table 3 p. 7, https://arxiv.org/abs/2604.08044): 800 mm2 7 nm logic die minus 16 x 45.43 mm2 cores (726.88 mm2) = 73.12 mm2 residual die area", confidence: paper}
+  sram:
+    mm2: 0.274
+    per: 1MB
+    source: {ref: "Yokoyama et al., IEEE VLSI / JSSC 2020 & doctoral thesis Table 10 (https://www-vlsi.es.kit.ac.jp/thesis/doctor/pdf/yokoyama.pdf#page=111): A 29.2 Mb/mm2 Ultra High Density SRAM Macro using 7nm FinFET Technology: measured macro density 29.2 Mb/mm2 = 0.274 mm2/MB", confidence: paper}
+  compute:
+    format: bf16
+    mm2: 908
+    per: 1e15
+    source: {ref: "Li et al., ATLAS 7 nm tensor + vector core (arXiv:2604.08044v1, Sec. 3.4, Table 3 p. 7 & Table 4(a) p. 11, https://arxiv.org/abs/2604.08044): 13.13 mm2 Matrix + 1.25 mm2 Vector = 14.38 mm2 for 15.84 TFLOPS FP16 = 908 mm2/PFLOPS at 7 nm; FP16 used as a conservative same-node proxy for BF16", confidence: estimate}
+  memory_interface:
+    hbm:
+      mm2: 10
+      per: 1TB/s
+      source: {ref: "Das Sharma et al. (Intel/AMD), IEEE Hot Interconnects (arXiv:2510.06513 p. 6, https://arxiv.org/abs/2510.06513): HBM4 bump map 8 mm x 2.5 mm = 20 mm2 per stack at ~2 TB/s (2048-bit, 8 Gb/s); PHY and controller logic not included", confidence: paper}
+    lpddr:
+      mm2: 66
+      per: 1TB/s
+      source: {ref: "Das Sharma et al. (arXiv:2510.06513 p. 6, https://arxiv.org/abs/2510.06513): LPDDR5 bump map 5.8 mm x 1.75 mm = 10.15 mm2 for 128 DQ at 9.6 GT/s = 153.6 GB/s; PHY logic not included", confidence: paper}
+    stacked_dram:
+      mm2: 5.0
+      per: 1TB/s
+      source: {ref: "Li et al., ATLAS 7 nm 3D-DRAM accelerator (arXiv:2604.08044v1, Apr 2026, Sec. 3.4, Table 3 p. 7 & Table 4(a) p. 11, https://arxiv.org/abs/2604.08044): Table 4(a) reports 'Mem. Crtl. 5.00 mm2' per core at 1 TB/s/core (validated against a 7 nm test chip in Sec. 3.4; cf. Stratum Table 4(a): 10.04 mm2 for 2 TB/s)", confidence: paper}
+  links:
+    mm2: 45.0
+    per: 1TB/s
+    source: {ref: "Zhang, Vasani et al., IEEE JSSC 2023 (doi:10.1109/JSSC.2023.3313524; open abstract at https://api.openalex.org/works/W4386918822): 'It is fabricated in 7-nm FinFET technology and occupies 0.63-mm2 per RX/TX' at 112 Gb/s (= 14 GB/s) => 0.63 / 0.014 = 45.0 mm2 per TB/s", confidence: paper}
+memory:
+  hbm:
+    price: 8.33
+    per: 1GB
+    source: {ref: "Silicon Analysts HBM pricing (https://siliconanalysts.com/data/hbm-pricing, 2026): HBM3E 12-Hi 36 GB stack ~$300 = $8.33/GB", confidence: estimate}
+  lpddr:
+    price: 14.4
+    range: [7.8, 21]
+    per: 1GB
+    source: {ref: "LPDDR5X USD 7.8-21 per GB (press, 2026, during a price spike); midpoint of the reported range", confidence: estimate}
+  stacked_dram:
+    price: 14.53
+    per: 1GB
+    source: {ref: "Derived from AccelStack (Bai et al., IEEE/ACM ICCAD 2025, doi:10.1109/ICCAD66269.2025.11240867; PDF https://baichen318.github.io/misc/c20-paper.pdf Sec. III-D Eqs. 12-13, Sec. IV-A1 & Fig. 11; artifact https://github.com/baichen318/accel-stack main.py & parameter.ini): evaluating the artifact's recurring manufacturing cost (DRAM dies + 3D hybrid bonding, excluding commercial margin) for 64 GB 4-die hybrid-bonded 3D-stacked DRAM across its four HVM configurations gives $9.63/GB (4-chiplet WoW), $11.57/GB (4-chiplet DoW), $16.50/GB (monolithic WoW, matching Fig. 11 shares 40.58% DRAM + 12.39% 3D HB), and $19.43/GB (monolithic DoW); midpoint $14.53/GB used as a grounded assumption where no public 3D-DRAM price sheet exists", confidence: assumed}
+packaging:
+  per_device:
+    price: 440
+    source: {ref: "Silicon Analysts CoWoS cost breakdown (https://siliconanalysts.com/analysis/cowos-packaging-cost-chiplet-vs-monolithic-2026, 2026): linear fit to CoWoS-S ($750 for H100 ~814 mm2) and CoWoS-L ($1,050 midpoint of $1,000-$1,100 for B200 ~1,600 mm2) separates $440 fixed package base from $0.38/mm2 area term", confidence: estimate}
+  per_mm2:
+    price: 0.38
+    source: {ref: "Silicon Analysts CoWoS cost breakdown (https://siliconanalysts.com/analysis/cowos-packaging-cost-chiplet-vs-monolithic-2026, 2026): ($1,050 - $750) / (1,600 - 814 mm2) = $0.38/mm2 incremental interposer, substrate and packaging yield cost", confidence: estimate}
+power:
+  static_w:
+    value: 90.0
+    source: {ref: "Derived proxy from Google TPU v4 (7 nm AI accelerator), Jouppi et al., ISCA 2023 (arXiv:2304.01433 Table 4, https://arxiv.org/abs/2304.01433): measured 90 W minimum/idle power on 7 nm accelerator silicon, applied as static power proxy for this 7 nm design (ATLAS arXiv:2604.08044 does not publish a separate static or leakage power figure)", confidence: assumed}
+  pj_per_flop:
+    format: bf16
+    value: 0.204
+    source: {ref: "Li et al., ATLAS 7 nm systolic matrix engine (arXiv:2604.08044v1, Sec. 3.4, Table 3 p. 7 & Table 4(b) p. 11, https://arxiv.org/abs/2604.08044): 3.13 W at 15.36 TFLOPS FP16 = 0.204 pJ/FLOP at 7 nm (cf. Table 4 Stratum: 1.67 W / 8.19 TFLOPS = 0.204 pJ/FLOP); FP16 used as a conservative same-node proxy for BF16", confidence: estimate}
+  pj_per_bit:
+    hbm:
+      value: 0.9
+      source: {ref: "Das Sharma et al. (arXiv:2510.06513 p. 6, https://arxiv.org/abs/2510.06513): HBM3 I/O 0.9 pJ/bit (I/O only, DRAM core energy not included)", confidence: paper}
+    lpddr:
+      value: 2.8
+      source: {ref: "Das Sharma et al. (arXiv:2510.06513 p. 6, https://arxiv.org/abs/2510.06513): LPDDR5 I/O 2.8 pJ/bit (I/O only)", confidence: paper}
+    stacked_dram:
+      value: 0.77
+      range: [0.66, 0.88]
+      source: {ref: "Li et al., ATLAS (arXiv:2604.08044v1, Sec. 2.2, https://arxiv.org/abs/2604.08044): hybrid-bonded 3D-DRAM (SeDRAM) access energy 0.66-0.88 pJ/bit including array energy (Wang et al., 2023, IEEE 10185427: 0.66 pJ/bit multilayer SeDRAM; Bai et al., IEDM 2020 / MDPI Electronics 12(5):1077: 0.88 pJ/bit single-layer SeDRAM); midpoint of the reported range", confidence: paper}
+    sram:
+      value: 0.219
+      source: {ref: "Jouppi et al. (Google), ISCA 2021, Ten Lessons From Three Generations Shaped Google's TPUv4i (https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf, Table 2): 7 nm 1 MB SRAM access energy = 14.0 pJ per 64-bit access = 0.21875 pJ/bit (rounded to 0.219 pJ/bit)", confidence: paper}
+  link_pj_per_bit:
+    value: 6.16
+    source: {ref: "Zhang, Vasani et al., IEEE JSSC 2023 (doi:10.1109/JSSC.2023.3313524; open abstract at https://api.openalex.org/works/W4386918822): 'It consumes 690-mW per receiver (RX)/transmitter (TX)' at 112 Gb/s in 7-nm FinFET CMOS = 6.16 pJ/bit", confidence: paper}
+  cap_w:
+    value: 1000
+    source: {ref: "NVIDIA Blackwell B200 SXM TDP = 1,000 W liquid-cooled package envelope (NVIDIA Blackwell Architecture Technical Brief / HGX B200 specifications)", confidence: vendor_doc}
+chiplets:
+  max: 4
+  overhead_mm2:
+    mm2: 15
+    source: {ref: "Naffziger et al. (AMD), ISCA 2021 (DOI 10.1145/3458817.3476163) & Feng & Ma, DAC 2022 (arXiv:2203.12268 Sec. 4.1): ~10% D2D interconnect and duplicated control/DFx silicon area overhead (~15 mm2 per ~150 mm2 chiplet; consistent with 8-16 UCIe-A 64-lane modules at 0.616 mm2 each in arXiv:2510.06513 p. 6 plus adapter/DFx)", confidence: paper}
+  assembly:
+    price: 40
+    source: {ref: "Silicon Analysts CoWoS chiplet cost analysis (https://siliconanalysts.com/analysis/cowos-packaging-cost-chiplet-vs-monolithic-2026, 2026) & Feng & Ma, DAC 2022 (arXiv:2203.12268 Sec. 3.2): KGD wafer test ($5-$15/chiplet, midpoint $10) plus multi-die TCB bonding and silicon-interposer bonding yield scrap (~$30/chiplet on 2-4 chiplet packages)", confidence: estimate}

@@ -1,0 +1,20 @@
+# Lamport vendor calibration kit for rtx4090x4 (machine-file.md section 5).
+# Run each measurement on your own hardware and fill in the numbers. This file stays
+# private; `lamport calibrate fit` turns it into rtx4090x4.calib.yaml. Nothing is uploaded.
+machine: rtx4090x4
+environment: "engine and driver versions"
+# Read bandwidth per tier, one device, alone: several sizes per tier.
+bandwidth:
+  - {tier: gddr, bytes: 0, seconds: 0}
+  - {tier: host, bytes: 0, seconds: 0}
+# One transformer layer per kind at a grid of batch x context; flops from the model.
+layers:
+  - {kind: decode, flops: 0, peak_flops_per_s: 0, seconds: 0}
+  - {kind: prefill, flops: 0, peak_flops_per_s: 0, seconds: 0}
+  - {kind: attention, flops: 0, peak_flops_per_s: 0, seconds: 0}
+# Full decode steps at 3-5 batch sizes, with lamport's predicted device time.
+steps:
+  - {batch: 1, seconds: 0, predicted_device_seconds: 0}
+# Point-to-point transfers per topology level at 5 message sizes.
+collectives:
+  - {level: node, bytes: 0, seconds: 0}

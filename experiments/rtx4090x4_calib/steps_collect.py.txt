@@ -1,0 +1,43 @@
+"""Ch2 fit-row collector (Overseer, 2026-12-19). Static batch of B simultaneous streaming
+/v1/completions requests (isl 512 random token ids, 256 forced output tokens, no refill),
+4 trials per B (trial 0 is warmup, kept but flagged). Records the client arrival time of
+every stream chunk with the server-reported completion_tokens. Raw only: no fitting here.
+Prompts: Random(777000 + 100*B + trial), token ids in [1000, 30000) -- disjoint seeds from the
+held-out client (lamport bench: Random(seed ^ 0x5EED), seeds 1002..1024)."""
+import http.client, json, random, sys, threading, time
+host, port, model, out = "127.0.0.1", 8000, sys.argv[1], sys.argv[2]
+ISL, OSL = 512, 256
+def one(prompt, rec, barrier):
+    c = http.client.HTTPConnection(host, port, timeout=600)
+    body = json.dumps(dict(model=model, prompt=prompt, max_tokens=OSL, min_tokens=OSL,
+        ignore_eos=True, temperature=0, stream=True,
+        stream_options=dict(include_usage=True, continuous_usage_stats=True)))
+    barrier.wait()
+    rec["start"] = time.perf_counter()
+    try:
+        c.request("POST", "/v1/completions", body, {"Content-Type": "application/json"})
+        r = c.getresponse(); rec["status"] = r.status
+        for line in r:
+            t = time.perf_counter()
+            if not line.startswith(b"data: "): continue
+            d = line[6:].strip()
+            if d == b"[DONE]": break
+            j = json.loads(d); u = j.get("usage") or {}; rec.setdefault("id", j.get("id"))
+            rec["chunks"].append([t, u.get("completion_tokens"), u.get("prompt_tokens"),
+                                  len(j.get("choices") or [])])
+    except Exception as e:
+        rec["error"] = repr(e)
+    rec["end"] = time.perf_counter(); c.close()
+res = dict(model=model, isl=ISL, osl=OSL, method=__doc__, runs=[])
+for B in (1, 8, 16, 32):
+    for trial in range(4):
+        rng = random.Random(777000 + 100*B + trial)
+        prompts = [[rng.randrange(1000, 30000) for _ in range(ISL)] for _ in range(B)]
+        recs = [dict(chunks=[]) for _ in range(B)]; bar = threading.Barrier(B)
+        th = [threading.Thread(target=one, args=(p, r, bar)) for p, r in zip(prompts, recs)]
+        w = time.time(); [t.start() for t in th]; [t.join() for t in th]
+        res["runs"].append(dict(batch=B, trial=trial, seed=777000+100*B+trial, wall_unix=w, requests=recs))
+        errs = sum(1 for r in recs if r.get("error") or r.get("status") != 200)
+        last = [r["chunks"][-1][1] if r["chunks"] else None for r in recs]
+        print(f"B={B} trial={trial} errors={errs} dur={max(r['end'] for r in recs)-min(r['start'] for r in recs):.2f}s final_tokens={sorted(set(map(str,last)))}", flush=True)
+        json.dump(res, open(out, "w"))

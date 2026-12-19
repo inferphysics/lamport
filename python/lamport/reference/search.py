@@ -18,6 +18,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 from lamport.reference.costmodel import CostModel, Plan, State, fmt_bytes
+from lamport.reference.layers import tp_admits
 from lamport.reference.placement import Mode, PlacementResult, layer_terms, relaxed_time, solve
 
 
@@ -37,23 +38,25 @@ def _divisors(n: int) -> list[int]:
 
 
 def candidates(cm: CostModel, base: Plan, space: SplitSpace, batch: int) -> Iterator[Plan]:
-    """Splits with tp | heads, tp*dp*pp = devices, pp <= layers, G | batch and G <= pp."""
+    """Splits whose TP splits every whole-unit dimension evenly (``ModelLayers.tp_units``:
+    query heads, KV heads or a whole number of their copies, linear-attention heads, MLP and
+    expert intermediates), tp*dp*pp = devices, pp <= layers, G | batch and G <= pp."""
     model = cm.model
-    first = model.layers[0]
     moe = any(layer.moe is not None for layer in model.layers)
     n_layers = len(model.layers)
     for tp in _divisors(space.devices):
-        # KV heads must split evenly, or be replicated a whole number of times.
-        if first.kv_heads and (
-            first.kv_heads % tp if tp <= first.kv_heads else tp % first.kv_heads
-        ):
+        dense_ok = all(tp_admits(u, tp, False) for u in model.tp_units)
+        ep_ok = moe and all(tp_admits(u, tp, True) for u in model.tp_units)
+        if not dense_ok and not ep_ok:
             continue
         rest = space.devices // tp
         for dp in _divisors(rest) if space.allow_dp else [1]:
             pp = rest // dp
             if pp > n_layers or (space.max_pp and pp > space.max_pp):
                 continue
-            for ep in (False, True) if (moe and space.allow_ep and tp * dp > 1) else (False,):
+            can_ep = moe and space.allow_ep and tp * dp > 1 and ep_ok
+            eps = (False,) * dense_ok + (True,) * can_ep
+            for ep in eps:
                 for g in space.groups if pp > 1 else (1,):
                     if g > pp or batch % g:
                         continue
@@ -96,7 +99,7 @@ def split_bound(cm: CostModel, plan: Plan, state: State) -> float:
         i += n
     tokens, _ = cm._tokens(st, plan)
     head_flops = 2.0 * max(tokens) * cm.model.vocab * cm.model.hidden / plan.tp
-    peak = mv.peak(cm._compute_format(plan)) * float(mv.compute["efficiency"]["decode"])
+    peak = cm._dense_peak(plan) * float(mv.compute["efficiency"]["decode"])
     head_bytes = 0.0 if cm._weights_bound() else (
         cm.model.vocab * cm.model.hidden * fmt_bytes(plan.weight_format) / plan.tp
     )  # fmt: skip

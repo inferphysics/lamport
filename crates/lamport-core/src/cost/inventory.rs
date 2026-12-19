@@ -41,6 +41,87 @@ pub struct MoeShape {
     pub top_k: u32,
     /// Parameters of one routed expert.
     pub params_per_expert: u64,
+    /// Logical intermediate width of one routed expert before TP sharding.
+    pub intermediate: u32,
+}
+
+/// A dimension that tensor parallelism must split into whole units (heads or channels), with
+/// what an engine refuses otherwise (vLLM `divide()` in its layer constructors).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TpUnit {
+    /// What is split, for messages ("query heads").
+    pub what: &'static str,
+    /// Units in the model.
+    pub count: u32,
+    /// Copied once `tp` exceeds `count` (KV heads), so `tp` may also be a multiple of it.
+    pub replicable: bool,
+    /// Split only when routed experts are not expert-parallel (an expert's intermediate).
+    pub without_ep: bool,
+}
+
+impl TpUnit {
+    /// Whether a TP group of `tp` splits this dimension into whole units.
+    #[must_use]
+    pub fn admits(&self, tp: u32, expert_parallel: bool) -> bool {
+        if self.count == 0 || tp <= 1 || (expert_parallel && self.without_ep) {
+            return true;
+        }
+        self.count.is_multiple_of(tp) || (self.replicable && tp.is_multiple_of(self.count))
+    }
+}
+
+/// The whole-unit dimensions of one layer group: attention heads by variant, then the
+/// feed-forward intermediate sizes.
+fn tp_units(a: &Attention, f: &Ffn, out: &mut Vec<TpUnit>) {
+    let mut add = |what, count, replicable, without_ep| {
+        out.push(TpUnit {
+            what,
+            count,
+            replicable,
+            without_ep,
+        });
+    };
+    match *a {
+        Attention::Gqa {
+            heads, kv_heads, ..
+        } => {
+            add("query heads", heads, false, false);
+            add("KV heads", kv_heads, true, false);
+        }
+        Attention::Mla { heads, .. } => add("query heads", heads, false, false),
+        Attention::GatedDeltaNet {
+            key_heads,
+            value_heads,
+            ..
+        } => {
+            add("linear-attention key heads", key_heads, false, false);
+            add("linear-attention value heads", value_heads, false, false);
+        }
+        Attention::Mamba2 { heads, groups, .. } => {
+            // vLLM MambaMixer2: num_heads % tp == 0; n_groups % tp == 0 unless n_groups == 1
+            // (then the single group is replicated per shard).
+            add("Mamba-2 heads", heads, false, false);
+            add("Mamba-2 groups", groups, groups == 1, false);
+        }
+        Attention::None => {}
+    }
+    match *f {
+        Ffn::Dense { intermediate, .. } => add("MLP intermediate", intermediate, false, false),
+        Ffn::Moe {
+            expert_intermediate,
+            shared_intermediate,
+            ..
+        } => {
+            add("expert intermediate", expert_intermediate, false, true);
+            add(
+                "shared-expert intermediate",
+                shared_intermediate,
+                false,
+                false,
+            );
+        }
+        Ffn::None => {}
+    }
 }
 
 /// One layer as the cost model sees it.
@@ -121,10 +202,14 @@ fn lora_target_names(spec: &ModelSpec, mlp: bool) -> Vec<&'static str> {
                 }
                 add(&["kv_a_proj_with_mqa", "kv_b_proj", "o_proj"]);
             }
-            Attention::GatedDeltaNet { .. } => {}
+            Attention::GatedDeltaNet { .. } | Attention::Mamba2 { .. } | Attention::None => {}
         }
-        if mlp && matches!(g.ffn, Ffn::Dense { .. }) {
-            add(&["gate_proj", "up_proj", "down_proj"]);
+        if mlp && let Ffn::Dense { gated, .. } = g.ffn {
+            if gated {
+                add(&["gate_proj", "up_proj", "down_proj"]);
+            } else {
+                add(&["up_proj", "down_proj"]);
+            }
         }
     }
     out
@@ -170,11 +255,20 @@ fn lora_dims(a: &Attention, ffn: &Ffn, h: u64, mlp: bool) -> LoraDims {
             d.split += nh * u64::from(v_head_dim); // o's input
             d.full += h; // o's output
         }
-        Attention::GatedDeltaNet { .. } => return d,
+        Attention::GatedDeltaNet { .. } | Attention::Mamba2 { .. } => return d,
+        Attention::None => {}
     }
-    if mlp && let Ffn::Dense { intermediate, .. } = *ffn {
-        d.full += 3 * h; // gate and up read h, down writes h
-        d.split += 3 * u64::from(intermediate);
+    if mlp
+        && let Ffn::Dense {
+            intermediate,
+            gated,
+            ..
+        } = *ffn
+    {
+        // gate (if gated) and up read h, down writes h
+        let mats = if gated { 3 } else { 2 };
+        d.full += mats * h;
+        d.split += mats * u64::from(intermediate);
     }
     d
 }
@@ -359,6 +453,11 @@ pub struct Inventory {
     pub holds_embedding: bool,
     /// Holds the LM head (and MTP layers): false for a pipeline stage before the last.
     pub holds_head: bool,
+    /// Whole-unit dimensions over every layer group (decoder and MTP), sorted, without
+    /// duplicates: a split is legal only if its TP admits all of them (`search::candidates`).
+    pub tp_units: Vec<TpUnit>,
+    /// The config's `model_type` (engines apply a few rules per architecture, e.g. gpt-oss).
+    pub model_type: String,
 }
 
 fn attention_tensors(a: &Attention, h: u64, out: &mut Vec<Tensor>) -> (u64, u32, u64, u64) {
@@ -453,6 +552,8 @@ fn attention_tensors(a: &Attention, h: u64, out: &mut Vec<Tensor>) -> (u64, u32,
             )
         }
         Attention::GatedDeltaNet { .. } => gdn_tensors(a, h, out),
+        Attention::Mamba2 { .. } => mamba2_tensors(a, h, out),
+        Attention::None => (0, 0, 0, 0),
     }
 }
 
@@ -493,11 +594,64 @@ fn gdn_tensors(a: &Attention, h: u64, out: &mut Vec<Tensor>) -> (u64, u32, u64, 
     (0, value_heads, 0, 0)
 }
 
+/// Mamba-2 weights, sharded as Gated DeltaNet: the projections, convolution and per-head
+/// vectors split by heads across TP (vLLM's `MambaMixer2` shards heads and groups); the gated
+/// norm over the inner width also splits by heads (vLLM normalises per group shard). B and C
+/// (projection and convolution) split by groups, and are replicated on every shard when there
+/// is a single group. No KV; the state shards by heads like a KV cache by KV heads.
+fn mamba2_tensors(a: &Attention, h: u64, out: &mut Vec<Tensor>) -> (u64, u32, u64, u64) {
+    let Attention::Mamba2 {
+        heads,
+        head_dim,
+        groups,
+        state,
+        conv_kernel,
+        conv_bias,
+    } = *a
+    else {
+        return (0, 0, 0, 0);
+    };
+    let t = |class, params, shard| Tensor {
+        class,
+        params,
+        shard,
+        count: 1,
+    };
+    let nh = u64::from(heads);
+    let inner = nh * u64::from(head_dim);
+    let gn = u64::from(groups) * u64::from(state);
+    // z, x and dt split by heads; B and C split by groups, or are replicated on every shard
+    // when there is a single group (vLLM's `MambaMixer2` replicates the lone group).
+    let bc = if groups == 1 {
+        Shard::Replicate
+    } else {
+        Shard::Heads
+    };
+    let k = u64::from(conv_kernel) + u64::from(conv_bias);
+    debug_assert_eq!(a.conv_channels(), inner + 2 * gn);
+    out.push(t(TensorClass::AttnQkv, h * (2 * inner + nh), Shard::Heads));
+    out.push(t(TensorClass::AttnQkv, h * 2 * gn, bc));
+    out.push(t(
+        TensorClass::Norm,
+        inner * k + 3 * nh + inner,
+        Shard::Heads,
+    ));
+    out.push(t(TensorClass::Norm, 2 * gn * k, bc));
+    out.push(t(TensorClass::AttnOut, inner * h, Shard::Heads));
+    (0, heads, 0, 0)
+}
+
 fn ffn_tensors(f: &Ffn, h: u64, out: &mut Vec<Tensor>) -> Option<MoeShape> {
     match *f {
-        Ffn::Dense { intermediate, bias } => {
+        Ffn::None => None,
+        Ffn::Dense {
+            intermediate,
+            bias,
+            gated,
+        } => {
             let i = u64::from(intermediate);
-            let params = 3 * h * i + if bias { 2 * i + h } else { 0 };
+            let mats = if gated { 3 } else { 2 };
+            let params = mats * h * i + if bias { (mats - 1) * i + h } else { 0 };
             out.push(Tensor {
                 class: TensorClass::Mlp,
                 params,
@@ -569,6 +723,7 @@ fn ffn_tensors(f: &Ffn, h: u64, out: &mut Vec<Tensor>) -> Option<MoeShape> {
                 experts,
                 top_k,
                 params_per_expert: per,
+                intermediate: expert_intermediate,
             })
         }
     }
@@ -619,13 +774,23 @@ impl Inventory {
         let mut layers = Vec::new();
         let mut mtp_layers = Vec::new();
         let mlp_lora = !spec.groups.iter().any(|g| matches!(g.ffn, Ffn::Moe { .. }));
+        let mut units = Vec::new();
+        for g in &spec.groups {
+            tp_units(&g.attention, &g.ffn, &mut units);
+        }
+        units.retain(|u| u.count > 0);
+        units.sort_unstable();
+        units.dedup();
         for g in &spec.groups {
             for index in g.start..g.end {
                 let mut tensors = Vec::new();
                 let (kv, kv_heads, dec, pre) = attention_tensors(&g.attention, h, &mut tensors);
                 let ix = match g.attention {
                     Attention::Mla { indexer, .. } => indexer,
-                    Attention::Gqa { .. } | Attention::GatedDeltaNet { .. } => None,
+                    Attention::Gqa { .. }
+                    | Attention::GatedDeltaNet { .. }
+                    | Attention::Mamba2 { .. }
+                    | Attention::None => None,
                 };
                 let (ssm_state, conv_state) = g.attention.state_elements();
                 let moe = ffn_tensors(&g.ffn, h, &mut tensors);
@@ -684,6 +849,53 @@ impl Inventory {
             lora_targets: lora_target_names(spec, mlp_lora),
             holds_embedding: true,
             holds_head: true,
+            tp_units: units,
+            model_type: spec.source.model_type.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mamba2(groups: u32) -> Vec<Tensor> {
+        let a = Attention::Mamba2 {
+            heads: 16,
+            head_dim: 8,
+            groups,
+            state: 4,
+            conv_kernel: 4,
+            conv_bias: true,
+        };
+        let mut out = Vec::new();
+        mamba2_tensors(&a, 64, &mut out);
+        out
+    }
+
+    /// With one group vLLM replicates B and C on every TP shard; with several it splits them.
+    #[test]
+    fn mamba2_bc_replicates_with_one_group() {
+        let (h, nh, inner, state, k) = (64u64, 16u64, 128u64, 4u64, 5u64);
+        for groups in [1u32, 8] {
+            let gn = u64::from(groups) * state;
+            let bc = if groups == 1 {
+                Shard::Replicate
+            } else {
+                Shard::Heads
+            };
+            let got: Vec<_> = mamba2(groups)
+                .iter()
+                .map(|t| (t.class, t.params, t.shard))
+                .collect();
+            let want = vec![
+                (TensorClass::AttnQkv, h * (2 * inner + nh), Shard::Heads),
+                (TensorClass::AttnQkv, h * 2 * gn, bc),
+                (TensorClass::Norm, inner * k + 3 * nh + inner, Shard::Heads),
+                (TensorClass::Norm, 2 * gn * k, bc),
+                (TensorClass::AttnOut, inner * h, Shard::Heads),
+            ];
+            assert_eq!(got, want, "groups={groups}");
         }
     }
 }

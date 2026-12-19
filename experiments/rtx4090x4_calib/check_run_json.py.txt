@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Pre-flight for one Lamport Challenge 2 `lamport bench run` result (schema bench-result-v1).
+
+Run it on every heldout-c<C>.json before that number is written into heldout.yaml, so a paid
+clock is not lost to a client that never really ran the 8C requests it claims.
+
+Usage:
+    python check_run_json.py heldout-c4.json 4 1004 [--isl 512] [--osl 256] [--quiet]
+
+Exit 0  => a clean run: exactly 8*C counted records, warmup=C, zero errors, every record full
+           length with `generated` == requested output length, monotone times, and the repo's
+           own median TPOT reproduced from the records. The last line prints
+           MEDIAN_TPOT_MS <value>, which is what goes into the point's `value`.
+Non-zero => the first problem found, printed to stderr.
+
+What it mirrors (all read from python/lamport/bench.py and cli.py at tag v0.4.0, not guessed):
+  * cli.py `_bench_requests` draws `--requests N` PLUS `concurrency` requests and measure()
+    drops the first `concurrency` as warmup => a run with `--requests 8C` must show exactly
+    8C records, and `warmup` in the JSON must be C;
+  * `records[]` holds only the counted (post-warmup) requests; `output_tokens` is the
+    *requested* length, `generated` is what the server reported (usage, else text chunks);
+  * per record `tpot_s = (end_s - first_s) / (generated - 1)`, and `summary.tpot_s.p50` is
+    `percentile()`'s linear-interpolated median of those;
+  * the document carries `seed` and `warmup`, and measure() rebuilds the prompt list from
+    `Random(seed ^ 0x5EED)` on EVERY call -- so a run whose seed was already used on this
+    same engine reused the earlier prompts (and can be served by prefix caching). The expected
+    seed is therefore checked, and a retry on a live engine needs a fresh, never-used seed.
+Only stdlib. No lamport import, so it runs anywhere.
+"""
+from __future__ import annotations
+
+import json
+import math
+import sys
+
+
+def fail(msg: str) -> None:
+    print(f"FAIL: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def percentile(xs: list[float], q: float) -> float:
+    """bench.py :: percentile() -- linear interpolation, q in [0, 100]."""
+    if not xs:
+        return math.nan
+    s = sorted(xs)
+    pos = (len(s) - 1) * q / 100
+    lo = math.floor(pos)
+    hi = min(lo + 1, len(s) - 1)
+    return s[lo] + (s[hi] - s[lo]) * (pos - lo)
+
+
+def main(argv: list[str]) -> None:
+    args, opts = [], {"--isl": 512, "--osl": 256, "--quiet": False}
+    i = 0
+    while i < len(argv):
+        if argv[i] in opts and not isinstance(opts[argv[i]], bool):
+            opts[argv[i]] = int(argv[i + 1])
+            i += 2
+        elif argv[i] == "--quiet":
+            opts["--quiet"] = True
+            i += 1
+        else:
+            args.append(argv[i])
+            i += 1
+    if len(args) != 3:
+        print(__doc__, file=sys.stderr)
+        sys.exit(2)
+    path, c, seed = args[0], int(args[1]), int(args[2])
+    isl, osl = opts["--isl"], opts["--osl"]
+    quiet = bool(opts["--quiet"])
+
+    try:
+        doc = json.loads(open(path, encoding="utf-8").read())
+    except (OSError, ValueError) as e:
+        fail(f"{path}: {e}")
+    if not isinstance(doc, dict):
+        fail(f"{path}: top level is not an object")
+
+    if doc.get("schema") != "bench-result-v1":
+        fail(f"{path}: schema {doc.get('schema')!r} != 'bench-result-v1'")
+    if doc.get("concurrency") != c:
+        fail(f"{path}: concurrency {doc.get('concurrency')!r} != {c}")
+    if doc.get("seed") != seed:
+        fail(f"{path}: seed {doc.get('seed')!r} != expected {seed}. Old prompts were reused on "
+             "this engine, or the run is not the one you think it is: re-run with the seed you "
+             "mean, then re-check")
+    if doc.get("warmup") != c:
+        fail(f"{path}: warmup {doc.get('warmup')!r} != concurrency {c} (measure() drops one "
+             "batch-fill pass)")
+
+    recs, summary = doc.get("records"), doc.get("summary")
+    if not isinstance(recs, list) or not isinstance(summary, dict):
+        fail(f"{path}: records/summary missing or wrong type")
+    if summary.get("requests") != len(recs):
+        fail(f"{path}: summary.requests {summary.get('requests')!r} != len(records) {len(recs)}")
+    if len(recs) != 8 * c:
+        fail(f"{path}: {len(recs)} counted records != 8*C = {8 * c} (was --requests 8C given?)")
+    for counter in ("errors", "ended_short"):
+        count = summary.get(counter)
+        if type(count) is not int or count != 0:
+            fail(f"{path}: summary.{counter} {count!r} must be an explicit integer zero")
+
+    tpot: list[float] = []
+    for k, r in enumerate(recs):
+        where = f"{path}: records[{k}]"
+        if not isinstance(r, dict):
+            fail(f"{where}: not an object")
+        if r.get("error") is not None:
+            fail(f"{where}: error {r['error']!r}")
+        if r.get("prompt_tokens") != isl:
+            fail(f"{where}: prompt_tokens {r.get('prompt_tokens')!r} != {isl}")
+        if r.get("output_tokens") != osl:
+            fail(f"{where}: output_tokens {r.get('output_tokens')!r} != {osl} (requested length)")
+        if r.get("generated") != osl:
+            fail(f"{where}: generated {r.get('generated')!r} != {osl} (server reported a "
+                 "different length: inspect the engine log; do not average over it)")
+        for key in ("start_s", "first_s", "end_s"):
+            if not isinstance(r.get(key), (int, float)) or not math.isfinite(r[key]):
+                fail(f"{where}: {key} {r.get(key)!r} is not a finite number")
+        if not (0.0 <= r["start_s"] <= r["first_s"] < r["end_s"]):
+            fail(f"{where}: times not monotone: start_s {r['start_s']} first_s {r['first_s']} "
+                 f"end_s {r['end_s']}")
+        tpot.append((r["end_s"] - r["first_s"]) / (r["generated"] - 1))
+
+    s_tpot = summary.get("tpot_s") or {}
+    for key in ("mean", "p50", "p90", "p99"):
+        if not isinstance(s_tpot.get(key), (int, float)) or not math.isfinite(s_tpot[key]):
+            fail(f"{path}: summary.tpot_s.{key} {s_tpot.get(key)!r} is not a finite number")
+    mine = percentile(tpot, 50)
+    if not math.isclose(mine, s_tpot["p50"], rel_tol=1e-9, abs_tol=1e-12):
+        fail(f"{path}: summary.tpot_s.p50 {s_tpot['p50']!r} != median over records {mine!r} "
+             "(records and summary disagree: do not use this file)")
+    mean = sum(tpot) / len(tpot)
+    if not math.isclose(mean, s_tpot["mean"], rel_tol=1e-9, abs_tol=1e-12):
+        fail(f"{path}: summary.tpot_s.mean {s_tpot['mean']!r} != mean over records {mean!r}")
+
+    if not quiet:
+        print(f"{path}: OK  C={c} seed={seed} warmup={c} counted={len(recs)} errors=0 "
+              f"isl={isl} osl={osl} generated={osl}")
+        print(f"  tpot_s: mean {s_tpot['mean']:.6f} p50 {s_tpot['p50']:.6f} "
+              f"p90 {s_tpot['p90']:.6f} p99 {s_tpot['p99']:.6f}")
+        extra = doc.get("requests_from")
+        if isinstance(extra, dict) and extra.get("prompt_tokens") not in (None, isl):
+            print(f"  note: requests_from says prompt_tokens {extra['prompt_tokens']}")
+    print(f"MEDIAN_TPOT_MS {s_tpot['p50'] * 1e3:.6f}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

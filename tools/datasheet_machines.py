@@ -15,6 +15,7 @@ import argparse
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from lamport import detect
 
@@ -32,15 +33,34 @@ class Build:
     fabric: str
     description: str
     host_memory: int | None = HOST_MEMORY
+    power: dict[str, Any] | None = None  # the machine file's power block (#232)
+
+
+IDLE = "device idle not published; assumed 15% of device_max_w"
+
+
+def _system_power(device_max_w: float, system_w: float, ref: str) -> dict[str, Any]:
+    """A DGX-style power block: the host draws the system maximum less the GPUs' maximums."""
+    return {"device_idle_w": round(0.15 * device_max_w, 2), "device_max_w": device_max_w,
+            "host_w": system_w - 8 * device_max_w,
+            "source": {"ref": f"{ref}; {IDLE}", "confidence": "assumed"}}  # fmt: skip
 
 
 BUILDS = (
     Build("a100x8-nvlink", "NVIDIA A100-SXM4-80GB", 81920, 4, True, "nvlink",
-          "8x A100 80GB SXM4, NVLink 3 through NVSwitch"),
+          "8x A100 80GB SXM4, NVLink 3 through NVSwitch",
+          power=_system_power(400, 6500, "NVIDIA DGX A100 datasheet: 6.5 kW system max; A100 "
+                              "SXM4 400 W (A100 datasheet); host_w = 6.5 kW - 8 x 400 W")),
     Build("h200x8-nvlink", "NVIDIA H200", 143771, 5, True, "nvlink",
-          "8x H200 141GB SXM, NVLink 4 through NVSwitch"),
+          "8x H200 141GB SXM, NVLink 4 through NVSwitch",
+          power=_system_power(700, 10200, "NVIDIA DGX H100/H200 user guide: 10.2 kW system "
+                              "max; H200 SXM up to 700 W (H200 datasheet); host_w = 10.2 kW - "
+                              "8 x 700 W")),
     Build("b200x8-nvlink", "NVIDIA B200", 183359, 5, True, "nvlink",
-          "8x B200 180GB, NVLink 5 through NVSwitch"),
+          "8x B200 180GB, NVLink 5 through NVSwitch",
+          power=_system_power(1000, 14300, "NVIDIA DGX B200: ~14.3 kW system max (product "
+                              "page, user guide); B200 configurable up to 1000 W per GPU "
+                              "(NVIDIA HGX B200 PCF summary); host_w = 14.3 kW - 8 x 1000 W")),
     Build("h100x8-pcie", "NVIDIA H100 PCIe", 81559, 5, False, "nvlink",
           "8x H100 80GB PCIe, PCIe Gen5 x16"),
     Build("l40sx8-pcie", "NVIDIA L40S", 46068, 4, False, "nvlink",
@@ -67,6 +87,8 @@ def render(b: Build) -> str:
     doc["description"] = (
         f"{b.description} (generated from datasheet figures by lamport detect's machine builder)"
     )
+    if b.power is not None:
+        doc["power"] = b.power
     return detect.to_yaml(doc)
 
 

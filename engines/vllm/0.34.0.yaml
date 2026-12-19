@@ -1,0 +1,154 @@
+# vLLM 0.34.0 tensor-parallel legality (engine-profile-v1; docs/design/engine-profiles.md §6).
+# Every rule was read from vLLM's source at `commit`; `source` gives the file, the enclosing
+# symbol and the condition. Group sizes are per engine instance (EngineConfig): without expert
+# parallelism the plan's dp ranks are separate engines with dp = 1.
+schema: engine-profile-v1
+engine: vllm
+version: "0.34.0"
+applies_to: ">=0.34.0,<0.35.0"
+commit: 62d4bc3c7e33b1b6c906e233e6af2d3506c482ca
+platforms: [cuda, rocm, cpu]
+# vLLM builds MTP layers only for speculative decoding, which Lamport doesn't launch.
+exclude_roles: [mtp]
+
+groups:
+  attn: "tp"
+  dense: "tp"
+  moe_tp: "ep ? 1 : tp * dp"          # fused_moe/config.py: TP flattened across DP without EP
+  vocab: "tp"
+  vision: "knob.vision_data_parallel ? 1 : tp"   # --mm-encoder-tp-mode data replicates the tower
+  world: "tp * pp * dp"                # torch world of one instance (parallel_state.py)
+
+rules:
+  - id: q_heads
+    on: {primitive: qkv}
+    group: attn
+    check: "heads.q % group == 0"
+    source: {file: vllm/config/model.py, symbol: ModelConfig.verify_with_parallel_config,
+             cond: "total_num_attention_heads % tensor_parallel_size != 0"}
+  - id: mla_q_heads
+    on: {primitive: column}
+    group: attn
+    check: "heads.q == 0 || heads.q % group == 0"
+    source: {file: vllm/config/model.py, symbol: ModelConfig.verify_with_parallel_config,
+             cond: "total_num_attention_heads % tensor_parallel_size != 0"}
+  - id: kv_heads
+    on: {primitive: qkv}
+    group: attn
+    check: "group <= heads.kv ? heads.kv % group == 0 : group % heads.kv == 0"
+    source: {file: vllm/model_executor/layers/linear.py, symbol: QKVParallelLinear.__init__,
+             cond: "divide(tp_size, total_num_kv_heads) / divide(total_num_kv_heads, tp_size)"}
+  - id: column_out
+    on: {primitive: column}
+    group: dense
+    each_part: true
+    check: "part % group == 0"
+    source: {file: vllm/model_executor/layers/linear.py, symbol: MergedColumnParallelLinear.__init__,
+             cond: "all(output_size % tp_size == 0 for output_size in output_sizes)"}
+  - id: moe_intermediate
+    on: {primitive: fused_moe}
+    group: moe_tp
+    check: "part % group == 0"
+    source: {file: vllm/model_executor/layers/fused_moe/config.py, symbol: FusedMoEParallelConfig,
+             cond: "intermediate_size % moe_tp"}
+  - id: gdn_v_heads
+    on: {primitive: gdn}
+    group: attn
+    check: "heads.kv % group == 0"
+    source: {file: vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py,
+             symbol: QwenGatedDeltaNetAttention.__init__, cond: "divide(self.num_v_heads, self.tp_size)"}
+  - id: gdn_k_heads
+    on: {primitive: gdn}
+    group: attn
+    check: "heads.q % group == 0"
+    effect: refuse_unchecked
+    reason: "vLLM floor-divides num_k_heads by tp without a check, giving wrong shapes"
+    source: {file: vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py,
+             symbol: QwenGatedDeltaNetAttention.forward, cond: "self.num_k_heads // self.tp_size"}
+  - id: mamba_heads
+    on: {primitive: mamba}
+    group: attn
+    check: "heads.q % group == 0"
+    source: {file: vllm/model_executor/layers/mamba/mamba_mixer2.py, symbol: MambaMixer2.__init__,
+             cond: "num_heads % self.tp_size == 0"}
+  - id: mamba_groups
+    on: {primitive: mamba}
+    group: attn
+    check: "heads.kv == 1 || heads.kv % group == 0"
+    source: {file: vllm/model_executor/layers/mamba/mamba_mixer2.py, symbol: MambaMixer2.__init__,
+             cond: "(n_groups % self.tp_size) == 0 or n_groups == 1"}
+  - id: vocab
+    on: {primitive: vocab}
+    group: vocab
+    check: "round_up(part, 64) % group == 0"
+    source: {file: vllm/model_executor/layers/vocab_parallel_embedding.py,
+             symbol: VocabParallelEmbedding.__init__, cond: "divide(pad_vocab_size(vocab, 64), tp_size)"}
+  - id: vision_heads
+    on: {primitive: vision_attn}
+    group: vision
+    check: "knob.text_only || heads.q % group == 0"
+    source: {file: vllm/model_executor/models/siglip.py, symbol: SiglipAttention.__init__,
+             cond: "divide(self.num_heads, tp_size)"}
+  - id: vision_mlp
+    on: {primitive: vision_mlp}
+    group: vision
+    check: "knob.text_only || part % group == 0"
+    source: {file: vllm/model_executor/layers/linear.py, symbol: ColumnParallelLinear.__init__,
+             cond: "divide(output_size, self.tp_size)"}
+  - id: fp8_row
+    on: {primitive: row, quant: fp8_block}
+    group: dense
+    check: "group == 1 || in_dim % group == 0 && (in_dim / group) % quant.k == 0"
+    source: {file: vllm/model_executor/layers/quantization/utils/fp8_utils.py,
+             symbol: validate_fp8_block_shape, cond: "input_size_per_partition % block_k != 0"}
+  - id: fp8_column
+    on: {primitive: column, quant: fp8_block, merged: false}
+    group: dense
+    each_part: true
+    check: "group == 1 || part % group == 0 && (part / group) % quant.n == 0"
+    source: {file: vllm/model_executor/layers/quantization/utils/fp8_utils.py,
+             symbol: validate_fp8_block_shape, cond: "output_size_per_partition % block_n != 0"}
+
+architectures:
+  # Gemma 4's vision tower is HF AutoModel, replicated on every rank (gemma4_mm.py).
+  Gemma4ForConditionalGeneration: {skip: [vision_heads, vision_mlp]}
+  Gemma4UnifiedForConditionalGeneration: {skip: [vision_heads, vision_mlp]}
+  GptOssForCausalLM:
+    extra:
+      - id: gpt_oss_world
+        on: {primitive: fused_moe}
+        group: world
+        check: "part % group == 0"
+        source: {file: vllm/model_executor/models/gpt_oss.py, symbol: MLPBlock.__init__,
+                 cond: "config.intermediate_size % self.world_size == 0"}
+  Qwen3MoeForCausalLM:
+    extra:
+      - id: qwen3_moe_tp_le_experts
+        on: {primitive: fused_moe}
+        group: attn
+        check: "group <= experts"
+        source: {file: vllm/model_executor/models/qwen3_moe.py, symbol: Qwen3MoeSparseMoeBlock.__init__,
+                 cond: "self.tp_size > config.num_experts"}
+  Qwen3NextForCausalLM:
+    extra:
+      - id: qwen3_next_tp_le_experts
+        on: {primitive: fused_moe}
+        group: attn
+        check: "group <= experts"
+        source: {file: vllm/model_executor/models/qwen3_next.py, symbol: Qwen3NextSparseMoeBlock.__init__,
+                 cond: "self.tp_size > config.num_experts"}
+
+knobs:
+  # vllm/config/multimodal.py mm_encoder_tp_mode; supported where the model sets
+  # supports_encoder_tp_data (qwen3_vl.py, mllama4.py); Gemma 3 falls back to weights.
+  vision_data_parallel:
+    flag: ["--mm-encoder-tp-mode", "data"]
+    kind: transparent
+    supported: [Qwen3_5ForConditionalGeneration, Qwen3_5MoeForConditionalGeneration,
+                Llama4ForConditionalGeneration]
+    note: "vision encoder replicated on every TP rank instead of sharded (uncosted: Lamport doesn't model this encoder)"
+  # vllm/model_executor/models/interfaces.py: no image per prompt skips building the tower.
+  text_only:
+    flag: ["--limit-mm-per-prompt", "{\"image\": 0}"]
+    kind: service_changing
+    note: "the engine refuses image input; only for text-only workloads"

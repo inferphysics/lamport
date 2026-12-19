@@ -109,6 +109,9 @@ ALLOWED_FLAGS: dict[str, dict[str, Check | Many | None]] = {
         "--max-loras": _int(1),
         "--max-lora-rank": _LORA_RANK_VLLM,
         "--lora-target-modules": _LORA_TARGETS,
+        # Launch knobs (engines/vllm/*.yaml).
+        "--mm-encoder-tp-mode": _choice("data"),
+        "--limit-mm-per-prompt": _choice('{"image": 0}'),
     },
     "sglang": {
         "--tp-size": _int(1),
@@ -133,6 +136,10 @@ ALLOWED_FLAGS: dict[str, dict[str, Check | Many | None]] = {
         "--max-loras-per-batch": _int(1),
         "--max-lora-rank": _int(1),
         "--lora-target-modules": _LORA_TARGETS,
+        # Architecture launch flags and knobs (engines/sglang/*.yaml).
+        "--enable-multimodal": None,
+        "--mm-enable-dp-encoder": None,
+        "--language-model-only": None,
     },
 }
 _PARTITION = re.compile(r"^[1-9]\d*(,[1-9]\d*)*$")

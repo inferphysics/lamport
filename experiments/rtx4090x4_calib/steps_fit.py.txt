@@ -1,0 +1,108 @@
+"""Ch2 steps rows from steps-raw.json per ch2-served-timing.md + ch2-usage-tests.md.
+
+Per request: verify status 200, no error, counts monotone nondecreasing in arrival order
+(None = missing usage, skipped, not a reset), keep earliest arrival of each positive count.
+Require counts 1 and 256 observed. Window L = max_i t_i[1], U = min_i t_i[256], L < U.
+Retain observations with L <= t <= U; a_i, z_i = first/last retained count.
+rate = sum_i (t_i[z_i]-t_i[a_i]) / sum_i (z_i - a_i).
+Context vectors: for each retained interval on stream i starting at count k (time t_i[k]),
+prior contexts = [512 + cumcount_j(t_i[k]) for all streams j] (count-weighted by gap size).
+Writes steps-fit.json (per trial details + interval context vectors for prediction).
+"""
+import bisect, json, statistics, sys
+
+RAW = sys.argv[1] if len(sys.argv) > 1 else "ch2/steps-raw.json"
+OUT = sys.argv[2] if len(sys.argv) > 2 else "steps-fit.json"
+ISL, OSL = 512, 256
+
+
+def parse(req):
+    if req.get("error") or req.get("status") != 200:
+        raise ValueError(f"request failed: {req.get('error')} {req.get('status')}")
+    first, last, flags = {}, None, []
+    for t, n, pt, nch in req["chunks"]:
+        if n is None:
+            continue
+        if pt is not None and pt != ISL:
+            raise ValueError(f"prompt_tokens {pt}")
+        if last is not None and n < last:
+            raise ValueError("non-monotone counts")
+        last = n
+        if n > 0 and n not in first:
+            first[n] = t
+    if 1 not in first:
+        raise ValueError("first-token time unavailable (count 1 never observed)")
+    if max(first) != OSL or OSL not in first:
+        raise ValueError(f"final count {max(first)} != {OSL}")
+    ks = sorted(first)
+    times = [first[k] for k in ks]
+    if any(b < a for a, b in zip(times, times[1:])):
+        raise ValueError("time not monotone in count")
+    missing = sorted(set(range(1, OSL + 1)) - set(ks))
+    if missing:
+        flags.append(f"missing counts {missing}")
+    return ks, times, flags
+
+
+def cum_at(ks, times, t):
+    i = bisect.bisect_right(times, t)
+    return ks[i - 1] if i else 0
+
+
+def trial(run):
+    reqs = run["requests"]
+    B = run["batch"]
+    if len(reqs) != B or len({r.get("id") for r in reqs}) != B:
+        raise ValueError("expected B distinct requests")
+    streams = [parse(r) for r in reqs]
+    L = max(s[1][0] for s in streams)
+    U = min(s[1][-1] for s in streams)
+    if not L < U:
+        raise ValueError(f"L={L} >= U={U}")
+    num = den = 0.0
+    idx, intervals, flags = [], [], []
+    for i, (ks, times, fl) in enumerate(streams):
+        flags += [f"req{i}: {f}" for f in fl]
+        ret = [(k, t) for k, t in zip(ks, times) if L <= t <= U]
+        (a, ta), (z, tz) = ret[0], ret[-1]
+        if not z > a:
+            raise ValueError("z <= a")
+        num += tz - ta
+        den += z - a
+        idx.append([a, z])
+        for (k0, t0), (k1, _) in zip(ret, ret[1:]):
+            ctx = [ISL + cum_at(s[0], s[1], t0) for s in streams]
+            intervals.append([k1 - k0, ctx])
+    return dict(batch=B, trial=run["trial"], L=L, U=U, overlap_s=U - L, index_ranges=idx,
+                increments=den, duration_sum_s=num, seconds=num / den, flags=flags,
+                intervals=intervals)
+
+
+def main():
+    raw = json.load(open(RAW))
+    out = []
+    for run in raw["runs"]:
+        if run["trial"] == 0:
+            continue  # planned warmup
+        out.append(trial(run))
+    rows = []
+    for B in (1, 8, 16, 32):
+        ts = [r for r in out if r["batch"] == B]
+        assert [r["trial"] for r in ts] == [1, 2, 3], ts
+        s = [r["seconds"] for r in ts]
+        rows.append(dict(batch=B, seconds=statistics.mean(s), trial_seconds=s,
+                         trial_spread_s=max(s) - min(s)))
+        for r in ts:
+            print(f"B={B} trial={r['trial']} L={r['L']:.6f} U={r['U']:.6f} overlap={r['overlap_s']:.3f}s "
+                  f"increments={r['increments']:.0f} step={r['seconds']*1e3:.6f} ms "
+                  f"a,z range=[{min(a for a,_ in r['index_ranges'])}-{max(a for a,_ in r['index_ranges'])}],"
+                  f"[{min(z for _,z in r['index_ranges'])}-{max(z for _,z in r['index_ranges'])}] "
+                  f"flags={len(r['flags'])}")
+    for r in rows:
+        print(f"STEP batch={r['batch']} seconds={r['seconds']:.9f}  trials_ms="
+              f"{[round(x*1e3, 6) for x in r['trial_seconds']]}")
+    json.dump(dict(trials=out, rows=rows), open(OUT, "w"))
+
+
+if __name__ == "__main__":
+    main()

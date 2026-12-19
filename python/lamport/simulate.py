@@ -22,8 +22,8 @@ issues the next, as ``vllm bench serve --max-concurrency C`` does). The result
 gives TTFT and TPOT percentiles, throughput, and the share of requests meeting the targets.
 
 Approximations: when a step prefills pieces of several prompts, the cost model sees one prefill
-of their total tokens at the first piece's context; admission is capped by the batch size the
-plan was made for (which the planner checked fits in memory); a prompt is prefilled before
+of their total tokens at their token-weighted mean context; admission is capped by the batch size
+the plan was made for (which the planner checked fits in memory); a prompt is prefilled before
 its decode starts (no preemption).
 """
 
@@ -65,6 +65,9 @@ class Instance:
     plan_json: str
     max_batch: int
     budget: int  # prefill tokens per step (colocated: including the decodes)
+    # The instance's own cost model, when it runs on a different machine from the others
+    # (prefill on one machine file, decode on another); ``None`` uses the run's.
+    step_time: StepTime | None = None
     queue: deque[Req] = field(default_factory=deque)
     running: list[Req] = field(default_factory=list)
     busy_until: float | None = None
@@ -149,8 +152,9 @@ def _batch(inst: Instance, now: float,
         room -= n
     state: dict[str, Any] = {"contexts": contexts or [1.0]}
     if pieces:
-        state["prefill_tokens"] = sum(n for _, n in pieces)
-        state["prefill_context"] = pieces[0][0].prefilled
+        total_prefill = sum(n for _, n in pieces)
+        state["prefill_tokens"] = total_prefill
+        state["prefill_context"] = round(sum(n * r.prefilled for r, n in pieces) / total_prefill)
         images = sum(r.images for r, _ in pieces if r.prefilled == 0)
         if images:
             state["prefill_images"] = images
@@ -199,7 +203,7 @@ class _Run:
         decoding = [r for r in inst.running if r.prefilled >= r.prompt]
         if not pieces and not decoding:
             return
-        t = self.step_time(inst.plan_json, json.dumps(state))
+        t = (inst.step_time or self.step_time)(inst.plan_json, json.dumps(state))
         # Engines schedule only the prefill tokens they have KV room for: halve the step's
         # prefill until it fits. Without any prefill it must fit, or the plan can't run.
         limit = int(state.get("prefill_tokens", 0))
@@ -208,7 +212,7 @@ class _Run:
             state, pieces = _batch(inst, now, limit)
             if not pieces and not decoding:
                 break
-            t = self.step_time(inst.plan_json, json.dumps(state))
+            t = (inst.step_time or self.step_time)(inst.plan_json, json.dumps(state))
         if t is None or not math.isfinite(t):
             raise ValueError(f"the {inst.kind} plan is infeasible at a simulated batch")
         inst.busy_until = now + t

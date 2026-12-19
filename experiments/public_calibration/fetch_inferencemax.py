@@ -15,8 +15,8 @@ records the mean, 0.9L. Repeated runs of one configuration on one engine image k
 Metrics: mean TPOT (decode fit), median TTFT (prefill fit) and output throughput
 (validation only, ``serving.py``), one point each per run.
 
-The API returns the benchmark's current history, so a later download can differ from the one
-behind the shipped calibrations; ``evaluate.py`` refits and reports on whatever was downloaded.
+Every model uses the same 2026-12-17 API snapshot for serving, transfer and SGLang calibration.
+For MI355X SGLang, retain only launches with verified checkpoint and KV formats.
 """
 
 from __future__ import annotations
@@ -31,10 +31,13 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "calibrations" / "public" / "corpus" / "inferencemax.yaml"
 API = "https://inferencex.semianalysis.com/api/v1/benchmarks?model="
+SNAPSHOT = "2026-12-17"
+QWEN = "qwen3.5-397b-a17b"
 MODELS = {  # API model name -> (record model, Lamport model)
     "Llama-3.3-70B-Instruct-FP8": ("llama70b", "llama-3.1-70b"),
     "gpt-oss-120b": ("gptoss120b", "gpt-oss-120b"),
     "DeepSeek-R1-0528": ("dsr1", "deepseek-v3"),
+    "Qwen3.5-397B-A17B": ("qwen3.5", QWEN),
 }
 MACHINES = {
     "h100": "h100x8-nvlink",
@@ -46,9 +49,23 @@ MACHINES = {
 }
 ENGINES = {"vllm": "vllm", "sglang": "sglang", "trt": "trtllm"}
 
+# Verified via /api/v1/reproduce?id=<row id> (see README.md). The API's precision field
+# describes the checkpoint, not the KV cache. Do not extrapolate to new images or FP4 variants.
+RUN = "https://github.com/SemiAnalysisAI/InferenceX/actions/runs/"
+MI355X_SGLANG = {  # producing run/attempt -> (record model, weight format, KV format)
+    RUN + "22086577882/attempts/3": ("qwen3.5", "bf16", "bf16"),
+    RUN + "22208540106/attempts/2": ("qwen3.5", "fp8", "bf16"),
+    RUN + "22725876766/attempts/2": ("dsr1", "fp8", "fp8"),
+    RUN + "26046398694/attempts/1": ("qwen3.5", "bf16", "bf16"),
+    RUN + "26486957776/attempts/1": ("dsr1", "fp8", "fp8"),
+    RUN + "28720003759/attempts/1": ("qwen3.5", "fp8", "bf16"),
+    RUN + "36086631310/attempts/1": ("qwen3.5", "fp8", "bf16"),
+    RUN + "39166423424/attempts/1": ("dsr1", "fp8", "fp8"),
+}
+
 
 def fetch(name: str) -> list[dict[str, Any]]:
-    url = API + urllib.parse.quote(name)
+    url = API + urllib.parse.quote(name) + "&date=" + SNAPSHOT
     req = urllib.request.Request(url, headers={"User-Agent": "lamport-calibration-fetch"})
     with urllib.request.urlopen(req, timeout=60) as r:
         data = json.loads(r.read().decode("utf-8"))
@@ -75,6 +92,15 @@ def select(name: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
         machine, engine = MACHINES.get(r["hardware"]), ENGINES.get(r["framework"])
         if machine is None or engine is None or r["model"] != record_model:
             continue
+        mi355x_sglang = machine == "mi355x8-xgmi" and engine == "sglang"
+        if model == QWEN and not mi355x_sglang:
+            continue
+        if mi355x_sglang:
+            launch = MI355X_SGLANG.get(r["run_url"])
+            if launch is None or launch[:2] != (record_model, r["precision"]):
+                continue
+            if int(r["decode_ep"]) != 1 or r.get("decode_dp_attention") is not False:
+                continue
         if r["spec_method"] != "none" or r["disagg"] or r["is_multinode"]:
             continue
         if r.get("benchmark_type") != "single_turn" or r.get("offload_mode") != "off":
@@ -95,17 +121,27 @@ def select(name: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out = []
     for r in latest.values():
         machine, engine = MACHINES[r["hardware"]], ENGINES[r["framework"]]
+        notes = (
+            f"InferenceMAX {name} {r['precision']} on {r['hardware']}; nominal "
+            f"{r['isl']}/{r['osl']} drawn in [0.8x, 1x]"
+        )
+        if machine == "mi355x8-xgmi" and engine == "sglang":
+            _, weights, kv = MI355X_SGLANG[r["run_url"]]
+            fmt = {"weight_format": weights, "kv_format": kv}
+            # Keep source.url at run granularity for leave-one-source-out.
+            notes += f"; https://inferencex.semianalysis.com/api/v1/reproduce?id={r['id']}"
+        else:
+            fmt = formats(model, r["precision"], machine)
         common = {
             "source": {"url": r["run_url"], "kind": "open-benchmark", "date": r["date"],
                        "evidence": "raw-file"},
             "engine": engine, "engine_version": r["image"] or "", "model": model,
             "machine": machine, "tp": int(r["decode_tp"]),
             "expert_parallel": int(r["decode_ep"]) > 1,
-            **formats(model, r["precision"], machine),
+            **fmt,
             "concurrency": int(r["conc"]),
             "isl": round(0.9 * int(r["isl"])), "osl": round(0.9 * int(r["osl"])),
-            "notes": f"InferenceMAX {name} {r['precision']} on {r['hardware']}; nominal "
-                     f"{r['isl']}/{r['osl']} drawn in [0.8x, 1x]",
+            "notes": notes,
         }  # fmt: skip
         out.append({"id": f"imax-{r['id']}-ttft", **common, "metric": "ttft",
                     "statistic": "median", "value": float(r["metrics"]["median_ttft"]),
@@ -114,20 +150,9 @@ def select(name: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if tput > 0:  # validation only (serving.py): never fitted
             out.append({"id": f"imax-{r['id']}-tput", **common, "metric": "throughput",
                         "statistic": "mean", "value": float(tput), "unit": "tok/s"})  # fmt: skip
-        out.append({
-            "id": f"imax-{r['id']}",
-            "source": {"url": r["run_url"], "kind": "open-benchmark", "date": r["date"],
-                       "evidence": "raw-file"},
-            "engine": engine, "engine_version": r["image"] or "", "model": model,
-            "machine": machine, "tp": int(r["decode_tp"]),
-            "expert_parallel": int(r["decode_ep"]) > 1,
-            **formats(model, r["precision"], machine),
-            "metric": "tpot", "statistic": "mean", "value": float(r["metrics"]["mean_tpot"]),
-            "unit": "s", "concurrency": int(r["conc"]),
-            "isl": round(0.9 * int(r["isl"])), "osl": round(0.9 * int(r["osl"])),
-            "notes": f"InferenceMAX {name} {r['precision']} on {r['hardware']}; nominal "
-                     f"{r['isl']}/{r['osl']} drawn in [0.8x, 1x]",
-        })  # fmt: skip
+        out.append({"id": f"imax-{r['id']}", **common, "metric": "tpot",
+                    "statistic": "mean", "value": float(r["metrics"]["mean_tpot"]),
+                    "unit": "s"})  # fmt: skip
     return sorted(out, key=lambda p: p["id"])
 
 

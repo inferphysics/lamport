@@ -1,0 +1,2 @@
+wrote stage1/stage1.calib.yaml
+rc=0

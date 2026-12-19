@@ -76,7 +76,12 @@ def _fractions(f: dict[str, float]) -> str:
 def _plan_section(ir: dict[str, Any]) -> list[str]:
     pv, pred, an = ir["provenance"], ir["prediction"], ir["analysis"]
     br = an["breakdown"]
-    total = sum(br[k] for k in ("memory_bound_s", "sync_s", "overhead_s", "head_s", "host_s"))
+    causes = (("memory_bound_s", "memory reads"), ("compute_bound_s", "compute"),
+              ("sync_s", "synchronisation"), ("cold_expert_s", "cold-expert misses"),
+              ("overhead_s", "per-layer overhead"), ("head_s", "embedding and head"),
+              ("encoder_s", "vision encoder"), ("draft_s", "draft model"),
+              ("host_s", "host per step"))  # fmt: skip
+    total = sum(br.get(k, 0.0) for k, _ in causes)
     out = [
         "## Recommended deployment",
         "",
@@ -96,11 +101,12 @@ def _plan_section(ir: dict[str, Any]) -> list[str]:
         "| Cause | Time | Share |",
         "|---|---|---|",
     ]
-    for key, name in (("memory_bound_s", "memory reads"), ("sync_s", "synchronisation"),
-                      ("overhead_s", "per-layer overhead"), ("head_s", "embedding and head"),
-                      ("host_s", "host per step")):  # fmt: skip
-        share = br[key] / total if total > 0 else 0.0
-        out.append(f"| {name} | {_ms(br[key])} | {share:.0%} |")
+    for key, name in causes:
+        v = br.get(key, 0.0)
+        if v == 0 and key not in ("memory_bound_s", "host_s"):
+            continue  # a cause this plan doesn't have
+        share = v / total if total > 0 else 0.0
+        out.append(f"| {name} | {_ms(v)} | {share:.0%} |")
     bn = ", ".join(f"{k} ({v} layers)" for k, v in sorted(br["bottlenecks"].items(),
                                                           key=lambda kv: -kv[1]))  # fmt: skip
     out += ["", f"Layers are limited by: {bn}.", ""]

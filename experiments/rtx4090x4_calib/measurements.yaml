@@ -1,0 +1,20 @@
+machine: rtx4090x4
+environment: "lamport 0.4.0 @ 11899037c5c9; vllm 0.34.0; torch 2.14.0+cu130 cuda 13.0; NVIDIA driver 595.112.07 (CUDA 13.2); 1x RTX 4090 (CUDA_VISIBLE_DEVICES=0) of rtx4090x4"
+bandwidth:
+  - {tier: gddr, bytes: 134217728, seconds: 0.000148640007}
+  - {tier: gddr, bytes: 201326592, seconds: 0.000219136000}
+  - {tier: gddr, bytes: 268435456, seconds: 0.000288767993}
+  - {tier: gddr, bytes: 402653184, seconds: 0.000429055989}
+  - {tier: gddr, bytes: 536870912, seconds: 0.000569216013}
+  - {tier: host, bytes: 134217728, seconds: 0.005001376152}
+  - {tier: host, bytes: 201326592, seconds: 0.007500383854}
+  - {tier: host, bytes: 268435456, seconds: 0.010000288010}
+  - {tier: host, bytes: 402653184, seconds: 0.014999199867}
+  - {tier: host, bytes: 536870912, seconds: 0.019998464584}
+layers: []
+steps:
+  - {batch: 1, seconds: 0.005097430, predicted_device_seconds: 0.004159056}
+  - {batch: 8, seconds: 0.009957056, predicted_device_seconds: 0.010122107}
+  - {batch: 16, seconds: 0.011937261, predicted_device_seconds: 0.012756867}
+  - {batch: 32, seconds: 0.013805332, predicted_device_seconds: 0.014223654}
+collectives: []

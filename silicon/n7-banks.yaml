@@ -1,0 +1,168 @@
+# Challenge 8. Each part has two clusters, 28 channels and seven DRAM layers.
+# Fixed geometry only. Recompute the memory price and idle estimate after resizing.
+# Follow-up to #215. Thanks to #144 and #162 for sources, #178 for TPUv4i
+# sizing and #176 for TP8 with explicit BF16 compute over FP8 weights and KV.
+schema: silicon-v1
+description: "7 nm, 11760 MiB of stacked DRAM on a single logic die, one stack per substrate."
+currency: USD
+wafer:
+  price:
+    value: 9500
+    range: [8100, 10900]
+    source: {ref: "N7 midpoint in USD per 300 mm wafer. https://siliconanalysts.com/guide/semiconductor-costs", confidence: estimate}
+  diameter_mm: 300
+  edge_exclusion_mm: 3
+  defect_density_per_cm2:
+    value: 0.09
+    source: {ref: "Feng and Ma, Chiplet Actuary, Fig. 2, 7 nm defect density in defects/cm2. https://arxiv.org/pdf/2203.12268#page=2", confidence: paper}
+  yield_alpha:
+    value: 10
+    source: {ref: "Chiplet Actuary, Fig. 2, clustering parameter c for 7 nm. https://arxiv.org/pdf/2203.12268#page=2", confidence: paper}
+  reticle_mm2:
+    value: 858
+    source: {ref: "26 x 33 mm maximum field. https://www.asml.com/en/products/euv-lithography-systems/twinscan-nxe-3600d", confidence: vendor_doc}
+area:
+  fixed:
+    mm2: 9.14
+    source:
+      confidence: estimate
+      ref: >-
+        Li et al., ATLAS Table 3 (https://arxiv.org/pdf/2604.08044#page=7).
+        Die area outside the cores per cluster at 7 nm is (800 - 16 x 45.43) / 16
+        = 4.57 mm2. Allocate two such shares for two 14-channel clusters
+        (16 channels per core in Table 3). This is a floorplan estimate.
+        A sensitivity with all 16 shares is in the PR.
+  sram:
+    mm2: 0.274
+    per: 1MB
+    source: {ref: "Yokoyama et al., 7 nm high-density SRAM macro, 8 / 29.2 Mbit/mm2 per decimal MB. https://www-vlsi.es.kit.ac.jp/thesis/doctor/pdf/yokoyama.pdf#page=111", confidence: paper}
+  compute:
+    format: bf16
+    mm2: 318.84
+    per: 1e15
+    source:
+      confidence: paper
+      ref: >-
+        Jouppi et al., ISCA 2021, TPUv4i, Tables 1 and 7
+        (https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf).
+        7 nm array area upper bound, 11% x 400 mm2 / 0.138 BF16 PFLOP/s.
+        MXUs only, excluding vector and sequencer area. Credit to Miniswarm in #178.
+  memory_interface:
+    hbm:
+      mm2: 12.21
+      per: 1TB/s
+      source: {ref: "Das Sharma et al., HBM4 bump map at 6.4 GT/s, 1000 / 81.9 GB/s/mm2. https://arxiv.org/pdf/2510.06513#page=6", confidence: paper}
+    lpddr:
+      mm2: 66
+      per: 1TB/s
+      source: {ref: "Das Sharma et al., LPDDR5 bump map, 5.8 x 1.75 mm at 128 x 9.6 Gb/s. https://arxiv.org/pdf/2510.06513#page=6", confidence: paper}
+    stacked_dram:
+      mm2: 5.0
+      per: 1TB/s
+      source: {ref: "ATLAS, Table 3 and Table 4 (ATLAS row, panel a, p. 10), 5 mm2 memory controller at 1 TB/s per core. https://arxiv.org/pdf/2604.08044", confidence: paper}
+  links:
+    mm2: 45
+    per: 1TB/s
+    source: {ref: "Zhang et al., JSSC 2023, 7 nm 112 Gb/s transceiver. 0.63 mm2 / 0.014 TB/s. https://doi.org/10.1109/JSSC.2023.3313524", confidence: paper}
+memory:
+  hbm:
+    price: 8.33
+    per: 1GB
+    source: {ref: "HBM3E, USD 300 per 36 GB. https://siliconanalysts.com/data/hbm-pricing", confidence: estimate}
+  lpddr:
+    price: 14.4
+    range: [7.8, 21]
+    per: 1GB
+    source: {ref: "LPDDR5X press estimates in USD per GB, 2026. Midpoint retained from silicon/illustrative-n3.yaml, unused on this device.", confidence: estimate}
+  stacked_dram:
+    price: 5.09
+    per: 1GB
+    source:
+      confidence: assumed
+      ref: >-
+        Recurring manufacturing proxy, no vendor price. See test_silicon_n7_banks.py.
+        ATLAS Table 3 and Sec. 3.3 (https://arxiv.org/pdf/2604.08044#page=7).
+        28 channels x 24 physical banks per die per channel x 7 DRAM dies
+        x 1280 rows x 2048 B = 12331253760 B. Interpret the table's 2 KB rows
+        as 2 KiB to recover both 2.5 MiB per bank and 5 GiB per reference core.
+        672 banks require at least 800 x 672 / 8192 = 65.625 mm2 per layer.
+        Seven layers are a proposed extrapolation beyond the four in Table 3.
+        For height context only, the 8-layer PSMC schematic in
+        https://insights.trendforce.com/p/computex-2026-memory-in-focus
+        and a die-to-wafer demonstration on slide 16 of
+        https://www.darpa.mil/sites/default/files/attachment/2025-12/mto-ngmm-summit-presentation-3d-hybrid-bonding.pdf#page=16
+        provide no yield data for this design.
+        Bai et al., AccelStack, Eqs. 7 and 13
+        (https://baichen318.github.io/misc/c20-paper.pdf#page=6),
+        parameter.ini and cost_model/chip_3d.py at
+        https://github.com/baichen318/accel-stack/tree/77f0b31c3ad843460f0c2ec1019294529057ba33.
+        Charge the full 65.632368 mm2 on each wafer. Stack USD
+        (9500 + 7 x 3275.23 + 7 x 1000) / (880 x 0.94280542 x 0.93865028 x 0.95^7)
+        = 72.49627 with one systematic DRAM yield factor. Include 0.99 attach
+        yield on the stack, then deduct the bare logic Lamport already charges.
+        (72.49627 / 0.99 - 10.56515) / 12.33125376 GB rounds up to USD 5.09/GB.
+        Includes lost logic. Excludes NRE, separate testing and sales margin.
+packaging:
+  per_device:
+    price: 0
+    source:
+      confidence: estimate
+      ref: >-
+        Zero intercept in the single-chip organic recurring-cost law.
+        Substrate and C4 are both proportional to area. See OS.area,
+        OS.cost_raw_package and OS.cost_RE in
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/cost_model/package.py.
+        Vertical bonds and stack loss at attach are counted in memory.
+  per_mm2:
+    price: 0.025253
+    source:
+      confidence: estimate
+      ref: >-
+        USD per mm2 of footprint. AccelStack [OS] rates for one stack
+        per organic substrate, no lateral chiplets. (4 x 0.005 substrate
+        + 0.005 C4 bump) / 0.99 attach yield, rounded up.
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+        and Gemini, HPCA 2024, p. 8, organic substrate USD 0.005/mm2
+        (https://people.iiis.tsinghua.edu.cn/~gaomy/pubs/gemini.hpca24.pdf#page=8).
+power:
+  static_w:
+    value: 9.03
+    source:
+      confidence: estimate
+      ref: >-
+        Jouppi et al., TPUv4i, Table 1 (https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf#page=2).
+        The 7 nm chip idles at 55 W and measures under 400 mm2. Lower-bound
+        proxy 55 / 400 = 0.1375 W/mm2 x 65.632368 mm2 = 9.0244506 W, rounded up.
+        Even doubling this term stays below the per-device power cap.
+  pj_per_flop:
+    format: bf16
+    value: 0.204
+    source: {ref: "ATLAS Table 4 (ATLAS row, panel b, p. 10) and Table 3, 7 nm matrix engine including data movement, 3.13 W / 15.36 TFLOP/s. FP16 as BF16 proxy. https://arxiv.org/pdf/2604.08044", confidence: estimate}
+  pj_per_bit:
+    hbm:
+      value: 0.9
+      source: {ref: "HBM3 I/O only, Das Sharma et al. https://arxiv.org/pdf/2510.06513#page=6", confidence: paper}
+    lpddr:
+      value: 2.8
+      source: {ref: "LPDDR5 I/O only, Das Sharma et al. https://arxiv.org/pdf/2510.06513#page=6", confidence: paper}
+    stacked_dram:
+      value: 0.77
+      range: [0.66, 0.88]
+      source: {ref: "SeDRAM access energy including the array, midpoint from ATLAS section 2.2. https://arxiv.org/pdf/2604.08044", confidence: paper}
+    sram:
+      value: 0.219
+      source: {ref: "Jouppi et al., Table 2, 7 nm, 1 MB SRAM, 14 pJ per 64 bits. Four such banks per cluster. https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf#page=3", confidence: paper}
+  link_pj_per_bit:
+    value: 6.16
+    source: {ref: "Zhang et al., 690 mW / 112 Gb/s, 7 nm RX/TX. https://doi.org/10.1109/JSSC.2023.3313524", confidence: paper}
+  cap_w:
+    value: 1000
+    source: {ref: "Per-package upper TDP envelope adopted from NVIDIA HGX B200. https://images.nvidia.com/aem-dam/Solutions/documents/HGX-B200-PCF-Summary.pdf#page=1", confidence: vendor_doc}
+chiplets:
+  max: 4
+  overhead_mm2:
+    mm2: 15
+    source: {ref: "Fallback split from #162. Approximate 10% D2D and control overhead on a 150 mm2 die. Naffziger et al., ISCA 2021, https://doi.org/10.1145/3458817.3476163 and https://arxiv.org/abs/2203.12268. The winner uses no split.", confidence: estimate}
+  assembly:
+    price: 40
+    source: {ref: "Unused chiplet fallback from #162, USD 10 KGD test midpoint and about 30 for bonding and scrap per chiplet. https://siliconanalysts.com/analysis/cowos-packaging-cost-chiplet-vs-monolithic-2026 and https://arxiv.org/abs/2203.12268", confidence: estimate}

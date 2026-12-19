@@ -1,0 +1,55 @@
+# Resident weights and KV on one desktop GeForce RTX 4060. No host path.
+# Use a conservative decimal 8 GB from the product table. Display use and
+# engine workspace can lower the available budget further.
+#
+# https://www.nvidia.com/en-us/geforce/graphics-cards/40-series/rtx-4060-4060ti/
+# https://storage-asset.msi.com/datasheet/vga/global/GeForce-RTX-4060-VENTUS-3X-8G.pdf
+# The MSI sheet supplies the reference GDDR6 data rate. No board-specific
+# overclock is assumed. As in tpu-v6e-1.yaml, only bulk streaming is modelled.
+#
+# Dense peaks are attained rates on this card, each rounded to three
+# significant figures. In experiments/rtx4060/probe.json divide dense_flops
+# by the fastest dense_ms sample for each format (convert ms to seconds).
+# The timed region includes the final checksum and stores.
+schema: machine-v1
+name: rtx4060-1
+description: "One desktop NVIDIA GeForce RTX 4060, resident inference"
+cost_kind: layerwise
+device_count: 1
+device:
+  paths:
+    - id: gddr
+      read_bytes_per_s: 272GB/s
+      source:
+        ref: "MSI GeForce RTX 4060 VENTUS 3X 8G data sheet, 17 Gbit/s per pin x 128 bits / 8. NVIDIA lists the same bus width."
+        confidence: vendor_doc
+  tiers:
+    - name: gddr
+      kind: gddr
+      path: gddr
+      capacity_bytes: 8GB
+      kv_formats: [fp16, bf16]
+      uses: [weights, kv, scratch]
+      source:
+        ref: "NVIDIA GeForce RTX 4060 specifications, Standard Memory Config, 8 GB GDDR6."
+        confidence: vendor_doc
+  compute:
+    peak_flops_per_s: {fp16: 30.0e12, bf16: 30.0e12}
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+    source:
+      ref: "Measured dense MMA rates with FP32 accumulation in experiments/rtx4060/probe.json. Efficiencies are unchanged assumptions from rtx4090x4.yaml."
+      confidence: assumed
+topology:
+  - level: node
+    devices: 1
+    bytes_per_s: 0
+    hop_ns: 0
+    source:
+      ref: "One card in the measured allocation, hence no inter-device link or hop."
+      confidence: measured
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+source:
+  ref: "NVIDIA GeForce RTX 4060 desktop product table, https://www.nvidia.com/en-us/geforce/graphics-cards/40-series/rtx-4060-4060ti/"
+  confidence: vendor_doc

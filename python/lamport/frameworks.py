@@ -50,6 +50,7 @@ _EXPERT_LAYOUT = {
     "qwen3_moe": ("out_in", False), "mixtral": ("out_in", False),
     "deepseek_v2": ("out_in", False), "deepseek_v3": ("out_in", False),
     "deepseek_v32": ("out_in", False), "kimi_k2": ("out_in", False),
+    "glm4_moe": ("out_in", False), "glm4_moe_lite": ("out_in", False),
     "gpt_oss": ("in_out", True), "llama4": ("in_out", False),
 }  # fmt: skip
 _SUPPORTED = (

@@ -16,13 +16,15 @@ fn spec(name: &str) -> ModelSpec {
     ModelSpec::from_hf_config_path(config(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
-/// Exact parameter counts: `total_size` from each checkpoint's `model.safetensors.index.json`
-/// at the pinned revision, divided by 2 bytes (BF16 checkpoints).
+/// Exact parameter counts: tensor bytes from the pinned checkpoint's index or single-file
+/// header, divided by 2 bytes (BF16 checkpoints).
 #[test]
 fn dense_and_moe_totals_are_exact() {
     for (name, total_size_bytes) in [
         ("llama-3.1-8b", 16_060_522_496_u64),
         ("llama-3.1-70b", 141_107_412_992),
+        // Single safetensors file, with no separate output weight for the tied head.
+        ("qwen3-0.6b-base", 1_192_099_840),
         ("qwen3-30b-a3b", 61_064_245_248),
         ("qwen3-32b", 65_524_246_528),
         ("qwen3-235b-a22b", 470_187_269_120),
@@ -661,4 +663,323 @@ fn gemma4_refuses_unmodelled_options() {
     // Without attention_k_eq_v, full layers keep num_key_value_heads.
     let kv = ModelSpec::from_hf_config_str("g", &base(r#", "attention_k_eq_v": false"#)).unwrap();
     assert_eq!(kv.summary().kv_elements_per_token, 2 * 2 * 64 + 2 * 2 * 128);
+}
+
+/// Nemotron-H config JSON (NVIDIA Nemotron Nano v2 fields; Mamba dims shared by 9B and 12B).
+fn nemotron_h_config(hidden: u32, layers: usize, pattern: &str, inter: u32) -> String {
+    format!(
+        r#"{{
+        "model_type": "nemotron_h", "hidden_size": {hidden}, "vocab_size": 131072,
+        "tie_word_embeddings": false, "num_hidden_layers": {layers},
+        "hybrid_override_pattern": "{pattern}",
+        "num_attention_heads": 40, "num_key_value_heads": 8, "head_dim": 128,
+        "attention_bias": false, "mlp_bias": false, "mlp_hidden_act": "relu2",
+        "intermediate_size": {inter},
+        "mamba_num_heads": 128, "mamba_head_dim": 80, "n_groups": 8, "ssm_state_size": 128,
+        "conv_kernel": 4, "use_conv_bias": true, "mamba_proj_bias": false, "use_bias": false,
+        "chunk_size": 128, "time_step_rank": 256
+    }}"#
+    )
+}
+
+const NEMOTRON_9B_PATTERN: &str = "M-M-M-MM-M-M-M*-M-M-M*-M-M-M-M*-M-M-M-M*-M-MM-M-M-M-M-M-";
+
+fn nemotron_12b_pattern() -> String {
+    "M-M-M-M*-".repeat(6) + "M-M-M-M-"
+}
+
+/// Nemotron-H (Mamba-2 hybrid): exact parameter counts of NVIDIA-Nemotron-Nano-9B-v2 and
+/// -12B-v2 (published safetensors element counts).
+#[test]
+fn nemotron_h_matches_checkpoint_elements() {
+    let cfg9 = nemotron_h_config(4480, 56, NEMOTRON_9B_PATTERN, 15680);
+    let s9 = ModelSpec::from_hf_config_str("nemotron-nano-9b-v2", &cfg9)
+        .unwrap()
+        .summary();
+    assert_eq!(s9.total_params, 8_888_227_328);
+    let p12 = nemotron_12b_pattern();
+    assert_eq!(p12.len(), 62);
+    let cfg12 = nemotron_h_config(5120, 62, &p12, 20480);
+    let s12 = ModelSpec::from_hf_config_str("nemotron-nano-12b-v2", &cfg12)
+        .unwrap()
+        .summary();
+    assert_eq!(s12.total_params, 12_310_001_152);
+    // The pinned 9B config in models/ (see models/README.md) gives the same total.
+    assert_eq!(
+        spec("nemotron-nano-9b-v2").summary().total_params,
+        17_776_454_656 / 2
+    );
+}
+
+/// Issue #19: Mamba-2 state scales with batch, not context; only the 4 attention layers' KV
+/// grows with context.
+#[test]
+fn nemotron_h_state_is_context_independent() {
+    let cfg9 = nemotron_h_config(4480, 56, NEMOTRON_9B_PATTERN, 15680);
+    let m = ModelSpec::from_hf_config_str("n9", &cfg9).unwrap();
+    let s = m.summary();
+    // 27 Mamba layers: heads × head_dim × state SSM, (inner + 2·groups·state) × (kernel − 1) conv.
+    assert_eq!(s.ssm_state_elements, 27 * 128 * 80 * 128);
+    assert_eq!(s.conv_state_elements, 27 * (10240 + 2 * 8 * 128) * 3);
+    // KV per token only from the 4 attention layers.
+    assert_eq!(s.kv_elements_per_token, 4 * 2 * 8 * 128);
+    for g in &m.groups {
+        match g.attention {
+            lamport_core::model::Attention::Mamba2 { .. } => {
+                assert_eq!(g.attention.kv_elements_per_token(), 0);
+                assert_eq!(g.attention.flops_per_context_token(AttnMode::Decode), 0);
+                assert!(g.attention.state_flops_per_token() > 0);
+            }
+            lamport_core::model::Attention::None => {
+                assert_eq!(g.attention.state_elements(), (0, 0));
+                assert_eq!(g.attention.kv_elements_per_token(), 0);
+            }
+            _ => {}
+        }
+        assert!(g.single_norm);
+    }
+    // Per-request memory: state is constant in context, KV linear in it; the whole is linear in
+    // batch.
+    let per_req =
+        |ctx: u64| s.ssm_state_elements + s.conv_state_elements + ctx * s.kv_elements_per_token;
+    assert_eq!(
+        per_req(8192) - per_req(1024),
+        7168 * s.kv_elements_per_token
+    );
+    assert_eq!(
+        8 * per_req(4096),
+        8 * (s.ssm_state_elements + s.conv_state_elements) + 8 * 4096 * s.kv_elements_per_token
+    );
+}
+
+#[test]
+fn nemotron_h_rejects_unmodelled_configs() {
+    let moe = nemotron_h_config(256, 4, "M-E*", 512);
+    let e = ModelSpec::from_hf_config_str("e", &moe)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("hybrid_override_pattern"), "{e}");
+    let short = nemotron_h_config(256, 5, "M-M*", 512);
+    let e = ModelSpec::from_hf_config_str("s", &short)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("hybrid_override_pattern"), "{e}");
+    let biased = nemotron_h_config(256, 4, "M-M*", 512)
+        .replace(r#""mamba_proj_bias": false"#, r#""mamba_proj_bias": true"#);
+    let e = ModelSpec::from_hf_config_str("b", &biased)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("mamba_proj_bias"), "{e}");
+    let silu = nemotron_h_config(256, 4, "M-M*", 512).replace(
+        r#""mlp_hidden_act": "relu2""#,
+        r#""mlp_hidden_act": "silu""#,
+    );
+    let e = ModelSpec::from_hf_config_str("a", &silu)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("mlp_hidden_act"), "{e}");
+}
+
+#[test]
+fn nemotron_h_relu2_mlp_is_not_gated() {
+    // One '-' layer, h=256, I=512: untied emb + lm_head, final norm, one layer norm, and a
+    // non-gated relu² MLP of up + down = 2·h·I (a gated MLP would be 3·h·I).
+    let relu2 = nemotron_h_config(256, 1, "-", 512);
+    let total = ModelSpec::from_hf_config_str("r", &relu2)
+        .unwrap()
+        .summary()
+        .total_params;
+    assert_eq!(total, 2 * 131_072 * 256 + 256 + 256 + 2 * 256 * 512);
+    // A missing mlp_hidden_act is the transformers default, relu2.
+    let without = relu2.replace(r#""mlp_hidden_act": "relu2","#, "");
+    assert!(!without.contains("mlp_hidden_act"));
+    let total2 = ModelSpec::from_hf_config_str("m", &without)
+        .unwrap()
+        .summary()
+        .total_params;
+    assert_eq!(total, total2);
+}
+
+/// GLM-4 MoE (`glm4_moe`: GLM-4.5, GLM-4.5-Air, GLM-4.6, GLM-4.7) and GLM-4 MoE Lite
+/// (`glm4_moe_lite`: GLM-4.7-Flash). Each checkpoint's `model.safetensors.index.json` `total_size`
+/// reports the total stored element count (matching the Hugging Face safetensors headers: all
+/// tensors BF16 except each MoE and MTP layer's router `e_score_correction_bias` in FP32). As in
+/// DeepSeek-V3, the MTP layer of GLM-4.5, GLM-4.5-Air, GLM-4.7 and GLM-4.7-Flash stores its own
+/// copies of `embed_tokens` and `shared_head.head` (`2 * vocab * hidden`), which serving engines
+/// share with the main model; GLM-4.6 omits those two duplicated tensors in its MTP layer.
+#[test]
+#[allow(clippy::too_many_lines)] // a table of checkpoint cases
+fn glm4_matches_checkpoint_elements() {
+    struct Case {
+        name: &'static str,
+        main_elements: u64,
+        mtp_elements: u64,
+        checkpoint_elements: u64,
+        dense_layers: u32,
+        moe_layers: u32,
+        kv_per_token: u64,
+        expected_active_approx: f64,
+        experts: u64,
+        f32_router_bias_elements: u64,
+    }
+    let cases = [
+        Case {
+            name: "glm-4.5",
+            main_elements: 352_797_829_024,
+            mtp_elements: 3_988_069_792,
+            checkpoint_elements: 358_337_791_296,
+            dense_layers: 3,
+            moe_layers: 89,
+            kv_per_token: 92 * 2 * 8 * 128,
+            expected_active_approx: 32.0e9,
+            experts: 160,
+            f32_router_bias_elements: 90 * 160, // 89 MoE + 1 MTP
+        },
+        Case {
+            name: "glm-4.5-air",
+            main_elements: 106_852_251_264,
+            mtp_elements: 2_375_059_584,
+            checkpoint_elements: 110_468_824_832,
+            dense_layers: 1,
+            moe_layers: 45,
+            kv_per_token: 46 * 2 * 8 * 128,
+            expected_active_approx: 12.0e9,
+            experts: 128,
+            f32_router_bias_elements: 46 * 128, // 45 MoE + 1 MTP
+        },
+        Case {
+            name: "glm-4.7",
+            main_elements: 352_797_829_024,
+            mtp_elements: 3_988_069_792,
+            checkpoint_elements: 358_337_791_296,
+            dense_layers: 3,
+            moe_layers: 89,
+            kv_per_token: 92 * 2 * 8 * 128,
+            expected_active_approx: 32.0e9,
+            experts: 160,
+            f32_router_bias_elements: 90 * 160, // 89 MoE + 1 MTP
+        },
+        Case {
+            name: "glm-4.7-flash",
+            main_elements: 29_943_393_920,
+            mtp_elements: 643_706_176,
+            checkpoint_elements: 31_221_488_576,
+            dense_layers: 1,
+            moe_layers: 46,
+            kv_per_token: 47 * (512 + 64),
+            expected_active_approx: 3.0e9,
+            experts: 64,
+            f32_router_bias_elements: 47 * 64, // 46 MoE + 1 MTP
+        },
+    ];
+    for c in cases {
+        let m = spec(c.name);
+        let s = m.summary();
+        assert!(!m.tied_embeddings, "{}", c.name);
+        assert_eq!(s.total_params, c.main_elements, "{}", c.name);
+        assert_eq!(s.mtp_params, c.mtp_elements, "{}", c.name);
+        let emb_head = 2 * u64::from(m.vocab) * u64::from(m.hidden);
+        assert_eq!(
+            s.total_params + s.mtp_params + emb_head,
+            c.checkpoint_elements,
+            "{}",
+            c.name
+        );
+        assert_eq!(s.layers, c.dense_layers + c.moe_layers, "{}", c.name);
+        assert_eq!(s.kv_elements_per_token, c.kv_per_token, "{}", c.name);
+        assert_eq!(m.groups.len(), 3, "{}", c.name); // dense prefix, MoE, MTP
+        assert_eq!((m.groups[0].start, m.groups[0].end), (0, c.dense_layers));
+        assert_eq!(
+            (m.groups[1].start, m.groups[1].end),
+            (c.dense_layers, c.dense_layers + c.moe_layers)
+        );
+        assert_eq!(m.groups[2].role, LayerRole::Mtp);
+        assert_eq!(
+            (u64::from(c.moe_layers) + 1) * c.experts,
+            c.f32_router_bias_elements,
+            "{}",
+            c.name
+        );
+        // Non-embedding/head active parameters: Z.ai model cards report ~32B (GLM-4.5/4.7),
+        // ~12B (GLM-4.5-Air), and ~3B (GLM-4.7-Flash; exact non-embedding active is 3.26B).
+        let active_no_head = s.active_matmul_params - u64::from(m.vocab) * u64::from(m.hidden);
+        assert!(
+            ((active_no_head as f64) - c.expected_active_approx).abs() / c.expected_active_approx
+                < 0.10,
+            "{}: active_no_head {active_no_head} vs {}",
+            c.name,
+            c.expected_active_approx
+        );
+    }
+
+    // GLM-4.6 (zai-org/GLM-4.6 @ be72194883d968d7923a07e2f61681ea9a2826d1) uses the exact same
+    // architecture as GLM-4.7, but its MTP layer omits duplicate embed_tokens/shared_head.head:
+    // main = 352,797,829,024 (index total_size), main + mtp = 356,785,898,816 (HF safetensors).
+    let glm47 = spec("glm-4.7").summary();
+    assert_eq!(glm47.total_params, 352_797_829_024);
+    assert_eq!(glm47.total_params + glm47.mtp_params, 356_785_898_816);
+}
+
+/// GLM-4 options (`use_qk_norm`, `attention_bias` on QKV only without `o_proj` bias, zero MTP
+/// layers) and invalid config rejections (`top_k > experts`, MLA `attention_bias`).
+#[test]
+fn glm4_options_and_rejections() {
+    let base = |extra: &str| {
+        format!(
+            r#"{{"model_type": "glm4_moe", "hidden_size": 256, "vocab_size": 1000,
+            "num_hidden_layers": 4, "num_attention_heads": 8, "num_key_value_heads": 2,
+            "head_dim": 32, "intermediate_size": 512, "moe_intermediate_size": 128,
+            "n_routed_experts": 8, "n_shared_experts": 1, "num_experts_per_tok": 2,
+            "first_k_dense_replace": 1, "num_nextn_predict_layers": 1{extra}}}"#
+        )
+    };
+    let plain = ModelSpec::from_hf_config_str("p", &base(""))
+        .unwrap()
+        .summary();
+    let qk = ModelSpec::from_hf_config_str("q", &base(r#", "use_qk_norm": true"#))
+        .unwrap()
+        .summary();
+    // QK norm adds 2 * head_dim per decoder layer and per MTP layer.
+    assert_eq!(qk.total_params - plain.total_params, 4 * 2 * 32);
+    assert_eq!(qk.mtp_params - plain.mtp_params, 2 * 32);
+
+    // attention_bias adds Q/K/V biases only: (8 + 2*2) * 32 per layer, no o_proj bias.
+    let biased = ModelSpec::from_hf_config_str("b", &base(r#", "attention_bias": true"#))
+        .unwrap()
+        .summary();
+    assert_eq!(biased.total_params - plain.total_params, 4 * (8 + 4) * 32);
+    assert_eq!(biased.mtp_params - plain.mtp_params, (8 + 4) * 32);
+
+    let no_mtp = ModelSpec::from_hf_config_str(
+        "n",
+        &base("").replace(
+            r#""num_nextn_predict_layers": 1"#,
+            r#""num_nextn_predict_layers": 0"#,
+        ),
+    )
+    .unwrap()
+    .summary();
+    assert_eq!(no_mtp.mtp_params, 0);
+
+    // top_k > experts is refused.
+    let bad_k = base("").replace(
+        r#""num_experts_per_tok": 2"#,
+        r#""num_experts_per_tok": 16"#,
+    );
+    let err = ModelSpec::from_hf_config_str("bad_k", &bad_k)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("num_experts_per_tok"), "{err}");
+
+    // glm4_moe_lite refuses attention_bias: true (MLA biases are not modelled).
+    let bad_mla = r#"{"model_type": "glm4_moe_lite", "hidden_size": 256, "vocab_size": 1000,
+        "num_hidden_layers": 2, "num_attention_heads": 4, "intermediate_size": 512,
+        "moe_intermediate_size": 128, "n_routed_experts": 8, "n_shared_experts": 1,
+        "num_experts_per_tok": 2, "first_k_dense_replace": 1, "q_lora_rank": 64,
+        "kv_lora_rank": 64, "qk_nope_head_dim": 32, "qk_rope_head_dim": 16,
+        "v_head_dim": 32, "attention_bias": true}"#;
+    let err = ModelSpec::from_hf_config_str("bad_mla", bad_mla)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("attention_bias"), "{err}");
 }

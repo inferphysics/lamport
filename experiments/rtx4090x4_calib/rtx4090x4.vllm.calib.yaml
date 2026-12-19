@@ -1,0 +1,31 @@
+schema: calib-v1
+machine: rtx4090x4
+data_sha256: 2cb35417a2c9675263e094c0834ee38b4deb499f2bd5cc1bf52e142589727361
+environment: >-
+  lamport 0.4.0 @ 11899037c5c9; vllm 0.34.0; torch 2.14.0+cu130 cuda 13.0; NVIDIA
+  driver 595.112.07 (CUDA 13.2); 1x RTX 4090 (CUDA_VISIBLE_DEVICES=0) of rtx4090x4
+tier_read_bytes_per_s:
+  gddr:
+    value: 926585697104.6879
+    lo: 906522732416.4038
+    hi: 946648661792.9719
+    "n": 5
+  host:
+    value: 26842337581.31775
+    lo: 26837690727.581326
+    hi: 26846984435.054173
+    "n": 5
+efficiency: {}
+overhead_layer_s: null
+c0_s:
+  value: 0.00042580113233223844
+  lo: -0.0019053247650085234
+  hi: 0.0027569270296730003
+  "n": 4
+c1_s:
+  value: -0.00003803174612857815
+  lo: -0.00016515780479994888
+  hi: 0.0000890943125427926
+  "n": 4
+alpha_s: {}
+beta_bytes_per_s: {}

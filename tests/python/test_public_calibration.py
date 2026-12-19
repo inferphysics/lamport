@@ -360,9 +360,9 @@ def test_qwen3_2xh100_guide_commands(capsys: pytest.CaptureFixture[str], tmp_pat
     )
     assert rc == 0
     out = capsys.readouterr().out
-    assert "5% on held-out benchmark runs, 9% on a held-out model" in out
+    assert "4% on held-out benchmark runs, 9% on a held-out model" in out
     assert "split: tp=2 dp=1 pp=1 ep=False groups=1" in out
-    assert "16.689 ms/token" in out
+    assert "16.416 ms/token" in out
     assert "tp=1 dp=2 pp=1 ep=True groups=1: 1.039x" in out
     launch_path = tmp_path / "qwen3-2xh100.vllm.json"
     launch = serve.load(launch_path)
@@ -439,9 +439,9 @@ def test_sglang_corpus_and_calibrations() -> None:
         for p in mpts:
             assert pr.predict(p, sp.start) > 0
 
-    # Both B200 and MI300X have multi-model decode points whose corpus-only fits substantially
-    # reduce error over uncalibrated. Both are shipped (B200 since Qwen3-235B-A22B joined it).
-    for mach in ("b200x8-nvlink", "mi300x8-xgmi"):
+    # B200, H200 and MI300X have multi-model decode points whose corpus-only fits substantially
+    # reduce error over uncalibrated. All three are shipped.
+    for mach in ("b200x8-nvlink", "h200x8-nvlink", "mi300x8-xgmi"):
         tpot = [p for p in by_machine[mach] if p.metric == "tpot"]
         assert len({p.model for p in tpot}) >= 2
         f = public.fit_points(ROOT, mach, tpot, ("bw", "hop", "c0"))
@@ -451,7 +451,7 @@ def test_sglang_corpus_and_calibrations() -> None:
         fitted = float(np.median(np.abs(f.errors())))
         assert fitted < uncal
 
-    for mach in ("mi300x8-xgmi", "b200x8-nvlink"):
+    for mach in ("mi300x8-xgmi", "b200x8-nvlink", "h200x8-nvlink"):
         r = public.resolve("public:sglang", mach)
         assert r.path.name == f"{mach}.sglang.calib.yaml" and r.engine == "sglang"
         assert r.accuracy is not None
@@ -460,8 +460,8 @@ def test_sglang_corpus_and_calibrations() -> None:
         assert f"public calibration for {mach} (sglang):" in text
         assert "held-out benchmark runs" in text and "on a held-out model" in text
 
-    with pytest.raises(ValueError, match="no public calibration for h200x8-nvlink on sglang"):
-        public.resolve("public:sglang", "h200x8-nvlink")
+    with pytest.raises(ValueError, match="no public calibration for mi325x8-xgmi on sglang"):
+        public.resolve("public:sglang", "mi325x8-xgmi")
 
 
 def test_cli_plan_with_sglang_public_calibration(

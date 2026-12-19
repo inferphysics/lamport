@@ -1,0 +1,43 @@
+{
+  "approximations": [
+    "routed experts in Mxfp4: no engine flag; vllm reads them from the checkpoint's own quantization_config, so the checkpoint must store experts in Mxfp4"
+  ],
+  "args": [
+    "--tensor-parallel-size",
+    "2",
+    "--data-parallel-size",
+    "2",
+    "--enable-expert-parallel",
+    "--max-num-seqs",
+    "16",
+    "--dtype",
+    "bfloat16",
+    "--kv-cache-dtype",
+    "bfloat16"
+  ],
+  "devices_per_replica": 4,
+  "engine": "vllm",
+  "env": {},
+  "provenance": {
+    "bound": {
+      "gap": 1.0145114602811758,
+      "tpot_bound_s": 0.006779774495940906
+    },
+    "calibration": "uncalibrated",
+    "config_sha256": "3a2a26ded679375b7928ddeca59764df7cea83220c1961035f6d6e232659e9ce",
+    "lamport_version": "0.4.0",
+    "machine": "rtx4090x4",
+    "machine_sha256": "2bd3843ebb04b7dfbf4213e7306a34d6ed294fb71320f0680bc000fdf74070fd",
+    "model": "gpt-oss-20b",
+    "split_space": "tp x dp x pp over 4 devices, EP allowed for MoE, G in [1], mode engine, even stages, rebalanced",
+    "workload": {
+      "concurrency": 32,
+      "mean_context": 4096.0
+    }
+  },
+  "realisable": true,
+  "replicas": 1,
+  "schema": "engine-launch-v1",
+  "unrealised": [],
+  "verified_against": "vLLM v0.34.0 (62d4bc3c)"
+}

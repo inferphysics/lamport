@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Pre-flight for a Lamport Challenge 1 submission, mirroring the real scorer.
+
+Reads the file `lamport bench ab -o` produced and reproduces every gate in
+`experiments/hackathon/score.py :: bench()` (read from main 2026-12-16), then prints the
+leaderboard row. Exit 0 = the scorer will score it; exit 1 = it would print NOT SCORED.
+
+Usage:  python check_ab.py ab.json
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+
+def fail(msg: str) -> int:
+    print(f"NOT SCORED: {msg}", file=sys.stderr)
+    return 1
+
+
+def check(path: Path) -> int:
+    doc = json.loads(path.read_text(encoding="utf-8"))
+
+    cmp_ = doc.get("comparison")
+    if not cmp_ or cmp_.get("schema") != "bench-compare-v1" or "baseline" not in doc:
+        return fail("not a `lamport bench ab -o` result (needs baseline, plan, comparison)")
+    if cmp_.get("warnings"):
+        return fail("the run has warnings: " + "; ".join(cmp_["warnings"]))
+
+    # Belt and braces: report the two counts the warnings are built from.
+    for label in ("baseline", "plan"):
+        s = doc.get(label, {}).get("summary", {})
+        errors = s.get("errors", "?")
+        short = s.get("ended_short", "?")
+        n = s.get("requests", "?")
+        flag = "" if (errors == 0 and short == 0) else "   <-- must be 0!"
+        print(f"{label:8s}: {n} requests, {errors} failed, {short} ended short{flag}")
+
+    m = cmp_.get("metrics", {})
+    tput = m.get("output_tok_s", {})
+    if "ratio" not in tput:
+        return fail("not enough data for output tokens/s (verdict: %s)" % tput.get("verdict"))
+
+    lo, hi = tput["ci95"]
+    print(f"output tokens/s, plan / default: {tput['ratio']:.3f} "
+          f"(95% CI {lo:.3f}-{hi:.3f}), {tput['verdict']}")
+    for k in ("tpot_mean_s", "ttft_p50_s"):
+        if "ratio" in m.get(k, {}):
+            print(f"{k}, plan / default: {m[k]['ratio']:.3f} ({m[k]['verdict']})")
+    print("Every honest result counts, including no difference or a loss.")
+
+    plan = doc.get("plan", {})
+    model, conc = plan.get("model", "?"), plan.get("concurrency", "?")
+    print("\nleaderboard row (paste into your PR):")
+    print(f"| 1 measured A/B | @Miniswarm | {tput['ratio']:.3f}x [{lo:.2f}, {hi:.2f}] | "
+          f"{model}, concurrency {conc}, <GPU> | <PR link> |")
+    print("\nOK: will be scored.")
+    return 0
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit("usage: check_ab.py ab.json")
+    sys.exit(check(Path(sys.argv[1])))

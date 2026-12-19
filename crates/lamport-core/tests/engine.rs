@@ -8,7 +8,9 @@ use lamport_core::cost::{Calib, CostModel, Inventory, Plan, State};
 use lamport_core::engine::{Engine, EngineLaunch, LaunchOptions};
 use lamport_core::machine::{Machine, NumFormat};
 use lamport_core::model::ModelSpec;
+use lamport_core::model::facts::CheckpointFacts;
 use lamport_core::plan::{PlanIr, Provenance, Workload};
+use lamport_core::profile::EngineTarget;
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -18,7 +20,24 @@ fn fr(p: &[(&str, f64)]) -> BTreeMap<String, f64> {
     p.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect()
 }
 
+thread_local! {
+    /// The model the test last loaded: launch helpers build its engine target.
+    static MODEL: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+fn target(engine: Engine) -> EngineTarget {
+    let model = MODEL.with(|m| m.borrow().clone());
+    let path = root().join("models").join(model).join("config.json");
+    let spec = ModelSpec::from_hf_config_path(&path).unwrap();
+    EngineTarget::new(
+        engine,
+        &spec,
+        CheckpointFacts::from_hf_config_path(&path).unwrap(),
+    )
+}
+
 fn load(model: &str, machine: &str) -> (Inventory, Machine) {
+    MODEL.with(|m| model.clone_into(&mut m.borrow_mut()));
     let spec =
         ModelSpec::from_hf_config_path(root().join("models").join(model).join("config.json"))
             .unwrap();
@@ -57,7 +76,7 @@ fn launch(cm: &CostModel<'_>, plan: &Plan, b: u32, engine: Engine) -> EngineLaun
         max_model_len: Some(8192),
         ..LaunchOptions::default()
     };
-    EngineLaunch::build(cm, plan, &ir, engine, &opts).unwrap()
+    EngineLaunch::build(cm, plan, &ir, &target(engine), &opts).unwrap()
 }
 
 fn flag<'a>(l: &'a EngineLaunch, name: &str) -> Option<&'a str> {
@@ -280,7 +299,7 @@ fn launch_opts(
     };
     let step = cm.step(plan, &state, false).unwrap();
     let ir = PlanIr::build(cm, plan, &step, provenance(16)).unwrap();
-    EngineLaunch::build(cm, plan, &ir, engine, opts).unwrap()
+    EngineLaunch::build(cm, plan, &ir, &target(engine), opts).unwrap()
 }
 
 /// Prefill/decode pools: each engine's role flags as read from source at the verified releases,

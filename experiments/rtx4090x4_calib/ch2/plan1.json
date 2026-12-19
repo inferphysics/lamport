@@ -1,0 +1,128 @@
+{
+  "analysis": {
+    "breakdown": {
+      "bottlenecks": {
+        "read:gddr": 24
+      },
+      "cold_expert_s": 0.0,
+      "compute_bound_s": 0.0,
+      "critical_stage": 0,
+      "head_s": 0.0011490742857142855,
+      "host_s": 0.00066,
+      "memory_bound_s": 0.014513702493241574,
+      "overhead_s": 0.00012000000000000031,
+      "sync_s": 0.0
+    },
+    "kv_room": {
+      "kv_room_bytes": 7848486912.0,
+      "limit_bytes": 21600000000.0,
+      "lora_bytes": 0.0,
+      "stage": 0,
+      "tier": "gddr",
+      "weights_bytes": 13751513088.0
+    },
+    "streaming": [
+      {
+        "overlap_bytes": 382550766.67835724,
+        "path": "pcie",
+        "serial_bytes": 0.0
+      }
+    ],
+    "streaming_at_tpot_s": 0.016442776778955864,
+    "ttft_prompt_tokens": 4096,
+    "ttft_unloaded_s": 0.2603366712705638
+  },
+  "embedding": {
+    "gddr": 1.0
+  },
+  "formats": {
+    "activations": "bf16",
+    "compute": null,
+    "experts": "mxfp4",
+    "kv": "bf16",
+    "weights": "bf16"
+  },
+  "lm_head": {
+    "gddr": 1.0
+  },
+  "placement": [
+    {
+      "classes": {
+        "attn_out": {
+          "gddr": 1.0
+        },
+        "attn_qkv": {
+          "gddr": 1.0
+        },
+        "expert": {
+          "gddr": 1.0
+        },
+        "kv": {
+          "gddr": 1.0
+        },
+        "norm": {
+          "gddr": 1.0
+        },
+        "router": {
+          "gddr": 1.0
+        }
+      },
+      "layers": {
+        "end": 24,
+        "start": 0
+      }
+    }
+  ],
+  "prediction": {
+    "cycle_s": 0.016442776778955864,
+    "feasible": true,
+    "stage_times_s": [
+      0.015782776778955863
+    ],
+    "throughput_tok_s": 1946.1433084073064,
+    "tpot_s": 0.016442776778955864
+  },
+  "provenance": {
+    "bound": {
+      "gap": 1.021826604417202,
+      "tpot_bound_s": 0.01609155282107182
+    },
+    "calibration": "uncalibrated",
+    "config_sha256": "3a2a26ded679375b7928ddeca59764df7cea83220c1961035f6d6e232659e9ce",
+    "lamport_version": "0.4.0",
+    "machine": "rtx4090x4",
+    "machine_sha256": "2bd3843ebb04b7dfbf4213e7306a34d6ed294fb71320f0680bc000fdf74070fd",
+    "model": "gpt-oss-20b",
+    "split_space": "tp x dp x pp over 1 devices, EP allowed for MoE, G in [1], mode engine, even stages, rebalanced",
+    "workload": {
+      "concurrency": 32,
+      "mean_context": 4096.0
+    }
+  },
+  "realisable": {
+    "hal_l1": "exact",
+    "lower_to": "advisory",
+    "sglang": "layer",
+    "vllm": "layer"
+  },
+  "schema": "plan-v1",
+  "split": {
+    "dp": 1,
+    "expert_parallel": false,
+    "groups_in_flight": 1,
+    "pp": 1,
+    "stages": [
+      {
+        "devices": {
+          "end": 1,
+          "start": 0
+        },
+        "layers": {
+          "end": 24,
+          "start": 0
+        }
+      }
+    ],
+    "tp": 1
+  }
+}

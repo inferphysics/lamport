@@ -63,3 +63,8 @@ capabilities:
 vendor_rules:
   - {rule: "KV cache always in HBM", source: "arXiv 2405.07518v2"}
   - {rule: "weights of the active model in HBM, other models in DDR (composition of experts)", source: "arXiv 2405.07518v2"}
+power:
+  device_idle_w: 153.75
+  device_max_w: 1025
+  host_w: 0
+  source: {ref: "SambaRack SN40-16 datasheet (051426-2): inference 10 kW typical, 16.4 kW max for the rack of 16 RDUs with its host CPUs and data switch (the separate core services rack, 7 kW max, is not included); device_max_w = 16.4 kW / 16, host included; device idle not published; assumed 15% of device_max_w", confidence: assumed}

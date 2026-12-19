@@ -95,6 +95,22 @@ class Plan:
     redundant_experts: int = 0
     lora: Mapping[str, int] | None = None  # {"adapters": slots, "rank": max rank}
 
+    expert_alignment: int | None = None  # physical matrix granularity per routed-expert shard
+    software_dequant: float | None = None  # non-native narrow-weight GEMM rate in (0, 1]
+
+    def __post_init__(self) -> None:
+        a = self.expert_alignment
+        if a is not None and (type(a) is not int or not 1 <= a <= 65535):
+            raise ValueError("expert_alignment must be an integer in [1, 65535]")
+        sd = self.software_dequant
+        if sd is not None and (
+            isinstance(sd, bool)
+            or not isinstance(sd, (int, float))
+            or not math.isfinite(sd)
+            or not (0.0 < float(sd) <= 1.0)
+        ):
+            raise ValueError("software_dequant must be a finite number in (0, 1]")
+
     @property
     def devices(self) -> int:
         return self.tp * self.dp * self.pp
@@ -110,6 +126,12 @@ class Plan:
             "stage_layers": None if self.stage_layers is None else list(self.stage_layers),
             "weight_format": self.weight_format, "kv_format": self.kv_format,
             **({"expert_format": self.expert_format} if self.expert_format else {}),
+            **({"expert_alignment": self.expert_alignment} if self.expert_alignment else {}),
+            **(
+                {"software_dequant": float(self.software_dequant)}
+                if self.software_dequant is not None
+                else {}
+            ),
             **({"state_format": self.state_format} if self.state_format else {}),
             "act_format": self.act_format, "compute_format": self.compute_format,
             "placement": {k: dict(v) for k, v in self.placement.items()},
@@ -184,6 +206,16 @@ _UNSCALED_FORMAT = {
     "mxint8": "int8",
     "mxint4": "int4",
 }
+
+
+# Relative margin within which two read limits are the same limit (step.rs ``TIE_REL``): rounding
+# in how the times are summed mustn't decide which one is named.
+_TIE_REL = 1e-12
+
+
+def _outranks(t: float, best: float) -> bool:
+    """Whether a limit of ``t`` s replaces ``best`` as the bottleneck (ties keep the first)."""
+    return t > best * (1.0 + _TIE_REL)
 
 
 def _unscaled(fmt: str) -> str:
@@ -556,6 +588,19 @@ class CostModel:
                     reads[tier] = reads.get(tier, 0.0) + lora * f
         return reads
 
+    def _expert_elements(self, layer: Layer, plan: Plan) -> int:
+        """Full expert including any local matrix padding and the original biases."""
+        moe = layer.moe
+        assert moe is not None
+        a = plan.expert_alignment
+        if a is None:
+            return moe.params_per_expert
+        h, i = self.model.hidden, moe.intermediate
+        block = a if plan.expert_parallel else a * max(1, plan.tp)
+        hp = (h + a - 1) // a * a
+        ip = (i + block - 1) // block * block
+        return moe.params_per_expert + 3 * (hp * ip - h * i)
+
     def _expert_reads(
         self, layer: Layer, plan: Plan, state: State, t_ep: float, reads: dict[str, float]
     ) -> tuple[float, bool]:
@@ -569,7 +614,9 @@ class CostModel:
         mv = self.mv
         p = self._popularity(layer, state)
         ep = self._ep_size(plan)
-        per_expert = moe.params_per_expert * fmt_bytes(plan.expert_format or plan.weight_format)
+        per_expert = self._expert_elements(layer, plan) * fmt_bytes(
+            plan.expert_format or plan.weight_format
+        )
         if ep == 1:
             per_expert /= plan.tp
         ptouch = touched_probability(p, t_ep, self.calib.rho)
@@ -616,16 +663,18 @@ class CostModel:
         node_bytes: dict[str, float] = {}
         for path, secs in path_time.items():
             lat = float(mv.paths[path].get("latency_ns", 0.0)) * 1e-9
-            if secs + lat > best:
-                best, label = secs + lat, f"read:{path}"
+            if _outranks(secs + lat, best):
+                label = f"read:{path}"
+            best = max(best, secs + lat)
             for node in mv.paths[path].get("via", []):
                 node_bytes[node] = node_bytes.get(node, 0.0) + path_bytes[path]
         for node, nbytes in node_bytes.items():
             secs = (
                 nbytes * mv.node_sharers(node, plan.devices) / float(mv.nodes[node]["bytes_per_s"])
             )
-            if secs > best:
-                best, label = secs, f"node:{node}"
+            if _outranks(secs, best):
+                label = f"node:{node}"
+            best = max(best, secs)
         return best, label
 
     def _compute_format(self, plan: Plan) -> str:
@@ -637,11 +686,51 @@ class CostModel:
         base = _unscaled(plan.weight_format)
         return base if base in peaks else "bf16"
 
+    def _weight_peak(
+        self, fmt: str, cap: float | None = None, software_dequant: float | None = None
+    ) -> float:
+        peaks = self.mv.compute["peak_flops_per_s"]
+        if fmt in peaks or _unscaled(fmt) in peaks:
+            p = self.mv.peak(fmt)
+            return min(p, cap) if cap is not None else p
+        if "bf16" in peaks:
+            fallback_fmt, p = "bf16", float(peaks["bf16"])
+        else:
+            fallback_fmt, raw = min(peaks.items(), key=lambda kv: float(kv[1]))
+            p = float(raw)
+        if cap is not None:
+            p = min(p, cap)
+        if software_dequant is not None and fmt_bytes(fmt) < fmt_bytes(fallback_fmt):
+            p *= float(software_dequant)
+        return p
+
+    def _dense_peak(self, plan: Plan) -> float:
+        if plan.compute_format:
+            return self.mv.peak(plan.compute_format)
+        return self._weight_peak(plan.weight_format, None, plan.software_dequant)
+
     def _compute_time(self, layer: Layer, plan: Plan, state: State, load: RankLoad) -> float:
         """§3: active-parameter GEMMs plus attention, per kind and efficiency."""
         ctx, t_dev, t_ep = load
         mv = self.mv
-        peak = mv.peak(self._compute_format(plan))
+        peaks = mv.compute["peak_flops_per_s"]
+        peak = self._dense_peak(plan)
+        act_base = _unscaled(plan.act_format)
+        if plan.act_format in peaks:
+            act_peak = float(peaks[plan.act_format])
+        elif act_base in peaks:
+            act_peak = float(peaks[act_base])
+        else:
+            act_peak = peak
+        if plan.compute_format:
+            expert_peak = peak
+        else:
+            ef = plan.expert_format or plan.weight_format
+            if ef == plan.weight_format:
+                expert_peak = peak
+            else:
+                cap = act_peak if fmt_bytes(ef) < fmt_bytes(plan.act_format) else None
+                expert_peak = self._weight_peak(ef, cap, plan.software_dequant)
         eff = mv.compute["efficiency"]
         mm_params = sum(
             t.params * shard_factor(t, layer, plan.tp)
@@ -656,9 +745,11 @@ class CostModel:
                 busiest = max(
                     sum(p[e] * s for e, s in g) for g in self._expert_devices(layer, plan, p)
                 )
-                expert_flops = 2.0 * t_ep * busiest * moe.params_per_expert
+                expert_flops = 2.0 * t_ep * busiest * self._expert_elements(layer, plan)
             else:
-                expert_flops = 2.0 * t_dev * moe.top_k * moe.params_per_expert / plan.tp
+                expert_flops = (
+                    2.0 * t_dev * moe.top_k * self._expert_elements(layer, plan) / plan.tp
+                )
         n_decode = len(ctx) * (1 + state.spec_k)
         prefill = state.prefill_tokens if t_dev > n_decode else 0
         attn = (
@@ -671,19 +762,18 @@ class CostModel:
             attn += (n * c0 + n * n / 2.0) * layer.index_flops
         attn += (n_decode + prefill) * layer.state_flops
         attn /= plan.tp
-        gemm = 2.0 * t_dev * (mm_params + self.lora_elements(layer, plan)) + expert_flops
+        dense_gemm = 2.0 * t_dev * (mm_params + self.lora_elements(layer, plan))
         dec = n_decode / max(t_dev, 1.0)
-        peaks = mv.compute["peak_flops_per_s"]
-        act_base = _unscaled(plan.act_format)
-        if plan.act_format in peaks:
-            attn_peak = min(float(peaks[plan.act_format]), peak)
-        elif act_base in peaks:
-            attn_peak = min(float(peaks[act_base]), peak)
-        else:
-            attn_peak = peak
+        attn_peak = min(act_peak, peak)
+
+        def gemm_time(flops: float, p: float) -> float:
+            return float(
+                flops * dec / (p * eff["decode"]) + flops * (1 - dec) / (p * eff["prefill"])
+            )
+
         return float(
-            gemm * dec / (peak * eff["decode"])
-            + gemm * (1 - dec) / (peak * eff["prefill"])
+            gemm_time(dense_gemm, peak)
+            + gemm_time(expert_flops, expert_peak)
             + attn / (attn_peak * eff["attention"])
         )
 
@@ -698,7 +788,10 @@ class CostModel:
         total = 0.0
         if plan.tp > 1:
             alpha, beta = mv.level_for(plan.tp)
-            total += (1 if ep_moe else 2) * _allreduce(t_dev * h * ab, plan.tp, alpha, beta)
+            # One all-reduce after the mixer and one after a TP-sharded FFN (none with expert
+            # parallelism); a single-mixer hybrid layer (Nemotron-H) has only its own.
+            n = int(_has_attention(layer)) + int(_has_ffn(layer) and not ep_moe)
+            total += n * _allreduce(t_dev * h * ab, plan.tp, alpha, beta)
         if ep_moe:
             ep = self._ep_size(plan)
             alpha, beta = mv.level_for(ep)
@@ -748,7 +841,9 @@ class CostModel:
             assert layer.moe is not None
             ep = self._ep_size(plan)
             eb = fmt_bytes(plan.expert_format or plan.weight_format)
-            per_expert = t.params * eb * (1.0 if ep > 1 else 1.0 / plan.tp)
+            per_expert = (
+                self._expert_elements(layer, plan) * eb * (1.0 if ep > 1 else 1.0 / plan.tp)
+            )
             tiers = self._expert_tier_list(plan, layer.moe.experts)
             if tiers is None:
                 slots = self._expert_slots(layer, plan)
@@ -837,7 +932,7 @@ class CostModel:
             t_read += b * f / mv.tier_bw(tier)
         tokens, _ = self._tokens(state, plan)
         flops = 2.0 * max(tokens) * self.model.vocab * self.model.hidden / plan.tp
-        peak = mv.peak(self._compute_format(plan))
+        peak = self._dense_peak(plan)
         return max(t_read, flops / (peak * float(mv.compute["efficiency"]["decode"])))
 
     def bucket(self, state: State) -> tuple[int, int] | None:
@@ -995,6 +1090,22 @@ def _freeze(placement: Mapping[str, Mapping[str, float]] | None) -> object:
     if placement is None:
         return None
     return tuple(sorted((c, tuple(sorted(f.items()))) for c, f in placement.items()))
+
+
+def _has_attention(layer: Layer) -> bool:
+    """The layer has a token mixer: KV, recurrent state or attention projections."""
+    return (
+        layer.kv_elements_per_token > 0
+        or layer.ssm_state > 0
+        or any(t.cls in ("attn_qkv", "attn_out") for t in layer.tensors)
+    )
+
+
+def _has_ffn(layer: Layer) -> bool:
+    """The layer has feed-forward work: a dense MLP or experts."""
+    return layer.moe is not None or any(
+        t.cls in ("mlp", "expert", "shared_expert") for t in layer.tensors
+    )
 
 
 def _allreduce(nbytes: float, n: int, alpha: float, beta: float) -> float:

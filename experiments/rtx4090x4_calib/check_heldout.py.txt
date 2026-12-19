@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Strict pre-flight for a Lamport Challenge 2 `heldout.yaml`.
+
+Mirrors the two authorities so a paid GPU run is not lost to a schema error:
+  * `python/lamport/public.py :: load_corpus`  (allowed keys, units, evidence, types)
+  * `experiments/hackathon/score.py :: calibration`  (what actually gets scored)
+
+Usage:
+    python check_heldout.py heldout.yaml <machine-name>
+
+Exit 0 => the file will be scored and meets the >=5 points / >=3 configs minimum.
+Non-zero => the first problem found, printed to stderr.
+Needs only PyYAML. No lamport import, so it runs anywhere.
+"""
+from __future__ import annotations
+
+import math
+import sys
+
+import yaml
+
+POINT_KEYS = {
+    "id", "source", "engine", "engine_version", "model", "machine", "tp", "pp", "dp",
+    "expert_parallel", "weight_format", "kv_format", "expert_format", "metric", "statistic",
+    "value", "unit", "concurrency", "isl", "osl", "single_batch", "notes",
+}
+METRICS = ("itl", "tpot", "throughput", "e2e", "ttft")
+UNITS = {"ms": 1e-3, "s": 1.0, "tok/s": 1.0}
+DECODE = ("tpot", "itl", "e2e")          # score.py keeps only these
+REQUIRED = ("id", "source", "engine", "model", "machine", "tp",
+            "metric", "value", "unit", "concurrency", "isl", "osl")
+
+
+def fail(msg: str) -> None:
+    print(f"FAIL: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def main(path: str, name: str) -> None:
+    raw = yaml.safe_load(open(path, encoding="utf-8"))
+    if not isinstance(raw, dict) or not isinstance(raw.get("points"), list):
+        fail(f"{path}: expected a mapping with a 'points' list")
+
+    seen: set[str] = set()
+    kept: list[tuple[str, int, int]] = []
+    ignored = 0
+    for i, d in enumerate(raw["points"]):
+        where = f"{path}: points[{i}]"
+        if not isinstance(d, dict):
+            fail(f"{where}: not a mapping")
+        extra = set(d) - POINT_KEYS
+        if extra:
+            fail(f"{where}: unknown keys {sorted(extra)} (load_corpus refuses these)")
+        for k in REQUIRED:
+            if k not in d:
+                fail(f"{where}: missing {k!r}")
+        pid = str(d["id"])
+        if pid in seen:
+            fail(f"{where}: duplicate id {pid!r}")
+        seen.add(pid)
+        metric = str(d["metric"])
+        if metric not in METRICS:
+            fail(f"{where}: metric {metric!r} not in {METRICS}")
+        unit = str(d["unit"])
+        if unit not in UNITS or (metric == "throughput") != (unit == "tok/s"):
+            fail(f"{where}: unit {unit!r} does not fit metric {metric!r}")
+        stat = str(d.get("statistic", "mean"))
+        if stat not in ("mean", "median"):
+            fail(f"{where}: statistic must be mean or median")
+        try:
+            value = float(d["value"]) * UNITS[unit]
+        except (TypeError, ValueError):
+            fail(f"{where}: value is not a number")
+        if not value > 0 or not math.isfinite(value):
+            fail(f"{where}: value must be positive and finite (got {d['value']!r})")
+        s = d["source"]
+        if not isinstance(s, dict):
+            fail(f"{where}: source must be a mapping")
+        for k in ("url", "kind", "evidence"):
+            if k not in s:
+                fail(f"{where}: source missing {k!r}")
+        if str(s["evidence"]) not in ("raw-file", "page"):
+            fail(f"{where}: evidence {s['evidence']!r} must be 'raw-file' or 'page' "
+                 "(snippets are not fitted)")
+        m = str(d["machine"])
+        if m != name:
+            # not fatal to load, but score.py drops it -> it will not count
+            print(f"note: {where}: machine {m!r} != {name!r} -> this point is DROPPED")
+            continue
+        if metric not in DECODE:
+            ignored += 1
+            print(f"note: {where}: metric {metric!r} is ignored by score.py (not tpot/itl/e2e)")
+            continue
+        try:
+            tp = int(d["tp"])
+            c = int(d["concurrency"])
+        except (TypeError, ValueError):
+            fail(f"{where}: tp/concurrency must be ints")
+        kept.append((str(d["model"]), tp, c))
+
+    configs = {(mo, tp, c) for (mo, tp, c) in kept}
+    print(f"{path}: {len(kept)} scored points, {len(configs)} distinct (model,tp,concurrency) "
+          f"configs; {ignored} ignored (wrong metric)")
+    if len(kept) < 5:
+        fail(f"need >=5 scored held-out decode points, have {len(kept)}")
+    if len(configs) < 3:
+        fail(f"need >=3 distinct (model,tp,concurrency) configs, have {len(configs)}")
+    print(f"OK: heldout.yaml passes the score.py calibration() minimum for machine {name!r}")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        print(__doc__, file=sys.stderr)
+        sys.exit(2)
+    main(sys.argv[1], sys.argv[2])

@@ -19,6 +19,9 @@ calibration fitted to the machine's other runs) and with the uncalibrated model:
    counts as a violation; predicting that no TP meets it (a feasible one existed) counts as
    declined. Baselines: always TP=8, and the smallest TP that holds the model.
 
+Only the corpus's mean-TPOT rows are used; its TTFT and throughput rows for the same runs are
+left out, so each group holds one row per TP.
+
 Writes ``results/public_calibration/ranking.json`` and prints a summary.
 """
 
@@ -195,7 +198,7 @@ def smallest_tp(rows: list[Row], target: float) -> Row | None:
 
 
 def main() -> int:
-    pts = [p for p in public.load_corpus(CORPUS) if p.engine in ENGINES]
+    pts = [p for p in public.load_corpus(CORPUS) if p.engine in ENGINES and p.metric == "tpot"]
     rows = held_out_rows(pts)
     gs = groups(rows)
     pairs = _pairs(gs)

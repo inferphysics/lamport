@@ -1,0 +1,56 @@
+# Four RTX 4090 over PCIe Gen4 in one host (headroom M5). No P2P on GeForce Ada: GPU-to-GPU
+# traffic goes through host memory.
+schema: machine-v1
+name: rtx4090x4
+description: "4x RTX 4090 24GB over PCIe Gen4, shared host DRAM"
+cost_kind: layerwise
+device_count: 4
+device:
+  paths:
+    - id: gddr
+      read_bytes_per_s: 1008GB/s
+      latency_ns: 600
+      source: {ref: "NVIDIA Ada architecture whitepaper v2.1 Table 1; latency assumed", confidence: vendor_doc}
+    - id: pcie
+      read_bytes_per_s: 25GB/s
+      write_bytes_per_s: 25GB/s
+      duplex: full
+      latency_ns: 1500
+      via: [host_dram]
+      source: {ref: "Gen4 x16 is 32 GB/s theoretical; ~23.5-26 GB/s measured on other Gen4 GPUs (NVIDIA forums)", confidence: assumed}
+  tiers:
+    - name: gddr
+      kind: gddr
+      path: gddr
+      capacity_bytes: 24GB
+      kv_page_tokens: 16
+      kv_formats: [bf16, fp8]
+      uses: [weights, kv, scratch]
+      source: {ref: "NVIDIA Ada architecture whitepaper v2.1 Table 1", confidence: vendor_doc}
+    - name: host
+      kind: host
+      path: pcie
+      capacity_bytes: 256GB
+      kv_formats: [bf16, fp8]
+      uses: [weights, kv]
+      source: {ref: "Host DRAM size assumed", confidence: assumed}
+  compute:
+    peak_flops_per_s: {bf16: 165.2e12, fp16: 165.2e12}
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+    source: {ref: "Ada whitepaper v2.1 App. A, dense tensor with FP32 accumulate. FP8 omitted until checked against the PDF", confidence: vendor_doc}
+topology:
+  - level: node
+    devices: 4
+    bytes_per_s: 12GB/s
+    hop_ns: 10000
+    source: {ref: "No P2P: ~12 GB/s via host copies in a p2pBandwidthLatencyTest (NVIDIA forum); latency assumed", confidence: assumed}
+shared_nodes:
+  - id: host_dram
+    bytes_per_s: 307.2GB/s
+    devices: all
+    source: {ref: "One socket, 8 channels DDR5-4800, theoretical", confidence: vendor_doc}
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+vendor_rules:
+  - {rule: "vLLM tensor parallel = all GPUs, KV in GPU memory (common practice)", source: "vLLM documentation and common deployments"}

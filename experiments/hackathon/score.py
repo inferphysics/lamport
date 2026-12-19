@@ -13,6 +13,11 @@ Challenges:
 
 Challenges 6 (models), 7 (corpus) and 9 (planner speed) are scored by their own checks: the
 model tests, `evaluate.py`, and `cargo bench`; see HACKATHON.md.
+
+For challenges 3, 4 and 7, refresh `inferencemax.yaml` with
+`python experiments/public_calibration/fetch_inferencemax.py` before running
+`evaluate.py` or `serving.py`. The 2026-12-17 file has 3,462 points and SHA-256
+`1f3d4d43879534380871865a126bd4a5796326b1efc58608d743bbbfcab3a2ed`.
 """
 
 from __future__ import annotations

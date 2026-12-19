@@ -1,0 +1,140 @@
+=== WAITING for CH1_DONE 2026-12-19T00:40:14Z
+=== START 2026-12-19T00:53:54Z
+0, 1 MiB
+1, 1 MiB
+2, 1 MiB
+3, 1 MiB
+=== transfer probes (idle card, before model load)
+=== rc=0 transfers
+bandwidth:
+  - {tier: gddr, bytes: 134217728, seconds: 0.000148640007}
+  - {tier: gddr, bytes: 201326592, seconds: 0.000219136000}
+  - {tier: gddr, bytes: 268435456, seconds: 0.000288767993}
+  - {tier: gddr, bytes: 402653184, seconds: 0.000429055989}
+  - {tier: gddr, bytes: 536870912, seconds: 0.000569216013}
+  - {tier: host, bytes: 134217728, seconds: 0.005001376152}
+  - {tier: host, bytes: 201326592, seconds: 0.007500383854}
+  - {tier: host, bytes: 268435456, seconds: 0.010000288010}
+  - {tier: host, bytes: 402653184, seconds: 0.014999199867}
+  - {tier: host, bytes: 536870912, seconds: 0.019998464584}
+
+=== 2026-12-19T00:54:00Z $ lamport plan --model models/gpt-oss-20b --machine machines/rtx4090x4.yaml --devices 1 --concurrency 32 --context 4096 --engine vllm --experts mxfp4 -o /root/run/ch2/plan1.json
+split: tp=1 dp=1 pp=1 ep=False groups=1
+predicted: 16.443 ms/token, 1946 tok/s, 1.02x its split's lower bound (uncalibrated model)
+stage 0 time: memory 88%, overhead 1%, head 7%, host 4%; layers limited by read:gddr 24
+unloaded TTFT (4096-token prompt): 0.260 s
+memory per device (gddr, stage 0): weights 12.81, room for KV 7.31 of 20.12 GiB
+streaming from pcie at 16.44 ms/token: 382.6 MB/step overlapped, 0.0 MB/step serial
+search: 1 splits, 1 placed, 0 pruned
+wrote /root/run/ch2/plan1.json
+vllm (realisable; verified against vLLM v0.34.0 (62d4bc3c)), 1 x 1 devices:
+  vllm serve models/gpt-oss-20b --tensor-parallel-size 1 --max-num-seqs 32 --dtype bfloat16 --kv-cache-dtype bfloat16
+  ~ routed experts in Mxfp4: no engine flag; vllm reads them from the checkpoint's own quantization_config, so the checkpoint must store experts in Mxfp4
+wrote /root/run/ch2/plan1.vllm.json
+=== rc=0 2026-12-19T00:54:00Z
+
+=== 2026-12-19T00:54:00Z $ lamport serve plan1.vllm.json --model openai/gpt-oss-20b --dry-run
+  ~ routed experts in Mxfp4: no engine flag; vllm reads them from the checkpoint's own quantization_config, so the checkpoint must store experts in Mxfp4
+vllm serve openai/gpt-oss-20b --tensor-parallel-size 1 --max-num-seqs 32 --dtype bfloat16 --kv-cache-dtype bfloat16 --port 8000
+=== rc=0 2026-12-19T00:54:01Z
+=== engine healthy 2026-12-19T00:54:46Z
+{"object":"list","data":[{"id":"openai/gpt-oss-20b","object":"model","created":1797641686,"owned_by":"vllm","root":"openai/gpt-oss-20b","parent":null,"max_model_len":131072,"permission":[{"id":"modelperm-87c11002a087a23a","object":"model_permission","created":1797641686,"allow_create_engine":false,"allow_sampling":true,"allow_logprobs":true,"allow_search_indices":false,"allow_view":true,"allow_fine_tuning":false,"organization":"*","group":null,"is_blocking":false}]}]}
+
+=== 2026-12-19T00:54:46Z $ python steps_collect.py openai/gpt-oss-20b steps-raw.json
+B=1 trial=0 errors=0 dur=1.80s final_tokens=['256']
+B=1 trial=1 errors=0 dur=1.34s final_tokens=['256']
+B=1 trial=2 errors=0 dur=1.34s final_tokens=['256']
+B=1 trial=3 errors=0 dur=1.34s final_tokens=['256']
+B=8 trial=0 errors=0 dur=2.78s final_tokens=['256']
+B=8 trial=1 errors=0 dur=2.81s final_tokens=['256']
+B=8 trial=2 errors=0 dur=2.78s final_tokens=['256']
+B=8 trial=3 errors=0 dur=2.72s final_tokens=['256']
+B=16 trial=0 errors=0 dur=3.50s final_tokens=['256']
+B=16 trial=1 errors=0 dur=3.55s final_tokens=['256']
+B=16 trial=2 errors=0 dur=3.38s final_tokens=['256']
+B=16 trial=3 errors=0 dur=3.53s final_tokens=['256']
+B=32 trial=0 errors=0 dur=4.31s final_tokens=['256']
+B=32 trial=1 errors=0 dur=4.36s final_tokens=['256']
+B=32 trial=2 errors=0 dur=4.33s final_tokens=['256']
+B=32 trial=3 errors=0 dur=4.48s final_tokens=['256']
+=== rc=0 2026-12-19T00:55:35Z
+
+=== 2026-12-19T00:55:35Z $ lamport bench run --url http://127.0.0.1:8000 --model openai/gpt-oss-20b --concurrency 2 --prompt-tokens 512 --output-tokens 256 --requests 16 --seed 1002 -o heldout-c2.json
+16 requests (0 failed) in 14.1 s: 290 output tok/s, mean TPOT 6.7 ms, median TTFT 58 ms
+wrote heldout-c2.json
+=== rc=0 2026-12-19T00:55:51Z
+
+=== 2026-12-19T00:55:51Z $ python /root/run/check_run_json.py heldout-c2.json 2 1002
+heldout-c2.json: OK  C=2 seed=1002 warmup=2 counted=16 errors=0 isl=512 osl=256 generated=256
+  tpot_s: mean 0.006699 p50 0.006699 p90 0.006819 p99 0.006844
+MEDIAN_TPOT_MS 6.699160
+=== rc=0 2026-12-19T00:55:51Z
+
+=== 2026-12-19T00:55:51Z $ lamport bench run --url http://127.0.0.1:8000 --model openai/gpt-oss-20b --concurrency 4 --prompt-tokens 512 --output-tokens 256 --requests 32 --seed 1004 -o heldout-c4.json
+32 requests (0 failed) in 17.7 s: 463 output tok/s, mean TPOT 8.2 ms, median TTFT 125 ms
+wrote heldout-c4.json
+=== rc=0 2026-12-19T00:56:11Z
+
+=== 2026-12-19T00:56:11Z $ python /root/run/check_run_json.py heldout-c4.json 4 1004
+heldout-c4.json: OK  C=4 seed=1004 warmup=4 counted=32 errors=0 isl=512 osl=256 generated=256
+  tpot_s: mean 0.008248 p50 0.008266 p90 0.008559 p99 0.008769
+MEDIAN_TPOT_MS 8.266499
+=== rc=0 2026-12-19T00:56:11Z
+
+=== 2026-12-19T00:56:11Z $ lamport bench run --url http://127.0.0.1:8000 --model openai/gpt-oss-20b --concurrency 6 --prompt-tokens 512 --output-tokens 256 --requests 48 --seed 1006 -o heldout-c6.json
+48 requests (0 failed) in 20.1 s: 610 output tok/s, mean TPOT 9.3 ms, median TTFT 132 ms
+wrote heldout-c6.json
+=== rc=0 2026-12-19T00:56:33Z
+
+=== 2026-12-19T00:56:33Z $ python /root/run/check_run_json.py heldout-c6.json 6 1006
+heldout-c6.json: OK  C=6 seed=1006 warmup=6 counted=48 errors=0 isl=512 osl=256 generated=256
+  tpot_s: mean 0.009347 p50 0.009368 p90 0.009677 p99 0.009707
+MEDIAN_TPOT_MS 9.367604
+=== rc=0 2026-12-19T00:56:33Z
+
+=== 2026-12-19T00:56:33Z $ lamport bench run --url http://127.0.0.1:8000 --model openai/gpt-oss-20b --concurrency 12 --prompt-tokens 512 --output-tokens 256 --requests 96 --seed 1012 -o heldout-c12.json
+96 requests (0 failed) in 25.6 s: 960 output tok/s, mean TPOT 11.8 ms, median TTFT 207 ms
+wrote heldout-c12.json
+=== rc=0 2026-12-19T00:57:02Z
+
+=== 2026-12-19T00:57:02Z $ python /root/run/check_run_json.py heldout-c12.json 12 1012
+heldout-c12.json: OK  C=12 seed=1012 warmup=12 counted=96 errors=0 isl=512 osl=256 generated=256
+  tpot_s: mean 0.011752 p50 0.011728 p90 0.012239 p99 0.012531
+MEDIAN_TPOT_MS 11.727844
+=== rc=0 2026-12-19T00:57:02Z
+
+=== 2026-12-19T00:57:02Z $ lamport bench run --url http://127.0.0.1:8000 --model openai/gpt-oss-20b --concurrency 20 --prompt-tokens 512 --output-tokens 256 --requests 160 --seed 1020 -o heldout-c20.json
+160 requests (0 failed) in 29.6 s: 1,383 output tok/s, mean TPOT 13.5 ms, median TTFT 254 ms
+wrote heldout-c20.json
+=== rc=0 2026-12-19T00:57:36Z
+
+=== 2026-12-19T00:57:36Z $ python /root/run/check_run_json.py heldout-c20.json 20 1020
+heldout-c20.json: OK  C=20 seed=1020 warmup=20 counted=160 errors=0 isl=512 osl=256 generated=256
+  tpot_s: mean 0.013543 p50 0.013486 p90 0.014007 p99 0.014450
+MEDIAN_TPOT_MS 13.485891
+=== rc=0 2026-12-19T00:57:36Z
+
+=== 2026-12-19T00:57:36Z $ lamport bench run --url http://127.0.0.1:8000 --model openai/gpt-oss-20b --concurrency 24 --prompt-tokens 512 --output-tokens 256 --requests 192 --seed 1024 -o heldout-c24.json
+192 requests (0 failed) in 31.6 s: 1,558 output tok/s, mean TPOT 14.4 ms, median TTFT 256 ms
+wrote heldout-c24.json
+=== rc=0 2026-12-19T00:58:11Z
+
+=== 2026-12-19T00:58:11Z $ python /root/run/check_run_json.py heldout-c24.json 24 1024
+heldout-c24.json: OK  C=24 seed=1024 warmup=24 counted=192 errors=0 isl=512 osl=256 generated=256
+  tpot_s: mean 0.014408 p50 0.014443 p90 0.014931 p99 0.015294
+MEDIAN_TPOT_MS 14.443101
+=== rc=0 2026-12-19T00:58:12Z
+c6e294ef8f6d5482fe009c88b5c98e99e3164f581942c1eead8a5eeed046e730  heldout-c12.json
+28a48a84162348d54283a3975f564e18433ee3d5c2a9828795a1a314c371393a  heldout-c2.json
+1717344c90c07d2382eec403d1059522f36eb579bd3e97be6759acc97c0c4d05  heldout-c20.json
+90fcae7fdc844e48302d13b058e67fcb973326958df2d83771266787d588cf7b  heldout-c24.json
+9d04e5b78249ca6715046cdb5ed203ae1d27d4921015ed988004a45556b50321  heldout-c4.json
+0b7798da6ab004ef9913b55605eb5fa95835c315eb40acf694c2e086b83530c3  heldout-c6.json
+600d832b8506b5fd9126c2cc7e204a425cb656ea96d910b4935afdb6ff012844  plan1.json
+3f5711ba0a6ac88064cb83f2c590a85eaf02bb38eea79946d96ed7456f3a8086  plan1.vllm.json
+1f89f33e5b66c12e673448de69ca27ffc3253f3df50303e0540c823332abcbe3  steps-raw.json
+23a7c1cd780276a7249c5fc6ede02f7baa339d1342397331bcef5e9f636e95fc  transfers.yml
+9ba5f8bd847caedc9fad1e8e2b7fe29e394301a947f93a71ef7d5450dc2ad7a0  steps_collect.py
+5cb37f700d4d11109239c85bdcfe72e9884063448020f39891683ab87f9bb0f9  transfer.py
+28a0241ed019e65c7d359bfa1f3b35b837273d461a3956225d026ca423b58321  serve.log
+=== CH2_DONE 2026-12-19T00:58:27Z

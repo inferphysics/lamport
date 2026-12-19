@@ -5,14 +5,14 @@
 //! expected-maximum grid, plus O(layers × tiers) for capacity. Identical layers with identical
 //! placement are costed once.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use crate::machine::{CostKind, Machine, NumFormat};
 use crate::model::TensorClass;
 
 use super::experts;
 use super::inventory::{Inventory, Layer, MoeShape, Shard};
-use super::stats::{expected_max_normal, touched_probability};
+use super::stats::{expected_max_normal, expected_max_normal_from_groups, touched_probability};
 use super::{Calib, CostError, Fractions, LayerCost, MachineView, Plan, State, StepResult};
 
 pub(super) fn class_name(c: TensorClass) -> &'static str {
@@ -34,25 +34,184 @@ fn fmt_bytes(f: NumFormat) -> f64 {
     f.bits() / 8.0
 }
 
-/// Small insertion-ordered map (the reference relies on dict insertion order for labels).
-#[derive(Default)]
-struct Ordered(Vec<(String, f64)>);
+/// Accumulate `x` `n` times in left-to-right order, matching `Iterator::sum` on repeated values.
+#[inline]
+fn sum_repeated(x: f64, n: usize) -> f64 {
+    let mut acc = 0.0;
+    for _ in 0..n {
+        acc += x;
+    }
+    acc
+}
 
-impl Ordered {
-    fn add(&mut self, k: &str, v: f64) {
-        if let Some(e) = self.0.iter_mut().find(|(key, _)| key == k) {
-            e.1 += v;
-        } else {
-            self.0.push((k.to_owned(), v));
+/// Inline insertion-ordered index accumulator (preserves insertion order for tie labels,
+/// zero heap allocation for machines with <= 16 tiers/paths/nodes).
+struct IndexedAccum {
+    entries: [(usize, f64); 16],
+    len: usize,
+    overflow: Vec<(usize, f64)>,
+}
+
+impl Default for IndexedAccum {
+    fn default() -> Self {
+        Self {
+            entries: [(0, 0.0); 16],
+            len: 0,
+            overflow: Vec::new(),
         }
     }
 }
 
-/// Load of the busiest DP rank in one step.
-struct RankLoad {
-    contexts: Vec<f64>,
+impl IndexedAccum {
+    fn add(&mut self, idx: usize, v: f64) {
+        for e in &mut self.entries[..self.len] {
+            if e.0 == idx {
+                e.1 += v;
+                return;
+            }
+        }
+        for e in &mut self.overflow {
+            if e.0 == idx {
+                e.1 += v;
+                return;
+            }
+        }
+        if self.len < self.entries.len() {
+            self.entries[self.len] = (idx, v);
+            self.len += 1;
+        } else {
+            self.overflow.push((idx, v));
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (usize, f64)> + '_ {
+        self.entries[..self.len]
+            .iter()
+            .copied()
+            .chain(self.overflow.iter().copied())
+    }
+}
+
+/// Format a `u32` layer index into a stack buffer without heap allocation.
+fn fmt_u32(mut n: u32, buf: &mut [u8; 10]) -> &str {
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    // SAFETY-free ASCII decode (all bytes are b'0'..=b'9').
+    std::str::from_utf8(&buf[i..]).expect("ascii digits")
+}
+
+/// Bit-exact equality for per-layer placement override maps.
+fn lp_eq(a: Option<&BTreeMap<String, Fractions>>, b: Option<&BTreeMap<String, Fractions>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => {
+            if std::ptr::eq(x, y) {
+                return true;
+            }
+            if x.len() != y.len() {
+                return false;
+            }
+            x.iter().zip(y.iter()).all(|((kc, fx), (ky, fy))| {
+                kc == ky
+                    && fx.len() == fy.len()
+                    && fx
+                        .iter()
+                        .zip(fy.iter())
+                        .all(|((t1, v1), (t2, v2))| t1 == t2 && v1.to_bits() == v2.to_bits())
+            })
+        }
+        _ => false,
+    }
+}
+
+/// Precomputed DP-rank load for one `(state, plan)` pair, shared across all layers of a step.
+pub(crate) struct StepLoad {
+    /// When all contexts in `state` are equal: `(ctx_val, slowest_rank_len)`.
+    uniform: Option<(f64, usize)>,
+    /// Per-DP-rank contexts (only populated when `uniform` is `None`).
+    ranks: Vec<Vec<f64>>,
+    /// Index of the slowest DP rank inside `ranks` (0 when `uniform` is `Some`).
+    slow_idx: usize,
+    /// Query tokens on the slowest DP rank.
     tokens: f64,
+    /// Total tokens across all DP ranks (for EP expert touches).
     ep_tokens: f64,
+    /// Largest query-token count across DP ranks.
+    pub(crate) max_tok: f64,
+    /// True when the slowest DP rank also processes a prefill chunk.
+    prefill: bool,
+}
+
+impl StepLoad {
+    #[allow(clippy::cast_precision_loss, clippy::float_cmp)]
+    pub(crate) fn new(state: &State, plan: &Plan) -> Self {
+        let dp = plan.dp as usize;
+        let per = 1 + u64::from(state.spec_k);
+        let n = state.contexts.len();
+        let all_equal = n == 0 || {
+            let c0 = state.contexts[0];
+            state.contexts[1..]
+                .iter()
+                .all(|&c| c.to_bits() == c0.to_bits())
+        };
+        if all_equal {
+            let c0 = if n == 0 { 0.0 } else { state.contexts[0] };
+            let r0 = n.div_ceil(dp);
+            let tokens = (r0 as u64 * per + state.prefill_tokens) as f64;
+            let ep_tokens = (n as u64 * per + state.prefill_tokens) as f64;
+            let prefill = tokens > r0 as f64 * per as f64;
+            return Self {
+                uniform: Some((c0, r0)),
+                ranks: Vec::new(),
+                slow_idx: 0,
+                tokens,
+                ep_tokens,
+                max_tok: tokens,
+                prefill,
+            };
+        }
+        let ranks = CostModel::rank_contexts(state, plan);
+        let mut best = 0usize;
+        let mut best_tok = (ranks[0].len() as u64 * per + state.prefill_tokens) as f64;
+        let mut best_sum: f64 = ranks[0].iter().sum();
+        let mut ep_tokens = best_tok;
+        let mut max_tok = best_tok;
+        for (r, rc) in ranks.iter().enumerate().skip(1) {
+            let tok = (rc.len() as u64 * per) as f64;
+            let sum: f64 = rc.iter().sum();
+            ep_tokens += tok;
+            max_tok = max_tok.max(tok);
+            if tok > best_tok || (tok == best_tok && sum > best_sum) {
+                best = r;
+                best_tok = tok;
+                best_sum = sum;
+            }
+        }
+        let prefill = best_tok > ranks[best].len() as f64 * per as f64;
+        Self {
+            uniform: None,
+            ranks,
+            slow_idx: best,
+            tokens: best_tok,
+            ep_tokens,
+            max_tok,
+            prefill,
+        }
+    }
+
+    fn slow_len(&self) -> usize {
+        match self.uniform {
+            Some((_, r0)) => r0,
+            None => self.ranks[self.slow_idx].len(),
+        }
+    }
 }
 
 /// The cost model for one (model, machine) pair.
@@ -60,6 +219,12 @@ struct RankLoad {
 pub struct CostModel<'a> {
     /// The first tier alone (default placement).
     first_only: Fractions,
+    /// Structural type ID of each decoder layer (identical layers share one ID).
+    layer_types: Vec<usize>,
+    /// Representative decoder layer index for each structural type ID.
+    unique_layers: Vec<usize>,
+    /// Usable capacity bytes per tier, in tier order.
+    tier_limits_by_idx: Vec<f64>,
     /// The model.
     pub model: &'a Inventory,
     /// The machine.
@@ -73,12 +238,74 @@ impl<'a> CostModel<'a> {
     pub fn new(model: &'a Inventory, machine: &'a Machine, calib: Calib) -> Self {
         let mv = MachineView::new(machine);
         let first_only = [(mv.first_tier().to_owned(), 1.0)].into_iter().collect();
+        let mut unique_layers: Vec<usize> = Vec::new();
+        let mut layer_types = Vec::with_capacity(model.layers.len());
+        for (idx, layer) in model.layers.iter().enumerate() {
+            let id = unique_layers
+                .iter()
+                .position(|&u| same_layer_structure(&model.layers[u], layer))
+                .unwrap_or_else(|| {
+                    unique_layers.push(idx);
+                    unique_layers.len() - 1
+                });
+            layer_types.push(id);
+        }
+        let tier_limits_by_idx: Vec<f64> =
+            mv.m.device
+                .tiers
+                .iter()
+                .map(|t| {
+                    let r = calib
+                        .reserve_fraction
+                        .get(t.kind.as_str())
+                        .copied()
+                        .unwrap_or(0.0);
+                    t.capacity_bytes.get() * (1.0 - r)
+                })
+                .collect();
         Self {
             first_only,
+            layer_types,
+            unique_layers,
+            tier_limits_by_idx,
             model,
             mv,
             calib,
         }
+    }
+
+    pub(crate) fn layer_types(&self) -> &[usize] {
+        &self.layer_types
+    }
+
+    pub(crate) fn unique_layers(&self) -> &[usize] {
+        &self.unique_layers
+    }
+
+    pub(crate) fn tier_limits_slice(&self) -> &[f64] {
+        &self.tier_limits_by_idx
+    }
+
+    fn layer_override(plan: &Plan, layer: Option<u32>) -> Option<&BTreeMap<String, Fractions>> {
+        match layer {
+            Some(l) if !plan.layer_placement.is_empty() => {
+                let mut buf = [0u8; 10];
+                plan.layer_placement.get(fmt_u32(l, &mut buf))
+            }
+            _ => None,
+        }
+    }
+
+    fn fractions_with_lp<'p>(
+        &'p self,
+        plan: &'p Plan,
+        class: &str,
+        lp: Option<&'p BTreeMap<String, Fractions>>,
+    ) -> &'p Fractions {
+        lp.and_then(|m| m.get(class))
+            .or_else(|| plan.placement.get(class))
+            .or(plan.default_placement.as_ref())
+            .unwrap_or(&self.first_only)
     }
 
     /// Tier fractions for a class: the layer override, else the class placement, else the
@@ -89,17 +316,7 @@ impl<'a> CostModel<'a> {
         class: &str,
         layer: Option<u32>,
     ) -> &'p Fractions {
-        let from_layer = match layer {
-            Some(l) if !plan.layer_placement.is_empty() => plan
-                .layer_placement
-                .get(&l.to_string())
-                .and_then(|lp| lp.get(class)),
-            _ => None,
-        };
-        from_layer
-            .or_else(|| plan.placement.get(class))
-            .or(plan.default_placement.as_ref())
-            .unwrap_or(&self.first_only)
+        self.fractions_with_lp(plan, class, Self::layer_override(plan, layer))
     }
 
     /// Check every placement map once: fractions sum to 1 and name known tiers.
@@ -110,6 +327,13 @@ impl<'a> CostModel<'a> {
             return Err(CostError::Plan(
                 "lora adapters and rank must be >= 1".into(),
             ));
+        }
+        if let Some(sd) = plan.software_dequant
+            && !(sd.is_finite() && sd > 0.0 && sd <= 1.0)
+        {
+            return Err(CostError::Plan(format!(
+                "software_dequant {sd} is not in (0, 1]"
+            )));
         }
         let check = |what: &str, f: &Fractions| -> Result<(), CostError> {
             let total: f64 = f.values().sum();
@@ -138,6 +362,27 @@ impl<'a> CostModel<'a> {
             self.mv.tier(t)?;
         }
         Ok(())
+    }
+
+    /// All three routed matrices, before the existing TP share. Round the local
+    /// intermediate, never the global width alone. Preserve the logical biases.
+    #[allow(clippy::cast_precision_loss)]
+    fn expert_elements(&self, moe: MoeShape, plan: &Plan) -> f64 {
+        let logical = moe.params_per_expert as f64;
+        let Some(a) = plan.expert_alignment else {
+            return logical;
+        };
+        let h = self.model.hidden;
+        let i = u64::from(moe.intermediate);
+        let a = u64::from(a.get());
+        let block = if plan.expert_parallel {
+            a
+        } else {
+            a * u64::from(plan.tp.max(1))
+        };
+        let hp = h.div_ceil(a) * a;
+        let ip = i.div_ceil(block) * block;
+        logical + 3.0 * (hp as f64 * ip as f64 - h as f64 * i as f64)
     }
 
     fn ep_size(plan: &Plan) -> u32 {
@@ -177,18 +422,17 @@ impl<'a> CostModel<'a> {
         (moe.experts + plan.redundant_experts).div_ceil(Self::ep_size(plan))
     }
 
-    fn popularity(layer: &Layer, state: &State) -> Result<Vec<f64>, CostError> {
+    fn validate_popularity<'s>(
+        layer: &Layer,
+        state: &'s State,
+    ) -> Result<Option<&'s [f64]>, CostError> {
         let moe = layer
             .moe
             .as_ref()
             .ok_or_else(|| CostError::State("not a MoE layer".into()))?;
         let (e, k) = (moe.experts as usize, f64::from(moe.top_k));
         match &state.expert_popularity {
-            None => {
-                #[allow(clippy::cast_precision_loss)]
-                let p = k / e as f64;
-                Ok(vec![p; e])
-            }
+            None => Ok(None),
             Some(p) => {
                 if p.len() != e {
                     return Err(CostError::State(format!(
@@ -200,7 +444,7 @@ impl<'a> CostModel<'a> {
                         "expert_popularity must sum to top_k = {k}"
                     )));
                 }
-                Ok(p.clone())
+                Ok(Some(p.as_slice()))
             }
         }
     }
@@ -218,23 +462,32 @@ impl<'a> CostModel<'a> {
     /// in-flight group: its requests' (windowed) KV and one recurrent state each, plus the
     /// prefill in progress.
     #[allow(clippy::cast_precision_loss)]
-    fn stored_bytes(layer: &Layer, ranks: &[Vec<f64>], state: &State, plan: &Plan) -> f64 {
+    fn stored_bytes_with_load(layer: &Layer, load: &StepLoad, state: &State, plan: &Plan) -> f64 {
         let kv_tok = layer.kv_elements_per_token as f64 * fmt_bytes(plan.kv_format);
         let st = layer.state_bytes(fmt_bytes(plan.states_format()));
-        let mut busiest = ranks
-            .iter()
-            .map(|r| r.iter().map(|&c| layer.eff(c)).sum::<f64>() * kv_tok + r.len() as f64 * st)
-            .fold(f64::NEG_INFINITY, f64::max);
+        let (mut busiest, max_n) = if let Some((c0, r0)) = load.uniform {
+            let n = r0 as f64;
+            (sum_repeated(layer.eff(c0), r0) * kv_tok + n * st, n)
+        } else {
+            let b = load
+                .ranks
+                .iter()
+                .map(|r| {
+                    r.iter().map(|&c| layer.eff(c)).sum::<f64>() * kv_tok + r.len() as f64 * st
+                })
+                .fold(f64::NEG_INFINITY, f64::max);
+            let n = load.ranks.iter().map(Vec::len).max().unwrap_or(0) as f64;
+            (b, n)
+        };
         if let Some(reserve) = &state.kv_reserve {
             // The rank's requests are a random draw, not the batch's quantiles: hold the
             // quantile of their stored tokens (this layer's window or chunk applied).
-            let n = ranks.iter().map(Vec::len).max().unwrap_or(0) as f64;
             let q = if layer.window.is_none() && layer.chunk.is_none() {
-                reserve.context_sum_quantile(n)
+                reserve.context_sum_quantile(max_n)
             } else {
-                reserve.sum_quantile(n, |c| layer.eff(c))
+                reserve.sum_quantile(max_n, |c| layer.eff(c))
             };
-            busiest = busiest.max(q * kv_tok + n * st);
+            busiest = busiest.max(q * kv_tok + max_n * st);
         }
         let prefill = if state.prefill_tokens > 0 { st } else { 0.0 }
             + layer.eff((state.prefill_context + state.prefill_tokens) as f64) * kv_tok;
@@ -242,107 +495,80 @@ impl<'a> CostModel<'a> {
     }
 
     /// KV and recurrent-state bytes one layer reads in a step on one device, for requests at
-    /// contexts `ctx` plus (if `prefill`) the prefill chunk's cached context: the attended main
-    /// KV, the indexer keys of every token, and each request's state read and written back.
+    /// contexts `load` plus (if `load.prefill`) the prefill chunk's cached context: the attended
+    /// main KV, the indexer keys of every token, and each request's state read and written back.
     #[allow(clippy::cast_precision_loss)]
-    fn kv_read_bytes(layer: &Layer, ctx: &[f64], prefill: bool, state: &State, plan: &Plan) -> f64 {
-        let pre = if prefill {
+    fn kv_read_bytes_with_load(layer: &Layer, load: &StepLoad, state: &State, plan: &Plan) -> f64 {
+        let pre = if load.prefill {
             state.prefill_context as f64
         } else {
             0.0
         };
-        let main = ctx.iter().map(|&c| layer.eff_read(c)).sum::<f64>() + layer.eff_read(pre);
-        let index = ctx.iter().sum::<f64>() + pre;
-        let requests = ctx.len() as f64 + if prefill { 1.0 } else { 0.0 };
+        let (main, index, req_base) = if let Some((c0, r0)) = load.uniform {
+            let n = r0 as f64;
+            (
+                sum_repeated(layer.eff_read(c0), r0) + layer.eff_read(pre),
+                sum_repeated(c0, r0) + pre,
+                n,
+            )
+        } else {
+            let ctx = &load.ranks[load.slow_idx];
+            (
+                ctx.iter().map(|&c| layer.eff_read(c)).sum::<f64>() + layer.eff_read(pre),
+                ctx.iter().sum::<f64>() + pre,
+                ctx.len() as f64,
+            )
+        };
+        let requests = req_base + if load.prefill { 1.0 } else { 0.0 };
         ((main * layer.main_kv() as f64 + index * layer.index_kv as f64)
             * fmt_bytes(plan.kv_format)
             + 2.0 * requests * layer.state_bytes(fmt_bytes(plan.states_format())))
             * layer.kv_share(plan.tp)
     }
 
-    fn tokens(state: &State, plan: &Plan) -> (Vec<f64>, f64) {
-        let per = 1 + u64::from(state.spec_k);
-        let toks: Vec<f64> = Self::rank_contexts(state, plan)
-            .iter()
-            .enumerate()
-            .map(|(i, r)| {
-                #[allow(clippy::cast_precision_loss)]
-                let v =
-                    (r.len() as u64 * per + if i == 0 { state.prefill_tokens } else { 0 }) as f64;
-                v
-            })
-            .collect();
-        let sum = toks.iter().sum();
-        (toks, sum)
-    }
-
-    // Exact ties pick the first rank, as the reference's max() does.
-    #[allow(clippy::float_cmp)]
-    fn slow_rank(state: &State, plan: &Plan) -> RankLoad {
-        let ranks = Self::rank_contexts(state, plan);
-        let (toks, ep_tokens) = Self::tokens(state, plan);
-        let mut best = 0;
-        for r in 1..ranks.len() {
-            let a = (toks[r], ranks[r].iter().sum::<f64>());
-            let b = (toks[best], ranks[best].iter().sum::<f64>());
-            if a.0 > b.0 || (a.0 == b.0 && a.1 > b.1) {
-                best = r;
-            }
-        }
-        RankLoad {
-            contexts: ranks[best].clone(),
-            tokens: toks[best],
-            ep_tokens,
-        }
-    }
-
-    fn dense_bytes(&self, layer: &Layer, plan: &Plan) -> Ordered {
+    fn dense_and_kv_reads(
+        &self,
+        layer: &Layer,
+        plan: &Plan,
+        lp: Option<&BTreeMap<String, Fractions>>,
+        state: &State,
+        load: &StepLoad,
+    ) -> Result<IndexedAccum, CostError> {
+        let bound = self.mv.weights_bound();
         let wb = fmt_bytes(plan.weight_format);
-        let mut out = Ordered::default();
+        let mut dense = IndexedAccum::default();
         for t in &layer.tensors {
             if t.shard == Shard::Expert {
                 continue;
             }
             #[allow(clippy::cast_precision_loss)]
             let b = (t.params * t.count) as f64 * layer.shard_factor(t, plan.tp) * wb;
-            for (tier, f) in self.fractions(plan, class_name(t.class), Some(layer.index)) {
-                out.add(tier, b * f);
+            for (tier, f) in self.fractions_with_lp(plan, class_name(t.class), lp) {
+                dense.add(self.mv.tier_idx(tier)?, b * f);
             }
         }
-        out
-    }
-
-    fn dense_and_kv_reads(
-        &self,
-        layer: &Layer,
-        plan: &Plan,
-        state: &State,
-        ctx: &[f64],
-        prefill: bool,
-    ) -> Ordered {
-        let first = self.mv.first_tier();
-        let bound = self.mv.weights_bound();
-        let mut reads = Ordered::default();
-        for (tier, b) in self.dense_bytes(layer, plan).0 {
-            if !(bound && tier == first) {
-                reads.add(&tier, b);
+        let mut reads = IndexedAccum::default();
+        for (ti, b) in dense.iter() {
+            if !(bound && ti == 0) {
+                reads.add(ti, b);
             }
         }
-        let kv = Self::kv_read_bytes(layer, ctx, prefill, state, plan);
-        for (tier, f) in self.fractions(plan, "kv", Some(layer.index)) {
-            reads.add(tier, kv * f);
+        let kv = Self::kv_read_bytes_with_load(layer, load, state, plan);
+        for (tier, f) in self.fractions_with_lp(plan, "kv", lp) {
+            reads.add(self.mv.tier_idx(tier)?, kv * f);
         }
         #[allow(clippy::cast_precision_loss)]
-        let requests = ctx.len() as f64 + if prefill { 1.0 } else { 0.0 };
+        let requests = load.slow_len() as f64 + if load.prefill { 1.0 } else { 0.0 };
         let lora = Self::lora_read_bytes(layer, plan, requests);
         if lora > 0.0 {
-            for (tier, f) in self.fractions(plan, "attn_qkv", Some(layer.index)) {
-                if !(bound && tier == first) {
-                    reads.add(tier, lora * f);
+            for (tier, f) in self.fractions_with_lp(plan, "attn_qkv", lp) {
+                let ti = self.mv.tier_idx(tier)?;
+                if !(bound && ti == 0) {
+                    reads.add(ti, lora * f);
                 }
             }
         }
-        reads
+        Ok(reads)
     }
 
     /// LoRA elements of one adapter slot in `layer` on one device (§2, C1; `LoraDims`).
@@ -373,41 +599,79 @@ impl<'a> CostModel<'a> {
         })
     }
 
-    /// Adds expected expert reads of the slowest EP device; returns `(t_cold, uses_cold)`.
-    fn expert_reads(
+    /// Expected expert reads of the slowest EP device for an unmasked expert set.
+    fn expert_emax_unmasked(
         &self,
         layer: &Layer,
         plan: &Plan,
         state: &State,
         ep_tokens: f64,
-        reads: &mut Ordered,
+        per_expert: f64,
+    ) -> Result<f64, CostError> {
+        let moe = layer.moe.expect("caller checked");
+        let ep = Self::ep_size(plan) as usize;
+        let pop = Self::validate_popularity(layer, state)?;
+        let rho = self.calib.rho;
+        if plan.redundant_experts == 0 {
+            if let Some(p) = pop {
+                let (mu, var) = experts::device_moments_contiguous(
+                    moe.experts as usize,
+                    ep,
+                    p,
+                    ep_tokens,
+                    rho,
+                    per_expert,
+                    None,
+                );
+                return Ok(expected_max_normal(&mu, &var));
+            }
+            let groups = experts::uniform_contiguous_groups(
+                moe.experts as usize,
+                ep,
+                f64::from(moe.top_k),
+                ep_tokens,
+                rho,
+                per_expert,
+            );
+            return Ok(expected_max_normal_from_groups(&groups));
+        }
+        let owned;
+        let p: &[f64] = if let Some(s) = pop {
+            s
+        } else {
+            let u = f64::from(moe.top_k) / f64::from(moe.experts);
+            owned = vec![u; moe.experts as usize];
+            &owned
+        };
+        let groups = Self::expert_devices(moe, plan, p)?;
+        let (mu, var) = experts::device_moments(&groups, p, ep_tokens, rho, per_expert, None);
+        Ok(expected_max_normal(&mu, &var))
+    }
+
+    /// Adds expected expert reads of the slowest EP device; returns `(t_cold, uses_cold)`.
+    fn expert_reads(
+        &self,
+        layer: &Layer,
+        plan: &Plan,
+        lp: Option<&BTreeMap<String, Fractions>>,
+        state: &State,
+        ep_tokens: f64,
+        reads: &mut IndexedAccum,
     ) -> Result<(f64, bool), CostError> {
         let moe = layer.moe.expect("caller checked");
-        let p = Self::popularity(layer, state)?;
         let ep = Self::ep_size(plan);
         #[allow(clippy::cast_precision_loss)]
-        let mut per_expert = moe.params_per_expert as f64 * fmt_bytes(plan.experts_format());
+        let mut per_expert = self.expert_elements(moe, plan) * fmt_bytes(plan.experts_format());
         if ep == 1 {
             per_expert /= f64::from(plan.tp);
         }
-        let pt: Vec<f64> = p
-            .iter()
-            .map(|&x| touched_probability(x, ep_tokens, self.calib.rho))
-            .collect();
-        let groups = Self::expert_devices(moe, plan, &p)?;
-        let first = self.mv.first_tier();
         let bound = self.mv.weights_bound();
-        let rho = self.calib.rho;
-        let slowest = |mask: &dyn Fn(usize) -> bool| {
-            let (mu, var) =
-                experts::device_moments(&groups, &p, ep_tokens, rho, per_expert, Some(mask));
-            expected_max_normal(&mu, &var)
-        };
         let Some(tier_of) = &plan.expert_tiers else {
-            let emax = slowest(&|_| true);
-            for (tier, f) in self.fractions(plan, "expert", Some(layer.index)) {
-                if !(bound && tier == first) {
-                    reads.add(tier, emax * f);
+            let emax = self.expert_emax_unmasked(layer, plan, state, ep_tokens, per_expert)?;
+            for (tier, f) in self.fractions_with_lp(plan, "expert", lp) {
+                let ti = self.mv.tier_idx(tier)?;
+                if !(bound && ti == 0) {
+                    reads.add(ti, emax * f);
                 }
             }
             return Ok((0.0, false));
@@ -417,6 +681,27 @@ impl<'a> CostModel<'a> {
                 "expert_tiers must name a tier for every routed expert".into(),
             ));
         }
+        let pop = Self::validate_popularity(layer, state)?;
+        let owned;
+        let p: &[f64] = if let Some(s) = pop {
+            s
+        } else {
+            let u = f64::from(moe.top_k) / f64::from(moe.experts);
+            owned = vec![u; moe.experts as usize];
+            &owned
+        };
+        let rho = self.calib.rho;
+        let pt: Vec<f64> = p
+            .iter()
+            .map(|&x| touched_probability(x, ep_tokens, rho))
+            .collect();
+        let groups = Self::expert_devices(moe, plan, p)?;
+        let first = self.mv.first_tier();
+        let slowest = |mask: &dyn Fn(usize) -> bool| {
+            let (mu, var) =
+                experts::device_moments(&groups, p, ep_tokens, rho, per_expert, Some(mask));
+            expected_max_normal(&mu, &var)
+        };
         let mut tiers: Vec<&String> = tier_of.iter().collect();
         tiers.sort();
         tiers.dedup();
@@ -425,51 +710,61 @@ impl<'a> CostModel<'a> {
             let emax = slowest(&|e| &tier_of[e] == tier);
             if tier == first {
                 if !bound {
-                    reads.add(tier, emax);
+                    reads.add(0, emax);
                 }
                 continue;
             }
             cold = true;
-            let t = self.mv.tier(tier)?;
-            let lat = self.mv.path_latency_s(&t.path);
+            let ti = self.mv.tier_idx(tier)?;
+            let lat = self.mv.path_latency_idx(self.mv.tier_path_idx(ti));
             let none: f64 = (0..pt.len())
                 .filter(|&e| &tier_of[e] == tier)
                 .map(|e| 1.0 - pt[e])
                 .product();
-            t_cold += (1.0 - none) * lat + emax / self.mv.tier_bw(t);
+            t_cold += (1.0 - none) * lat + emax / self.mv.tier_bw_idx(ti);
         }
         Ok((t_cold, cold))
     }
 
-    fn read_time(&self, plan: &Plan, reads: &Ordered) -> Result<(f64, String), CostError> {
-        let mut path_time = Ordered::default();
-        let mut path_bytes = Ordered::default();
-        for (tier, nbytes) in &reads.0 {
-            let t = self.mv.tier(tier)?;
-            path_time.add(&t.path, nbytes / self.mv.tier_bw(t));
-            path_bytes.add(&t.path, *nbytes);
+    fn read_time(&self, plan: &Plan, reads: &IndexedAccum) -> (f64, String) {
+        let mut path_time = IndexedAccum::default();
+        let mut path_bytes = IndexedAccum::default();
+        for (ti, nbytes) in reads.iter() {
+            let pi = self.mv.tier_path_idx(ti);
+            path_time.add(pi, nbytes / self.mv.tier_bw_idx(ti));
+            path_bytes.add(pi, nbytes);
         }
-        let (mut best, mut label) = (0.0, "none".to_owned());
-        let mut node_bytes = Ordered::default();
-        for ((path, secs), (_, pb)) in path_time.0.iter().zip(&path_bytes.0) {
-            let lat = self.mv.path_latency_s(path);
-            if secs + lat > best {
-                best = secs + lat;
-                label = format!("read:{path}");
+        let mut best = 0.0;
+        let mut best_path: Option<usize> = None;
+        let mut best_node: Option<usize> = None;
+        let mut node_bytes = IndexedAccum::default();
+        for ((pi, secs), (_, pb)) in path_time.iter().zip(path_bytes.iter()) {
+            let lat = self.mv.path_latency_idx(pi);
+            if outranks(secs + lat, best) {
+                best_path = Some(pi);
             }
-            for node in &self.mv.path(path).via {
-                node_bytes.add(node, *pb);
+            best = best.max(secs + lat);
+            for &ni in self.mv.path_via_idx(pi) {
+                node_bytes.add(ni, pb);
             }
         }
-        for (node, nbytes) in &node_bytes.0 {
-            let n = self.mv.node(node);
+        for (ni, nbytes) in node_bytes.iter() {
+            let n = &self.mv.m.shared_nodes[ni];
             let secs = nbytes * self.mv.node_sharers(n, plan.devices()) / n.bytes_per_s.get();
-            if secs > best {
-                best = secs;
-                label = format!("node:{node}");
+            if outranks(secs, best) {
+                best_node = Some(ni);
+                best_path = None;
             }
+            best = best.max(secs);
         }
-        Ok((best, label))
+        let label = if let Some(ni) = best_node {
+            format!("node:{}", self.mv.m.shared_nodes[ni].id)
+        } else if let Some(pi) = best_path {
+            format!("read:{}", self.mv.m.device.paths[pi].id)
+        } else {
+            "none".to_owned()
+        };
+        (best, label)
     }
 
     fn compute_format(&self, plan: &Plan) -> NumFormat {
@@ -488,10 +783,67 @@ impl<'a> CostModel<'a> {
         })
     }
 
+    #[allow(clippy::cast_precision_loss)]
     fn busiest_load(layer: &Layer, plan: &Plan, state: &State) -> Result<f64, CostError> {
         let moe = layer.moe.expect("caller checked");
-        let p = Self::popularity(layer, state)?;
-        Ok(experts::busiest(&Self::expert_devices(moe, plan, &p)?, &p))
+        let ep = Self::ep_size(plan) as usize;
+        let pop = Self::validate_popularity(layer, state)?;
+        if plan.redundant_experts == 0 {
+            if let Some(p) = pop {
+                return Ok(experts::busiest_contiguous(moe.experts as usize, ep, p));
+            }
+            let max_per_dev = (moe.experts as usize).div_ceil(ep);
+            let p = f64::from(moe.top_k) / f64::from(moe.experts);
+            return Ok(sum_repeated(p, max_per_dev));
+        }
+        let owned;
+        let p: &[f64] = if let Some(s) = pop {
+            s
+        } else {
+            let u = f64::from(moe.top_k) / f64::from(moe.experts);
+            owned = vec![u; moe.experts as usize];
+            &owned
+        };
+        Ok(experts::busiest(&Self::expert_devices(moe, plan, p)?, p))
+    }
+
+    /// Peak compute for a weight format, applying `software_dequant` when the format is narrower
+    /// than the fallback compute format and absent from `peak_flops_per_s`.
+    fn weight_peak(&self, fmt: NumFormat, cap: Option<f64>, software_dequant: Option<f64>) -> f64 {
+        let peaks = &self.mv.m.device.compute.peak_flops_per_s;
+        let native = peaks.contains_key(&fmt) || peaks.contains_key(&fmt.unscaled());
+        if native {
+            let p = self.mv.peak(fmt);
+            return match cap {
+                Some(c) => p.min(c),
+                None => p,
+            };
+        }
+        let (fallback_fmt, mut p) = if let Some(v) = peaks.get(&NumFormat::Bf16) {
+            (NumFormat::Bf16, v.get())
+        } else {
+            peaks
+                .iter()
+                .map(|(&k, v)| (k, v.get()))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .expect("validated non-empty peaks")
+        };
+        if let Some(c) = cap {
+            p = p.min(c);
+        }
+        if fmt.bits() < fallback_fmt.bits()
+            && let Some(factor) = software_dequant
+        {
+            p *= factor;
+        }
+        p
+    }
+
+    fn dense_peak(&self, plan: &Plan) -> f64 {
+        plan.compute_format.map_or_else(
+            || self.weight_peak(plan.weight_format, None, plan.software_dequant),
+            |cf| self.mv.peak(cf),
+        )
     }
 
     #[allow(clippy::cast_precision_loss)]
@@ -500,9 +852,25 @@ impl<'a> CostModel<'a> {
         layer: &Layer,
         plan: &Plan,
         state: &State,
-        load: &RankLoad,
+        load: &StepLoad,
     ) -> Result<f64, CostError> {
-        let peak = self.mv.peak(self.compute_format(plan));
+        let peaks = &self.mv.m.device.compute.peak_flops_per_s;
+        let peak = self.dense_peak(plan);
+        let act_peak = peaks
+            .get(&plan.act_format)
+            .or_else(|| peaks.get(&plan.act_format.unscaled()))
+            .map_or(peak, |v| v.get());
+        let expert_peak = if plan.compute_format.is_some() {
+            peak
+        } else {
+            let ef = plan.experts_format();
+            if ef == plan.weight_format {
+                peak
+            } else {
+                let cap = (ef.bits() < plan.act_format.bits()).then_some(act_peak);
+                self.weight_peak(ef, cap, plan.software_dequant)
+            }
+        };
         let eff = self.mv.m.device.compute.efficiency;
         let mm: f64 = layer
             .tensors
@@ -514,28 +882,31 @@ impl<'a> CostModel<'a> {
         if let Some(moe) = layer.moe {
             if Self::ep_size(plan) > 1 {
                 let busiest = Self::busiest_load(layer, plan, state)?;
-                expert_flops = 2.0 * load.ep_tokens * busiest * moe.params_per_expert as f64;
+                expert_flops = 2.0 * load.ep_tokens * busiest * self.expert_elements(moe, plan);
             } else {
                 expert_flops =
-                    2.0 * load.tokens * f64::from(moe.top_k) * moe.params_per_expert as f64
+                    2.0 * load.tokens * f64::from(moe.top_k) * self.expert_elements(moe, plan)
                         / f64::from(plan.tp);
             }
         }
         let per = f64::from(1 + state.spec_k);
-        let n_decode = load.contexts.len() as f64 * per;
-        let prefill = if load.tokens > n_decode {
+        let n_decode = load.slow_len() as f64 * per;
+        let prefill = if load.prefill {
             state.prefill_tokens
         } else {
             0
         };
-        let mut attn = (load
-            .contexts
-            .iter()
-            .map(|&c| layer.eff_read(c))
-            .sum::<f64>()
-            * layer.attn_flops_decode as f64
-            + load.contexts.iter().sum::<f64>() * layer.index_flops as f64)
-            * per;
+        let (eff_sum, ctx_sum) = if let Some((c0, r0)) = load.uniform {
+            (sum_repeated(layer.eff_read(c0), r0), sum_repeated(c0, r0))
+        } else {
+            let ctx = &load.ranks[load.slow_idx];
+            (
+                ctx.iter().map(|&c| layer.eff_read(c)).sum::<f64>(),
+                ctx.iter().sum::<f64>(),
+            )
+        };
+        let mut attn =
+            (eff_sum * layer.attn_flops_decode as f64 + ctx_sum * layer.index_flops as f64) * per;
         if prefill > 0 {
             let (n, c0) = (prefill as f64, state.prefill_context as f64);
             attn += layer.prefill_pairs(n, c0) * layer.attn_flops_prefill as f64
@@ -544,18 +915,16 @@ impl<'a> CostModel<'a> {
         attn += (n_decode + prefill as f64) * layer.state_flops as f64;
         attn /= f64::from(plan.tp);
         // LoRA: shrink and expand, 2 FLOPs per element per token.
-        let gemm = 2.0 * load.tokens * (mm + Self::lora_elements(layer, plan)) + expert_flops;
+        let dense_gemm = 2.0 * load.tokens * (mm + Self::lora_elements(layer, plan));
         let dec = n_decode / load.tokens.max(1.0);
         // Attention multiplies activations (Q) with K/V rather than low-bit weights: run it at
         // the activation format's peak when the device lists it (never faster than GEMM peak).
-        let peaks = &self.mv.m.device.compute.peak_flops_per_s;
-        let attn_peak = peaks
-            .get(&plan.act_format)
-            .or_else(|| peaks.get(&plan.act_format.unscaled()))
-            .map_or(peak, |v| v.get())
-            .min(peak);
-        Ok(gemm * dec / (peak * eff.decode)
-            + gemm * (1.0 - dec) / (peak * eff.prefill)
+        let attn_peak = act_peak.min(peak);
+        let gemm_time = |flops: f64, p: f64| {
+            flops * dec / (p * eff.decode) + flops * (1.0 - dec) / (p * eff.prefill)
+        };
+        Ok(gemm_time(dense_gemm, peak)
+            + gemm_time(expert_flops, expert_peak)
             + attn / (attn_peak * eff.attention))
     }
 
@@ -564,7 +933,7 @@ impl<'a> CostModel<'a> {
         layer: &Layer,
         plan: &Plan,
         state: &State,
-        load: &RankLoad,
+        load: &StepLoad,
     ) -> Result<f64, CostError> {
         #[allow(clippy::cast_precision_loss)]
         let h = self.model.hidden as f64;
@@ -594,23 +963,23 @@ impl<'a> CostModel<'a> {
         &self,
         layer: &Layer,
         plan: &Plan,
+        lp: Option<&BTreeMap<String, Fractions>>,
         state: &State,
+        load: &StepLoad,
         hal: bool,
     ) -> Result<(LayerCost, bool), CostError> {
-        let load = Self::slow_rank(state, plan);
-        #[allow(clippy::cast_precision_loss)]
-        let prefill = load.tokens > load.contexts.len() as f64 * f64::from(1 + state.spec_k);
-        let mut reads = self.dense_and_kv_reads(layer, plan, state, &load.contexts, prefill);
+        let mut reads = self.dense_and_kv_reads(layer, plan, lp, state, load)?;
         let (mut t_cold, mut cold) = (0.0, false);
         if layer.moe.is_some() {
-            (t_cold, cold) = self.expert_reads(layer, plan, state, load.ep_tokens, &mut reads)?;
+            (t_cold, cold) =
+                self.expert_reads(layer, plan, lp, state, load.ep_tokens, &mut reads)?;
         }
-        let (t_read, mut bottleneck) = self.read_time(plan, &reads)?;
-        let t_comp = self.compute_time(layer, plan, state, &load)?;
+        let (t_read, mut bottleneck) = self.read_time(plan, &reads);
+        let t_comp = self.compute_time(layer, plan, state, load)?;
         if t_comp > t_read {
             bottleneck = "compute".into();
         }
-        let t_sync = self.sync_time(layer, plan, state, &load)?;
+        let t_sync = self.sync_time(layer, plan, state, load)?;
         let overhead = if self.mv.m.cost_kind == CostKind::Dataflow {
             0.0
         } else {
@@ -634,27 +1003,33 @@ impl<'a> CostModel<'a> {
         ))
     }
 
-    fn layer_weight_bytes(&self, layer: &Layer, plan: &Plan, used: &mut HashMap<String, f64>) {
+    fn for_each_layer_weight_add(
+        &self,
+        layer: &Layer,
+        plan: &Plan,
+        lp: Option<&BTreeMap<String, Fractions>>,
+        mut add: impl FnMut(usize, f64),
+    ) {
         let wb = fmt_bytes(plan.weight_format);
         let lora = Self::lora_stored_bytes(layer, plan);
         if lora > 0.0 {
-            for (tier, f) in self.fractions(plan, "attn_qkv", Some(layer.index)) {
-                *used.get_mut(tier.as_str()).expect("validated tier") += lora * f;
+            for (tier, f) in self.fractions_with_lp(plan, "attn_qkv", lp) {
+                add(self.mv.tier_idx(tier).expect("validated tier"), lora * f);
             }
         }
         for t in &layer.tensors {
             if t.shard != Shard::Expert {
                 #[allow(clippy::cast_precision_loss)]
                 let b = (t.params * t.count) as f64 * layer.shard_factor(t, plan.tp) * wb;
-                for (tier, f) in self.fractions(plan, class_name(t.class), Some(layer.index)) {
-                    *used.get_mut(tier.as_str()).expect("validated tier") += b * f;
+                for (tier, f) in self.fractions_with_lp(plan, class_name(t.class), lp) {
+                    add(self.mv.tier_idx(tier).expect("validated tier"), b * f);
                 }
                 continue;
             }
             let moe = layer.moe.expect("expert tensor in a MoE layer");
             let ep = Self::ep_size(plan);
             #[allow(clippy::cast_precision_loss)]
-            let per = t.params as f64
+            let per = self.expert_elements(moe, plan)
                 * fmt_bytes(plan.experts_format())
                 * if ep > 1 {
                     1.0
@@ -664,19 +1039,48 @@ impl<'a> CostModel<'a> {
             match &plan.expert_tiers {
                 None => {
                     let n = f64::from(Self::expert_slots(moe, plan));
-                    for (tier, f) in self.fractions(plan, "expert", Some(layer.index)) {
-                        *used.get_mut(tier.as_str()).expect("validated tier") += n * per * f;
+                    for (tier, f) in self.fractions_with_lp(plan, "expert", lp) {
+                        add(self.mv.tier_idx(tier).expect("validated tier"), n * per * f);
                     }
                 }
                 Some(tiers) => {
-                    let local =
-                        experts::contiguous(moe.experts as usize, ep as usize).swap_remove(0);
-                    for (e, _) in local {
-                        *used.get_mut(tiers[e].as_str()).expect("validated tier") += per;
+                    let n0 = (moe.experts as usize).div_ceil(ep as usize);
+                    for tier in &tiers[..n0] {
+                        add(self.mv.tier_idx(tier).expect("validated tier"), per);
                     }
                 }
             }
         }
+    }
+
+    fn layer_weight_bytes_idx(
+        &self,
+        layer: &Layer,
+        plan: &Plan,
+        lp: Option<&BTreeMap<String, Fractions>>,
+        used: &mut [f64],
+    ) {
+        self.for_each_layer_weight_add(layer, plan, lp, |ti, b| used[ti] += b);
+    }
+
+    /// Ordered `(tier_idx, bytes)` capacity additions for one layer (weights, then KV),
+    /// matching the exact accumulation order of per-layer capacity summation.
+    fn layer_capacity_adds(
+        &self,
+        layer: &Layer,
+        plan: &Plan,
+        lp: Option<&BTreeMap<String, Fractions>>,
+        load: &StepLoad,
+        state: &State,
+    ) -> Vec<(usize, f64)> {
+        let mut adds = Vec::with_capacity(layer.tensors.len() + 2);
+        self.for_each_layer_weight_add(layer, plan, lp, |ti, b| adds.push((ti, b)));
+        let kv = f64::from(plan.groups_in_flight)
+            * Self::stored_bytes_with_load(layer, load, state, plan);
+        for (tier, f) in self.fractions_with_lp(plan, "kv", lp) {
+            adds.push((self.mv.tier_idx(tier).expect("validated tier"), kv * f));
+        }
+        adds
     }
 
     /// Weight bytes one device holds per tier, for each pipeline stage (heads included on the
@@ -695,35 +1099,35 @@ impl<'a> CostModel<'a> {
         #[allow(clippy::cast_precision_loss)]
         let emb = (self.model.vocab * self.model.hidden) as f64 * fmt_bytes(plan.weight_format)
             / f64::from(plan.tp);
-        let names: Vec<&str> = self.mv.tier_order().collect();
+        let nt = self.mv.num_tiers();
         let last = sizes.len() - 1;
         let mut out = Vec::with_capacity(sizes.len());
         let mut start = 0usize;
         for (s, n) in sizes.iter().enumerate() {
-            let mut used: HashMap<String, f64> =
-                names.iter().map(|t| ((*t).to_owned(), 0.0)).collect();
+            let mut used = vec![0.0; nt];
             for layer in &self.model.layers[start..start + *n as usize] {
-                self.layer_weight_bytes(layer, plan, &mut used);
+                let lp = Self::layer_override(plan, Some(layer.index));
+                self.layer_weight_bytes_idx(layer, plan, lp, &mut used);
             }
             start += *n as usize;
-            let mut heads = Vec::new();
             if s == 0 && self.model.holds_embedding {
-                heads.push("embedding");
-            }
-            if s == last && self.model.holds_head && !self.tied_shared(plan) {
-                heads.push("lm_head");
-            }
-            for class in heads {
-                let bytes = if class == "embedding" {
-                    emb + self.vision_bytes(plan)
-                } else {
-                    emb
-                };
-                for (tier, f) in self.fractions(plan, class, None) {
-                    *used.get_mut(tier.as_str()).expect("validated tier") += bytes * f;
+                let bytes = emb + self.vision_bytes(plan);
+                for (tier, f) in self.fractions(plan, "embedding", None) {
+                    used[self.mv.tier_idx(tier).expect("validated tier")] += bytes * f;
                 }
             }
-            out.push(used.into_iter().collect());
+            if s == last && self.model.holds_head && !self.tied_shared(plan) {
+                for (tier, f) in self.fractions(plan, "lm_head", None) {
+                    used[self.mv.tier_idx(tier).expect("validated tier")] += emb * f;
+                }
+            }
+            out.push(
+                self.mv
+                    .tier_order()
+                    .zip(used)
+                    .map(|(t, v)| (t.to_owned(), v))
+                    .collect(),
+            );
         }
         Ok(out)
     }
@@ -735,68 +1139,9 @@ impl<'a> CostModel<'a> {
             .device
             .tiers
             .iter()
-            .map(|t| {
-                let kind = serde_json::to_value(t.kind)
-                    .ok()
-                    .and_then(|v| v.as_str().map(str::to_owned))
-                    .unwrap_or_default();
-                let r = self
-                    .calib
-                    .reserve_fraction
-                    .get(&kind)
-                    .copied()
-                    .unwrap_or(0.0);
-                (t.name.clone(), t.capacity_bytes.get() * (1.0 - r))
-            })
+            .zip(&self.tier_limits_by_idx)
+            .map(|(t, &lim)| (t.name.clone(), lim))
             .collect()
-    }
-
-    /// Bytes per device per tier on the fullest stage, and the usable limit per tier.
-    fn capacity(&self, plan: &Plan, state: &State, stages: &[&[Layer]]) -> (TierBytes, TierBytes) {
-        let names: Vec<&str> = self.mv.tier_order().collect();
-        let limit = self.tier_limits();
-        let ranks = Self::rank_contexts(state, plan);
-        #[allow(clippy::cast_precision_loss)]
-        let emb = (self.model.vocab * self.model.hidden) as f64 * fmt_bytes(plan.weight_format)
-            / f64::from(plan.tp);
-        let mut worst: HashMap<String, f64> =
-            names.iter().map(|n| ((*n).to_owned(), 0.0)).collect();
-        let last = stages.len() - 1;
-        for (s, layers) in stages.iter().enumerate() {
-            let mut used: HashMap<String, f64> =
-                names.iter().map(|n| ((*n).to_owned(), 0.0)).collect();
-            for layer in *layers {
-                self.layer_weight_bytes(layer, plan, &mut used);
-                let kv = f64::from(plan.groups_in_flight)
-                    * Self::stored_bytes(layer, &ranks, state, plan);
-                for (tier, f) in self.fractions(plan, "kv", Some(layer.index)) {
-                    *used.get_mut(tier.as_str()).expect("validated tier") += kv * f;
-                }
-            }
-            let mut heads = Vec::new();
-            if s == 0 && self.model.holds_embedding {
-                heads.push("embedding");
-            }
-            if s == last && self.model.holds_head && !self.tied_shared(plan) {
-                heads.push("lm_head");
-            }
-            for class in heads {
-                let bytes = if class == "embedding" {
-                    emb + self.vision_bytes(plan)
-                } else {
-                    emb
-                };
-                for (tier, f) in self.fractions(plan, class, None) {
-                    *used.get_mut(tier.as_str()).expect("validated tier") += bytes * f;
-                }
-            }
-            for (tier, b) in used {
-                let w = worst.entry(tier).or_insert(0.0);
-                *w = w.max(b);
-            }
-        }
-        let used = names.iter().map(|n| ((*n).to_owned(), worst[*n])).collect();
-        (used, limit)
     }
 
     /// The tied LM head shares the embedding's storage: one stage holds both.
@@ -815,7 +1160,7 @@ impl<'a> CostModel<'a> {
         emb + self.vision_bytes(plan)
     }
 
-    fn head_time(&self, plan: &Plan, state: &State) -> Result<f64, CostError> {
+    fn head_time_with_load(&self, plan: &Plan, load: &StepLoad) -> Result<f64, CostError> {
         if !self.model.holds_head {
             return Ok(0.0);
         }
@@ -823,16 +1168,16 @@ impl<'a> CostModel<'a> {
         let (v, h) = (self.model.vocab as f64, self.model.hidden as f64);
         let b = v * h * fmt_bytes(plan.weight_format) / f64::from(plan.tp);
         let mut t_read = 0.0;
+        let imc = self.mv.m.cost_kind == CostKind::InMemoryCompute;
         for (tier, f) in self.fractions(plan, "lm_head", None) {
-            if self.mv.m.cost_kind == CostKind::InMemoryCompute && tier == self.mv.first_tier() {
+            let ti = self.mv.tier_idx(tier)?;
+            if imc && ti == 0 {
                 continue;
             }
-            t_read += b * f / self.mv.tier_bw(self.mv.tier(tier)?);
+            t_read += b * f / self.mv.tier_bw_idx(ti);
         }
-        let (toks, _) = Self::tokens(state, plan);
-        let max_tok = toks.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let flops = 2.0 * max_tok * v * h / f64::from(plan.tp);
-        let peak = self.mv.peak(self.compute_format(plan));
+        let flops = 2.0 * load.max_tok * v * h / f64::from(plan.tp);
+        let peak = self.dense_peak(plan);
         Ok(t_read.max(flops / (peak * self.mv.m.device.compute.efficiency.decode)))
     }
 
@@ -851,30 +1196,42 @@ impl<'a> CostModel<'a> {
         state: &State,
     ) -> Result<(TierMap, TierMap), CostError> {
         self.validate_plan(plan)?;
-        let names: Vec<&str> = self.mv.tier_order().collect();
-        let mut w: HashMap<String, f64> = names.iter().map(|n| ((*n).to_owned(), 0.0)).collect();
-        self.layer_weight_bytes(layer, plan, &mut w);
+        let nt = self.mv.num_tiers();
+        let lp = Self::layer_override(plan, Some(layer.index));
+        let mut w = vec![0.0; nt];
+        self.layer_weight_bytes_idx(layer, plan, lp, &mut w);
+        let load = StepLoad::new(state, plan);
         let kv = f64::from(plan.groups_in_flight)
-            * Self::stored_bytes(layer, &Self::rank_contexts(state, plan), state, plan);
-        let mut k: BTreeMap<String, f64> = names.iter().map(|n| ((*n).to_owned(), 0.0)).collect();
-        for (tier, f) in self.fractions(plan, "kv", Some(layer.index)) {
-            *k.get_mut(tier.as_str()).expect("validated tier") += kv * f;
+            * Self::stored_bytes_with_load(layer, &load, state, plan);
+        let mut k = vec![0.0; nt];
+        for (tier, f) in self.fractions_with_lp(plan, "kv", lp) {
+            k[self.mv.tier_idx(tier).expect("validated tier")] += kv * f;
         }
-        Ok((w.into_iter().collect(), k))
+        let w_map = self
+            .mv
+            .tier_order()
+            .zip(w)
+            .map(|(n, v)| (n.to_owned(), v))
+            .collect();
+        let k_map = self
+            .mv
+            .tier_order()
+            .zip(k)
+            .map(|(n, v)| (n.to_owned(), v))
+            .collect();
+        Ok((w_map, k_map))
     }
 
     /// The effective placement of one layer: class → tier fractions for every class present.
     pub fn layer_placement(&self, layer: &Layer, plan: &Plan) -> BTreeMap<String, Fractions> {
+        let lp = Self::layer_override(plan, Some(layer.index));
         let mut out = BTreeMap::new();
         for t in &layer.tensors {
             let c = class_name(t.class);
             out.entry(c.to_owned())
-                .or_insert_with(|| self.fractions(plan, c, Some(layer.index)).clone());
+                .or_insert_with(|| self.fractions_with_lp(plan, c, lp).clone());
         }
-        out.insert(
-            "kv".into(),
-            self.fractions(plan, "kv", Some(layer.index)).clone(),
-        );
+        out.insert("kv".into(), self.fractions_with_lp(plan, "kv", lp).clone());
         out
     }
 
@@ -883,14 +1240,24 @@ impl<'a> CostModel<'a> {
     ///
     /// # Errors
     /// If the state is inconsistent with the model (expert popularity).
-    #[allow(clippy::cast_precision_loss)]
     pub fn layer_terms(
         &self,
         layer: &Layer,
         plan: &Plan,
         state: &State,
     ) -> Result<LayerTerms, CostError> {
-        let load = Self::slow_rank(state, plan);
+        let load = StepLoad::new(state, plan);
+        self.layer_terms_with_load(layer, plan, state, &load)
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    pub(crate) fn layer_terms_with_load(
+        &self,
+        layer: &Layer,
+        plan: &Plan,
+        state: &State,
+        load: &StepLoad,
+    ) -> Result<LayerTerms, CostError> {
         let dense: f64 = layer
             .tensors
             .iter()
@@ -901,36 +1268,30 @@ impl<'a> CostModel<'a> {
                     * fmt_bytes(plan.weight_format)
             })
             .sum();
-        let per = f64::from(1 + state.spec_k);
-        let prefill = load.tokens > load.contexts.len() as f64 * per;
-        let kv_read = Self::kv_read_bytes(layer, &load.contexts, prefill, state, plan);
+        let kv_read = Self::kv_read_bytes_with_load(layer, load, state, plan);
         let kv_stored = f64::from(plan.groups_in_flight)
-            * Self::stored_bytes(layer, &Self::rank_contexts(state, plan), state, plan);
+            * Self::stored_bytes_with_load(layer, load, state, plan);
         let (mut e_read, mut e_stored) = (0.0, 0.0);
         if let Some(moe) = layer.moe {
-            let p = Self::popularity(layer, state)?;
             let ep = Self::ep_size(plan);
-            let per_e = moe.params_per_expert as f64
+            let per_e = self.expert_elements(moe, plan)
                 * fmt_bytes(plan.experts_format())
                 * if ep > 1 {
                     1.0
                 } else {
                     1.0 / f64::from(plan.tp)
                 };
-            let groups = Self::expert_devices(moe, plan, &p)?;
-            let (mu, var) =
-                experts::device_moments(&groups, &p, load.ep_tokens, self.calib.rho, per_e, None);
-            e_read = expected_max_normal(&mu, &var);
+            e_read = self.expert_emax_unmasked(layer, plan, state, load.ep_tokens, per_e)?;
             e_stored = f64::from(Self::expert_slots(moe, plan)) * per_e;
         }
-        let t_comp = self.compute_time(layer, plan, state, &load)?;
+        let t_comp = self.compute_time(layer, plan, state, load)?;
         let overhead = if self.mv.m.cost_kind == CostKind::Dataflow {
             0.0
         } else {
             self.calib.overhead_layer_s
         };
-        let t_const = self.sync_time(layer, plan, state, &load)? + overhead;
-        let requests = load.contexts.len() as f64 + if prefill { 1.0 } else { 0.0 };
+        let t_const = self.sync_time(layer, plan, state, load)? + overhead;
+        let requests = load.slow_len() as f64 + if load.prefill { 1.0 } else { 0.0 };
         let lora_read = Self::lora_read_bytes(layer, plan, requests);
         let lora_stored = Self::lora_stored_bytes(layer, plan);
         Ok(LayerTerms {
@@ -942,8 +1303,13 @@ impl<'a> CostModel<'a> {
     }
 
     /// LM head terms: `(bytes per device, compute seconds, max query tokens on a rank)`.
-    #[allow(clippy::cast_precision_loss)]
     pub fn head_terms(&self, plan: &Plan, state: &State) -> (f64, f64, f64) {
+        let load = StepLoad::new(state, plan);
+        self.head_terms_with_load(plan, &load)
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    pub(crate) fn head_terms_with_load(&self, plan: &Plan, load: &StepLoad) -> (f64, f64, f64) {
         let v = if self.model.holds_head {
             self.model.vocab as f64
         } else {
@@ -951,12 +1317,9 @@ impl<'a> CostModel<'a> {
         };
         let h = self.model.hidden as f64;
         let bytes = v * h * fmt_bytes(plan.weight_format) / f64::from(plan.tp);
-        let (toks, _) = Self::tokens(state, plan);
-        let max_tok = toks.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let max_tok = load.max_tok;
         let flops = 2.0 * max_tok * v * h / f64::from(plan.tp);
-        let comp = flops
-            / (self.mv.peak(self.compute_format(plan))
-                * self.mv.m.device.compute.efficiency.decode);
+        let comp = flops / (self.dense_peak(plan) * self.mv.m.device.compute.efficiency.decode);
         (bytes, comp, max_tok)
     }
 
@@ -995,7 +1358,8 @@ impl<'a> CostModel<'a> {
         let bytes = self.vision_bytes(plan);
         let mut read = 0.0;
         for (tier, f) in self.fractions(plan, "embedding", None) {
-            read += bytes * f / self.mv.tier_bw(self.mv.tier(tier)?);
+            let ti = self.mv.tier_idx(tier)?;
+            read += bytes * f / self.mv.tier_bw_idx(ti);
         }
         Ok(comp.max(read))
     }
@@ -1010,11 +1374,16 @@ impl<'a> CostModel<'a> {
             expert_popularity: state.expert_popularity.clone(),
             ..State::default()
         };
+        let draft_load = StepLoad::new(&draft, plan);
         let mut per_pass = 0.0;
         for m in &self.model.mtp_layers {
-            per_pass += self.layer_cost(m, plan, &draft, hal)?.0.t_layer;
+            let lp = Self::layer_override(plan, Some(m.index));
+            per_pass += self
+                .layer_cost(m, plan, lp, &draft, &draft_load, hal)?
+                .0
+                .t_layer;
         }
-        per_pass += self.head_time(plan, &draft)?;
+        per_pass += self.head_time_with_load(plan, &draft_load)?;
         Ok(f64::from(state.spec_k) * per_pass)
     }
 
@@ -1036,9 +1405,19 @@ impl<'a> CostModel<'a> {
         if plan.pp <= 1 {
             return Ok(0.0);
         }
+        let load = StepLoad::new(state, plan);
+        self.hop_time_with_max_tok(plan, load.max_tok)
+    }
+
+    pub(crate) fn hop_time_with_max_tok(
+        &self,
+        plan: &Plan,
+        max_tok: f64,
+    ) -> Result<f64, CostError> {
+        if plan.pp <= 1 {
+            return Ok(0.0);
+        }
         let (a, b) = self.mv.level_for(2 * plan.tp * plan.dp)?;
-        let (toks, _) = Self::tokens(state, plan);
-        let max_tok = toks.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         #[allow(clippy::cast_precision_loss)]
         let h = self.model.hidden as f64;
         Ok(a + max_tok * h * fmt_bytes(plan.act_format) / b)
@@ -1104,6 +1483,7 @@ impl<'a> CostModel<'a> {
         Ok(r)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn step_inner(&self, plan: &Plan, state: &State, hal: bool) -> Result<StepResult, CostError> {
         self.validate_plan(plan)?;
         if plan.devices() > self.mv.m.device_count {
@@ -1115,39 +1495,72 @@ impl<'a> CostModel<'a> {
         }
         #[allow(clippy::cast_possible_truncation)]
         let sizes = plan.stages(self.model.layers.len() as u32)?;
-        let mut stages: Vec<&[Layer]> = Vec::new();
-        let mut i = 0;
-        for n in sizes {
-            stages.push(&self.model.layers[i..i + n as usize]);
-            i += n as usize;
-        }
-        let mut cache: LayerCache = HashMap::new();
+        let load = StepLoad::new(state, plan);
+        let nt = self.mv.num_tiers();
+        let has_lp = !plan.layer_placement.is_empty();
+        // Cache per unique (layer_type_id, layer_placement_override).
+        let mut cache: Vec<CachedLayerEntry<'_>> = Vec::new();
         let mut costs = Vec::with_capacity(self.model.layers.len());
         let mut engine_ok = true;
-        let mut stage_times = Vec::with_capacity(stages.len());
-        for (s, stage) in stages.iter().enumerate() {
+        let mut stage_times = Vec::with_capacity(sizes.len());
+        let mut worst_cap = vec![0.0_f64; nt];
+        let mut stage_cap = vec![0.0_f64; nt];
+        let last_stage = sizes.len() - 1;
+        #[allow(clippy::cast_precision_loss)]
+        let emb = (self.model.vocab * self.model.hidden) as f64 * fmt_bytes(plan.weight_format)
+            / f64::from(plan.tp);
+        let mut idx = 0usize;
+        for (s, &n) in sizes.iter().enumerate() {
             let mut total = 0.0;
-            for layer in *stage {
-                let key_layer = Layer {
-                    index: 0,
-                    ..layer.clone()
+            stage_cap.fill(0.0);
+            for offset in 0..n as usize {
+                let li = idx + offset;
+                let layer = &self.model.layers[li];
+                let tid = self.layer_types[li];
+                let lp = if has_lp {
+                    Self::layer_override(plan, Some(layer.index))
+                } else {
+                    None
                 };
-                let lp = plan.layer_placement.get(&layer.index.to_string());
-                let key = (key_layer, lp.map(placement_key));
-                if !cache.contains_key(&key) {
-                    let v = self.layer_cost(layer, plan, state, hal)?;
-                    cache.insert(key.clone(), v);
-                }
-                let (c, not_ok) = &cache[&key];
+                let entry_idx = if let Some(pos) = cache
+                    .iter()
+                    .position(|(t, l, _, _, _)| *t == tid && lp_eq(*l, lp))
+                {
+                    pos
+                } else {
+                    let (c, not_ok) = self.layer_cost(layer, plan, lp, state, &load, hal)?;
+                    let cap_adds = self.layer_capacity_adds(layer, plan, lp, &load, state);
+                    cache.push((tid, lp, c, not_ok, cap_adds));
+                    cache.len() - 1
+                };
+                let (_, _, c, not_ok, cap_adds) = &cache[entry_idx];
                 costs.push(LayerCost {
                     index: layer.index,
                     ..c.clone()
                 });
-                engine_ok &= !not_ok;
+                engine_ok &= !*not_ok;
                 total += c.t_layer;
+                for &(ti, delta) in cap_adds {
+                    stage_cap[ti] += delta;
+                }
             }
-            if s == stages.len() - 1 {
-                total += self.head_time(plan, state)?;
+            idx += n as usize;
+            if s == 0 && self.model.holds_embedding {
+                let bytes = emb + self.vision_bytes(plan);
+                for (tier, f) in self.fractions(plan, "embedding", None) {
+                    stage_cap[self.mv.tier_idx(tier).expect("validated tier")] += bytes * f;
+                }
+            }
+            if s == last_stage {
+                total += self.head_time_with_load(plan, &load)?;
+                if self.model.holds_head && !self.tied_shared(plan) {
+                    for (tier, f) in self.fractions(plan, "lm_head", None) {
+                        stage_cap[self.mv.tier_idx(tier).expect("validated tier")] += emb * f;
+                    }
+                }
+            }
+            for (w, &u) in worst_cap.iter_mut().zip(&stage_cap) {
+                *w = w.max(u);
             }
             stage_times.push(total);
         }
@@ -1160,7 +1573,7 @@ impl<'a> CostModel<'a> {
         let g = f64::from(plan.groups_in_flight);
         #[allow(clippy::cast_precision_loss)]
         let t_cpu = self.calib.c0_s + self.calib.c1_s * state.batch() as f64;
-        let hop = self.hop_time(plan, state)?;
+        let hop = self.hop_time_with_max_tok(plan, load.max_tok)?;
         let pp_hops = if plan.pp > 1 {
             f64::from(plan.pp - 1) * hop + hop
         } else {
@@ -1179,11 +1592,22 @@ impl<'a> CostModel<'a> {
             .fold(f64::NEG_INFINITY, f64::max);
         let cycle = (g * (max_stage + stage_c0)).max(g * t_cpu).max(loop_t);
         let tps = state.tokens_per_step()?;
-        let (used, limit) = self.capacity(plan, state, &stages);
-        let feasible = used
+        let feasible = worst_cap
             .iter()
-            .zip(&limit)
-            .all(|((_, u), (_, l))| *u <= l * (1.0 + 1e-9));
+            .zip(&self.tier_limits_by_idx)
+            .all(|(&u, &l)| u <= l * (1.0 + 1e-9));
+        let capacity_used = self
+            .mv
+            .tier_order()
+            .zip(worst_cap)
+            .map(|(n, u)| (n.to_owned(), u))
+            .collect();
+        let capacity_limit = self
+            .mv
+            .tier_order()
+            .zip(self.tier_limits_by_idx.iter().copied())
+            .map(|(n, l)| (n.to_owned(), l))
+            .collect();
         #[allow(clippy::cast_precision_loss)]
         let throughput = g * state.batch() as f64 * tps / cycle;
         Ok(StepResult {
@@ -1196,13 +1620,50 @@ impl<'a> CostModel<'a> {
             throughput,
             t_draft,
             layers: costs,
-            capacity_used: used.into_iter().collect(),
-            capacity_limit: limit.into_iter().collect(),
+            capacity_used,
+            capacity_limit,
             realisable_engine: engine_ok,
             padding_waste: 0.0,
             t_encoder,
         })
     }
+}
+
+/// True when two layers are structurally identical (every field except `index`).
+fn same_layer_structure(a: &Layer, b: &Layer) -> bool {
+    let Layer {
+        index: _,
+        tensors,
+        kv_elements_per_token,
+        kv_heads,
+        attn_flops_decode,
+        attn_flops_prefill,
+        moe,
+        window,
+        chunk,
+        topk,
+        index_kv,
+        index_flops,
+        ssm_state,
+        conv_state,
+        state_flops,
+        lora,
+    } = a;
+    *tensors == b.tensors
+        && *kv_elements_per_token == b.kv_elements_per_token
+        && *kv_heads == b.kv_heads
+        && *attn_flops_decode == b.attn_flops_decode
+        && *attn_flops_prefill == b.attn_flops_prefill
+        && *moe == b.moe
+        && *window == b.window
+        && *chunk == b.chunk
+        && *topk == b.topk
+        && *index_kv == b.index_kv
+        && *index_flops == b.index_flops
+        && *ssm_state == b.ssm_state
+        && *conv_state == b.conv_state
+        && *state_flops == b.state_flops
+        && *lora == b.lora
 }
 
 /// Placement-independent terms of one layer; classes are `[weights, expert, kv]`.
@@ -1221,21 +1682,14 @@ pub struct LayerTerms {
 /// Bytes per tier, by name.
 pub type TierMap = BTreeMap<String, f64>;
 
-/// Bytes per tier, in tier order.
-type TierBytes = Vec<(String, f64)>;
-
-/// Layer costs keyed by (structure, placement).
-type LayerCache = HashMap<(Layer, Option<Vec<(String, String, u64)>>), (LayerCost, bool)>;
-
-/// Hashable, exact form of one layer's placement (fractions by their bit patterns).
-fn placement_key(lp: &BTreeMap<String, Fractions>) -> Vec<(String, String, u64)> {
-    lp.iter()
-        .flat_map(|(c, f)| {
-            f.iter()
-                .map(move |(t, v)| (c.clone(), t.clone(), v.to_bits()))
-        })
-        .collect()
-}
+/// Cached per-layer cost and ordered per-tier capacity increments for a unique `(type_id, lp)`.
+type CachedLayerEntry<'p> = (
+    usize,
+    Option<&'p BTreeMap<String, Fractions>>,
+    LayerCost,
+    bool,
+    Vec<(usize, f64)>,
+);
 
 /// Best of ring and one-shot all-reduce (§6).
 fn allreduce(nbytes: f64, n: u32, alpha: f64, beta: f64) -> f64 {
@@ -1243,4 +1697,219 @@ fn allreduce(nbytes: f64, n: u32, alpha: f64, beta: f64) -> f64 {
     let ring = 2.0 * (nf - 1.0) * alpha + 2.0 * (nf - 1.0) / nf * nbytes / beta;
     let one_shot = alpha + (nf - 1.0) * nbytes / beta;
     ring.min(one_shot)
+}
+
+/// Relative margin within which two read limits are the same limit: rounding in how the times
+/// are summed (per tier, or once per shared node) mustn't decide which one is named.
+const TIE_REL: f64 = 1e-12;
+
+/// Whether a limit of `t` seconds replaces the current `best` as the named bottleneck: only when
+/// it is longer by more than [`TIE_REL`]; on a tie the first one found (paths, then nodes) stays.
+fn outranks(t: f64, best: f64) -> bool {
+    t > best * (1.0 + TIE_REL)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::cost::inventory::{LoraDims, Tensor};
+    use crate::machine::Machine;
+    use crate::model::ModelSpec;
+
+    fn repo_root() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("workspace root")
+            .to_path_buf()
+    }
+
+    #[test]
+    fn busiest_load_and_uniform_step_load_sum_in_main_order() {
+        let root = repo_root();
+        let spec = ModelSpec::from_hf_config_path(root.join("models/kimi-k2/config.json"))
+            .expect("kimi-k2");
+        let inv = Inventory::from_spec(&spec);
+        let machine = Machine::load(root.join("machines/h100x8-nvlink.yaml"))
+            .expect("h100x8")
+            .machine;
+        let cm = CostModel::new(&inv, &machine, Calib::default());
+
+        // Pin item 1: Kimi K2 at EP=8 has 384 experts, top_k=8 -> 48 experts/device.
+        // Summing (8/384) 48 times gives 1.0000000000000007, whereas 48.0 * (8.0 / 384.0) is 1.0.
+        let plan = Plan {
+            tp: 8,
+            dp: 1,
+            pp: 1,
+            expert_parallel: true,
+            weight_format: NumFormat::Fp8,
+            kv_format: NumFormat::Bf16,
+            ..Plan::default()
+        };
+        let state_uniform = State {
+            contexts: vec![4096.0; 256],
+            ..State::default()
+        };
+        let moe_idx = inv
+            .layers
+            .iter()
+            .position(|l| l.moe.is_some())
+            .expect("kimi-k2 has MoE layers");
+        let moe_layer = &inv.layers[moe_idx];
+
+        let busiest = CostModel::busiest_load(moe_layer, &plan, &state_uniform).expect("busiest");
+        let expected_sum: f64 = std::iter::repeat_n(8.0_f64 / 384.0_f64, 48).sum();
+        let naive_mul: f64 = 48.0_f64 * (8.0_f64 / 384.0_f64);
+        assert_ne!(
+            expected_sum.to_bits(),
+            naive_mul.to_bits(),
+            "sanity: repeated sum must differ from n * x on Kimi K2 EP=8"
+        );
+        assert_eq!(busiest.to_bits(), expected_sum.to_bits());
+        assert_eq!(busiest, 1.000_000_000_000_000_7_f64);
+
+        // Full step with uniform popularity (None) must match explicit uniform popularity bit-for-bit.
+        let state_explicit = State {
+            expert_popularity: Some(vec![8.0_f64 / 384.0_f64; 384]),
+            ..state_uniform.clone()
+        };
+        let step_u = cm.step(&plan, &state_uniform, true).expect("step uniform");
+        let step_e = cm
+            .step(&plan, &state_explicit, true)
+            .expect("step explicit");
+        assert_eq!(step_u.tpot.to_bits(), step_e.tpot.to_bits());
+        assert_eq!(
+            step_u.layers[moe_idx].t_comp.to_bits(),
+            step_e.layers[moe_idx].t_comp.to_bits()
+        );
+
+        // Also pin the uniform StepLoad paths (stored_bytes, kv_read_bytes, compute_time)
+        // on a fractional context value where repeated summation differs from `n * x`.
+        let c = 1000.0_f64 + 1.0_f64 / 3.0_f64;
+        let repeat_n = 48usize;
+        let rep_sum: f64 = std::iter::repeat_n(c, repeat_n).sum();
+        #[allow(clippy::cast_precision_loss)]
+        let mul_sum = repeat_n as f64 * c;
+        assert_ne!(
+            rep_sum.to_bits(),
+            mul_sum.to_bits(),
+            "sanity: repeated context sum must differ from n * c"
+        );
+        let frac_state = State {
+            contexts: vec![c; repeat_n],
+            ..State::default()
+        };
+        let uniform_load = StepLoad::new(&frac_state, &plan);
+        assert!(uniform_load.uniform.is_some());
+        let explicit_load = StepLoad {
+            uniform: None,
+            ranks: vec![vec![c; repeat_n]],
+            slow_idx: 0,
+            tokens: uniform_load.tokens,
+            ep_tokens: uniform_load.ep_tokens,
+            max_tok: uniform_load.max_tok,
+            prefill: uniform_load.prefill,
+        };
+        let stored_u =
+            CostModel::stored_bytes_with_load(moe_layer, &uniform_load, &frac_state, &plan);
+        let stored_e =
+            CostModel::stored_bytes_with_load(moe_layer, &explicit_load, &frac_state, &plan);
+        assert_eq!(stored_u.to_bits(), stored_e.to_bits());
+
+        let kv_u = CostModel::kv_read_bytes_with_load(moe_layer, &uniform_load, &frac_state, &plan);
+        let kv_e =
+            CostModel::kv_read_bytes_with_load(moe_layer, &explicit_load, &frac_state, &plan);
+        assert_eq!(kv_u.to_bits(), kv_e.to_bits());
+
+        let comp_u = cm
+            .compute_time(moe_layer, &plan, &frac_state, &uniform_load)
+            .expect("comp uniform");
+        let comp_e = cm
+            .compute_time(moe_layer, &plan, &frac_state, &explicit_load)
+            .expect("comp explicit");
+        assert_eq!(comp_u.to_bits(), comp_e.to_bits());
+    }
+
+    #[test]
+    fn capacity_used_sums_weights_and_kv_in_main_order() {
+        let root = repo_root();
+        let machine = Machine::load(root.join("machines/h100x8-nvlink.yaml"))
+            .expect("h100x8")
+            .machine;
+        // Build a minimal 2-layer model where each layer contributes one weight tensor `w` and
+        // one KV term `kv` to the same tier such that `((S + w) + kv).to_bits() != (S + (w + kv)).to_bits()`:
+        // With `w = 2^30` (ULP 2^-22) and `kv = 0.75 * 2^-22`:
+        //   S = w + kv rounds up to 2^30 + 2^-22
+        //   grouped: S + (w + kv) = 2^31 + 2^-21
+        //   main:    (S + w) rounds ties-to-even down to 2^31, then + kv stays 2^31.
+        let w_params: u64 = 1 << 29; // 2^30 bytes in bf16
+        let ctx_len = 0.75 * 2.0_f64.powi(-23); // 0.75 * 2^-22 bytes with 1 kv elem in bf16
+        let make_layer = |index: u32| Layer {
+            index,
+            tensors: vec![Tensor {
+                class: TensorClass::Mlp,
+                params: w_params,
+                shard: Shard::Intermediate,
+                count: 1,
+            }],
+            kv_elements_per_token: 1,
+            kv_heads: 1,
+            attn_flops_decode: 0,
+            attn_flops_prefill: 0,
+            moe: None,
+            window: None,
+            chunk: None,
+            topk: None,
+            index_kv: 0,
+            index_flops: 0,
+            ssm_state: 0,
+            conv_state: 0,
+            state_flops: 0,
+            lora: LoraDims::default(),
+        };
+        let inv = Inventory {
+            layers: vec![make_layer(0), make_layer(1)],
+            mtp_layers: Vec::new(),
+            vocab: 1,
+            hidden: 1,
+            tied: true,
+            holds_embedding: false,
+            holds_head: false,
+            vision: None,
+            tp_units: Vec::new(),
+            lora_targets: Vec::new(),
+            model_type: String::new(),
+        };
+        let cm = CostModel::new(&inv, &machine, Calib::default());
+        let plan = Plan {
+            tp: 1,
+            dp: 1,
+            pp: 1,
+            weight_format: NumFormat::Bf16,
+            kv_format: NumFormat::Bf16,
+            ..Plan::default()
+        };
+        let state = State {
+            contexts: vec![ctx_len],
+            ..State::default()
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let w = w_params as f64 * 2.0;
+        let kv = ctx_len * 2.0;
+        let s = w + kv; // after layer 0
+        let main_order = (s + w) + kv;
+        let grouped_order = s + (w + kv);
+        assert_ne!(
+            main_order.to_bits(),
+            grouped_order.to_bits(),
+            "sanity: ((S + w) + kv) must differ from S + (w + kv)"
+        );
+
+        let res = cm.step(&plan, &state, true).expect("step");
+        let tier = cm.mv.first_tier();
+        assert_eq!(res.capacity_used[tier].to_bits(), main_order.to_bits());
+        assert_ne!(res.capacity_used[tier].to_bits(), grouped_order.to_bits());
+    }
 }

@@ -1,0 +1,313 @@
+{
+  "schema": "calib-public-v1",
+  "machine": "desktop-rtx4060-1",
+  "engine": "vllm",
+  "points": 12,
+  "dropped_infeasible": 0,
+  "sources": 12,
+  "estimates": {
+    "bw": {
+      "value": 0.186367006117433,
+      "lo": 0.1756813977618674,
+      "hi": 0.19770255366623812,
+      "start": 1.0,
+      "identified": true
+    }
+  },
+  "errors": {
+    "in_sample": {
+      "median_abs": 0.04821854912556378,
+      "p90_abs": 0.13018880640594502,
+      "max_abs": 0.24029191941406092,
+      "bias": -0.018247627225241037
+    },
+    "uncalibrated": {
+      "median_abs": 0.7849339079246818,
+      "p90_abs": 0.8021053212356329,
+      "max_abs": 0.8140990992830689,
+      "bias": -0.7849339079246818
+    },
+    "points": [
+      {
+        "id": "rtx4060-6100",
+        "source": "https://github.com/a88132100/lamport/blob/39ad751520cd25e7664bbb7f9111831f4ee030b0/experiments/rtx4060_ab/training.jsonl#L1",
+        "model": "Qwen3-0.6B-Base",
+        "metric": "tpot",
+        "published": 0.029430200066347792,
+        "predicted": 0.027596101605873346,
+        "uncalibrated": 0.0066215445817676645,
+        "error": -0.062320285160808675,
+        "error_uncalibrated": -0.7750085093937529
+      },
+      {
+        "id": "rtx4060-6101",
+        "source": "https://github.com/a88132100/lamport/blob/39ad751520cd25e7664bbb7f9111831f4ee030b0/experiments/rtx4060_ab/training.jsonl#L2",
+        "model": "Qwen3-0.6B-Base",
+        "metric": "tpot",
+        "published": 0.027407667730482466,
+        "predicted": 0.024449863187823894,
+        "uncalibrated": 0.005095110117647058,
+        "error": -0.10791887043234027,
+        "error_uncalibrated": -0.8140990992830689
+      },
+      {
+        "id": "rtx4060-6102",
+        "source": "https://github.com/a88132100/lamport/blob/39ad751520cd25e7664bbb7f9111831f4ee030b0/experiments/rtx4060_ab/training.jsonl#L3",
+        "model": "Qwen3-0.6B-Base",
+        "metric": "tpot",
+        "published": 0.026026843883017084,
+        "predicted": 0.024726357848348424,
+        "uncalibrated": 0.005167680146979119,
+        "error": -0.04996710475207666,
+        "error_uncalibrated": -0.8014480676102602
+      },
+      {
+        "id": "rtx4060-6103",
+        "source": "https://github.com/a88132100/lamport/blob/39ad751520cd25e7664bbb7f9111831f4ee030b0/experiments/rtx4060_ab/training.jsonl#L4",
+        "model": "Qwen3-0.6B-Base",
+        "metric": "tpot",
+        "published": 0.025329396276598953,
+        "predicted": 0.025305546457467392,
+        "uncalibrated": 0.005421653303955727,
+        "error": -0.0009415865609712082,
+        "error_uncalibrated": -0.7859541046793671
+      },
+      {
+        "id": "rtx4060-6104",
+        "source": "https://github.com/a88132100/lamport/blob/39ad751520cd25e7664bbb7f9111831f4ee030b0/experiments/rtx4060_ab/training.jsonl#L5",
+        "model": "Qwen3-0.6B-Base",
+        "metric": "tpot",
+        "published": 0.02628553280146984,
+        "predicted": 0.025884735066586364,
+        "uncalibrated": 0.005679943232988947,
+        "error": -0.015247845189619413,
+        "error_uncalibrated": -0.7839137111699963
+      },
+      {
+        "id": "rtx4060-6105",
+        "source": "https://github.com/a88132100/lamport/blob/39ad751520cd25e7664bbb7f9111831f4ee030b0/experiments/rtx4060_ab/training.jsonl#L6",
+        "model": "Qwen3-0.6B-Base",
+        "metric": "tpot",
+        "published": 0.0259451273937007,
+        "predicted": 0.02473945749238338,
+        "uncalibrated": 0.005149080941176473,
+        "error": -0.0464699934990509,
+        "error_uncalibrated": -0.801539577623094
+      },
+      {
+        "id": "rtx4060-6106",
+        "source": "https://github.com/a88132100/lamport/blob/39ad751520cd25e7664bbb7f9111831f4ee030b0/experiments/rtx4060_ab/training.jsonl#L7",
+        "model": "Qwen3-0.6B-Base",
+        "metric": "tpot",
+        "published": 0.02776892054516664,
+        "predicted": 0.034441567763021284,
+        "uncalibrated": 0.010225528806383617,
+        "error": 0.24029191941406092,
+        "error_uncalibrated": -0.6317635469570517
+      },
+      {
+        "id": "rtx4060-6107",
+        "source": "https://github.com/a88132100/lamport/blob/39ad751520cd25e7664bbb7f9111831f4ee030b0/experiments/rtx4060_ab/training.jsonl#L8",
+        "model": "Qwen3-0.6B-Base",
+        "metric": "tpot",
+        "published": 0.026524554499211258,
+        "predicted": 0.02749130445359361,
+        "uncalibrated": 0.005909998153401199,
+        "error": 0.03644735878263683,
+        "error_uncalibrated": -0.777187656306275
+      },
+      {
+        "id": "rtx4060-6108",
+        "source": "https://github.com/a88132100/lamport/blob/39ad751520cd25e7664bbb7f9111831f4ee030b0/experiments/rtx4060_ab/training.jsonl#L9",
+        "model": "Qwen3-0.6B-Base",
+        "metric": "tpot",
+        "published": 0.0268598179520771,
+        "predicted": 0.025279347169397455,
+        "uncalibrated": 0.00531372662635786,
+        "error": -0.05884145549681297,
+        "error_uncalibrated": -0.8021681816370262
+      },
+      {
+        "id": "rtx4060-6109",
+        "source": "https://github.com/a88132100/lamport/blob/39ad751520cd25e7664bbb7f9111831f4ee030b0/experiments/rtx4060_ab/training.jsonl#L10",
+        "model": "Qwen3-0.6B-Base",
+        "metric": "tpot",
+        "published": 0.025572399024804973,
+        "predicted": 0.025029051796942856,
+        "uncalibrated": 0.005203051764705881,
+        "error": -0.02124740926086266,
+        "error_uncalibrated": -0.7965364235221353
+      },
+      {
+        "id": "rtx4060-6110",
+        "source": "https://github.com/a88132100/lamport/blob/39ad751520cd25e7664bbb7f9111831f4ee030b0/experiments/rtx4060_ab/training.jsonl#L11",
+        "model": "Qwen3-0.6B-Base",
+        "metric": "tpot",
+        "published": 0.026790144148880573,
+        "predicted": 0.026437724387635392,
+        "uncalibrated": 0.005961160445977851,
+        "error": -0.01315482885372632,
+        "error_uncalibrated": -0.777486809594978
+      },
+      {
+        "id": "rtx4060-6111",
+        "source": "https://github.com/a88132100/lamport/blob/39ad751520cd25e7664bbb7f9111831f4ee030b0/experiments/rtx4060_ab/training.jsonl#L12",
+        "model": "Qwen3-0.6B-Base",
+        "metric": "tpot",
+        "published": 0.027339490602835925,
+        "predicted": 0.030966436108307474,
+        "uncalibrated": 0.008044021233581056,
+        "error": 0.13266324373634553,
+        "error_uncalibrated": -0.7057728196023283
+      }
+    ],
+    "held_out": {
+      "median_abs": 0.05253868814855661,
+      "p90_abs": 0.14288816064932017,
+      "max_abs": 0.26577623716017995,
+      "bias": -0.019985717066801134,
+      "uncalibrated": {
+        "median_abs": 0.7849339079246818,
+        "p90_abs": 0.8021053212356329,
+        "max_abs": 0.8140990992830689,
+        "bias": -0.7849339079246818
+      },
+      "points": [
+        {
+          "id": "rtx4060-6100",
+          "source": "https://github.com/a88132100/lamport/blob/39ad751520cd25e7664bbb7f9111831f4ee030b0/experiments/rtx4060_ab/training.jsonl#L1",
+          "model": "Qwen3-0.6B-Base",
+          "metric": "tpot",
+          "published": 0.029430200066347792,
+          "predicted": 0.027433514725227273,
+          "uncalibrated": 0.0066215445817676645,
+          "error": -0.06784477633924224,
+          "error_uncalibrated": -0.7750085093937529
+        },
+        {
+          "id": "rtx4060-6109",
+          "source": "https://github.com/a88132100/lamport/blob/39ad751520cd25e7664bbb7f9111831f4ee030b0/experiments/rtx4060_ab/training.jsonl#L10",
+          "model": "Qwen3-0.6B-Base",
+          "metric": "tpot",
+          "published": 0.025572399024804973,
+          "predicted": 0.02497786263464629,
+          "uncalibrated": 0.005203051764705881,
+          "error": -0.023249144109709352,
+          "error_uncalibrated": -0.7965364235221353
+        },
+        {
+          "id": "rtx4060-6110",
+          "source": "https://github.com/a88132100/lamport/blob/39ad751520cd25e7664bbb7f9111831f4ee030b0/experiments/rtx4060_ab/training.jsonl#L11",
+          "model": "Qwen3-0.6B-Base",
+          "metric": "tpot",
+          "published": 0.026790144148880573,
+          "predicted": 0.02640319703973423,
+          "uncalibrated": 0.005961160445977851,
+          "error": -0.014443636696987006,
+          "error_uncalibrated": -0.777486809594978
+        },
+        {
+          "id": "rtx4060-6111",
+          "source": "https://github.com/a88132100/lamport/blob/39ad751520cd25e7664bbb7f9111831f4ee030b0/experiments/rtx4060_ab/training.jsonl#L12",
+          "model": "Qwen3-0.6B-Base",
+          "metric": "tpot",
+          "published": 0.027339490602835925,
+          "predicted": 0.03132453042059681,
+          "uncalibrated": 0.008044021233581056,
+          "error": 0.14576130461434111,
+          "error_uncalibrated": -0.7057728196023283
+        },
+        {
+          "id": "rtx4060-6101",
+          "source": "https://github.com/a88132100/lamport/blob/39ad751520cd25e7664bbb7f9111831f4ee030b0/experiments/rtx4060_ab/training.jsonl#L2",
+          "model": "Qwen3-0.6B-Base",
+          "metric": "tpot",
+          "published": 0.027407667730482466,
+          "predicted": 0.02420015207700232,
+          "uncalibrated": 0.005095110117647058,
+          "error": -0.11702986496413148,
+          "error_uncalibrated": -0.8140990992830689
+        },
+        {
+          "id": "rtx4060-6102",
+          "source": "https://github.com/a88132100/lamport/blob/39ad751520cd25e7664bbb7f9111831f4ee030b0/experiments/rtx4060_ab/training.jsonl#L3",
+          "model": "Qwen3-0.6B-Base",
+          "metric": "tpot",
+          "published": 0.026026843883017084,
+          "predicted": 0.024610109885326727,
+          "uncalibrated": 0.005167680146979119,
+          "error": -0.05443356882064365,
+          "error_uncalibrated": -0.8014480676102602
+        },
+        {
+          "id": "rtx4060-6103",
+          "source": "https://github.com/a88132100/lamport/blob/39ad751520cd25e7664bbb7f9111831f4ee030b0/experiments/rtx4060_ab/training.jsonl#L4",
+          "model": "Qwen3-0.6B-Base",
+          "metric": "tpot",
+          "published": 0.025329396276598953,
+          "predicted": 0.025300705199272525,
+          "uncalibrated": 0.005421653303955727,
+          "error": -0.001132718561986934,
+          "error_uncalibrated": -0.7859541046793671
+        },
+        {
+          "id": "rtx4060-6104",
+          "source": "https://github.com/a88132100/lamport/blob/39ad751520cd25e7664bbb7f9111831f4ee030b0/experiments/rtx4060_ab/training.jsonl#L5",
+          "model": "Qwen3-0.6B-Base",
+          "metric": "tpot",
+          "published": 0.02628553280146984,
+          "predicted": 0.02584597849853111,
+          "uncalibrated": 0.005679943232988947,
+          "error": -0.016722290023892916,
+          "error_uncalibrated": -0.7839137111699963
+        },
+        {
+          "id": "rtx4060-6105",
+          "source": "https://github.com/a88132100/lamport/blob/39ad751520cd25e7664bbb7f9111831f4ee030b0/experiments/rtx4060_ab/training.jsonl#L6",
+          "model": "Qwen3-0.6B-Base",
+          "metric": "tpot",
+          "published": 0.0259451273937007,
+          "predicted": 0.024631167357021644,
+          "uncalibrated": 0.005149080941176473,
+          "error": -0.05064380747646957,
+          "error_uncalibrated": -0.801539577623094
+        },
+        {
+          "id": "rtx4060-6106",
+          "source": "https://github.com/a88132100/lamport/blob/39ad751520cd25e7664bbb7f9111831f4ee030b0/experiments/rtx4060_ab/training.jsonl#L7",
+          "model": "Qwen3-0.6B-Base",
+          "metric": "tpot",
+          "published": 0.02776892054516664,
+          "predicted": 0.035149239757661044,
+          "uncalibrated": 0.010225528806383617,
+          "error": 0.26577623716017995,
+          "error_uncalibrated": -0.6317635469570517
+        },
+        {
+          "id": "rtx4060-6107",
+          "source": "https://github.com/a88132100/lamport/blob/39ad751520cd25e7664bbb7f9111831f4ee030b0/experiments/rtx4060_ab/training.jsonl#L8",
+          "model": "Qwen3-0.6B-Base",
+          "metric": "tpot",
+          "published": 0.026524554499211258,
+          "predicted": 0.02757836797083738,
+          "uncalibrated": 0.005909998153401199,
+          "error": 0.03972973312925787,
+          "error_uncalibrated": -0.777187656306275
+        },
+        {
+          "id": "rtx4060-6108",
+          "source": "https://github.com/a88132100/lamport/blob/39ad751520cd25e7664bbb7f9111831f4ee030b0/experiments/rtx4060_ab/training.jsonl#L9",
+          "model": "Qwen3-0.6B-Base",
+          "metric": "tpot",
+          "published": 0.0268598179520771,
+          "predicted": 0.025139427637984258,
+          "uncalibrated": 0.00531372662635786,
+          "error": -0.06405070641812749,
+          "error_uncalibrated": -0.8021681816370262
+        }
+      ]
+    }
+  },
+  "output": "calibrations/public/desktop-rtx4060-1.vllm.calib.yaml",
+  "data_sha256": "af3be80762ac9f9f94bf565ea1a708fbefd2b535804b6b923a1b12d9249ff86a"
+}

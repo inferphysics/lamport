@@ -43,12 +43,21 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from lamport import _core, bench, machine, planner
+from lamport import _core, bench, energy, machine, planner
 
 TIE_BAND = 0.10
 PORTS = {"prefill": 8100, "decode": 8200}  # HTTP ports of replica 0 per pool (vLLM's docs)
 ROUTER_PORT = 8000
 QUANTILES = 64
+
+
+@dataclass(frozen=True)
+class Handoff:
+    """How the KV hand-off between machines behaves beyond bytes over the link (#230)."""
+
+    overhead_s: float = 0.0  # the connector's fixed cost per request (measured)
+    relayout: bool = False  # the decode side re-blocks the KV (page size or head layout)
+    layerwise: bool = False  # layers stream while later layers prefill (overlapped)
 
 
 @dataclass(frozen=True)
@@ -154,9 +163,17 @@ class Sizer:
         engines: Sequence[str] = (),
         simulate_requests: int = 0,
         calibration: str | Path | None = None,
+        link: tuple[float, float] | None = None,
+        kv_conversion: Callable[[float, int], float] | None = None,
+        handoff: Handoff | None = None,
     ) -> None:
         """``calibration``: a ``calib-v1`` file for ``machine_path``; every cost model the
-        sizing uses (pools, prefill and decode times, the simulator) is then calibrated."""
+        sizing uses (pools, prefill and decode times, the simulator) is then calibrated.
+        ``link``: ``(latency_s, bytes_per_s per device)`` the KV crosses to reach decode, when
+        decode runs on another machine; by default the slowest link spanning this machine.
+        ``kv_conversion(prompt, d)``: seconds to convert a ``prompt``-token request's KV to the
+        decode instances' format on ``d`` devices, when the two formats differ. ``handoff``:
+        connector overhead, re-blocking and layer-wise overlap (decode on another machine)."""
         self.model, self.machine_path, self.workload = model, machine_path, workload
         self.calibration = None if calibration is None else str(calibration)
         self.cm = _core.CostModel(
@@ -181,6 +198,9 @@ class Sizer:
         self.chunk, self.budget, self.mode = chunk, budget, mode
         self.engines, self.max_model_len = list(engines), max_model_len
         self.simulate_requests = simulate_requests
+        self.link = link
+        self.kv_conversion = kv_conversion
+        self.handoff = handoff or Handoff()
         self.len = lengths(workload, max_model_len)
         self.m = machine.load(machine_path).data
         self.n = int(self.m["device_count"])
@@ -189,19 +209,43 @@ class Sizer:
         kvb = size.get(self.base.get("kv_format", "bf16"), 2.0)
         sb = size.get(self.base.get("state_format") or "bf16", 2.0)
         s = json.loads(summary)
+        self.layers = max(1, int(s["layers"]))
         self.kv_bytes_per_token = float(s["kv_elements_per_token"]) * kvb
         # Linear-attention models also hand over each request's recurrent state (SSM state in
         # the plan's state format, convolution state in BF16).
         self.state_bytes = float(s["ssm_state_elements"]) * sb + float(s["conv_state_elements"]) * 2
         self._decode: dict[tuple[int, int], tuple[dict[str, Any], dict[str, Any]] | None] = {}
         self._prefill: dict[int, tuple[dict[str, Any], dict[str, Any]] | None] = {}
+        self.best: dict[str, Layout | None] = {}
 
     def sizes(self) -> list[int]:
         return [d for d in range(1, self.n + 1) if self.n % d == 0]
 
     def _link_bytes_per_s(self) -> float:
+        if self.link is not None:
+            return self.link[1]
         levels = [lv for lv in self.m["topology"] if lv["devices"] > 1]
         return min((float(lv["bytes_per_s"]) for lv in levels), default=math.inf)
+
+    def transfer_s(self, prompt: float, p: int, d: int, prefill_s: float | None = None) -> float:
+        """Seconds to hand a ``prompt``-token request's KV (and recurrent state) from a prefill
+        instance of ``p`` devices to a decode instance of ``d``, in parallel over ``min(p, d)``
+        devices. Within one machine the latency is not charged (as before); across machines it
+        is the link's, plus the connector's overhead. Not overlapped with prefill, unless the
+        hand-off is layer-wise and ``prefill_s`` (the prompt's prefill time) is given: then
+        each layer streams while later layers prefill, so only what the remaining
+        ``(L - 1) / L`` of the prefill can't hide is exposed, and never less than one layer's
+        share."""
+        bw = min(p, d) * self._link_bytes_per_s()
+        if not math.isfinite(bw):
+            return 0.0
+        lat = self.link[0] if self.link is not None else 0.0
+        wire = (prompt * self.kv_bytes_per_token + self.state_bytes) / bw
+        if self.handoff.layerwise and prefill_s is not None:
+            hidden = prefill_s * (self.layers - 1) / self.layers
+            wire = max(wire - hidden, wire / self.layers)
+        conv = self.kv_conversion(prompt, d) if self.kv_conversion is not None else 0.0
+        return lat + self.handoff.overhead_s + wire + conv
 
     def batches(self) -> list[int]:
         b, out = len(self.state["contexts"]), []
@@ -262,10 +306,12 @@ class Sizer:
         es, es2 = sum(s) / len(s), sum(x * x for x in s) / len(s)
         if not math.isfinite(es):
             return None
-        xfer = (self.len.prompt_mean * self.kv_bytes_per_token + self.state_bytes) / (
-            min(p, d) * self._link_bytes_per_s()
-        )
-        slack = self.ttft - es - (xfer if math.isfinite(xfer) else 0.0)
+        if self.handoff.layerwise:  # exposure depends on each prompt's own prefill time
+            xs = [self.transfer_s(x, p, d, t) for x, t in zip(self.len.prompts, s, strict=True)]
+            xfer = sum(xs) / len(xs)
+        else:
+            xfer = self.transfer_s(self.len.prompt_mean, p, d)
+        slack = self.ttft - es - xfer
         if slack <= 0:
             return None
         rho = slack / (slack + es2 / (2 * es))
@@ -373,6 +419,7 @@ class Sizer:
         colo, dis = self.layouts()
         best_c = max(colo, key=lambda x: x.requests_per_s, default=None)
         best_d = max(dis, key=lambda x: x.requests_per_s, default=None)
+        self.best = {"colocated": best_c, "disaggregated": best_d}
         rc = best_c.requests_per_s if best_c else 0.0
         rd = best_d.requests_per_s if best_d else 0.0
         verdict = _verdict(rc, rd)
@@ -401,6 +448,7 @@ class Sizer:
             "ratio": None if rc == 0 else rd / rc,
             "verdict": verdict,
             "simulation": simulation,
+            "energy": self.energy(),
         }
         if self.engines:
             if verdict == "disaggregate" and best_d is not None:
@@ -408,6 +456,14 @@ class Sizer:
             elif best_c is not None:
                 out.update(self.colocated_launches(best_c))
         return out
+
+    def energy(self) -> dict[str, Any] | None:
+        """Requests/s per kW and joules per output token of the best layouts (``run``), or
+        None when the machine file has no power figures."""
+        if energy.power(self.m) is None:
+            return None
+        return {k: energy.layout_energy(self.m, lay, self.len.output_mean)
+                for k, lay in self.best.items()}  # fmt: skip
 
     def _launch(
         self, state: dict[str, Any], devices: int, options: dict[str, Any]
@@ -518,6 +574,8 @@ def report(r: dict[str, Any]) -> str:
                 f"pp={s['pp']}), {pool['rate']:.2f} req/s each; {', '.join(lat)}; "
                 f"{pool['detail']}"
             )
+        if e := energy.line((r.get("energy") or {}).get(kind)):
+            out.append(e)
     sim = r.get("simulation")
     if sim:
         for kind in ("colocated", "disaggregated"):
@@ -559,12 +617,7 @@ def _instances(sizer: Sizer, lay: Layout) -> tuple[list[Any], Callable[[int], fl
              for _ in range(lay.instances["prefill"])]  # fmt: skip
     insts += [simulate.Instance("decode", json.dumps(d_plan[1]), dec.batch, 0)
               for _ in range(lay.instances["decode"])]  # fmt: skip
-    bw = min(pre.devices, dec.devices) * sizer._link_bytes_per_s()
-    per_token, per_request = sizer.kv_bytes_per_token, sizer.state_bytes
-    return (
-        insts,
-        lambda prompt: (prompt * per_token + per_request) / bw if math.isfinite(bw) else 0.0,
-    )
+    return insts, lambda prompt: sizer.transfer_s(prompt, pre.devices, dec.devices)
 
 
 def simulate_layout(
@@ -598,3 +651,609 @@ def simulate_layout(
     return {"analytic_requests_per_s": analytic, "simulated_requests_per_s": lo,
             "ratio": lo / analytic if analytic > 0 else None,
             "at_analytic_rate": asdict(at), "requests": requests, "seed": seed}  # fmt: skip
+
+
+# --- Prefill on one machine, decode on another ---------------------------------------------
+
+
+class HeteroSizer:
+    """Prefill instances on one machine file, decode instances on another, the KV crossing
+    ``link`` between them (for example GPU prefill and another vendor's decode).
+
+    The question is whether to **pair** the two machines or to **run each separately**. Paired,
+    ``n_p`` prefill instances of ``p`` devices on the prefill machine feed ``n_d`` decode
+    instances of ``d`` devices on the decode machine; the layout sustains
+    ``min(n_p · rate_p, n_d · rate_d)`` requests/s. Separately, each machine runs its own best
+    layout (colocated or disaggregated within it, as ``Sizer`` finds) and the two rates add.
+    Both use the same devices, so the comparison needs no prices. Pairing is recommended only
+    beyond the tie band.
+    """
+
+    def __init__(
+        self,
+        model: str | Path,
+        prefill_machine: str | Path,
+        decode_machine: str | Path,
+        workload: str | Path,
+        *,
+        link: tuple[float, float],
+        calibration: str | Path | None = None,
+        decode_calibration: str | Path | None = None,
+        decode_formats: dict[str, Any] | None = None,
+        handoff: Handoff | None = None,
+        simulate_requests: int = 0,
+        **kwargs: Any,
+    ) -> None:
+        """``link``: ``(latency_s, bytes_per_s per device)`` between the machines; ``handoff``:
+        the connector's overhead, re-blocking and layer-wise overlap (#230). ``kwargs``
+        are ``Sizer``'s (targets, formats, chunk, budget, ...); ``formats`` is the prefill
+        machine's, ``decode_formats`` the decode machine's (default: the same). When the KV
+        formats differ, the KV crosses in the prefill format and is converted on the decode
+        machine (``kv_conversion_s``)."""
+        if link[1] <= 0 or link[0] < 0:
+            raise ValueError("the link needs a positive bandwidth and a non-negative latency")
+        self.handoff = handoff or Handoff()
+        if not (math.isfinite(self.handoff.overhead_s) and self.handoff.overhead_s >= 0):
+            raise ValueError("the connector overhead must be finite and >= 0")
+        self.link = link
+        self.simulate_requests = simulate_requests
+        pre = kwargs.pop("formats", None) or {"weight_format": "bf16", "kv_format": "bf16"}
+        self.formats = {"prefill": pre, "decode": decode_formats or dict(pre)}
+        self.decode = Sizer(model, decode_machine, workload, calibration=decode_calibration,
+                            formats=self.formats["decode"], **kwargs)  # fmt: skip
+        src, dst = (self.formats[r].get("kv_format", "bf16") for r in ("prefill", "decode"))
+        self.kv_conversion = None if src == dst else _kv_conversion(src, dst, self.decode)
+        self._conv_rate: dict[int, float] = {}
+        arrive = (
+            None if self.kv_conversion is None and not self.handoff.relayout else self.arrival_s
+        )
+        self.prefill = Sizer(model, prefill_machine, workload, calibration=calibration,
+                             link=link, kv_conversion=arrive, handoff=self.handoff, formats=pre,
+                             **kwargs)  # fmt: skip
+        # Each machine alone keeps its own KV path (the slowest link spanning it).
+        self.prefill_alone = Sizer(model, prefill_machine, workload, calibration=calibration,
+                                   formats=pre, **kwargs)  # fmt: skip
+        self.best_paired: Layout | None = None
+        self._steps: tuple[Callable[[str, str], float | None], ...] | None = None
+
+    def kv_conversion_s(self, prompt: float, d: int) -> float:
+        """Seconds to convert a ``prompt``-token request's KV to the decode format on a decode
+        instance of ``d`` devices: read the received bytes and write the converted ones in each
+        decode tier, in proportion to where the decode plan keeps its KV (by layer count), at
+        that tier's bandwidth, spread over the ``d`` devices."""
+        if d not in self._conv_rate:
+            self._conv_rate[d] = _seconds_per_kv_byte(self.decode, d)
+        per_token = self.prefill.kv_bytes_per_token + self.decode.kv_bytes_per_token
+        return prompt * per_token * self._conv_rate[d]
+
+    def step_times(self) -> tuple[Callable[[str, str], float | None], ...]:
+        """Memoised step-time functions of the prefill and decode machines' cost models."""
+        if self._steps is None:
+            from lamport import simulate  # noqa: PLC0415
+
+            self._steps = (simulate.cached(self.prefill.cm.step_time),
+                           simulate.cached(self.decode.cm.step_time))  # fmt: skip
+        return self._steps
+
+    def relayout_s(self, prompt: float, d: int) -> float:
+        """Seconds to re-block a ``prompt``-token request's KV on arrival (page size or head
+        layout differs between the two engines): one more read and write of it in the decode
+        format, through the decode plan's KV tiers, on ``d`` devices."""
+        if d not in self._conv_rate:
+            self._conv_rate[d] = _seconds_per_kv_byte(self.decode, d)
+        return prompt * 2 * self.decode.kv_bytes_per_token * self._conv_rate[d]
+
+    def arrival_s(self, prompt: float, d: int) -> float:
+        """Work on the decode machine before a handed-off request can decode: KV format
+        conversion when the formats differ, plus re-blocking when ``handoff.relayout``."""
+        t = self.kv_conversion_s(prompt, d) if self.kv_conversion is not None else 0.0
+        return t + (self.relayout_s(prompt, d) if self.handoff.relayout else 0.0)
+
+    def paired(self, p: int, d: int) -> Layout | None:
+        """The best paired layout with prefill instances of ``p`` devices and decode instances
+        of ``d``: the most requests/s, then the fewest devices on either machine."""
+        dec = self.decode.decode_pool(d)
+        pre = self.prefill.prefill_pool(p, d) if dec is not None else None
+        if dec is None or pre is None:
+            return None
+        n_p, n_d = self.prefill.n // p, self.decode.n // d
+        rate = min(n_p * pre.rate, n_d * dec.rate)
+        n_p = min(n_p, math.ceil(rate / pre.rate * (1 - 1e-12)))
+        n_d = min(n_d, math.ceil(rate / dec.rate * (1 - 1e-12)))
+        return Layout("paired", rate, n_p * p + n_d * d, {"prefill": n_p, "decode": n_d},
+                      {"prefill": pre, "decode": dec})  # fmt: skip
+
+    def energy(self, best: Layout | None, separate_rate: float) -> dict[str, Any] | None:
+        """Requests/s per kW and joules per output token, paired and separately, over both
+        machines; None unless both machine files have power figures. Call after the sizers
+        have run (``run``)."""
+        pp, pd = energy.power(self.prefill.m), energy.power(self.decode.m)
+        if pp is None or pd is None:
+            return None
+        out, conf = self.prefill.len.output_mean, [pp["source"]["confidence"],
+                                                   pd["source"]["confidence"]]  # fmt: skip
+        paired = None
+        if best is not None:
+            w = energy.machine_watts(
+                pp, self.prefill.n, energy.role_loads(best, {"prefill"})
+            ) + energy.machine_watts(pd, self.decode.n, energy.role_loads(best, {"decode"}))
+            paired = energy.figures(w, best.requests_per_s, out, conf)
+        w = 0.0
+        for s, pw in ((self.prefill_alone, pp), (self.decode, pd)):
+            lays = [x for x in s.best.values() if x is not None]
+            lay = max(lays, key=lambda x: x.requests_per_s, default=None)
+            w += energy.machine_watts(pw, s.n, [] if lay is None else energy.role_loads(lay))
+        return {"paired": paired, "separate": energy.figures(w, separate_rate, out, conf)}
+
+    def run(self) -> dict[str, Any]:
+        """The best paired layout, each machine's best layout on its own, and the verdict."""
+        pairs = [x for p in self.prefill.sizes() for d in self.decode.sizes()
+                 if (x := self.paired(p, d)) is not None]  # fmt: skip
+        best = max(pairs, key=lambda x: (x.requests_per_s, -x.devices_used), default=None)
+        self.best_paired = best
+        alone = {"prefill_machine": self.prefill_alone.run(), "decode_machine": self.decode.run()}
+        rates = {k: _best_rate(v) for k, v in alone.items()}
+        separate = sum(rates.values())
+        paired = best.requests_per_s if best else 0.0
+        verdict = _hetero_verdict(separate, paired)
+        simulation: dict[str, Any] | None = None
+        if self.simulate_requests > 0 and best is not None:
+            simulation = simulate_paired(self, best, requests=self.simulate_requests)
+        p, d = self.prefill, self.decode
+        return {
+            "schema": "pd-hetero-v1",
+            "machines": {"prefill": str(p.machine_path), "decode": str(d.machine_path)},
+            "devices": {"prefill": p.n, "decode": d.n},
+            "link": {"latency_s": self.link[0], "bytes_per_s": self.link[1]},
+            "handoff": asdict(self.handoff),
+            "targets": {"ttft_s": p.ttft, "tpot_s": p.tpot},
+            "lengths": {"prompt_mean": p.len.prompt_mean, "output_mean": p.len.output_mean},
+            "assumptions": {
+                "prefill_chunk": p.chunk,
+                "colocated_token_budget": p.budget,
+                "tie_band": TIE_BAND,
+                "queueing": "M/G/1 per prefill instance",
+                "kv_transfer": "link latency + bytes / (min(p, d) x link bandwidth), "
+                "not overlapped with prefill",
+            },
+            "paired": None if best is None else asdict(best),
+            "separate": {
+                "requests_per_s": separate,
+                "by_machine": {
+                    k: {
+                        "requests_per_s": rates[k],
+                        "verdict": v["verdict"],
+                        "best": _best_layout(v),
+                    }
+                    for k, v in alone.items()
+                },
+            },
+            "ratio": None if separate == 0 else paired / separate,
+            "verdict": verdict,
+            "simulation": simulation,
+            "energy": self.energy(best, separate),
+            "formats": self.formats,
+            "kv_conversion": self.kv_conversion,
+            "calibrated": {
+                "prefill": p.calibration is not None,
+                "decode": d.calibration is not None,
+            },
+        }
+
+
+KV_BYTES = {"fp32": 4.0, "bf16": 2.0, "fp16": 2.0, "fp8": 1.0, "int8": 1.0}
+
+
+def _kv_conversion(src: str, dst: str, decode: Sizer) -> dict[str, Any]:
+    """Check a KV format change from prefill to decode, and describe it."""
+    for f in (src, dst):
+        if f not in KV_BYTES:
+            raise ValueError(f"can't convert KV in {f}: known KV formats are {sorted(KV_BYTES)}")
+    holds = [t for t in decode.m["device"]["tiers"]
+             if "kv" in t.get("uses", ()) and dst in t.get("kv_formats", ())]  # fmt: skip
+    if not holds:
+        raise ValueError(f"the decode machine has no tier that holds KV in {dst}")
+    return {"from": src, "to": dst, "lossy": KV_BYTES[dst] < KV_BYTES[src]}
+
+
+def _seconds_per_kv_byte(decode: Sizer, d: int) -> float:
+    """Seconds per byte moved through the decode plan's KV tiers, on ``d`` devices."""
+    pool = decode.decode_pool(d)
+    if pool is None or pool.batch is None:
+        return math.inf
+    got = decode.decode_plan(d, pool.batch)
+    assert got is not None
+    paths = {p["id"]: float(p["read_bytes_per_s"]) for p in decode.m["device"]["paths"]}
+    tier_path = {t["name"]: t["path"] for t in decode.m["device"]["tiers"]}
+    weight, total = 0.0, 0
+    for g in got[0]["ir"]["placement"]:
+        kv = g["classes"].get("kv")
+        if not kv:
+            continue
+        n = g["layers"]["end"] - g["layers"]["start"]
+        weight += sum(n * f / paths[tier_path[t]] for t, f in kv.items())
+        total += n
+    return weight / total / d if total else 0.0
+
+
+def _best_rate(r: dict[str, Any]) -> float:
+    best = _best_layout(r)
+    return 0.0 if best is None else float(best["requests_per_s"])
+
+
+def _best_layout(r: dict[str, Any]) -> dict[str, Any] | None:
+    lays = [r[k] for k in ("colocated", "disaggregated") if r[k] is not None]
+    return max(lays, key=lambda x: x["requests_per_s"], default=None)
+
+
+def _hetero_verdict(separate: float, paired: float) -> str:
+    if paired > separate * (1 + TIE_BAND):
+        return "pair the machines"
+    if separate > 0 or paired > 0:
+        return "run each separately"
+    return "no layout meets the targets"
+
+
+def paired_instances(hs: HeteroSizer, lay: Layout) -> tuple[list[Any], Callable[[int], float]]:
+    """Simulator instances for a paired layout, each on its own machine's cost model, and its
+    KV hand-off time per prompt (layer-wise overlap uses each prompt's own prefill time, on a
+    128-token grid)."""
+    from lamport import simulate  # noqa: PLC0415
+
+    pre, dec = lay.pools["prefill"], lay.pools["decode"]
+    assert dec.batch is not None
+    p_plan = hs.prefill.prefill_plan(pre.devices)
+    d_plan = hs.decode.decode_plan(dec.devices, dec.batch)
+    assert p_plan is not None and d_plan is not None
+    p_step, d_step = hs.step_times()
+    s, batch = hs.prefill, dec.batch
+    pre_s: dict[int, float] = {}
+
+    def xfer(prompt: int) -> float:
+        if not s.handoff.layerwise:
+            return s.transfer_s(prompt, pre.devices, dec.devices)
+        key = -(-prompt // 128) * 128
+        if key not in pre_s:
+            pre_s[key] = prefill_time(s.cm, p_plan[1], key, s.chunk, images=s.images)[0]
+        return s.transfer_s(prompt, pre.devices, dec.devices, pre_s[key])
+
+    insts = [simulate.Instance("prefill", json.dumps(p_plan[1]), 1, s.chunk, step_time=p_step)
+             for _ in range(lay.instances["prefill"])]  # fmt: skip
+    insts += [simulate.Instance("decode", json.dumps(d_plan[1]), batch, 0, step_time=d_step)
+              for _ in range(lay.instances["decode"])]  # fmt: skip
+    return insts, xfer
+
+
+def simulate_paired(
+    hs: HeteroSizer, lay: Layout, *, requests: int = 1500, seed: int = 0, iterations: int = 7
+) -> dict[str, Any]:
+    """Check a paired layout by simulation, each instance on its own machine's cost model."""
+    from lamport import simulate  # noqa: PLC0415
+
+    s = hs.prefill
+
+    def run(rate: float) -> simulate.SimResult:
+        insts, xfer = paired_instances(hs, lay)
+        reqs = simulate.arrivals(str(s.workload), rate, requests, seed=seed,
+                                 max_model_len=s.max_model_len, images=s.images)  # fmt: skip
+        return simulate.simulate(insts[0].step_time or s.cm.step_time, insts, reqs,
+                                 transfer_s=xfer, ttft_target_s=s.ttft,
+                                 tpot_target_s=s.tpot)  # fmt: skip
+
+    def ok(r: simulate.SimResult) -> bool:
+        return r.stable and r.ttft["mean"] <= s.ttft and (
+            s.tpot is None or r.tpot["mean"] <= s.tpot)  # fmt: skip
+
+    analytic = lay.requests_per_s
+    at = run(analytic)
+    lo, hi = 0.0, 2.0 * analytic
+    for _ in range(iterations):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if ok(run(mid)) else (lo, mid)
+    return {"analytic_requests_per_s": analytic, "simulated_requests_per_s": lo,
+            "ratio": lo / analytic if analytic > 0 else None,
+            "at_analytic_rate": asdict(at), "requests": requests, "seed": seed}  # fmt: skip
+
+
+def _handoff_words(h: dict[str, Any]) -> str:
+    parts = []
+    if h["overhead_s"]:
+        parts.append(f"connector {h['overhead_s'] * 1e3:.2f} ms per request")
+    if h["relayout"]:
+        parts.append("KV re-blocked on arrival")
+    if h["layerwise"]:
+        parts.append("layer-wise, overlapped with prefill")
+    return "; " + ", ".join(parts) if parts else "; hand-off after prefill, no connector cost"
+
+
+def hetero_report(r: dict[str, Any]) -> str:
+    """Plain-text summary of a paired-machine sizing."""
+    t = r["targets"]
+    link = r["link"]
+    out = [
+        f"prefill machine: {Path(r['machines']['prefill']).stem} ({r['devices']['prefill']} "
+        f"devices); decode machine: {Path(r['machines']['decode']).stem} "
+        f"({r['devices']['decode']} devices); link {link['bytes_per_s'] / 1e9:.1f} GB/s per "
+        f"device, {link['latency_s'] * 1e6:.0f} us" + _handoff_words(r["handoff"]),
+        f"targets: TTFT {t['ttft_s'] * 1e3:.0f} ms (mean), TPOT "
+        + (f"{t['tpot_s'] * 1e3:.0f} ms" if t["tpot_s"] else "none"),
+    ]
+    fm = r["formats"]
+    if fm["prefill"] != fm["decode"]:
+
+        def words(f: dict[str, Any]) -> str:
+            return f"weights {f['weight_format']}, KV {f.get('kv_format', 'bf16')}"
+
+        conv = r["kv_conversion"]
+        out.append(f"formats: prefill {words(fm['prefill'])}; decode {words(fm['decode'])}"
+                   + ("" if conv is None else f"; KV converted {conv['from']} -> {conv['to']} "
+                      f"on the decode machine{' (lossy)' if conv['lossy'] else ''}"))  # fmt: skip
+    lay = r["paired"]
+    if lay is None:
+        out.append("paired: no layout meets the targets")
+    else:
+        inst = lay["instances"]
+        cap = {k: inst[k] * lay["pools"][k]["rate"] for k in ("prefill", "decode")}
+        bind = min(cap, key=lambda k: cap[k])
+        out.append(f"paired: {lay['requests_per_s']:.2f} req/s ({inst['prefill']} prefill "
+                   f"instances on the prefill machine, {inst['decode']} decode instances on the "
+                   f"decode machine; {bind} binds: prefill {cap['prefill']:.2f}, decode "
+                   f"{cap['decode']:.2f} req/s of capacity)")  # fmt: skip
+        for name, pool in lay["pools"].items():
+            s = pool["split"]
+            lat = (f"TTFT {pool['ttft_s'] * 1e3:.0f} ms" if pool["ttft_s"] is not None
+                   else f"TPOT {pool['tpot_s'] * 1e3:.1f} ms")  # fmt: skip
+            out.append(f"  {name}: {pool['devices']} devices (tp={s['tp']} dp={s['dp']} "
+                       f"pp={s['pp']}), {pool['rate']:.2f} req/s each; {lat}; "
+                       f"{pool['detail']}")  # fmt: skip
+    for k, v in r["separate"]["by_machine"].items():
+        b = v["best"]
+        what = "no layout meets the targets" if b is None else (
+            f"{b['requests_per_s']:.2f} req/s ({b['kind']})")  # fmt: skip
+        out.append(f"{k.replace('_', ' ')} alone: {what}")
+    en = r.get("energy")
+    if en:
+        for k in ("paired", "separate"):
+            if e := energy.line(en[k]):
+                out.append(f"{k} (both machines):{e[len('  energy:') :]}")
+    sim = r.get("simulation")
+    if sim:
+        out.append(f"simulated paired: {sim['simulated_requests_per_s']:.2f} req/s meets the "
+                   f"targets ({sim['ratio']:.2f}x the analytic rate)")  # fmt: skip
+    if not (r["calibrated"]["prefill"] and r["calibrated"]["decode"]):
+        out.append("uncalibrated on at least one machine: treat the rates as estimates")
+    ratio = r["ratio"]
+    out.append(f"verdict: {r['verdict']}"
+               + (f" (paired / separate = {ratio:.2f}x)" if ratio is not None else ""))  # fmt: skip
+    return "\n".join(out)
+
+
+# --- Deployment record (deployment-v1, decision 0015) ---------------------------------------
+
+
+def _ir(got: tuple[dict[str, Any], dict[str, Any]] | None) -> dict[str, Any]:
+    if got is None:  # the same search found this plan while sizing
+        raise RuntimeError("the sized plan is no longer found")
+    ir: dict[str, Any] = got[0]["ir"]
+    return ir
+
+
+def _role(name: str, sizer: Sizer, pool: Pool, *, instances: int, first: int,
+          ir: dict[str, Any]) -> dict[str, Any]:  # fmt: skip
+    role = {
+        "name": name,
+        "machine_path": str(sizer.machine_path),
+        "instances": instances,
+        "devices_per_instance": pool.devices,
+        "first_device": first,
+        "requests_per_s_per_instance": pool.rate,
+        "plan": ir,
+    }
+    if pool.batch is not None:
+        role["batch"] = pool.batch
+    return role
+
+
+def _record(kind: str, sizer: Sizer, roles: list[dict[str, Any]], *,
+            links: list[dict[str, Any]], rate: float,
+            device_counts: dict[str, int]) -> dict[str, Any]:  # fmt: skip
+    """Assemble a ``deployment-v1`` record and validate it (schema, consistency, and that roles
+    sharing a machine fit it)."""
+    _, wsha = _core.load_workload(str(sizer.workload))
+    cap = {r["name"]: r["instances"] * r["requests_per_s_per_instance"] for r in roles}
+    targets: dict[str, Any] = {"ttft_s": sizer.ttft}
+    if sizer.tpot is not None:
+        targets["tpot_s"] = sizer.tpot
+    rec = {
+        "schema": "deployment-v1",
+        "lamport_version": roles[0]["plan"]["provenance"]["lamport_version"],
+        "kind": kind,
+        "workload": str(sizer.workload),
+        "workload_sha256": wsha,
+        "targets": targets,
+        "roles": roles,
+        "links": links,
+        "prediction": {"requests_per_s": rate, "binding_role": min(cap, key=lambda k: cap[k])},
+    }
+    text = _core.validate_deployment(json.dumps(rec), json.dumps(device_counts))
+    out: dict[str, Any] = json.loads(text)
+    return out
+
+
+def _machine_sha(sizer: Sizer) -> str:
+    _, sha = _core.load_machine(str(sizer.machine_path))
+    return str(sha)
+
+
+def deployment(sizer: Sizer, lay: Layout) -> dict[str, Any]:
+    """The ``deployment-v1`` record of a colocated or disaggregated layout on one machine."""
+    counts = {_machine_sha(sizer): sizer.n}
+    if lay.kind == "colocated":
+        pool = lay.pools["colocated"]
+        assert pool.batch is not None
+        ir = _ir(sizer.decode_plan(pool.devices, pool.batch))
+        roles = [
+            _role("colocated", sizer, pool, instances=lay.instances["colocated"], first=0, ir=ir)
+        ]
+        return _record(
+            "colocated", sizer, roles, links=[], rate=lay.requests_per_s, device_counts=counts
+        )
+    pre, dec = lay.pools["prefill"], lay.pools["decode"]
+    assert dec.batch is not None
+    n_p, n_d = lay.instances["prefill"], lay.instances["decode"]
+    roles = [
+        _role("prefill", sizer, pre, instances=n_p, first=0,
+              ir=_ir(sizer.prefill_plan(pre.devices))),
+        _role("decode", sizer, dec, instances=n_d, first=n_p * pre.devices,
+              ir=_ir(sizer.decode_plan(dec.devices, dec.batch))),
+    ]  # fmt: skip
+    bw = sizer._link_bytes_per_s()
+    if not math.isfinite(bw):
+        raise ValueError("this machine has no link between devices to carry the KV")
+    links = [{"from": "prefill", "to": "decode", "carries": "kv", "bytes_per_s": bw,
+              "latency_s": 0.0, "source": "machine_topology"}]  # fmt: skip
+    return _record(
+        "disaggregated", sizer, roles, links=links, rate=lay.requests_per_s, device_counts=counts
+    )
+
+
+def paired_deployment(hs: HeteroSizer, lay: Layout) -> dict[str, Any]:
+    """The ``deployment-v1`` record of a paired layout: prefill on one machine, decode on the
+    other, the KV over the given link."""
+    pre, dec = lay.pools["prefill"], lay.pools["decode"]
+    assert dec.batch is not None
+    p, d = hs.prefill, hs.decode
+    roles = [
+        _role("prefill", p, pre, instances=lay.instances["prefill"], first=0,
+              ir=_ir(p.prefill_plan(pre.devices))),
+        _role("decode", d, dec, instances=lay.instances["decode"], first=0,
+              ir=_ir(d.decode_plan(dec.devices, dec.batch))),
+    ]  # fmt: skip
+    link: dict[str, Any] = {"from": "prefill", "to": "decode", "carries": "kv",
+                            "bytes_per_s": hs.link[1], "latency_s": hs.link[0],
+                            "source": "given"}  # fmt: skip
+    if hs.kv_conversion is not None:
+        link["kv_conversion"] = {"from": hs.kv_conversion["from"], "to": hs.kv_conversion["to"]}
+    link.update(asdict(hs.handoff))
+    links = [link]
+    counts = {_machine_sha(p): p.n, _machine_sha(d): d.n}
+    if len(counts) == 1:
+        raise ValueError("--decode-machine is the same machine file as --machine; drop it")
+    return _record("paired", p, roles, links=links, rate=lay.requests_per_s, device_counts=counts)
+
+
+# --- Sizing a mix (#228): the cheapest count of each machine for a target rate ---------------
+
+
+@dataclass(frozen=True)
+class MixOption:
+    """Whole machines of each type, the instances they hold, and what it costs."""
+
+    kind: str  # paired | prefill_machine_only | decode_machine_only
+    cost: float
+    machines: dict[str, int]  # machine copies: {"prefill": k} and/or {"decode": k}
+    instances: dict[str, int]
+    pools: dict[str, Pool]
+    requests_per_s: float  # what the instances sustain (at least the target)
+
+
+def _copies(instances: int, devices: int, per_machine: int) -> int:
+    """Machine copies to hold ``instances`` instances of ``devices`` devices; an instance
+    never spans two copies."""
+    per = per_machine // devices
+    return math.ceil(instances / per) if per > 0 else 0
+
+
+def _replicated(kind: str, lays: Sequence[Layout], rate: float, cost: float) -> MixOption | None:
+    """The cheapest number of copies of one machine, each running its best single-machine
+    layout (colocated, or prefill and decode within the copy), to sustain ``rate``."""
+    best: MixOption | None = None
+    for lay in lays:
+        if lay.requests_per_s <= 0:
+            continue
+        k = math.ceil(rate / lay.requests_per_s * (1 - 1e-12))
+        machine = "prefill" if kind.startswith("prefill") else "decode"
+        opt = MixOption(kind, k * cost, {machine: k},
+                        {n: k * c for n, c in lay.instances.items()}, lay.pools,
+                        k * lay.requests_per_s)  # fmt: skip
+        if best is None or _mix_key(opt) < _mix_key(best):
+            best = opt
+    return best
+
+
+def _mix_key(o: MixOption) -> tuple[float, int]:
+    """Cheapest first, then the fewest devices."""
+    return o.cost, sum(n * o.pools[k].devices for k, n in o.instances.items())
+
+
+def size_mix(
+    hs: HeteroSizer, rates: Sequence[float], *, prefill_cost: float, decode_cost: float
+) -> list[dict[str, Any]]:
+    """For each target rate: the cheapest paired mix (copies of the prefill machine running
+    prefill instances, copies of the decode machine running decode instances, the KV over the
+    link), and the cheapest way with only one machine type, each copy running that machine's
+    best layout. Costs are per machine copy (``sizing.machine_cost``)."""
+    p, d = hs.prefill, hs.decode
+    pools = []
+    for dd in d.sizes():
+        dec = d.decode_pool(dd)
+        if dec is None:
+            continue
+        for pp in p.sizes():
+            pre = p.prefill_pool(pp, dd)
+            if pre is not None:
+                pools.append((pre, dec))
+    alone_p, alone_d = hs.prefill_alone.layouts(), d.layouts()
+    rows = []
+    for rate in rates:
+        if rate <= 0:
+            raise ValueError("target rates must be > 0")
+        best: MixOption | None = None
+        for pre, dec in pools:
+            n_p = math.ceil(rate / pre.rate * (1 - 1e-12))
+            n_d = math.ceil(rate / dec.rate * (1 - 1e-12))
+            k_p, k_d = _copies(n_p, pre.devices, p.n), _copies(n_d, dec.devices, d.n)
+            opt = MixOption("paired", k_p * prefill_cost + k_d * decode_cost,
+                            {"prefill": k_p, "decode": k_d}, {"prefill": n_p, "decode": n_d},
+                            {"prefill": pre, "decode": dec},
+                            min(n_p * pre.rate, n_d * dec.rate))  # fmt: skip
+            if best is None or _mix_key(opt) < _mix_key(best):
+                best = opt
+        options = {
+            "paired": best,
+            "prefill_machine_only": _replicated(
+                "prefill_machine_only", [*alone_p[0], *alone_p[1]], rate, prefill_cost
+            ),
+            "decode_machine_only": _replicated(
+                "decode_machine_only", [*alone_d[0], *alone_d[1]], rate, decode_cost
+            ),
+        }
+        priced = {k: v.cost for k, v in options.items() if v is not None}
+        rows.append({
+            "requests_per_s": rate,
+            **{k: None if v is None else asdict(v) for k, v in options.items()},
+            "cheapest": min(priced, key=lambda k: priced[k]) if priced else None,
+        })  # fmt: skip
+    return rows
+
+
+def mix_report(mix: dict[str, Any]) -> str:
+    """Plain-text table of a mix sizing."""
+    cur = mix["currency"]
+    out = [f"machine copies: prefill machine {mix['machine_cost']['prefill']:,.0f} {cur}, "
+           f"decode machine {mix['machine_cost']['decode']:,.0f} {cur} each"]  # fmt: skip
+    for row in mix["rows"]:
+        out.append(f"at {row['requests_per_s']:g} req/s (cheapest: "
+                   f"{(row['cheapest'] or 'none').replace('_', ' ')}):")  # fmt: skip
+        for kind in ("paired", "prefill_machine_only", "decode_machine_only"):
+            o = row[kind]
+            if o is None:
+                out.append(f"  {kind.replace('_', ' ')}: no layout meets the targets")
+                continue
+            copies = ", ".join(f"{n} {k} machine{'s' if n != 1 else ''}"
+                               for k, n in o["machines"].items())  # fmt: skip
+            inst = ", ".join(f"{n} x {o['pools'][k]['devices']}-device {k}"
+                             for k, n in o["instances"].items())  # fmt: skip
+            out.append(f"  {kind.replace('_', ' ')}: {o['cost']:,.0f} {cur}; {copies}; {inst}; "
+                       f"sustains {o['requests_per_s']:.1f} req/s")  # fmt: skip
+    return "\n".join(out)

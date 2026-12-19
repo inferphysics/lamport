@@ -123,6 +123,27 @@ The format describes tiers, the paths they are read over, and what is shared, no
 
 `lamport check` validates the result, and `lamport plan` shows which tier and path each layer is limited by, which is the quickest test that a description behaves as intended.
 
+### Power
+
+An optional `power` block gives the figures for energy per token (#232):
+```yaml
+power:
+  device_idle_w: 105      # per device, powered with no work
+  device_max_w: 700       # per device at full rate (board power limit, or measured)
+  host_w: 4600            # the rest of the machine: CPUs, NICs, switches, fans
+  source: {ref: "DGX H100 datasheet: 10.2 kW system max; ...", confidence: assumed}
+```
+- **The source is required.** Vendors rarely publish idle power, so say how each figure was got.
+- **Machines with power figures include their host, so they compare fairly.** On the DGX files, `host_w` is the system maximum minus the GPUs' maximums. On SN40L, `device_max_w` is each RDU's share of the rack maximum, host included, and `host_w` is 0.
+- **Idle power is assumed** at 15% of `device_max_w` in every shipped file, because no vendor publishes it. The figures are therefore marked `assumed`. Power figures don't count towards the file's weakest confidence; energy outputs carry their own.
+- **What uses them:** a layout's draw is computed per instance:
+  - prefill instances draw idle + (full − idle) × their load (an M/G/1 server is busy that share of the time);
+  - decode and colocated instances draw full-rate watts, because they step continuously and each step reads the weights;
+  - devices no instance uses draw idle watts, and the host draws its watts whenever the machine is on.
+
+  Measured decode draw is often below the board limit, so the draw is an upper bound, and requests/s per kW a lower bound. `lamport pd` reports requests/s per kW and joules per output token for each layout, and `pd --decode-machine` for the paired layout and for the two machines run separately. `lamport plan` reports tokens/s per kW and joules per output token, with the plan's devices at full rate and the rest idle. A machine without a `power` block reports no energy.
+- **Shipped with power figures:** `h100x8-nvlink`, `h200x8-nvlink`, `b200x8-nvlink`, `a100x8-nvlink`, `sn40l-8` and `sn40l-16`. Other machines need a published system figure that includes the host; contributions with sources are welcome.
+
 ## 3. Validation
 - Schema check, then semantic checks:
   - tiers ordered by bandwidth;
@@ -131,7 +152,8 @@ The format describes tiers, the paths they are read over, and what is shared, no
   - every tier's `path` is defined;
   - capacities > 0;
   - `uses` non-empty;
-  - topology device counts multiply to the machine size.
+  - topology device counts multiply to the machine size;
+  - power figures finite and not negative, idle no more than full rate.
 - `lamport check machine.yaml` prints problems and the confidence summary.
 
 ## 4. Calibration storage

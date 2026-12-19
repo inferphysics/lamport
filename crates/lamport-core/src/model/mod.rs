@@ -7,7 +7,9 @@
 //! Every count here is exact integer arithmetic; the tests check totals against the checkpoint
 //! sizes published in each model's `model.safetensors.index.json`.
 
+pub mod facts;
 pub mod hf;
+pub mod sharding;
 
 use std::collections::BTreeMap;
 
@@ -83,6 +85,25 @@ pub enum Attention {
         /// Causal convolution kernel width (`linear_conv_kernel_dim`).
         conv_kernel: u32,
     },
+    /// Mamba-2 selective state-space mixer (Nemotron-H): no KV cache; each request keeps a
+    /// fixed-size SSM state (`heads × head_dim × state`) and a short-convolution state over
+    /// `x`, `B` and `C`, read and written every step whatever the context.
+    Mamba2 {
+        /// SSM heads (`mamba_num_heads`).
+        heads: u32,
+        /// Head dimension (`mamba_head_dim`); `heads × head_dim` is the inner width.
+        head_dim: u32,
+        /// B/C groups (`n_groups`).
+        groups: u32,
+        /// SSM state size per head channel (`ssm_state_size`).
+        state: u32,
+        /// Causal convolution kernel width (`conv_kernel`).
+        conv_kernel: u32,
+        /// The convolution has a bias (`use_conv_bias`).
+        conv_bias: bool,
+    },
+    /// No token mixer: the layer is an MLP-only block of a hybrid (Nemotron-H `-`).
+    None,
     /// Multi-head latent attention (DeepSeek-V2/V3).
     Mla {
         /// Heads.
@@ -130,7 +151,8 @@ impl Indexer {
     }
 }
 
-/// Feed-forward variant. All are gated (SwiGLU-style: gate, up and down matrices).
+/// Feed-forward variant. Gated (SwiGLU-style: gate, up and down matrices) unless `gated` is
+/// false on a dense MLP (Nemotron-H: up and down only).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Ffn {
@@ -140,7 +162,12 @@ pub enum Ffn {
         intermediate: u32,
         /// Biases on the three projections.
         bias: bool,
+        /// Gated (gate, up, down); false = up and down only (Nemotron-H relu²).
+        #[serde(default = "default_true", skip_serializing_if = "is_true")]
+        gated: bool,
     },
+    /// No feed-forward: the layer is a mixer-only block of a hybrid (Nemotron-H `M`, `*`).
+    None,
     /// Mixture of experts.
     Moe {
         /// Routed experts.
@@ -165,6 +192,15 @@ pub enum Ffn {
         #[serde(default)]
         scaled_router: bool,
     },
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// What a layer group is.
@@ -203,6 +239,10 @@ pub struct LayerGroup {
     /// hidden-size norms per layer instead of two.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub extra_norms: bool,
+    /// One hidden-size norm per layer instead of two (Nemotron-H: each layer holds a single
+    /// mixer, Mamba-2, attention or MLP, behind one pre-norm).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub single_norm: bool,
 }
 
 /// Where a spec came from (N13 provenance).
@@ -399,7 +439,42 @@ impl Attention {
                 );
                 add(out, TensorClass::AttnOut, vh * vd * hidden);
             }
+            Attention::Mamba2 { .. } => self.mamba2_params(hidden, out),
+            Attention::None => {}
         }
+    }
+
+    /// Weight parameters of one Mamba-2 mixer (nothing for the other kinds).
+    fn mamba2_params(&self, hidden: u64, out: &mut ParamCounts) {
+        let Attention::Mamba2 {
+            heads,
+            head_dim,
+            groups,
+            state,
+            conv_kernel,
+            conv_bias,
+        } = *self
+        else {
+            return;
+        };
+        let nh = u64::from(heads);
+        let inner = nh * u64::from(head_dim);
+        let gn = u64::from(groups) * u64::from(state);
+        // in_proj: z (gate), x, B, C and dt.
+        add(
+            out,
+            TensorClass::AttnQkv,
+            hidden * (2 * inner + 2 * gn + nh),
+        );
+        // Depthwise conv1d over x, B, C (with bias); A_log, D and dt_bias per head; the gated
+        // RMSNorm over the inner width.
+        let conv_ch = self.conv_channels();
+        add(
+            out,
+            TensorClass::Norm,
+            conv_ch * u64::from(conv_kernel) + if conv_bias { conv_ch } else { 0 } + 3 * nh + inner,
+        );
+        add(out, TensorClass::AttnOut, inner * hidden);
     }
 
     /// Channels of a Gated DeltaNet layer's short convolution (q, k and v); 0 otherwise.
@@ -415,6 +490,13 @@ impl Attention {
                 2 * u64::from(key_heads) * u64::from(key_head_dim)
                     + u64::from(value_heads) * u64::from(value_head_dim)
             }
+            Attention::Mamba2 {
+                heads,
+                head_dim,
+                groups,
+                state,
+                ..
+            } => u64::from(heads) * u64::from(head_dim) + 2 * u64::from(groups) * u64::from(state),
             _ => 0,
         }
     }
@@ -434,6 +516,16 @@ impl Attention {
                 u64::from(value_heads) * u64::from(key_head_dim) * u64::from(value_head_dim),
                 self.conv_channels() * u64::from(conv_kernel.saturating_sub(1)),
             ),
+            Attention::Mamba2 {
+                heads,
+                head_dim,
+                state,
+                conv_kernel,
+                ..
+            } => (
+                u64::from(heads) * u64::from(head_dim) * u64::from(state),
+                self.conv_channels() * u64::from(conv_kernel.saturating_sub(1)),
+            ),
             _ => (0, 0),
         }
     }
@@ -446,6 +538,12 @@ impl Attention {
         match *self {
             Attention::GatedDeltaNet { conv_kernel, .. } => {
                 7 * self.state_elements().0 + 2 * self.conv_channels() * u64::from(conv_kernel)
+            }
+            // Mamba-2 recurrent step: per state element, decay (1), the `dt·B·x` update (2) and
+            // the `C` read-out (2); plus the depthwise convolution. As for Gated DeltaNet, the
+            // chunked-scan (SSD) prefill's intra-chunk terms are not modelled.
+            Attention::Mamba2 { conv_kernel, .. } => {
+                5 * self.state_elements().0 + 2 * self.conv_channels() * u64::from(conv_kernel)
             }
             _ => 0,
         }
@@ -467,7 +565,7 @@ impl Attention {
                     + u64::from(qk_rope_head_dim)
                     + indexer.map_or(0, |ix| u64::from(ix.head_dim))
             }
-            Attention::GatedDeltaNet { .. } => 0,
+            Attention::GatedDeltaNet { .. } | Attention::Mamba2 { .. } | Attention::None => 0,
         }
     }
 
@@ -501,7 +599,7 @@ impl Attention {
                     }
                 }
             }
-            Attention::GatedDeltaNet { .. } => 0,
+            Attention::GatedDeltaNet { .. } | Attention::Mamba2 { .. } | Attention::None => 0,
         }
     }
 }
@@ -520,13 +618,19 @@ impl Ffn {
     /// Weight parameters of one layer's feed-forward, per class. O(1).
     pub fn params(&self, hidden: u64, out: &mut ParamCounts) {
         match *self {
-            Ffn::Dense { intermediate, bias } => {
+            Ffn::Dense {
+                intermediate,
+                bias,
+                gated,
+            } => {
                 let i = u64::from(intermediate);
-                add(out, TensorClass::Mlp, 3 * hidden * i);
+                let mats = if gated { 3 } else { 2 };
+                add(out, TensorClass::Mlp, mats * hidden * i);
                 if bias {
-                    add(out, TensorClass::Mlp, 2 * i + hidden);
+                    add(out, TensorClass::Mlp, (mats - 1) * i + hidden);
                 }
             }
+            Ffn::None => {}
             Ffn::Moe {
                 experts,
                 expert_intermediate,
@@ -564,7 +668,7 @@ impl Ffn {
     /// biases, as the cost model charges them). O(1).
     pub fn active_params(&self, hidden: u64) -> u64 {
         match *self {
-            Ffn::Dense { .. } => {
+            Ffn::Dense { .. } | Ffn::None => {
                 let mut c = ParamCounts::new();
                 self.params(hidden, &mut c);
                 c.values().sum()
@@ -587,7 +691,7 @@ impl Ffn {
     /// Parameters of one routed expert (0 for a dense FFN).
     pub fn params_per_expert(&self, hidden: u64) -> u64 {
         match *self {
-            Ffn::Dense { .. } => 0,
+            Ffn::Dense { .. } | Ffn::None => 0,
             Ffn::Moe {
                 expert_intermediate,
                 expert_bias,
@@ -611,9 +715,16 @@ impl LayerGroup {
         self.end <= self.start
     }
 
-    /// Hidden-size norms per layer: two, or four with Gemma's sandwich norms.
+    /// Hidden-size norms per layer: two, four with Gemma's sandwich norms, one for a
+    /// single-mixer hybrid layer (Nemotron-H).
     pub fn norms(&self) -> u64 {
-        if self.extra_norms { 4 } else { 2 }
+        if self.single_norm {
+            1
+        } else if self.extra_norms {
+            4
+        } else {
+            2
+        }
     }
 
     /// Parameters of one layer of the group, per class (its hidden-size norms included).

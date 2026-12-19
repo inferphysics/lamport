@@ -45,6 +45,7 @@ def plan(
     simulate_requests: int = 0,
     kv_probability: float | None = None,
     exact_stages: bool = False,
+    knobs: Sequence[str] = (),
 ) -> dict[str, Any] | None:
     """Best plan for ``concurrency`` requests at ``context`` tokens, or for a ``workload-v1``
     file (steady-state batch contexts, expert skew, TPOT target); ``None`` if nothing fits.
@@ -102,7 +103,7 @@ def plan(
         engines=engines, max_model_len=max_model_len,
         usd_per_device_hour=usd_per_device_hour, workload_sha256=workload_sha256,
         redundant_per_rank=redundant_per_rank, uneven_stages=uneven_stages,
-        images_per_request=images, exact_stages=exact_stages,
+        images_per_request=images, exact_stages=exact_stages, knobs=knobs,
     )  # fmt: skip
     if result is not None and workload is not None and simulate_requests > 0:
         from lamport import simulate  # noqa: PLC0415
@@ -139,6 +140,7 @@ def search_state(
     launch_options: dict[str, Any] | None = None,
     images_per_request: float = 0.0,
     exact_stages: bool = False,
+    knobs: Sequence[str] = (),
 ) -> dict[str, Any] | None:
     """The best plan on ``n`` devices for an explicit cost-model ``state`` (e.g. a prefill
     chunk); ``cm`` is a ``_core.CostModel``. Same result shape as :func:`plan`, plus ``plan``
@@ -160,6 +162,7 @@ def search_state(
         None if launch_options is None else json.dumps(launch_options),
         images_per_request,
         exact_stages,
+        list(knobs),
     )
     if out is None:
         return None

@@ -26,6 +26,10 @@ QWEN3_HYBRID = ("qwen3_next", "qwen3_5_text", "qwen3_5_moe_text")
 
 TIED_BY_DEFAULT = ("qwen2", "qwen3", *GEMMA)
 
+NEMOTRON_H = "nemotron_h"
+"""Mamba-2 / GQA / relu² MLP hybrid: one mixer per layer behind one norm, as
+``hybrid_override_pattern`` spells it (``M`` Mamba-2, ``*`` attention, ``-`` MLP)."""
+
 
 def text_config(c: dict[str, Any]) -> dict[str, Any]:
     """The language model's config: the ``text_config`` of multimodal Llama 4, Gemma 3 and
@@ -119,6 +123,57 @@ def gdn_state(c: dict[str, Any]) -> tuple[int, int]:
     return ssm, conv * (c["linear_conv_kernel_dim"] - 1)
 
 
+def nemotron_h_pattern(c: dict[str, Any]) -> str:
+    """Nemotron-H layer kinds, one character per layer; unmodelled options are refused."""
+    pattern = c.get("hybrid_override_pattern")
+    if pattern is None:
+        raise ValueError("hybrid_override_pattern: missing")
+    if len(pattern) != c["num_hidden_layers"]:
+        raise ValueError(
+            f"hybrid_override_pattern: {len(pattern)} characters for "
+            f"{c['num_hidden_layers']} layers"
+        )
+    bad = sorted(set(pattern) - set("M*-"))
+    if bad:  # 'E' = the MoE Nemotron-H variants
+        raise ValueError(f"hybrid_override_pattern: {bad} not supported (M, *, - only)")
+    if c.get("mamba_proj_bias"):
+        raise ValueError("mamba_proj_bias: biased Mamba projections are not modelled")
+    if c.get("use_bias"):
+        raise ValueError("use_bias: biased projections are not modelled")
+    act = c.get("mlp_hidden_act", "relu2")
+    if act != "relu2":
+        raise ValueError(f"mlp_hidden_act: {act!r} not supported (only relu2)")
+    if c["mamba_num_heads"] % c["n_groups"]:
+        raise ValueError("n_groups: mamba heads are not a multiple of the groups")
+    return str(pattern)
+
+
+def _mamba2_conv_channels(c: dict[str, Any]) -> int:
+    """Mamba-2 depthwise-conv channels: x (heads * head_dim) plus B and C (groups * state)."""
+    return int(c["mamba_num_heads"] * c["mamba_head_dim"] + 2 * c["n_groups"] * c["ssm_state_size"])
+
+
+def mamba2_state(c: dict[str, Any]) -> tuple[int, int]:
+    """Mamba-2 state per request per layer, elements: (SSM state, convolution state)."""
+    ssm = c["mamba_num_heads"] * c["mamba_head_dim"] * c["ssm_state_size"]
+    return ssm, _mamba2_conv_channels(c) * (c["conv_kernel"] - 1)
+
+
+def _mamba2(c: dict[str, Any]) -> tuple[Counter[str], int, int]:
+    """Mamba-2 mixer: in_proj (z, x, B, C, dt), conv1d, A_log, D, dt_bias, gated norm, out_proj."""
+    h = c["hidden_size"]
+    nh = c["mamba_num_heads"]
+    inner = nh * c["mamba_head_dim"]
+    gn = c["n_groups"] * c["ssm_state_size"]
+    conv = _mamba2_conv_channels(c)
+    p: Counter[str] = Counter()
+    p["attn_qkv"] += h * (2 * inner + 2 * gn + nh)
+    p["norm"] += conv * c["conv_kernel"] + (conv if c.get("use_conv_bias", True) else 0)
+    p["norm"] += 3 * nh + inner
+    p["attn_out"] += inner * h
+    return p, 0, p["attn_qkv"] + p["attn_out"]
+
+
 def _attention(c: dict[str, Any], mt: str, linear: bool = False) -> tuple[Counter[str], int, int]:
     """(params per layer by class, KV elements per token, attention matmul params) for one layer."""
     h = c["hidden_size"]
@@ -130,7 +185,7 @@ def _attention(c: dict[str, Any], mt: str, linear: bool = False) -> tuple[Counte
         p["norm"] += (2 * kh * kd + vh * vd) * c["linear_conv_kernel_dim"] + 2 * vh + vd
         p["attn_out"] += vh * vd * h
         return p, 0, p["attn_qkv"] + p["attn_out"]
-    if mt.startswith("deepseek"):
+    if mt.startswith("deepseek") or mt == "glm4_moe_lite":
         nh = c["num_attention_heads"]
         nope, rope, v = c["qk_nope_head_dim"], c["qk_rope_head_dim"], c["v_head_dim"]
         kvl = c["kv_lora_rank"]
@@ -160,9 +215,11 @@ def _attention(c: dict[str, Any], mt: str, linear: bool = False) -> tuple[Counte
         bias = c.get("attention_bias", False)
         if mt == "qwen2" or bias:
             p["attn_qkv"] += (nh + 2 * nkv) * d
-        if bias and mt != "qwen2":
+        if bias and mt not in ("qwen2", "glm4_moe"):
             p["attn_out"] += h
-        if mt in ("qwen3", "qwen3_moe", "gemma3_text", "gemma4_text", *QWEN3_HYBRID):
+        if mt in ("qwen3", "qwen3_moe", "gemma3_text", "gemma4_text", *QWEN3_HYBRID) or (
+            mt == "glm4_moe" and c.get("use_qk_norm", False)
+        ):
             p["norm"] += 2 * d
         if mt == "gpt_oss":
             p["norm"] += nh  # attention sinks, one logit per head
@@ -181,7 +238,7 @@ def _is_moe(c: dict[str, Any], mt: str, i: int) -> bool:
     if mt in ("qwen3_moe", "qwen3_next", "qwen3_5_moe_text"):
         step = c.get("decoder_sparse_step") or 1
         return i not in (c.get("mlp_only_layers") or []) and (i + 1) % step == 0
-    if mt.startswith("deepseek"):
+    if mt.startswith("deepseek") or mt in ("glm4_moe", "glm4_moe_lite"):
         first_dense = c.get("first_k_dense_replace") or 0
         return i >= first_dense and i % (c.get("moe_layer_freq") or 1) == 0
     return False
@@ -193,9 +250,10 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[Counter[str], int]:
     p: Counter[str] = Counter()
     if not moe:
         i = c["intermediate_size_mlp"] if mt == "llama4" else c["intermediate_size"]
-        p["mlp"] += 3 * h * i
+        mats = 2 if mt == NEMOTRON_H else 3  # Nemotron-H relu²: up and down only
+        p["mlp"] += mats * h * i
         if c.get("mlp_bias"):
-            p["mlp"] += 2 * i + h
+            p["mlp"] += (mats - 1) * i + h
         return p, p["mlp"]
     if mt in ("mixtral", "gpt_oss"):
         e, ie, shared = c["num_local_experts"], c["intermediate_size"], 0
@@ -217,7 +275,11 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[Counter[str], int]:
     expert_bias = (2 * ie + h) if mt == "gpt_oss" else 0  # gate/up and down biases
     p["expert"] += e * (3 * h * ie + expert_bias)
     p["shared_expert"] += 3 * h * shared
-    router_bias = c.get("topk_method") == "noaux_tc" or mt == "gpt_oss"
+    router_bias = c.get("topk_method") == "noaux_tc" or mt in (
+        "gpt_oss",
+        "glm4_moe",
+        "glm4_moe_lite",
+    )
     p["router"] += h * e + (e if router_bias else 0) + shared_gate
     active = k * (3 * h * ie + expert_bias) + 3 * h * shared + h * e + shared_gate
     return p, active
@@ -242,7 +304,23 @@ def summary(c: dict[str, Any]) -> dict[str, Any]:
     if not tied:
         total["lm_head"] += v * h
     active, kv, ssm, conv = v * h, 0, 0, 0
+    pattern = nemotron_h_pattern(c) if mt == NEMOTRON_H else None
     for i in range(n):
+        if pattern is not None:  # one mixer (or MLP) per layer, one norm
+            kind = pattern[i]
+            if kind == "M":
+                lp, lkv, la = _mamba2(c)
+                s, cv = mamba2_state(c)
+                ssm, conv = ssm + s, conv + cv
+            elif kind == "*":
+                lp, lkv, la = _attention(c, mt)
+            else:
+                lp, la = _ffn(c, mt, False)
+                lkv = 0
+            total += lp + Counter({"norm": h})
+            active += la
+            kv += lkv
+            continue
         linear = is_linear(c, mt, i)
         ap, kvl, amm = _attention(layer_config(c, mt, i), mt, linear)
         fp, fa = _ffn(c, mt, _is_moe(c, mt, i))

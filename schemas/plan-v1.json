@@ -120,6 +120,18 @@
           "minimum": 0,
           "type": "integer"
         },
+        "draft_s": {
+          "default": 0.0,
+          "description": "Speculative draft model (last stage only).",
+          "format": "double",
+          "type": "number"
+        },
+        "encoder_s": {
+          "default": 0.0,
+          "description": "Vision encoder for the step's images (first stage only).",
+          "format": "double",
+          "type": "number"
+        },
         "head_s": {
           "description": "LM head (last stage only).",
           "format": "double",
@@ -629,6 +641,40 @@
       ],
       "type": "object"
     },
+    "TargetVerdict": {
+      "description": "One engine's verdict on a plan's split.",
+      "properties": {
+        "legal": {
+          "description": "The engine accepts the split.",
+          "type": "boolean"
+        },
+        "profile_id": {
+          "description": "The engine profile used (`vllm@0.34.0`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "profile_sha256": {
+          "description": "SHA-256 of the profile file.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rules": {
+          "description": "Ids of the rules it breaks (empty when legal).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "legal"
+      ],
+      "type": "object"
+    },
     "Workload": {
       "description": "The workload cell a plan is for.",
       "properties": {
@@ -750,6 +796,13 @@
     "split": {
       "$ref": "#/$defs/Split",
       "description": "Split; binding on every target."
+    },
+    "targets": {
+      "additionalProperties": {
+        "$ref": "#/$defs/TargetVerdict"
+      },
+      "description": "Per engine the plan was checked against (`plan --engine`): whether it accepts this split,\nthe rules it breaks, and the profile used (engine profiles §9). Additive beside\n`realisable`, which stays.",
+      "type": "object"
     }
   },
   "required": [

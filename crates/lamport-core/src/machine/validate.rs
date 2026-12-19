@@ -8,7 +8,7 @@ use std::fmt;
 
 use serde::Serialize;
 
-use super::{DeviceSet, Machine};
+use super::{DeviceSet, Machine, Power};
 use crate::provenance::{Confidence, Source};
 
 /// Relative tolerance of the vendor-totals check.
@@ -105,6 +105,23 @@ fn rel_diff(a: f64, b: f64) -> f64 {
         0.0
     } else {
         (a - b).abs() / scale
+    }
+}
+
+/// Power figures are finite, not negative, and a device draws no more idle than busy.
+fn validate_power(p: &Power, c: &mut Checker) {
+    for (at, w) in [
+        ("power.device_idle_w", p.device_idle_w),
+        ("power.host_w", p.host_w),
+    ] {
+        if !(w.is_finite() && w >= 0.0) {
+            c.error(at, "must be a finite number of watts >= 0");
+        }
+    }
+    if !(p.device_max_w.is_finite() && p.device_max_w > 0.0) {
+        c.error("power.device_max_w", "must be a finite number of watts > 0");
+    } else if p.device_idle_w > p.device_max_w {
+        c.error("power.device_idle_w", "must not exceed power.device_max_w");
     }
 }
 
@@ -370,6 +387,10 @@ pub fn validate(m: &Machine) -> Report {
             "source",
             format!("{unsourced} figure group(s) have no source"),
         );
+    }
+
+    if let Some(p) = &m.power {
+        validate_power(p, &mut c);
     }
 
     c.issues.sort_by_key(|i| std::cmp::Reverse(i.severity));

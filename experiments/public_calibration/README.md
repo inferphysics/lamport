@@ -16,21 +16,21 @@ request lengths and serving overhead. The existing shipped calibration stays fix
 so only the **additional** fit is held out. Each fold discards its temporary fits.
 This command never writes the high-load replay or calls its scorer.
 
-On snapshot SHA-256 `ef299d1d6b9c969f6f82c64a2c9a33df532fde4e7c1bddfdaed756560f5b0c46`,
+On the 2026-12-17 snapshot (file SHA-256 `1f3d4d43879534380871865a126bd4a5796326b1efc58608d743bbbfcab3a2ed`),
 four of twelve sweeps had a usable fit from another sweep. Values are the median of
 absolute relative errors over the **profiled rows** of each held-out run.
 
 | Held-out run | Workload (nominal input/output) | Profiled / paired | Shipped | Profile |
 | --- | --- | ---: | ---: | ---: |
-| 18924448230 | Llama 70B 1024/1024 | 93 / 93 | 21.17% | 16.38% |
-| 18924487526 | Llama 70B 8192/1024 | 93 / 93 | 19.76% | 12.60% |
-| 18924543242 | Llama 70B 1024/8192 | 93 / 93 | 19.23% | 14.55% |
-| 22865945355 | gpt-oss-120b 1024/8192 | 9 / 23 | 7.68% | 12.03% |
+| 18924448230 | Llama 70B 1024/1024 | 93 / 93 | 20.39% | 16.38% |
+| 18924487526 | Llama 70B 8192/1024 | 93 / 93 | 15.93% | 13.07% |
+| 18924543242 | Llama 70B 1024/8192 | 93 / 93 | 16.17% | 14.53% |
+| 22865945355 | gpt-oss-120b 1024/8192 | 9 / 23 | 7.14% | 11.06% |
 
 All three Llama sweeps were published on the same day with empty image tags. Each
 Llama fit used the other two sweeps. The gpt-oss fit used one. Across all 454 rows,
 166 used the shipped fallback. None were skipped. The pooled median went from
-23.28% to 19.41%, including fallback. Pooling hides regressions. For instance,
+20.83% to 18.48%, including fallback. Pooling hides regressions. For instance,
 on B200 Llama FP8 it rose from 19.00% to 21.45%, and on NVFP4 from 7.04% to
 10.14%. This tests transfer across workloads at low load. It does not establish
 transfer to a different image, a later date or higher concurrency.
@@ -71,3 +71,45 @@ This is a confounder. The snapshot lacks per-run launch flags and kernel traces,
 and workload length, TP and concurrency also vary. A causal test would repeat
 the same configuration on the same image with only the kernel choice changed.
 This experiment leaves the default replay unchanged.
+
+## MI355X SGLang
+
+Reproduce the 8× MI355X decode fit without writing any other calibration.
+
+```sh
+python experiments/public_calibration/fetch_inferencemax.py
+lamport calibrate public calibrations/public/corpus/inferencemax.yaml \
+  --machine mi355x8-xgmi --engine sglang --held-out -o mi355x-check.yaml
+```
+
+Expect 55 TPOT points, eight sources and no infeasible rows. Compare `data_sha256` with
+[the shipped file](../../calibrations/public/mi355x8-xgmi.sglang.calib.yaml).
+For the model folds and TTFT gate, `python experiments/public_calibration/evaluate.py`
+refits **all** machines and writes `results/public_calibration/summary_sglang.json`.
+
+The [InferenceX API](https://inferencex.semianalysis.com/api) supplies the measurements.
+Each row's notes link to its stored launch, including the producing commit even if the
+Actions page expires. Group by run URL, keeping both May 19 workloads in one fold and both
+October TP sizes in one fold. The model test holds out both Qwen precisions together.
+These are third-party single-node measurements. No chart interpolation or local GPU runs.
+
+| 2026 | Checkpoint | TP | Nominal ISL/OSL | TPOT points | Example launch | Run source |
+|---|---|---|---|---|---|---|
+| 02-17 | Qwen BF16 | 8 | 1k/8k | 5 | [94902](https://inferencex.semianalysis.com/api/v1/reproduce?id=94902) | [8559d78](https://github.com/SemiAnalysisAI/InferenceX/blob/8559d784783ff29654a2ca1015ea7bc204b2e8b2/benchmarks/qwen3.5_bf16_mi355x.sh) |
+| 02-20 | Qwen FP8 | 8 | 1k/8k | 5 | [94989](https://inferencex.semianalysis.com/api/v1/reproduce?id=94989) | [bc3e73f](https://github.com/SemiAnalysisAI/InferenceX/blob/bc3e73fd0ceb0088ef1ca8556ef1d43a212a49e1/benchmarks/single_node/qwen3.5_fp8_mi355x.sh) |
+| 03-05 | R1 FP8 | 8 | 1k/8k | 5 | [95898](https://inferencex.semianalysis.com/api/v1/reproduce?id=95898) | [9d39c92](https://github.com/SemiAnalysisAI/InferenceX/blob/9d39c92ee2638bd993169e4e5f122335627ddcad/benchmarks/single_node/dsr1_fp8_mi355x.sh) |
+| 05-19 | Qwen BF16 | 8 | 1k/1k, 8k/1k | 14 | [412831](https://inferencex.semianalysis.com/api/v1/reproduce?id=412831) | [d432bc5](https://github.com/SemiAnalysisAI/InferenceX/blob/d432bc560f6445d573c20eaf9c0a48ce6a5fcb97/benchmarks/single_node/qwen3.5_bf16_mi355x.sh) |
+| 05-27 | R1 FP8 | 8 | 1k/1k | 5 | [415864](https://inferencex.semianalysis.com/api/v1/reproduce?id=415864) | [7a8a5ab](https://github.com/SemiAnalysisAI/InferenceX/blob/7a8a5ab133f20911b7f43d4e70787890e5dfa293/benchmarks/single_node/dsr1_fp8_mi355x.sh) |
+| 07-05 | Qwen FP8 | 4 | 1k/1k | 7 | [432875](https://inferencex.semianalysis.com/api/v1/reproduce?id=432875) | [8616af6](https://github.com/SemiAnalysisAI/InferenceX/blob/8616af618d179d72117eb97dc5b97e154c02b2a1/benchmarks/single_node/fixed_seq_len/qwen3.5_fp8_mi355x.sh) |
+| 09-25 | Qwen FP8 | 4 | 8k/1k | 7 | [443137](https://inferencex.semianalysis.com/api/v1/reproduce?id=443137) | [5b52e4a](https://github.com/SemiAnalysisAI/InferenceX/blob/5b52e4a44a62a32edbc12030ad0f3fee93778db0/benchmarks/single_node/srt-slurm-recipes/qwen3.5/sglang/mi355x-fp8/8k1k.yaml) |
+| 10-22 | R1 FP8 | 4, 8 | 8k/1k | 7 | [446026](https://inferencex.semianalysis.com/api/v1/reproduce?id=446026) | [b27ceca](https://github.com/SemiAnalysisAI/InferenceX/blob/b27ceca91715492abc2ff63a823def32b430f371/inferencex-e2e/benchmarks/single_node/srt-slurm-recipes/dsr1/sglang/mi355x-fp8/8k1k.yaml) |
+
+For each launch check `logs.engine.engine_args.args`. All use PP, EP and DP of one.
+DeepSeek-R1-0528 specifies `kv_cache_dtype=fp8_e4m3`. Qwen3.5-397B-A17B uses `auto`,
+modelled as BF16 from the [text dtype](https://huggingface.co/Qwen/Qwen3.5-397B-A17B-FP8/blob/main/config.json)
+and [SGLang's fallback without KV quantization](https://github.com/sgl-project/sglang/blob/v0.5.14/python/sglang/srt/model_executor/model_runner.py#L2337-L2356).
+The FP8 checkpoint has unquantized modules. A single weight format approximates it.
+The two FP4 sweeps used different attention and cache formats and are excluded.
+The [workflow ratio](https://github.com/SemiAnalysisAI/InferenceX/blob/8616af618d179d72117eb97dc5b97e154c02b2a1/.github/workflows/benchmark-tmpl.yml#L95)
+and [length sampler](https://github.com/SemiAnalysisAI/InferenceX/blob/8616af618d179d72117eb97dc5b97e154c02b2a1/utils/bench_serving/benchmark_serving.py#L228-L235)
+give a nominal mean of 0.9 times each length. The exact per-request draws are unknown.

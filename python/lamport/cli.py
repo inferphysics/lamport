@@ -18,6 +18,7 @@ from lamport import (
     bench,
     detect,
     disagg,
+    energy,
     machine,
     measure,
     model,
@@ -98,6 +99,19 @@ def _export_frameworks(args: argparse.Namespace, ir: Mapping[str, Any]) -> int:
     return 0
 
 
+def _print_plan_energy(
+    args: argparse.Namespace, split: Mapping[str, Any], pred: Mapping[str, Any]
+) -> None:
+    devices = int(split["tp"]) * int(split["dp"]) * int(split["pp"])
+    e = energy.plan_energy(machine.load(args.machine).data, devices, pred["throughput_tok_s"])
+    if e is None or e["joules_per_output_token"] is None:
+        return
+    print(f"energy: {e['tokens_per_s_per_kw']:.0f} tok/s per kW, "
+          f"{e['joules_per_output_token']:.3f} J per output token at {e['watts'] / 1e3:.2f} kW "
+          f"(devices at full rate, the rest idle; power figures: "
+          f"{e['power_confidence']})")  # fmt: skip
+
+
 def _print_kv_room(a: Mapping[str, Any], ir: Mapping[str, Any]) -> None:
     room = a.get("kv_room")
     if not room:
@@ -156,6 +170,7 @@ def _plan_checked(args: argparse.Namespace) -> int:
         simulate_requests=args.sim_requests,
         kv_probability=args.kv_probability,
         exact_stages=args.exact_stages,
+        knobs=args.knob or (),
     )
     if result is None:
         print("no feasible plan: the model and KV do not fit this machine", file=sys.stderr)
@@ -185,6 +200,7 @@ def _plan_checked(args: argparse.Namespace) -> int:
     parts = {
         "memory": b["memory_bound_s"], "compute": b["compute_bound_s"], "sync": b["sync_s"],
         "cold experts": b["cold_expert_s"], "overhead": b["overhead_s"], "head": b["head_s"],
+        "vision encoder": b.get("encoder_s", 0.0), "draft": b.get("draft_s", 0.0),
         "host": b["host_s"],
     }  # fmt: skip
     total = sum(parts.values()) or 1.0
@@ -202,6 +218,7 @@ def _plan_checked(args: argparse.Namespace) -> int:
     if "usd_per_mtok" in a:
         line += f"; ${a['usd_per_mtok']:.3f} per million tokens"
     print(line)
+    _print_plan_energy(args, split, pred)
     _print_kv_room(a, ir)
     _print_load(result.get("load"))
     for sb in a["streaming"]:
@@ -955,15 +972,18 @@ def _vendor_init(args: argparse.Namespace) -> int:
 _INPUT_ARGS = (
     "machine",
     "prices",
+    "decode_prices",
     "calibration",
     "ffn_calibration",
+    "decode_calibration",
+    "decode_machine",
     "path",
     "model",
     "workload",
     "plan",
     "sizing",
 )
-_OUTPUT_ARGS = ("output", "export", "export_shardy", "export_dtensor")
+_OUTPUT_ARGS = ("output", "export", "export_shardy", "export_dtensor", "deployment")
 
 
 def _resolve_public(args: argparse.Namespace) -> None:
@@ -983,6 +1003,24 @@ def _resolve_public(args: argparse.Namespace) -> None:
         raise SystemExit(f"lamport: {e}") from e
     args.calibration = str(r.path)
     print(r.describe())
+
+
+def _resolve_role_calibrations(args: argparse.Namespace) -> None:
+    """``public[:engine]`` for the second machine of ``afd --ffn-machine`` and
+    ``pd --decode-machine``."""
+    roles = (
+        ("ffn_calibration", "ffn_machine", "FFN machine"),
+        ("decode_calibration", "decode_machine", "decode machine"),
+    )
+    for cal, mach, label in roles:
+        if not public.is_public(getattr(args, cal, None)):
+            continue
+        if not getattr(args, mach, None):
+            flag = mach.replace("_", "-")
+            raise SystemExit(f"lamport: --{cal.replace('_', '-')} needs --{flag}")
+        r = public.resolve(getattr(args, cal), machine.load(getattr(args, mach)).data["name"])
+        setattr(args, cal, str(r.path))
+        print(f"{label}: " + r.describe())
 
 
 def _warn_leaks(args: argparse.Namespace) -> None:
@@ -1195,15 +1233,17 @@ def _calibration_note(path: str | None, prefix: str = "") -> str | None:
     return str(sha)
 
 
+def _tail_options(args: argparse.Namespace) -> dict[str, Any]:
+    return {"confidence": args.confidence, "replications": args.replications,
+            "requests": args.requests, "warmup": args.warmup, "iterations": args.iterations,
+            "candidates": args.candidates, "cv": args.cv, "seed": args.seed,
+            "trace": None if args.trace is None else tail.load_trace(args.trace)}  # fmt: skip
+
+
 def _pd_tail(args: argparse.Namespace, sizer: disagg.Sizer) -> dict[str, Any]:
     if args.simulate:
         raise ValueError("--tail simulates already; drop --simulate")
-    return tail.TailPlanner(
-        sizer, confidence=args.confidence, replications=args.replications,
-        requests=args.requests, warmup=args.warmup, iterations=args.iterations,
-        candidates=args.candidates, cv=args.cv, seed=args.seed,
-        trace=None if args.trace is None else tail.load_trace(args.trace),
-    ).run()  # fmt: skip
+    return tail.TailPlanner(sizer, **_tail_options(args)).run()
 
 
 def _pd_mean(args: argparse.Namespace, sizer: disagg.Sizer) -> dict[str, Any]:
@@ -1212,7 +1252,116 @@ def _pd_mean(args: argparse.Namespace, sizer: disagg.Sizer) -> dict[str, Any]:
     return sizer.run()
 
 
-def _pd(args: argparse.Namespace) -> int:
+def _write_record(path: str | None, record: dict[str, Any] | None) -> None:
+    if path is not None and record is not None:
+        _write_json(path, record)
+        print(f"wrote {path} (deployment-v1)")
+
+
+def _pd_record(sizer: disagg.Sizer, result: dict[str, Any]) -> dict[str, Any]:
+    """The deployment record of the layout the verdict picks."""
+    kind = "disaggregated" if result["verdict"] == "disaggregate" else "colocated"
+    lay = sizer.best.get(kind)
+    if lay is None:
+        raise ValueError(f"no deployment record: {result['verdict']}")
+    return disagg.deployment(sizer, lay)
+
+
+def _pd_mix(args: argparse.Namespace, hs: disagg.HeteroSizer) -> dict[str, Any]:
+    """``--target-rps``: the cheapest count of each machine for each rate."""
+    if not (args.prices and args.decode_prices):
+        raise ValueError("--target-rps needs --prices (prefill machine) and --decode-prices")
+    books = sizing.load_prices(args.prices), sizing.load_prices(args.decode_prices)
+    if books[0].currency != books[1].currency:
+        raise ValueError(f"the price files are in different currencies "
+                         f"({books[0].currency}, {books[1].currency})")  # fmt: skip
+    cost_p = sizing.machine_cost(hs.prefill.m, books[0])
+    cost_d = sizing.machine_cost(hs.decode.m, books[1])
+    rates = [float(x) for x in args.target_rps.split(",")]
+    rows = disagg.size_mix(hs, rates, prefill_cost=cost_p, decode_cost=cost_d)
+    return {"currency": books[0].currency, "machine_cost": {"prefill": cost_p, "decode": cost_d},
+            "prices_sha256": {"prefill": books[0].sha256, "decode": books[1].sha256},
+            "rows": rows}  # fmt: skip
+
+
+def _decode_formats(args: argparse.Namespace, formats: dict[str, Any]) -> dict[str, Any] | None:
+    """The decode machine's formats: the prefill ones with any ``--decode-*`` overrides."""
+    over = {"weight_format": args.decode_weights, "kv_format": args.decode_kv,
+            "expert_format": args.decode_experts}  # fmt: skip
+    if not any(over.values()):
+        return None
+    return {**formats, **{k: v for k, v in over.items() if v}}
+
+
+def _hetero_refusal(args: argparse.Namespace) -> str | None:
+    """Why ``lamport pd --decode-machine`` can't run with these flags, or None."""
+    why = None
+    if args.link_bytes_per_s is None:
+        why = "--decode-machine needs --link-bytes-per-s (per-device bandwidth between them)"
+    elif args.tail and (args.simulate or args.deployment or args.target_rps):
+        why = ("--tail simulates and certifies P99s; drop --simulate, --deployment and "
+               "--target-rps with it")  # fmt: skip
+    elif args.engine:
+        why = ("--engine writes launch files for one machine; drop it with --decode-machine "
+               "(the decode machine's engine may not be one Lamport launches)")  # fmt: skip
+    return why
+
+
+def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
+    """``lamport pd --decode-machine``: prefill on ``--machine``, decode on the other."""
+    why = _hetero_refusal(args)
+    if why:
+        print(f"lamport pd: {why}", file=sys.stderr)
+        return 2
+    if args.decode_calibration and not args.calibration:
+        print("lamport pd: the prefill machine is uncalibrated; add --calibration for it",
+              file=sys.stderr)  # fmt: skip
+    link = (args.link_latency_us * 1e-6,
+            _core.parse_quantity("bytes_per_s", args.link_bytes_per_s))  # fmt: skip
+    try:
+        hs = disagg.HeteroSizer(
+            args.model, args.machine, args.decode_machine, args.workload, link=link,
+            decode_formats=_decode_formats(args, formats),
+            handoff=disagg.Handoff(args.link_overhead_us * 1e-6, args.kv_relayout,
+                                   args.kv_layerwise),
+            calibration=args.calibration, decode_calibration=args.decode_calibration,
+            simulate_requests=args.simulate,
+            ttft_target_s=args.ttft_target_ms / 1e3 if args.ttft_target_ms else None,
+            tpot_target_s=args.tpot_target_ms / 1e3 if args.tpot_target_ms else None,
+            formats=formats, chunk=args.chunk, budget=args.budget,
+            max_model_len=args.max_model_len,
+        )  # fmt: skip
+        result = tail.HeteroTailPlanner(hs, **_tail_options(args)).run() if args.tail else hs.run()
+    except (ValueError, bench.BenchError, OSError) as e:
+        print(f"lamport pd: {e}", file=sys.stderr)
+        return 2
+    result["calibration_sha256"] = _calibration_note(args.calibration, "prefill machine: ")
+    result["decode_calibration_sha256"] = _calibration_note(args.decode_calibration,
+                                                            "decode machine: ")  # fmt: skip
+    if args.target_rps:
+        try:
+            result["mix"] = _pd_mix(args, hs)
+        except ValueError as e:
+            print(f"lamport pd: {e}", file=sys.stderr)
+            return 2
+    print(tail.hetero_report(result) if args.tail else disagg.hetero_report(result))
+    if "mix" in result:
+        print(disagg.mix_report(result["mix"]))
+    if args.output:
+        _write_json(args.output, result)
+        print(f"wrote {args.output}")
+    if args.deployment:
+        if result["verdict"] != "pair the machines" or hs.best_paired is None:
+            print(f"lamport pd: no deployment record written: the verdict is "
+                  f"'{result['verdict']}'; plan each machine with its own lamport pd",
+                  file=sys.stderr)  # fmt: skip
+            return 0
+        _write_json(args.deployment, disagg.paired_deployment(hs, hs.best_paired))
+        print(f"wrote {args.deployment} (deployment-v1)")
+    return 0
+
+
+def _pd_formats(args: argparse.Namespace) -> dict[str, Any]:
     formats: dict[str, Any] = {"weight_format": args.weights, "kv_format": args.kv}
     if args.experts:
         formats["expert_format"] = args.experts
@@ -1220,6 +1369,34 @@ def _pd(args: argparse.Namespace) -> int:
         formats["state_format"] = args.state
     if _lora(args):
         formats["lora"] = _lora(args)
+    return formats
+
+
+def _pd_residency(args: argparse.Namespace, sizer: disagg.Sizer) -> residency.Residency | None:
+    """``--mix``: place the models and charge the mean switch time to the TTFT target."""
+    if not args.mix:
+        return None
+    res = residency.place(
+        residency.parse_mix(args.mix), args.machine, args.weights, args.kv_reserve
+    )
+    sizer.ttft -= res.mean_switch_s
+    if sizer.ttft <= 0:
+        raise ValueError("model-switch time alone exceeds the TTFT target")
+    print(residency.report(res))
+    return res
+
+
+def _pd(args: argparse.Namespace) -> int:
+    formats = _pd_formats(args)
+    if args.decode_machine:
+        return _pd_hetero(args, formats)
+    for flag in ("decode_calibration", "link_bytes_per_s", "target_rps", "decode_prices",
+                 "decode_weights", "decode_kv", "decode_experts", "link_overhead_us",
+                 "kv_relayout", "kv_layerwise"):  # fmt: skip
+        if getattr(args, flag):
+            print(f"lamport pd: --{flag.replace('_', '-')} needs --decode-machine",
+                  file=sys.stderr)  # fmt: skip
+            return 2
     try:
         sizer = disagg.Sizer(
             args.model, args.machine, args.workload,
@@ -1229,17 +1406,11 @@ def _pd(args: argparse.Namespace) -> int:
             max_model_len=args.max_model_len, engines=args.engine or (),
             simulate_requests=args.simulate, calibration=args.calibration,
         )  # fmt: skip
-        res = None
-        if args.mix:
-            res = residency.place(
-                residency.parse_mix(args.mix), args.machine, args.weights, args.kv_reserve
-            )
-            # switch time is charged to TTFT: the sizing must meet the target without it
-            sizer.ttft -= res.mean_switch_s
-            if sizer.ttft <= 0:
-                raise ValueError("model-switch time alone exceeds the TTFT target")
-            print(residency.report(res))
+        res = _pd_residency(args, sizer)
+        if args.tail and args.deployment:
+            raise ValueError("--deployment records the mean-target layout; drop --tail")
         result = _pd_tail(args, sizer) if args.tail else _pd_mean(args, sizer)
+        record = _pd_record(sizer, result) if args.deployment else None
         if res is not None:
             result["residency"] = res.to_json()
     except (ValueError, bench.BenchError, OSError) as e:
@@ -1261,6 +1432,7 @@ def _pd(args: argparse.Namespace) -> int:
             print(f"{engine} router: {cmd}")
     elif args.engine:
         print("lamport pd: pass -o to write the launch files", file=sys.stderr)
+    _write_record(args.deployment, record)
     return 0
 
 
@@ -1333,7 +1505,65 @@ def _add_pd_parser(sub: Any) -> None:
         "pd", help="size prefill and decode pools: disaggregate or colocate, and how many devices"
     )
     p.add_argument("--model", required=True, help="HF config.json or its directory")
-    p.add_argument("--machine", required=True, help="machine file")
+    p.add_argument("--machine", required=True, help="machine file (prefill, or both pools)")
+    p.add_argument(
+        "--decode-machine",
+        help="machine file for the decode instances, if different: pair the two machines or "
+        "run each separately",
+    )
+    p.add_argument(
+        "--deployment",
+        metavar="FILE",
+        help="write the recommended layout as a deployment-v1 record (each role's machine, "
+        "plan and instances, and the link between them)",
+    )
+    p.add_argument(
+        "--target-rps",
+        help="with --decode-machine: target request rates, comma-separated; sizes the cheapest "
+        "count of each machine for each (needs --prices and --decode-prices)",
+    )
+    p.add_argument(
+        "--prices", help="with --target-rps: prices-v1 or silicon-v1 file, prefill machine"
+    )
+    p.add_argument("--decode-prices", help="with --target-rps: price file for --decode-machine")
+    p.add_argument(
+        "--link-overhead-us",
+        type=float,
+        default=0.0,
+        help="with --decode-machine: the KV connector's fixed cost per request, measured "
+        "(default 0, not modelled)",
+    )
+    p.add_argument(
+        "--kv-relayout",
+        action="store_true",
+        help="with --decode-machine: the decode side re-blocks the KV (page size or head layout "
+        "differ): one more read and write of it on arrival",
+    )
+    p.add_argument(
+        "--kv-layerwise",
+        action="store_true",
+        help="with --decode-machine: the KV streams layer by layer during prefill (LMCache, "
+        "Mooncake), so most of it is hidden; vLLM's NIXL connector sends after prefill",
+    )
+    p.add_argument("--decode-weights", help="with --decode-machine: its weight format")
+    p.add_argument(
+        "--decode-kv", help="with --decode-machine: its KV format (converted on arrival)"
+    )
+    p.add_argument("--decode-experts", help="with --decode-machine: its routed-expert format")
+    p.add_argument(
+        "--decode-calibration",
+        help="calibration for --decode-machine (a file, or 'public[:engine]')",
+    )
+    p.add_argument(
+        "--link-bytes-per-s",
+        help="with --decode-machine: per-device bandwidth between the machines, e.g. 50GB/s",
+    )
+    p.add_argument(
+        "--link-latency-us",
+        type=float,
+        default=10.0,
+        help="with --decode-machine: latency between them (default 10)",
+    )
     p.add_argument("--workload", required=True, help="workload-v1 file")
     p.add_argument(
         "--calibration",
@@ -1607,6 +1837,13 @@ def _add_plan_parser(sub: Any) -> None:
         choices=["vllm", "sglang"],
         help="also write launch settings for this engine (repeatable): <output>.<engine>.json",
     )
+    p.add_argument(
+        "--knob",
+        action="append",
+        help="opt into an engine launch knob from its profile (repeatable), e.g. text_only "
+        "(--limit-mm-per-prompt image 0) or vision_data_parallel (--mm-encoder-tp-mode data); "
+        "see 'lamport legal --explain'",
+    )
     p.add_argument("--max-model-len", type=int, help="longest request to accept (tokens)")
     p.add_argument("--usd-per-device-hour", type=float, help="device price, for $ per token")
     p.add_argument(
@@ -1740,6 +1977,43 @@ def _add_vendor_parser(sub: Any) -> None:
     v.set_defaults(func=_vendor_init)
 
 
+def _add_schema_parser(sub: Any) -> None:
+    p = sub.add_parser("schema", help="print the machine file JSON Schema")
+    p.set_defaults(func=_schema)
+
+
+def _add_legal_parser(sub: Any) -> None:
+    p = sub.add_parser(
+        "legal",
+        help="which splits each engine accepts on N devices, and why not (engine profiles)",
+    )
+    p.add_argument("--model", required=True, help="HF config.json or its directory")
+    p.add_argument("--devices", type=int, default=0, help="device count: every split's verdict")
+    p.add_argument("--codesign", metavar="TP,TP,...",
+                   help="TP sizes a model must shard on: the values each head count and width "
+                   "must take, e.g. 6,12,24")  # fmt: skip
+    p.add_argument("--engine", action="append", choices=["vllm", "sglang"],
+                   help="engine to check (repeatable; default vllm)")  # fmt: skip
+    p.add_argument("--explain", action="store_true",
+                   help="list each refused split's rules and sources, the nearest legal split, "
+                   "and model values at which the rule would hold")  # fmt: skip
+    p.add_argument("--json", action="store_true", help="print the legality-v1 document")
+    p.set_defaults(func=_legal)
+
+
+def _legal(args: argparse.Namespace) -> int:
+    from lamport import legal  # noqa: PLC0415
+
+    tps = [int(t) for t in args.codesign.split(",")] if args.codesign else []
+    if (args.devices < 1 and not tps) or any(t < 1 for t in tps):
+        print("give --devices N (N >= 1), --codesign TP,..., or both", file=sys.stderr)
+        return 2
+    doc = legal.legality(str(planner._config_path(args.model)), args.engine or ["vllm"],
+                         args.devices, tps)  # fmt: skip
+    print(json.dumps(doc, indent=1) if args.json else legal.render(doc, args.explain), end="")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point."""
     parser = argparse.ArgumentParser(prog="lamport", description=__doc__)
@@ -1801,8 +2075,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     _add_vendor_parser(sub)
     _add_report_parser(sub)
 
-    p = sub.add_parser("schema", help="print the machine file JSON Schema")
-    p.set_defaults(func=_schema)
+    _add_legal_parser(sub)
+
+    _add_schema_parser(sub)
 
     argv = list(sys.argv[1:] if argv is None else argv)
     extra: list[str] = []
@@ -1818,10 +2093,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.extra = extra
     if public.is_public(getattr(args, "calibration", None)):
         _resolve_public(args)
-    if public.is_public(getattr(args, "ffn_calibration", None)):
-        r = public.resolve(args.ffn_calibration, machine.load(args.ffn_machine).data["name"])
-        args.ffn_calibration = str(r.path)
-        print("FFN machine: " + r.describe())
+    _resolve_role_calibrations(args)
     _warn_leaks(args)
     code: int = args.func(args)
     return code

@@ -29,7 +29,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::cost::{CostError, CostModel, Plan};
-use crate::machine::NumFormat;
+use crate::machine::{Machine, NumFormat};
 use crate::plan::{PlanIr, Provenance, Realisation};
 
 /// Engine versions whose source the mapping was checked against.
@@ -134,6 +134,87 @@ fn is_zero(n: &u32) -> bool {
     *n == 0
 }
 
+/// One engine instance's parallel arguments, as written to its argv (`engine-profiles.md` §3).
+/// Legality is evaluated on this, not on Lamport's split, so the two can't disagree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EngineConfig {
+    /// The engine.
+    pub engine: Engine,
+    /// `--tensor-parallel-size` (vLLM) / `--tp-size` (SGLang).
+    pub tp: u32,
+    /// DP ranks inside this instance (vLLM `--data-parallel-size`); 1 for independent replicas.
+    pub dp: u32,
+    /// Pipeline stages.
+    pub pp: u32,
+    /// Expert parallelism enabled.
+    pub ep: bool,
+    /// SGLang `--attn-dp-size` (attention DP inside the TP group); 1 otherwise.
+    pub attn_dp: u32,
+    /// Nodes the instance spans.
+    pub nnodes: u32,
+    /// Redundant expert replicas (vLLM EPLB `num_redundant_experts`, SGLang
+    /// `--ep-num-redundant-experts`); 0 without EP.
+    pub redundant: u32,
+}
+
+impl EngineConfig {
+    /// Devices one instance occupies. SGLang's attention DP sits inside its TP group.
+    #[must_use]
+    pub fn devices(&self) -> u32 {
+        match self.engine {
+            Engine::Vllm => self.tp * self.dp * self.pp,
+            Engine::Sglang => self.tp * self.pp,
+        }
+    }
+}
+
+/// The engine instances that run `plan`: how many identical replicas, and each one's
+/// [`EngineConfig`]. Without expert parallelism the plan's `dp` ranks are independent replicas,
+/// each launched with DP 1; with it, one instance holds them: vLLM `tp, dp`, SGLang `tp·dp` with
+/// attention DP `dp` (EP over `tp·dp` either way). `nnodes` counts the machine's `node` or
+/// `server` topology units the instance spans, and is 1 when the file has no such level or no
+/// machine is given.
+#[must_use]
+pub fn launch_config(
+    plan: &Plan,
+    engine: Engine,
+    machine: Option<&Machine>,
+) -> (u32, EngineConfig) {
+    let (tp, dp, pp) = (plan.tp.max(1), plan.dp.max(1), plan.pp.max(1));
+    let one = |tp, dp, ep: bool, attn_dp| EngineConfig {
+        engine,
+        tp,
+        dp,
+        pp,
+        ep,
+        attn_dp,
+        nnodes: 1,
+        redundant: if ep { plan.redundant_experts } else { 0 },
+    };
+    let (replicas, mut c) = match (plan.expert_parallel, engine) {
+        (false, _) => (dp, one(tp, 1, false, 1)),
+        (true, Engine::Vllm) => (1, one(tp, dp, true, 1)),
+        (true, Engine::Sglang) => (1, one(tp * dp, 1, true, dp)),
+    };
+    if let Some(m) = machine {
+        c.nnodes = c.devices().div_ceil(devices_per_node(m));
+    }
+    (replicas, c)
+}
+
+/// Devices per host: the product of topology units up to the first `node` or `server` level;
+/// the whole machine when it has none.
+fn devices_per_node(m: &Machine) -> u32 {
+    let mut n = 1u32;
+    for level in &m.topology {
+        n = n.saturating_mul(level.devices.max(1));
+        if matches!(level.level.as_str(), "node" | "server") {
+            return n;
+        }
+    }
+    n
+}
+
 /// Launch settings for one engine (`engine-launch-v1`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct EngineLaunch {
@@ -228,7 +309,7 @@ fn arg(args: &mut Vec<String>, flag: &str, value: &dyn std::fmt::Display) {
 }
 
 impl EngineLaunch {
-    /// Build the launch settings for `engine` from a plan and its IR. O(layers × tensors).
+    /// Build the launch settings for `target`'s engine from a plan and its IR. O(layers × tensors).
     ///
     /// # Errors
     /// If the plan is invalid for the cost model's model or machine.
@@ -237,11 +318,11 @@ impl EngineLaunch {
         cm: &CostModel<'_>,
         plan: &Plan,
         ir: &PlanIr,
-        engine: Engine,
+        target: &crate::profile::EngineTarget,
         opts: &LaunchOptions,
     ) -> Result<Self, CostError> {
+        let engine = target.engine;
         let (tp, dp, pp) = (plan.tp, plan.dp, plan.pp);
-        let ep = plan.expert_parallel;
         let mut args = Vec::new();
         let mut env = BTreeMap::new();
         let mut approximations = Vec::new();
@@ -255,39 +336,42 @@ impl EngineLaunch {
             );
         }
 
-        // Split.
-        let (plan_replicas, devices_per_replica) = if ep {
-            match engine {
-                Engine::Vllm => {
-                    arg(&mut args, "--tensor-parallel-size", &tp);
-                    if dp > 1 {
-                        arg(&mut args, "--data-parallel-size", &dp);
-                    }
+        let refused = target.refusals(plan);
+        if !refused.is_empty() {
+            realisable = false;
+            unrealised.extend(refused);
+        }
+
+        // Split: one instance's argv from `launch_config`, the same mapping legality uses.
+        let (plan_replicas, cfg) = launch_config(plan, engine, Some(cm.mv.m));
+        let devices_per_replica = cfg.devices();
+        match engine {
+            Engine::Vllm => {
+                arg(&mut args, "--tensor-parallel-size", &cfg.tp);
+                if cfg.dp > 1 {
+                    arg(&mut args, "--data-parallel-size", &cfg.dp);
+                }
+                if cfg.ep {
                     args.push("--enable-expert-parallel".to_owned());
                 }
-                Engine::Sglang => {
-                    arg(&mut args, "--tp-size", &(tp * dp));
-                    if dp > 1 {
-                        arg(&mut args, "--attn-dp-size", &dp);
-                    }
-                    if dp > 1 && cm.model.layers.iter().any(|l| l.moe.is_none()) {
+            }
+            Engine::Sglang => {
+                arg(&mut args, "--tp-size", &cfg.tp);
+                if cfg.attn_dp > 1 {
+                    arg(&mut args, "--attn-dp-size", &cfg.attn_dp);
+                    if cm.model.layers.iter().any(|l| l.moe.is_none()) {
                         approximations.push(format!(
                             "dense (non-MoE) layers: SGLang shards them over the TP group of {} \
                              devices; the plan costs them as {dp} replicas of TP {tp}",
-                            tp * dp
+                            cfg.tp
                         ));
                     }
-                    arg(&mut args, "--ep-size", &(tp * dp));
+                }
+                if cfg.ep {
+                    arg(&mut args, "--ep-size", &cfg.tp);
                 }
             }
-            (1, tp * dp * pp)
-        } else {
-            match engine {
-                Engine::Vllm => arg(&mut args, "--tensor-parallel-size", &tp),
-                Engine::Sglang => arg(&mut args, "--tp-size", &tp),
-            }
-            (dp, tp * pp)
-        };
+        }
         let replicas = plan_replicas * opts.instances.max(1);
         if pp > 1 {
             match engine {
@@ -309,8 +393,8 @@ impl EngineLaunch {
 
         // Batch caps: the planned concurrency, per engine scheduler.
         let total = ir.provenance.workload.concurrency.max(1);
-        let per_rank = total.div_ceil(if ep && engine == Engine::Vllm {
-            dp
+        let per_rank = total.div_ceil(if engine == Engine::Vllm && cfg.ep {
+            cfg.dp
         } else {
             plan_replicas
         });
@@ -325,7 +409,7 @@ impl EngineLaunch {
                 }
                 Engine::Sglang => {
                     // SGLang divides the chunk by the attention-DP size (server_args hook).
-                    let attn_dp = if ep { dp } else { 1 };
+                    let attn_dp = cfg.attn_dp;
                     arg(&mut args, "--chunked-prefill-size", &(chunk * attn_dp));
                 }
             }
@@ -396,6 +480,18 @@ impl EngineLaunch {
             match engine {
                 Engine::Vllm => arg(&mut args, "--max-model-len", &len),
                 Engine::Sglang => arg(&mut args, "--context-length", &len),
+            }
+        }
+
+        // Flags the engine needs to serve this architecture as planned (engine profiles), then
+        // the launch knobs the plan opted into: their flags, and what they change.
+        for flag in target.launch_flags() {
+            args.extend(flag);
+        }
+        for k in target.active_knobs() {
+            args.extend(k.flag.iter().cloned());
+            if !k.transparent {
+                approximations.push(format!("{}: {}", k.name, k.note));
             }
         }
 

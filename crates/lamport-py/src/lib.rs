@@ -49,6 +49,20 @@ fn load_calibration(path: &str) -> PyResult<(String, String)> {
     Ok((json(&c)?, hex_sha256(&bytes)))
 }
 
+/// Validate a `deployment-v1` record (JSON text) and that roles sharing a machine fit it;
+/// `device_counts_json` maps machine SHA-256 to `device_count`. Returns the record,
+/// normalised.
+#[pyfunction]
+fn validate_deployment(text: &str, device_counts_json: &str) -> PyResult<String> {
+    let d = lamport_core::deployment::Deployment::parse(text)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let counts: std::collections::BTreeMap<String, u32> = serde_json::from_str(device_counts_json)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    d.check_devices(&counts)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    json(&d)
+}
+
 /// Load and validate a `prices-v1` file. Returns `(prices_json, sha256)`.
 #[pyfunction]
 fn load_prices(path: &str) -> PyResult<(String, String)> {
@@ -97,6 +111,52 @@ fn model_spec(config_path: &str) -> PyResult<(String, String)> {
         _ => PyValueError::new_err(e.to_string()),
     })?;
     Ok((json(&spec)?, json(&spec.summary())?))
+}
+
+/// Split legality for `engines` on `devices` devices (`legality-v1`): per engine its profile id
+/// (or `null` for an engine without one) and every split with its verdict, the rules a refused
+/// split breaks, the nearest legal split and model counterfactuals (`profile::explain`).
+/// With `codesign` TP sizes, also the co-design answer per engine (`EngineTarget::codesign`);
+/// `devices` 0 skips the per-split table.
+#[pyfunction]
+#[pyo3(signature = (config_path, engines, devices, codesign = vec![]))]
+#[allow(clippy::needless_pass_by_value)] // PyO3 extracts Python lists as owned Vecs
+fn legality(
+    config_path: &str,
+    engines: Vec<String>,
+    devices: u32,
+    codesign: Vec<u32>,
+) -> PyResult<String> {
+    let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
+    if devices == 0 && codesign.is_empty() {
+        return Err(PyValueError::new_err(
+            "give devices, codesign TP sizes, or both",
+        ));
+    }
+    let spec = ModelSpec::from_hf_config_path(config_path).map_err(|e| bad(&e))?;
+    let facts = lamport_core::model::facts::CheckpointFacts::from_hf_config_path(config_path)
+        .map_err(|e| bad(&e))?;
+    let inv = Inventory::from_spec(&spec);
+    let mut out = serde_json::Map::new();
+    for e in engines {
+        let engine = lamport_core::engine::Engine::parse(&e).map_err(|e| bad(&e))?;
+        let target = lamport_core::profile::EngineTarget::new(engine, &spec, facts.clone());
+        out.insert(
+            e,
+            serde_json::json!({
+                "profile": target.profile_id(),
+                "splits": if devices > 0 { target.explain(&inv, devices) } else { Vec::new() },
+                "codesign": target.codesign(&codesign),
+            }),
+        );
+    }
+    json(&serde_json::json!({
+        "schema": "legality-v1",
+        "model": spec.name,
+        "devices": devices,
+        "codesign_tp": codesign,
+        "engines": out,
+    }))
 }
 
 /// One cost-model step. Arguments are JSON: the plan and state use the reference field names,
@@ -150,6 +210,9 @@ fn calibrate_fit(measurements_path: &str) -> PyResult<String> {
 #[pyclass(name = "CostModel", module = "lamport._core", frozen)]
 struct PyCostModel {
     inv: Inventory,
+    /// The model spec and checkpoint facts, for engine targets (legality).
+    spec: ModelSpec,
+    facts: lamport_core::model::facts::CheckpointFacts,
     machine: Machine,
     calib: Calib,
     machine_sha256: String,
@@ -193,6 +256,9 @@ impl PyCostModel {
         Ok(Self {
             calibration: "uncalibrated".into(),
             inv: Inventory::from_spec(&spec),
+            facts: lamport_core::model::facts::CheckpointFacts::from_hf_config_path(config_path)
+                .map_err(|e| bad(&e))?,
+            spec: spec.clone(),
             machine,
             calib,
             machine_sha256: hex_sha256(machine_json.as_bytes()),
@@ -245,6 +311,9 @@ impl PyCostModel {
         Ok(Self {
             calibration,
             inv: Inventory::from_spec(&spec),
+            facts: lamport_core::model::facts::CheckpointFacts::from_hf_config_path(config_path)
+                .map_err(|e| bad(&e))?,
+            spec: spec.clone(),
             machine,
             calib,
             machine_sha256: loaded.sha256,
@@ -389,8 +458,13 @@ impl PyCostModel {
                         max_model_len = None, usd_per_device_hour = None,
                         workload_sha256 = None, redundant_per_rank = vec![0],
                         uneven_pp = true, launch_options_json = None,
-                        images_per_request = 0.0, exact_pp = false))]
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+                        images_per_request = 0.0, exact_pp = false, knobs = vec![]))]
+    // PyO3 extracts Python lists as owned Vecs.
+    #[allow(
+        clippy::too_many_arguments,
+        clippy::too_many_lines,
+        clippy::needless_pass_by_value
+    )]
     fn plan(
         &self,
         base_plan_json: &str,
@@ -409,6 +483,7 @@ impl PyCostModel {
         launch_options_json: Option<&str>,
         images_per_request: f64,
         exact_pp: bool,
+        knobs: Vec<String>,
     ) -> PyResult<Option<String>> {
         use lamport_core::plan::{PlanExport, PlanIr, Provenance, Workload};
         let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
@@ -434,10 +509,26 @@ impl PyCostModel {
         let space_desc = format!(
             "tp x dp x pp over {devices} devices, EP allowed for MoE, G in {groups:?}, mode {mode}, {stages_desc}"
         );
+        let targets = engines
+            .iter()
+            .map(|e| {
+                let engine = lamport_core::engine::Engine::parse(e).map_err(|e| bad(&e))?;
+                if knobs.iter().any(|k| k == "text_only") && images_per_request > 0.0 {
+                    return Err(PyValueError::new_err(
+                        "knob text_only: the engine would refuse image input, but the workload \
+                         sends images",
+                    ));
+                }
+                lamport_core::profile::EngineTarget::new(engine, &self.spec, self.facts.clone())
+                    .with_knobs(&knobs)
+                    .map_err(|e| bad(&e))
+            })
+            .collect::<PyResult<Vec<_>>>()?;
         let space = SplitSpace {
             groups,
             redundant_per_rank,
             stages,
+            targets: targets.clone(),
             ..SplitSpace::new(devices)
         };
         let cm = CostModel::new(&self.inv, &self.machine, self.calib.clone());
@@ -518,9 +609,11 @@ impl PyCostModel {
         };
         opts.max_model_len = opts.max_model_len.or(max_model_len);
         let mut launch = serde_json::Map::new();
-        for e in engines {
-            let engine = lamport_core::engine::Engine::parse(&e).map_err(|e| bad(&e))?;
-            let l = lamport_core::engine::EngineLaunch::build(&cm, &best.plan, &ir, engine, &opts)
+        for (e, target) in engines.iter().zip(&targets) {
+            ir.targets.insert(e.clone(), target.verdict(&best.plan));
+        }
+        for (e, target) in engines.into_iter().zip(&targets) {
+            let l = lamport_core::engine::EngineLaunch::build(&cm, &best.plan, &ir, target, &opts)
                 .map_err(|e| bad(&e))?;
             launch.insert(e, serde_json::to_value(l).map_err(|e| bad(&e))?);
         }
@@ -530,6 +623,30 @@ impl PyCostModel {
             "ties": {"band": DEFAULT_TIE_BAND, "plans": ties}
         }))
         .map(Some)
+    }
+
+    /// Why `engine` (`"vllm"` or `"sglang"`) refuses the split in `plan_json`, as a JSON list of
+    /// messages (rule id, module, source); `[]` when the engine accepts it, judged by the
+    /// engine's embedded profile (`profile::EngineTarget`).
+    fn engine_refusals(&self, engine: &str, plan_json: &str) -> PyResult<String> {
+        let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
+        let engine = lamport_core::engine::Engine::parse(engine).map_err(|e| bad(&e))?;
+        let plan: Plan = serde_json::from_str(plan_json).map_err(|e| bad(&e))?;
+        let target =
+            lamport_core::profile::EngineTarget::new(engine, &self.spec, self.facts.clone());
+        serde_json::to_string(&target.refusals(&plan)).map_err(|e| bad(&e))
+    }
+
+    /// The model's whole-unit TP dimensions (`Inventory::tp_units`), as JSON
+    /// `[[what, count, replicable, without_ep], ...]`, for parity with the Python reference.
+    fn tp_units(&self) -> String {
+        let units: Vec<_> = self
+            .inv
+            .tp_units
+            .iter()
+            .map(|u| (u.what, u.count, u.replicable, u.without_ep))
+            .collect();
+        serde_json::to_string(&units).unwrap_or_default()
     }
 
     /// The same cost model on one half of every layer, for attention-FFN disaggregation:
@@ -547,6 +664,8 @@ impl PyCostModel {
         };
         Ok(Self {
             inv: self.inv.part(p),
+            spec: self.spec.clone(),
+            facts: self.facts.clone(),
             machine: self.machine.clone(),
             calib: self.calib.clone(),
             machine_sha256: self.machine_sha256.clone(),
@@ -638,10 +757,12 @@ fn core_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(check_machine, m)?)?;
     m.add_function(wrap_pyfunction!(load_workload, m)?)?;
     m.add_function(wrap_pyfunction!(load_prices, m)?)?;
+    m.add_function(wrap_pyfunction!(validate_deployment, m)?)?;
     m.add_function(wrap_pyfunction!(load_calibration, m)?)?;
     m.add_function(wrap_pyfunction!(machine_schema, m)?)?;
     m.add_function(wrap_pyfunction!(parse_quantity, m)?)?;
     m.add_function(wrap_pyfunction!(model_spec, m)?)?;
+    m.add_function(wrap_pyfunction!(legality, m)?)?;
     m.add_function(wrap_pyfunction!(step, m)?)?;
     m.add_class::<PyCostModel>()?;
     m.add_function(wrap_pyfunction!(calibrate_kit, m)?)?;

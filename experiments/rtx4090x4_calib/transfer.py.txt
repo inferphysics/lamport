@@ -1,0 +1,124 @@
+"""Optional Ch2 probes. Unexecuted draft for Overseer review, outside frozen bundle.
+Run on idle machine before loading the model. python ch2-transfer-draft.py > transfers.yml 2> timings.log
+Add --pcie (peer capable) or --staged-pcie (explicit pinned host relay) ONLY after checking GPU 0 -> 1 is the desired PCIe path with
+nvidia-smi topo -m. Peer capability alone does not establish transport.
+For --staged-pcie, report wall time including CPU synchronization and both
+serial legs per logical payload. This is an effective GPU-to-GPU route cost.
+Never label it a direct link measurement. Preserve the method in environment
+and the report. If that proxy is inappropriate, omit both switches and use
+collectives: [] in the merged kit, disclosing that hop costs are unfitted.
+Merge once into the actual kit, preserving machine/environment and separately
+measured steps. Verify tier names and semantics first. These are proxies:
+hbm = achieved input read rate of FP32 sum (includes reduction overhead),
+host = pinned CPU -> GPU DMA, pcie = one-way cross-device tensor copy,
+not NCCL latency. Do not use if the target requires another primitive.
+Document torch/CUDA, driver, clocks, topology, CPU affinity and these methods.
+Seeded random inputs reduce repeated-pattern bias. Validation runs outside timing.
+Only use stdout after a zero exit. Keep stderr and check spread and rates before fitting. No modeled fallback.
+"""
+import argparse
+import time
+import math
+import statistics
+import sys
+import torch
+
+MiB = 1 << 20
+
+def measure(label, size, op):
+    start = torch.cuda.Event(enable_timing=True)
+    stop = torch.cuda.Event(enable_timing=True)
+    for _ in range(5):
+        op()
+    start.record()
+    stop.record()
+    stop.synchronize()
+    samples = []
+    for _ in range(11):
+        start.record()
+        op()
+        stop.record()
+        stop.synchronize()
+        samples.append(start.elapsed_time(stop) / 1000)
+    if not all(math.isfinite(t) and t > 0 for t in samples):
+        raise RuntimeError((label, size, samples))
+    t = statistics.median(samples)
+    print(label, size, samples, 'median GB/s', size / t / 1e9,
+          file=sys.stderr, flush=True)
+    return t
+
+def staged_probe(size):
+    x = torch.randint(0, 256, (size,), dtype=torch.uint8, device='cuda:0')
+    relay = torch.empty(size, dtype=x.dtype, pin_memory=True)
+    y = torch.empty_like(x, device='cuda:1')
+    torch.cuda.synchronize(0)
+    torch.cuda.synchronize(1)
+    def transfer():
+        relay.copy_(x, non_blocking=False)
+        y.copy_(relay, non_blocking=False)
+    for _ in range(5):
+        transfer()
+    samples = []
+    for _ in range(11):
+        start = time.perf_counter_ns()
+        transfer()
+        samples.append((time.perf_counter_ns() - start) * 1e-9)
+    if min(samples) <= 0 or not torch.equal(y.cpu(), x.cpu()):
+        raise RuntimeError(('staged transfer failed', size, samples))
+    t = statistics.median(samples)
+    print('pcie staged GPU0 -> pinned host -> GPU1 wall seconds', size, samples,
+          'median logical GB/s', size / t / 1e9, file=sys.stderr, flush=True)
+    return f'  - {{level: pcie, bytes: {size}, seconds: {t:.12f}}}'
+
+def probe(label, size):
+    if label == 'gddr':
+        x = torch.rand(size // 4, device='cuda:0', dtype=torch.float32)
+        y = torch.empty((), device='cuda:0', dtype=x.dtype)
+        def op():
+            torch.sum(x, dim=0, out=y)
+    else:
+        host = label == 'host'
+        x = torch.empty((size,), dtype=torch.uint8,
+                       device='cpu' if host else 'cuda:0', pin_memory=host).random_(0, 256)
+        y = torch.empty_like(x, device='cuda:0' if host else 'cuda:1')
+        if not host:
+            torch.cuda.synchronize(1)
+        def op():
+            y.copy_(x, non_blocking=True)
+    t = measure(label, size, op)
+    if label == 'gddr':
+        if not math.isclose(y.item(), x.sum(dtype=torch.float64).item(), rel_tol=1e-5):
+            raise RuntimeError('sum check failed')
+    elif not torch.equal(y.cpu(), x.cpu()):
+        raise RuntimeError('copy check failed')
+    key = 'level' if label == 'pcie' else 'tier'
+    return f'  - {{{key}: {label}, bytes: {size}, seconds: {t:.12f}}}'
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    route = parser.add_mutually_exclusive_group()
+    route.add_argument('--pcie', action='store_true')
+    route.add_argument('--staged-pcie', action='store_true')
+    args = parser.parse_args()
+    if args.pcie or args.staged_pcie:
+        if torch.cuda.device_count() < 2:
+            parser.error('PCIe probes require two visible GPUs')
+        if args.pcie and not torch.cuda.can_device_access_peer(0, 1):
+            parser.error('No peer access. Review topology before choosing --staged-pcie.')
+    torch.cuda.set_device(0)
+    print(torch.__version__, torch.version.cuda, torch.cuda.get_device_name(0),
+          file=sys.stderr)
+    torch.manual_seed(20261217)
+    output = ['bandwidth:']
+    for tier in ('gddr', 'host'):
+        for m in (128, 192, 256, 384, 512):
+            output.append(probe(tier, m * MiB))
+    if args.pcie or args.staged_pcie:
+        sizes = (4096, 65536, MiB, 8*MiB, 64*MiB)
+        if args.staged_pcie:
+            output.append('# PCIe proxy via pinned host, serialized wall time per logical payload')
+            rows = [staged_probe(n) for n in sizes]
+        else:
+            rows = [probe('pcie', n) for n in sizes]
+        output.extend(['collectives:', *rows])
+    print(*output, sep='\n')

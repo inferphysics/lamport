@@ -1,0 +1,125 @@
+{
+  "schema": "machine-v1",
+  "name": "desktop-rtx4060-1",
+  "description": "One desktop RTX 4060. Generated from the measured smi row with a local GpuSpec.",
+  "cost_kind": "layerwise",
+  "device_count": 1,
+  "device": {
+    "paths": [
+      {
+        "id": "hbm",
+        "read_bytes_per_s": 272000000000.0,
+        "latency_ns": 600,
+        "source": {
+          "ref": "MSI GeForce RTX 4060 VENTUS 2X BLACK 8G datasheet, 17 Gbit/s per pin x 128 bits / 8. Default 600 ns latency.",
+          "confidence": "assumed"
+        }
+      },
+      {
+        "id": "pcie",
+        "read_bytes_per_s": 12601600000.0,
+        "write_bytes_per_s": 12601600000.0,
+        "duplex": "full",
+        "latency_ns": 1000,
+        "via": [
+          "host_dram"
+        ],
+        "source": {
+          "ref": "PCIe Gen4 x8 (nvidia-smi), 80% of theoretical assumed",
+          "confidence": "assumed"
+        }
+      }
+    ],
+    "tiers": [
+      {
+        "name": "hbm",
+        "kind": "gddr",
+        "path": "hbm",
+        "capacity_bytes": 8585740288,
+        "kv_page_tokens": 16,
+        "kv_formats": [
+          "bf16"
+        ],
+        "uses": [
+          "weights",
+          "kv",
+          "scratch"
+        ],
+        "source": {
+          "ref": "reported by nvidia-smi on this host",
+          "confidence": "measured"
+        }
+      },
+      {
+        "name": "host",
+        "kind": "host",
+        "path": "pcie",
+        "capacity_bytes": 8454365184,
+        "kv_formats": [
+          "bf16"
+        ],
+        "uses": [
+          "weights",
+          "kv"
+        ],
+        "source": {
+          "ref": "Half of 16908730368 bytes of physical memory (Lamport host detection). Host fraction is an assumption.",
+          "confidence": "assumed"
+        }
+      }
+    ],
+    "compute": {
+      "peak_flops_per_s": {
+        "bf16": 30228480000000,
+        "fp16": 30228480000000,
+        "fp8": 60456960000000
+      },
+      "efficiency": {
+        "decode": 0.7,
+        "prefill": 0.75,
+        "attention": 0.6
+      },
+      "source": {
+        "ref": "Derived from 24 SM x 512 dense BF16 or FP16 FLOP per SM-clock with FP32 accumulation x 2.46 GHz. FP8 scales by two. Ada whitepaper v2.1 Table 2 and NVIDIA RTX 4060 specs. Default efficiencies.",
+        "confidence": "assumed"
+      }
+    }
+  },
+  "topology": [
+    {
+      "level": "node",
+      "devices": 1,
+      "bytes_per_s": 0,
+      "hop_ns": 0,
+      "source": {
+        "ref": "single device",
+        "confidence": "measured"
+      }
+    }
+  ],
+  "shared_nodes": [
+    {
+      "id": "host_dram",
+      "bytes_per_s": 12601600000.0,
+      "devices": "all",
+      "source": {
+        "ref": "host DRAM bandwidth unknown; set to the sum of the GPUs' PCIe links so it doesn't constrain them (calibrate to measure)",
+        "confidence": "assumed"
+      }
+    }
+  ],
+  "capabilities": {
+    "hal_level": 0,
+    "decode_from_host": false
+  },
+  "vendor_rules": [
+    {
+      "rule": "vLLM tensor parallel = 1, KV in GPU memory (common practice)",
+      "source": "vLLM documentation and common deployments"
+    }
+  ],
+  "source": {
+    "ref": "NVIDIA RTX 4060 specs, NVIDIA Ada GPU Architecture v2.1 Table 2 and MSI RTX 4060 Ventus 2X Black 8G datasheet. Tensor peak extrapolated per SM. BF16 KV used here.",
+    "confidence": "assumed"
+  }
+}

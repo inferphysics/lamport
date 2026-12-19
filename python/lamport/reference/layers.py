@@ -25,13 +25,16 @@ import numpy as np
 from lamport.reference.model import (
     GEMMA,
     MODEL_TYPE_ALIASES,
+    NEMOTRON_H,
     QWEN3_HYBRID,
     TIED_BY_DEFAULT,
     _is_moe,
     gdn_state,
     is_linear,
     layer_config,
+    mamba2_state,
     mtp_layers,
+    nemotron_h_pattern,
     text_config,
     vision,
 )
@@ -57,6 +60,7 @@ class Moe:
     top_k: int
     params_per_expert: int
     shared_params: int
+    intermediate: int
 
 
 @dataclass(frozen=True)
@@ -76,7 +80,7 @@ class Layer:
     index_kv: int = 0  # indexer key elements per token (read in full; in kv_elements_per_token)
     index_flops: int = 0  # indexer scoring FLOPs per query token per cached token
     chunk: int | None = None  # chunked attention (Llama 4), tokens; never with window/topk
-    ssm_state: int = 0  # recurrent SSM state per request, elements (Gated DeltaNet)
+    ssm_state: int = 0  # recurrent SSM state per request, elements (Gated DeltaNet, Mamba-2)
     conv_state: int = 0  # short-convolution state per request, elements (costed in BF16)
     state_flops: int = 0  # recurrent FLOPs per token
     # LoRA targets: (in, out, sharding) per targeted linear; sharding "col" (B's output rows
@@ -162,6 +166,67 @@ def prefill_pairs(layer: Layer, n: float, c0: float) -> float:
     return a * c0 + a * a / 2.0 + (n - a) * w
 
 
+# (what, count, replicable, without_ep): a dimension TP must split into whole units. Replicable
+# (KV heads) also admits a TP that is a multiple of the count; without_ep (a routed expert's
+# intermediate) applies only when experts are not expert-parallel.
+TpUnit = tuple[str, int, bool, bool]
+
+
+def tp_admits(u: TpUnit, tp: int, expert_parallel: bool) -> bool:
+    """Whether a TP group of ``tp`` splits ``u`` into whole units."""
+    _, n, replicable, without_ep = u
+    if n == 0 or tp <= 1 or (expert_parallel and without_ep):
+        return True
+    return n % tp == 0 or (replicable and tp % n == 0)
+
+
+def tp_units(
+    c: dict[str, Any], mt: str, i: int, *, moe: bool, mtp: bool, linear: bool
+) -> list[TpUnit]:
+    """Layer ``i``'s whole-unit dimensions: attention heads by variant, then the feed-forward
+    intermediates (what vLLM's layer constructors ``divide()`` by TP)."""
+    a = layer_config(c, mt, i) if not mtp else c
+    out: list[TpUnit] = []
+    if mt == NEMOTRON_H:
+        # vLLM MambaMixer2: num_heads % tp == 0; n_groups % tp == 0 unless n_groups == 1 (then
+        # the single group is replicated per shard). Only "-" layers have an MLP.
+        kind = nemotron_h_pattern(c)[i]
+        if kind == "M":
+            g = c["n_groups"]
+            out += [("Mamba-2 heads", c["mamba_num_heads"], False, False),
+                    ("Mamba-2 groups", g, g == 1, False)]  # fmt: skip
+        elif kind == "*":
+            nh = c["num_attention_heads"]
+            out += [("query heads", nh, False, False),
+                    ("KV heads", c.get("num_key_value_heads") or nh, True, False)]  # fmt: skip
+        else:
+            out.append(("MLP intermediate", c["intermediate_size"], False, False))
+        return out
+    if linear:
+        out += [
+            ("linear-attention key heads", a["linear_num_key_heads"], False, False),
+            ("linear-attention value heads", a["linear_num_value_heads"], False, False),
+        ]
+    elif mt.startswith("deepseek") or mt == "glm4_moe_lite":
+        out.append(("query heads", a["num_attention_heads"], False, False))
+    else:
+        nh = a["num_attention_heads"]
+        out += [
+            ("query heads", nh, False, False),
+            ("KV heads", a.get("num_key_value_heads") or nh, True, False),
+        ]
+    _, m = _ffn(c, mt, moe)
+    if m is None:
+        i_mlp = c["intermediate_size_mlp"] if mt == "llama4" else c["intermediate_size"]
+        out.append(("MLP intermediate", i_mlp, False, False))
+    else:
+        out += [
+            ("expert intermediate", m.intermediate, False, True),
+            ("shared-expert intermediate", m.shared_params // (3 * c["hidden_size"]), False, False),
+        ]
+    return out  # fmt: skip
+
+
 @dataclass(frozen=True)
 class ModelLayers:
     """A model as a list of layers plus embedding and LM head."""
@@ -173,6 +238,8 @@ class ModelLayers:
     layers: tuple[Layer, ...]  # decoder layers, in order
     mtp_layers: tuple[Layer, ...]
     vision: tuple[int, int, float] | None = None  # (matmul, other elements, FLOPs per image)
+    # Whole-unit TP dimensions over every layer group, sorted and unique (``tp_units``).
+    tp_units: tuple[TpUnit, ...] = ()
 
 
 def _attention(
@@ -191,7 +258,7 @@ def _attention(
             Tensor("attn_out", vh * vd * h, "heads"),
         ]
         return gdn, 0, vh, 0, 0
-    if mt.startswith("deepseek"):
+    if mt.startswith("deepseek") or mt == "glm4_moe_lite":
         nope, rope, v = c["qk_nope_head_dim"], c["qk_rope_head_dim"], c["v_head_dim"]
         kvl = c["kv_lora_rank"]
         t: list[Tensor] = []
@@ -227,20 +294,48 @@ def _attention(
         Tensor("attn_qkv", h * 2 * nkv * d + (2 * nkv * d if qkv_bias else 0), "kv_heads"),
         Tensor("attn_out", nh * d * h, "heads"),
     ]
-    if bias and mt != "qwen2":
+    if bias and mt not in ("qwen2", "glm4_moe"):
         t.append(Tensor("attn_out", h, "replicate"))
-    if mt in ("qwen3", "qwen3_moe", "gemma3_text", "gemma4_text", *QWEN3_HYBRID):  # not Llama 4
+    if mt in ("qwen3", "qwen3_moe", "gemma3_text", "gemma4_text", *QWEN3_HYBRID) or (
+        mt == "glm4_moe" and c.get("use_qk_norm", False)
+    ):  # not Llama 4
         t.append(Tensor("norm", 2 * d, "replicate"))
     if mt == "gpt_oss":
         t.insert(0, Tensor("norm", nh, "replicate"))  # attention sinks
     return t, 2 * nkv * d, nkv, 4 * nh * d, 4 * nh * d
 
 
+def _mamba2(c: dict[str, Any]) -> tuple[list[Tensor], int, int]:
+    """Mamba-2 weights, sharded as Gated DeltaNet: projections, convolution, per-head vectors
+    and the gated norm split by heads; B and C (projection and convolution) split by groups,
+    replicated when there is one group (vLLM's MambaMixer2 replicates the lone group).
+    Returns (tensors, heads, recurrent FLOPs per token)."""
+    h = c["hidden_size"]
+    nh = c["mamba_num_heads"]
+    inner = nh * c["mamba_head_dim"]
+    gn = c["n_groups"] * c["ssm_state_size"]
+    conv_ch = inner + 2 * gn
+    k = c["conv_kernel"]
+    kb = k + (1 if c.get("use_conv_bias", True) else 0)
+    bc: Shard = "replicate" if c["n_groups"] == 1 else "heads"
+    t = [
+        Tensor("attn_qkv", h * (2 * inner + nh), "heads"),  # z, x, dt
+        Tensor("attn_qkv", h * 2 * gn, bc),  # B, C
+        Tensor("norm", inner * kb + 3 * nh + inner, "heads"),
+        Tensor("norm", 2 * gn * kb, bc),  # convolution over B, C
+        Tensor("attn_out", inner * h, "heads"),
+    ]
+    ssm, _ = mamba2_state(c)
+    # Per state element: decay, the dt·B·x update and the C read-out; plus the convolution.
+    return t, nh, 5 * ssm + 2 * conv_ch * k
+
+
 def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[list[Tensor], Moe | None]:
     h = c["hidden_size"]
     if not moe:
         i = c["intermediate_size_mlp"] if mt == "llama4" else c["intermediate_size"]
-        p = 3 * h * i + ((2 * i + h) if c.get("mlp_bias") else 0)
+        mats = 2 if mt == NEMOTRON_H else 3  # Nemotron-H relu²: up and down only
+        p = mats * h * i + (((mats - 1) * i + h) if c.get("mlp_bias") else 0)
         return [Tensor("mlp", p, "intermediate")], None
     if mt in ("mixtral", "gpt_oss"):
         e, ie, shared = c["num_local_experts"], c["intermediate_size"], 0
@@ -257,7 +352,7 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[list[Tensor], Moe | Non
         shared = (c.get("n_shared_experts") or 0) * ie
     per = 3 * h * ie + ((2 * ie + h) if mt == "gpt_oss" else 0)
     t = [Tensor("expert", per, "expert", count=e), Tensor("router", h * e, "replicate")]
-    if c.get("topk_method") == "noaux_tc" or mt == "gpt_oss":
+    if c.get("topk_method") == "noaux_tc" or mt in ("gpt_oss", "glm4_moe", "glm4_moe_lite"):
         # Per-expert score bias: a vector, not a matmul (counted with norms for compute).
         t.append(Tensor("norm", e, "replicate"))
     if mt in ("qwen3_next", "qwen3_5_moe_text") and shared:
@@ -267,7 +362,7 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[list[Tensor], Moe | Non
     if shared:
         t.append(Tensor("shared_expert", 3 * h * shared, "intermediate"))
     k = c["top_k_experts"] if mt == "gemma4_text" else c["num_experts_per_tok"]
-    return t, Moe(e, k, per, 3 * h * shared)
+    return t, Moe(e, k, per, 3 * h * shared, ie)
 
 
 def _typed_spans(
@@ -332,6 +427,22 @@ def _indexer(c: dict[str, Any]) -> tuple[int, int, int] | None:
     return c["index_n_heads"], c["index_head_dim"], c["index_topk"]
 
 
+def _nemotron_h_layer(c: dict[str, Any], i: int, kind: str) -> Layer:
+    """Nemotron-H layer ``i``: one mixer behind one norm, ``M`` Mamba-2 (no KV, a per-request
+    state sharded by heads), ``*`` GQA attention, ``-`` a non-gated MLP."""
+    norm = Tensor("norm", c["hidden_size"], "replicate")
+    if kind == "M":
+        t, heads, flops = _mamba2(c)
+        ssm, conv = mamba2_state(c)
+        return Layer(i, (*t, norm), 0, heads, 0, 0, None,
+                     ssm_state=ssm, conv_state=conv, state_flops=flops)  # fmt: skip
+    if kind == "*":
+        at, kv, kvh, dec, pre = _attention(c, NEMOTRON_H)
+        return Layer(i, (*at, norm), kv, kvh, dec, pre, None)
+    ft, _ = _ffn(c, NEMOTRON_H, False)
+    return Layer(i, (*ft, norm), 0, 0, 0, 0, None)
+
+
 def _layer(
     c: dict[str, Any],
     mt: str,
@@ -367,16 +478,24 @@ def _layer(
 
 
 def lora_targets(
-    c: dict[str, Any], mt: str, linear: bool, moe: bool, mlp: bool
+    c: dict[str, Any], mt: str, linear: bool, moe: bool, mlp: bool, *, attention: bool = True
 ) -> tuple[tuple[int, int, str], ...]:
     """The linears one decoder layer's LoRA adapters target: attention projections, plus the
-    MLP of models without MoE layers (``mlp``); none on linear-attention layers."""
+    MLP of models without MoE layers (``mlp``); none on linear-attention (and Mamba-2) layers.
+    For Nemotron-H, ``attention`` says whether the layer is attention or MLP."""
     if linear:
         return ()
     h = c["hidden_size"]
     nh = c["num_attention_heads"]
     out: list[tuple[int, int, str]] = []
-    if mt.startswith("deepseek"):
+    if mt == NEMOTRON_H:  # attention layers: no MLP; MLP layers: no attention (up, down)
+        if attention:
+            nkv = c.get("num_key_value_heads") or nh
+            d = c.get("head_dim") or h // nh
+            return ((h, nh * d, "col"), (h, nkv * d, "kv"), (h, nkv * d, "kv"), (nh * d, h, "row"))
+        i = c["intermediate_size"]
+        return ((h, i, "col"), (i, h, "row")) if mlp else ()
+    if mt.startswith("deepseek") or mt == "glm4_moe_lite":
         nope, rope, v = c["qk_nope_head_dim"], c["qk_rope_head_dim"], c["v_head_dim"]
         kvl = c["kv_lora_rank"]
         if c.get("q_lora_rank"):
@@ -405,6 +524,31 @@ def from_config(name: str, c: dict[str, Any]) -> ModelLayers:
     n = c["num_hidden_layers"]
     sp = spans(c, mt)
     mlp = not any(_is_moe(c, mt, i) for i in range(n))
+    if mt == NEMOTRON_H:
+        pattern = nemotron_h_pattern(c)
+        layers = tuple(
+            dataclasses.replace(
+                _nemotron_h_layer(c, i, k),
+                lora=lora_targets(c, mt, k == "M", False, mlp, attention=k == "*"),
+            )
+            for i, k in enumerate(pattern)
+        )
+        nh_units = {
+            u
+            for i in range(n)
+            for u in tp_units(c, mt, i, moe=False, mtp=False, linear=False)
+            if u[1] > 0
+        }
+        return ModelLayers(
+            name=name,
+            hidden=c["hidden_size"],
+            vocab=c["vocab_size"],
+            tied=c.get("tie_word_embeddings", False),
+            layers=layers,
+            mtp_layers=(),
+            vision=v,
+            tp_units=tuple(sorted(nh_units)),
+        )
     layers = tuple(
         dataclasses.replace(
             _layer(c, mt, i, _is_moe(c, mt, i), False, window=sp[i][0], chunk=sp[i][1],
@@ -416,6 +560,13 @@ def from_config(name: str, c: dict[str, Any]) -> ModelLayers:
     )  # fmt: skip
     mtp_moe = mt != "qwen3_5_text"
     mtp = tuple(_layer(c, mt, n + j, mtp_moe, True) for j in range(mtp_layers(c, mt)))
+    units = {
+        u
+        for i in range(n)
+        for u in tp_units(c, mt, i, moe=_is_moe(c, mt, i), mtp=False, linear=is_linear(c, mt, i))
+    }
+    units |= {u for j in range(mtp_layers(c, mt))
+              for u in tp_units(c, mt, n + j, moe=mtp_moe, mtp=True, linear=False)}  # fmt: skip
     return ModelLayers(
         name=name,
         hidden=c["hidden_size"],
@@ -424,6 +575,7 @@ def from_config(name: str, c: dict[str, Any]) -> ModelLayers:
         layers=layers,
         mtp_layers=mtp,
         vision=v,
+        tp_units=tuple(sorted(u for u in units if u[1] > 0)),
     )
 
 

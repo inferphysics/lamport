@@ -14,7 +14,7 @@ from lamport.reference import machine as ref_machine
 from lamport.reference.costmodel import CostModel, Plan, State
 from test_rust_parity import ROOT, _case
 
-N_CASES = 40
+N_CASES = 400
 TARGET = 0.05
 
 
@@ -66,7 +66,8 @@ def test_analysis_matches_reference(seed: int) -> None:
     parts = sum(
         b[k]
         for k in (
-            "memory_bound_s", "compute_bound_s", "sync_s", "cold_expert_s", "overhead_s", "head_s"
+            "memory_bound_s", "compute_bound_s", "sync_s", "cold_expert_s", "overhead_s",
+            "head_s", "encoder_s", "draft_s",
         )
     )  # fmt: skip
     assert parts == pytest.approx(step.stage_times[b["critical_stage"]], rel=1e-9)

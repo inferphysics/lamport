@@ -1,0 +1,93 @@
+"""Run beside check_run_json.py and check_heldout.py, cwd = raw data directory.
+python /path/to/make_heldout.py MACHINE VLLM_VERSION YYYY-MM-DD HTTPS_RAW_DIRECTORY
+Use the actual measurement date and a public immutable raw URL directory containing
+heldout-c2.json etc. Verify public links, engine/model, fit disjointness, prompt lengths,
+seed history and hardware independently. Run official score.py afterwards.
+Default grid only. --omit-24 requires a documented preregistered capacity/time trim.
+For a documented retry at C=4 with fresh seed 2004, pass --retry 4 2004.
+Repeat --retry C SEED per affected point. For a declared scorer memory skip
+only, use --memory-trim 12 --retry 12 2012 for C=12 at 1024/128 if 2012 is fresh.
+Every trimmed C requires its own retry. Check prior seed use manually.
+Use a full commit SHA for raw.githubusercontent.com. Preflight with --help.
+"""
+import argparse
+import datetime
+import json
+import pathlib
+import re
+import tempfile
+import urllib.parse
+import yaml
+import check_run_json
+import check_heldout
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("machine")
+    p.add_argument("version")
+    p.add_argument("date", type=datetime.date.fromisoformat)
+    p.add_argument("raw_dir")
+    p.add_argument("--omit-24", action="store_true")
+    p.add_argument("--retry", nargs=2, type=int, action="append", default=[],
+                   metavar=("C", "SEED"))
+    p.add_argument("--memory-trim", type=int, action="append", default=[], metavar="C")
+    a = p.parse_args()
+    u = urllib.parse.urlsplit(a.raw_dir)
+    if (u.scheme != "https" or not u.hostname or u.username is not None
+            or u.query or u.fragment or "<" in a.raw_dir or ">" in a.raw_dir):
+        p.error("Expected a public HTTPS directory without credentials or query")
+    if u.hostname.lower() == "raw.githubusercontent.com" and not re.match(
+            r"^/[^/]+/[^/]+/[0-9a-fA-F]{40}(?:/|$)", u.path):
+        p.error("Pin GitHub raw evidence to a full commit SHA")
+    points = []
+    grid = (2, 4, 6, 12, 20, 24)
+    if a.omit_24:
+        grid = grid[:-1]
+    retries = {}
+    for c, seed in a.retry:
+        if c not in grid or c in retries or seed < 2000+c or (seed-c) % 1000:
+            p.error("Specify one retry per included C with seed 2000+C, 3000+C, ...")
+        retries[c] = seed
+    if any(c not in grid for c in a.memory_trim):
+        p.error("Memory trim must refer to an included C")
+    for c in a.memory_trim:
+        if c not in retries:
+            p.error(f"--memory-trim {c} requires --retry {c} SEED with a never-used seed")
+    with tempfile.TemporaryDirectory() as tmp:
+        for c in grid:
+            seed = retries.get(c, 1000+c)
+            isl, osl = (1024, 128) if c in a.memory_trim else (512, 256)
+            filename = f"heldout-c{c}.json"
+            data = pathlib.Path(filename).read_bytes()
+            snapshot = pathlib.Path(tmp) / filename
+            snapshot.write_bytes(data)
+            check_run_json.main([str(snapshot), str(c), str(seed),
+                                 "--isl", str(isl), "--osl", str(osl)])
+            doc = json.loads(data)
+            reason = ""
+            if c in a.memory_trim:
+                reason = "§6 trim 3 (scorer memory skip at 512/256), "
+            elif c in retries:
+                reason = "§9 retry, "
+            points.append(dict(
+                id=f"{a.machine}-tpot-c{c}",
+                source=dict(url=a.raw_dir.rstrip("/") + "/" + filename,
+                            kind="own-measurement", date=a.date.isoformat(),
+                            evidence="raw-file"),
+                engine="vllm", engine_version=a.version, model="gpt-oss-20b",
+                machine=a.machine, tp=1, weight_format="bf16", kv_format="bf16",
+                expert_format="mxfp4", concurrency=c, isl=isl, osl=osl,
+                metric="tpot", statistic="median", single_batch=False,
+                value=1000.0 * doc["summary"]["tpot_s"]["p50"], unit="ms",
+                notes=f"{reason}Closed-loop held-out run, seed {seed}, {8*c} counted requests"))
+        result = yaml.safe_dump({"points": points}, sort_keys=False)
+        candidate = pathlib.Path(tmp) / "heldout.yaml"
+        candidate.write_text(result, encoding="utf-8")
+        check_heldout.main(str(candidate), a.machine)
+        with open("heldout.yaml", "x", encoding="utf-8") as out:
+            out.write(result)
+
+
+if __name__ == "__main__":
+    main()

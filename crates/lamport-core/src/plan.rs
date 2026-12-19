@@ -58,6 +58,22 @@ pub enum Realisation {
     Advisory,
 }
 
+/// One engine's verdict on a plan's split.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TargetVerdict {
+    /// The engine accepts the split.
+    pub legal: bool,
+    /// Ids of the rules it breaks (empty when legal).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<String>,
+    /// The engine profile used (`vllm@0.34.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
+    /// SHA-256 of the profile file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_sha256: Option<String>,
+}
+
 /// Where a plan came from (N13).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Provenance {
@@ -204,6 +220,11 @@ pub struct PlanIr {
     pub lora: Option<crate::cost::Lora>,
     /// How each target realises the placement.
     pub realisable: BTreeMap<String, Realisation>,
+    /// Per engine the plan was checked against (`plan --engine`): whether it accepts this split,
+    /// the rules it breaks, and the profile used (engine profiles §9). Additive beside
+    /// `realisable`, which stays.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub targets: BTreeMap<String, TargetVerdict>,
     /// Prediction.
     pub prediction: Prediction,
     /// What the prediction is made of (bottlenecks, streaming bounds, TTFT, goodput, cost).
@@ -216,6 +237,7 @@ impl PlanIr {
     ///
     /// # Errors
     /// If the plan is inconsistent with the model or machine.
+    #[allow(clippy::too_many_lines)]
     pub fn build(
         cm: &CostModel<'_>,
         plan: &Plan,
@@ -315,6 +337,7 @@ impl PlanIr {
             expert_tiers: plan.expert_tiers.clone(),
             lora: plan.lora,
             realisable,
+            targets: BTreeMap::new(),
             prediction: Prediction {
                 tpot_s: step.tpot,
                 cycle_s: step.cycle,
@@ -428,11 +451,12 @@ impl PlanExport {
         let mut scratch = BTreeMap::new();
         let mut kv = Vec::new();
         for t in &cm.mv.m.device.tiers {
-            let kind = serde_json::to_value(t.kind)
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_owned))
-                .unwrap_or_default();
-            let r = cm.calib.reserve_fraction.get(&kind).copied().unwrap_or(0.0);
+            let r = cm
+                .calib
+                .reserve_fraction
+                .get(t.kind.as_str())
+                .copied()
+                .unwrap_or(0.0);
             scratch.insert(t.name.clone(), t.capacity_bytes.get() * r);
             let holds_kv = ir
                 .placement

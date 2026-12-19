@@ -120,3 +120,36 @@ def test_default_fetch_uses_the_shared_snapshot(name: str) -> None:
         request.return_value.__enter__.return_value.read.return_value = b"[]"
         assert fetcher.fetch(name) == []
         assert request.call_args.args[0].full_url == fetcher.API + name + "&date=2026-12-17"
+
+
+@pytest.mark.parametrize(
+    ("name", "model", "run", "weights", "kv"),
+    [
+        (QWEN, "qwen3.5", "25984518223/attempts/1", "bf16", "bf16"),
+        (QWEN, "qwen3.5", "39261842343/attempts/1", "fp8", "bf16"),
+        (R1, "dsr1", "41761449318/attempts/2", "fp8", "fp8"),
+    ],
+)
+def test_mi325x_launch_formats(name: str, model: str, run: str, weights: str, kv: str) -> None:
+    row = _row(hardware="mi325x", model=model, precision=weights, run_url=fetcher.RUN + run)
+    points = fetcher.select(name, [row, dict(row, id="2", isl=8192)])
+    assert len(points) == 6
+    assert {p["machine"] for p in points} == {"mi325x8-xgmi"}
+    assert {p["source"]["url"] for p in points} == {row["run_url"]}
+    assert {(p["weight_format"], p["kv_format"]) for p in points} == {(weights, kv)}
+    assert all(p["notes"].endswith("/reproduce?id=" + p["id"].split("-")[1]) for p in points)
+    # A run belongs to one machine and a specific topology.
+    for change in ({"hardware": "mi355x"}, {"decode_ep": 8}, {"decode_dp_attention": True}):
+        assert fetcher.select(name, [dict(row, **change)]) == []
+
+
+def test_mi325x_r1_requires_evidence_for_kv_format() -> None:
+    row = _row(hardware="mi325x", model="dsr1", precision="fp8")
+    assert fetcher.select(R1, [row]) == []  # MI355X launch
+    row["run_url"] = fetcher.RUN + "39261842343/attempts/1"  # MI325X Qwen FP8
+    assert fetcher.select(R1, [row]) == []
+    row["run_url"] = "https://example.org/new"
+    assert fetcher.select(R1, [row]) == []
+    vllm = fetcher.select(R1, [dict(row, framework="vllm")])
+    assert len(vllm) == 3
+    assert {p["kv_format"] for p in vllm} == {"bf16"}

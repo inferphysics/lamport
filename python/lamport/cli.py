@@ -22,6 +22,7 @@ from lamport import (
     machine,
     measure,
     model,
+    orchestrators,
     planner,
     public,
     report,
@@ -1144,6 +1145,97 @@ def _bench_requests(
     return reqs, info, concurrency
 
 
+def _role_map(items: list[str] | None, flag: str) -> dict[str, str]:
+    """``ROLE=VALUE`` items (``prefill``, ``decode``; ``frontend`` and ``sidecar`` images)."""
+    out = {}
+    for item in items or []:
+        role, sep, value = item.partition("=")
+        if not sep or role not in ("prefill", "decode", "frontend", "sidecar") or not value:
+            raise ValueError(f"{flag} {item!r}: give ROLE=VALUE with ROLE prefill or decode")
+        out[role] = value
+    return out
+
+
+def _export(args: argparse.Namespace) -> int:
+    try:
+        text = Path(args.deployment).read_text(encoding="utf-8")
+        raw = json.loads(text)
+        counts = {r["plan"]["provenance"]["machine_sha256"]: 2**31 for r in raw.get("roles", [])}
+        rec = json.loads(_core.validate_deployment(text, json.dumps(counts)))
+        selectors: dict[str, dict[str, str]] = {}
+        for role, kv in _role_map(args.node_selector, "--node-selector").items():
+            key, sep, value = kv.partition("=")
+            if not sep:
+                raise ValueError(f"--node-selector {role}={kv}: give ROLE=KEY=VALUE")
+            selectors.setdefault(role, {})[key] = value
+        opts = orchestrators.Options(
+            model=args.model, name=args.name, images=_role_map(args.image, "--image"),
+            node_selectors=selectors,
+            gpu_resources=_role_map(args.gpu_resource, "--gpu-resource"),
+        )  # fmt: skip
+        if args.to == "dynamo":
+            doc, notes = orchestrators.dynamo(rec, opts)
+            files = {Path(args.output): (doc, orchestrators.DYNAMO)}
+        else:
+            docs, notes = orchestrators.llm_d(rec, opts)
+            out = Path(args.output)
+            out.mkdir(parents=True, exist_ok=True)
+            files = {out / n: (d, orchestrators.LLM_D) for n, d in docs.items()}
+    except (OSError, ValueError, KeyError) as e:
+        print(f"lamport export: {e}", file=sys.stderr)
+        return 2
+    for path, (doc, target) in files.items():
+        path.write_text(orchestrators.dump(doc, orchestrators.header(rec, target, notes)),
+                        encoding="utf-8")  # fmt: skip
+        print(f"wrote {path}")
+    for n in notes:
+        print(f"note: {n}")
+    return 0
+
+
+def _add_export_parser(sub: Any) -> None:
+    p = sub.add_parser(
+        "export",
+        help="write an orchestrator's files for a prefill/decode deployment record "
+        "(NVIDIA Dynamo, llm-d)",
+    )
+    p.add_argument("deployment", help="deployment-v1 record from 'lamport pd --deployment'")
+    p.add_argument("--to", required=True, choices=["dynamo", "llm-d"], help="orchestrator")
+    p.add_argument(
+        "--model",
+        required=True,
+        help="model id the workers serve (Hugging Face id or a path in the image)",
+    )
+    p.add_argument(
+        "-o",
+        "--output",
+        required=True,
+        help="dynamo: the DynamoGraphDeployment file; llm-d: a directory",
+    )
+    p.add_argument("--name", default="lamport-pd", help="resource name (default lamport-pd)")
+    p.add_argument(
+        "--image",
+        action="append",
+        metavar="ROLE=IMAGE",
+        help="container image per role: prefill, decode, frontend (Dynamo), "
+        "sidecar (llm-d's routing sidecar); placeholders otherwise",
+    )
+    p.add_argument(
+        "--node-selector",
+        action="append",
+        metavar="ROLE=KEY=VALUE",
+        help="pin a role to nodes with this label, e.g. "
+        "decode=nvidia.com/gpu.product=NVIDIA-H200 (repeatable)",
+    )
+    p.add_argument(
+        "--gpu-resource",
+        action="append",
+        metavar="ROLE=NAME",
+        help="accelerator resource per role (default nvidia.com/gpu; e.g. amd.com/gpu)",
+    )
+    p.set_defaults(func=_export)  # fmt: skip
+
+
 def _write_json(path: str, doc: Any) -> None:
     Path(path).write_text(json.dumps(bench.finite(doc), indent=2) + "\n", encoding="utf-8")
 
@@ -1322,9 +1414,10 @@ def _hetero_refusal(args: argparse.Namespace) -> str | None:
     elif args.tail and (args.simulate or args.deployment or args.target_rps):
         why = ("--tail simulates and certifies P99s; drop --simulate, --deployment and "
                "--target-rps with it")  # fmt: skip
-    elif args.engine:
-        why = ("--engine writes launch files for one machine; drop it with --decode-machine "
-               "(the decode machine's engine may not be one Lamport launches)")  # fmt: skip
+    elif (args.engine or args.decode_engine) and not args.deployment:
+        why = ("with --decode-machine, launch settings go into the deployment record: add "
+               "--deployment FILE (--engine for the prefill machine, --decode-engine for the "
+               "decode machine)")  # fmt: skip
     return why
 
 
@@ -1389,8 +1482,15 @@ def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
                   f"'{result['verdict']}'; plan each machine with its own lamport pd",
                   file=sys.stderr)  # fmt: skip
             return 0
-        _write_json(args.deployment, disagg.paired_deployment(hs, hs.best_paired))
+        rec = disagg.paired_deployment(hs, hs.best_paired, args.engine or (),
+                                       args.decode_engine or ())  # fmt: skip
+        _write_json(args.deployment, rec)
         print(f"wrote {args.deployment} (deployment-v1)")
+        for role in rec["roles"]:
+            if not role.get("launch"):
+                print(f"  {role['name']}: plan only (no engine given for its machine; add "
+                      f"--{'decode-' if role['name'] == 'decode' else ''}engine if one runs "
+                      "it)")  # fmt: skip
     return 0
 
 
@@ -1458,7 +1558,7 @@ def _pd(args: argparse.Namespace) -> int:
         return _pd_hetero(args, formats)
     for flag in ("decode_calibration", "link_bytes_per_s", "target_rps", "decode_prices",
                  "decode_weights", "decode_kv", "decode_experts", "link_overhead_us",
-                 "kv_relayout", "kv_layerwise"):  # fmt: skip
+                 "kv_relayout", "kv_layerwise", "decode_engine"):  # fmt: skip
         if getattr(args, flag):
             print(f"lamport pd: --{flag.replace('_', '-')} needs --decode-machine",
                   file=sys.stderr)  # fmt: skip
@@ -1594,6 +1694,14 @@ def _add_pd_parser(sub: Any) -> None:
         "--decode-machine",
         help="machine file for the decode instances, if different: pair the two machines or "
         "run each separately",
+    )
+    p.add_argument(
+        "--decode-engine",
+        action="append",
+        choices=["vllm", "sglang"],
+        help="with --decode-machine and --deployment: the engine that runs the decode machine "
+        "(repeatable); without it the decode role is plan-only. --engine is the prefill "
+        "machine's",
     )
     p.add_argument(
         "--deployment",
@@ -2095,6 +2203,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     p = sub.add_parser("check", help="validate machine files")
     p.add_argument("files", nargs="+")
     p.set_defaults(func=_check)
+
+    _add_export_parser(sub)
 
     _add_plan_parser(sub)
     _add_serve_parser(sub)

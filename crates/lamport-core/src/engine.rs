@@ -72,7 +72,9 @@ impl Engine {
         }
     }
 
-    fn key(self) -> &'static str {
+    /// The engine's name as used in launch maps and flags (`vllm`, `sglang`).
+    #[must_use]
+    pub fn key(self) -> &'static str {
         match self {
             Self::Vllm => "vllm",
             Self::Sglang => "sglang",

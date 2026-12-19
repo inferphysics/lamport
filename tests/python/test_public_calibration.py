@@ -451,7 +451,9 @@ def test_sglang_corpus_and_calibrations() -> None:
         fitted = float(np.median(np.abs(f.errors())))
         assert fitted < uncal
 
-    for mach in ("mi300x8-xgmi", "b200x8-nvlink", "h200x8-nvlink"):
+    # The MI325X and MI355X calibrations use the downloaded corpus. Resolution must
+    # work from the shipped files without fetching those benchmark records.
+    for mach in ("mi300x8-xgmi", "b200x8-nvlink", "h200x8-nvlink", "mi325x8-xgmi", "mi355x8-xgmi"):
         r = public.resolve("public:sglang", mach)
         assert r.path.name == f"{mach}.sglang.calib.yaml" and r.engine == "sglang"
         assert r.accuracy is not None
@@ -460,8 +462,8 @@ def test_sglang_corpus_and_calibrations() -> None:
         assert f"public calibration for {mach} (sglang):" in text
         assert "held-out benchmark runs" in text and "on a held-out model" in text
 
-    with pytest.raises(ValueError, match="no public calibration for mi325x8-xgmi on sglang"):
-        public.resolve("public:sglang", "mi325x8-xgmi")
+    with pytest.raises(ValueError, match="no public calibration for a100x8-nvlink on sglang"):
+        public.resolve("public:sglang", "a100x8-nvlink")
 
 
 def test_cli_plan_with_sglang_public_calibration(

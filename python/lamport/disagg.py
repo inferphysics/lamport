@@ -466,10 +466,15 @@ class Sizer:
                 for k, lay in self.best.items()}  # fmt: skip
 
     def _launch(
-        self, state: dict[str, Any], devices: int, options: dict[str, Any]
+        self,
+        state: dict[str, Any],
+        devices: int,
+        options: dict[str, Any],
+        engines: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         r = planner.search_state(self.cm, self.base, state, devices, mode=self.mode,
-                                 engines=self.engines, max_model_len=self.max_model_len,
+                                 engines=list(self.engines if engines is None else engines),
+                                 max_model_len=self.max_model_len,
                                  launch_options=options)  # fmt: skip
         if r is None:  # the same search found this plan while sizing
             raise RuntimeError("the sized plan is no longer found")
@@ -490,25 +495,30 @@ class Sizer:
         pre, dec = lay.pools["prefill"], lay.pools["decode"]
         n_pre, n_dec = lay.instances["prefill"], lay.instances["decode"]
         assert dec.batch is not None
-        chunk_state = {"contexts": [1.0], "prefill_tokens": self.chunk,
-                       "prefill_context": round(self.len.prompt_mean / 2)}  # fmt: skip
         launches = {
-            "prefill": self._launch(chunk_state, pre.devices, {
+            "prefill": self._launch(self.chunk_state(), pre.devices, {
                 "role": "prefill", "prefill_chunk": self.chunk, "instances": n_pre,
                 "first_device": 0, "port": PORTS["prefill"]}),
             "decode": self._launch(self.batch_state(dec.batch), dec.devices, {
                 "role": "decode", "instances": n_dec, "first_device": n_pre * pre.devices,
                 "port": PORTS["decode"]}),
         }  # fmt: skip
-        if self._mla() and pre.split["tp"] != dec.split["tp"]:
-            why = (f"MLA attention with prefill TP {pre.split['tp']} and decode TP "
-                   f"{dec.split['tp']}: SGLang requires equal attention TP when the KV cache is "
-                   "sharded, and vLLM's NIXL connector doesn't split MLA heads")  # fmt: skip
-            for pool in launches.values():
-                for launch in pool.values():
-                    launch["realisable"] = False
-                    launch["unrealised"].append(why)
+        _mla_tp_check(self, pre, dec, launches)
         return {"launch": launches, "router": self.router(launches)}
+
+    def chunk_state(self) -> dict[str, Any]:
+        """One prefill chunk at half the mean prompt, alone: the state prefill plans for."""
+        return {"contexts": [1.0], "prefill_tokens": self.chunk,
+                "prefill_context": round(self.len.prompt_mean / 2)}  # fmt: skip
+
+    def prefill_tokens_per_s(self, devices: int) -> float:
+        """Prompt tokens per second a prefill instance on ``devices`` sustains: one chunk over
+        its predicted time (llm-d's ``peakPrefillThroughput`` measures the same)."""
+        got = self.prefill_plan(devices)
+        if got is None:
+            raise RuntimeError("the sized plan is no longer found")
+        t, _ = prefill_time(self.cm, got[1], self.chunk, self.chunk, images=self.images)
+        return self.chunk / t
 
     def router(self, launches: dict[str, Any]) -> dict[str, str]:
         """The command that fronts the pools, per engine (neither engine starts one itself)."""
@@ -1031,6 +1041,18 @@ def hetero_report(r: dict[str, Any]) -> str:
 # --- Deployment record (deployment-v1, decision 0015) ---------------------------------------
 
 
+def _mla_tp_check(sizer: Sizer, pre: Pool, dec: Pool, launches: dict[str, Any]) -> None:
+    """Mark launches unrealisable when MLA attention runs at different TP in the two pools."""
+    if sizer._mla() and pre.split["tp"] != dec.split["tp"]:
+        why = (f"MLA attention with prefill TP {pre.split['tp']} and decode TP "
+               f"{dec.split['tp']}: SGLang requires equal attention TP when the KV cache is "
+               "sharded, and vLLM's NIXL connector doesn't split MLA heads")  # fmt: skip
+        for pool in launches.values():
+            for launch in pool.values():
+                launch["realisable"] = False
+                launch["unrealised"].append(why)
+
+
 def _ir(got: tuple[dict[str, Any], dict[str, Any]] | None) -> dict[str, Any]:
     if got is None:  # the same search found this plan while sizing
         raise RuntimeError("the sized plan is no longer found")
@@ -1039,8 +1061,8 @@ def _ir(got: tuple[dict[str, Any], dict[str, Any]] | None) -> dict[str, Any]:
 
 
 def _role(name: str, sizer: Sizer, pool: Pool, *, instances: int, first: int,
-          ir: dict[str, Any]) -> dict[str, Any]:  # fmt: skip
-    role = {
+          ir: dict[str, Any], launch: dict[str, Any] | None = None) -> dict[str, Any]:  # fmt: skip
+    role: dict[str, Any] = {
         "name": name,
         "machine_path": str(sizer.machine_path),
         "instances": instances,
@@ -1051,6 +1073,10 @@ def _role(name: str, sizer: Sizer, pool: Pool, *, instances: int, first: int,
     }
     if pool.batch is not None:
         role["batch"] = pool.batch
+    if launch:
+        role["launch"] = launch
+    if name == "prefill":
+        role["prefill_tokens_per_s"] = sizer.prefill_tokens_per_s(pool.devices)
     return role
 
 
@@ -1092,20 +1118,23 @@ def deployment(sizer: Sizer, lay: Layout) -> dict[str, Any]:
         pool = lay.pools["colocated"]
         assert pool.batch is not None
         ir = _ir(sizer.decode_plan(pool.devices, pool.batch))
+        launch = sizer.colocated_launches(lay)["launch"]["colocated"] if sizer.engines else None
         roles = [
-            _role("colocated", sizer, pool, instances=lay.instances["colocated"], first=0, ir=ir)
-        ]
+            _role("colocated", sizer, pool, instances=lay.instances["colocated"], first=0, ir=ir,
+                  launch=launch)
+        ]  # fmt: skip
         return _record(
             "colocated", sizer, roles, links=[], rate=lay.requests_per_s, device_counts=counts
         )
     pre, dec = lay.pools["prefill"], lay.pools["decode"]
     assert dec.batch is not None
     n_p, n_d = lay.instances["prefill"], lay.instances["decode"]
+    ls = sizer.pool_launches(lay)["launch"] if sizer.engines else {}
     roles = [
         _role("prefill", sizer, pre, instances=n_p, first=0,
-              ir=_ir(sizer.prefill_plan(pre.devices))),
+              ir=_ir(sizer.prefill_plan(pre.devices)), launch=ls.get("prefill")),
         _role("decode", sizer, dec, instances=n_d, first=n_p * pre.devices,
-              ir=_ir(sizer.decode_plan(dec.devices, dec.batch))),
+              ir=_ir(sizer.decode_plan(dec.devices, dec.batch)), launch=ls.get("decode")),
     ]  # fmt: skip
     bw = sizer._link_bytes_per_s()
     if not math.isfinite(bw):
@@ -1117,17 +1146,46 @@ def deployment(sizer: Sizer, lay: Layout) -> dict[str, Any]:
     )
 
 
-def paired_deployment(hs: HeteroSizer, lay: Layout) -> dict[str, Any]:
-    """The ``deployment-v1`` record of a paired layout: prefill on one machine, decode on the
-    other, the KV over the given link."""
+def paired_launches(
+    hs: HeteroSizer, lay: Layout, engines: Sequence[str], decode_engines: Sequence[str]
+) -> dict[str, Any]:
+    """Launch settings per role of a paired layout, each on its own machine: ``engines`` for
+    the prefill machine, ``decode_engines`` for the decode machine. A role with no engines is
+    plan-only (no launch): Lamport doesn't know what runs it."""
     pre, dec = lay.pools["prefill"], lay.pools["decode"]
     assert dec.batch is not None
     p, d = hs.prefill, hs.decode
+    out: dict[str, Any] = {"prefill": {}, "decode": {}}
+    if engines:
+        out["prefill"] = p._launch(p.chunk_state(), pre.devices, {
+            "role": "prefill", "prefill_chunk": p.chunk, "instances": lay.instances["prefill"],
+            "first_device": 0, "port": PORTS["prefill"]}, engines=engines)  # fmt: skip
+    if decode_engines:
+        out["decode"] = d._launch(d.batch_state(dec.batch), dec.devices, {
+            "role": "decode", "instances": lay.instances["decode"], "first_device": 0,
+            "port": PORTS["decode"]}, engines=decode_engines)  # fmt: skip
+    _mla_tp_check(p, pre, dec, out)
+    return out
+
+
+def paired_deployment(
+    hs: HeteroSizer,
+    lay: Layout,
+    engines: Sequence[str] = (),
+    decode_engines: Sequence[str] = (),
+) -> dict[str, Any]:
+    """The ``deployment-v1`` record of a paired layout: prefill on one machine, decode on the
+    other, the KV over the given link. Each role carries launch settings for its machine's
+    engines (``paired_launches``); a role without engines is plan-only."""
+    pre, dec = lay.pools["prefill"], lay.pools["decode"]
+    assert dec.batch is not None
+    p, d = hs.prefill, hs.decode
+    ls = paired_launches(hs, lay, engines, decode_engines)
     roles = [
         _role("prefill", p, pre, instances=lay.instances["prefill"], first=0,
-              ir=_ir(p.prefill_plan(pre.devices))),
+              ir=_ir(p.prefill_plan(pre.devices)), launch=ls["prefill"]),
         _role("decode", d, dec, instances=lay.instances["decode"], first=0,
-              ir=_ir(d.decode_plan(dec.devices, dec.batch))),
+              ir=_ir(d.decode_plan(dec.devices, dec.batch)), launch=ls["decode"]),
     ]  # fmt: skip
     link: dict[str, Any] = {"from": "prefill", "to": "decode", "carries": "kv",
                             "bytes_per_s": hs.link[1], "latency_s": hs.link[0],

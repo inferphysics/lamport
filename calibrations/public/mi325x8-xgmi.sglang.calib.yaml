@@ -1,0 +1,45 @@
+# Public calibration (lamport calibrate public): fitted to published measurements,
+# not to this deployment. See docs/design/public-calibration.md.
+{
+  "schema": "calib-v1",
+  "machine": "mi325x8-xgmi",
+  "data_sha256": "94bc1848b54c9bb951b5eb9ab1ca5b6d6b3da41841fd05b259dd3ac4831e4cfd",
+  "environment": "public calibration: sglang (lmsysorg/sglang:v0.5.12-rocm700-mi30x, lmsysorg/sglang:v0.5.12-rocm720-mi30x, lmsysorg/sglang:v0.5.22-rocm720-mi30x@sha256:58b6bc333f527c88fe5ff1b4bd8d17e82214eabcb3044549117159878967c930, lmsysorg/sglang:v0.5.9-rocm700-mi30x, lmsysorg/sglang:v0.5.9-rocm720-mi30x); 72 points from 8 sources",
+  "tier_read_bytes_per_s": {
+    "hbm": {
+      "value": 4106909808670.0474,
+      "lo": 2403828208957.632,
+      "hi": 6000000000000.0,
+      "n": 45
+    }
+  },
+  "efficiency": {
+    "prefill": {
+      "value": 0.08157621012855894,
+      "lo": 0.032790640566619456,
+      "hi": 0.2029444360935479,
+      "n": 27
+    }
+  },
+  "c0_s": {
+    "value": 0.014012649574333987,
+    "lo": 0.008653361072286878,
+    "hi": 0.022691107704025423,
+    "n": 45
+  },
+  "c1_s": {
+    "value": 5e-06,
+    "lo": 5e-06,
+    "hi": 5e-06,
+    "n": 0
+  },
+  "alpha_s": {
+    "xgmi": {
+      "value": 2.1018883904765913e-06,
+      "lo": 1.5655442996606268e-07,
+      "hi": 2.8219800659604316e-05,
+      "n": 45
+    }
+  },
+  "beta_bytes_per_s": {}
+}

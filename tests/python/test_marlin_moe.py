@@ -40,11 +40,12 @@ def reference() -> CostModel:
     return CostModel(layers.from_config("gpt-oss-120b", cfg), machine.load(DEVICE))
 
 
-@pytest.mark.parametrize("gpu,minor", [("h200", 18), ("h200", 22)])
+@pytest.mark.parametrize("gpu,minor", [("h100", 18), ("h100", 21), ("h200", 18), ("h200", 22)])
 def test_dispatch(gpu: str, minor: int) -> None:
     p = replace(POINT, machine=f"{gpu}x8-nvlink", engine_version=f"vllm/vllm-openai:v0.{minor}.0")
     plan = json.loads(public._plan(p, "hbm"))
     assert plan["marlin_moe"] is True
+    assert ("phase_routing" in plan) == (gpu == "h100")
     assert plan["software_dequant"] == 0.48
     assert "expert_alignment" not in plan
 
@@ -56,7 +57,8 @@ def test_dispatch(gpu: str, minor: int) -> None:
         {"model": "another-moe"},
         {"engine_version": ""},
         {"engine_version": "vllm/vllm-openai:v0.22.1"},
-        {"machine": "h100x8-nvlink"},
+        {"machine": "h100x8-nvlink", "engine_version": "vllm/vllm-openai:v0.22.0"},
+        {"machine": "h100x8-pcie"},
         {"engine_version": "vllm/vllm-openai:v0.21.0"},
         {"machine": "b200x8-nvlink"},
         {"machine": "mi355x8-xgmi"},
@@ -68,7 +70,9 @@ def test_dispatch(gpu: str, minor: int) -> None:
     ],
 )
 def test_unverified_path(change: dict[str, Any]) -> None:
-    assert "marlin_moe" not in json.loads(public._plan(replace(POINT, **change), "hbm"))
+    plan = json.loads(public._plan(replace(POINT, **change), "hbm"))
+    assert "marlin_moe" not in plan
+    assert "phase_routing" not in plan
     assert "marlin_moe" not in json.loads(Plan().to_json())
 
 

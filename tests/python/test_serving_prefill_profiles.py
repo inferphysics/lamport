@@ -75,11 +75,14 @@ def test_profile_uses_replay_configuration_and_pools_tp() -> None:
 
 
 @pytest.mark.parametrize("identified", [False, True])
-def test_only_prefill_is_changed_and_only_if_identified(tmp_path: Path, identified: bool) -> None:
-    samples = [_point(2), replace(_point(3), tp=8)]
-    target = replace(_point(1), metric="tpot", concurrency=32, osl=922)
+@pytest.mark.parametrize("machine,shipped", [("h100x8-nvlink", True), ("mi355x8-xgmi", False)])
+def test_only_prefill_is_changed_and_only_if_identified(
+    tmp_path: Path, identified: bool, machine: str, shipped: bool
+) -> None:
+    samples = [replace(_point(2), machine=machine), replace(_point(3), machine=machine, tp=8)]
+    target = replace(_point(1), machine=machine, metric="tpot", concurrency=32, osl=922)
     estimate = public.Estimate("prefill", 0.3, 0.2, 0.4, 0.75, identified)
-    original = ROOT / "calibrations/public/h100x8-nvlink.vllm.calib.yaml"
+    original = ROOT / f"calibrations/public/{machine}.vllm.calib.yaml"
     before = original.read_bytes()
     with patch.object(public, "fit_points") as fit:
         fit.return_value.estimates = (estimate,)
@@ -88,7 +91,7 @@ def test_only_prefill_is_changed_and_only_if_identified(tmp_path: Path, identifi
     assert fit.call_args.args[3] == ("prefill",)
     assert (
         fit.call_args.kwargs["fixed"]["t0"]
-        == INDEX["h100x8-nvlink.vllm"]["ttft"]["serving_overhead_s"]
+        == INDEX[machine + ".vllm"]["ttft"]["serving_overhead_s"]
     )
     assert original.read_bytes() == before
     if not identified:
@@ -99,7 +102,17 @@ def test_only_prefill_is_changed_and_only_if_identified(tmp_path: Path, identifi
     assert path.parent == tmp_path
     got = json.loads(_core.load_calibration(str(path))[0])
     base = json.loads(_core.load_calibration(str(original))[0])
-    assert got["efficiency"].pop("prefill")["value"] == 0.3
+    assert ("prefill" in base["efficiency"]) == shipped
+    if shipped:
+        previous = base["efficiency"].pop("prefill")
+        assert previous["n"] == INDEX[machine + ".vllm"]["ttft"]["points"]
+        assert previous["value"] != estimate.value
+    assert got["efficiency"].pop("prefill") == {
+        "value": 0.3,
+        "lo": 0.2,
+        "hi": 0.4,
+        "n": len(samples),
+    }
     for field in ("data_sha256", "environment"):
         assert got.pop(field) != base.pop(field)
     assert got == base

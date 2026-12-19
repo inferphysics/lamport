@@ -1536,9 +1536,62 @@ impl<'a> CostModel<'a> {
         Ok(r)
     }
 
+    /// Resolve a TP routing prior once per padded step. Approximate a mixed
+    /// batch by the distribution of a uniformly sampled query token.
+    #[allow(clippy::cast_precision_loss)]
+    fn routed_state(&self, plan: &Plan, state: &State) -> Result<Option<State>, CostError> {
+        let Some(prior) = &plan.phase_routing else {
+            return Ok(None);
+        };
+        if plan.dp != 1 || plan.expert_parallel || plan.expert_tiers.is_some() {
+            return Err(CostError::Plan(
+                "phase_routing requires TP without expert tiers".into(),
+            ));
+        }
+        let mut shapes = self
+            .unique_layers
+            .iter()
+            .filter_map(|&i| self.model.layers[i].moe.as_ref());
+        let moe = shapes
+            .next()
+            .ok_or_else(|| CostError::Plan("phase_routing needs MoE".into()))?;
+        let k = f64::from(moe.top_k);
+        if shapes.any(|other| other.experts != moe.experts || other.top_k != moe.top_k)
+            || [&prior.decode, &prior.prefill].iter().any(|p| {
+                p.len() != moe.experts as usize
+                    || p.iter().any(|v| !(0.0..=1.0).contains(v))
+                    || (p.iter().sum::<f64>() - k).abs() > 1e-6 * k
+            })
+        {
+            return Err(CostError::Plan(
+                "invalid phase_routing for these experts or top_k".into(),
+            ));
+        }
+        if state.expert_popularity.is_some() {
+            return Ok(None);
+        }
+        let n = state.batch() as f64 * (1.0 + f64::from(state.spec_k));
+        let m = state.prefill_tokens as f64;
+        if n + m == 0.0 {
+            return Ok(None);
+        }
+        let popularity = prior
+            .decode
+            .iter()
+            .zip(&prior.prefill)
+            .map(|(d, p)| (n * d + m * p) / (n + m))
+            .collect();
+        Ok(Some(State {
+            expert_popularity: Some(popularity),
+            ..state.clone()
+        }))
+    }
+
     #[allow(clippy::too_many_lines)]
     fn step_inner(&self, plan: &Plan, state: &State, hal: bool) -> Result<StepResult, CostError> {
         self.validate_plan(plan)?;
+        let routed = self.routed_state(plan, state)?;
+        let state = routed.as_ref().unwrap_or(state);
         if plan.devices() > self.mv.m.device_count {
             return Err(CostError::Plan(format!(
                 "plan uses {} devices; machine has {}",

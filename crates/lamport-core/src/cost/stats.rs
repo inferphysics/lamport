@@ -75,9 +75,49 @@ pub(super) fn marlin_padding(n: f64, top_k: u32, experts: u32, pop: Option<&[f64
 
 fn tile_padding(n: f64, p: f64, experts: f64, block: f64, pop: Option<&[f64]>) -> f64 {
     match pop {
-        Some(probs) => probs.iter().map(|&p| unused_rows(n, p, block)).sum(),
+        Some(probs) => nonuniform_padding(n, block, probs),
         None => experts * unused_rows(n, p, block),
     }
+}
+
+/// One binomial tail per expert is expensive. Successive steps often
+/// differ only in KV context, which has no effect on this expectation.
+/// Match all inputs exactly, including the full ordered distribution.
+/// Bound retained probability data to 32 KiB per thread.
+fn nonuniform_padding(n: f64, block: f64, probs: &[f64]) -> f64 {
+    struct Entry {
+        shape: (u64, u64),
+        probabilities: Box<[f64]>,
+        padding: f64,
+    }
+    thread_local! {
+        static RECENT: std::cell::RefCell<std::collections::VecDeque<Entry>> =
+            const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+    }
+    let compute = || probs.iter().map(|&p| unused_rows(n, p, block)).sum();
+    if probs.len() > 256 {
+        return compute();
+    }
+    let shape = (n.to_bits(), block.to_bits());
+    RECENT.with_borrow_mut(|recent| {
+        if let Some(entry) = recent
+            .iter()
+            .rev()
+            .find(|e| e.shape == shape && e.probabilities.as_ref() == probs)
+        {
+            return entry.padding;
+        }
+        let padding = compute();
+        if recent.len() == 16 {
+            recent.pop_front();
+        }
+        recent.push_back(Entry {
+            shape,
+            probabilities: probs.into(),
+            padding,
+        });
+        padding
+    })
 }
 
 /// Extra work in equivalent logical rows relative to the gfx942 benchmark.
@@ -376,6 +416,28 @@ mod tests {
         assert!((unused_rows(1e12, 0.5, 64.) - 31.5).abs() < 1e-12);
         for p in [1e-18, 1.0 - f64::EPSILON, 1.] {
             assert!((0.0..=63.0).contains(&unused_rows(1e19, p, 64.)));
+        }
+    }
+
+    #[test]
+    fn padding_reuse_is_exact_across_inputs_and_eviction() {
+        let long = vec![1.0 / 300.0; 300];
+        for n in (1..=24).chain([1, 24, 24, 1]).map(f64::from) {
+            for block in [8., 32., 8.] {
+                for probs in [
+                    &[0.25, 0.75][..],
+                    &[0.5, 0.5],
+                    &[1., 0.],
+                    &long,
+                    &[0.25, 0.75],
+                ] {
+                    let expected = probs.iter().map(|&p| unused_rows(n, p, block)).sum::<f64>();
+                    assert_eq!(
+                        nonuniform_padding(n, block, probs).to_bits(),
+                        expected.to_bits()
+                    );
+                }
+            }
         }
     }
 

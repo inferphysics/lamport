@@ -100,6 +100,7 @@ class Plan:
 
     marlin_moe: bool = False
     triton_moe: bool = False
+    phase_routing: Mapping[str, Sequence[float]] | None = None
 
     def __post_init__(self) -> None:
         if type(self.marlin_moe) is not bool or (
@@ -150,6 +151,8 @@ class Plan:
             **({"expert_format": self.expert_format} if self.expert_format else {}),
             **({"expert_alignment": self.expert_alignment} if self.expert_alignment else {}),
             **({"marlin_moe": True} if self.marlin_moe else {}),
+            **({"phase_routing": {k: list(v) for k, v in self.phase_routing.items()}}
+               if self.phase_routing is not None else {}),
             **({"triton_moe": True} if self.triton_moe else {}),
             **(
                 {"software_dequant": float(self.software_dequant)}
@@ -1055,10 +1058,10 @@ class CostModel:
         """
         shape = self.bucket(state)
         if shape is None:
-            return self._step(plan, state, hal)
+            return self._step(plan, self._routed_state(plan, state), hal)
         b, s = shape
         padded = dataclasses.replace(state, contexts=np.full(b, float(s)))
-        r = self._step(plan, padded, hal)
+        r = self._step(plan, self._routed_state(plan, padded), hal)
         real_b = state.batch
         r.throughput = plan.groups_in_flight * real_b * r.tokens_per_step / r.cycle
         r.padding_waste = 1.0 - float(np.sum(state.contexts)) / (b * s)
@@ -1073,6 +1076,29 @@ class CostModel:
         if plan.pp > 1 and not hal and self.mv.cost_kind != "dataflow":
             return self.calib.c0_s
         return 0.0
+
+    def _routed_state(self, plan: Plan, state: State) -> State:
+        prior = plan.phase_routing
+        if prior is None:
+            return state
+        if plan.dp != 1 or plan.expert_parallel or plan.expert_tiers is not None:
+            raise ValueError("phase_routing requires TP without expert tiers")
+        shapes = {
+            (layer.moe.experts, layer.moe.top_k)
+            for layer in self.model.layers
+            if layer.moe is not None
+        }
+        if len(shapes) != 1 or set(prior) != {"decode", "prefill"}:
+            raise ValueError("invalid phase_routing for these experts")
+        e, k = shapes.pop()
+        dec, pre = (np.asarray(prior[name], dtype=float) for name in ("decode", "prefill"))
+        for v in (dec, pre):
+            if v.shape != (e,) or not np.all((v >= 0) & (v <= 1)) or abs(v.sum() - k) > 1e-6 * k:
+                raise ValueError("invalid phase_routing for these experts or top_k")
+        n, m = state.batch * (1 + state.spec_k), state.prefill_tokens
+        if state.expert_popularity is not None or n + m == 0:
+            return state
+        return dataclasses.replace(state, expert_popularity=(n * dec + m * pre) / (n + m))
 
     def _step(self, plan: Plan, state: State, hal: bool = False) -> StepResult:
         if plan.devices > self.mv.m["device_count"]:

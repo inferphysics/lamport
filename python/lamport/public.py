@@ -48,6 +48,7 @@ import numpy as np
 import yaml
 
 from lamport import _core, machine, tdist
+from lamport._gpt_oss_routing import ROUTING
 
 Metric = Literal["itl", "tpot", "throughput", "e2e", "ttft"]
 METRICS: tuple[str, ...] = ("itl", "tpot", "throughput", "e2e", "ttft")
@@ -419,11 +420,7 @@ def _software_dequant(p: Point) -> float | None:
 
 
 def _marlin_moe(p: Point) -> bool:
-    """TP GPT-OSS on verified H200 launchers. See public-calibration.md.
-
-    The Marlin rate comes from H200. H100 lacks TP=1 anchors in both models
-    and transferring the layout there breaks the measured dense pipeline order.
-    """
+    """TP GPT-OSS on verified SM90 launchers. See public-calibration.md."""
     return (
         p.engine == "vllm"
         and p.model == "gpt-oss-120b"
@@ -432,11 +429,12 @@ def _marlin_moe(p: Point) -> bool:
         and not p.expert_parallel
         and p.pp == p.dp == 1
         and p.tp in (1, 2, 4, 8)
-        and p.machine == "h200x8-nvlink"
-        and p.engine_version
+        and (p.machine, p.engine_version)
         in {
-            "vllm/vllm-openai:v0.18.0",
-            "vllm/vllm-openai:v0.22.0",
+            ("h200x8-nvlink", "vllm/vllm-openai:v0.18.0"),
+            ("h200x8-nvlink", "vllm/vllm-openai:v0.22.0"),
+            ("h100x8-nvlink", "vllm/vllm-openai:v0.18.0"),
+            ("h100x8-nvlink", "vllm/vllm-openai:v0.21.0"),
         }
     )
 
@@ -463,12 +461,14 @@ def _triton_moe(p: Point) -> bool:
 def _plan(p: Point, tier: str) -> str:
     align = _expert_alignment(p)
     dequant = _software_dequant(p)
+    marlin = _marlin_moe(p)
     return json.dumps({
         "tp": p.tp, "pp": p.pp, "dp": p.dp, "expert_parallel": p.expert_parallel,
         "weight_format": p.weight_format, "kv_format": p.kv_format,
         **({"expert_format": p.expert_format} if p.expert_format else {}),
         **({"expert_alignment": align} if align is not None else {}),
-        **({"marlin_moe": True} if _marlin_moe(p) else {}),
+        **({"marlin_moe": True} if marlin else {}),
+        **({"phase_routing": ROUTING} if marlin and p.machine == "h100x8-nvlink" else {}),
         **({"triton_moe": True} if _triton_moe(p) else {}),
         **({"software_dequant": dequant} if dequant is not None else {}),
         "act_format": "bf16", "default_placement": {tier: 1.0},

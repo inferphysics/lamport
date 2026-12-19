@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 import pytest
 from lamport import model as rust_model
+from lamport._gpt_oss_routing import ROUTING
 from lamport.reference import layers
 from lamport.reference import machine as ref_machine
 from lamport.reference.bounds import (
@@ -95,7 +96,11 @@ CASES = [
              software_dequant=0.38, triton_moe=True)
         for a in (128, 256)
     ]),
-    ("gpt-oss-120b", "h100x8-nvlink", [Plan(tp=8), Plan(tp=2, dp=4, expert_parallel=True)]),
+    ("gpt-oss-120b", "h100x8-nvlink", [
+        Plan(tp=8), Plan(tp=2, dp=4, expert_parallel=True),
+        Plan(tp=8, weight_format="mxfp4", software_dequant=0.48, marlin_moe=True,
+             phase_routing=ROUTING),
+    ]),
     # Sparse attention: the 4096 and 8192 cases read only the top-2048 tokens' latent KV.
     ("deepseek-v3.2", "sn40l-16", [Plan(tp=16), Plan(tp=8, pp=2)]),
     # Chunked attention (8192): the 8192-token cases sit at a chunk boundary, the cheapest point.

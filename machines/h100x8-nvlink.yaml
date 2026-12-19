@@ -53,3 +53,8 @@ capabilities:
   decode_from_host: false
 vendor_rules:
   - {rule: "vLLM tensor parallel = 8, KV in GPU memory (common practice)", source: "vLLM documentation and common deployments"}
+power:
+  device_idle_w: 105.0
+  device_max_w: 700
+  host_w: 4600
+  source: {ref: "NVIDIA DGX H100 datasheet: 10.2 kW system max; H100 SXM5 up to 700 W (H100 datasheet); host_w = 10.2 kW - 8 x 700 W (CPUs, NVSwitches, NICs, fans at max); device idle not published; assumed 15% of device_max_w", confidence: assumed}

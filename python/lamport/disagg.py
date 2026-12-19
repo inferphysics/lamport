@@ -43,7 +43,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from lamport import _core, bench, machine, planner
+from lamport import _core, bench, energy, machine, planner
 
 TIE_BAND = 0.10
 PORTS = {"prefill": 8100, "decode": 8200}  # HTTP ports of replica 0 per pool (vLLM's docs)
@@ -448,6 +448,7 @@ class Sizer:
             "ratio": None if rc == 0 else rd / rc,
             "verdict": verdict,
             "simulation": simulation,
+            "energy": self.energy(),
         }
         if self.engines:
             if verdict == "disaggregate" and best_d is not None:
@@ -455,6 +456,14 @@ class Sizer:
             elif best_c is not None:
                 out.update(self.colocated_launches(best_c))
         return out
+
+    def energy(self) -> dict[str, Any] | None:
+        """Requests/s per kW and joules per output token of the best layouts (``run``), or
+        None when the machine file has no power figures."""
+        if energy.power(self.m) is None:
+            return None
+        return {k: energy.layout_energy(self.m, lay, self.len.output_mean)
+                for k, lay in self.best.items()}  # fmt: skip
 
     def _launch(
         self, state: dict[str, Any], devices: int, options: dict[str, Any]
@@ -565,6 +574,8 @@ def report(r: dict[str, Any]) -> str:
                 f"pp={s['pp']}), {pool['rate']:.2f} req/s each; {', '.join(lat)}; "
                 f"{pool['detail']}"
             )
+        if e := energy.line((r.get("energy") or {}).get(kind)):
+            out.append(e)
     sim = r.get("simulation")
     if sim:
         for kind in ("colocated", "disaggregated"):
@@ -752,6 +763,28 @@ class HeteroSizer:
         return Layout("paired", rate, n_p * p + n_d * d, {"prefill": n_p, "decode": n_d},
                       {"prefill": pre, "decode": dec})  # fmt: skip
 
+    def energy(self, best: Layout | None, separate_rate: float) -> dict[str, Any] | None:
+        """Requests/s per kW and joules per output token, paired and separately, over both
+        machines; None unless both machine files have power figures. Call after the sizers
+        have run (``run``)."""
+        pp, pd = energy.power(self.prefill.m), energy.power(self.decode.m)
+        if pp is None or pd is None:
+            return None
+        out, conf = self.prefill.len.output_mean, [pp["source"]["confidence"],
+                                                   pd["source"]["confidence"]]  # fmt: skip
+        paired = None
+        if best is not None:
+            w = energy.machine_watts(
+                pp, self.prefill.n, energy.role_loads(best, {"prefill"})
+            ) + energy.machine_watts(pd, self.decode.n, energy.role_loads(best, {"decode"}))
+            paired = energy.figures(w, best.requests_per_s, out, conf)
+        w = 0.0
+        for s, pw in ((self.prefill_alone, pp), (self.decode, pd)):
+            lays = [x for x in s.best.values() if x is not None]
+            lay = max(lays, key=lambda x: x.requests_per_s, default=None)
+            w += energy.machine_watts(pw, s.n, [] if lay is None else energy.role_loads(lay))
+        return {"paired": paired, "separate": energy.figures(w, separate_rate, out, conf)}
+
     def run(self) -> dict[str, Any]:
         """The best paired layout, each machine's best layout on its own, and the verdict."""
         pairs = [x for p in self.prefill.sizes() for d in self.decode.sizes()
@@ -798,6 +831,7 @@ class HeteroSizer:
             "ratio": None if separate == 0 else paired / separate,
             "verdict": verdict,
             "simulation": simulation,
+            "energy": self.energy(best, separate),
             "formats": self.formats,
             "kv_conversion": self.kv_conversion,
             "calibrated": {
@@ -977,6 +1011,11 @@ def hetero_report(r: dict[str, Any]) -> str:
         what = "no layout meets the targets" if b is None else (
             f"{b['requests_per_s']:.2f} req/s ({b['kind']})")  # fmt: skip
         out.append(f"{k.replace('_', ' ')} alone: {what}")
+    en = r.get("energy")
+    if en:
+        for k in ("paired", "separate"):
+            if e := energy.line(en[k]):
+                out.append(f"{k} (both machines):{e[len('  energy:') :]}")
     sim = r.get("simulation")
     if sim:
         out.append(f"simulated paired: {sim['simulated_requests_per_s']:.2f} req/s meets the "

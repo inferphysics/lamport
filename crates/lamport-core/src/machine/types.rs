@@ -62,9 +62,31 @@ pub struct Machine {
     /// The vendor's own placement and split rules (baseline B1), each with a source.
     #[serde(default)]
     pub vendor_rules: Vec<VendorRule>,
+    /// Electrical power, for requests/s per kW and joules per token. Without it, energy is
+    /// not reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power: Option<Power>,
     /// Default source for figures that don't name their own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Source>,
+}
+
+/// Electrical power of the machine. A device draws `device_idle_w` when idle and
+/// `device_max_w` when busy, linearly in between; the rest of the machine draws `host_w`
+/// whenever it is on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Power {
+    /// Watts per device, powered with no work.
+    pub device_idle_w: f64,
+    /// Watts per device at full rate (its board power limit, or measured).
+    pub device_max_w: f64,
+    /// Watts for everything else in the machine: CPUs, NICs, switches, fans. Zero for a bare
+    /// accelerator.
+    #[serde(default)]
+    pub host_w: f64,
+    /// Source of these figures (required: power is often unpublished, so say how it was got).
+    pub source: Source,
 }
 
 /// Vendor-published totals per some topology unit (e.g. per card).

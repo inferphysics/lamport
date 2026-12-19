@@ -18,6 +18,7 @@ from lamport import (
     bench,
     detect,
     disagg,
+    energy,
     machine,
     measure,
     model,
@@ -95,6 +96,19 @@ def _export_frameworks(args: argparse.Namespace, ir: Mapping[str, Any]) -> int:
         _write_json(path, doc)
         print(f"wrote {path} ({framework}; {len(doc['notes'])} notes)")
     return 0
+
+
+def _print_plan_energy(
+    args: argparse.Namespace, split: Mapping[str, Any], pred: Mapping[str, Any]
+) -> None:
+    devices = int(split["tp"]) * int(split["dp"]) * int(split["pp"])
+    e = energy.plan_energy(machine.load(args.machine).data, devices, pred["throughput_tok_s"])
+    if e is None or e["joules_per_output_token"] is None:
+        return
+    print(f"energy: {e['tokens_per_s_per_kw']:.0f} tok/s per kW, "
+          f"{e['joules_per_output_token']:.3f} J per output token at {e['watts'] / 1e3:.2f} kW "
+          f"(devices at full rate, the rest idle; power figures: "
+          f"{e['power_confidence']})")  # fmt: skip
 
 
 def _print_kv_room(a: Mapping[str, Any], ir: Mapping[str, Any]) -> None:
@@ -203,6 +217,7 @@ def _plan_checked(args: argparse.Namespace) -> int:
     if "usd_per_mtok" in a:
         line += f"; ${a['usd_per_mtok']:.3f} per million tokens"
     print(line)
+    _print_plan_energy(args, split, pred)
     _print_kv_room(a, ir)
     _print_load(result.get("load"))
     for sb in a["streaming"]:

@@ -427,6 +427,38 @@
         }
       ]
     },
+    "Power": {
+      "additionalProperties": false,
+      "description": "Electrical power of the machine. A device draws `device_idle_w` when idle and\n`device_max_w` when busy, linearly in between; the rest of the machine draws `host_w`\nwhenever it is on.",
+      "properties": {
+        "device_idle_w": {
+          "description": "Watts per device, powered with no work.",
+          "format": "double",
+          "type": "number"
+        },
+        "device_max_w": {
+          "description": "Watts per device at full rate (its board power limit, or measured).",
+          "format": "double",
+          "type": "number"
+        },
+        "host_w": {
+          "default": 0.0,
+          "description": "Watts for everything else in the machine: CPUs, NICs, switches, fans. Zero for a bare\naccelerator.",
+          "format": "double",
+          "type": "number"
+        },
+        "source": {
+          "$ref": "#/$defs/Source",
+          "description": "Source of these figures (required: power is often unpublished, so say how it was got)."
+        }
+      },
+      "required": [
+        "device_idle_w",
+        "device_max_w",
+        "source"
+      ],
+      "type": "object"
+    },
     "SchemaTag": {
       "description": "Schema tag; only `machine-v1` is accepted.",
       "oneOf": [
@@ -930,6 +962,17 @@
     "name": {
       "description": "Unique name, matching the file name.",
       "type": "string"
+    },
+    "power": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Power"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Electrical power, for requests/s per kW and joules per token. Without it, energy is\nnot reported."
     },
     "schema": {
       "$ref": "#/$defs/SchemaTag",

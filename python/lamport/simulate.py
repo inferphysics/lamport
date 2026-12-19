@@ -65,6 +65,9 @@ class Instance:
     plan_json: str
     max_batch: int
     budget: int  # prefill tokens per step (colocated: including the decodes)
+    # The instance's own cost model, when it runs on a different machine from the others
+    # (prefill on one machine file, decode on another); ``None`` uses the run's.
+    step_time: StepTime | None = None
     queue: deque[Req] = field(default_factory=deque)
     running: list[Req] = field(default_factory=list)
     busy_until: float | None = None
@@ -200,7 +203,7 @@ class _Run:
         decoding = [r for r in inst.running if r.prefilled >= r.prompt]
         if not pieces and not decoding:
             return
-        t = self.step_time(inst.plan_json, json.dumps(state))
+        t = (inst.step_time or self.step_time)(inst.plan_json, json.dumps(state))
         # Engines schedule only the prefill tokens they have KV room for: halve the step's
         # prefill until it fits. Without any prefill it must fit, or the plan can't run.
         limit = int(state.get("prefill_tokens", 0))
@@ -209,7 +212,7 @@ class _Run:
             state, pieces = _batch(inst, now, limit)
             if not pieces and not decoding:
                 break
-            t = self.step_time(inst.plan_json, json.dumps(state))
+            t = (inst.step_time or self.step_time)(inst.plan_json, json.dumps(state))
         if t is None or not math.isfinite(t):
             raise ValueError(f"the {inst.kind} plan is infeasible at a simulated batch")
         inst.busy_until = now + t

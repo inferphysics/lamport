@@ -957,6 +957,8 @@ _INPUT_ARGS = (
     "prices",
     "calibration",
     "ffn_calibration",
+    "decode_calibration",
+    "decode_machine",
     "path",
     "model",
     "workload",
@@ -983,6 +985,24 @@ def _resolve_public(args: argparse.Namespace) -> None:
         raise SystemExit(f"lamport: {e}") from e
     args.calibration = str(r.path)
     print(r.describe())
+
+
+def _resolve_role_calibrations(args: argparse.Namespace) -> None:
+    """``public[:engine]`` for the second machine of ``afd --ffn-machine`` and
+    ``pd --decode-machine``."""
+    roles = (
+        ("ffn_calibration", "ffn_machine", "FFN machine"),
+        ("decode_calibration", "decode_machine", "decode machine"),
+    )
+    for cal, mach, label in roles:
+        if not public.is_public(getattr(args, cal, None)):
+            continue
+        if not getattr(args, mach, None):
+            flag = mach.replace("_", "-")
+            raise SystemExit(f"lamport: --{cal.replace('_', '-')} needs --{flag}")
+        r = public.resolve(getattr(args, cal), machine.load(getattr(args, mach)).data["name"])
+        setattr(args, cal, str(r.path))
+        print(f"{label}: " + r.describe())
 
 
 def _warn_leaks(args: argparse.Namespace) -> None:
@@ -1212,6 +1232,48 @@ def _pd_mean(args: argparse.Namespace, sizer: disagg.Sizer) -> dict[str, Any]:
     return sizer.run()
 
 
+def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
+    """``lamport pd --decode-machine``: prefill on ``--machine``, decode on the other."""
+    why = None
+    if args.link_bytes_per_s is None:
+        why = "--decode-machine needs --link-bytes-per-s (per-device bandwidth between them)"
+    elif args.tail:
+        why = "--tail plans one machine; drop it with --decode-machine"
+    elif args.engine:
+        why = ("--engine writes launch files for one machine; drop it with --decode-machine "
+               "(the decode machine's engine may not be one Lamport launches)")  # fmt: skip
+    if why:
+        print(f"lamport pd: {why}", file=sys.stderr)
+        return 2
+    if args.decode_calibration and not args.calibration:
+        print("lamport pd: the prefill machine is uncalibrated; add --calibration for it",
+              file=sys.stderr)  # fmt: skip
+    link = (args.link_latency_us * 1e-6,
+            _core.parse_quantity("bytes_per_s", args.link_bytes_per_s))  # fmt: skip
+    try:
+        hs = disagg.HeteroSizer(
+            args.model, args.machine, args.decode_machine, args.workload, link=link,
+            calibration=args.calibration, decode_calibration=args.decode_calibration,
+            simulate_requests=args.simulate,
+            ttft_target_s=args.ttft_target_ms / 1e3 if args.ttft_target_ms else None,
+            tpot_target_s=args.tpot_target_ms / 1e3 if args.tpot_target_ms else None,
+            formats=formats, chunk=args.chunk, budget=args.budget,
+            max_model_len=args.max_model_len,
+        )  # fmt: skip
+        result = hs.run()
+    except (ValueError, bench.BenchError, OSError) as e:
+        print(f"lamport pd: {e}", file=sys.stderr)
+        return 2
+    result["calibration_sha256"] = _calibration_note(args.calibration, "prefill machine: ")
+    result["decode_calibration_sha256"] = _calibration_note(args.decode_calibration,
+                                                            "decode machine: ")  # fmt: skip
+    print(disagg.hetero_report(result))
+    if args.output:
+        _write_json(args.output, result)
+        print(f"wrote {args.output}")
+    return 0
+
+
 def _pd(args: argparse.Namespace) -> int:
     formats: dict[str, Any] = {"weight_format": args.weights, "kv_format": args.kv}
     if args.experts:
@@ -1220,6 +1282,13 @@ def _pd(args: argparse.Namespace) -> int:
         formats["state_format"] = args.state
     if _lora(args):
         formats["lora"] = _lora(args)
+    if args.decode_machine:
+        return _pd_hetero(args, formats)
+    for flag in ("decode_calibration", "link_bytes_per_s"):
+        if getattr(args, flag):
+            print(f"lamport pd: --{flag.replace('_', '-')} needs --decode-machine",
+                  file=sys.stderr)  # fmt: skip
+            return 2
     try:
         sizer = disagg.Sizer(
             args.model, args.machine, args.workload,
@@ -1321,7 +1390,26 @@ def _add_pd_parser(sub: Any) -> None:
         "pd", help="size prefill and decode pools: disaggregate or colocate, and how many devices"
     )
     p.add_argument("--model", required=True, help="HF config.json or its directory")
-    p.add_argument("--machine", required=True, help="machine file")
+    p.add_argument("--machine", required=True, help="machine file (prefill, or both pools)")
+    p.add_argument(
+        "--decode-machine",
+        help="machine file for the decode instances, if different: pair the two machines or "
+        "run each separately",
+    )
+    p.add_argument(
+        "--decode-calibration",
+        help="calibration for --decode-machine (a file, or 'public[:engine]')",
+    )
+    p.add_argument(
+        "--link-bytes-per-s",
+        help="with --decode-machine: per-device bandwidth between the machines, e.g. 50GB/s",
+    )
+    p.add_argument(
+        "--link-latency-us",
+        type=float,
+        default=10.0,
+        help="with --decode-machine: latency between them (default 10)",
+    )
     p.add_argument("--workload", required=True, help="workload-v1 file")
     p.add_argument(
         "--calibration",
@@ -1837,10 +1925,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.extra = extra
     if public.is_public(getattr(args, "calibration", None)):
         _resolve_public(args)
-    if public.is_public(getattr(args, "ffn_calibration", None)):
-        r = public.resolve(args.ffn_calibration, machine.load(args.ffn_machine).data["name"])
-        args.ffn_calibration = str(r.path)
-        print("FFN machine: " + r.describe())
+    _resolve_role_calibrations(args)
     _warn_leaks(args)
     code: int = args.func(args)
     return code

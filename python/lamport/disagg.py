@@ -193,6 +193,11 @@ class Sizer:
                 "give a TTFT target (--ttft-target-ms or ttft_target_ms in the workload)"
             )
         self.ttft: float = float(ttft)
+        # Time a request may wait for the server to come to its model (``--mix``): kept apart
+        # from the target, which is reported as given.
+        self.ttft_charge: float = 0.0
+        self._pre_times: dict[int, list[float]] = {}
+        self._coloc_runs: dict[tuple[int, int], list[tuple[float, int]]] = {}
         self.tpot: float | None = tpot_target_s or ws["tpot_target_s"]
         self.base = formats or {"weight_format": "bf16", "kv_format": "bf16"}
         self.chunk, self.budget, self.mode = chunk, budget, mode
@@ -217,6 +222,11 @@ class Sizer:
         self._decode: dict[tuple[int, int], tuple[dict[str, Any], dict[str, Any]] | None] = {}
         self._prefill: dict[int, tuple[dict[str, Any], dict[str, Any]] | None] = {}
         self.best: dict[str, Layout | None] = {}
+
+    @property
+    def ttft_budget(self) -> float:
+        """The TTFT the pools may use: the target less the wait charged to switching."""
+        return self.ttft - self.ttft_charge
 
     def sizes(self) -> list[int]:
         return [d for d in range(1, self.n + 1) if self.n % d == 0]
@@ -301,8 +311,12 @@ class Sizer:
         if got is None:
             return None
         r, plan = got
-        s = [prefill_time(self.cm, plan, x, self.chunk, images=self.images)[0]
-             for x in self.len.prompts]  # fmt: skip
+        if p not in self._pre_times:
+            self._pre_times[p] = [
+                prefill_time(self.cm, plan, x, self.chunk, images=self.images)[0]
+                for x in self.len.prompts
+            ]
+        s = self._pre_times[p]
         es, es2 = sum(s) / len(s), sum(x * x for x in s) / len(s)
         if not math.isfinite(es):
             return None
@@ -311,7 +325,7 @@ class Sizer:
             xfer = sum(xs) / len(xs)
         else:
             xfer = self.transfer_s(self.len.prompt_mean, p, d)
-        slack = self.ttft - es - xfer
+        slack = self.ttft_budget - es - xfer
         if slack <= 0:
             return None
         rho = slack / (slack + es2 / (2 * es))
@@ -337,8 +351,11 @@ class Sizer:
             st_b = self.batch_state(b)
             t_dec = _step(self.cm, plan, st_b)
             room = max(1, self.budget - b)
-            runs = [prefill_time(self.cm, plan, x, room, st_b, images=self.images)
+            if (d, b) not in self._coloc_runs:
+                self._coloc_runs[(d, b)] = [
+                    prefill_time(self.cm, plan, x, room, st_b, images=self.images)
                     for x in self.len.prompts]  # fmt: skip
+            runs = self._coloc_runs[(d, b)]
             s_c = [t for t, _ in runs]
             es, es2 = sum(s_c) / len(s_c), sum(x * x for x in s_c) / len(s_c)
             t_mix = sum(s_c) / sum(n for _, n in runs)
@@ -351,7 +368,7 @@ class Sizer:
             def ok(rho: float, es: float = es, es2: float = es2, b: int = b) -> bool:
                 t = tpot(rho)
                 return (
-                    es + mg1_wait(rho, es, es2) <= self.ttft
+                    es + mg1_wait(rho, es, es2) <= self.ttft_budget
                     and (self.tpot is None or t <= self.tpot)
                     and rho / es * self.len.output_mean * t <= b
                 )
@@ -435,7 +452,11 @@ class Sizer:
             verdict = _verdict(sc, sd)
         out = {
             "schema": "pd-sizing-v1",
-            "targets": {"ttft_s": self.ttft, "tpot_s": self.tpot},
+            "targets": {
+                "ttft_s": self.ttft,
+                "tpot_s": self.tpot,
+                "ttft_charge_s": self.ttft_charge,
+            },
             "lengths": {"prompt_mean": self.len.prompt_mean, "output_mean": self.len.output_mean},
             "assumptions": {
                 "prefill_chunk": self.chunk,
@@ -563,6 +584,10 @@ def report(r: dict[str, Any]) -> str:
         f"targets: TTFT {r['targets']['ttft_s'] * 1e3:.0f} ms (mean), TPOT "
         + (f"{r['targets']['tpot_s'] * 1e3:.0f} ms" if r["targets"]["tpot_s"] else "none")
     ]
+    if r["targets"].get("ttft_charge_s"):
+        out.append(f"  the pools below meet TTFT {r['targets']['ttft_s'] * 1e3:.0f} ms less "
+                   f"{r['targets']['ttft_charge_s'] * 1e3:.0f} ms of waiting for the server to "
+                   "come to this model (--mix)")  # fmt: skip
     for kind in ("colocated", "disaggregated"):
         lay = r[kind]
         if lay is None:

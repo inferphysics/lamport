@@ -27,5 +27,5 @@ Lamport plans and sizes. It does not run traffic, and it doesn't become a servin
   - **inverse sizing over a mix:** the cheapest count of each machine meeting the targets. Done as `pd --target-rps` (#228);
   - **tail planning for mixed layouts.** Done as `pd --decode-machine --tail` (#231): paired candidates are certified with each instance on its own machine, against each machine's certified rate alone ([design](../design/tail.md#mixed-machines));
   - **energy per token:** requests/s per kW and joules per output token, paired and separately, from power figures in machine files. Done (#232, [machine file](../design/machine-file.md#power));
-  - **export to the orchestrators that run mixed pools**, rather than a Lamport runtime.
-- Launch files stay per engine and per machine. A decode machine whose engine Lamport has no profile for gets a plan, not a launch file.
+  - **export to the orchestrators that run mixed pools**, rather than a Lamport runtime. Done as `lamport export --to dynamo|llm-d` (#235, [design](../design/deployment-record.md#exporting-to-orchestrators)).
+- Launch settings are per engine and per machine. A role whose machine has no engine given is plan-only: a plan, not a launch.

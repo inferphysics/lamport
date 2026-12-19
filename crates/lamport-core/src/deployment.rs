@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::engine::{EngineLaunch, PdRole};
 use crate::machine::NumFormat;
 use crate::plan::PlanIr;
 
@@ -71,6 +72,16 @@ pub struct Role {
     pub batch: Option<u32>,
     /// The plan every instance of the role runs.
     pub plan: PlanIr,
+    /// Launch settings per engine (`engine-launch-v1`, keyed by engine), for the engines the
+    /// role's machine runs. Empty for a plan-only role: one whose engine Lamport has no
+    /// profile for, or that wasn't asked for (`lamport pd --engine`, `--decode-engine`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub launch: BTreeMap<String, EngineLaunch>,
+    /// Prompt tokens per second one instance prefills, for routers that estimate time to
+    /// first token from queued tokens (prefill and colocated roles): the prefill chunk over
+    /// its predicted time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefill_tokens_per_s: Option<f64>,
 }
 
 /// What crosses a link.
@@ -182,6 +193,44 @@ pub enum DeploymentError {
     Invalid(String),
 }
 
+impl Role {
+    /// Each launch runs this role: keyed by its engine, the same P/D role, the same first
+    /// device, and replicas covering exactly the role's devices.
+    fn validate_launch(&self) -> Result<(), String> {
+        let want = match self.name {
+            RoleName::Colocated => None,
+            RoleName::Prefill => Some(PdRole::Prefill),
+            RoleName::Decode => Some(PdRole::Decode),
+        };
+        for (key, l) in &self.launch {
+            let at = format!("role {:?} launch {key:?}", self.name);
+            if l.engine.key() != key {
+                return Err(format!("{at}: launches engine {:?}", l.engine.key()));
+            }
+            if l.role != want {
+                return Err(format!("{at}: is for role {:?}, not {want:?}", l.role));
+            }
+            if l.first_device != self.first_device {
+                return Err(format!(
+                    "{at}: starts at device {}, the role at {}",
+                    l.first_device, self.first_device
+                ));
+            }
+            let (got, devices) = (
+                u64::from(l.replicas) * u64::from(l.devices_per_replica),
+                u64::from(self.instances) * u64::from(self.devices_per_instance),
+            );
+            if got != devices {
+                return Err(format!(
+                    "{at}: {} replicas x {} devices, but the role has {devices} devices",
+                    l.replicas, l.devices_per_replica
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Deployment {
     /// The JSON Schema of the deployment record.
     #[must_use]
@@ -274,6 +323,15 @@ impl Deployment {
             {
                 return bad(format!("role {:?}: rate must be finite and >= 0", r.name));
             }
+            if r.prefill_tokens_per_s
+                .is_some_and(|t| !(t.is_finite() && t > 0.0))
+            {
+                return bad(format!(
+                    "role {:?}: prefill_tokens_per_s must be > 0",
+                    r.name
+                ));
+            }
+            r.validate_launch().map_err(DeploymentError::Invalid)?;
         }
         self.validate_links(&names)?;
         if !names.contains(&self.prediction.binding_role) {

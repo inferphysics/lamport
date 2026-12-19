@@ -230,6 +230,126 @@
         }
       ]
     },
+    "Engine": {
+      "description": "A serving engine.",
+      "oneOf": [
+        {
+          "const": "vllm",
+          "description": "vLLM (`vllm serve <model> ARGS`).",
+          "type": "string"
+        },
+        {
+          "const": "sglang",
+          "description": "SGLang (`python -m sglang.launch_server --model-path <model> ARGS`).",
+          "type": "string"
+        }
+      ]
+    },
+    "EngineLaunch": {
+      "description": "Launch settings for one engine (`engine-launch-v1`).",
+      "properties": {
+        "approximations": {
+          "description": "What the engine rounds (realised, but not exactly as planned).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "args": {
+          "description": "Arguments after the model (`vllm serve <model> ...`; SGLang: after `--model-path <model>`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "devices_per_replica": {
+          "description": "Devices per instance.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "engine": {
+          "$ref": "#/$defs/Engine",
+          "description": "Target engine."
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Environment for every worker of the instance.",
+          "type": "object"
+        },
+        "first_device": {
+          "description": "Device of replica 0; replica `i` uses `[first_device + i·d, first_device + (i+1)·d)`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "port": {
+          "description": "HTTP port of replica 0 (replica `i` uses `port + i`); the engine's default when absent.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance",
+          "description": "Plan IR provenance, unchanged."
+        },
+        "realisable": {
+          "description": "Whether the engine can run the plan as planned (possibly rounded, see `approximations`).",
+          "type": "boolean"
+        },
+        "replicas": {
+          "description": "Identical instances to launch (each with `args` and `env`), behind one router.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "role": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PdRole"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Prefill/decode role (disaggregated pools only)."
+        },
+        "schema": {
+          "$ref": "#/$defs/LaunchSchema",
+          "description": "Always `engine-launch-v1`."
+        },
+        "unrealised": {
+          "description": "What the engine cannot express. Non-empty means `realisable` may be false.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "verified_against": {
+          "description": "Engine version the flag mapping was verified against.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema",
+        "engine",
+        "verified_against",
+        "replicas",
+        "devices_per_replica",
+        "args",
+        "env",
+        "realisable",
+        "approximations",
+        "unrealised",
+        "provenance"
+      ],
+      "type": "object"
+    },
     "Formats": {
       "description": "Formats.",
       "properties": {
@@ -361,6 +481,16 @@
         "kv_room_bytes"
       ],
       "type": "object"
+    },
+    "LaunchSchema": {
+      "description": "Schema tag of the launch settings.",
+      "oneOf": [
+        {
+          "const": "engine-launch-v1",
+          "description": "Version 1.",
+          "type": "string"
+        }
+      ]
     },
     "Link": {
       "description": "A link between two roles.",
@@ -533,6 +663,21 @@
         {
           "const": "nvfp4",
           "description": "NVIDIA block-scaled 4-bit float.",
+          "type": "string"
+        }
+      ]
+    },
+    "PdRole": {
+      "description": "The side of a prefill/decode disaggregated deployment an instance serves.",
+      "oneOf": [
+        {
+          "const": "prefill",
+          "description": "Runs prompts and sends their KV to a decode instance.",
+          "type": "string"
+        },
+        {
+          "const": "decode",
+          "description": "Receives KV and generates tokens.",
           "type": "string"
         }
       ]
@@ -838,6 +983,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "launch": {
+          "additionalProperties": {
+            "$ref": "#/$defs/EngineLaunch"
+          },
+          "description": "Launch settings per engine (`engine-launch-v1`, keyed by engine), for the engines the\nrole's machine runs. Empty for a plan-only role: one whose engine Lamport has no\nprofile for, or that wasn't asked for (`lamport pd --engine`, `--decode-engine`).",
+          "type": "object"
+        },
         "machine_path": {
           "description": "Machine file path as given (its name and SHA-256 are in `plan.provenance`).",
           "type": "string"
@@ -849,6 +1001,14 @@
         "plan": {
           "$ref": "#/$defs/PlanIr",
           "description": "The plan every instance of the role runs."
+        },
+        "prefill_tokens_per_s": {
+          "description": "Prompt tokens per second one instance prefills, for routers that estimate time to\nfirst token from queued tokens (prefill and colocated roles): the prefill chunk over\nits predicted time.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
         },
         "requests_per_s_per_instance": {
           "description": "Requests per second one instance sustains within the targets.",

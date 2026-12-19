@@ -300,6 +300,24 @@
       ],
       "type": "object"
     },
+    "KvConversion": {
+      "description": "The KV crosses in the sender's format and is converted by the receiver.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/NumFormat",
+          "description": "Format on the link (the sending role's KV format)."
+        },
+        "to": {
+          "$ref": "#/$defs/NumFormat",
+          "description": "Format the receiving role keeps."
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
     "KvRoom": {
       "description": "Memory left for the KV cache on one device of the stage with the least room, on the tier\nthat holds most of the KV: the tier's usable bytes less the weights (embedding, head and\nvision encoder included) and the preallocated LoRA slots there.",
       "properties": {
@@ -359,6 +377,17 @@
         "from": {
           "$ref": "#/$defs/RoleName",
           "description": "Sending role."
+        },
+        "kv_conversion": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KvConversion"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "KV format change on arrival, when the roles keep their KV in different formats."
         },
         "latency_s": {
           "description": "Latency, seconds.",

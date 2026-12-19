@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::machine::NumFormat;
 use crate::plan::PlanIr;
 
 /// Schema tag of the deployment record.
@@ -105,6 +106,18 @@ pub struct Link {
     pub latency_s: f64,
     /// Where the figures come from.
     pub source: LinkSource,
+    /// KV format change on arrival, when the roles keep their KV in different formats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kv_conversion: Option<KvConversion>,
+}
+
+/// The KV crosses in the sender's format and is converted by the receiver.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct KvConversion {
+    /// Format on the link (the sending role's KV format).
+    pub from: NumFormat,
+    /// Format the receiving role keeps.
+    pub to: NumFormat,
 }
 
 /// Targets the deployment was sized for.
@@ -253,6 +266,21 @@ impl Deployment {
                 return bad(format!("role {:?}: rate must be finite and >= 0", r.name));
             }
         }
+        self.validate_links(&names)?;
+        if !names.contains(&self.prediction.binding_role) {
+            return bad("the binding role isn't one of the roles".into());
+        }
+        let rps = self.prediction.requests_per_s;
+        if !(rps.is_finite() && rps >= 0.0) {
+            return bad("requests_per_s must be finite and >= 0".into());
+        }
+        Ok(())
+    }
+
+    /// Links name roles that exist, have usable figures, convert KV exactly when the roles'
+    /// KV formats differ, and a prefill role sends its KV to decode.
+    fn validate_links(&self, names: &BTreeSet<RoleName>) -> Result<(), DeploymentError> {
+        let bad = |m: String| Err(DeploymentError::Invalid(m));
         for l in &self.links {
             if !names.contains(&l.from) || !names.contains(&l.to) {
                 return bad(format!(
@@ -268,19 +296,37 @@ impl Deployment {
                 return bad("a link needs a positive bandwidth and a non-negative latency".into());
             }
         }
+        let kv_of = |n: RoleName| {
+            self.roles
+                .iter()
+                .find(|r| r.name == n)
+                .map(|r| r.plan.formats.kv)
+        };
+        for l in &self.links {
+            let (from, to) = (kv_of(l.from), kv_of(l.to));
+            match &l.kv_conversion {
+                Some(c) if Some(c.from) != from || Some(c.to) != to || c.from == c.to => {
+                    return bad(format!(
+                        "link {:?} -> {:?}: its KV conversion doesn't match the roles' KV formats",
+                        l.from, l.to
+                    ));
+                }
+                None if l.carries == Carries::Kv && from != to => {
+                    return bad(format!(
+                        "link {:?} -> {:?}: the roles keep KV in different formats, but the link \
+                         has no KV conversion",
+                        l.from, l.to
+                    ));
+                }
+                _ => {}
+            }
+        }
         if names.contains(&RoleName::Prefill)
             && !self.links.iter().any(|l| {
                 l.from == RoleName::Prefill && l.to == RoleName::Decode && l.carries == Carries::Kv
             })
         {
             return bad("prefill and decode roles need a KV link from prefill to decode".into());
-        }
-        if !names.contains(&self.prediction.binding_role) {
-            return bad("the binding role isn't one of the roles".into());
-        }
-        let rps = self.prediction.requests_per_s;
-        if !(rps.is_finite() && rps >= 0.0) {
-            return bad("requests_per_s must be finite and >= 0".into());
         }
         Ok(())
     }

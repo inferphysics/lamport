@@ -155,11 +155,14 @@ class Sizer:
         simulate_requests: int = 0,
         calibration: str | Path | None = None,
         link: tuple[float, float] | None = None,
+        kv_conversion: Callable[[float, int], float] | None = None,
     ) -> None:
         """``calibration``: a ``calib-v1`` file for ``machine_path``; every cost model the
         sizing uses (pools, prefill and decode times, the simulator) is then calibrated.
         ``link``: ``(latency_s, bytes_per_s per device)`` the KV crosses to reach decode, when
-        decode runs on another machine; by default the slowest link spanning this machine."""
+        decode runs on another machine; by default the slowest link spanning this machine.
+        ``kv_conversion(prompt, d)``: seconds to convert a ``prompt``-token request's KV to the
+        decode instances' format on ``d`` devices, when the two formats differ."""
         self.model, self.machine_path, self.workload = model, machine_path, workload
         self.calibration = None if calibration is None else str(calibration)
         self.cm = _core.CostModel(
@@ -185,6 +188,7 @@ class Sizer:
         self.engines, self.max_model_len = list(engines), max_model_len
         self.simulate_requests = simulate_requests
         self.link = link
+        self.kv_conversion = kv_conversion
         self.len = lengths(workload, max_model_len)
         self.m = machine.load(machine_path).data
         self.n = int(self.m["device_count"])
@@ -219,7 +223,8 @@ class Sizer:
         if not math.isfinite(bw):
             return 0.0
         lat = self.link[0] if self.link is not None else 0.0
-        return lat + (prompt * self.kv_bytes_per_token + self.state_bytes) / bw
+        conv = self.kv_conversion(prompt, d) if self.kv_conversion is not None else 0.0
+        return lat + (prompt * self.kv_bytes_per_token + self.state_bytes) / bw + conv
 
     def batches(self) -> list[int]:
         b, out = len(self.state["contexts"]), []
@@ -638,23 +643,43 @@ class HeteroSizer:
         link: tuple[float, float],
         calibration: str | Path | None = None,
         decode_calibration: str | Path | None = None,
+        decode_formats: dict[str, Any] | None = None,
         simulate_requests: int = 0,
         **kwargs: Any,
     ) -> None:
         """``link``: ``(latency_s, bytes_per_s per device)`` between the machines. ``kwargs``
-        are ``Sizer``'s (targets, formats, chunk, budget, ...), applied to both machines."""
+        are ``Sizer``'s (targets, formats, chunk, budget, ...); ``formats`` is the prefill
+        machine's, ``decode_formats`` the decode machine's (default: the same). When the KV
+        formats differ, the KV crosses in the prefill format and is converted on the decode
+        machine (``kv_conversion_s``)."""
         if link[1] <= 0 or link[0] < 0:
             raise ValueError("the link needs a positive bandwidth and a non-negative latency")
         self.link = link
         self.simulate_requests = simulate_requests
-        self.prefill = Sizer(model, prefill_machine, workload, calibration=calibration,
-                             link=link, **kwargs)  # fmt: skip
+        pre = kwargs.pop("formats", None) or {"weight_format": "bf16", "kv_format": "bf16"}
+        self.formats = {"prefill": pre, "decode": decode_formats or dict(pre)}
         self.decode = Sizer(model, decode_machine, workload, calibration=decode_calibration,
-                            **kwargs)  # fmt: skip
+                            formats=self.formats["decode"], **kwargs)  # fmt: skip
+        src, dst = (self.formats[r].get("kv_format", "bf16") for r in ("prefill", "decode"))
+        self.kv_conversion = None if src == dst else _kv_conversion(src, dst, self.decode)
+        self._conv_rate: dict[int, float] = {}
+        conv = None if self.kv_conversion is None else self.kv_conversion_s
+        self.prefill = Sizer(model, prefill_machine, workload, calibration=calibration,
+                             link=link, kv_conversion=conv, formats=pre, **kwargs)  # fmt: skip
         # Each machine alone keeps its own KV path (the slowest link spanning it).
         self.prefill_alone = Sizer(model, prefill_machine, workload, calibration=calibration,
-                                   **kwargs)  # fmt: skip
+                                   formats=pre, **kwargs)  # fmt: skip
         self.best_paired: Layout | None = None
+
+    def kv_conversion_s(self, prompt: float, d: int) -> float:
+        """Seconds to convert a ``prompt``-token request's KV to the decode format on a decode
+        instance of ``d`` devices: read the received bytes and write the converted ones in each
+        decode tier, in proportion to where the decode plan keeps its KV (by layer count), at
+        that tier's bandwidth, spread over the ``d`` devices."""
+        if d not in self._conv_rate:
+            self._conv_rate[d] = _seconds_per_kv_byte(self.decode, d)
+        per_token = self.prefill.kv_bytes_per_token + self.decode.kv_bytes_per_token
+        return prompt * per_token * self._conv_rate[d]
 
     def paired(self, p: int, d: int) -> Layout | None:
         """The best paired layout with prefill instances of ``p`` devices and decode instances
@@ -715,11 +740,48 @@ class HeteroSizer:
             "ratio": None if separate == 0 else paired / separate,
             "verdict": verdict,
             "simulation": simulation,
+            "formats": self.formats,
+            "kv_conversion": self.kv_conversion,
             "calibrated": {
                 "prefill": p.calibration is not None,
                 "decode": d.calibration is not None,
             },
         }
+
+
+KV_BYTES = {"fp32": 4.0, "bf16": 2.0, "fp16": 2.0, "fp8": 1.0, "int8": 1.0}
+
+
+def _kv_conversion(src: str, dst: str, decode: Sizer) -> dict[str, Any]:
+    """Check a KV format change from prefill to decode, and describe it."""
+    for f in (src, dst):
+        if f not in KV_BYTES:
+            raise ValueError(f"can't convert KV in {f}: known KV formats are {sorted(KV_BYTES)}")
+    holds = [t for t in decode.m["device"]["tiers"]
+             if "kv" in t.get("uses", ()) and dst in t.get("kv_formats", ())]  # fmt: skip
+    if not holds:
+        raise ValueError(f"the decode machine has no tier that holds KV in {dst}")
+    return {"from": src, "to": dst, "lossy": KV_BYTES[dst] < KV_BYTES[src]}
+
+
+def _seconds_per_kv_byte(decode: Sizer, d: int) -> float:
+    """Seconds per byte moved through the decode plan's KV tiers, on ``d`` devices."""
+    pool = decode.decode_pool(d)
+    if pool is None or pool.batch is None:
+        return math.inf
+    got = decode.decode_plan(d, pool.batch)
+    assert got is not None
+    paths = {p["id"]: float(p["read_bytes_per_s"]) for p in decode.m["device"]["paths"]}
+    tier_path = {t["name"]: t["path"] for t in decode.m["device"]["tiers"]}
+    weight, total = 0.0, 0
+    for g in got[0]["ir"]["placement"]:
+        kv = g["classes"].get("kv")
+        if not kv:
+            continue
+        n = g["layers"]["end"] - g["layers"]["start"]
+        weight += sum(n * f / paths[tier_path[t]] for t, f in kv.items())
+        total += n
+    return weight / total / d if total else 0.0
 
 
 def _best_rate(r: dict[str, Any]) -> float:
@@ -796,6 +858,16 @@ def hetero_report(r: dict[str, Any]) -> str:
         f"targets: TTFT {t['ttft_s'] * 1e3:.0f} ms (mean), TPOT "
         + (f"{t['tpot_s'] * 1e3:.0f} ms" if t["tpot_s"] else "none"),
     ]
+    fm = r["formats"]
+    if fm["prefill"] != fm["decode"]:
+
+        def words(f: dict[str, Any]) -> str:
+            return f"weights {f['weight_format']}, KV {f.get('kv_format', 'bf16')}"
+
+        conv = r["kv_conversion"]
+        out.append(f"formats: prefill {words(fm['prefill'])}; decode {words(fm['decode'])}"
+                   + ("" if conv is None else f"; KV converted {conv['from']} -> {conv['to']} "
+                      f"on the decode machine{' (lossy)' if conv['lossy'] else ''}"))  # fmt: skip
     lay = r["paired"]
     if lay is None:
         out.append("paired: no layout meets the targets")
@@ -932,8 +1004,12 @@ def paired_deployment(hs: HeteroSizer, lay: Layout) -> dict[str, Any]:
         _role("decode", d, dec, instances=lay.instances["decode"], first=0,
               ir=_ir(d.decode_plan(dec.devices, dec.batch))),
     ]  # fmt: skip
-    links = [{"from": "prefill", "to": "decode", "carries": "kv", "bytes_per_s": hs.link[1],
-              "latency_s": hs.link[0], "source": "given"}]  # fmt: skip
+    link: dict[str, Any] = {"from": "prefill", "to": "decode", "carries": "kv",
+                            "bytes_per_s": hs.link[1], "latency_s": hs.link[0],
+                            "source": "given"}  # fmt: skip
+    if hs.kv_conversion is not None:
+        link["kv_conversion"] = {"from": hs.kv_conversion["from"], "to": hs.kv_conversion["to"]}
+    links = [link]
     counts = {_machine_sha(p): p.n, _machine_sha(d): d.n}
     if len(counts) == 1:
         raise ValueError("--decode-machine is the same machine file as --machine; drop it")

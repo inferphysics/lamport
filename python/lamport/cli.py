@@ -1266,6 +1266,15 @@ def _pd_mix(args: argparse.Namespace, hs: disagg.HeteroSizer) -> dict[str, Any]:
             "rows": rows}  # fmt: skip
 
 
+def _decode_formats(args: argparse.Namespace, formats: dict[str, Any]) -> dict[str, Any] | None:
+    """The decode machine's formats: the prefill ones with any ``--decode-*`` overrides."""
+    over = {"weight_format": args.decode_weights, "kv_format": args.decode_kv,
+            "expert_format": args.decode_experts}  # fmt: skip
+    if not any(over.values()):
+        return None
+    return {**formats, **{k: v for k, v in over.items() if v}}
+
+
 def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
     """``lamport pd --decode-machine``: prefill on ``--machine``, decode on the other."""
     why = None
@@ -1287,6 +1296,7 @@ def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
     try:
         hs = disagg.HeteroSizer(
             args.model, args.machine, args.decode_machine, args.workload, link=link,
+            decode_formats=_decode_formats(args, formats),
             calibration=args.calibration, decode_calibration=args.decode_calibration,
             simulate_requests=args.simulate,
             ttft_target_s=args.ttft_target_ms / 1e3 if args.ttft_target_ms else None,
@@ -1339,7 +1349,8 @@ def _pd(args: argparse.Namespace) -> int:
     formats = _pd_formats(args)
     if args.decode_machine:
         return _pd_hetero(args, formats)
-    for flag in ("decode_calibration", "link_bytes_per_s", "target_rps", "decode_prices"):
+    for flag in ("decode_calibration", "link_bytes_per_s", "target_rps", "decode_prices",
+                 "decode_weights", "decode_kv", "decode_experts"):  # fmt: skip
         if getattr(args, flag):
             print(f"lamport pd: --{flag.replace('_', '-')} needs --decode-machine",
                   file=sys.stderr)  # fmt: skip
@@ -1470,6 +1481,11 @@ def _add_pd_parser(sub: Any) -> None:
         "--prices", help="with --target-rps: prices-v1 or silicon-v1 file, prefill machine"
     )
     p.add_argument("--decode-prices", help="with --target-rps: price file for --decode-machine")
+    p.add_argument("--decode-weights", help="with --decode-machine: its weight format")
+    p.add_argument(
+        "--decode-kv", help="with --decode-machine: its KV format (converted on arrival)"
+    )
+    p.add_argument("--decode-experts", help="with --decode-machine: its routed-expert format")
     p.add_argument(
         "--decode-calibration",
         help="calibration for --decode-machine (a file, or 'public[:engine]')",

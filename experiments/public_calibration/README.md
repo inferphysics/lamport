@@ -35,6 +35,48 @@ on B200 Llama FP8 it rose from 19.00% to 21.45%, and on NVFP4 from 7.04% to
 10.14%. This tests transfer across workloads at low load. It does not establish
 transfer to a different image, a later date or higher concurrency.
 
+## Which positions reach the vocabulary projection?
+
+For ordinary vLLM generation, every token goes through the transformer. The LM head only sees
+the last scheduled position of each sequence. On a step with three decodes and two 512-token
+prompts this means 1,027 transformer rows and five projection rows. A prefill chunk contributes a
+row even if the sampler later discards its token. In vLLM V1, the
+[selection](https://github.com/vllm-project/vllm/blob/v0.10.2/vllm/v1/worker/gpu_model_runner.py#L966-L968)
+precedes the
+[projection](https://github.com/vllm-project/vllm/blob/v0.10.2/vllm/v1/worker/gpu_model_runner.py#L2101-L2102).
+See also [ROCm](https://github.com/ROCm/vllm/blob/bd781f529cf8bb31c1bc843f59aeb0ed222467a2/vllm/v1/worker/gpu_model_runner.py#L1616-L1617).
+
+The three untagged Llama runs in the 17 December snapshot
+([39409](https://inferencex.semianalysis.com/api/v1/reproduce?id=39409),
+[39960](https://inferencex.semianalysis.com/api/v1/reproduce?id=39960),
+[40029](https://inferencex.semianalysis.com/api/v1/reproduce?id=40029)) point to
+[one workflow](https://github.com/SemiAnalysisAI/InferenceX/blob/9596d23d74e9e1e4f4bcdb27572c87cafb746a02/.github/workflows/70b-tmpl.yml#L42-L224).
+Their checkpoint families exclude the head from quantization. See NVIDIA
+[FP8](https://huggingface.co/nvidia/Llama-3.3-70B-Instruct-FP8/blob/fde04ee76a27704c88f569542ef023b57d4d0362/hf_quant_config.json) and
+[NVFP4](https://huggingface.co/nvidia/Llama-3.3-70B-Instruct-NVFP4/blob/f792b707002f2c613e0729c6b37bbcedc4efa94e/hf_quant_config.json),
+and AMD
+[FP8-KV](https://huggingface.co/amd/Llama-3.3-70B-Instruct-FP8-KV/blob/48ecf9e082634419b816dad3bf9b5966affd142c/config.json) and
+[MXFP4](https://huggingface.co/amd/Llama-3.3-70B-Instruct-MXFP4-Preview/blob/1d3f65e2216cafb347d121722078e2ad160245b6/config.json).
+The 2,102,665,216 BF16 elements reported by the
+[FP8 checkpoint](https://huggingface.co/api/models/nvidia/Llama-3.3-70B-Instruct-FP8/revision/fde04ee76a27704c88f569542ef023b57d4d0362)
+match two untied 128,256 × 8,192 tables and 161 normalization vectors. We assume the
+published checkpoint revisions represent the unpinned launches and both tables stay BF16.
+
+GPT-OSS already has BF16 tables. Apply the same row count to the tagged vLLM images with
+the same V1 gather in
+[0.15.1](https://github.com/vllm-project/vllm/blob/v0.15.1/vllm/v1/worker/gpu_model_runner.py#L3535-L3536),
+[0.17.0](https://github.com/vllm-project/vllm/blob/v0.17.0/vllm/v1/worker/gpu_model_runner.py#L3648-L3649),
+[0.18.0](https://github.com/vllm-project/vllm/blob/v0.18.0/vllm/v1/worker/gpu_model_runner.py#L3822-L3823),
+[0.21.0](https://github.com/vllm-project/vllm/blob/v0.21.0/vllm/v1/worker/gpu_model_runner.py#L4152-L4153) and
+[0.22.0](https://github.com/vllm-project/vllm/blob/v0.22.0/vllm/v1/worker/gpu_model_runner.py#L4266-L4267).
+
+This calibration assumes no prompt logprobs and the V1 path. The fetcher excludes speculative
+decoding. Engine tags identify source behavior, without proving which kernels actually ran.
+The [sampled step](../../docs/design/cost-model.md#14-interpretations-fixed-by-the-reference-implementation-v01)
+keeps the existing decode efficiency, ignores gather overhead and uses the usual aggregate
+prefill approximation inside layers. Other checkpoints, launchers and the planner keep the
+full projection. Recheck the source before adding a new launch.
+
 ## What changed on MI355X?
 
 The [InferenceX workflow](https://github.com/SemiAnalysisAI/InferenceX/blob/9596d23d74e9e1e4f4bcdb27572c87cafb746a02/.github/workflows/70b-tmpl.yml#L215-L224)

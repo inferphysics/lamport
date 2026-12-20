@@ -856,7 +856,11 @@ class CostModel:
         return used
 
     def _capacity(
-        self, plan: Plan, state: State, layers_by_stage: list[list[Layer]]
+        self,
+        plan: Plan,
+        state: State,
+        layers_by_stage: list[list[Layer]],
+        vocab_format: str | None = None,
     ) -> tuple[dict[str, float], dict[str, float]]:
         """Bytes per device per tier on the fullest stage, and the usable limit per tier.
 
@@ -870,7 +874,8 @@ class CostModel:
         }
         ranks = self._rank_contexts(state, plan)
         kvb, sb = fmt_bytes(plan.kv_format), fmt_bytes(plan.states_format)
-        emb = self.model.vocab * self.model.hidden * fmt_bytes(plan.weight_format) / plan.tp
+        vocab_bytes = fmt_bytes(vocab_format or plan.weight_format)
+        emb = self.model.vocab * self.model.hidden * vocab_bytes / plan.tp
         worst = {t: 0.0 for t in mv.tier_order}
         last = len(layers_by_stage) - 1
         for s, layers in enumerate(layers_by_stage):
@@ -920,19 +925,24 @@ class CostModel:
 
     # ---- step -----------------------------------------------------------------------------
 
-    def _head_time(self, plan: Plan, state: State) -> float:
+    def _head_time(self, plan: Plan, state: State, sampled_rows: int | None = None) -> float:
         """LM head on the last stage: read the (vocab-parallel) matrix, then the GEMM."""
         mv = self.mv
-        wb = fmt_bytes(plan.weight_format)
+        wb = fmt_bytes(plan.weight_format if sampled_rows is None else plan.act_format)
         b = self.model.vocab * self.model.hidden * wb / plan.tp
         t_read = 0.0
         for tier, f in self._fractions(plan, "lm_head").items():
             if mv.cost_kind == "in_memory_compute" and tier == mv.tier_order[0]:
                 continue
             t_read += b * f / mv.tier_bw(tier)
-        tokens, _ = self._tokens(state, plan)
-        flops = 2.0 * max(tokens) * self.model.vocab * self.model.hidden / plan.tp
-        peak = self._dense_peak(plan)
+        if sampled_rows is None:
+            tokens, _ = self._tokens(state, plan)
+            rows = max(tokens)
+            peak = self._dense_peak(plan)
+        else:
+            rows = float(sampled_rows)
+            peak = mv.peak(plan.act_format)
+        flops = 2.0 * rows * self.model.vocab * self.model.hidden / plan.tp
         return max(t_read, flops / (peak * float(mv.compute["efficiency"]["decode"])))
 
     def bucket(self, state: State) -> tuple[int, int] | None:
@@ -986,7 +996,17 @@ class CostModel:
             return self.calib.c0_s
         return 0.0
 
-    def _step(self, plan: Plan, state: State, hal: bool = False) -> StepResult:
+    def sampled_step(self, plan: Plan, state: State, prompts: int) -> StepResult:
+        """Generate with one selected position per request and unquantized vocabulary tables."""
+        if plan.dp != 1 or plan.pp != 1 or state.spec_k or self.bucket(state) is not None:
+            raise ValueError("sampling needs unpadded TP generation")
+        if not 0 <= prompts <= state.prefill_tokens or bool(prompts) != bool(state.prefill_tokens):
+            raise ValueError("invalid prefill request count")
+        return self._step(plan, state, sampled_rows=len(state.contexts) + prompts)
+
+    def _step(
+        self, plan: Plan, state: State, hal: bool = False, sampled_rows: int | None = None
+    ) -> StepResult:
         if plan.devices > self.mv.m["device_count"]:
             raise ValueError(
                 f"plan uses {plan.devices} devices; machine has {self.mv.m['device_count']}"
@@ -1020,7 +1040,7 @@ class CostModel:
                 engine_ok &= not cold_not_ok
                 total += c.t_layer
             if s == len(by_stage) - 1:
-                total += self._head_time(plan, state)
+                total += self._head_time(plan, state, sampled_rows)
             stage_times.append(total)
 
         # Speculative / MTP drafts (§5): k_s sequential passes of the MTP layers + head.
@@ -1053,7 +1073,9 @@ class CostModel:
         )
         cycle = max(g * (max(stage_times) + self.stage_overhead(plan, hal)), g * t_cpu, loop)
         tps = state.tokens_per_step()
-        used, limit = self._capacity(plan, state, by_stage)
+        used, limit = self._capacity(
+            plan, state, by_stage, plan.act_format if sampled_rows is not None else None
+        )
         feasible = all(used[t] <= limit[t] * (1 + 1e-9) for t in used)
         notes = []
         if not feasible:

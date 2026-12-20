@@ -455,3 +455,38 @@ def test_equal_read_limits_name_the_same_bottleneck(tmp_path: Path) -> None:
         _close(rust, ref, "tie")
         named |= {lc[5] for lc in ref["layers"]}
     assert "read:pcie_storage" in named, named
+
+
+@pytest.mark.parametrize(
+    ("model", "fmt", "tp", "decodes", "prefill", "prompts"),
+    [
+        ("llama-3.1-70b", "fp8", 1, 8, 0, 0),
+        ("llama-3.1-70b", "nvfp4", 2, 0, 8192, 1),
+        ("llama-3.1-70b", "mxfp4", 4, 3, 1024, 2),
+        ("gpt-oss-120b", "bf16", 2, 3, 4096, 1),
+    ],
+)
+def test_sampled_step_parity(
+    model: str, fmt: str, tp: int, decodes: int, prefill: int, prompts: int
+) -> None:
+    cfg = ROOT / "models" / model / "config.json"
+    machine = ROOT / "machines" / "b200x8-nvlink.yaml"
+    ref = CostModel(
+        layers.from_config(model, json.loads(cfg.read_text(encoding="utf-8"))),
+        ref_machine.load(machine),
+    )
+    plan = Plan(
+        tp=tp,
+        weight_format=fmt,
+        expert_format="mxfp4" if model == "gpt-oss-120b" else None,
+        default_placement={"hbm": 1.0},
+    )
+    state = State(contexts=np.full(decodes, 1024.0), prefill_tokens=prefill)
+    expected = ref.sampled_step(plan, state, prompts)
+    cm = _core.CostModel(str(cfg), str(machine))
+    st = json.dumps({"contexts": state.contexts.tolist(), "prefill_tokens": prefill})
+    got = json.loads(cm.sampled_step(plan.to_json(), st, prompts))
+    assert got["feasible"] == expected.feasible
+    _close(got["cycle"], expected.cycle, "sampled cycle")
+    _close(got["capacity_used"], expected.capacity_used, "vocabulary tables")
+    assert got["layers"] == json.loads(cm.step(plan.to_json(), st))["layers"]

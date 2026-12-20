@@ -347,6 +347,17 @@ impl PyCostModel {
         json(&r)
     }
 
+    /// One logit row per scheduled request, with full-precision vocabulary matrices.
+    fn sampled_step(&self, plan_json: &str, state_json: &str, prompts: u64) -> PyResult<String> {
+        let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
+        let plan: Plan = serde_json::from_str(plan_json).map_err(|e| bad(&e))?;
+        let state: State = serde_json::from_str(state_json).map_err(|e| bad(&e))?;
+        let r = CostModel::new(&self.inv, &self.machine, self.calib.clone())
+            .sampled_step(&plan, &state, prompts)
+            .map_err(|e| bad(&e))?;
+        json(&r)
+    }
+
     /// Optimal placement for the plan's split (`mode`: "hal" or "engine"). Returns JSON
     /// `{"plan", "step", "objective_s"}`, or `None` if nothing fits.
     #[pyo3(signature = (plan_json, state_json, mode = "hal"))]

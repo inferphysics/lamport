@@ -1161,12 +1161,27 @@ impl<'a> CostModel<'a> {
     }
 
     fn head_time_with_load(&self, plan: &Plan, load: &StepLoad) -> Result<f64, CostError> {
+        self.projection_time(
+            plan,
+            plan.weight_format,
+            self.dense_peak(plan),
+            load.max_tok,
+        )
+    }
+
+    fn projection_time(
+        &self,
+        plan: &Plan,
+        format: NumFormat,
+        peak: f64,
+        rows: f64,
+    ) -> Result<f64, CostError> {
         if !self.model.holds_head {
             return Ok(0.0);
         }
         #[allow(clippy::cast_precision_loss)]
         let (v, h) = (self.model.vocab as f64, self.model.hidden as f64);
-        let b = v * h * fmt_bytes(plan.weight_format) / f64::from(plan.tp);
+        let b = v * h * fmt_bytes(format) / f64::from(plan.tp);
         let mut t_read = 0.0;
         let imc = self.mv.m.cost_kind == CostKind::InMemoryCompute;
         for (tier, f) in self.fractions(plan, "lm_head", None) {
@@ -1176,8 +1191,7 @@ impl<'a> CostModel<'a> {
             }
             t_read += b * f / self.mv.tier_bw_idx(ti);
         }
-        let flops = 2.0 * load.max_tok * v * h / f64::from(plan.tp);
-        let peak = self.dense_peak(plan);
+        let flops = 2.0 * rows * v * h / f64::from(plan.tp);
         Ok(t_read.max(flops / (peak * self.mv.m.device.compute.efficiency.decode)))
     }
 
@@ -1469,13 +1483,13 @@ impl<'a> CostModel<'a> {
     /// [`CostError`] if the plan or state is inconsistent with the model or machine.
     pub fn step(&self, plan: &Plan, state: &State, hal: bool) -> Result<StepResult, CostError> {
         let Some((b, sq)) = self.bucket(state)? else {
-            return self.step_inner(plan, state, hal);
+            return self.step_inner(plan, state, hal, None);
         };
         let padded = State {
             contexts: vec![f64::from(sq); b as usize],
             ..state.clone()
         };
-        let mut r = self.step_inner(plan, &padded, hal)?;
+        let mut r = self.step_inner(plan, &padded, hal, None)?;
         #[allow(clippy::cast_precision_loss)]
         let real = state.batch() as f64;
         r.throughput = f64::from(plan.groups_in_flight) * real * r.tokens_per_step / r.cycle;
@@ -1483,8 +1497,40 @@ impl<'a> CostModel<'a> {
         Ok(r)
     }
 
+    /// Generation step with vocabulary tables in activation precision. Project the last
+    /// scheduled position of each request, including each prompt in the prefill aggregate.
+    /// The transformer still processes every input token. Used for public calibration.
+    ///
+    /// # Errors
+    /// Requires plain TP generation without speculative tokens, padding or prompt logprobs.
+    /// Each prefill request must account for at least one scheduled token.
+    pub fn sampled_step(
+        &self,
+        plan: &Plan,
+        state: &State,
+        prompts: u64,
+    ) -> Result<StepResult, CostError> {
+        if plan.dp != 1 || plan.pp != 1 || state.spec_k != 0 || self.bucket(state)?.is_some() {
+            return Err(CostError::Plan(
+                "sampling needs unpadded TP generation".into(),
+            ));
+        }
+        if (prompts == 0) != (state.prefill_tokens == 0) || prompts > state.prefill_tokens {
+            return Err(CostError::Plan("invalid prefill request count".into()));
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let rows = state.contexts.len() as f64 + prompts as f64;
+        self.step_inner(plan, state, false, Some(rows))
+    }
+
     #[allow(clippy::too_many_lines)]
-    fn step_inner(&self, plan: &Plan, state: &State, hal: bool) -> Result<StepResult, CostError> {
+    fn step_inner(
+        &self,
+        plan: &Plan,
+        state: &State,
+        hal: bool,
+        sampled_rows: Option<f64>,
+    ) -> Result<StepResult, CostError> {
         self.validate_plan(plan)?;
         if plan.devices() > self.mv.m.device_count {
             return Err(CostError::Plan(format!(
@@ -1506,8 +1552,13 @@ impl<'a> CostModel<'a> {
         let mut worst_cap = vec![0.0_f64; nt];
         let mut stage_cap = vec![0.0_f64; nt];
         let last_stage = sizes.len() - 1;
+        let vocab_format = if sampled_rows.is_some() {
+            plan.act_format
+        } else {
+            plan.weight_format
+        };
         #[allow(clippy::cast_precision_loss)]
-        let emb = (self.model.vocab * self.model.hidden) as f64 * fmt_bytes(plan.weight_format)
+        let emb = (self.model.vocab * self.model.hidden) as f64 * fmt_bytes(vocab_format)
             / f64::from(plan.tp);
         let mut idx = 0usize;
         for (s, &n) in sizes.iter().enumerate() {
@@ -1552,7 +1603,11 @@ impl<'a> CostModel<'a> {
                 }
             }
             if s == last_stage {
-                total += self.head_time_with_load(plan, &load)?;
+                total += if let Some(rows) = sampled_rows {
+                    self.projection_time(plan, vocab_format, self.mv.peak(vocab_format), rows)?
+                } else {
+                    self.head_time_with_load(plan, &load)?
+                };
                 if self.model.holds_head && !self.tied_shared(plan) {
                     for (tier, f) in self.fractions(plan, "lm_head", None) {
                         stage_cap[self.mv.tier_idx(tier).expect("validated tier")] += emb * f;

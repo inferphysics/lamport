@@ -362,7 +362,7 @@ def test_qwen3_2xh100_guide_commands(capsys: pytest.CaptureFixture[str], tmp_pat
     out = capsys.readouterr().out
     assert "4% on held-out benchmark runs, 9% on a held-out model" in out
     assert "split: tp=2 dp=1 pp=1 ep=False groups=1" in out
-    assert "16.419 ms/token" in out
+    assert "16.405 ms/token" in out
     assert "tp=1 dp=2 pp=1 ep=True groups=1: 1.039x" in out
     launch_path = tmp_path / "qwen3-2xh100.vllm.json"
     launch = serve.load(launch_path)
@@ -752,3 +752,82 @@ def test_replacement_fits_when_an_extra_request_would_exhaust_hbm() -> None:
     assert pr.predict(p, sp.start) > 0
     with pytest.raises(ValueError, match="does not fit"):
         pr.predict(replace(p, concurrency=12), sp.start)
+
+
+def test_sampled_vocabulary_bytes_and_time() -> None:
+    # Synthetic B200 with a long prefill. At TP1, the full projection is compute bound,
+    # the selected row is read bound. The two vocabulary matrices are untied.
+    p = _point(0, machine="b200x8-nvlink", model="llama-3.1-70b", weight_format="fp8")
+    base = machine.load(ROOT / "machines" / f"{p.machine}.yaml").data
+    sp = public.space(base, ("bw",))
+    pr = public.Predictor(ROOT, base, sp)
+    cm = pr._cm(p.model, sp.start)
+    plan = public._plan(p, sp.tier)
+    state = json.dumps({"contexts": [], "prefill_tokens": 8192})
+    orig = json.loads(cm.step(plan, state))
+    sampled = json.loads(cm.sampled_step(plan, state, 1))
+    size = 128256 * 8192
+    used = sampled["capacity_used"][sp.tier] - orig["capacity_used"][sp.tier]
+    assert used == 2 * size
+    compute = base["device"]["compute"]
+    peak = compute["peak_flops_per_s"]["fp8"] * compute["efficiency"]["decode"]
+    delta = 2 * size / sp.nominal_bw - 2 * 8192 * size / peak
+    assert sampled["cycle"] - orig["cycle"] == pytest.approx(delta, abs=1e-12)
+    for tokens, count in [(0, 1), (1, 0), (1, 2)]:
+        with pytest.raises(ValueError, match="prefill request count"):
+            cm.sampled_step(plan, json.dumps({"contexts": [42], "prefill_tokens": tokens}), count)
+
+
+def test_sampling_is_scoped_to_verified_generation() -> None:
+    prefix = "https://github.com/SemiAnalysisAI/InferenceX/actions/runs/"
+    src = replace(SRC, url=prefix + "18924448230/attempts/2")
+    p = _point(0, model="llama-3.1-70b", source=src, weight_format="fp8")
+    assert public._samples_last_position(p)
+    assert not public._samples_last_position(replace(p, engine="sglang"))
+    assert not public._samples_last_position(replace(p, source=SRC))
+    assert not public._samples_last_position(replace(p, dp=2))
+    assert not public._samples_last_position(replace(p, weight_format="bf16"))
+    moe = replace(
+        p,
+        model="gpt-oss-120b",
+        engine_version="vllm/vllm-openai:v0.22.0",
+        weight_format="bf16",
+        expert_format="mxfp4",
+    )
+    assert public._samples_last_position(moe)
+    assert not public._samples_last_position(replace(moe, engine_version="unknown"))
+
+
+def test_projection_preserves_prompt_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    src = replace(
+        SRC, url="https://github.com/SemiAnalysisAI/InferenceX/actions/runs/18924448230/attempts/2"
+    )
+    p = _point(
+        0,
+        model="llama-3.1-70b",
+        source=src,
+        weight_format="fp8",
+        concurrency=6,
+        isl=512,
+        osl=2,
+    )
+    base = machine.load(ROOT / "machines" / f"{H100}.yaml").data
+    sp = public.space(base, ("bw",))
+    pr = public.Predictor(ROOT, base, sp)
+    calls: list[tuple[int, int, int]] = []
+
+    class Capture:
+        def sampled_step(self, _plan: str, payload: str, prompts: int) -> str:
+            st = json.loads(payload)
+            calls.append((len(st["contexts"]), st["prefill_tokens"], prompts))
+            return json.dumps({"cycle": 1.0, "feasible": True})
+
+    monkeypatch.setattr(pr, "_cm", lambda *_: Capture())
+    pr.predict(p, sp.start)
+    assert calls == [(4, 1024, 2), (3, 1536, 3)]
+    calls.clear()
+    pr.predict(replace(p, metric="ttft", isl=public.PREFILL_CHUNK + 1), sp.start)
+    assert calls == [(5, public.PREFILL_CHUNK, 1), (5, 1, 1)]
+    calls.clear()
+    pr.predict(replace(p, metric="e2e", osl=1), sp.start)
+    assert calls == [(0, 3072, 6)]

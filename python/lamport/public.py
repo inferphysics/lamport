@@ -372,7 +372,11 @@ class Predictor:
             else None
         )
 
-        def step(contexts: list[float], prefill: int = 0, prefill_ctx: int = 0) -> float:
+        sampled = _samples_last_position(p)
+
+        def step(
+            contexts: list[float], prefill: int = 0, prefill_ctx: int = 0, prompts: int = 0
+        ) -> float:
             st: dict[str, Any] = {
                 "contexts": contexts,
                 "prefill_tokens": prefill,
@@ -380,7 +384,11 @@ class Predictor:
             }
             if pop is not None:
                 st["expert_popularity"] = list(pop)
-            r = json.loads(cm.step(plan, json.dumps(st)))
+            payload = json.dumps(st)
+            if sampled:
+                r = json.loads(cm.sampled_step(plan, payload, prompts or int(prefill > 0)))
+            else:
+                r = json.loads(cm.step(plan, payload))
             if not r["feasible"]:
                 raise ValueError(f"{p.id}: configuration does not fit on {p.machine}")
             return float(r["cycle"])
@@ -410,18 +418,48 @@ class Predictor:
             # Keep whole prompts: even one can touch almost every MoE expert.
             mixed = (p.statistic == "mean" or p.metric == "throughput") and not p.single_batch
             n, remainder = divmod(c - 1, p.osl) if mixed else (0, 0)
-            t = step(ctx[: c - n], n * p.isl)
+            t = step(ctx[: c - n], n * p.isl, prompts=n)
             if remainder:
                 r = remainder / p.osl
-                t = (1 - r) * t + r * step(ctx[: c - n - 1], (n + 1) * p.isl)
+                t = (1 - r) * t + r * step(ctx[: c - n - 1], (n + 1) * p.isl, prompts=n + 1)
             return c / t if p.metric == "throughput" else t
         # e2e of a static batch: one prefill, then osl - 1 decode steps (Simpson's rule).
-        t_pf = step([], c * p.isl, 0)
+        t_pf = step([], c * p.isl, prompts=c)
         n = p.osl - 1
         if n <= 0:
             return t_pf
         lo, mid, hi = (step([float(p.isl + k)] * c) for k in (1, 1 + n / 2, n))
         return t_pf + n * (lo + 4 * mid + hi) / 6
+
+
+def _samples_last_position(p: Point) -> bool:
+    """Ordinary vLLM generation with unquantized vocabulary tables in InferenceMAX."""
+    prefix = "https://github.com/SemiAnalysisAI/InferenceX/actions/runs/"
+    if p.engine != "vllm" or p.dp != 1 or p.pp != 1 or not p.source.url.startswith(prefix):
+        return False
+    if p.model == "llama-3.1-70b":
+        return (
+            not p.engine_version
+            and p.weight_format in {"fp8", "nvfp4", "mxfp4"}
+            and (
+                p.source.url.removeprefix(prefix)
+                in {"18924448230/attempts/2", "18924487526/attempts/3", "18924543242/attempts/2"}
+            )
+        )
+    return (
+        p.model == "gpt-oss-120b"
+        and p.weight_format == "bf16"
+        and p.expert_format == "mxfp4"
+        and p.engine_version
+        in {
+            "vllm/vllm-openai:v0.15.1",
+            "vllm/vllm-openai:v0.18.0",
+            "vllm/vllm-openai:v0.21.0",
+            "vllm/vllm-openai:v0.22.0",
+            "vllm/vllm-openai-rocm:v0.17.0",
+            "vllm/vllm-openai-rocm:v0.22.0",
+        }
+    )
 
 
 def _expert_alignment(p: Point) -> int | None:

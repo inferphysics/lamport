@@ -126,5 +126,14 @@
   "source": {
     "ref": "NVIDIA HGX B200 page and DGX B200 page, 8-GPU figures / 8 (sparse halved)",
     "confidence": "vendor_doc"
+  },
+  "power": {
+    "device_idle_w": 150.0,
+    "device_max_w": 1000,
+    "host_w": 6300,
+    "source": {
+      "ref": "NVIDIA DGX B200: ~14.3 kW system max (product page, user guide); B200 configurable up to 1000 W per GPU (NVIDIA HGX B200 PCF summary); host_w = 14.3 kW - 8 x 1000 W; device idle not published; assumed 15% of device_max_w",
+      "confidence": "assumed"
+    }
   }
 }

@@ -227,6 +227,17 @@
           "$ref": "#/$defs/Compute",
           "description": "Compute."
         },
+        "multi_model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MultiModel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the device holds several models, if it keeps only the active one in a fast tier."
+        },
         "paths": {
           "description": "Access paths. Tiers on one path share its bandwidth; different paths run in parallel.",
           "items": {
@@ -344,6 +355,30 @@
       ],
       "type": "object"
     },
+    "MultiModel": {
+      "additionalProperties": false,
+      "description": "A device that keeps the weights of the active model in one tier and the others in another\n(SN40L: HBM and DDR). Without this, models share the weight tiers and stay resident while\nthey fit.",
+      "properties": {
+        "hot_tier": {
+          "description": "Tier that holds the active model's weights only.",
+          "type": "string"
+        },
+        "source": {
+          "description": "Where the rule comes from.",
+          "type": "string"
+        },
+        "store_tier": {
+          "description": "Tier that holds every model; a switch loads the next model from it into `hot_tier`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "hot_tier",
+        "store_tier",
+        "source"
+      ],
+      "type": "object"
+    },
     "Nanos": {
       "description": "A quantity in ns: a number >= 0 in the base unit, or a string with an exact unit suffix.",
       "oneOf": [
@@ -426,6 +461,38 @@
           "type": "string"
         }
       ]
+    },
+    "Power": {
+      "additionalProperties": false,
+      "description": "Electrical power of the machine. A device draws `device_idle_w` when idle and\n`device_max_w` when busy, linearly in between; the rest of the machine draws `host_w`\nwhenever it is on.",
+      "properties": {
+        "device_idle_w": {
+          "description": "Watts per device, powered with no work.",
+          "format": "double",
+          "type": "number"
+        },
+        "device_max_w": {
+          "description": "Watts per device at full rate (its board power limit, or measured).",
+          "format": "double",
+          "type": "number"
+        },
+        "host_w": {
+          "default": 0.0,
+          "description": "Watts for everything else in the machine: CPUs, NICs, switches, fans. Zero for a bare\naccelerator.",
+          "format": "double",
+          "type": "number"
+        },
+        "source": {
+          "$ref": "#/$defs/Source",
+          "description": "Source of these figures (required: power is often unpublished, so say how it was got)."
+        }
+      },
+      "required": [
+        "device_idle_w",
+        "device_max_w",
+        "source"
+      ],
+      "type": "object"
     },
     "SchemaTag": {
       "description": "Schema tag; only `machine-v1` is accepted.",
@@ -930,6 +997,17 @@
     "name": {
       "description": "Unique name, matching the file name.",
       "type": "string"
+    },
+    "power": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Power"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Electrical power, for requests/s per kW and joules per token. Without it, energy is\nnot reported."
     },
     "schema": {
       "$ref": "#/$defs/SchemaTag",

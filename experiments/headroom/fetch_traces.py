@@ -11,6 +11,9 @@ ROOT = Path(__file__).resolve().parents[2]
 DEST = ROOT / "data" / "traces"
 AZURE = "https://raw.githubusercontent.com/Azure/AzurePublicDataset/77ed9f007086c68a9780a2091a1259523fef508d/data/"
 MOON = "https://raw.githubusercontent.com/kvcache-ai/Mooncake/2e4f2c8fbf63d78d2f9594e59e4504b3d5f488af/FAST25-release/"
+BURSTGPT = (
+    "https://raw.githubusercontent.com/HPMLL/BurstGPT/d895a53bb7b8ec137d0d2fe203b335835a78c10a/"
+)
 FILES = {
     "AzureLLMInferenceTrace_conv.csv": (
         AZURE + "AzureLLMInferenceTrace_conv.csv",
@@ -32,6 +35,10 @@ FILES = {
         MOON + "traces/toolagent_trace.jsonl",
         "48a2db1a13d3bc05e6330140c64f604ba366df20d3c9e128b5c35a01c1fa5f71",
     ),
+    "BurstGPT_1.csv": (
+        BURSTGPT + "data/BurstGPT_1.csv",
+        "46fc9480ef0b748ecb2b51d512ff08c196b031782cbe6f78e28044d768e86d5a",
+    ),
 }
 
 
@@ -42,7 +49,7 @@ def main() -> int:
         path = DEST / name
         if not path.exists():
             req = urllib.request.Request(url, headers={"User-Agent": "lamport-headroom"})
-            with urllib.request.urlopen(req, timeout=60) as r:
+            with urllib.request.urlopen(req, timeout=300) as r:  # BurstGPT_1.csv is ~51 MB
                 path.write_bytes(r.read())
         got = hashlib.sha256(path.read_bytes()).hexdigest()
         ok = got == sha

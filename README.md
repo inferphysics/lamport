@@ -202,6 +202,14 @@ Once the weights fit in SRAM, the bottleneck moves to compute and the best split
 
 Full options: [CLI reference](https://zenedgex.in/lamport/docs/reference/cli/).
 
+### Tutorials
+
+| Tutorial | What you will run |
+|---|---|
+| [Plan and launch settings](docs/tutorials/plan-and-launch.md) | Plan a shipped model on H100s, inspect the recommendation, and dry-run the vLLM launch command |
+| [P/D sizing](docs/tutorials/pd-sizing.md) | Compare colocated and prefill/decode layouts at mean TTFT and TPOT targets |
+| [HAL conformance](docs/tutorials/hal-conformance.md) | Run the shipped HAL L0 and L1 fixtures in process and through the socket |
+
 ## How it works
 
 <img src=".github/assets/how-it-works.svg" alt="How Lamport works: describe the model, machine, workload and calibration; the Rust core models costs, searches splits, places memory and simulates load; use the plan to launch engines, size hardware and export; verify with bench ab and feed measurements back through calibrate fit" width="100%">

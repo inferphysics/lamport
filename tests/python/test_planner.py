@@ -116,7 +116,7 @@ def test_workload_and_explicit_lengths_are_exclusive(capsys: pytest.CaptureFixtu
 
 
 @pytest.mark.parametrize("name", ["azure-conv-2023", "azure-code-2023", "mooncake-conversation",
-                                  "mooncake-toolagent"])  # fmt: skip
+                                  "mooncake-toolagent", "burstgpt-1"])  # fmt: skip
 def test_shipped_workloads_validate(name: str) -> None:
     doc = yaml.safe_load((ROOT / "workloads" / f"{name}.yaml").read_text(encoding="utf-8"))
     jsonschema.validate(doc, _schema("workload-v1.json"))

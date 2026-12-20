@@ -1,0 +1,27 @@
+errors {}
+capacity {'gpu_mem_get_info_total': [25316556800], 'gpu_total_memory_props': [25316556800], 'gpu_names': ['NVIDIA GeForce RTX 3090'], 'host_MemTotal_bytes': 67348918272}
+peer_access [[None]]
+gddr sum-read GB/s {'gpu0_134217728': 743.0, 'gpu0_268435456': 821.5, 'gpu0_536870912': 863.5}
+  median over 512MiB cards 863.5030173578496 median all 821.5
+gddr on-device copy GB/s (bytes copied) {'gpu0_536870912': 419.4}
+h2d 4096 latency ns per card median [6613] median of cards 6613
+h2d 65536 latency ns per card median [10860] median of cards 10860
+h2d 134217728 GB/s per card [25.31] median of cards 25.311
+h2d 268435456 GB/s per card [25.39] median of cards 25.387
+h2d 536870912 GB/s per card [25.43] median of cards 25.427
+d2h 4096 latency ns per card median [6392] median of cards 6392
+d2h 65536 latency ns per card median [9789] median of cards 9789
+d2h 134217728 GB/s per card [25.61] median of cards 25.606
+d2h 268435456 GB/s per card [25.62] median of cards 25.615
+d2h 536870912 GB/s per card [25.6] median of cards 25.6
+  all verified equal: True
+h2d 4 cards concurrent, aggregate GB/s 25.41 min 21110680 med 21128035 max 21137562 ns
+host cpu_count 16
+host copy threads1 GB/s copied 13.2 (x2 = read+write traffic) min 80757487 med 81193517 max 93352183 ns
+host copy threads2 GB/s copied 12.8 (x2 = read+write traffic) min 165997270 med 167226104 max 182209996 ns
+host copy threads4 GB/s copied 12.5 (x2 = read+write traffic) min 330161927 med 344362333 max 353270949 ns
+host copy threads8 GB/s copied 12.1 (x2 = read+write traffic) min 701403110 med 710583415 max 731967322 ns
+host copy threads12 GB/s copied 11.5 (x2 = read+write traffic) min 1080284191 med 1118439443 max 1127440213 ns
+host copy threads16 GB/s copied 11.7 (x2 = read+write traffic) min 1444775921 med 1469266428 max 1497249755 ns
+host sum-read all threads GB/s 1.0 threads 16
+bf16 matmul TFLOP/s {'gpu0': 60.5}

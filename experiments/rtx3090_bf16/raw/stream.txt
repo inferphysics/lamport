@@ -1,0 +1,36 @@
+a52bae5e175bea3f7832112af9c085adab47117f7d2ce219165379849231692b  stream.c
+gcc -O3 -fopenmp -march=native -mcmodel=medium -DSTREAM_ARRAY_SIZE=800000000 -DNTIMES=10
+gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+== OMP_NUM_THREADS=4 OMP_PROC_BIND=spread
+This system uses 8 bytes per array element.
+Array size = 800000000 (elements), Offset = 0 (elements)
+Memory per array = 6103.5 MiB (= 6.0 GiB).
+Number of Threads requested = 4
+Number of Threads counted = 4
+Copy:           39693.9     0.329635     0.322468     0.340974
+Scale:          25261.6     0.516973     0.506697     0.529506
+Add:            27867.6     0.707667     0.688972     0.720607
+Triad:          28049.6     0.704384     0.684501     0.725241
+Solution Validates: avg error less than 1.000000e-13 on all three arrays
+== OMP_NUM_THREADS=8 OMP_PROC_BIND=spread
+This system uses 8 bytes per array element.
+Array size = 800000000 (elements), Offset = 0 (elements)
+Memory per array = 6103.5 MiB (= 6.0 GiB).
+Number of Threads requested = 8
+Number of Threads counted = 8
+Copy:           38560.0     0.334846     0.331950     0.341620
+Scale:          23999.6     0.537096     0.533343     0.539945
+Add:            26519.6     0.729820     0.723993     0.737990
+Triad:          26544.0     0.727666     0.723328     0.732528
+Solution Validates: avg error less than 1.000000e-13 on all three arrays
+== OMP_NUM_THREADS=16 OMP_PROC_BIND=spread
+This system uses 8 bytes per array element.
+Array size = 800000000 (elements), Offset = 0 (elements)
+Memory per array = 6103.5 MiB (= 6.0 GiB).
+Number of Threads requested = 16
+Number of Threads counted = 16
+Copy:           37601.4     0.342123     0.340413     0.345257
+Scale:          23513.7     0.548731     0.544363     0.553213
+Add:            25872.0     0.745191     0.742115     0.749895
+Triad:          25869.5     0.745480     0.742186     0.749421
+Solution Validates: avg error less than 1.000000e-13 on all three arrays

@@ -16,7 +16,7 @@ Metrics: mean TPOT (decode fit), median TTFT (prefill fit) and output throughput
 (validation only, ``serving.py``), one point each per run.
 
 Every model uses the same 2026-12-17 API snapshot for serving, transfer and SGLang calibration.
-For MI355X SGLang, retain only launches with verified checkpoint and KV formats.
+For MI325X and MI355X SGLang, retain only launches with verified checkpoint and KV formats.
 """
 
 from __future__ import annotations
@@ -52,7 +52,18 @@ ENGINES = {"vllm": "vllm", "sglang": "sglang", "trt": "trtllm"}
 # Verified via /api/v1/reproduce?id=<row id> (see README.md). The API's precision field
 # describes the checkpoint, not the KV cache. Do not extrapolate to new images or FP4 variants.
 RUN = "https://github.com/SemiAnalysisAI/InferenceX/actions/runs/"
-MI355X_SGLANG = {  # producing run/attempt -> (record model, weight format, KV format)
+# Producing run/attempt -> (record model, weight format, KV format).
+MI325X_SGLANG = {
+    RUN + "22469096331/attempts/1": ("dsr1", "fp8", "fp8"),
+    RUN + "22562609881/attempts/1": ("qwen3.5", "bf16", "bf16"),
+    RUN + "22569388301/attempts/1": ("qwen3.5", "fp8", "bf16"),
+    RUN + "25980025185/attempts/2": ("qwen3.5", "fp8", "bf16"),
+    RUN + "25984518223/attempts/1": ("qwen3.5", "bf16", "bf16"),
+    RUN + "26008679544/attempts/1": ("dsr1", "fp8", "fp8"),
+    RUN + "39261842343/attempts/1": ("qwen3.5", "fp8", "bf16"),
+    RUN + "41761449318/attempts/2": ("dsr1", "fp8", "fp8"),
+}
+MI355X_SGLANG = {
     RUN + "22086577882/attempts/3": ("qwen3.5", "bf16", "bf16"),
     RUN + "22208540106/attempts/2": ("qwen3.5", "fp8", "bf16"),
     RUN + "22725876766/attempts/2": ("dsr1", "fp8", "fp8"),
@@ -62,6 +73,7 @@ MI355X_SGLANG = {  # producing run/attempt -> (record model, weight format, KV f
     RUN + "36086631310/attempts/1": ("qwen3.5", "fp8", "bf16"),
     RUN + "39166423424/attempts/1": ("dsr1", "fp8", "fp8"),
 }
+VERIFIED_SGLANG = {"mi325x8-xgmi": MI325X_SGLANG, "mi355x8-xgmi": MI355X_SGLANG}
 
 
 def fetch(name: str) -> list[dict[str, Any]]:
@@ -92,11 +104,11 @@ def select(name: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
         machine, engine = MACHINES.get(r["hardware"]), ENGINES.get(r["framework"])
         if machine is None or engine is None or r["model"] != record_model:
             continue
-        mi355x_sglang = machine == "mi355x8-xgmi" and engine == "sglang"
-        if model == QWEN and not mi355x_sglang:
+        launches = VERIFIED_SGLANG.get(machine) if engine == "sglang" else None
+        if model == QWEN and launches is None:
             continue
-        if mi355x_sglang:
-            launch = MI355X_SGLANG.get(r["run_url"])
+        if launches is not None:
+            launch = launches.get(r["run_url"])
             if launch is None or launch[:2] != (record_model, r["precision"]):
                 continue
             if int(r["decode_ep"]) != 1 or r.get("decode_dp_attention") is not False:
@@ -125,8 +137,9 @@ def select(name: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             f"InferenceMAX {name} {r['precision']} on {r['hardware']}; nominal "
             f"{r['isl']}/{r['osl']} drawn in [0.8x, 1x]"
         )
-        if machine == "mi355x8-xgmi" and engine == "sglang":
-            _, weights, kv = MI355X_SGLANG[r["run_url"]]
+        launches = VERIFIED_SGLANG.get(machine) if engine == "sglang" else None
+        if launches is not None:
+            _, weights, kv = launches[r["run_url"]]
             fmt = {"weight_format": weights, "kv_format": kv}
             # Keep source.url at run granularity for leave-one-source-out.
             notes += f"; https://inferencex.semianalysis.com/api/v1/reproduce?id={r['id']}"

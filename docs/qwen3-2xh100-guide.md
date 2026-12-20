@@ -18,7 +18,7 @@ Everything in sections 1–4 runs on a laptop CPU with no GPU or network access.
 - **Machine:** `machines/h100x8-nvlink.yaml` with `--devices 2` — a 2-GPU NVLink 4 slice (80 GB HBM3, 3.35 TB/s nominal HBM bandwidth, 450 GB/s per-direction NVLink per GPU).
   - Using `machines/h100x8-nvlink.yaml --devices 2` rather than a custom file lets `--calibration public` match the machine's `name` (`h100x8-nvlink`) to its shipped calibration. If your host is PCIe-only rather than NVLink SXM, generate a machine file with `lamport detect -o machines/this-host.yaml` and calibrate on your hardware instead — the NVLink public calibration does not describe a PCIe host.
 - **Workload:** `workloads/azure-conv-2023.yaml` — lognormal fit to the Azure 2023 conversation trace (concurrency 64; prompt length median 1,020, p99 4,142; output length median 129, p99 601; steady-state mean context 1,357 tokens).
-- **Calibration:** `--calibration public` — resolves `calibrations/public/h100x8-nvlink.vllm.calib.yaml` (SHA-256 `2ffb944a7bf4`), fitted to 85 published vLLM points from 5 InferenceMAX runs, and prints its measured accuracy from `calibrations/public/index.json`.
+- **Calibration:** `--calibration public` — resolves `calibrations/public/h100x8-nvlink.vllm.calib.yaml` (SHA-256 `ba4009669744`), fitted to 85 TPOT and 54 low-concurrency TTFT observations from 5 InferenceMAX runs, and prints its measured accuracy from `calibrations/public/index.json`.
 
 With a prebuilt release wheel installed, drop the `uv run` prefix from the commands below.
 
@@ -34,17 +34,18 @@ uv run lamport plan \
   -o qwen3-2xh100.json
 ```
 
-Output with the public H100 Marlin calibration
+The [regression test](../tests/python/test_public_calibration.py) runs this command with the [replacement prompt accounting](design/public-calibration.md#predicting-a-published-number) and the Marlin calibration from the 17 December snapshot.
 
 ```text
 public calibration for h100x8-nvlink (vllm): TPOT median error 5% on held-out benchmark runs, 7% on a held-out model, 10% against NVIDIA NIM (never fitted); fitted to published results, not your deployment
   TTFT (prefill calibrated): median error 12% on held-out runs, 9% on a held-out model, with about 15 ms of serving overhead per request that Lamport's TTFT leaves out
 split: tp=2 dp=1 pp=1 ep=False groups=1
-predicted: 16.030 ms/token, 3993 tok/s, 1.01x its split's lower bound (calibrated model, 1b7aa35e7b26)
+predicted: 16.030 ms/token, 3992 tok/s, 1.01x its split's lower bound (calibrated model, ba4009669744)
 stage 0 time: memory 73%, sync 14%, overhead 1%, head 1%, host 11%; layers limited by read:hbm 48
-unloaded TTFT (1357-token prompt): 0.016 s; goodput at target 3993 tok/s; $0.348 per million tokens
+unloaded TTFT (1357-token prompt): 0.016 s; goodput at target 3992 tok/s; $0.348 per million tokens
+energy: 602 tok/s per kW, 1.661 J per output token at 6.63 kW (devices at full rate, the rest idle; power figures: assumed)
 memory per device (hbm, stage 0): weights 28.45, room for KV 38.61 of 67.06 GiB
-under load (simulated, Poisson): keeps up to 20.88 req/s (decode alone: 24.75); at 80% of that, TTFT p50 28 ms, p99 78 ms, TPOT 15.7 ms
+under load (simulated, Poisson): keeps up to 20.88 req/s (decode alone: 24.75); at 80% of that, TTFT p50 28 ms, p99 79 ms, TPOT 15.7 ms
 streaming from pcie at 20.00 ms/token: 901.0 MB/step overlapped, 198.5 MB/step serial
 search: 5 splits, 3 placed, 2 pruned
 ties (within the 10% paired-error band, count as no difference):
@@ -70,7 +71,7 @@ Two other splits sit within the 10% paired-error band:
 - `tp=1 dp=2 pp=1 ep=True` (`1.039×` slower, ~16.7 ms/token): attention runs replicated with data parallelism (32 sequences per rank), while experts are sharded across the 2 GPUs with expert parallelism.
 - `tp=2 dp=1 pp=1 ep=True` (`1.078×` slower, ~17.3 ms/token): tensor-parallel attention plus expert-parallel routing.
 
-Lamport lists them as **ties** rather than claiming TP=2 beats them. Across 1,255 measured GPU pairs in [the public calibration evaluation](design/public-calibration.md#ranking-and-choices), pairs predicted within 10% were ordered correctly only 67% of the time (against 98.7% when predicted more than 10% apart). If you care about the last few percent between `tp=2` and `tp=1 dp=2 ep=True`, measure both on your GPUs ([section 5](#comparing-a-tied-split)).
+Lamport lists them as **ties** rather than claiming TP=2 beats them. Across 1,256 measured GPU pairs in [the public calibration evaluation](design/public-calibration.md#ranking-and-choices), pairs predicted within 10% were ordered correctly 77% of the time (against 98.7% when predicted more than 10% apart). If you care about the last few percent between `tp=2` and `tp=1 dp=2 ep=True`, measure both on your GPUs ([section 5](#comparing-a-tied-split)).
 
 ### What `--calibration public` changed
 
@@ -79,7 +80,7 @@ Lamport lists them as **ties** rather than claiming TP=2 beats them. Across 1,25
 | Parameter | Uncalibrated default | Public calibration (95% CI) |
 |---|---|---|
 | HBM read bandwidth | 3.35 TB/s (100% nominal) | 2.87 TB/s (86%, [2.65, 3.11] TB/s) |
-| NVLink hop latency (`alpha_s.node`) | 2.0 µs | 22.5 µs ([16.9, 30.2] µs) |
+| NVLink hop latency (`alpha_s.node`) | 2.0 µs | 22.6 µs ([16.9, 30.2] µs) |
 | Host time per step (`c0_s`) | 0.50 ms | 1.36 ms ([0.95, 1.96] ms) |
 | Prefill compute efficiency | 0.75 | 0.41 ([0.34, 0.49]) |
 
@@ -88,8 +89,8 @@ Running the exact same command without `--calibration public`, and with `--weigh
 | Configuration | Split | TPOT | Throughput | Stage 0 time (mem / sync / host) | Unloaded TTFT | Weights / KV room per GPU | $/Mtok (at $2.50/GPU-hr) |
 |---|---|---|---|---|---|---|---|
 | BF16, uncalibrated | `tp=2 dp=1` | 11.497 ms | 5,567 tok/s | 88% / 2% / 7% | 12 ms | 28.45 / 38.61 GiB | $0.249 |
-| **BF16, `--calibration public`** | **`tp=2 dp=1`** | **16.030 ms** | **3,993 tok/s** | **73% / 14% / 11%** | **16 ms** | **28.45 / 38.61 GiB** | **$0.348** |
-| FP8, `--calibration public` (`--weights fp8 --kv fp8`) | `tp=2 dp=1` | 10.102 ms | 6,336 tok/s | 58% / 22% / 17% | 11 ms | 14.22 / 52.83 GiB | $0.219 |
+| **BF16, `--calibration public`** | **`tp=2 dp=1`** | **16.030 ms** | **3,992 tok/s** | **73% / 14% / 11%** | **16 ms** | **28.45 / 38.61 GiB** | **$0.348** |
+| FP8, `--calibration public` (`--weights fp8 --kv fp8`) | `tp=2 dp=1` | 10.102 ms | 6,335 tok/s | 58% / 22% / 17% | 11 ms | 14.22 / 52.83 GiB | $0.219 |
 
 The uncalibrated TPOT prediction is 28% lower (11.5 ms vs 16.0 ms). The public calibration reduces effective HBM bandwidth and raises the NVLink and host latency estimates. With FP8 weights and KV, the weights occupy 14.22 GiB per GPU. Predicted TPOT falls to 10.102 ms and simulated Poisson capacity rises from 20.88 to 33.14 req/s. The EP split at `tp=1 dp=2` stays within the tie band at `1.034×`.
 
@@ -114,7 +115,7 @@ uv run lamport plan --model models/qwen3-30b-a3b \
 ```
 
 - The uncalibrated prediction is **10.401 ms** (−32% vs 15.35 ms, outside the ±20% trust check).
-- With `--calibration public`, the prediction is **14.729 ms** (−4.0% vs 15.35 ms). Qwen3-30B-A3B was unseen during fitting.
+- With `--calibration public`, the prediction is **14.730 ms** (−4.0% vs 15.35 ms). Qwen3-30B-A3B was unseen during fitting.
 
 Take that spot check with its caveats: it is a single third-party blog run with an unrecorded vLLM version, an assumed 300-token ShareGPT prompt length, and continuous-batching prefill interference in the measured mean. The two model holdouts give a median absolute error of 7% and a 90th percentile of 16%.
 

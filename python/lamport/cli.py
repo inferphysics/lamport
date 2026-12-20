@@ -18,12 +18,15 @@ from lamport import (
     bench,
     detect,
     disagg,
+    energy,
     machine,
     measure,
     model,
+    orchestrators,
     planner,
     public,
     report,
+    residency,
     serve,
     silicon,
     sizing,
@@ -97,6 +100,19 @@ def _export_frameworks(args: argparse.Namespace, ir: Mapping[str, Any]) -> int:
     return 0
 
 
+def _print_plan_energy(
+    args: argparse.Namespace, split: Mapping[str, Any], pred: Mapping[str, Any]
+) -> None:
+    devices = int(split["tp"]) * int(split["dp"]) * int(split["pp"])
+    e = energy.plan_energy(machine.load(args.machine).data, devices, pred["throughput_tok_s"])
+    if e is None or e["joules_per_output_token"] is None:
+        return
+    print(f"energy: {e['tokens_per_s_per_kw']:.0f} tok/s per kW, "
+          f"{e['joules_per_output_token']:.3f} J per output token at {e['watts'] / 1e3:.2f} kW "
+          f"(devices at full rate, the rest idle; power figures: "
+          f"{e['power_confidence']})")  # fmt: skip
+
+
 def _print_kv_room(a: Mapping[str, Any], ir: Mapping[str, Any]) -> None:
     room = a.get("kv_room")
     if not room:
@@ -126,6 +142,40 @@ def _lora(args: argparse.Namespace) -> dict[str, int] | None:
     if args.max_loras is None:
         return None
     return {"adapters": args.max_loras, "rank": args.max_lora_rank}
+
+
+def _mix_args(args: argparse.Namespace) -> tuple[list[tuple[str, float]], str | None] | None:
+    """``--mix``: the parsed mix and which entry is ``--model``; None without ``--mix``."""
+    if not args.mix:
+        return None
+    mix = residency.parse_mix(args.mix)
+    focus = next((p for p, _ in mix if residency.same_model(p, args.model)), None)
+    if focus is None:
+        raise ValueError("--model must be one of the --mix models")
+    return mix, focus
+
+
+def _reconfig_s(args: argparse.Namespace) -> float | None:
+    return None if args.reconfig_ms is None else args.reconfig_ms / 1e3
+
+
+def _plan_mix(args: argparse.Namespace) -> None:
+    """``plan --mix``: each model of the mix planned on the machine's hot tier, with its
+    switch-in time. A plan sizes one model; the shared machine is sized by ``pd --mix``."""
+    got = _mix_args(args)
+    if got is None:
+        return
+    mix, focus = got
+    kw = dict(concurrency=args.concurrency, context=args.context, workload=args.workload,
+              weight_format=args.weights, kv_format=args.kv, mode="hal")  # fmt: skip
+    rows, note = residency.plan_mix(mix, args.machine, kw, reconfig_s=_reconfig_s(args),
+                                    focus=focus)  # fmt: skip
+    print(residency.plan_mix_report(rows, note, machine.load(args.machine).data["name"]))
+    path = Path(args.output).with_suffix(".mix.json")
+    m = machine.load(args.machine)
+    _write_json(str(path), {"machine": {"path": str(args.machine), "sha256": m.sha256},
+                            "models": [r.__dict__ for r in rows], "reconfig": note})  # fmt: skip
+    print(f"wrote {path}")
 
 
 def _plan_checked(args: argparse.Namespace) -> int:
@@ -203,6 +253,7 @@ def _plan_checked(args: argparse.Namespace) -> int:
     if "usd_per_mtok" in a:
         line += f"; ${a['usd_per_mtok']:.3f} per million tokens"
     print(line)
+    _print_plan_energy(args, split, pred)
     _print_kv_room(a, ir)
     _print_load(result.get("load"))
     for sb in a["streaming"]:
@@ -223,6 +274,7 @@ def _plan_checked(args: argparse.Namespace) -> int:
             )
     Path(args.output).write_text(json.dumps(ir, indent=2), encoding="utf-8")
     print(f"wrote {args.output}")
+    _plan_mix(args)
     if args.export:
         Path(args.export).write_text(json.dumps(result["export"], indent=2), encoding="utf-8")
         print(f"wrote {args.export}")
@@ -956,6 +1008,7 @@ def _vendor_init(args: argparse.Namespace) -> int:
 _INPUT_ARGS = (
     "machine",
     "prices",
+    "decode_prices",
     "calibration",
     "ffn_calibration",
     "decode_calibration",
@@ -966,7 +1019,7 @@ _INPUT_ARGS = (
     "plan",
     "sizing",
 )
-_OUTPUT_ARGS = ("output", "export", "export_shardy", "export_dtensor")
+_OUTPUT_ARGS = ("output", "export", "export_shardy", "export_dtensor", "deployment")
 
 
 def _resolve_public(args: argparse.Namespace) -> None:
@@ -1106,6 +1159,97 @@ def _bench_requests(
     return reqs, info, concurrency
 
 
+def _role_map(items: list[str] | None, flag: str) -> dict[str, str]:
+    """``ROLE=VALUE`` items (``prefill``, ``decode``; ``frontend`` and ``sidecar`` images)."""
+    out = {}
+    for item in items or []:
+        role, sep, value = item.partition("=")
+        if not sep or role not in ("prefill", "decode", "frontend", "sidecar") or not value:
+            raise ValueError(f"{flag} {item!r}: give ROLE=VALUE with ROLE prefill or decode")
+        out[role] = value
+    return out
+
+
+def _export(args: argparse.Namespace) -> int:
+    try:
+        text = Path(args.deployment).read_text(encoding="utf-8")
+        raw = json.loads(text)
+        counts = {r["plan"]["provenance"]["machine_sha256"]: 2**31 for r in raw.get("roles", [])}
+        rec = json.loads(_core.validate_deployment(text, json.dumps(counts)))
+        selectors: dict[str, dict[str, str]] = {}
+        for role, kv in _role_map(args.node_selector, "--node-selector").items():
+            key, sep, value = kv.partition("=")
+            if not sep:
+                raise ValueError(f"--node-selector {role}={kv}: give ROLE=KEY=VALUE")
+            selectors.setdefault(role, {})[key] = value
+        opts = orchestrators.Options(
+            model=args.model, name=args.name, images=_role_map(args.image, "--image"),
+            node_selectors=selectors,
+            gpu_resources=_role_map(args.gpu_resource, "--gpu-resource"),
+        )  # fmt: skip
+        if args.to == "dynamo":
+            doc, notes = orchestrators.dynamo(rec, opts)
+            files = {Path(args.output): (doc, orchestrators.DYNAMO)}
+        else:
+            docs, notes = orchestrators.llm_d(rec, opts)
+            out = Path(args.output)
+            out.mkdir(parents=True, exist_ok=True)
+            files = {out / n: (d, orchestrators.LLM_D) for n, d in docs.items()}
+    except (OSError, ValueError, KeyError) as e:
+        print(f"lamport export: {e}", file=sys.stderr)
+        return 2
+    for path, (doc, target) in files.items():
+        path.write_text(orchestrators.dump(doc, orchestrators.header(rec, target, notes)),
+                        encoding="utf-8")  # fmt: skip
+        print(f"wrote {path}")
+    for n in notes:
+        print(f"note: {n}")
+    return 0
+
+
+def _add_export_parser(sub: Any) -> None:
+    p = sub.add_parser(
+        "export",
+        help="write an orchestrator's files for a prefill/decode deployment record "
+        "(NVIDIA Dynamo, llm-d)",
+    )
+    p.add_argument("deployment", help="deployment-v1 record from 'lamport pd --deployment'")
+    p.add_argument("--to", required=True, choices=["dynamo", "llm-d"], help="orchestrator")
+    p.add_argument(
+        "--model",
+        required=True,
+        help="model id the workers serve (Hugging Face id or a path in the image)",
+    )
+    p.add_argument(
+        "-o",
+        "--output",
+        required=True,
+        help="dynamo: the DynamoGraphDeployment file; llm-d: a directory",
+    )
+    p.add_argument("--name", default="lamport-pd", help="resource name (default lamport-pd)")
+    p.add_argument(
+        "--image",
+        action="append",
+        metavar="ROLE=IMAGE",
+        help="container image per role: prefill, decode, frontend (Dynamo), "
+        "sidecar (llm-d's routing sidecar); placeholders otherwise",
+    )
+    p.add_argument(
+        "--node-selector",
+        action="append",
+        metavar="ROLE=KEY=VALUE",
+        help="pin a role to nodes with this label, e.g. "
+        "decode=nvidia.com/gpu.product=NVIDIA-H200 (repeatable)",
+    )
+    p.add_argument(
+        "--gpu-resource",
+        action="append",
+        metavar="ROLE=NAME",
+        help="accelerator resource per role (default nvidia.com/gpu; e.g. amd.com/gpu)",
+    )
+    p.set_defaults(func=_export)  # fmt: skip
+
+
 def _write_json(path: str, doc: Any) -> None:
     Path(path).write_text(json.dumps(bench.finite(doc), indent=2) + "\n", encoding="utf-8")
 
@@ -1216,15 +1360,17 @@ def _calibration_note(path: str | None, prefix: str = "") -> str | None:
     return str(sha)
 
 
+def _tail_options(args: argparse.Namespace) -> dict[str, Any]:
+    return {"confidence": args.confidence, "replications": args.replications,
+            "requests": args.requests, "warmup": args.warmup, "iterations": args.iterations,
+            "candidates": args.candidates, "cv": args.cv, "seed": args.seed,
+            "trace": None if args.trace is None else tail.load_trace(args.trace)}  # fmt: skip
+
+
 def _pd_tail(args: argparse.Namespace, sizer: disagg.Sizer) -> dict[str, Any]:
     if args.simulate:
         raise ValueError("--tail simulates already; drop --simulate")
-    return tail.TailPlanner(
-        sizer, confidence=args.confidence, replications=args.replications,
-        requests=args.requests, warmup=args.warmup, iterations=args.iterations,
-        candidates=args.candidates, cv=args.cv, seed=args.seed,
-        trace=None if args.trace is None else tail.load_trace(args.trace),
-    ).run()  # fmt: skip
+    return tail.TailPlanner(sizer, **_tail_options(args)).run()
 
 
 def _pd_mean(args: argparse.Namespace, sizer: disagg.Sizer) -> dict[str, Any]:
@@ -1233,16 +1379,65 @@ def _pd_mean(args: argparse.Namespace, sizer: disagg.Sizer) -> dict[str, Any]:
     return sizer.run()
 
 
-def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
-    """``lamport pd --decode-machine``: prefill on ``--machine``, decode on the other."""
+def _write_record(path: str | None, record: dict[str, Any] | None) -> None:
+    if path is not None and record is not None:
+        _write_json(path, record)
+        print(f"wrote {path} (deployment-v1)")
+
+
+def _pd_record(sizer: disagg.Sizer, result: dict[str, Any]) -> dict[str, Any]:
+    """The deployment record of the layout the verdict picks."""
+    kind = "disaggregated" if result["verdict"] == "disaggregate" else "colocated"
+    lay = sizer.best.get(kind)
+    if lay is None:
+        raise ValueError(f"no deployment record: {result['verdict']}")
+    return disagg.deployment(sizer, lay)
+
+
+def _pd_mix(args: argparse.Namespace, hs: disagg.HeteroSizer) -> dict[str, Any]:
+    """``--target-rps``: the cheapest count of each machine for each rate."""
+    if not (args.prices and args.decode_prices):
+        raise ValueError("--target-rps needs --prices (prefill machine) and --decode-prices")
+    books = sizing.load_prices(args.prices), sizing.load_prices(args.decode_prices)
+    if books[0].currency != books[1].currency:
+        raise ValueError(f"the price files are in different currencies "
+                         f"({books[0].currency}, {books[1].currency})")  # fmt: skip
+    cost_p = sizing.machine_cost(hs.prefill.m, books[0])
+    cost_d = sizing.machine_cost(hs.decode.m, books[1])
+    rates = [float(x) for x in args.target_rps.split(",")]
+    rows = disagg.size_mix(hs, rates, prefill_cost=cost_p, decode_cost=cost_d)
+    return {"currency": books[0].currency, "machine_cost": {"prefill": cost_p, "decode": cost_d},
+            "prices_sha256": {"prefill": books[0].sha256, "decode": books[1].sha256},
+            "rows": rows}  # fmt: skip
+
+
+def _decode_formats(args: argparse.Namespace, formats: dict[str, Any]) -> dict[str, Any] | None:
+    """The decode machine's formats: the prefill ones with any ``--decode-*`` overrides."""
+    over = {"weight_format": args.decode_weights, "kv_format": args.decode_kv,
+            "expert_format": args.decode_experts}  # fmt: skip
+    if not any(over.values()):
+        return None
+    return {**formats, **{k: v for k, v in over.items() if v}}
+
+
+def _hetero_refusal(args: argparse.Namespace) -> str | None:
+    """Why ``lamport pd --decode-machine`` can't run with these flags, or None."""
     why = None
     if args.link_bytes_per_s is None:
         why = "--decode-machine needs --link-bytes-per-s (per-device bandwidth between them)"
-    elif args.tail:
-        why = "--tail plans one machine; drop it with --decode-machine"
-    elif args.engine:
-        why = ("--engine writes launch files for one machine; drop it with --decode-machine "
-               "(the decode machine's engine may not be one Lamport launches)")  # fmt: skip
+    elif args.tail and (args.simulate or args.deployment or args.target_rps):
+        why = ("--tail simulates and certifies P99s; drop --simulate, --deployment and "
+               "--target-rps with it")  # fmt: skip
+    elif (args.engine or args.decode_engine) and not args.deployment:
+        why = ("with --decode-machine, launch settings go into the deployment record: add "
+               "--deployment FILE (--engine for the prefill machine, --decode-engine for the "
+               "decode machine)")  # fmt: skip
+    return why
+
+
+def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
+    """``lamport pd --decode-machine``: prefill on ``--machine``, decode on the other."""
+    why = _hetero_refusal(args)
     if why:
         print(f"lamport pd: {why}", file=sys.stderr)
         return 2
@@ -1254,6 +1449,9 @@ def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
     try:
         hs = disagg.HeteroSizer(
             args.model, args.machine, args.decode_machine, args.workload, link=link,
+            decode_formats=_decode_formats(args, formats),
+            handoff=disagg.Handoff(args.link_overhead_us * 1e-6, args.kv_relayout,
+                                   args.kv_layerwise),
             calibration=args.calibration, decode_calibration=args.decode_calibration,
             simulate_requests=args.simulate,
             ttft_target_s=args.ttft_target_ms / 1e3 if args.ttft_target_ms else None,
@@ -1261,21 +1459,44 @@ def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
             formats=formats, chunk=args.chunk, budget=args.budget,
             max_model_len=args.max_model_len,
         )  # fmt: skip
-        result = hs.run()
+        result = tail.HeteroTailPlanner(hs, **_tail_options(args)).run() if args.tail else hs.run()
     except (ValueError, bench.BenchError, OSError) as e:
         print(f"lamport pd: {e}", file=sys.stderr)
         return 2
     result["calibration_sha256"] = _calibration_note(args.calibration, "prefill machine: ")
     result["decode_calibration_sha256"] = _calibration_note(args.decode_calibration,
                                                             "decode machine: ")  # fmt: skip
-    print(disagg.hetero_report(result))
+    if args.target_rps:
+        try:
+            result["mix"] = _pd_mix(args, hs)
+        except ValueError as e:
+            print(f"lamport pd: {e}", file=sys.stderr)
+            return 2
+    print(tail.hetero_report(result) if args.tail else disagg.hetero_report(result))
+    if "mix" in result:
+        print(disagg.mix_report(result["mix"]))
     if args.output:
         _write_json(args.output, result)
         print(f"wrote {args.output}")
+    if args.deployment:
+        if result["verdict"] != "pair the machines" or hs.best_paired is None:
+            print(f"lamport pd: no deployment record written: the verdict is "
+                  f"'{result['verdict']}'; plan each machine with its own lamport pd",
+                  file=sys.stderr)  # fmt: skip
+            return 0
+        rec = disagg.paired_deployment(hs, hs.best_paired, args.engine or (),
+                                       args.decode_engine or ())  # fmt: skip
+        _write_json(args.deployment, rec)
+        print(f"wrote {args.deployment} (deployment-v1)")
+        for role in rec["roles"]:
+            if not role.get("launch"):
+                print(f"  {role['name']}: plan only (no engine given for its machine; add "
+                      f"--{'decode-' if role['name'] == 'decode' else ''}engine if one runs "
+                      "it)")  # fmt: skip
     return 0
 
 
-def _pd(args: argparse.Namespace) -> int:
+def _pd_formats(args: argparse.Namespace) -> dict[str, Any]:
     formats: dict[str, Any] = {"weight_format": args.weights, "kv_format": args.kv}
     if args.experts:
         formats["expert_format"] = args.experts
@@ -1283,9 +1504,59 @@ def _pd(args: argparse.Namespace) -> int:
         formats["state_format"] = args.state
     if _lora(args):
         formats["lora"] = _lora(args)
+    return formats
+
+
+def _pd_shared_refusal(args: argparse.Namespace) -> str | None:
+    """Why ``lamport pd --mix`` can't run with these flags, or None."""
+    for flag, why in (
+        ("decode_machine", "--decode-machine (the mix is placed on one machine)"),
+        ("tail", "--tail (the waits are means; no P99 for a shared machine yet)"),
+        ("simulate", "--simulate (the serving simulator models one model)"),
+        ("engine", "--engine (launch files are per model)"),
+        ("deployment", "--deployment (a record of one model's layout)"),
+        ("target_rps", "--target-rps"),
+    ):
+        if getattr(args, flag):
+            return f"--mix does not combine with {why}"
+    return None
+
+
+def _pd_shared(args: argparse.Namespace, formats: dict[str, Any]) -> int:
+    """``lamport pd --mix``: size the mix as a whole on one machine."""
+    why = _pd_shared_refusal(args)
+    if why:
+        print(f"lamport pd: {why}", file=sys.stderr)
+        return 2
+    try:
+        mix, focus = _mix_args(args) or ([], None)
+        kw = dict(formats=formats, chunk=args.chunk, budget=args.budget,
+                  max_model_len=args.max_model_len, calibration=args.calibration)  # fmt: skip
+        res = residency.size_mix(
+            mix, args.machine, args.workload,
+            ttft_target_s=args.ttft_target_ms / 1e3 if args.ttft_target_ms else None,
+            tpot_target_s=args.tpot_target_ms / 1e3 if args.tpot_target_ms else None,
+            sizer_kwargs=kw, reconfig_s=_reconfig_s(args), focus=focus,
+        )  # fmt: skip
+    except (ValueError, bench.BenchError, OSError) as e:
+        print(f"lamport pd: {e}", file=sys.stderr)
+        return 2
+    print(residency.report(res))
+    if args.output:
+        _write_json(args.output, res.to_json())
+        print(f"wrote {args.output}")
+    return 0
+
+
+def _pd(args: argparse.Namespace) -> int:
+    formats = _pd_formats(args)
+    if args.mix:
+        return _pd_shared(args, formats)
     if args.decode_machine:
         return _pd_hetero(args, formats)
-    for flag in ("decode_calibration", "link_bytes_per_s"):
+    for flag in ("decode_calibration", "link_bytes_per_s", "target_rps", "decode_prices",
+                 "decode_weights", "decode_kv", "decode_experts", "link_overhead_us",
+                 "kv_relayout", "kv_layerwise", "decode_engine"):  # fmt: skip
         if getattr(args, flag):
             print(f"lamport pd: --{flag.replace('_', '-')} needs --decode-machine",
                   file=sys.stderr)  # fmt: skip
@@ -1299,7 +1570,10 @@ def _pd(args: argparse.Namespace) -> int:
             max_model_len=args.max_model_len, engines=args.engine or (),
             simulate_requests=args.simulate, calibration=args.calibration,
         )  # fmt: skip
+        if args.tail and args.deployment:
+            raise ValueError("--deployment records the mean-target layout; drop --tail")
         result = _pd_tail(args, sizer) if args.tail else _pd_mean(args, sizer)
+        record = _pd_record(sizer, result) if args.deployment else None
     except (ValueError, bench.BenchError, OSError) as e:
         print(f"lamport pd: {e}", file=sys.stderr)
         return 2
@@ -1319,6 +1593,7 @@ def _pd(args: argparse.Namespace) -> int:
             print(f"{engine} router: {cmd}")
     elif args.engine:
         print("lamport pd: pass -o to write the launch files", file=sys.stderr)
+    _write_record(args.deployment, record)
     return 0
 
 
@@ -1386,6 +1661,26 @@ def _add_afd_parser(sub: Any) -> None:
     p.set_defaults(func=_afd)
 
 
+def _add_mix_args(p: argparse.ArgumentParser, *, sizes: bool) -> None:
+    g = p.add_argument_group(
+        "multi-model residency",
+        "several models on one machine whose device keeps only the active model in its hot "
+        "tier (device.multi_model; SN40L). Switching to a model costs its weights over the "
+        "store tier's bandwidth plus reconfig_ns",
+    )
+    g.add_argument("--mix", action="append", metavar="MODEL=SHARE",
+                   help="a model of the mix and its share of requests (repeatable; include "
+                   "--model). " + ("Sizes the mix as a whole: the machine is shared, each "
+                   "model's wait for the server comes out of its TTFT, and the output gives the "
+                   "total rate, each model's tier footprint, and which models do not run at "
+                   "all" if sizes else "Plans each model on the hot tier and reports its "
+                   "footprint, switch-in time and cold-start TTFT (pd --mix sizes the mix)")
+                   )  # fmt: skip
+    g.add_argument("--reconfig-ms", type=float,
+                   help="what-if: reconfiguration time per model switch, when the machine file "
+                   "has none or to test another value (reported as assumed)")  # fmt: skip
+
+
 def _add_pd_parser(sub: Any) -> None:
     p = sub.add_parser(
         "pd", help="size prefill and decode pools: disaggregate or colocate, and how many devices"
@@ -1397,6 +1692,53 @@ def _add_pd_parser(sub: Any) -> None:
         help="machine file for the decode instances, if different: pair the two machines or "
         "run each separately",
     )
+    p.add_argument(
+        "--decode-engine",
+        action="append",
+        choices=["vllm", "sglang"],
+        help="with --decode-machine and --deployment: the engine that runs the decode machine "
+        "(repeatable); without it the decode role is plan-only. --engine is the prefill "
+        "machine's",
+    )
+    p.add_argument(
+        "--deployment",
+        metavar="FILE",
+        help="write the recommended layout as a deployment-v1 record (each role's machine, "
+        "plan and instances, and the link between them)",
+    )
+    p.add_argument(
+        "--target-rps",
+        help="with --decode-machine: target request rates, comma-separated; sizes the cheapest "
+        "count of each machine for each (needs --prices and --decode-prices)",
+    )
+    p.add_argument(
+        "--prices", help="with --target-rps: prices-v1 or silicon-v1 file, prefill machine"
+    )
+    p.add_argument("--decode-prices", help="with --target-rps: price file for --decode-machine")
+    p.add_argument(
+        "--link-overhead-us",
+        type=float,
+        default=0.0,
+        help="with --decode-machine: the KV connector's fixed cost per request, measured "
+        "(default 0, not modelled)",
+    )
+    p.add_argument(
+        "--kv-relayout",
+        action="store_true",
+        help="with --decode-machine: the decode side re-blocks the KV (page size or head layout "
+        "differ): one more read and write of it on arrival",
+    )
+    p.add_argument(
+        "--kv-layerwise",
+        action="store_true",
+        help="with --decode-machine: the KV streams layer by layer during prefill (LMCache, "
+        "Mooncake), so most of it is hidden; vLLM's NIXL connector sends after prefill",
+    )
+    p.add_argument("--decode-weights", help="with --decode-machine: its weight format")
+    p.add_argument(
+        "--decode-kv", help="with --decode-machine: its KV format (converted on arrival)"
+    )
+    p.add_argument("--decode-experts", help="with --decode-machine: its routed-expert format")
     p.add_argument(
         "--decode-calibration",
         help="calibration for --decode-machine (a file, or 'public[:engine]')",
@@ -1440,6 +1782,7 @@ def _add_pd_parser(sub: Any) -> None:
         help="colocated token budget per step (vLLM max-num-batched-tokens)",
     )
     p.add_argument("--max-model-len", type=int, help="drop requests longer than this")
+    _add_mix_args(p, sizes=True)
     p.add_argument(
         "--simulate",
         type=int,
@@ -1693,6 +2036,7 @@ def _add_plan_parser(sub: Any) -> None:
         help="search every division of layers among pipeline stages, exactly and jointly with "
         "placement (seconds on dense models, minutes on large MoE models)",
     )
+    _add_mix_args(p, sizes=False)
     p.set_defaults(func=_plan)
 
 
@@ -1856,6 +2200,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     p = sub.add_parser("check", help="validate machine files")
     p.add_argument("files", nargs="+")
     p.set_defaults(func=_check)
+
+    _add_export_parser(sub)
 
     _add_plan_parser(sub)
     _add_serve_parser(sub)

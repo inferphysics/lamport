@@ -152,7 +152,7 @@ impl Indexer {
 }
 
 /// Feed-forward variant. Gated (SwiGLU-style: gate, up and down matrices) unless `gated` is
-/// false on a dense MLP (Nemotron-H: up and down only).
+/// false (Nemotron-H: up and down only, on the dense MLP and on every MoE expert).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Ffn {
@@ -191,6 +191,10 @@ pub enum Ffn {
         /// Vectors, costed with norms.
         #[serde(default)]
         scaled_router: bool,
+        /// Routed and shared experts are gated (gate, up, down); false = up and down only
+        /// (Nemotron-H relu² experts).
+        #[serde(default = "default_true", skip_serializing_if = "is_true")]
+        gated: bool,
     },
 }
 
@@ -639,19 +643,25 @@ impl Ffn {
                 expert_bias,
                 shared_gate,
                 scaled_router,
+                gated,
                 ..
             } => {
                 let e = u64::from(experts);
                 let i = u64::from(expert_intermediate);
-                let bias = if expert_bias { 2 * i + hidden } else { 0 };
+                let mats = if gated { 3 } else { 2 };
+                let bias = if expert_bias {
+                    (mats - 1) * i + hidden
+                } else {
+                    0
+                };
                 if scaled_router {
                     add(out, TensorClass::Norm, 4 * hidden + e);
                 }
-                add(out, TensorClass::Expert, e * (3 * hidden * i + bias));
+                add(out, TensorClass::Expert, e * (mats * hidden * i + bias));
                 add(
                     out,
                     TensorClass::SharedExpert,
-                    3 * hidden * u64::from(shared_intermediate),
+                    mats * hidden * u64::from(shared_intermediate),
                 );
                 add(
                     out,
@@ -678,10 +688,12 @@ impl Ffn {
                 top_k,
                 shared_intermediate,
                 shared_gate,
+                gated,
                 ..
             } => {
+                let mats = if gated { 3 } else { 2 };
                 u64::from(top_k) * self.params_per_expert(hidden)
-                    + 3 * hidden * u64::from(shared_intermediate)
+                    + mats * hidden * u64::from(shared_intermediate)
                     + hidden * u64::from(experts)
                     + if shared_gate { hidden } else { 0 }
             }
@@ -695,10 +707,17 @@ impl Ffn {
             Ffn::Moe {
                 expert_intermediate,
                 expert_bias,
+                gated,
                 ..
             } => {
                 let i = u64::from(expert_intermediate);
-                3 * hidden * i + if expert_bias { 2 * i + hidden } else { 0 }
+                let mats = if gated { 3 } else { 2 };
+                mats * hidden * i
+                    + if expert_bias {
+                        (mats - 1) * i + hidden
+                    } else {
+                        0
+                    }
             }
         }
     }

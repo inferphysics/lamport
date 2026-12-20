@@ -1,0 +1,2 @@
+index, name, pci.bus_id, memory.total [MiB], pcie.link.gen.current, pcie.link.gen.max, pcie.link.width.current, pcie.link.width.max, driver_version
+0, NVIDIA GeForce RTX 3090, 00000000:05:00.0, 24576 MiB, 1, 4, 16, 16, 620.70.06

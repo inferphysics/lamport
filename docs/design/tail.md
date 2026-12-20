@@ -39,6 +39,16 @@ Traces load from:
 
 Requests with no prompt are dropped. Prompts are capped at `--max-model-len`. Lamport ships no traces; `experiments/fit_workloads.py` names the pinned public sources.
 
+## Mixed machines
+
+With `--decode-machine`, `lamport pd --tail` certifies paired layouts: prefill instances on `--machine`, decode instances on the other machine, the KV crossing the link.
+- **Screen.** Every paired layout (prefill pool size by decode pool size) is ranked by its analytic rate. The best `--candidates` go on.
+- **Simulation.** Each instance runs on its own machine's cost model. Each request waits for its KV hand-off on the link, including any connector overhead, re-blocking and layer-wise overlap ([cost model](cost-model.md)).
+- **Each machine alone.** Each machine is tail-planned on its own, as above, and its best certified rate (colocated or disaggregated) is kept.
+- **Verdict.** Pair the machines when the best certified paired rate beats the sum of the two machines' certified rates by more than the tie band (10%); otherwise run each separately. This compares the same devices, so it needs no prices.
+
+`--tail` doesn't yet combine with `--simulate`, `--deployment` or `--target-rps`, and says so.
+
 ## What the confidence covers
 
 It covers **sampling noise in the simulated P99s**, under Lamport's cost model and simulator. It does not cover:

@@ -122,5 +122,14 @@
   "source": {
     "ref": "NVIDIA A100 datasheet (nvidia-a100-datasheet-us-nvidia-1758950-r4-web) p.1",
     "confidence": "vendor_doc"
+  },
+  "power": {
+    "device_idle_w": 60.0,
+    "device_max_w": 400,
+    "host_w": 3300,
+    "source": {
+      "ref": "NVIDIA DGX A100 datasheet: 6.5 kW system max; A100 SXM4 400 W (A100 datasheet); host_w = 6.5 kW - 8 x 400 W; device idle not published; assumed 15% of device_max_w",
+      "confidence": "assumed"
+    }
   }
 }

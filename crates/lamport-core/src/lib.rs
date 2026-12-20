@@ -8,6 +8,7 @@
 pub mod analysis;
 pub mod calibrate;
 pub mod cost;
+pub mod deployment;
 pub mod engine;
 pub mod machine;
 pub mod model;

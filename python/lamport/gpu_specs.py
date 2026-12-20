@@ -62,6 +62,10 @@ A100_DS = "NVIDIA A100 datasheet (nvidia-a100-datasheet-us-nvidia-1758950-r4-web
 L40S_PAGE = "NVIDIA L40S product page (dense column)"
 ADA_WP = "NVIDIA Ada GPU architecture whitepaper v2.1, appendices (FP32-accumulate rates)"
 BW_WP = "NVIDIA RTX Blackwell GPU architecture whitepaper, Table 3 (FP32-accumulate rates)"
+PRO_BW_WP = (
+    "NVIDIA RTX PRO Blackwell GPU architecture whitepaper v1.1, Appendix A Table 4 "
+    "(dense column of the dense/sparse pairs; FP32-accumulate rates)"
+)
 A10_PAGE = "NVIDIA A10 product page (dense|sparse pairs)"
 MI300X_DS = "AMD Instinct MI300X data sheet, AI peak theoretical performance (dense row)"
 MI325X_DS = "AMD Instinct MI325X data sheet (dense row)"
@@ -138,6 +142,10 @@ SPECS: dict[str, GpuSpec] = {
         1792 * G, "gddr",
         {"bf16": 209.5 * T, "fp16": 209.5 * T, "fp8": 419 * T, "fp4": 1676 * T}, _HOPPER_KV,
         None, BW_WP),
+    "NVIDIA RTX PRO 6000 Blackwell Workstation Edition": GpuSpec(
+        1792 * G, "gddr",
+        {"bf16": 503.8 * T, "fp16": 503.8 * T, "fp8": 1007.6 * T, "fp4": 2015.2 * T},
+        _HOPPER_KV, None, PRO_BW_WP),
     "AMD Instinct MI300X": GpuSpec(
         5.3 * T, "hbm", {"bf16": 1307.4 * T, "fp16": 1307.4 * T, "fp8": 2614.9 * T}, _CDNA3_KV,
         448 * G, MI300X_DS, _IF128, 64 * G),

@@ -127,5 +127,5 @@ def test_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
                  "--engine", "vllm"]) == 2  # fmt: skip
     assert "--engine" in capsys.readouterr().err
     assert main([*base, "--decode-machine", str(SN40L8), "--link-bytes-per-s", "50GB/s",
-                 "--tail"]) == 2  # fmt: skip
+                 "--tail", "--simulate", "200"]) == 2  # fmt: skip
     assert "--tail" in capsys.readouterr().err

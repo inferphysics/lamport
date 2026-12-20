@@ -3,29 +3,29 @@
 {
   "schema": "calib-v1",
   "machine": "b200x8-nvlink",
-  "data_sha256": "0e7da24c06ab41300d126606b2aaafec4c2caf788ef83ed0558ca96bbc43df7f",
-  "environment": "public calibration: sglang (0.5.6, 0.5.6.post1, lmsysorg/sglang:v0.5.12-cu130, lmsysorg/sglang:v0.5.9-cu130); 69 points from 6 sources",
+  "data_sha256": "2cea6105ca2540f0e0b516121f87d3c367b6ba45bf6965940cc57e9d7c59c090",
+  "environment": "public calibration: sglang (0.5.6, 0.5.6.post1, lmsysorg/sglang:v0.5.12-cu130, lmsysorg/sglang:v0.5.9-cu130); 70 points from 6 sources",
   "tier_read_bytes_per_s": {
     "hbm": {
-      "value": 4167694111514.1084,
-      "lo": 2785357059638.2803,
-      "hi": 6236067346211.291,
-      "n": 40
+      "value": 3000772124051.2344,
+      "lo": 2038282867694.7073,
+      "hi": 4417754514449.298,
+      "n": 41
     }
   },
   "efficiency": {
     "prefill": {
-      "value": 0.12282736151313522,
-      "lo": 0.0818630211202409,
-      "hi": 0.18429030018473402,
+      "value": 0.11764718088942742,
+      "lo": 0.0810332350336905,
+      "hi": 0.17080472185857026,
       "n": 29
     }
   },
   "c0_s": {
-    "value": 0.0053858914433898885,
-    "lo": 0.003458043260572007,
-    "hi": 0.008388508891928128,
-    "n": 40
+    "value": 0.004884019213261501,
+    "lo": 0.0029491166087907256,
+    "hi": 0.008088403016823604,
+    "n": 41
   },
   "c1_s": {
     "value": 5e-06,
@@ -35,10 +35,10 @@
   },
   "alpha_s": {
     "nvlink": {
-      "value": 3.85969175918292e-06,
-      "lo": 2.3186635609603338e-07,
-      "hi": 6.424916804115589e-05,
-      "n": 40
+      "value": 3.852976550639982e-06,
+      "lo": 2.3294563252511084e-07,
+      "hi": 6.372915490562495e-05,
+      "n": 41
     }
   },
   "beta_bytes_per_s": {}

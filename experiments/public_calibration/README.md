@@ -16,7 +16,7 @@ request lengths and serving overhead. The existing shipped calibration stays fix
 so only the **additional** fit is held out. Each fold discards its temporary fits.
 This command never writes the high-load replay or calls its scorer.
 
-On the 2026-12-17 snapshot (file SHA-256 `1f3d4d43879534380871865a126bd4a5796326b1efc58608d743bbbfcab3a2ed`),
+On the 2026-12-17 snapshot (file SHA-256 `5558c8a165f71cc6652a86bd6cbdbe5a359244f417bca10690eb597ce473bb8c`),
 four of twelve sweeps had a usable fit from another sweep. Values are the median of
 absolute relative errors over the **profiled rows** of each held-out run.
 
@@ -113,3 +113,49 @@ The two FP4 sweeps used different attention and cache formats and are excluded.
 The [workflow ratio](https://github.com/SemiAnalysisAI/InferenceX/blob/8616af618d179d72117eb97dc5b97e154c02b2a1/.github/workflows/benchmark-tmpl.yml#L95)
 and [length sampler](https://github.com/SemiAnalysisAI/InferenceX/blob/8616af618d179d72117eb97dc5b97e154c02b2a1/utils/bench_serving/benchmark_serving.py#L228-L235)
 give a nominal mean of 0.9 times each length. The exact per-request draws are unknown.
+
+## MI325X SGLang
+
+Regenerate the 2026-12-17 file even if you have the earlier 3,462-point download.
+The file now has 3,552 points. The vLLM rows used by the transfer check above are unchanged.
+
+```sh
+python experiments/public_calibration/fetch_inferencemax.py
+lamport calibrate public calibrations/public/corpus/inferencemax.yaml \
+  --machine mi325x8-xgmi --engine sglang --held-out -o mi325x-check.yaml
+```
+
+The CLI fits 45 TPOT points from eight sources with no infeasible rows. Its
+decode-only `data_sha256` is `f7a697e9a71fb2fa7c762e3aaf9f3c243ac5939f9b8fd0b0f51f1ec1b4687d97`.
+
+For the model folds and the TTFT fit, run `python experiments/public_calibration/evaluate.py`
+from the repository root. This refits every machine and writes
+`results/public_calibration/summary_sglang.json`. On MI325X the prefill fit passes both
+holdouts and the TPOT guard, so the [shipped file](../../calibrations/public/mi325x8-xgmi.sglang.calib.yaml)
+also includes 27 TTFT points. Its `data_sha256` covers all 72 fitted points.
+
+Each row below represents one third-party sweep at TP8 with PP, EP and DP of one.
+Each contributes five TPOT measurements at concurrency 4, 8, 16, 32 and 64.
+The launch links show concurrency 4. To audit each of the other points, follow the
+reproduce URL in its notes and inspect `logs.engine.engine_args.args`. The two BF16
+sweeps on May 17 share a source and stay in the same fold. Both Qwen precisions
+also stay together when withholding a whole model.
+
+| 2026 | Checkpoint | Nominal ISL/OSL | Example launch | Recipe at producing commit |
+|---|---|---|---|---|
+| 02-27 | R1 FP8 | 1k/8k | [95533](https://inferencex.semianalysis.com/api/v1/reproduce?id=95533) | [f267602](https://github.com/SemiAnalysisAI/InferenceX/blob/f267602ff7825dc02eaf81f512f50f380d6d39f9/benchmarks/single_node/dsr1_fp8_mi325x.sh) |
+| 03-02 | Qwen BF16 | 1k/8k | [95444](https://inferencex.semianalysis.com/api/v1/reproduce?id=95444) | [8128e9c](https://github.com/SemiAnalysisAI/InferenceX/blob/8128e9c1fc01944cc1b4c1f0aecf7e18582497b1/benchmarks/single_node/qwen3.5_bf16_mi325x.sh) |
+| 03-02 | Qwen FP8 | 1k/8k | [95666](https://inferencex.semianalysis.com/api/v1/reproduce?id=95666) | [f065bcf](https://github.com/SemiAnalysisAI/InferenceX/blob/f065bcf00e594e60f6b3d0f4dcd0ecaf0de8a0fc/benchmarks/single_node/qwen3.5_fp8_mi325x.sh) |
+| 05-17 | Qwen FP8 | 1k/1k | [409877](https://inferencex.semianalysis.com/api/v1/reproduce?id=409877) | [f0dfaca](https://github.com/SemiAnalysisAI/InferenceX/blob/f0dfacacc49e1988822508800ac17d97e5cdb31a/benchmarks/single_node/qwen3.5_fp8_mi325x.sh) |
+| 05-17 | Qwen BF16 | 1k/1k | [409964](https://inferencex.semianalysis.com/api/v1/reproduce?id=409964) | [0015b0a](https://github.com/SemiAnalysisAI/InferenceX/blob/0015b0a14fa5a1c4194d3860df656a89d651379a/benchmarks/single_node/qwen3.5_bf16_mi325x.sh) |
+| 05-17 | Qwen BF16 | 8k/1k | [409972](https://inferencex.semianalysis.com/api/v1/reproduce?id=409972) | [0015b0a](https://github.com/SemiAnalysisAI/InferenceX/blob/0015b0a14fa5a1c4194d3860df656a89d651379a/benchmarks/single_node/qwen3.5_bf16_mi325x.sh) |
+| 05-18 | R1 FP8 | 1k/1k | [410365](https://inferencex.semianalysis.com/api/v1/reproduce?id=410365) | [72d2bce](https://github.com/SemiAnalysisAI/InferenceX/blob/72d2bce57bb73fea4aade632608a81f2be1a4b1b/benchmarks/single_node/dsr1_fp8_mi325x.sh) |
+| 10-22 | Qwen FP8 | 8k/1k | [446001](https://inferencex.semianalysis.com/api/v1/reproduce?id=446001) | [f1d43ab](https://github.com/SemiAnalysisAI/InferenceX/blob/f1d43ab07566992eb0de893b3e398196f840c9a0/inferencex-e2e/benchmarks/single_node/srt-slurm-recipes/qwen3.5/sglang/mi325x-fp8/8k1k.yaml) |
+| 11-05 | R1 FP8 | 8k/1k | [447209](https://inferencex.semianalysis.com/api/v1/reproduce?id=447209) | [284c92e](https://github.com/SemiAnalysisAI/InferenceX/blob/284c92ed117f50e810bcc7ebbb598c65971ea6c7/inferencex-e2e/benchmarks/single_node/srt-slurm-recipes/dsr1/sglang/mi325x-fp8/8k1k.yaml) |
+
+DeepSeek-R1-0528 sets `kv_cache_dtype=fp8_e4m3` in all three sweeps. The previous
+selection treated that cache as BF16. Qwen3.5-397B-A17B leaves the cache on `auto`
+in both weight formats. We model this as BF16 using the same dtype assumption
+and length convention documented for [MI355X](#mi355x-sglang). The nominal lengths
+do not recover individual request draws. These two models offer limited evidence
+about transfer to other architectures, especially for TTFT.

@@ -3,28 +3,21 @@
 {
   "schema": "calib-v1",
   "machine": "mi300x8-xgmi",
-  "data_sha256": "d4a5c630f36c966fd5e544bf042375843348d3128428d2f205e097d032da92a8",
-  "environment": "public calibration: sglang (0.5.7, 0.5.9, gemma4 branch, lmsysorg/sglang:v0.5.12-rocm700-mi30x, lmsysorg/sglang:v0.5.22-rocm720-mi30x@sha256:58b6bc333f527c88fe5ff1b4bd8d17e82214eabcb3044549117159878967c930, lmsysorg/sglang:v0.5.9-rocm700-mi30x); 55 points from 6 sources",
+  "data_sha256": "7e740194cff04352af2d101adb3b6b553eb2fdfcab53ff29e35e6ef4e7b83a9a",
+  "environment": "public calibration: sglang (0.5.7, 0.5.9, gemma4 branch, lmsysorg/sglang:v0.5.12-rocm700-mi30x, lmsysorg/sglang:v0.5.22-rocm720-mi30x@sha256:58b6bc333f527c88fe5ff1b4bd8d17e82214eabcb3044549117159878967c930, lmsysorg/sglang:v0.5.9-rocm700-mi30x); 34 points from 6 sources",
   "tier_read_bytes_per_s": {
     "hbm": {
-      "value": 2062525923337.5154,
-      "lo": 1433644245571.7913,
-      "hi": 2967272527741.0854,
+      "value": 1563193053303.2927,
+      "lo": 1079556781736.7462,
+      "hi": 2263496059896.5,
       "n": 34
     }
   },
-  "efficiency": {
-    "prefill": {
-      "value": 0.0919252987871574,
-      "lo": 0.045602086457308316,
-      "hi": 0.18530425280034307,
-      "n": 21
-    }
-  },
+  "efficiency": {},
   "c0_s": {
-    "value": 0.008823241200467924,
-    "lo": 0.002731165397212242,
-    "hi": 0.02850416359298392,
+    "value": 0.008165548139241644,
+    "lo": 0.0022669139290573495,
+    "hi": 0.029412751653080455,
     "n": 34
   },
   "c1_s": {
@@ -35,9 +28,9 @@
   },
   "alpha_s": {
     "xgmi": {
-      "value": 2.9910520306657754e-06,
-      "lo": 1.781527512961102e-07,
-      "hi": 5.021753627189251e-05,
+      "value": 3.0741578588640434e-06,
+      "lo": 1.7934047567836245e-07,
+      "hi": 5.2695558576327366e-05,
       "n": 34
     }
   },

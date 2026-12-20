@@ -49,6 +49,20 @@ fn load_calibration(path: &str) -> PyResult<(String, String)> {
     Ok((json(&c)?, hex_sha256(&bytes)))
 }
 
+/// Validate a `deployment-v1` record (JSON text) and that roles sharing a machine fit it;
+/// `device_counts_json` maps machine SHA-256 to `device_count`. Returns the record,
+/// normalised.
+#[pyfunction]
+fn validate_deployment(text: &str, device_counts_json: &str) -> PyResult<String> {
+    let d = lamport_core::deployment::Deployment::parse(text)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let counts: std::collections::BTreeMap<String, u32> = serde_json::from_str(device_counts_json)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    d.check_devices(&counts)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    json(&d)
+}
+
 /// Load and validate a `prices-v1` file. Returns `(prices_json, sha256)`.
 #[pyfunction]
 fn load_prices(path: &str) -> PyResult<(String, String)> {
@@ -743,6 +757,7 @@ fn core_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(check_machine, m)?)?;
     m.add_function(wrap_pyfunction!(load_workload, m)?)?;
     m.add_function(wrap_pyfunction!(load_prices, m)?)?;
+    m.add_function(wrap_pyfunction!(validate_deployment, m)?)?;
     m.add_function(wrap_pyfunction!(load_calibration, m)?)?;
     m.add_function(wrap_pyfunction!(machine_schema, m)?)?;
     m.add_function(wrap_pyfunction!(parse_quantity, m)?)?;

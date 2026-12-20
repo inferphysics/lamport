@@ -1,0 +1,245 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Lamport engine plan comparison",
+  "description": "Per-engine plans and a calibrated cross-engine TPOT comparison.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "plan-comparison-v1",
+      "type": "string"
+    },
+    "comparison": {
+      "$ref": "#/$defs/Comparison"
+    },
+    "engines": {
+      "items": {
+        "$ref": "#/$defs/EnginePlan"
+      },
+      "minItems": 2,
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema",
+    "comparison",
+    "engines"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "Comparison": {
+      "type": "object",
+      "properties": {
+        "basis": {
+          "const": "predicted_tpot",
+          "type": "string"
+        },
+        "tie_band": {
+          "type": "number",
+          "minimum": 0
+        },
+        "status": {
+          "enum": [
+            "winner",
+            "tie",
+            "insufficient_calibrated_engines"
+          ],
+          "type": "string"
+        },
+        "winner": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tied_engines": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "analysis": {
+          "items": {
+            "$ref": "#/$defs/AnalysisTerm"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "basis",
+        "tie_band",
+        "status",
+        "winner",
+        "tied_engines",
+        "analysis"
+      ],
+      "additionalProperties": false
+    },
+    "AnalysisTerm": {
+      "type": "object",
+      "properties": {
+        "term": {
+          "enum": [
+            "sharding_group",
+            "per_step_overhead",
+            "bandwidth_fit"
+          ],
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "term",
+        "detail"
+      ],
+      "additionalProperties": false
+    },
+    "EnginePlan": {
+      "type": "object",
+      "properties": {
+        "engine": {
+          "enum": [
+            "vllm",
+            "sglang"
+          ],
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "planned",
+            "no_calibration",
+            "no_feasible_plan"
+          ],
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "plan": {
+          "anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "launch": {
+          "anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "search": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "candidates": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "placed": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "pruned": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "candidates",
+                "placed",
+                "pruned"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "export": {
+          "anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ties": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "band": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "plans": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              },
+              "required": [
+                "band",
+                "plans"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "load": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "engine_groups": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "engine",
+        "status",
+        "reason",
+        "plan",
+        "launch",
+        "search",
+        "ties",
+        "export",
+        "load",
+        "engine_groups"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

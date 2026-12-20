@@ -51,26 +51,70 @@ def test_plan_returns_none_when_nothing_fits() -> None:
     assert r is None
 
 
-def test_plan_with_engine_launch(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_plan_with_engine_comparison_skips_uncalibrated_engine(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     out = tmp_path / "plan.json"
     code = main([
         "plan", "--model", str(ROOT / "models" / "qwen3-30b-a3b"),
         "--machine", str(ROOT / "machines" / "h100x8-nvlink.yaml"),
         "--concurrency", "64", "--context", "4096", "--engine", "vllm", "--engine", "sglang",
-        "--max-model-len", "32768", "-o", str(out),
+        "--max-model-len", "32768", "--calibration", "public", "-o", str(out),
     ])  # fmt: skip
     assert code == 0
-    ir = json.loads(out.read_text())
-    devices = ir["split"]["tp"] * ir["split"]["dp"] * ir["split"]["pp"]
-    for engine in ["vllm", "sglang"]:
+    comparison = json.loads(out.read_text())
+    jsonschema.validate(comparison, _schema("plan-comparison-v1.json"))
+    assert comparison["comparison"]["status"] == "insufficient_calibrated_engines"
+    vllm, sglang = comparison["engines"]
+    assert vllm["engine"] == "vllm" and vllm["status"] == "planned"
+    assert sglang["engine"] == "sglang" and sglang["status"] == "no_calibration"
+    launch = json.loads((tmp_path / "plan.vllm.json").read_text())
+    jsonschema.validate(launch, _schema("engine-launch-v1.json"))
+    assert launch["engine"] == "vllm"
+    assert launch["realisable"]
+    split = vllm["plan"]["split"]
+    devices = split["tp"] * split["dp"] * split["pp"]
+    assert launch["replicas"] * launch["devices_per_replica"] == devices
+    assert launch["provenance"] == vllm["plan"]["provenance"]
+    printed = capsys.readouterr().out
+    assert "vllm" in printed
+    assert "No public calibration for h100x8-nvlink on sglang" in printed
+    assert "no cross-engine pick" in printed
+
+
+def test_plan_compares_two_calibrated_engines(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "plan.json"
+    code = main([
+        "plan", "--model", str(ROOT / "models" / "llama-3.1-8b"),
+        "--machine", str(ROOT / "machines" / "h200x8-nvlink.yaml"),
+        "--concurrency", "16", "--context", "4096", "--engine", "vllm", "--engine", "sglang",
+        "--calibration", "public", "-o", str(out),
+    ])  # fmt: skip
+    assert code == 0
+    comparison = json.loads(out.read_text())
+    jsonschema.validate(comparison, _schema("plan-comparison-v1.json"))
+    assert [entry["status"] for entry in comparison["engines"]] == ["planned", "planned"]
+    assert all(entry["engine_groups"] for entry in comparison["engines"])
+    for entry in comparison["engines"]:
+        jsonschema.validate(entry["plan"], _schema("plan-v1.json"))
+        jsonschema.validate(entry["launch"], _schema("engine-launch-v1.json"))
+    assert comparison["comparison"]["status"] in {"winner", "tie"}
+    assert comparison["comparison"]["tie_band"] == pytest.approx(0.10)
+    if comparison["comparison"]["status"] == "winner":
+        assert len(comparison["comparison"]["analysis"]) == 3
+        assert {item["term"] for item in comparison["comparison"]["analysis"]} == {
+            "sharding_group", "per_step_overhead", "bandwidth_fit"
+        }
+    for engine in ("vllm", "sglang"):
         launch = json.loads((tmp_path / f"plan.{engine}.json").read_text())
         jsonschema.validate(launch, _schema("engine-launch-v1.json"))
         assert launch["engine"] == engine
-        assert launch["realisable"]
-        assert launch["replicas"] * launch["devices_per_replica"] == devices
-        assert launch["provenance"] == ir["provenance"]
-    printed = capsys.readouterr().out
-    assert "vllm serve" in printed and "sglang.launch_server" in printed
+        assert launch["provenance"] == next(
+            e["plan"]["provenance"] for e in comparison["engines"] if e["engine"] == engine
+        )
+    assert "overall" in capsys.readouterr().out
 
 
 def test_engine_mode_is_the_default_with_an_engine() -> None:

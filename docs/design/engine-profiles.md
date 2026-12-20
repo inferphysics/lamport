@@ -122,7 +122,7 @@ pub struct Descriptor {
   - `whole-units`.
 - **Defaults:**
   - `--engine X` selects the newest supported profile for X.
-  - Several `--engine` flags mean the split must be legal on all of them, as #167 already does.
+  - In `lamport plan`, repeated `--engine` flags are alternatives: each engine gets its own legal split search and calibrated plan. The planner's core still supports a joint target set when a shared split is required.
   - A HAL machine selects its HAL profile.
 - **Platform.** Machine files carry no vendor or platform field: H100, MI300X and Gaudi files differ only in their text. So:
   - `--engine vllm` on a machine without a recorded platform assumes `:cuda` and says so;

@@ -309,6 +309,26 @@ At a 10 ms target (173 decisions) the calibrated pick is the best measured choic
 
 What this shows is a choice among configurations someone actually ran, on GPUs, for decode at fixed concurrency. It doesn't show a measured speedup of a Lamport plan over an engine's default. That is what `lamport bench ab` measures on your hardware.
 
+### Comparing engines
+
+`lamport plan --engine vllm --engine sglang --calibration public` searches each requested
+engine's legal splits independently, using that machine's calibration for each engine. A missing
+calibration is reported and excluded. The overall pick uses predicted TPOT; engines within the
+10% tie band remain a tie. The output's A8 comparison explains differences in the selected
+sharding groups, per-step host overhead and critical-stage memory-bound time. These are
+side-by-side model terms, not a causal counterfactual.
+
+Cross-engine accuracy needs paired measurements: the same machine, model, formats, prompt/output
+lengths and concurrency measured on each engine. The 2026-12-17 InferenceMAX snapshot has one
+same-model/same-machine vLLM–SGLang overlap (gpt-oss-120b on B200), but the SGLang points use
+different workloads from the vLLM points. It therefore supplies zero exactly matched groups and
+cannot support a hit-rate claim. `python experiments/public_calibration/engine_ranking.py` evaluates
+held-out predictions on exact workload matches, publishes the hit rate and every miss, and reports
+an empty sample as unavailable rather than treating it as success. Its score is among measured TP
+configurations, not unmeasured plans. Each calibration's `environment` records the engine versions
+in its measurements; these may differ from the pinned legality profiles (vLLM 0.34.0 and SGLang
+1.0.0), so comparisons inherit that version-transfer assumption.
+
 ## Importing furiosa-perf results
 
 [furiosa-perf](https://github.com/furiosa-ai/furiosa-perf) is FuriosaAI's serving benchmark for RNGD (and vLLM on GPUs). Every point it measures is a self-describing `record.json`. It holds the model, the device count, the TP/PP/DP layout in cards, the backend version, the fixed input and output lengths, the concurrency, and the client's TPOT and TTFT statistics. `lamport calibrate import` turns such results into a corpus:

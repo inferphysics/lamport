@@ -58,6 +58,8 @@ def _check(args: argparse.Namespace) -> int:
 
 def _plan(args: argparse.Namespace) -> int:
     try:
+        if len(set(args.engine or [])) > 1:
+            return _plan_engine_comparison(args)
         return _plan_checked(args)
     except ValueError as e:
         print(f"lamport plan: {e}", file=sys.stderr)
@@ -179,6 +181,298 @@ def _plan_mix(args: argparse.Namespace) -> None:
     print(f"wrote {path}")
 
 
+def _plan_options(args: argparse.Namespace, *, calibration: str | None = None,
+                  engines: Sequence[str] | None = None,
+                  include_engine_groups: bool = False,
+                  spec: speculative.Speculative | None = None) -> dict[str, Any]:
+    return {
+        "concurrency": args.concurrency,
+        "context": args.context,
+        "workload": args.workload,
+        "devices": args.devices,
+        "weight_format": args.weights,
+        "expert_format": args.experts,
+        "state_format": args.state,
+        "lora": _lora(args),
+        "kv_format": args.kv,
+        "compute_format": args.compute,
+        "groups": [int(g) for g in args.groups.split(",")],
+        "mode": args.mode or ("engine" if (engines or args.engine) else "hal"),
+        "tpot_target_s": args.tpot_target_ms / 1e3 if args.tpot_target_ms else None,
+        "export": args.export is not None,
+        "calibration": args.calibration if calibration is None else calibration,
+        "engines": list(dict.fromkeys(args.engine or [])) if engines is None else list(engines),
+        "max_model_len": args.max_model_len,
+        "usd_per_device_hour": args.usd_per_device_hour,
+        "redundant_per_rank": [int(r) for r in args.redundant_experts_per_rank.split(",")],
+        "uneven_stages": not args.even_stages,
+        "simulate_requests": args.sim_requests,
+        "kv_probability": args.kv_probability,
+        "exact_stages": args.exact_stages,
+        "knobs": args.knob or (),
+        "include_engine_groups": include_engine_groups,
+        "speculative": spec,
+    }
+
+
+def _engine_calibrations(args: argparse.Namespace) -> dict[str, str]:
+    engines = list(dict.fromkeys(args.engine or []))
+    mappings: dict[str, str] = {}
+    for spec in args.engine_calibration or []:
+        engine, sep, path = spec.partition("=")
+        if not sep or engine not in engines or not path:
+            raise ValueError(
+                f"--engine-calibration must be ENGINE=FILE for a requested engine: {spec!r}"
+            )
+        if engine in mappings:
+            raise ValueError(f"give --engine-calibration {engine}=FILE only once")
+        mappings[engine] = path
+
+    if args.calibration and args.engine_calibration:
+        raise ValueError("use --calibration or --engine-calibration, not both")
+    if args.calibration:
+        if args.calibration != "public":
+            raise ValueError(
+                "multi-engine plans need per-engine calibrations; use --calibration public "
+                "or --engine-calibration ENGINE=FILE"
+            )
+        name = machine.load(args.machine).data["name"]
+        for engine in engines:
+            try:
+                resolved = public.resolve("public", name, engine)
+            except ValueError:
+                continue
+            mappings[engine] = str(resolved.path)
+            print(resolved.describe())
+    return mappings
+
+
+def _engine_comparison_analysis(
+    winner: Mapping[str, Any], other: Mapping[str, Any], winner_engine: str, other_engine: str
+) -> list[dict[str, Any]]:
+    winner_ir, other_ir = winner["plan"], other["plan"]
+    winner_split, other_split = winner_ir["split"], other_ir["split"]
+    winner_breakdown = winner_ir["analysis"]["breakdown"]
+    other_breakdown = other_ir["analysis"]["breakdown"]
+    return [
+        {
+            "term": "sharding_group",
+            "detail": (
+                f"{winner_engine} selects tp={winner_split['tp']}, dp={winner_split['dp']}, "
+                f"pp={winner_split['pp']}, ep={winner_split['expert_parallel']} with profile "
+                f"groups {winner['engine_groups']}; {other_engine} selects "
+                f"tp={other_split['tp']}, dp={other_split['dp']}, "
+                f"pp={other_split['pp']}, ep={other_split['expert_parallel']} with profile "
+                f"groups {other['engine_groups']}."
+            ),
+        },
+        {
+            "term": "per_step_overhead",
+            "detail": (
+                f"critical-stage host overhead is {winner_breakdown['host_s'] * 1e3:.3f} ms "
+                f"for {winner_engine} vs {other_breakdown['host_s'] * 1e3:.3f} ms for "
+                f"{other_engine}; layer overhead is "
+                f"{winner_breakdown['overhead_s'] * 1e3:.3f} ms vs "
+                f"{other_breakdown['overhead_s'] * 1e3:.3f} ms."
+            ),
+        },
+        {
+            "term": "bandwidth_fit",
+            "detail": (
+                f"critical-stage memory-bound time is "
+                f"{winner_breakdown['memory_bound_s'] * 1e3:.3f} ms for {winner_engine} vs "
+                f"{other_breakdown['memory_bound_s'] * 1e3:.3f} ms for {other_engine}."
+            ),
+        },
+    ]
+
+
+def _unplanned_engine(engine: str, status: str, reason: str) -> dict[str, Any]:
+    return {
+        "engine": engine,
+        "status": status,
+        "reason": reason,
+        "plan": None,
+        "launch": None,
+        "search": None,
+        "ties": None,
+        "export": None,
+        "load": None,
+        "engine_groups": None,
+    }
+
+
+def _engine_plan_entry(
+    args: argparse.Namespace, engine: str, calibration: str | None, machine_name: str,
+    spec: speculative.Speculative | None,
+) -> dict[str, Any]:
+    if calibration is None:
+        detail = (
+            f"No public calibration for {machine_name} on {engine}."
+            if args.calibration == "public"
+            else f"No calibration was supplied for {engine}."
+        )
+        return _unplanned_engine(
+            engine, "no_calibration", detail + " This engine is excluded from comparison."
+        )
+    result = planner.plan(
+        args.model,
+        args.machine,
+        **_plan_options(args, calibration=calibration, engines=[engine],
+                        include_engine_groups=True, spec=spec),
+    )  # fmt: skip
+    if result is None:
+        return _unplanned_engine(
+            engine, "no_feasible_plan", "No feasible plan for this engine and calibrated machine."
+        )
+    return {
+        "engine": engine,
+        "status": "planned",
+        "reason": None,
+        "plan": result["ir"],
+        "launch": result["launch"][engine],
+        "search": result["search"],
+        "ties": result["ties"],
+        "export": result["export"],
+        "load": result.get("load"),
+        "engine_groups": dict(result["engine_groups"]),
+    }
+
+
+def _compare_engine_entries(
+    entries: list[dict[str, Any]],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    planned = [entry for entry in entries if entry["status"] == "planned"]
+    planned.sort(key=lambda entry: entry["plan"]["prediction"]["tpot_s"])
+    tie_band = float(planned[0]["ties"]["band"]) if planned else 0.10
+    comparison: dict[str, Any] = {
+        "basis": "predicted_tpot",
+        "tie_band": tie_band,
+        "status": "insufficient_calibrated_engines",
+        "winner": None,
+        "tied_engines": [],
+        "analysis": [],
+    }
+    if len(planned) < 2:
+        return comparison, planned
+    best_tpot = planned[0]["plan"]["prediction"]["tpot_s"]
+    tied = [
+        entry for entry in planned
+        if entry["plan"]["prediction"]["tpot_s"] <= best_tpot * (1.0 + tie_band)
+    ]
+    if len(tied) > 1:
+        comparison.update(status="tie", tied_engines=[entry["engine"] for entry in tied])
+    else:
+        comparison.update(
+            status="winner",
+            winner=planned[0]["engine"],
+            analysis=_engine_comparison_analysis(
+                planned[0], planned[1], planned[0]["engine"], planned[1]["engine"]
+            ),
+        )
+    return comparison, planned
+
+
+def _write_engine_outputs(
+    args: argparse.Namespace, planned: Sequence[dict[str, Any]]
+) -> int:
+    for entry in planned:
+        engine, ir, launch = entry["engine"], entry["plan"], entry["launch"]
+        if args.export:
+            path = Path(args.export)
+            export_path = path.with_name(f"{path.stem}.{engine}.export{path.suffix}")
+            _write_json(str(export_path), entry["export"])
+            print(f"wrote {export_path}")
+        out = Path(args.output)
+        launch_path = out.with_name(f"{out.stem}.{engine}.json")
+        _write_json(str(launch_path), launch)
+        status = "realisable" if launch["realisable"] else "NOT realisable"
+        print(
+            f"{engine} ({status}; verified against {launch['verified_against']}), "
+            f"{launch['replicas']} x {launch['devices_per_replica']} devices"
+        )
+        print(f"wrote {launch_path}")
+        framework_args = argparse.Namespace(**vars(args))
+        for field in ("export_shardy", "export_dtensor"):
+            path = getattr(framework_args, field)
+            if path:
+                target = Path(path)
+                setattr(
+                    framework_args,
+                    field,
+                    str(target.with_name(f"{target.stem}.{engine}{target.suffix}")),
+                )
+        code = _export_frameworks(framework_args, ir)
+        if code:
+            return code
+    return 0
+
+
+def _print_engine_comparison(comparison: Mapping[str, Any]) -> None:
+    tie_band = comparison["tie_band"]
+    if comparison["status"] == "winner":
+        print(
+            f"overall pick: {comparison['winner']} "
+            f"(other calibrated engines are outside the {tie_band:.0%} tie band)"
+        )
+        for item in comparison["analysis"]:
+            print(f"  {item['term']}: {item['detail']}")
+    elif comparison["status"] == "tie":
+        print(
+            f"overall: tie between {', '.join(comparison['tied_engines'])} "
+            f"(within the {tie_band:.0%} tie band)"
+        )
+    else:
+        print("overall: no cross-engine pick; fewer than two calibrated feasible plans")
+
+
+def _plan_engine_comparison(args: argparse.Namespace) -> int:
+    if args.mix:
+        raise ValueError("--mix cannot be combined with a multi-engine comparison")
+    if args.mode == "hal":
+        raise ValueError(
+            "multi-engine comparison uses engine mode; omit --mode or pass --mode engine"
+        )
+    if args.calibration and args.calibration.startswith("public:"):
+        raise ValueError(
+            "multi-engine comparison uses --calibration public to resolve each engine's "
+            "calibration; use --engine-calibration for explicit files"
+        )
+    engines = list(dict.fromkeys(args.engine))
+    spec = speculative.from_args(args)
+    _print_speculative(spec, args)
+    calibrations = _engine_calibrations(args)
+    machine_name = machine.load(args.machine).data["name"]
+    entries = [
+        _engine_plan_entry(args, engine, calibrations.get(engine), machine_name, spec)
+        for engine in engines
+    ]
+    for entry in entries:
+        if entry["status"] != "planned":
+            print(f"{entry['engine']}: {entry['reason']}")
+        else:
+            prediction = entry["plan"]["prediction"]
+            print(
+                f"{entry['engine']}: tp={entry['plan']['split']['tp']} "
+                f"dp={entry['plan']['split']['dp']} pp={entry['plan']['split']['pp']} "
+                f"ep={entry['plan']['split']['expert_parallel']} "
+                f"groups={entry['plan']['split']['groups_in_flight']}; "
+                f"{prediction['tpot_s'] * 1e3:.3f} ms/token (calibrated)"
+            )
+    comparison, planned = _compare_engine_entries(entries)
+    _write_json(args.output, {
+        "schema": "plan-comparison-v1",
+        "comparison": comparison,
+        "engines": entries,
+    })
+    code = _write_engine_outputs(args, planned)
+    if code:
+        return code
+    _print_engine_comparison(comparison)
+    print(f"wrote {args.output}")
+    return 0
+
+
 def _print_speculative(spec: speculative.Speculative | None, args: argparse.Namespace) -> None:
     if spec is not None:
         print(spec.describe())
@@ -188,34 +482,12 @@ def _print_speculative(spec: speculative.Speculative | None, args: argparse.Name
 
 def _plan_checked(args: argparse.Namespace) -> int:
     spec = speculative.from_args(args)
+    if args.engine_calibration:
+        raise ValueError("--engine-calibration requires at least two --engine options")
     result = planner.plan(
         args.model,
         args.machine,
-        concurrency=args.concurrency,
-        context=args.context,
-        workload=args.workload,
-        devices=args.devices,
-        weight_format=args.weights,
-        expert_format=args.experts,
-        state_format=args.state,
-        lora=_lora(args),
-        kv_format=args.kv,
-        compute_format=args.compute,
-        groups=[int(g) for g in args.groups.split(",")],
-        mode=args.mode or ("engine" if args.engine else "hal"),
-        tpot_target_s=args.tpot_target_ms / 1e3 if args.tpot_target_ms else None,
-        export=args.export is not None,
-        calibration=args.calibration,
-        engines=args.engine or [],
-        max_model_len=args.max_model_len,
-        usd_per_device_hour=args.usd_per_device_hour,
-        redundant_per_rank=[int(r) for r in args.redundant_experts_per_rank.split(",")],
-        uneven_stages=not args.even_stages,
-        simulate_requests=args.sim_requests,
-        kv_probability=args.kv_probability,
-        exact_stages=args.exact_stages,
-        knobs=args.knob or (),
-        speculative=spec,
+        **_plan_options(args, spec=spec),
     )
     if result is None:
         print("no feasible plan: the model and KV do not fit this machine", file=sys.stderr)
@@ -289,6 +561,11 @@ def _plan_checked(args: argparse.Namespace) -> int:
     if args.export:
         Path(args.export).write_text(json.dumps(result["export"], indent=2), encoding="utf-8")
         print(f"wrote {args.export}")
+    return _write_single_engine_outputs(args, ir, result)
+
+
+def _write_single_engine_outputs(args: argparse.Namespace, ir: dict[str, Any],
+                                 result: dict[str, Any]) -> int:
     code = _export_frameworks(args, ir)
     if code:
         return code
@@ -2104,6 +2381,12 @@ def _add_plan_parser(sub: Any) -> None:
         "'public[:engine]' for the shipped public calibration of this machine",
     )
     p.add_argument(
+        "--engine-calibration",
+        action="append",
+        metavar="ENGINE=FILE",
+        help="with multiple --engine options: calibration file for one engine (repeatable)",
+    )
+    p.add_argument(
         "--kv-probability",
         type=float,
         help="with --workload: size KV so a batch of independent requests fits on a step with "
@@ -2113,7 +2396,7 @@ def _add_plan_parser(sub: Any) -> None:
         "--engine",
         action="append",
         choices=["vllm", "sglang"],
-        help="also write launch settings for this engine (repeatable): <output>.<engine>.json",
+        help="plan for this engine (repeatable); multiple engines are compared independently",
     )
     p.add_argument(
         "--knob",
@@ -2373,7 +2656,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         args = parser.parse_args(argv)
     if extra:
         args.extra = extra
-    if public.is_public(getattr(args, "calibration", None)):
+    engine_comparison = args.command == "plan" and len(
+        set(getattr(args, "engine", None) or [])
+    ) > 1
+    if public.is_public(getattr(args, "calibration", None)) and not engine_comparison:
         _resolve_public(args)
     _resolve_role_calibrations(args)
     _warn_leaks(args)

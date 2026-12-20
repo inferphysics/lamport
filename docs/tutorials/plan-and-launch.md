@@ -74,3 +74,36 @@ lamport bench ab plan.vllm.vllm.json \
 
 This command writes `bench-ab.json` by default. The benchmark is hardware-dependent and therefore
 is not included in this shipped walkthrough.
+
+## 4. Compare serving engines
+
+When the machine has public calibrations for both engines, request them together. Lamport searches
+each engine's legal split space independently and writes a `plan-comparison-v1` document to the
+requested output. Each engine's plan and launch file is included; launch files remain
+`<output>.<engine>.json`. Optional vendor-neutral and framework exports are written with the
+engine name added before the extension.
+
+```sh
+lamport plan \
+  --model models/qwen3-30b-a3b \
+  --machine machines/h200x8-nvlink.yaml \
+  --workload workloads/azure-conv-2023.yaml \
+  --engine vllm \
+  --engine sglang \
+  --calibration public \
+  -o plan.compare.json
+```
+
+`--calibration public` resolves each engine's own calibration. For fitted calibration files, give
+one `--engine-calibration ENGINE=FILE` per engine. An engine without a calibration is reported and
+excluded from the comparison, not ranked using an uncalibrated prediction. If fewer than two
+calibrated feasible plans remain, Lamport reports that no cross-engine pick can be made. Plans
+within the measured 10% tie band are reported as a tie, with both launch candidates retained in
+the comparison document for measurement. A winning comparison names its different
+profile sharding groups, per-step overhead and memory-bound time; these are plan-term differences,
+not a causal counterfactual.
+
+The public InferenceX snapshot currently has no exactly matched vLLM/SGLang workloads for a
+cross-engine hit-rate estimate. After refreshing it, run
+`python experiments/public_calibration/engine_ranking.py`; it reports the hit rate and every miss,
+or explicitly reports when the matched sample is empty.

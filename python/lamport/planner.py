@@ -19,6 +19,14 @@ def _config_path(model: str | Path) -> Path:
     return p / "config.json" if p.is_dir() else p
 
 
+def _include_engine_groups(
+    result: dict[str, Any] | None, include: bool
+) -> dict[str, Any] | None:
+    if result is not None and not include:
+        result.pop("engine_groups", None)
+    return result
+
+
 def plan(
     model: str | Path,
     machine_path: str | Path,
@@ -48,6 +56,7 @@ def plan(
     exact_stages: bool = False,
     knobs: Sequence[str] = (),
     speculative: Speculative | None = None,
+    include_engine_groups: bool = False,
 ) -> dict[str, Any] | None:
     """Best plan for ``concurrency`` requests at ``context`` tokens, or for a ``workload-v1``
     file (steady-state batch contexts, expert skew, TPOT target); ``None`` if nothing fits.
@@ -127,7 +136,7 @@ def plan(
             )  # fmt: skip
         except ValueError as e:
             result["load"] = {"error": str(e)}
-    return result
+    return _include_engine_groups(result, include_engine_groups)
 
 
 def search_state(

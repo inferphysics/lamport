@@ -2,6 +2,9 @@
 
 Calibrations fitted to **published** end-to-end measurements by `lamport calibrate public`. Use `--calibration public` before anyone has run the calibration kit on the hardware; Lamport picks the file for your machine and prints its measured accuracy from `index.json`. Method, held-out accuracy and limits: [docs/design/public-calibration.md](../../docs/design/public-calibration.md).
 
+For a calibrated engine comparison, use `lamport plan --engine vllm --engine sglang --calibration public`.
+Each engine is planned with its own file; a missing file is reported and excluded from the pick.
+
 | File | Machine | Engine |
 |---|---|---|
 | `h100x8-nvlink.vllm.calib.yaml` | 8× H100 SXM, NVLink | vLLM |

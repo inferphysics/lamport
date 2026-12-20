@@ -698,6 +698,18 @@ impl PyCostModel {
             None => lamport_core::engine::LaunchOptions::default(),
         };
         opts.max_model_len = opts.max_model_len.or(max_model_len);
+        let engine_groups = engines
+            .iter()
+            .zip(&targets)
+            .map(|(engine, target)| {
+                Ok((
+                    engine.clone(),
+                    target
+                        .sharding_groups(&best.plan)
+                        .map_err(PyValueError::new_err)?,
+                ))
+            })
+            .collect::<PyResult<Vec<_>>>()?;
         let mut launch = serde_json::Map::new();
         for (e, target) in engines.iter().zip(&targets) {
             ir.targets.insert(e.clone(), target.verdict(&best.plan));
@@ -710,6 +722,7 @@ impl PyCostModel {
         json(&serde_json::json!({
             "ir": ir, "export": export, "launch": launch, "plan": best.plan,
             "search": {"candidates": r.candidates, "placed": r.placed, "pruned": r.pruned},
+            "engine_groups": engine_groups,
             "ties": {"band": DEFAULT_TIE_BAND, "plans": ties}
         }))
         .map(Some)

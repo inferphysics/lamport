@@ -272,6 +272,8 @@ The replay simulates C closed-loop clients with no pacing. Each client issues it
 
 The simulator carries no prefix cache across phases. It keeps the last 10·C requests from the same seeded 12·C draws for comparability, discarding the first 2·C before simulation. Previously those draws were served in the same loop. Filtering them out of the summary still left their decodes in the measured queue.
 
+For native MoE kernels, both calibrated and uncalibrated replay use the same [expert popularity](#moe-expert-skew) as the public predictor. Each replay has its own step cache and a fixed distribution. Explicit per-step probabilities take precedence. This affects expected HBM reads when several tokens select the same experts. The published runs provide no measured histogram.
+
 Neither the throughput nor the TTFT at this concurrency was ever fitted. Mean TPOT was fitted, through a simpler formula, so it is a check of the simulator, not of the fit.
 
 Median absolute error (median signed error):
@@ -280,13 +282,13 @@ Median absolute error (median signed error):
 |---|---|---|---|---|---|---|
 | 8× H100 | 20 | **4%** (+3%) | 61% (+61%) | 16% (−9%) | 14% (+7%) | 4% (−3%) |
 | 8× H200 | 27 | **5%** (+1%) | 62% (+62%) | 14% (−14%) | 8% (+1%) | 4% (+0%) |
-| 8× B200 | 46 | **16%** (+6%) | 64% (+64%) | 55% (−55%) | 36% (−34%) | 14% (−3%) |
+| 8× B200 | 46 | **8%** (+6%) | 73% (+73%) | 56% (−56%) | 36% (−34%) | 8% (−3%) |
 | 8× MI300X | 29 | **11%** (−5%) | 113% (+113%) | 23% (−21%) | 13% (+1%) | 11% (+4%) |
 | 8× MI325X | 26 | **10%** (−3%) | 105% (+105%) | 19% (−16%) | 13% (+4%) | 10% (+4%) |
-| 8× MI355X | 38 | **10%** (+2%) | 87% (+87%) | 42% (−42%) | 15% (−12%) | 10% (−1%) |
+| 8× MI355X | 38 | **9%** (+2%) | 87% (+87%) | 44% (−44%) | 13% (−12%) | 9% (−1%) |
 
 **What it shows:**
-- **Median absolute throughput error ranges from 4% to 16%** with public calibration and from 61% to 113% without it.
+- **Median absolute throughput error ranges from 4% to 11%** with public calibration and from 61% to 113% without it.
 - **Median absolute TTFT error ranges from 8% to 36%** after adding per-request serving overhead. The largest underestimate is on B200 (−34%).
 - For a TTFT-bound `lamport pd` plan, allow a margin or validate with `lamport bench`.
 

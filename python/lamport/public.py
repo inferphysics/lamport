@@ -343,6 +343,13 @@ def apply(m: dict[str, Any], sp: Space, x: np.ndarray) -> tuple[dict[str, Any], 
 # --- Predicting a published metric ---------------------------------------------------------------
 
 
+def _expert_popularity(root: Path, base: Mapping[str, Any], p: Point) -> tuple[float, ...] | None:
+    """Use the same native MoE workload assumption for calibration and replay."""
+    if not _has_native_expert_compute(base, p):
+        return None
+    return default_expert_popularity(root, p.model)
+
+
 @dataclass
 class Predictor:
     """Predicts points on one base machine, caching the cost model per parameter vector."""
@@ -367,11 +374,7 @@ class Predictor:
     def predict(self, p: Point, x: np.ndarray) -> float:
         cm = self._cm(p.model, x)
         plan = _plan(p, self.sp.tier)
-        pop = (
-            default_expert_popularity(self.root, p.model)
-            if _has_native_expert_compute(self.base, p)
-            else None
-        )
+        pop = _expert_popularity(self.root, self.base, p)
 
         def step(contexts: list[float], prefill: int = 0, prefill_ctx: int = 0) -> float:
             st: dict[str, Any] = {

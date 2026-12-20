@@ -62,12 +62,27 @@ def requests(isl: int, osl: int, n: int, seed: int) -> list[sim.Req]:
             for _ in range(n)]  # fmt: skip
 
 
+def _with_popularity(step: sim.StepTime, pop: tuple[float, ...] | None) -> sim.StepTime:
+    """Bind a fixed distribution per replay. This runs only on cache misses."""
+    if pop is None:
+        return step
+
+    def routed(plan: str, state: str) -> float | None:
+        data = json.loads(state)
+        data.setdefault("expert_popularity", pop)
+        return step(plan, json.dumps(data))
+
+    return routed
+
+
 def replay(p: public.Point, calibration: Path | None) -> dict[str, float]:
     """Simulate the run behind TPOT point ``p``: median TTFT, mean TPOT, output tok/s per GPU."""
     cfg = ROOT / "models" / p.model / "config.json"
     cm = _core.CostModel(str(cfg), str(ROOT / "machines" / f"{p.machine}.yaml"), "{}",
                          None if calibration is None else str(calibration))  # fmt: skip
-    tier = public.space(machine.load(ROOT / "machines" / f"{p.machine}.yaml").data, ()).tier
+    base = machine.load(ROOT / "machines" / f"{p.machine}.yaml").data
+    tier = public.space(base, ()).tier
+    step = _with_popularity(cm.step_time, public._expert_popularity(ROOT, base, p))
     inst = sim.Instance("colocated", public._plan(p, tier), p.concurrency, BUDGET)
     c = p.concurrency
     reqs = requests(p.isl, p.osl, 12 * c, seed=run_seed(p.id))
@@ -75,7 +90,7 @@ def replay(p: public.Point, calibration: Path | None) -> dict[str, float]:
     # seeded suffix, but let the first C measured requests compete for the full
     # prefill budget together. There is no persistent prefix cache in this model.
     measured = reqs[2 * c :]
-    r = sim.simulate(sim.cached(cm.step_time), [inst], measured, concurrency=c)
+    r = sim.simulate(sim.cached(step), [inst], measured, concurrency=c)
     t0 = min(q.arrival for q in measured)
     t1 = max(q.finish or 0.0 for q in measured)
     out = sum(q.output for q in measured)

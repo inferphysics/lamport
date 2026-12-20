@@ -74,7 +74,7 @@ Not fitted yet:
 | 8× MI325X | 56% | 26% | 25% | — |
 | 8× MI355X | 55% | 12% | 30% | — |
 
-**Serving under load.** Across 186 published runs with 32–256 concurrent requests, per-machine median absolute throughput error ranges from 4% to 16% with calibration and from 61% to 113% without it. Throughput was never fitted. With serving overhead, median absolute TTFT error ranges from 8% to 36%. B200 has the largest error ([details](design/public-calibration.md#serving-under-load)).
+**Serving under load.** Across 186 published runs with 32–256 concurrent requests, per-machine median absolute throughput error ranges from 4% to 11% with calibration and from 61% to 113% without it. Throughput was never fitted. With serving overhead, median absolute TTFT error ranges from 8% to 36%. B200 has the largest error ([details](design/public-calibration.md#serving-under-load)).
 
 **TTFT.** H100, H200, MI300X and MI325X ship a fitted prefill efficiency for vLLM. At concurrency ≤ 16 the median absolute errors are 11–17% held out by run and 9–14% held out by model, against 56–72% uncalibrated. B200 and MI355X keep the default. Public fits estimate 15–30 ms of serving overhead per request ([details](design/public-calibration.md#prefill-from-ttft)). See [SGLang results](design/public-calibration.md#sglang) for that engine.
 

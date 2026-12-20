@@ -94,7 +94,7 @@ python experiments/hackathon/score.py transfer
 
 ### 5. New hardware
 
-Write a machine file (`docs/design/machine-file.md`) for an accelerator Lamport doesn't ship: Intel Gaudi 3, Google TPU v6e, AWS Trainium2, Groq, Cerebras, Huawei Ascend, or another. Use public documentation, give every figure a source and a confidence label, and mark what isn't published as `assumed`. Add one trust check against a published number for that chip.
+Write a machine file (`docs/design/machine-file.md`) for an accelerator Lamport doesn't ship: Intel Gaudi 3, Google TPU v6e, AWS Trainium2, Groq, Cerebras, Huawei Ascend, or another. Use public documentation, or measure the hardware yourself, give every figure a source and a confidence label, and mark what isn't published or measured as `assumed`. A figure you measured counts as sourced (`measured`) when the raw data and the capture script are committed with it, so anyone can recompute it (ruled 20 December 2026). A measured copy of a machine Lamport already ships doesn't count as new hardware. Add one trust check against a published number for that chip.
 
 The score is the share of figures that aren't `assumed`. Sourcing an assumed figure raises it, and so does adding a sourced figure the chip really has (a memory tier or link the file left out). Extending a machine that's already on the leaderboard counts too.
 
@@ -140,4 +140,4 @@ Smaller tasks labelled `good first issue`, for a first pull request. See the [le
 - Maintainers' re-runs of the scorer are final. Entries with exactly the same score share the place, and any prize for it is split equally between them (changed on 17 December 2026; previously the earlier merged PR won).
 - Be respectful and constructive in issues and reviews, as [CONTRIBUTING.md](CONTRIBUTING.md) asks.
 
-Questions and team-ups: [GitHub Discussions](https://github.com/inferphysics/lamport/discussions). Comment on a challenge issue before starting work on it.
+Questions and team-ups: [Discord](https://discord.gg/XRfbkFddm) for quick questions, [GitHub Discussions](https://github.com/inferphysics/lamport/discussions) for anything that should stay searchable. Comment on a challenge issue before starting work on it; rulings and scores are posted on GitHub, not on Discord.

@@ -571,6 +571,7 @@ class Fit:
     predicted: tuple[float, ...]  # at the fit
     uncalibrated: tuple[float, ...]
     sources: int
+    prefill_from_tpot: bool = False
 
     def errors(self) -> np.ndarray:
         return np.array([p / q.value - 1 for p, q in zip(self.predicted, self.points, strict=True)])
@@ -584,9 +585,34 @@ def _from_z(sp: Space, z: np.ndarray) -> np.ndarray:
     return x
 
 
-def _residuals(pr: Predictor, pts: Sequence[Point], z: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _fit_residuals(
+    pts: Sequence[Point], predicted: Sequence[float], within_source: bool
+) -> np.ndarray:
+    """For within-run contrasts, remove an additive shift from relative errors.
+
+    A second of fixed overhead moves the residual for point i by 1 / observed_i.
+    Project away that direction separately for each source. This leaves the
+    variation with workload and TP, without storing a per-run parameter.
+    """
+    if not within_source:
+        return np.array([math.log(q / p.value) for q, p in zip(predicted, pts, strict=True)])
+    groups: dict[str, list[int]] = {}
+    for i, p in enumerate(pts):
+        groups.setdefault(p.source.url, []).append(i)
+    y = np.array([p.value for p in pts], dtype=float)
+    diff: np.ndarray = np.asarray(predicted) - y
+    for indices in groups.values():
+        v = 1 / y[indices]
+        r = diff[indices] * v
+        diff[indices] = r - v * ((r @ v) / (v @ v))
+    return diff
+
+
+def _residuals(
+    pr: Predictor, pts: Sequence[Point], z: np.ndarray, within_source: bool
+) -> tuple[np.ndarray, np.ndarray]:
     x = _from_z(pr.sp, z)
-    r = np.array([math.log(pr.predict(p, x) / p.value) for p in pts])
+    r = _fit_residuals(pts, [pr.predict(p, x) for p in pts], within_source)
     prior = z / math.log(PRIOR_FACTOR)
     return r, prior
 
@@ -644,12 +670,14 @@ def fit_points(
     iterations: int = 40,
     fixed: Mapping[str, float] | None = None,
     robust: bool = False,
+    within_source: bool = False,
 ) -> Fit:
     """Fit ``names`` for one machine to ``pts`` (all on that machine), holding ``fixed``.
 
     ``robust``: Huber loss by iteratively reweighted least squares, on a MAD residual scale, so
     a few wild points (a TTFT dominated by queueing the model leaves out) pull the fit less;
-    intervals use the same weights."""
+    intervals use the same weights. With ``within_source``, fit relative contrasts
+    within each source. A common additive overhead cancels in these contrasts."""
     root = Path(root)
     if any(p.machine != machine_name for p in pts):
         raise ValueError("every point must be on the machine being fitted")
@@ -658,16 +686,18 @@ def fit_points(
     base = machine.load(root / "machines" / f"{machine_name}.yaml").data
     sp = space(base, names, fixed)
     pr = Predictor(root, base, sp)
+    if within_source and "c0" in names:
+        raise ValueError("within-source contrasts cannot identify c0")
     k = len(sp.names)
     z = np.zeros(k)
     x0 = sp.start.copy()
     uncal = tuple(pr.predict(p, x0) for p in pts)
 
     def stacked(zz: np.ndarray, s: float, sw: np.ndarray | None = None) -> np.ndarray:
-        r, prior = _residuals(pr, pts, zz)
+        r, prior = _residuals(pr, pts, zz, within_source)
         return np.concatenate([r / s if sw is None else sw * r / s, prior])
 
-    r0 = np.array([math.log(u / p.value) for u, p in zip(uncal, pts, strict=True)])
+    r0 = _fit_residuals(pts, uncal, within_source)
     # Robust: weights held within an LM step, refreshed (with the scale) after each.
     w: np.ndarray | None = None
     if robust:
@@ -691,7 +721,7 @@ def fit_points(
             lam *= 4
             if lam > 1e8:
                 break
-        r, _ = _residuals(pr, pts, z)
+        r, _ = _residuals(pr, pts, z, within_source)
         if robust:
             s_new = _mad_scale(r)
             w = _huber_weights(r, s_new)
@@ -701,13 +731,19 @@ def fit_points(
             s = s_new
             break
         s = s_new
-    est, pred = _estimates(pr, pts, z, s, w)
+    est, pred = _estimates(pr, pts, z, s, w, within_source=within_source)
     return Fit(machine_name, est, tuple(pts), pred, uncal,
                len({p.source.url for p in pts}))  # fmt: skip
 
 
 def _estimates(
-    pr: Predictor, pts: Sequence[Point], z: np.ndarray, s: float, w: np.ndarray | None = None
+    pr: Predictor,
+    pts: Sequence[Point],
+    z: np.ndarray,
+    s: float,
+    w: np.ndarray | None = None,
+    *,
+    within_source: bool = False,
 ) -> tuple[tuple[Estimate, ...], tuple[float, ...]]:
     """Estimates and intervals at ``z``; ``w`` are per-point IRLS weights (a robust fit), which
     weight the information (bread) and each point's score (meat) alike."""
@@ -715,10 +751,10 @@ def _estimates(
     k = len(sp.names)
     x = _from_z(sp, z)
     pred = tuple(pr.predict(p, x) for p in pts)
-    r = np.array([math.log(q / p.value) for q, p in zip(pred, pts, strict=True)])
+    r = _fit_residuals(pts, pred, within_source)
 
     def res(zz: np.ndarray) -> np.ndarray:
-        return _residuals(pr, pts, zz)[0]
+        return _residuals(pr, pts, zz, within_source)[0]
 
     jr = _jacobian(res, z, r, sp)
     jw = jr if w is None else jr * w[:, None]
@@ -831,7 +867,7 @@ def _environment(pts: Sequence[Point]) -> str:
 
 
 def to_calibration(f: Fit, base: dict[str, Any], prefill: Fit | None = None) -> dict[str, Any]:
-    """The ``calib-v1`` document for a fit (and a stage-2 ``prefill`` fit from TTFT, whose
+    """The ``calib-v1`` document for a fit (and an optional stage-2 ``prefill`` fit, whose
     prefill efficiency it adds; the serving overhead ``t0`` is reported, not written, as no
     planner adds it). Parameters not fitted are left out (they stay at the machine file's or the
     model's defaults); ``n`` is the number of points behind each value."""
@@ -861,7 +897,11 @@ def to_calibration(f: Fit, base: dict[str, Any], prefill: Fit | None = None) -> 
         )
     for k in ("decode", "prefill"):
         if k in e:
-            nk = len(prefill.points) if k == "prefill" and prefill is not None else n
+            # The mixed-step estimator learns prefill from TPOT. Its TTFT
+            # rows determine only the serving overhead, outside the planner.
+            nk = n
+            if k == "prefill" and prefill is not None and not prefill.prefill_from_tpot:
+                nk = len(prefill.points)
             doc["efficiency"][k] = _fitted(e[k].value, e[k].lo, e[k].hi, nk)
     if "layer" in e:
         doc["overhead_layer_s"] = _fitted(e["layer"].value, e["layer"].lo, e["layer"].hi, n)

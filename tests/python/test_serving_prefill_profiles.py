@@ -75,7 +75,9 @@ def test_profile_uses_replay_configuration_and_pools_tp() -> None:
 
 
 @pytest.mark.parametrize("identified", [False, True])
-@pytest.mark.parametrize("machine,shipped", [("h100x8-nvlink", True), ("mi355x8-xgmi", False)])
+@pytest.mark.parametrize(
+    "machine,shipped", [("h100x8-nvlink", True), ("b200x8-nvlink", True), ("mi355x8-xgmi", False)]
+)
 def test_only_prefill_is_changed_and_only_if_identified(
     tmp_path: Path, identified: bool, machine: str, shipped: bool
 ) -> None:
@@ -105,7 +107,10 @@ def test_only_prefill_is_changed_and_only_if_identified(
     assert ("prefill" in base["efficiency"]) == shipped
     if shipped:
         previous = base["efficiency"].pop("prefill")
-        assert previous["n"] == INDEX[machine + ".vllm"]["ttft"]["points"]
+        entry = INDEX[machine + ".vllm"]
+        # B200 estimates prefill on mean TPOT, H100 on low-load TTFT.
+        source = entry if machine == "b200x8-nvlink" else entry["ttft"]
+        assert previous["n"] == source["points"]
         assert previous["value"] != estimate.value
     assert got["efficiency"].pop("prefill") == {
         "value": 0.3,

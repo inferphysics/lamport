@@ -153,3 +153,78 @@ def test_mi325x_r1_requires_evidence_for_kv_format() -> None:
     vllm = fetcher.select(R1, [dict(row, framework="vllm")])
     assert len(vllm) == 3
     assert {p["kv_format"] for p in vllm} == {"bf16"}
+
+
+@pytest.mark.parametrize(
+    ("model", "record", "attempt", "image", "precision"),
+    [
+        ("Llama-3.3-70B-Instruct-FP8", "llama70b", "18924448230/attempts/2", None, "fp4"),
+        ("Llama-3.3-70B-Instruct-FP8", "llama70b", "18924487526/attempts/3", "", "fp8"),
+        ("Llama-3.3-70B-Instruct-FP8", "llama70b", "18924543242/attempts/2", "", "fp4"),
+        ("gpt-oss-120b", "gptoss120b", "22411520603/attempts/2", "vllm/vllm-openai:v0.15.1", "fp4"),
+        ("gpt-oss-120b", "gptoss120b", "26696226421/attempts/1", "vllm/vllm-openai:v0.22.0", "fp4"),
+    ],
+)
+def test_b200_vllm_kv_matches_verified_launch(
+    model: str, record: str, attempt: str, image: str | None, precision: str
+) -> None:
+    row = _row(
+        model=record,
+        hardware="b200",
+        framework="vllm",
+        precision=precision,
+        image=image,
+        run_url=fetcher.RUN + attempt,
+    )
+    result = fetcher.select(model, [row])
+    assert len(result) == 3
+    assert {p["kv_format"] for p in result} == {"fp8"}
+    assert {p["source"]["url"] for p in result} == {row["run_url"]}
+    assert {p["value"] for p in result} == {0.1, 0.2, 80}
+    for change in (
+        {"image": "unknown"},
+        {"run_url": row["run_url"] + "0"},
+        {"framework": "trt"},
+        {"hardware": "h100"},
+    ):
+        control = fetcher.select(model, [row | change])
+        assert len(control) == 3
+        assert {p["kv_format"] for p in control} == {"bf16"}
+        for field in ("id", "metric", "value", "weight_format"):
+            assert [p[field] for p in result] == [p[field] for p in control]
+
+
+@pytest.mark.parametrize(
+    "attempt", ["18924448230/attempts/2", "18924487526/attempts/3", "18924543242/attempts/2"]
+)
+def test_mi355x_llama_mxfp4_uses_launcher_kv(attempt: str) -> None:
+    row = _row(
+        model="llama70b",
+        hardware="mi355x",
+        framework="vllm",
+        precision="fp4",
+        image="",
+        run_url=fetcher.RUN + attempt,
+    )
+    name = "Llama-3.3-70B-Instruct-FP8"
+    result = fetcher.select(name, [row])
+    assert len(result) == 3
+    assert {(p["weight_format"], p["kv_format"]) for p in result} == {("mxfp4", "fp8")}
+    for edit in ({"run_url": row["run_url"] + "0"}, {"image": "unknown"}, {"framework": "trt"}):
+        control = fetcher.select(name, [row | edit])
+        assert len(control) == 3
+        assert {p["kv_format"] for p in control} == {"bf16"}
+
+
+def test_b200_gptoss_cache_override_does_not_apply_to_mi355x() -> None:
+    row = _row(
+        model="gptoss120b",
+        hardware="mi355x",
+        framework="vllm",
+        precision="fp4",
+        run_url=fetcher.RUN + "26696226421/attempts/1",
+        image="vllm/vllm-openai:v0.22.0",
+    )
+    result = fetcher.select("gpt-oss-120b", [row])
+    assert len(result) == 3
+    assert {p["kv_format"] for p in result} == {"bf16"}

@@ -251,3 +251,150 @@ def test_conditional_bandwidth(monkeypatch: pytest.MonkeyPatch, case: str) -> No
         assert bw[key] == pytest.approx(info["bandwidth_refit"]["estimate"][key] * sp.nominal_bw)
     assert bw["n"] == len(tpot)
     assert ev._ttft_index(info)["serving_overhead_s"] == TRUTH["t0"]
+
+
+def _mixed_rows() -> tuple[list[public.Point], list[public.Point]]:
+    base = _base()
+    truth = DECODE | TRUTH
+    sp = public.space(base, (), truth)
+    pr = public.Predictor(ROOT, base, sp)
+    tpot, ttft = [], []
+    for i in range(4):
+        model = "llama-3.1-8b" if i < 2 else "llama-3.1-70b"
+        for j, c in enumerate((4, 16, 32)):
+            row = _point(3 * i + j, model=model, source=_src(i), concurrency=c, tp=4)
+            tpot.append(replace(row, value=pr.predict(row, sp.start)))
+            if c <= 16:
+                q = replace(row, id=row.id + "-ttft", metric="ttft", statistic="median")
+                ttft.append(replace(q, value=pr.predict(q, sp.start)))
+
+    return tpot, ttft
+
+
+def test_mixed_fit_separates_gpu_and_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every refit sees only its training runs, including the bandwidth contrasts."""
+    ev, base = _evaluate(), _base()
+    tpot, ttft = _mixed_rows()
+    truth = DECODE | TRUTH
+    calls: list[set[str]] = []
+    unidentified: set[str] = set()
+
+    def fit(
+        root: Path,
+        name: str,
+        pts: list[public.Point],
+        names: tuple[str, ...],
+        *,
+        fixed: dict[str, float] | None = None,
+        robust: bool = False,
+        within_source: bool = False,
+    ) -> public.Fit:
+        urls = {p.source.url for p in pts}
+        if names == ("t0",):
+            assert fixed == DECODE | {"prefill": TRUTH["prefill"]} and robust
+            assert all(public.prefill_point(p) for p in pts)
+            assert urls == calls[-1]
+        elif within_source:
+            assert names == ("bw", "hop", "prefill") and not fixed and not robust
+            assert all(p.metric == "tpot" for p in pts)
+            calls.append(urls)
+        else:
+            assert names == ("hop", "c0", "prefill") and not robust
+            assert fixed == {"bw": truth["bw"]} and urls == calls[-1]
+            assert all(p.metric == "tpot" for p in pts)
+        est = tuple(
+            public.Estimate(n, truth[n], truth[n], truth[n], truth[n], n not in unidentified)
+            for n in names
+        )
+        y = tuple(p.value for p in pts)
+        return public.Fit(name, est, tuple(pts), y, y, len(urls))
+
+    monkeypatch.setattr(public, "fit_points", fit)
+    args = (H100, base, tpot, ttft)
+    control = [0.1] * len(ttft)
+    candidate = ev._mixed_prefill(*args, 0.1, 0.1, 0.1, control)
+    assert candidate is not None
+    gpu, host, runs, models = candidate
+    assert len(runs) == len(models) == len(ttft)
+    assert max(map(abs, runs + models)) < 1e-12
+    sources = {_src(i).url for i in range(4)}
+    assert calls == [
+        sources,
+        *(sources - {u} for u in sorted(sources)),
+        {_src(0).url, _src(1).url},
+        {_src(2).url, _src(3).url},
+    ]
+    assert host.prefill_from_tpot and host.points == tuple(ttft)
+    doc = public.to_calibration(gpu, base, host)
+    assert doc["efficiency"]["prefill"]["n"] == len(tpot)
+    assert doc["data_sha256"] == public.corpus_sha256(tpot + ttft)
+    for j in range(3):
+        thresholds = [0.1] * 3
+        thresholds[j] = -1.0 if j == 0 else 0.0
+        assert ev._mixed_prefill(*args, *thresholds, control) is None
+    assert ev._mixed_prefill(*args, 0.1, 0.1, 0.1, [0.0] * len(ttft)) is None
+    for n in truth:
+        unidentified.clear()
+        unidentified.add(n)
+        assert ev._mixed_prefill(*args, 0.1, 0.1, 0.1, control) is None
+
+
+def test_mixed_prefill_requires_transfer_to_each_model() -> None:
+    ev = _evaluate()
+    _, ttft = _mixed_rows()
+    rows = [ttft[-1], *ttft[:4]]  # 70B before 8B in sorted model order
+    baseline = [0.4] * len(rows)
+    assert ev._improves_each_model(rows, [0.3, 0.2, 0.1, 0.2, 0.2], baseline)
+    # The pooled median improves, but the less frequent model loses or ties.
+    for error in (0.5, -0.5, 0.4):
+        assert not ev._improves_each_model(rows, [error, 0.2, 0.1, 0.2, 0.2], baseline)
+    assert not ev._improves_each_model(rows, [0.1] * 4, baseline)
+    assert not ev._improves_each_model(rows, [0.1] * 5, baseline[:-1])
+
+
+def test_mixed_fit_rejects_incompatible_sources() -> None:
+    ev, base = _evaluate(), _base()
+    tpot, ttft = _mixed_rows()
+    for change in ({"single_batch": True}, {"engine": "sglang"}, {"statistic": "median"}):
+        rows = [replace(p, **change) for p in tpot]
+        assert ev._mixed_prefill(H100, base, rows, ttft, 0.1, 0.1, 0.1, [0.1] * len(ttft)) is None
+
+    # Neither a second model on the same run nor a different attempt of
+    # the same run may leak into a comparison against the overhead fit.
+    for source in (_src(0), replace(_src(0), url=_src(0).url + "/attempts/2")):
+        extra = replace(tpot[-1], source=source)
+        assert (
+            ev._mixed_prefill(H100, base, [*tpot, extra], ttft, 0.1, 0.1, 0.1, [0.1] * len(ttft))
+            is None
+        )
+
+
+def test_within_source_contrasts_remove_only_a_common_delay() -> None:
+    pts = [_point(i, source=_src(i % 2), value=y) for i, y in enumerate((0.02, 0.04, 0.01, 0.08))]
+    control = [0.013, 0.045, 0.009, 0.07]
+    shifted = [v + (0.004 if j % 2 else 0.01) for j, v in enumerate(control)]
+    residual = public._fit_residuals(pts, control, True)
+    assert np.linalg.norm(residual) > 0
+    np.testing.assert_allclose(public._fit_residuals(pts, shifted, True), residual)
+    reverse = public._fit_residuals(pts[::-1], shifted[::-1], True)
+    np.testing.assert_allclose(reverse, residual[::-1])
+    for i in (0, 1):
+        assert sum(residual[j] / pts[j].value for j in (i, i + 2)) == pytest.approx(0)
+    assert not np.allclose(public._fit_residuals(pts, shifted, False), residual)
+    with pytest.raises(ValueError, match="cannot identify c0"):
+        public.fit_points(ROOT, H100, pts, ("bw", "c0"), within_source=True)
+
+
+def test_within_source_bandwidth_from_variable_batch() -> None:
+    base = _base()
+    sp = public.space(base, (), DECODE)
+    predictor = public.Predictor(ROOT, base, sp)
+    rows: list[public.Point] = []
+    for i, delay in enumerate((0.002, 0.007, 0.001)):
+        for c in (1, 4, 16, 32, 64):
+            p = _point(len(rows), source=_src(i), concurrency=c, statistic="median", isl=3000)
+            rows.append(replace(p, value=predictor.predict(p, sp.start) + delay))
+    fit = public.fit_points(ROOT, H100, rows, ("bw",), within_source=True)
+    (bw,) = fit.estimates
+    assert bw.identified and bw.value == pytest.approx(DECODE["bw"], rel=0.02)
+    assert bw.lo < bw.value < bw.hi

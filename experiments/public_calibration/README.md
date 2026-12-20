@@ -159,3 +159,30 @@ in both weight formats. We model this as BF16 using the same dtype assumption
 and length convention documented for [MI355X](#mi355x-sglang). The nominal lengths
 do not recover individual request draws. These two models offer limited evidence
 about transfer to other architectures, especially for TTFT.
+
+## B200 and MI355X KV precision for vLLM
+
+The InferenceX precision column describes weights. Check the cache separately.
+All five run attempts below set `kv-cache-dtype: fp8`. The three Llama runs
+share the same scripts. Their API image fields are empty. The two GPT-OSS
+runs also have the flag in the non-default vLLM arguments recorded by
+InferenceX.
+
+| InferenceX reproduction record | Pinned B200 launcher | Cache |
+|---|---|---|
+| Llama [39410](https://inferencex.semianalysis.com/api/v1/reproduce?id=39410), [40031](https://inferencex.semianalysis.com/api/v1/reproduce?id=40031), [39960](https://inferencex.semianalysis.com/api/v1/reproduce?id=39960) | [FP8](https://github.com/SemiAnalysisAI/InferenceX/blob/9596d23d74e9e1e4f4bcdb27572c87cafb746a02/benchmarks/70b_fp8_b200_docker.sh#L27) and [NVFP4](https://github.com/SemiAnalysisAI/InferenceX/blob/9596d23d74e9e1e4f4bcdb27572c87cafb746a02/benchmarks/70b_fp4_b200_docker.sh#L33) | FP8 |
+| GPT-OSS [95631](https://inferencex.semianalysis.com/api/v1/reproduce?id=95631) | [vLLM 0.15.1](https://github.com/SemiAnalysisAI/InferenceX/blob/d2c2acb19f0509f8ef0b72f3368f581d6ebe1079/benchmarks/single_node/gptoss_fp4_b200.sh#L33) | FP8 |
+| GPT-OSS [417466](https://inferencex.semianalysis.com/api/v1/reproduce?id=417466) | [vLLM 0.22.0](https://github.com/SemiAnalysisAI/InferenceX/blob/1786ed468864e5feef6a7218f3d3d57be6147688/benchmarks/single_node/gptoss_fp4_b200.sh#L38) | FP8 |
+
+The same three Llama attempts on MI355X request FP8 KV for MXFP4 in
+both [Docker](https://github.com/SemiAnalysisAI/InferenceX/blob/9596d23d74e9e1e4f4bcdb27572c87cafb746a02/benchmarks/70b_fp4_mi355x_docker.sh#L49)
+and [Slurm](https://github.com/SemiAnalysisAI/InferenceX/blob/9596d23d74e9e1e4f4bcdb27572c87cafb746a02/benchmarks/70b_fp4_mi355x_slurm.sh#L57).
+FP8 Llama already had FP8 KV there. The GPT-OSS override is B200 only.
+
+Rerun `fetch_inferencemax.py` before fitting or replaying an older download.
+The conversion checks the hardware, engine, run URL including its attempt,
+model, image and precision. It changes only `kv_format` on 708 points
+(176 B200 and 60 MI355X configurations × three metrics). The IDs, timings, selection, source
+groups and snapshot stay fixed. Unverified launches retain their previous
+defaults. The cache format alone does not establish which attention or
+expert kernel ran.

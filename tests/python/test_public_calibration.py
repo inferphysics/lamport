@@ -362,7 +362,7 @@ def test_qwen3_2xh100_guide_commands(capsys: pytest.CaptureFixture[str], tmp_pat
     out = capsys.readouterr().out
     assert "4% on held-out benchmark runs, 9% on a held-out model" in out
     assert "split: tp=2 dp=1 pp=1 ep=False groups=1" in out
-    assert "16.416 ms/token" in out
+    assert "16.419 ms/token" in out
     assert "tp=1 dp=2 pp=1 ep=True groups=1: 1.039x" in out
     launch_path = tmp_path / "qwen3-2xh100.vllm.json"
     launch = serve.load(launch_path)
@@ -707,3 +707,48 @@ def test_cli_calibrate_public_options_before_corpus(
     assert rc == 0
     assert "18 points from 4 sources" in capsys.readouterr().out
     assert json.loads(_core.load_calibration(str(out))[0])["machine"] == H100
+
+
+@pytest.mark.parametrize(("c", "osl"), [(2, 4), (3, 2), (4, 2), (6, 2), (4, 1)])
+def test_replacement_prefills_use_concurrency_slots(c: int, osl: int) -> None:
+    # Stagger completions round-robin over one period. Each of the other C-1
+    # slots receives one replacement. The tagged request decodes throughout.
+    base = machine.load(ROOT / "machines" / f"{H100}.yaml").data
+    sp = public.space(base, ("bw",))
+    pr = public.Predictor(ROOT, base, sp)
+    p = _point(0, concurrency=c, isl=128, osl=osl)
+    cm = pr._cm(p.model, sp.start)
+    plan = public._plan(p, sp.tier)
+    cycles = []
+    for phase in range(osl):
+        arrivals = len(range(phase, c - 1, osl))
+        state = {
+            "contexts": [p.isl + osl / 2] * (c - arrivals),
+            "prefill_tokens": arrivals * p.isl,
+        }
+        cycles.append(json.loads(cm.step(plan, json.dumps(state)))["cycle"])
+    expected = sum(cycles) / osl
+    assert pr.predict(p, sp.start) == pytest.approx(expected, rel=1e-12)
+    rate = pr.predict(replace(p, metric="throughput"), sp.start)
+    assert rate == pytest.approx(c / expected, rel=1e-12)
+
+
+def test_replacement_fits_when_an_extra_request_would_exhaust_hbm() -> None:
+    # Synthetic memory-boundary case. The prompt and ten decodes fit an 8192-token step.
+    p = _point(0, machine="b200x8-nvlink", model="llama-3.1-70b", concurrency=11, isl=8128, osl=256)
+    base = machine.load(ROOT / "machines" / f"{p.machine}.yaml").data
+    sp = public.space(base, ("bw",))
+    pr = public.Predictor(ROOT, base, sp)
+    cm = pr._cm(p.model, sp.start)
+
+    def fits(decodes: int, prefill: int) -> bool:
+        state = {"contexts": [p.isl + p.osl / 2] * decodes, "prefill_tokens": prefill}
+        result = json.loads(cm.step(public._plan(p, sp.tier), json.dumps(state)))
+        return bool(result["feasible"])
+
+    assert fits(11, 0)
+    assert fits(10, p.isl)
+    assert not fits(11, p.isl)
+    assert pr.predict(p, sp.start) > 0
+    with pytest.raises(ValueError, match="does not fit"):
+        pr.predict(replace(p, concurrency=12), sp.start)

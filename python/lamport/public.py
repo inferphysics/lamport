@@ -405,18 +405,15 @@ class Predictor:
             return t + _values(self.sp, x).get("t0", 0.0)
         if p.metric in ("itl", "tpot", "throughput"):
             ctx = [float(p.isl) + p.osl / 2] * c
-            decode = step(ctx)
-            # Other requests' prompts arrive at r = (C-1)/osl per step. A step either carries a
-            # whole prompt or is pure decode (not every step a sliver of prefill: for MoE that
-            # would touch every expert on every step).
-            r = (c - 1) / p.osl
+            # A completed request frees one of C slots. Its replacement prefills
+            # while the other C - 1 requests decode, just as in the TTFT path.
+            # Keep whole prompts: even one can touch almost every MoE expert.
             mixed = (p.statistic == "mean" or p.metric == "throughput") and not p.single_batch
-            if not mixed or r == 0:
-                t = decode
-            elif r <= 1:
-                t = (1 - r) * decode + r * step(ctx, p.isl, 0)
-            else:
-                t = step(ctx, round(r * p.isl), 0)
+            n, remainder = divmod(c - 1, p.osl) if mixed else (0, 0)
+            t = step(ctx[: c - n], n * p.isl)
+            if remainder:
+                r = remainder / p.osl
+                t = (1 - r) * t + r * step(ctx[: c - n - 1], (n + 1) * p.isl)
             return c / t if p.metric == "throughput" else t
         # e2e of a static batch: one prefill, then osl - 1 decode steps (Simpson's rule).
         t_pf = step([], c * p.isl, 0)

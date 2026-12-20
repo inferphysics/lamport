@@ -34,6 +34,8 @@ uv run lamport plan \
   -o qwen3-2xh100.json
 ```
 
+The [current regression test](../tests/python/test_public_calibration.py) checks the same command after accounting for [replacement prompts](design/public-calibration.md#predicting-a-published-number). With the 17 December public fit it gives **16.419 ms/token** (3,898 tok/s). The split and the 1.039× tie hold. The figures below use the older v0.3.1 fit.
+
 Output (v0.3.1):
 
 ```text

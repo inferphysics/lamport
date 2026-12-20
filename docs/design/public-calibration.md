@@ -59,8 +59,9 @@ Points the uncalibrated model can't fit in memory are left out of every fit and 
 Each point is predicted through the same Rust cost model `lamport plan` uses, with the published split (TP, formats), weights and KV in HBM:
 
 - **Mean TPOT (or ITL) at concurrency C, continuous batching.** A decode step of C requests at the mean decode context `isl + osl/2`, mixed with other requests' prompts. Prompts arrive at `r = (C − 1)/osl` per step.
-  - If `r ≤ 1`, a share `r` of steps carries one whole prompt and the rest are pure decode.
-  - If `r > 1`, every step carries `r` prompts' tokens.
+  - A new prompt takes the slot of a request that finished. For `r ≤ 1`, a share `r` of steps therefore has one prefill alongside **C − 1** decodes. The rest have C decodes.
+  - More generally, assume evenly staggered completions. With `n = floor(r)`, a share `r − n` of steps has n + 1 replacements and the rest have n. A step with k replacements has C − k decoding contexts and `k × isl` prompt tokens. As in the [simulator](../../python/lamport/simulate.py), the step combines those tokens into one prefill. This approximates attention work when multiple prompts arrive together.
+  - Counting a replacement twice can reject a feasible batch. The [synthetic capacity test](../../tests/python/test_public_calibration.py) uses 11 concurrent requests on B200. Eleven decodes fit and a prefill with ten decodes fits. A prefill with eleven decodes would exceed the memory limit.
 
   A median is the pure decode step. An earlier version spread prompt tokens evenly over all steps. That made every step of a mixture-of-experts model read almost every expert, and it over-predicted gpt-oss by 50–90% at 8k-token prompts. Whole prompts fixed it, and halved the error on held-out models on H100 and H200.
 - **Throughput at concurrency C:** C over the mean step.

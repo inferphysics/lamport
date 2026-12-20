@@ -9,14 +9,17 @@ time is Lamport's cost model evaluated on that exact batch (``CostModel.step_tim
 
 Three instance kinds:
 
-* ``colocated``: prefill and decode on the same instance (chunked prefill).
+* ``colocated``: prefill and decode on the same instance (chunked prefill). Scheduling
+  is synchronous unless ``overlap=True``. In that mode a busy engine picks the next
+  batch's new requests before it receives the current batch's outputs. Use
+  ``default_overlap`` with a known engine and version to model release defaults.
 * ``prefill``: prompts only, in chunks; a finished prompt's KV is sent to a decode instance
   (``transfer_s(prompt)`` later).
 * ``decode``: receives requests with their KV and generates; the first token comes from its
   first decode step.
 
-Requests go to the least-loaded instance of the right kind (outstanding tokens); requests
-arriving at the same instant are queued before a step starts, so they batch together. Arrivals
+Requests go to the least-loaded instance of the right kind (outstanding tokens). Simultaneous
+arrivals queue together, behind any work the scheduler has already committed. Arrivals
 are open loop (a schedule) or closed loop (``concurrency=C``: each finishing request's client
 issues the next, as ``vllm bench serve --max-concurrency C`` does). The result
 gives TTFT and TPOT percentiles, throughput, and the share of requests meeting the targets.
@@ -57,6 +60,22 @@ class Req:
     finish: float | None = None
 
 
+def default_overlap(engine: str, engine_version: str) -> bool:
+    """Default for generation on an ordinary PP=1 executor, absent an explicit override.
+
+    These vLLM releases enable async scheduling when compatible. In each tag see
+    vllm/config/vllm.py (async_scheduling), vllm/v1/executor/{multiproc,uniproc}_executor.py
+    (max_concurrent_batches) and vllm/v1/engine/core.py (step_with_batch_queue).
+    Unknown versions, custom builds and engines without an audited default stay synchronous.
+    """
+    if engine != "vllm":
+        return False
+    image, sep, tag = engine_version.rpartition(":")
+    if sep and image not in ("vllm/vllm-openai", "vllm/vllm-openai-rocm"):
+        return False
+    return tag.removeprefix("v") in {"0.17.0", "0.18.0", "0.21.0", "0.22.0"}
+
+
 @dataclass
 class Instance:
     """One engine instance: a plan (cost-model JSON) and its limits."""
@@ -72,6 +91,7 @@ class Instance:
     running: list[Req] = field(default_factory=list)
     busy_until: float | None = None
     steps: int = 0
+    overlap: bool = field(default=False, kw_only=True)  # colocated scheduling only
 
     def load(self) -> int:
         """Outstanding tokens: prompts to prefill here, plus outputs still to generate."""
@@ -125,14 +145,16 @@ def cached(step_time: StepTime, quantum: int = 128) -> StepTime:
     return f
 
 
-def _batch(inst: Instance, now: float,
-           limit: int | None = None) -> tuple[dict[str, Any], list[tuple[Req, int]]]:  # fmt: skip
+def _batch(
+    inst: Instance, now: float, limit: int | None = None, *, active_limit: int | None = None
+) -> tuple[dict[str, Any], list[tuple[Req, int]]]:
     """The next step's cost-model state and the prefill pieces it carries, at most ``limit``
-    prefill tokens (default: the instance's budget)."""
+    prefill tokens. Keep the same active request limit across KV retries."""
     if inst.kind != "prefill":
+        slots = inst.max_batch if active_limit is None else active_limit
         while (
             inst.queue
-            and len(inst.running) < inst.max_batch
+            and len(inst.running) < slots
             and (inst.kind == "decode" or inst.queue[0].arrival <= now)
         ):
             inst.running.append(inst.queue.popleft())
@@ -196,10 +218,15 @@ class _Run:
         heapq.heappush(self.events, (t, self.order, typ, payload))
         self.order += 1
 
-    def start(self, inst: Instance, now: float) -> None:
+    def start(self, inst: Instance, now: float, reserved: int | None = None) -> None:
         if inst.busy_until is not None:
             return
-        state, pieces = _batch(inst, now)
+        # A committed batch can contain only survivors and its reserved FIFO prefix.
+        # If both are empty the pipeline drained. Dispatch fresh work immediately.
+        active_limit = None
+        if reserved is not None and (inst.running or reserved):
+            active_limit = len(inst.running) + reserved
+        state, pieces = _batch(inst, now, active_limit=active_limit)
         decoding = [r for r in inst.running if r.prefilled >= r.prompt]
         if not pieces and not decoding:
             return
@@ -209,7 +236,7 @@ class _Run:
         limit = int(state.get("prefill_tokens", 0))
         while (t is None or not math.isfinite(t)) and limit > 0:
             limit //= 2
-            state, pieces = _batch(inst, now, limit)
+            state, pieces = _batch(inst, now, limit, active_limit=active_limit)
             if not pieces and not decoding:
                 break
             t = (inst.step_time or self.step_time)(inst.plan_json, json.dumps(state))
@@ -217,7 +244,13 @@ class _Run:
             raise ValueError(f"the {inst.kind} plan is infeasible at a simulated batch")
         inst.busy_until = now + t
         inst.steps += 1
-        self.push(now + t, 1, (inst, pieces, decoding))
+        # A two-slot executor can issue one batch ahead. Freeze admissions
+        # here, before arrivals during this step and before completions free slots.
+        # Token counts and costs are evaluated once, when that batch executes.
+        next_admissions = None
+        if inst.kind == "colocated" and inst.overlap:
+            next_admissions = min(len(inst.queue), inst.max_batch - len(inst.running))
+        self.push(now + t, 1, (inst, pieces, decoding, next_admissions))
 
     def route(self, pool: list[Instance], r: Req, now: float, *, start: bool = True) -> Instance:
         inst = min(pool, key=lambda i: (i.load(), id(i)))
@@ -227,7 +260,7 @@ class _Run:
         return inst
 
     def step_end(self, inst: Instance, pieces: list[tuple[Req, int]], decoding: list[Req],
-                 now: float) -> None:  # fmt: skip
+                 next_admissions: int | None, now: float) -> None:  # fmt: skip
         inst.busy_until = None
         for r, n in pieces:
             r.prefilled += n
@@ -250,7 +283,8 @@ class _Run:
                 inst.queue.remove(r)
                 self.push(now + self.transfer_s(r.prompt), 2, r)
         inst.running = [r for r in inst.running if r.finish is None]
-        self.start(inst, now)
+        # The scheduler polls before a client can react to the just-published result.
+        self.start(inst, now, next_admissions)
 
     def _issue_next(self, now: float) -> None:
         """Closed loop: a finished request's client issues the next one at once."""
@@ -288,8 +322,8 @@ class _Run:
             elif typ == 2:
                 self.route(self.decode, payload, now)
             else:
-                inst, pieces, decoding = payload
-                self.step_end(inst, pieces, decoding, now)
+                inst, pieces, decoding, next_admissions = payload
+                self.step_end(inst, pieces, decoding, next_admissions, now)
 
 
 def _summary(reqs: list[Req], ttft_target_s: float | None,

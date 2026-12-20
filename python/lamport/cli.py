@@ -30,6 +30,7 @@ from lamport import (
     serve,
     silicon,
     sizing,
+    speculative,
     tail,
     vendor,
 )
@@ -178,7 +179,15 @@ def _plan_mix(args: argparse.Namespace) -> None:
     print(f"wrote {path}")
 
 
+def _print_speculative(spec: speculative.Speculative | None, args: argparse.Namespace) -> None:
+    if spec is not None:
+        print(spec.describe())
+        if getattr(args, "engine", None):
+            print("  note: engine launch settings don't include speculative decoding yet")
+
+
 def _plan_checked(args: argparse.Namespace) -> int:
+    spec = speculative.from_args(args)
     result = planner.plan(
         args.model,
         args.machine,
@@ -206,10 +215,12 @@ def _plan_checked(args: argparse.Namespace) -> int:
         kv_probability=args.kv_probability,
         exact_stages=args.exact_stages,
         knobs=args.knob or (),
+        speculative=spec,
     )
     if result is None:
         print("no feasible plan: the model and KV do not fit this machine", file=sys.stderr)
         return 1
+    _print_speculative(spec, args)
     ir = result["ir"]
     split, pred, prov = ir["split"], ir["prediction"], ir["provenance"]
     print(
@@ -552,6 +563,9 @@ def _size(args: argparse.Namespace) -> int:
 
 
 def _size_checked(args: argparse.Namespace) -> int:
+    spec = speculative.from_args(args)
+    if spec is not None:
+        print(spec.describe())
     if (args.tpot_target_ms is not None or args.prices is not None or args.ttft_target_ms
             or args.frontier or args.confidence is not None):  # fmt: skip
         return _size_inverse(args)
@@ -577,6 +591,7 @@ def _size_checked(args: argparse.Namespace) -> int:
         groups=[int(g) for g in args.groups.split(",")],
         mode=args.mode,
         calibration=args.calibration,
+        speculative=spec,
     )
     print(f"{param:>32s}  {'ms/token':>9s}  {'tok/s':>9s}  split            bottleneck")
     for text, r in zip(raw.split(","), rows, strict=True):
@@ -699,6 +714,7 @@ def _size_kw(args: argparse.Namespace) -> dict[str, Any]:
         ttft_target_s=None if args.ttft_target_ms is None else args.ttft_target_ms / 1e3,
         prompt_tokens=args.prompt,
         workers=args.jobs,
+        speculative=speculative.from_args(args),
     )
 
 
@@ -1457,7 +1473,7 @@ def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
             ttft_target_s=args.ttft_target_ms / 1e3 if args.ttft_target_ms else None,
             tpot_target_s=args.tpot_target_ms / 1e3 if args.tpot_target_ms else None,
             formats=formats, chunk=args.chunk, budget=args.budget,
-            max_model_len=args.max_model_len,
+            max_model_len=args.max_model_len, speculative=args.speculative,
         )  # fmt: skip
         result = tail.HeteroTailPlanner(hs, **_tail_options(args)).run() if args.tail else hs.run()
     except (ValueError, bench.BenchError, OSError) as e:
@@ -1548,8 +1564,28 @@ def _pd_shared(args: argparse.Namespace, formats: dict[str, Any]) -> int:
     return 0
 
 
+def _pd_speculative(args: argparse.Namespace) -> int | None:
+    """Set ``args.speculative`` for ``pd``; an exit code if refused. Refused where the step
+    model ignores it: the request simulator and tail planner emit one token per step, and the
+    multi-model mix sizes plain decode."""
+    try:
+        spec = speculative.from_args(args)
+        for flag in ("simulate", "tail", "mix"):
+            if spec is not None and getattr(args, flag):
+                raise ValueError(f"--spec-k with --{flag} isn't supported yet: the request "
+                                 "simulator emits one token per step")  # fmt: skip
+    except ValueError as e:
+        print(f"lamport pd: {e}", file=sys.stderr)
+        return 2
+    _print_speculative(spec, args)
+    args.speculative = spec
+    return None
+
+
 def _pd(args: argparse.Namespace) -> int:
     formats = _pd_formats(args)
+    if (code := _pd_speculative(args)) is not None:
+        return code
     if args.mix:
         return _pd_shared(args, formats)
     if args.decode_machine:
@@ -1569,6 +1605,7 @@ def _pd(args: argparse.Namespace) -> int:
             formats=formats, chunk=args.chunk, budget=args.budget,
             max_model_len=args.max_model_len, engines=args.engine or (),
             simulate_requests=args.simulate, calibration=args.calibration,
+            speculative=args.speculative,
         )  # fmt: skip
         if args.tail and args.deployment:
             raise ValueError("--deployment records the mean-target layout; drop --tail")
@@ -1685,6 +1722,7 @@ def _add_pd_parser(sub: Any) -> None:
     p = sub.add_parser(
         "pd", help="size prefill and decode pools: disaggregate or colocate, and how many devices"
     )
+    speculative.add_args(p)
     p.add_argument("--model", required=True, help="HF config.json or its directory")
     p.add_argument("--machine", required=True, help="machine file (prefill, or both pools)")
     p.add_argument(
@@ -1961,6 +1999,7 @@ def _add_serve_parser(sub: Any) -> None:
 
 def _add_plan_parser(sub: Any) -> None:
     p = sub.add_parser("plan", help="search splits and placement; write the plan IR")
+    speculative.add_args(p)
     p.add_argument("--model", required=True, help="HF config.json or its directory")
     p.add_argument("--machine", required=True, help="machine file")
     p.add_argument("--concurrency", type=int)
@@ -2046,6 +2085,7 @@ def _add_size_parser(sub: Any) -> None:
         help="pre-silicon sizing: vary one machine parameter, or find the cheapest machine "
         "meeting a TPOT target (--tpot-target-ms with --prices, several --vary)",
     )
+    speculative.add_args(p)
     p.add_argument("--model", required=True)
     p.add_argument("--machine", required=True)
     p.add_argument(

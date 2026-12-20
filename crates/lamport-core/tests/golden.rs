@@ -70,7 +70,14 @@ fn rust_matches_reference_golden_vectors() {
         let spec =
             ModelSpec::from_hf_config_path(root().join("models").join(model).join("config.json"))
                 .unwrap();
-        let inv = Inventory::from_spec(&spec);
+        let mut inv = Inventory::from_spec(&spec);
+        if let Some(draft) = case.get("draft").and_then(Value::as_str) {
+            let d = ModelSpec::from_hf_config_path(
+                root().join("models").join(draft).join("config.json"),
+            )
+            .unwrap();
+            inv = inv.with_draft(Inventory::from_spec(&d));
+        }
         let mut machine = Machine::load(
             root()
                 .join("machines")

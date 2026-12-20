@@ -431,6 +431,90 @@ class CostModel:
         self.model = model
         self.mv = MachineView(machine)
         self.calib = calib or Calib()
+        self.draft_cm = None if model.draft is None else CostModel(model.draft, machine, calib)
+
+    # ---- speculative decoding (s5) ----------------------------------------------------------
+
+    def drafter(self) -> tuple[CostModel, tuple[Layer, ...], bool] | None:
+        """``(cost model, layers, own head)``: the draft model, else the MTP layers (which
+        share this model's head), else ``None``."""
+        if self.draft_cm is not None:
+            return self.draft_cm, self.draft_cm.model.layers, True
+        if self.model.mtp_layers:
+            return self, self.model.mtp_layers, False
+        return None
+
+    @staticmethod
+    def drafter_plan(plan: Plan, own_head: bool) -> Plan:
+        """The plan the drafter runs with (as the Rust core's ``drafter_plan``): with a
+        ``draft`` placement all of its weights and KV sit there (MTP layers still read the
+        target's head); without one, MTP layers keep the plan and a draft model takes the
+        default placement. One stage, the plan's TP and DP."""
+        draft = plan.placement.get("draft")
+        if not own_head and draft is None:
+            return plan
+        default: Mapping[str, float] | None
+        if draft is not None:
+            placement = {k: v for k, v in plan.placement.items() if not own_head and k == "lm_head"}
+            default = dict(draft)
+        else:
+            placement, default = {}, plan.default_placement
+        return dataclasses.replace(
+            plan, layer_placement={}, pp=1, stage_layers=None, placement=placement,
+            default_placement=default, expert_tiers=None if own_head else plan.expert_tiers,
+        )  # fmt: skip
+
+    @staticmethod
+    def drafter_state(state: State, own_head: bool) -> State:
+        return State(
+            contexts=state.contexts,
+            expert_popularity=None if own_head else state.expert_popularity,
+        )
+
+    def _drafter_or_raise(self) -> tuple[CostModel, tuple[Layer, ...], bool]:
+        d = self.drafter()
+        if d is None:
+            raise ValueError(
+                "speculative decoding needs a drafter: this model has no MTP layers, "
+                "so give a draft model"
+            )
+        return d
+
+    def draft_time(self, plan: Plan, state: State, hal: bool = False) -> float:
+        """``k`` sequential drafter passes (its layers, then its or the shared head)."""
+        if not state.spec_k:
+            return 0.0
+        cm, layers, own_head = self._drafter_or_raise()
+        dplan = self.drafter_plan(plan, own_head)
+        dstate = self.drafter_state(state, own_head)
+        per_pass = sum(cm._layer_cost(m, dplan, dstate, hal)[0].t_layer for m in layers)
+        per_pass += cm._head_time(dplan, dstate)
+        return state.spec_k * per_pass
+
+    def drafter_bytes(self, plan: Plan, state: State) -> dict[str, float]:
+        """Bytes per tier the drafter stores on the last stage when speculating: its weights,
+        its KV for every request, and a draft model's embedding and head."""
+        if not state.spec_k:
+            return {}
+        cm, layers, own_head = self._drafter_or_raise()
+        dplan = self.drafter_plan(plan, own_head)
+        dstate = self.drafter_state(state, own_head)
+        ranks = cm._rank_contexts(dstate, dplan)
+        kvb, sb = fmt_bytes(dplan.kv_format), fmt_bytes(dplan.states_format)
+        used: dict[str, float] = {}
+        for layer in layers:
+            for tier, b in cm._layer_weight_bytes(layer, dplan).items():
+                used[tier] = used.get(tier, 0.0) + b
+            kv = dplan.groups_in_flight * stored_bytes(layer, ranks, dstate, kvb, sb)
+            kv *= cm._kv_share(layer, dplan)
+            for tier, f in cm._fractions(dplan, "kv", layer.index).items():
+                used[tier] = used.get(tier, 0.0) + kv * f
+        if own_head:
+            copies = 1 if cm.model.tied else 2
+            b = copies * cm.model.vocab * cm.model.hidden * fmt_bytes(dplan.weight_format)
+            for tier, f in cm._fractions(dplan, "lm_head").items():
+                used[tier] = used.get(tier, 0.0) + b / dplan.tp * f
+        return used
 
     # ---- placement ------------------------------------------------------------------------
 
@@ -894,6 +978,9 @@ class CostModel:
                 b = emb + (self.vision_bytes(plan) if cls == "embedding" else 0.0)
                 for tier, f in self._fractions(plan, cls).items():
                     used[tier] += b * f
+            if s == last:
+                for tier, b in self.drafter_bytes(plan, state).items():
+                    used[tier] += b
             for tier, b in used.items():
                 worst[tier] = max(worst[tier], b)
         return worst, limit
@@ -1043,17 +1130,9 @@ class CostModel:
                 total += self._head_time(plan, state, sampled_rows)
             stage_times.append(total)
 
-        # Speculative / MTP drafts (§5): k_s sequential passes of the MTP layers + head.
-        t_draft = 0.0
-        if state.spec_k:
-            draft_state = State(contexts=state.contexts, expert_popularity=state.expert_popularity)
-            per_pass = sum(
-                self._layer_cost(m, plan, draft_state, hal)[0].t_layer
-                for m in self.model.mtp_layers
-            )
-            per_pass += self._head_time(plan, draft_state)
-            t_draft = state.spec_k * per_pass
-            stage_times[-1] += t_draft
+        # Speculative drafts (§5): k_s sequential passes of the drafter.
+        t_draft = self.draft_time(plan, state, hal)
+        stage_times[-1] += t_draft
         t_encoder = self._encoder_time(plan, state)
         stage_times[0] += t_encoder
 

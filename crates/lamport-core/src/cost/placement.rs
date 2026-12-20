@@ -341,6 +341,10 @@ pub(crate) struct PlacementContext<'c, 'a> {
     max_tokens: f64,
     tied_shared: bool,
     first_slow_path: Option<usize>,
+    /// Speculative decoding: draft length and the drafter's per-pass terms, and whether it
+    /// has its own head (`CostModel::drafter_terms`). Placed as one unit on the last stage.
+    spec_k: f64,
+    drafter: Option<(LayerTerms, bool)>,
 }
 
 impl<'c, 'a> PlacementContext<'c, 'a> {
@@ -421,6 +425,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
         let tied_shared = cm.tied_shared(plan);
         let first_path = tier_path[0];
         let first_slow_path = (0..np).find(|&p| p != first_path);
+        let drafter = cm.drafter_terms(plan, padded_state)?;
 
         Ok(Self {
             cm,
@@ -442,6 +447,8 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             max_tokens,
             tied_shared,
             first_slow_path,
+            spec_k: f64::from(padded_state.spec_k),
+            drafter,
         })
     }
 
@@ -934,6 +941,19 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
         let xe: Vec<_> = (0..nt)
             .map(|t| pb.add_column_with_integrality(0.0, 0.0..=self.weight_hi[t], engine))
             .collect();
+        // The drafter (speculative decoding): one unit holding its weights and KV, so a tier
+        // must take both.
+        let xd: Vec<_> = if self.drafter.is_some() {
+            (0..nt)
+                .map(|t| {
+                    let hi = self.weight_hi[t].min(self.tier_hi[t][2]);
+                    pb.add_column_with_integrality(0.0, 0.0..=hi, engine)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let zd = self.drafter.as_ref().map(|_| pb.add_column(1.0, 0.0..));
         let xi = |l: usize, c: usize, t: usize| x[(l * 3 + c) * nt + t];
 
         let mut row = Vec::with_capacity(3 * nt + 2);
@@ -1028,6 +1048,46 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
         }
         pb.add_row(0.0.., &row);
 
+        // Drafter rows: `k` sequential passes, each at least its compute and at least its reads
+        // over each path and shared node. Summing the layers before taking the maximum makes
+        // this a lower bound on the evaluated draft time (`step` costs each layer exactly).
+        if let (Some((dt, own_head)), Some(zd)) = (&self.drafter, zd) {
+            let k = self.spec_k;
+            row.clear();
+            for &c in &xd {
+                row.push((c, 1.0));
+            }
+            pb.add_row(1.0..=1.0, &row);
+            let head_comp = if *own_head { 0.0 } else { self.head_comp };
+            pb.add_row(k * (dt.t_comp + head_comp) * US.., [(zd, 1.0)]);
+            for pi in 0..np {
+                row.clear();
+                row.push((zd, 1.0));
+                for t in 0..nt {
+                    if self.tier_path[t] != pi {
+                        continue;
+                    }
+                    let per: f64 = (0..3).map(|c| dt.read[c] * self.tier_read_cost[t][c]).sum();
+                    row.push((xd[t], -k * per * US));
+                    if !own_head {
+                        row.push((xh[t], -k * self.head_bytes * self.tier_read_cost[t][0] * US));
+                    }
+                }
+                pb.add_row(0.0.., &row);
+            }
+            for (ni, &k_us) in self.node_k_us.iter().enumerate() {
+                if self.node_tiers[ni].is_empty() {
+                    continue;
+                }
+                row.clear();
+                row.push((zd, 1.0));
+                for &t in &self.node_tiers[ni] {
+                    row.push((xd[t], -k * dt.read.iter().sum::<f64>() * k_us));
+                }
+                pb.add_row(0.0.., &row);
+            }
+        }
+
         // Capacity per stage and tier.
         let last = sizes.len() - 1;
         let mut stage_start = 0usize;
@@ -1053,6 +1113,11 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
                 if s == 0 && !self.tied_shared {
                     row.push((xe[t], self.emb_bytes / limit));
                 }
+                if s == last
+                    && let Some((dt, _)) = &self.drafter
+                {
+                    row.push((xd[t], dt.stored.iter().sum::<f64>() / limit));
+                }
                 pb.add_row(..=CAP_RHS, &row);
             }
             stage_start = stage_end;
@@ -1076,6 +1141,9 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             // Each extra stage's engine step overhead (decision 0013): placement-independent.
             c += f64::from(self.plan.pp - 1)
                 * self.cm.stage_overhead(&self.plan, self.mode == Mode::Hal);
+        }
+        if let Some((dt, _)) = &self.drafter {
+            c += self.spec_k * dt.t_const;
         }
         Ok(c)
     }
@@ -1141,6 +1209,10 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             "embedding".into(),
             frac(&xs[(base + nt + 1)..=(base + 2 * nt)]),
         );
+        if self.drafter.is_some() {
+            let d0 = base + 2 * nt + 1;
+            placement.insert("draft".into(), frac(&xs[d0..d0 + nt]));
+        }
         let placed = Plan {
             layer_placement,
             placement,

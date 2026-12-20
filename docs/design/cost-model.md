@@ -145,7 +145,12 @@ throughput = G · B_g · tokens_per_step / cycle
 tokens_per_step = 1 + Σ_{j=1..k_s} Π_{i≤j} a_i          # per-position acceptance, no i.i.d. assumption
 t_draft         = k_s · t_step(draft or MTP module, B)   # k_s sequential draft passes
 ```
-- The verify step processes `B·(1+k_s)` tokens.
+- The verify step processes `B·(1+k_s)` tokens. On MoE models the verify tokens route to more experts, so at small batch the step grows faster than with dense models.
+- **Acceptance is an input** (`--spec-k`, `--acceptance` on `plan`, `pd` and `size`), reported as given in the plan IR's `speculative` block. It depends on the drafter and the traffic; Lamport doesn't predict it.
+- **Drafter (#271):** a separate draft model (`--draft-model`, same vocabulary), else the model's MTP layers; with neither, speculation is refused rather than costed with a head-only draft. A draft pass costs the draft model's layers and its own head at the plan's TP and DP, or the MTP layers and the shared head. Both run on the last pipeline stage.
+- **Drafter memory:** with speculation on, the last stage stores the drafter's weights, its KV for every request, and a draft model's embedding and head. It is one placement unit, `placement["draft"]`: the placement MILP chooses its tier (one that takes both weights and KV), and charges `k_s` passes of `max(compute, reads per path and node)` with the drafter's layers summed first. That makes the MILP's draft term a lower bound on the evaluated draft time (the step costs each layer exactly), so the objective no longer equals `cycle − t_cpu` when speculating. The split search's lower bounds leave the drafter out, which keeps them valid.
+- **Not yet:** engine launch flags (vLLM `--speculative-config`, SGLang `--speculative-*`), and the request simulator and P99 tail planner, which emit one token per step (`pd --spec-k` refuses `--simulate`, `--tail` and `--mix`).
+- **Validation** (`experiments/speculative/`): DeepSeek-V3 MTP on H200 at a published acceptance length predicts 1.33–1.49× against 1.60–1.61× measured; Llama 70B with 1B/3B/8B drafts reproduces published speed-ups at implied acceptance 0.78–0.85, rising with draft size.
 - The SLO metric is stated explicitly: mean TPOT per request, and p99 **inter-token latency**. The simulator emits token bursts.
 
 ## 6. Sync

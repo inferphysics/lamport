@@ -26,7 +26,10 @@ def calibrate_fit(measurements_path: str) -> str: ...
 class CostModel:
     @staticmethod
     def from_machine_json(
-        config_path: str, machine_json: str, calib_json: str = ...
+        config_path: str,
+        machine_json: str,
+        calib_json: str = ...,
+        draft_config_path: str | None = ...,
     ) -> CostModel: ...
     def __init__(
         self,
@@ -34,6 +37,7 @@ class CostModel:
         machine_path: str,
         calib_json: str = ...,
         calibration_path: str | None = ...,
+        draft_config_path: str | None = ...,
     ) -> None: ...
     def step(self, plan_json: str, state_json: str, hal: bool = ...) -> str: ...
     def sampled_step(self, plan_json: str, state_json: str, prompts: int) -> str: ...

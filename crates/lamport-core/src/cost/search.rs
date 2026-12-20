@@ -1400,6 +1400,7 @@ mod tests {
         Inventory {
             layers,
             mtp_layers: Vec::new(),
+            draft: None,
             vocab,
             hidden,
             tied: false,
@@ -1889,6 +1890,7 @@ mod tests {
         let inv = Inventory {
             layers,
             mtp_layers: Vec::new(),
+            draft: None,
             vocab: 1_000_000,
             hidden: 1_000,
             tied: false,

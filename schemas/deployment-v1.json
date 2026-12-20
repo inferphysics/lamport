@@ -763,6 +763,17 @@
           "$ref": "#/$defs/PlanSchema",
           "description": "Always `plan-v1`."
         },
+        "speculative": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Speculative"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Speculative decoding, when planned for."
+        },
         "split": {
           "$ref": "#/$defs/Split",
           "description": "Split; binding on every target."
@@ -1046,6 +1057,57 @@
           "type": "string"
         }
       ]
+    },
+    "Speculative": {
+      "description": "Speculative decoding the plan was made for (`cost-model.md` §5). The acceptance rates are\ninputs, not predictions.",
+      "properties": {
+        "acceptance": {
+          "description": "Per-position conditional acceptance rates, as given.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": "array"
+        },
+        "draft_config_sha256": {
+          "description": "SHA-256 of the draft model's `config.json`, when there is one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "draft_tokens": {
+          "description": "Draft tokens per step.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "drafter": {
+          "description": "`\"mtp\"` (the model's MTP layers) or the draft model's name.",
+          "type": "string"
+        },
+        "placement": {
+          "additionalProperties": {
+            "format": "double",
+            "type": "number"
+          },
+          "description": "Tier fractions of the drafter's weights and KV, on the last pipeline stage.",
+          "type": "object"
+        },
+        "tokens_per_step": {
+          "description": "Tokens per step they imply, `1 + Σ_j Π_{i≤j} a_i`.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "draft_tokens",
+        "acceptance",
+        "tokens_per_step",
+        "drafter",
+        "placement"
+      ],
+      "type": "object"
     },
     "Split": {
       "description": "The split.",

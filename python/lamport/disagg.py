@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Any
 
 from lamport import _core, bench, energy, machine, planner
+from lamport.speculative import Speculative
 
 TIE_BAND = 0.10
 PORTS = {"prefill": 8100, "decode": 8200}  # HTTP ports of replica 0 per pool (vLLM's docs)
@@ -166,6 +167,7 @@ class Sizer:
         link: tuple[float, float] | None = None,
         kv_conversion: Callable[[float, int], float] | None = None,
         handoff: Handoff | None = None,
+        speculative: Speculative | None = None,
     ) -> None:
         """``calibration``: a ``calib-v1`` file for ``machine_path``; every cost model the
         sizing uses (pools, prefill and decode times, the simulator) is then calibrated.
@@ -173,17 +175,24 @@ class Sizer:
         decode runs on another machine; by default the slowest link spanning this machine.
         ``kv_conversion(prompt, d)``: seconds to convert a ``prompt``-token request's KV to the
         decode instances' format on ``d`` devices, when the two formats differ. ``handoff``:
-        connector overhead, re-blocking and layer-wise overlap (decode on another machine)."""
+        connector overhead, re-blocking and layer-wise overlap (decode on another machine).
+        ``speculative``: decode and colocated steps speculate (draft length and acceptance in
+        their state, the draft model or MTP layers costed and placed); prefill steps don't."""
         self.model, self.machine_path, self.workload = model, machine_path, workload
         self.calibration = None if calibration is None else str(calibration)
+        self.speculative = speculative
+        draft = None if speculative is None else speculative.draft_model
         self.cm = _core.CostModel(
             str(planner._config_path(model)),
             str(machine_path),
             "{}",
             self.calibration,
+            None if draft is None else str(draft),
         )
         ws = json.loads(self.cm.workload_state(str(workload)))
         self.state: dict[str, Any] = ws["state"]
+        if speculative is not None:
+            self.state = speculative.apply(self.state)
         self.images = float(ws.get("images_per_request", 0.0))
         text, _ = _core.load_workload(str(workload))
         w = json.loads(text)

@@ -231,7 +231,24 @@ pub struct CostModel<'a> {
     pub mv: MachineView<'a>,
     /// Calibration.
     pub calib: Calib,
+    /// The draft model's cost model, when the model has one (`Inventory::draft`).
+    draft_cm: Option<Box<CostModel<'a>>>,
 }
+
+/// The drafter of speculative decoding (`cost-model.md` §5): a separate draft model, else the
+/// model's MTP layers.
+pub(crate) struct Drafter<'c, 'a> {
+    /// The cost model its layers are costed with (the draft model's, or this one's for MTP).
+    pub(crate) cm: &'c CostModel<'a>,
+    /// Its layers, run in sequence once per draft pass.
+    pub(crate) layers: &'a [Layer],
+    /// A draft model has its own embedding and head; MTP layers share the target's head.
+    pub(crate) own_head: bool,
+}
+
+/// Why a speculative step can't be costed without a drafter.
+const NO_DRAFTER: &str = "speculative decoding needs a drafter: this model has no MTP layers, \
+                          so give a draft model";
 
 impl<'a> CostModel<'a> {
     /// Build a cost model.
@@ -263,6 +280,10 @@ impl<'a> CostModel<'a> {
                     t.capacity_bytes.get() * (1.0 - r)
                 })
                 .collect();
+        let draft_cm = model
+            .draft
+            .as_deref()
+            .map(|d| Box::new(CostModel::new(d, machine, calib.clone())));
         Self {
             first_only,
             layer_types,
@@ -271,7 +292,156 @@ impl<'a> CostModel<'a> {
             model,
             mv,
             calib,
+            draft_cm,
         }
+    }
+
+    /// The drafter, if the model has one: its draft model, else its MTP layers.
+    pub(crate) fn drafter(&self) -> Option<Drafter<'_, 'a>> {
+        if let Some(d) = &self.draft_cm {
+            Some(Drafter {
+                cm: d,
+                layers: &d.model.layers,
+                own_head: true,
+            })
+        } else if self.model.mtp_layers.is_empty() {
+            None
+        } else {
+            Some(Drafter {
+                cm: self,
+                layers: &self.model.mtp_layers,
+                own_head: false,
+            })
+        }
+    }
+
+    /// The plan the drafter runs with. With a `draft` placement (from the placement solver or
+    /// the user), all of the drafter's weights and KV sit there; a draft model's head and
+    /// embedding too, while MTP layers read the target's head. Without one, MTP layers keep the
+    /// plan's class placements, as before; a draft model takes the default placement. Either
+    /// way it runs on the last stage at the plan's TP and DP.
+    pub(crate) fn drafter_plan(plan: &Plan, own_head: bool) -> std::borrow::Cow<'_, Plan> {
+        use std::borrow::Cow;
+        let draft = plan.placement.get("draft");
+        if !own_head && draft.is_none() {
+            return Cow::Borrowed(plan);
+        }
+        let mut p = Plan {
+            layer_placement: BTreeMap::new(),
+            pp: 1,
+            stage_layers: None,
+            expert_tiers: if own_head {
+                None
+            } else {
+                plan.expert_tiers.clone()
+            },
+            ..plan.clone()
+        };
+        if let Some(f) = draft {
+            p.default_placement = Some(f.clone());
+            p.placement
+                .retain(|class, _| !own_head && class.as_str() == "lm_head");
+        } else {
+            p.placement.clear();
+        }
+        Cow::Owned(p)
+    }
+
+    /// The state a draft pass sees: every request's context, one token each.
+    fn drafter_state(state: &State, own_head: bool) -> State {
+        State {
+            contexts: state.contexts.clone(),
+            expert_popularity: if own_head {
+                None
+            } else {
+                state.expert_popularity.clone()
+            },
+            ..State::default()
+        }
+    }
+
+    /// Bytes per tier the drafter stores on the last stage when speculating: its weights and
+    /// its KV for every request, and a draft model's embedding and head. Empty without
+    /// speculation or before the last stage.
+    ///
+    /// # Errors
+    /// If speculating without a drafter.
+    pub(crate) fn drafter_capacity_adds(
+        &self,
+        plan: &Plan,
+        state: &State,
+    ) -> Result<Vec<(usize, f64)>, CostError> {
+        if state.spec_k == 0 || !self.model.holds_head {
+            return Ok(Vec::new());
+        }
+        let d = self
+            .drafter()
+            .ok_or_else(|| CostError::State(NO_DRAFTER.into()))?;
+        let dplan = Self::drafter_plan(plan, d.own_head);
+        let dstate = Self::drafter_state(state, d.own_head);
+        let load = StepLoad::new(&dstate, &dplan);
+        let mut adds = Vec::new();
+        for m in d.layers {
+            let lp = Self::layer_override(&dplan, Some(m.index));
+            adds.extend(d.cm.layer_capacity_adds(m, &dplan, lp, &load, &dstate));
+        }
+        if d.own_head {
+            let copies = if d.cm.model.tied { 1.0 } else { 2.0 };
+            #[allow(clippy::cast_precision_loss)]
+            let bytes = copies
+                * (d.cm.model.vocab * d.cm.model.hidden) as f64
+                * fmt_bytes(dplan.weight_format)
+                / f64::from(dplan.tp);
+            for (tier, f) in d.cm.fractions(&dplan, "lm_head", None) {
+                adds.push((self.mv.tier_idx(tier)?, bytes * f));
+            }
+        }
+        Ok(adds)
+    }
+
+    /// Per-pass terms of the drafter at `state`, for the placement solver: bytes read and
+    /// stored per class (a draft model's head counted as weights), compute and constant time.
+    /// `None` without speculation or before the last stage.
+    ///
+    /// # Errors
+    /// If speculating without a drafter.
+    pub(crate) fn drafter_terms(
+        &self,
+        plan: &Plan,
+        state: &State,
+    ) -> Result<Option<(LayerTerms, bool)>, CostError> {
+        if state.spec_k == 0 || !self.model.holds_head {
+            return Ok(None);
+        }
+        let d = self
+            .drafter()
+            .ok_or_else(|| CostError::State(NO_DRAFTER.into()))?;
+        let dplan = Self::drafter_plan(plan, d.own_head);
+        let dstate = Self::drafter_state(state, d.own_head);
+        let load = StepLoad::new(&dstate, &dplan);
+        let mut sum = LayerTerms {
+            read: [0.0; 3],
+            stored: [0.0; 3],
+            t_comp: 0.0,
+            t_const: 0.0,
+        };
+        for m in d.layers {
+            let lt = d.cm.layer_terms_with_load(m, &dplan, &dstate, &load)?;
+            for c in 0..3 {
+                sum.read[c] += lt.read[c];
+                sum.stored[c] += lt.stored[c];
+            }
+            sum.t_comp += lt.t_comp;
+            sum.t_const += lt.t_const;
+        }
+        if d.own_head {
+            let (bytes, comp, _) = d.cm.head_terms_with_load(&dplan, &load);
+            let copies = if d.cm.model.tied { 1.0 } else { 2.0 };
+            sum.read[0] += bytes;
+            sum.stored[0] += copies * bytes;
+            sum.t_comp += comp;
+        }
+        Ok(Some((sum, d.own_head)))
     }
 
     pub(crate) fn layer_types(&self) -> &[usize] {
@@ -1378,26 +1548,27 @@ impl<'a> CostModel<'a> {
         Ok(comp.max(read))
     }
 
-    /// Speculative / MTP drafts (§5): `k_s` sequential passes of the MTP layers plus the head.
+    /// Speculative drafts (§5): `k_s` sequential passes of the drafter (the draft model's
+    /// layers and head, else the MTP layers and the shared head), on the last stage.
     fn draft_time(&self, plan: &Plan, state: &State, hal: bool) -> Result<f64, CostError> {
         if state.spec_k == 0 || !self.model.holds_head {
             return Ok(0.0);
         }
-        let draft = State {
-            contexts: state.contexts.clone(),
-            expert_popularity: state.expert_popularity.clone(),
-            ..State::default()
-        };
-        let draft_load = StepLoad::new(&draft, plan);
+        let d = self
+            .drafter()
+            .ok_or_else(|| CostError::State(NO_DRAFTER.into()))?;
+        let dplan = Self::drafter_plan(plan, d.own_head);
+        let draft = Self::drafter_state(state, d.own_head);
+        let draft_load = StepLoad::new(&draft, &dplan);
         let mut per_pass = 0.0;
-        for m in &self.model.mtp_layers {
-            let lp = Self::layer_override(plan, Some(m.index));
-            per_pass += self
-                .layer_cost(m, plan, lp, &draft, &draft_load, hal)?
-                .0
-                .t_layer;
+        for m in d.layers {
+            let lp = Self::layer_override(&dplan, Some(m.index));
+            per_pass +=
+                d.cm.layer_cost(m, &dplan, lp, &draft, &draft_load, hal)?
+                    .0
+                    .t_layer;
         }
-        per_pass += self.head_time_with_load(plan, &draft_load)?;
+        per_pass += d.cm.head_time_with_load(&dplan, &draft_load)?;
         Ok(f64::from(state.spec_k) * per_pass)
     }
 
@@ -1612,6 +1783,9 @@ impl<'a> CostModel<'a> {
                     for (tier, f) in self.fractions(plan, "lm_head", None) {
                         stage_cap[self.mv.tier_idx(tier).expect("validated tier")] += emb * f;
                     }
+                }
+                for (ti, bytes) in self.drafter_capacity_adds(plan, state)? {
+                    stage_cap[ti] += bytes;
                 }
             }
             for (w, &u) in worst_cap.iter_mut().zip(&stage_cap) {
@@ -1927,6 +2101,7 @@ mod tests {
         let inv = Inventory {
             layers: vec![make_layer(0), make_layer(1)],
             mtp_layers: Vec::new(),
+            draft: None,
             vocab: 1,
             hidden: 1,
             tied: true,

@@ -1078,3 +1078,14 @@ fn moe_gated_defaults_to_true() {
     };
     assert!(gated);
 }
+
+/// The Llama 3.2 draft models (#271) parse to their checkpoints' parameter counts (tied
+/// embeddings counted once).
+#[test]
+fn llama_3_2_drafts_match_their_checkpoints() {
+    assert_eq!(spec("llama-3.2-1b").summary().total_params, 1_235_814_400);
+    assert_eq!(
+        spec("llama-3.2-3b").summary().total_params,
+        6_425_499_648 / 2
+    );
+}

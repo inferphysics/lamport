@@ -140,12 +140,18 @@ class _Milp:
             len(self.layers), len(CLASSES), len(self.tiers), len(self.paths),
         )  # fmt: skip
         # Layout: x[l, c, t] | z[l] | u[l, p] | head x_h[t] | z_h | embedding x_e[t]
+        #         | drafter x_d[t] | z_d (speculative decoding only)
         self.z0 = self.nl * self.nc * self.nt
         self.u0 = self.z0 + self.nl
         self.h0 = self.u0 + self.nl * self.npath
         self.zh = self.h0 + self.nt
         self.e0 = self.zh + 1
         self.nvar = self.e0 + self.nt
+        self.drafter = self._drafter_terms(cm, plan, state)
+        if self.drafter is not None:
+            self.d0 = self.nvar
+            self.zd = self.d0 + self.nt
+            self.nvar = self.zd + 1
         self.rows: list[dict[int, float]] = []
         self.rlo: list[float] = []
         self.rhi: list[float] = []
@@ -153,6 +159,36 @@ class _Milp:
         self.max_tokens = max(tokens)
         self.head_bytes = cm.model.vocab * cm.model.hidden * fmt_bytes(plan.weight_format) / plan.tp
         self.emb_bytes = self.head_bytes + cm.vision_bytes(plan)  # + the vision encoder
+
+    @staticmethod
+    def _drafter_terms(cm: CostModel, plan: Plan, state: State) -> tuple[LayerTerms, bool] | None:
+        """The drafter's per-pass terms summed over its layers (a draft model's head counted
+        as weights), and whether it has its own head; ``None`` without speculation."""
+        if not state.spec_k:
+            return None
+        dcm, layers, own_head = cm._drafter_or_raise()
+        dplan = cm.drafter_plan(plan, own_head)
+        dstate = cm.drafter_state(state, own_head)
+        read = dict.fromkeys(CLASSES, 0.0)
+        stored = dict.fromkeys(CLASSES, 0.0)
+        t_comp = t_const = 0.0
+        for m in layers:
+            lt = layer_terms(dcm, m, dplan, dstate)
+            for c in CLASSES:
+                read[c] += lt.read[c]
+                stored[c] += lt.stored[c]
+            t_comp += lt.t_comp
+            t_const += lt.t_const
+        if own_head:
+            v, h = dcm.model.vocab, dcm.model.hidden
+            bytes_ = v * h * fmt_bytes(dplan.weight_format) / dplan.tp
+            tokens, _ = dcm._tokens(dstate, dplan)
+            flops = 2.0 * max(tokens) * v * h / dplan.tp
+            peak = dcm._dense_peak(dplan) * float(dcm.mv.compute["efficiency"]["decode"])
+            read["weights"] += bytes_
+            stored["weights"] += (1 if dcm.model.tied else 2) * bytes_
+            t_comp += flops / peak
+        return LayerTerms(read, stored, t_comp, t_const), own_head
 
     def x(self, li: int, c: int, t: int) -> int:
         return (li * self.nc + c) * self.nt + t
@@ -193,7 +229,49 @@ class _Milp:
                 hi[self.h0 + t] = hi[self.e0 + t] = 0.0
             if engine:
                 integ[self.h0 + t] = integ[self.e0 + t] = 1
+            if self.drafter is not None:
+                # One unit holding weights and KV: the tier must take both.
+                kv_ok = "kv" in uses and not (no_host_kv and mv.tiers[name]["kind"] in HOST_KINDS)
+                hi[self.d0 + t] = 1.0 if "weights" in uses and kv_ok else 0.0
+                integ[self.d0 + t] = 1 if engine else 0
+        if self.drafter is not None:
+            hi[self.zd] = np.inf
         return lo, hi, integ
+
+    def drafter_rows(self) -> None:
+        """``k`` sequential drafter passes, each at least its compute and at least its reads over
+        each path and shared node (a lower bound on the evaluated draft time: the layers are
+        summed before the maximum), as in the Rust core."""
+        if self.drafter is None:
+            return
+        dt, own_head = self.drafter
+        mv, k = self.cm.mv, float(self.state.spec_k)
+        self.add({self.d0 + t: 1.0 for t in range(self.nt)}, 1.0, 1.0)
+        head_comp = 0.0 if own_head else self.head_comp()
+        self.add({self.zd: 1.0}, k * (dt.t_comp + head_comp) * US, np.inf)
+        for pid in self.paths:
+            row = {self.zd: 1.0}
+            for t, name in enumerate(self.tiers):
+                if mv.tiers[name]["path"] != pid:
+                    continue
+                per = sum(dt.read[cls] * self.read_cost(c, name) for c, cls in enumerate(CLASSES))
+                row[self.d0 + t] = -k * per * US
+                if not own_head:
+                    row[self.h0 + t] = -k * self.head_bytes * self.read_cost(0, name) * US
+            self.add(row, 0.0, np.inf)
+        for nid, node in mv.nodes.items():
+            kn = mv.node_sharers(nid, self.plan.devices) / float(node["bytes_per_s"]) * US
+            row = {self.zd: 1.0}
+            for t, name in enumerate(self.tiers):
+                if nid in mv.paths[mv.tiers[name]["path"]].get("via", []):
+                    row[self.d0 + t] = -k * sum(dt.read.values()) * kn
+            if len(row) > 1:
+                self.add(row, 0.0, np.inf)
+
+    def head_comp(self) -> float:
+        flops = 2.0 * self.max_tokens * self.cm.model.vocab * self.cm.model.hidden / self.plan.tp
+        peak = self.cm._dense_peak(self.plan)
+        return flops / (peak * float(self.cm.mv.compute["efficiency"]["decode"]))
 
     def layer_rows(self) -> None:
         """Fractions sum to 1; z >= compute; z >= each path's time; z >= each shared node's."""
@@ -287,6 +365,8 @@ class _Milp:
                     row[self.h0 + t] = self.head_bytes / limit
                 if s == 0 and not tied_shared:
                     row[self.e0 + t] = self.emb_bytes / limit
+                if s == last and self.drafter is not None:
+                    row[self.d0 + t] = sum(self.drafter[0].stored.values()) / limit
                 # Margin for the sliver removal in decode().
                 self.add(row, -np.inf, 1 - 1e-6)
 
@@ -295,10 +375,13 @@ class _Milp:
         self.layer_rows()
         self.symmetry_rows()
         self.head_rows()
+        self.drafter_rows()
         self.capacity_rows()
         cost = np.zeros(self.nvar)
         cost[self.z0 : self.z0 + self.nl] = 1.0
         cost[self.zh] = 1.0
+        if self.drafter is not None:
+            cost[self.zd] = 1.0
         a = lil_matrix((len(self.rows), self.nvar))
         for r, row in enumerate(self.rows):
             for j, v in row.items():
@@ -353,6 +436,11 @@ class _Milp:
                 **plan.placement,
                 "lm_head": self.frac([xs[self.h0 + t] for t in range(self.nt)]),
                 "embedding": self.frac([xs[self.e0 + t] for t in range(self.nt)]),
+                **(
+                    {"draft": self.frac([xs[self.d0 + t] for t in range(self.nt)])}
+                    if self.drafter is not None
+                    else {}
+                ),
             },
             default_placement={self.tiers[0]: 1.0},
             expert_tiers=None,
@@ -365,6 +453,8 @@ class _Milp:
             objective += plan.pp * (alpha + self.max_tokens * cm.model.hidden * act / beta)
             # Each extra stage's engine step overhead (decision 0013): placement-independent.
             objective += (plan.pp - 1) * cm.stage_overhead(plan, self.mode == "hal")
+        if self.drafter is not None:
+            objective += self.state.spec_k * self.drafter[0].t_const
         return PlacementResult(placed, step, objective, message)
 
 

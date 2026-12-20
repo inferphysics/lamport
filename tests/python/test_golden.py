@@ -69,6 +69,19 @@ CASES: list[dict[str, Any]] = [
               "kv_format": "fp8", "default_placement": {"sram": 0.5, "lpddr": 0.5},
               "placement": {"kv": {"lpddr": 1.0}}},
      "state": {"contexts": [3000.0, 5000.0, 1200.0]}},
+    {"id": "dense-draft-spec", "model": "llama-3.1-70b", "draft": "llama-3.1-8b",
+     "machine": "sn40l-16",
+     "plan": {"tp": 16, "default_placement": {"hbm": 0.9, "ddr": 0.1},
+              "placement": {"draft": {"hbm": 1.0}}},
+     "state": {"contexts": [4096.0, 1024.0, 8192.0, 2048.0], "spec_k": 3,
+               "acceptance": [0.8, 0.7, 0.6]}},
+    {"id": "dense-draft-default", "model": "llama-3.1-70b", "draft": "llama-3.1-8b",
+     "machine": "h100x8-nvlink", "plan": {"tp": 4, "pp": 2, "stage_layers": [44, 36]},
+     "state": {"contexts": [4096.0] * 8, "spec_k": 2, "acceptance": [0.75]* 2}},
+    {"id": "mla-mtp-draft-placement", "model": "deepseek-v3", "machine": "sn40l-16",
+     "plan": {"tp": 16, "default_placement": {"hbm": 0.6, "ddr": 0.4},
+              "placement": {"draft": {"ddr": 1.0}}},
+     "state": {"contexts": [8192.0] * 4, "spec_k": 2, "acceptance": [0.85, 0.7]}},
     {"id": "per-layer-placement", "model": "llama-3.1-8b", "machine": "fractile-like",
      "plan": {"tp": 4, "pp": 2, "weight_format": "fp8", "kv_format": "fp8",
               "compute_format": "fp8", "default_placement": {"stacked_dram": 1.0},
@@ -80,6 +93,9 @@ CASES: list[dict[str, Any]] = [
 def run(case: dict[str, Any]) -> dict[str, Any]:
     cfg = json.loads((ROOT / "models" / case["model"] / "config.json").read_text("utf-8"))
     model = layers.from_config(case["model"], cfg)
+    if "draft" in case:
+        dcfg = json.loads((ROOT / "models" / case["draft"] / "config.json").read_text("utf-8"))
+        model = dataclasses.replace(model, draft=layers.from_config(case["draft"], dcfg))
     m = ref_machine.load(ROOT / "machines" / f"{case['machine']}.yaml")
     for key, val in case.get("machine_overrides", {}).items():
         m[key] = {**(m.get(key) or {}), **val}

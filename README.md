@@ -11,7 +11,7 @@
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue?style=flat-square)
 ![Rust](https://img.shields.io/badge/core-Rust-orange?style=flat-square)
 [![Hackathon](https://img.shields.io/badge/hackathon-%E2%82%B95%2C00%2C000%20in%20prizes-6a9a2c?style=flat-square)](HACKATHON.md)
-[![Discord](https://img.shields.io/badge/chat-Discord-5865F2?style=flat-square&logo=discord&logoColor=white)](https://discord.gg/XRfbkFddm)
+[![Discord](https://img.shields.io/badge/chat-Discord-5865F2?style=flat-square&logo=discord&logoColor=white)](https://discord.gg/d2A7356kfC)
 
 **[Documentation](https://zenedgex.in/lamport/docs/)** &nbsp;·&nbsp; [Install](#install) &nbsp;·&nbsp; [Quickstart](#quickstart) &nbsp;·&nbsp; [How it works](#how-it-works) &nbsp;·&nbsp; [Evidence](#evidence) &nbsp;·&nbsp; [Contribute](#contribute)
 
@@ -265,7 +265,7 @@ Predictions are uncalibrated by default; calibrations fitted to published result
 - 🏆 **[Hackathon](HACKATHON.md)**, 13 Dec 2026 – 10 Jan 2027, ₹5,00,000 in prizes: nine scored challenges, most need only a laptop. [Leaderboard](docs/hackathon/leaderboard.md).
 - 🔬 **Open research problems** ([`help wanted`](https://github.com/inferphysics/lamport/labels/help%20wanted)): goodput, chunked prefill, prefix caching, speculative decoding, mixed GPU fleets.
 - 🖥️ **Have a GPU?** Run `lamport bench ab` and send the result, good or bad.
-- 💬 **Questions, ideas, team-ups:** [Discord](https://discord.gg/XRfbkFddm) or [GitHub Discussions](https://github.com/inferphysics/lamport/discussions).
+- 💬 **Questions, ideas, team-ups:** [Discord](https://discord.gg/d2A7356kfC) or [GitHub Discussions](https://github.com/inferphysics/lamport/discussions).
 
 Rules for each area: [CONTRIBUTING.md](CONTRIBUTING.md) · Changes: [CHANGELOG.md](CHANGELOG.md) · Security: [SECURITY.md](SECURITY.md)
 

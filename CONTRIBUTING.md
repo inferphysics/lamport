@@ -2,7 +2,7 @@
 
 Thanks for helping. Lamport is a deployment planner and sizer for LLM inference: it chooses the split, card count and memory placement, sizes hardware before it exists, and exports the plan as engine settings or a vendor-neutral file. Its value rests on its numbers being right and traceable, so most of this guide is about evidence.
 
-Good places to start: issues labelled [`good first issue`](https://github.com/inferphysics/lamport/issues?q=is%3Aopen+label%3A%22good+first+issue%22) and [`help wanted`](https://github.com/inferphysics/lamport/issues?q=is%3Aopen+label%3A%22help+wanted%22). Comment on an issue before starting larger work, so two people don't build the same thing. For quick questions, join the [Discord](https://discord.gg/XRfbkFddm).
+Good places to start: issues labelled [`good first issue`](https://github.com/inferphysics/lamport/issues?q=is%3Aopen+label%3A%22good+first+issue%22) and [`help wanted`](https://github.com/inferphysics/lamport/issues?q=is%3Aopen+label%3A%22help+wanted%22). Comment on an issue before starting larger work, so two people don't build the same thing. For quick questions, join the [Discord](https://discord.gg/d2A7356kfC).
 
 ## Scope
 

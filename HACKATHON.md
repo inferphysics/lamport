@@ -140,4 +140,4 @@ Smaller tasks labelled `good first issue`, for a first pull request. See the [le
 - Maintainers' re-runs of the scorer are final. Entries with exactly the same score share the place, and any prize for it is split equally between them (changed on 17 December 2026; previously the earlier merged PR won).
 - Be respectful and constructive in issues and reviews, as [CONTRIBUTING.md](CONTRIBUTING.md) asks.
 
-Questions and team-ups: [Discord](https://discord.gg/XRfbkFddm) for quick questions, [GitHub Discussions](https://github.com/inferphysics/lamport/discussions) for anything that should stay searchable. Comment on a challenge issue before starting work on it; rulings and scores are posted on GitHub, not on Discord.
+Questions and team-ups: [Discord](https://discord.gg/d2A7356kfC) for quick questions, [GitHub Discussions](https://github.com/inferphysics/lamport/discussions) for anything that should stay searchable. Comment on a challenge issue before starting work on it; rulings and scores are posted on GitHub, not on Discord.

@@ -20,6 +20,7 @@
 //! MILP directly.
 
 use std::collections::{BTreeMap, HashMap};
+use std::ops::{Bound, RangeBounds};
 
 use highs::{HighsModelStatus, RowProblem, Sense};
 
@@ -36,6 +37,28 @@ const CAP_RHS: f64 = 1.0 - 1e-6;
 
 /// Slightly looser capacity pre-check threshold so rounding can never reject a feasible split.
 const PRECHECK_CAP_RHS: f64 = 1.0 - 1e-7;
+
+/// Canonical objective (decision 0017): microseconds charged per rank of tier (0 = fastest), so
+/// classes that are never read settle on the fastest tier that allows them.
+const CANON_RANK_US: f64 = 1e-3;
+/// Canonical objective: relative premium per layer of distance from the stage's last layer, so
+/// among otherwise equal choices the later layer spills first.
+const CANON_POS: f64 = 1e-7;
+/// Relative and absolute slack (microseconds) on the time optimum in the MILP that chooses the
+/// canonical integer columns: solver feasibility noise only.
+const CANON_REL_SLACK: f64 = 1e-9;
+const CANON_ABS_SLACK_US: f64 = 1e-6;
+/// Exact recomputation of the canonical vertex: a column within this of a bound (relative to
+/// the bound, at least absolute) is at that bound; fractions this small are dropped anyway.
+const SNAP: f64 = 1e-6;
+/// A row whose activity is within this (relative to the row's magnitude) of a bound is tight.
+const TIGHT: f64 = 1e-6;
+/// An eliminated equation whose largest coefficient fell below this share of its original
+/// largest depends on earlier ones and is skipped.
+const RANK: f64 = 1e-9;
+/// A dual value or reduced cost (microseconds per unit) above this binds its row or column at
+/// every time-optimal solution (complementary slackness).
+const DUAL_TOL: f64 = 1e-6;
 
 /// Threshold below which multiplication error-free transforms conservatively step by 1 ulp
 /// to remain sound across subnormal products.
@@ -374,9 +397,6 @@ struct MaskCols {
     /// Per active class index -> list of `(tier_idx, col_idx)`.
     x_cols: Vec<Vec<(usize, usize)>>,
 }
-
-/// One reconstructed group of identical layers `(uses_first_slow_path, z_per_layer, count, fracs)`.
-type LayerGroup = (bool, f64, usize, [Fractions; 3]);
 
 pub(crate) type StageMilpCache = HashMap<StageMilpKey, Option<StageSolution>>;
 
@@ -979,6 +999,15 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             .map(|times| times.into_iter().fold(0.0, add_down)))
     }
 
+    /// Canonical weight of putting a class reading `read_bytes` per step on tier `t`, for a layer
+    /// `from_end` layers before the stage's last: its read time, then the tier's rank, with a
+    /// tiny premium on earlier layers so that later ones spill first.
+    #[allow(clippy::cast_precision_loss)]
+    fn canonical_weight(&self, read_bytes: f64, c: usize, t: usize, from_end: usize) -> f64 {
+        (read_bytes * self.tier_read_cost[t][c] * US + CANON_RANK_US * t as f64)
+            * (1.0 + CANON_POS * from_end as f64)
+    }
+
     fn to_fractions(&self, vals: &[f64]) -> Fractions {
         let mut s = 0.0;
         let mut clean = [0.0; 16];
@@ -1169,11 +1198,11 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
 
         let need_xe_vars = has_emb && !self.tied_shared;
         let has_draft = has_head && self.drafter.is_some();
-        let build_pb = |mip: bool| -> (RowProblem, Vec<Vec<MaskCols>>, usize, usize, usize, usize) {
-            let mut pb = RowProblem::default();
+        let build_pb = || -> (Milp, Vec<Vec<MaskCols>>, usize, usize, usize, usize) {
+            let mut pb = Milp::default();
             let mut col_count = 0usize;
             let mut all_mask_cols: Vec<Vec<MaskCols>> = Vec::with_capacity(type_infos.len());
-            let mut cap_rows: Vec<Vec<(highs::Col, f64)>> = vec![Vec::new(); nt];
+            let mut cap_rows: Vec<Vec<(usize, f64)>> = vec![Vec::new(); nt];
             let mut row = Vec::with_capacity(3 * nt + 4);
 
             for info in &type_infos {
@@ -1183,7 +1212,10 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
                 let mut sum_m_row = Vec::with_capacity(info.masks.len());
 
                 for &mask in &info.masks {
-                    let m_col = pb.add_column_with_integrality(0.0, 0.0..=cnt_f, mip);
+                    let m_col = pb.add_column_with_integrality(0.0, 0.0..=cnt_f, true);
+                    // Canonical charge per latency path a layer uses: among equally fast
+                    // choices, fewer layers use extra paths.
+                    pb.set_canon(m_col, CANON_RANK_US * f64::from(mask.count_ones()));
                     let m_idx = col_count;
                     col_count += 1;
                     sum_m_row.push((m_col, 1.0));
@@ -1211,13 +1243,8 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
                             {
                                 continue;
                             }
-                            // Tiny (1e-6 us = 1 ps) tie-breaker on offloading KV cache to
-                            // non-primary tiers: breaks degenerate parallel-path optima (e.g.
-                            // GH200 HBM+C2C) deterministically in favour of offloading static
-                            // weights rather than active KV, matching the full MILP's root-LP
-                            // tie-breaking without perturbing `objective_s`.
-                            let kv_tie = if c == 2 && t > 0 { 1e-6 } else { 0.0 };
-                            let col = pb.add_column(kv_tie, 0.0..=(cnt_f * self.tier_hi[t][c]));
+                            let col = pb.add_column(0.0, 0.0..=(cnt_f * self.tier_hi[t][c]));
+                            pb.set_canon(col, self.canonical_weight(lt.read[c], c, t, 0));
                             let idx = col_count;
                             col_count += 1;
                             class_meta.push((t, idx));
@@ -1311,6 +1338,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
                 xh_cols = Vec::with_capacity(nt);
                 for t in 0..nt {
                     let c = pb.add_column(0.0, 0.0..=self.weight_hi[t]);
+                    pb.set_canon(c, self.canonical_weight(self.head_bytes, 0, t, 0));
                     xh_cols.push(c);
                     cap_rows[t].push((c, self.head_bytes / self.tier_limits[t]));
                     col_count += 1;
@@ -1339,6 +1367,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
                 let mut xe_cols = Vec::with_capacity(nt);
                 for t in 0..nt {
                     let c = pb.add_column(0.0, 0.0..=self.weight_hi[t]);
+                    pb.set_canon(c, self.canonical_weight(0.0, 0, t, 0));
                     xe_cols.push(c);
                     cap_rows[t].push((c, self.emb_bytes / self.tier_limits[t]));
                     col_count += 1;
@@ -1360,6 +1389,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
                 for t in 0..nt {
                     let hi = self.weight_hi[t].min(self.tier_hi[t][2]);
                     let c = pb.add_column(0.0, 0.0..=hi);
+                    pb.set_canon(c, self.canonical_weight(dt.read.iter().sum(), 0, t, 0));
                     xd_cols.push(c);
                     cap_rows[t].push((c, stored_sum / self.tier_limits[t]));
                     col_count += 1;
@@ -1412,330 +1442,17 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             (pb, all_mask_cols, xh_base, xe_base, xd_base, zd_idx)
         };
 
-        // Solve the continuous LP relaxation first (~0.15 ms): whenever all subset counts `m`
-        // are already integral at the LP optimum, it is provably globally optimal for the MILP.
-        let (lp_pb, mut all_mask_cols, mut xh_base, mut xe_base, mut xd_base, zd_idx) =
-            build_pb(false);
-        let Some((mut xs, lp_total_obj)) = solve_problem(lp_pb, false)? else {
+        // The aggregated problem is small, so the exact lexicographic solve (decision 0017)
+        // runs on it directly.
+        let (milp, all_mask_cols, xh_base, xe_base, xd_base, _) = build_pb();
+        let Some((xs, obj_us)) = solve_canonical(&milp)? else {
             return Ok(AggregatedSolve::Solved(None));
         };
-        let pure_z_obj = |vals: &[f64], mcols: &[Vec<MaskCols>], xhb: usize, zdi: usize| -> f64 {
-            let mut s: f64 = mcols.iter().flatten().map(|mc| vals[mc.z_idx]).sum();
-            if has_head {
-                s += vals[xhb + nt];
-            }
-            if has_draft {
-                s += vals[zdi];
-            }
-            s
-        };
-        let mut obj_us = pure_z_obj(&xs, &all_mask_cols, xh_base, zd_idx);
-        let lp_integral = all_mask_cols.iter().flatten().all(|mc| {
-            let v = xs[mc.m_idx];
-            (v - v.round()).abs() <= 1e-6 && v >= -1e-6
-        });
-        let mut xs_override: Option<(Vec<Vec<LayerGroup>>, f64)> = None;
-        if !lp_integral {
-            // Try exact closed-form integer rounding of the aggregated LP solution before
-            // invoking HiGHS MIP:
-            // (a) Full-union rounding merges all active masks of each fractional type into their
-            //     bitwise-OR mask (`cnt` identical layers), preserving total tier usage exactly.
-            // (b) Partial-union rounding keeps `floor(m)` layers on each mask and merges only the
-            //     fractional remainders into their bitwise-OR mask.
-            // Whenever either feasible integer solution achieves relative gap `<= 1e-7` against
-            // the continuous relaxation `obj_us` (`<= OPT(MILP)`), it is provably optimal within
-            // 10x of the MILP gap (1e-6).
-            let eval_group_z = |info: &TypeMaskInfo, mask: u32, x_per: &[Vec<f64>]| -> f64 {
-                let lt = &self.type_terms[info.tid];
-                let mut z_per = lt.t_comp * US;
-                for pi in 0..np {
-                    let lat_on = info
-                        .lat_paths
-                        .iter()
-                        .position(|&p| p == pi)
-                        .is_some_and(|bit| (mask & (1u32 << bit)) != 0);
-                    let mut read_us = if lat_on { self.path_lat_us[pi] } else { 0.0 };
-                    let mut has_term = lat_on;
-                    for (ci, &c) in info.active_classes.iter().enumerate() {
-                        for t in 0..nt {
-                            if self.tier_path[t] != pi {
-                                continue;
-                            }
-                            let coef = lt.read[c] * self.tier_read_cost[t][c] * US;
-                            if coef != 0.0 && x_per[ci][t] > 0.0 {
-                                read_us += coef * x_per[ci][t];
-                                has_term = true;
-                            }
-                        }
-                    }
-                    if has_term {
-                        z_per = z_per.max(read_us);
-                    }
-                }
-                for (ni, &k_us) in self.node_k_us.iter().enumerate() {
-                    if self.node_tiers[ni].is_empty() {
-                        continue;
-                    }
-                    let mut node_us = 0.0;
-                    for (ci, &c) in info.active_classes.iter().enumerate() {
-                        let r = lt.read[c];
-                        if r == 0.0 {
-                            continue;
-                        }
-                        for &t in &self.node_tiers[ni] {
-                            node_us += r * k_us * x_per[ci][t];
-                        }
-                    }
-                    z_per = z_per.max(node_us);
-                }
-                z_per
-            };
 
-            let head_z_us = if has_head {
-                let mut zh = self.head_comp * US;
-                let mut read_us = 0.0;
-                for t in 0..nt {
-                    read_us += self.head_bytes * self.tier_read_cost[t][0] * US * xs[xh_base + t];
-                }
-                zh = zh.max(read_us);
-                if let Some((dt, own_head)) = &self.drafter {
-                    let k = self.spec_k;
-                    let head_comp = if *own_head { 0.0 } else { self.head_comp };
-                    let mut zd = k * (dt.t_comp + head_comp) * US;
-                    for pi in 0..np {
-                        let mut p_us = 0.0;
-                        for t in 0..nt {
-                            if self.tier_path[t] != pi {
-                                continue;
-                            }
-                            let per: f64 =
-                                (0..3).map(|c| dt.read[c] * self.tier_read_cost[t][c]).sum();
-                            p_us += k * per * US * xs[xd_base + t];
-                            if !own_head {
-                                p_us += k
-                                    * self.head_bytes
-                                    * self.tier_read_cost[t][0]
-                                    * US
-                                    * xs[xh_base + t];
-                            }
-                        }
-                        zd = zd.max(p_us);
-                    }
-                    for (ni, &k_us) in self.node_k_us.iter().enumerate() {
-                        if self.node_tiers[ni].is_empty() {
-                            continue;
-                        }
-                        let mut n_us = 0.0;
-                        for &t in &self.node_tiers[ni] {
-                            n_us += k * dt.read.iter().sum::<f64>() * k_us * xs[xd_base + t];
-                        }
-                        zd = zd.max(n_us);
-                    }
-                    zh += zd;
-                }
-                zh
-            } else {
-                0.0
-            };
-
-            let build_rounded = |full_union: bool| -> Option<(Vec<Vec<LayerGroup>>, f64)> {
-                let mut all_groups = Vec::with_capacity(type_infos.len());
-                let mut total_obj = head_z_us;
-                for (ti, info) in type_infos.iter().enumerate() {
-                    let mcols = &all_mask_cols[ti];
-                    let n_ac = info.active_classes.len();
-                    let mut groups: Vec<(bool, f64, usize, [Fractions; 3])> = Vec::new();
-                    let make_fracs = |x_per: &[Vec<f64>]| -> [Fractions; 3] {
-                        let mut lf: [Fractions; 3] =
-                            [BTreeMap::new(), BTreeMap::new(), BTreeMap::new()];
-                        for c in 0..3 {
-                            if let Some(f) = &info.dummy_fracs[c] {
-                                lf[c] = f.clone();
-                            }
-                        }
-                        for (ci, &c) in info.active_classes.iter().enumerate() {
-                            lf[c] = self.to_fractions(&x_per[ci]);
-                        }
-                        lf
-                    };
-                    let uses_slow_fn = |mask: u32| {
-                        self.first_slow_path.is_some_and(|p0| {
-                            info.lat_paths
-                                .iter()
-                                .position(|&p| p == p0)
-                                .is_some_and(|bit| (mask & (1u32 << bit)) != 0)
-                        })
-                    };
-
-                    if full_union {
-                        let mut union_mask = 0u32;
-                        let mut x_sum = vec![vec![0.0; nt]; n_ac];
-                        for mc in mcols {
-                            let mv = xs[mc.m_idx];
-                            if mv <= 1e-9 {
-                                continue;
-                            }
-                            union_mask |= mc.mask;
-                            for (ci, cols) in mc.x_cols.iter().enumerate() {
-                                for &(t, idx) in cols {
-                                    x_sum[ci][t] += xs[idx].max(0.0);
-                                }
-                            }
-                        }
-                        let inv_n = 1.0 / (info.cnt as f64);
-                        for row_x in &mut x_sum {
-                            for v in row_x {
-                                *v *= inv_n;
-                            }
-                        }
-                        let z_per = eval_group_z(info, union_mask, &x_sum);
-                        total_obj += (info.cnt as f64) * z_per;
-                        groups.push((
-                            uses_slow_fn(union_mask),
-                            z_per,
-                            info.cnt,
-                            make_fracs(&x_sum),
-                        ));
-                    } else {
-                        let mut floors = vec![0usize; mcols.len()];
-                        let mut fracs = vec![0.0; mcols.len()];
-                        let mut floor_sum = 0usize;
-                        let mut union_mask = 0u32;
-                        for (j, mc) in mcols.iter().enumerate() {
-                            let mv = xs[mc.m_idx].max(0.0);
-                            let mut fl = mv.floor();
-                            let mut fr = mv - fl;
-                            if fr > 1.0 - 1e-6 {
-                                fl += 1.0;
-                                fr = 0.0;
-                            } else if fr < 1e-6 {
-                                fr = 0.0;
-                            }
-                            floors[j] = fl as usize;
-                            fracs[j] = fr;
-                            floor_sum += floors[j];
-                            if fr > 0.0 {
-                                union_mask |= mc.mask;
-                            }
-                        }
-                        let rem = info.cnt.checked_sub(floor_sum)?;
-                        let union_j = if rem > 0 {
-                            Some(mcols.iter().position(|mc| mc.mask == union_mask)?)
-                        } else {
-                            None
-                        };
-                        let mut x_union = vec![vec![0.0; nt]; n_ac];
-                        let mut union_cnt = rem;
-                        for (j, mc) in mcols.iter().enumerate() {
-                            let mv = xs[mc.m_idx].max(0.0);
-                            if mv <= 1e-9 {
-                                continue;
-                            }
-                            if Some(j) == union_j {
-                                union_cnt += floors[j];
-                                let weight = (floors[j] as f64 + fracs[j]) / mv;
-                                for (ci, cols) in mc.x_cols.iter().enumerate() {
-                                    for &(t, idx) in cols {
-                                        x_union[ci][t] += xs[idx].max(0.0) * weight;
-                                    }
-                                }
-                                continue;
-                            }
-                            if fracs[j] > 0.0 {
-                                let w_frac = fracs[j] / mv;
-                                for (ci, cols) in mc.x_cols.iter().enumerate() {
-                                    for &(t, idx) in cols {
-                                        x_union[ci][t] += xs[idx].max(0.0) * w_frac;
-                                    }
-                                }
-                            }
-                            if floors[j] > 0 {
-                                let inv_m = 1.0 / mv;
-                                let mut x_per = vec![vec![0.0; nt]; n_ac];
-                                for (ci, cols) in mc.x_cols.iter().enumerate() {
-                                    for &(t, idx) in cols {
-                                        x_per[ci][t] = xs[idx].max(0.0) * inv_m;
-                                    }
-                                }
-                                let z_per = eval_group_z(info, mc.mask, &x_per);
-                                total_obj += (floors[j] as f64) * z_per;
-                                groups.push((
-                                    uses_slow_fn(mc.mask),
-                                    z_per,
-                                    floors[j],
-                                    make_fracs(&x_per),
-                                ));
-                            }
-                        }
-                        if union_cnt > 0 {
-                            let inv_u = 1.0 / (union_cnt as f64);
-                            for row_x in &mut x_union {
-                                for v in row_x {
-                                    *v *= inv_u;
-                                }
-                            }
-                            let z_per = eval_group_z(info, union_mask, &x_union);
-                            total_obj += (union_cnt as f64) * z_per;
-                            groups.push((
-                                uses_slow_fn(union_mask),
-                                z_per,
-                                union_cnt,
-                                make_fracs(&x_union),
-                            ));
-                        }
-                    }
-                    all_groups.push(groups);
-                }
-                Some((all_groups, total_obj))
-            };
-
-            // `lp_total_obj <= OPT(pure-z MILP) + 1e-6 * slice.len()`, so subtracting the max
-            // KV tie-breaker yields a rigorous lower bound on the pure-z MILP optimum.
-            let obj_lp_lb = (lp_total_obj - 1e-6 * (slice.len() as f64)).max(0.0);
-            let cand_full = build_rounded(true);
-            let cand_part = build_rounded(false);
-            // Prefer partial-union rounding on ties so `floor(m)` layers retain their sharp
-            // single-mask fractions (matching the monolithic MILP's per-layer times for
-            // stage rebalancing).
-            let best_cand = match (cand_full, cand_part) {
-                (Some(a), Some(b)) => Some(if b.1 <= a.1 + 1e-12 { b } else { a }),
-                (a, b) => a.or(b),
-            };
-            if let Some((groups, cand_obj)) = best_cand
-                && (cand_obj - obj_lp_lb) <= 1e-7 * cand_obj.max(0.0) + 1e-12
-            {
-                obj_us = cand_obj;
-                xs_override = Some((groups, cand_obj));
-            } else {
-                let (mip_pb, mcols, xhb, xeb, xdb, zdi) = build_pb(true);
-                let Some((m_xs, _)) = solve_problem(mip_pb, true)? else {
-                    return Ok(AggregatedSolve::Solved(None));
-                };
-                obj_us = pure_z_obj(&m_xs, &mcols, xhb, zdi);
-                xs = m_xs;
-                all_mask_cols = mcols;
-                xh_base = xhb;
-                xe_base = xeb;
-                xd_base = xdb;
-            }
-        }
-
-        // Reconstruct per-type layer lists ordered to match `build_full_milp` symmetry breaking
-        // (layers using `first_slow_path` come first, slower layers first).
+        // Reconstruct per-type layer lists in canonical order (decision 0017): groups that use
+        // `first_slow_path` go to the type's latest layers, and within each, slower groups later.
         let mut per_type_layers: Vec<Vec<[Fractions; 3]>> = vec![Vec::new(); n_types];
-        if let Some((all_groups, _)) = xs_override {
-            for (ti, mut groups) in all_groups.into_iter().enumerate() {
-                let info = &type_infos[ti];
-                groups.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.total_cmp(&a.1)));
-                let out = &mut per_type_layers[info.tid];
-                out.reserve(info.cnt);
-                for (_, _, count, fracs) in groups {
-                    for _ in 0..count {
-                        out.push(fracs.clone());
-                    }
-                }
-            }
-        } else {
+        {
             let mut buf = vec![0.0; nt];
             for (ti, info) in type_infos.iter().enumerate() {
                 let mut groups: Vec<(bool, f64, usize, [Fractions; 3])> = Vec::new();
@@ -1778,7 +1495,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
                 if total_assigned != info.cnt {
                     return Ok(AggregatedSolve::Fallback);
                 }
-                groups.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.total_cmp(&a.1)));
+                groups.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
                 let out = &mut per_type_layers[info.tid];
                 out.reserve(info.cnt);
                 for (_, _, count, fracs) in groups {
@@ -1832,7 +1549,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
         let mv = &self.cm.mv;
         let (nl, nt, np) = (slice.len(), self.tiers.len(), mv.num_paths());
         let engine = self.mode == Mode::Engine;
-        let mut pb = RowProblem::default();
+        let mut pb = Milp::default();
 
         let mut x = Vec::with_capacity(nl * 3 * nt);
         for _ in 0..nl {
@@ -1843,17 +1560,39 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
                 }
             }
         }
+        // Canonical weights (decision 0017): later layers of the stage spill first.
+        for (l, &tid) in slice.iter().enumerate() {
+            let read = self.type_terms[tid].read;
+            for c in 0..3 {
+                for t in 0..nt {
+                    let w = self.canonical_weight(read[c], c, t, nl - 1 - l);
+                    pb.set_canon(x[(l * 3 + c) * nt + t], w);
+                }
+            }
+        }
         let z: Vec<_> = (0..nl).map(|_| pb.add_column(1.0, 0.0..)).collect();
         let u: Vec<_> = (0..nl * np)
             .map(|_| pb.add_column_with_integrality(0.0, 0.0..=1.0, true))
             .collect();
+        // Canonical charge per path a layer uses, as in the aggregated model; later layers are
+        // cheaper, so they take the extra paths first.
+        #[allow(clippy::cast_precision_loss)]
+        for (l, cols) in u.chunks(np).enumerate() {
+            for &col in cols {
+                pb.set_canon(col, CANON_RANK_US * (1.0 + CANON_POS * (nl - 1 - l) as f64));
+            }
+        }
         let mut col_count = nl * 3 * nt + nl + nl * np;
 
         let xh_base = col_count;
         let xh: Vec<_> = if has_head {
             col_count += nt;
             (0..nt)
-                .map(|t| pb.add_column_with_integrality(0.0, 0.0..=self.weight_hi[t], engine))
+                .map(|t| {
+                    let col = pb.add_column_with_integrality(0.0, 0.0..=self.weight_hi[t], engine);
+                    pb.set_canon(col, self.canonical_weight(self.head_bytes, 0, t, 0));
+                    col
+                })
                 .collect()
         } else {
             Vec::new()
@@ -1867,7 +1606,11 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
         let xe: Vec<_> = if need_xe_vars {
             col_count += nt;
             (0..nt)
-                .map(|t| pb.add_column_with_integrality(0.0, 0.0..=self.weight_hi[t], engine))
+                .map(|t| {
+                    let col = pb.add_column_with_integrality(0.0, 0.0..=self.weight_hi[t], engine);
+                    pb.set_canon(col, self.canonical_weight(0.0, 0, t, nl));
+                    col
+                })
                 .collect()
         } else {
             Vec::new()
@@ -1878,7 +1621,13 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             (0..nt)
                 .map(|t| {
                     let hi = self.weight_hi[t].min(self.tier_hi[t][2]);
-                    pb.add_column_with_integrality(0.0, 0.0..=hi, engine)
+                    let col = pb.add_column_with_integrality(0.0, 0.0..=hi, engine);
+                    let read = self
+                        .drafter
+                        .as_ref()
+                        .map_or(0.0, |(dt, _)| dt.read.iter().sum());
+                    pb.set_canon(col, self.canonical_weight(read, 0, t, nl + 1));
+                    col
                 })
                 .collect()
         } else {
@@ -1948,7 +1697,8 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
                     }
                     pb.add_row(0.0.., &row);
                 } else if let Some(p0) = self.first_slow_path {
-                    pb.add_row(0.0.., [(u[m * np + p0], 1.0), (u[l * np + p0], -1.0)]);
+                    // The later layer uses the slow path first, as the canonical weights prefer.
+                    pb.add_row(0.0.., [(u[l * np + p0], 1.0), (u[m * np + p0], -1.0)]);
                 }
             }
             prev[tid] = Some(l);
@@ -2033,7 +1783,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             pb.add_row(..=CAP_RHS, &row);
         }
 
-        let Some((xs, obj_us)) = solve_problem(pb, true)? else {
+        let Some((xs, obj_us)) = solve_canonical(&pb)? else {
             return Ok(None);
         };
         let mut layers = Vec::with_capacity(nl);
@@ -2205,6 +1955,375 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
     }
 }
 
+/// A per-stage placement problem in solver-neutral form, with a time objective and a canonical
+/// one. Its methods mirror `RowProblem`'s, so the stage builders read the same; the canonical
+/// pass ([`solve_canonical`]) fixes columns, binds rows and swaps objectives, then recomputes the
+/// final vertex from these exact coefficients ([`exact_vertex`]).
+#[derive(Clone, Default)]
+struct Milp {
+    time: Vec<f64>,
+    canon: Vec<f64>,
+    lo: Vec<f64>,
+    hi: Vec<f64>,
+    int: Vec<bool>,
+    rows: Vec<MilpRow>,
+}
+
+#[derive(Clone)]
+struct MilpRow {
+    lo: f64,
+    hi: f64,
+    coefs: Vec<(usize, f64)>,
+}
+
+fn bounds<R: RangeBounds<f64>>(r: &R) -> (f64, f64) {
+    let lo = match r.start_bound() {
+        Bound::Included(&v) | Bound::Excluded(&v) => v,
+        Bound::Unbounded => f64::NEG_INFINITY,
+    };
+    let hi = match r.end_bound() {
+        Bound::Included(&v) | Bound::Excluded(&v) => v,
+        Bound::Unbounded => f64::INFINITY,
+    };
+    (lo, hi)
+}
+
+impl MilpRow {
+    fn activity(&self, x: &[f64]) -> (f64, f64) {
+        let (mut act, mut mag) = (0.0, 0.0);
+        for &(j, a) in &self.coefs {
+            act += a * x[j];
+            mag += (a * x[j]).abs();
+        }
+        (act, mag)
+    }
+
+    /// The bound this row is held at by `x`, if it is tight there.
+    fn tight_bound(&self, x: &[f64]) -> Option<f64> {
+        if self.lo == self.hi {
+            return Some(self.lo);
+        }
+        let (act, mag) = self.activity(x);
+        let tol = TIGHT * (1.0 + mag);
+        if self.lo.is_finite() && (act - self.lo).abs() <= tol {
+            Some(self.lo)
+        } else if self.hi.is_finite() && (act - self.hi).abs() <= tol {
+            Some(self.hi)
+        } else {
+            None
+        }
+    }
+}
+
+impl Milp {
+    fn add_column<R: RangeBounds<f64>>(&mut self, time: f64, range: R) -> usize {
+        self.add_column_with_integrality(time, range, false)
+    }
+
+    fn add_column_with_integrality<R: RangeBounds<f64>>(
+        &mut self,
+        time: f64,
+        range: R,
+        int: bool,
+    ) -> usize {
+        let (lo, hi) = bounds(&range);
+        self.time.push(time);
+        self.canon.push(0.0);
+        self.lo.push(lo);
+        self.hi.push(hi);
+        self.int.push(int);
+        self.time.len() - 1
+    }
+
+    fn set_canon(&mut self, col: usize, weight: f64) {
+        self.canon[col] = weight;
+    }
+
+    fn add_row<R: RangeBounds<f64>, C: AsRef<[(usize, f64)]>>(&mut self, range: R, coefs: C) {
+        let (lo, hi) = bounds(&range);
+        let coefs = coefs.as_ref().to_vec();
+        self.rows.push(MilpRow { lo, hi, coefs });
+    }
+
+    fn problem(&self, canonical: bool) -> RowProblem {
+        let mut pb = RowProblem::default();
+        let cost = if canonical { &self.canon } else { &self.time };
+        let cols: Vec<_> = (0..cost.len())
+            .map(|j| pb.add_column_with_integrality(cost[j], self.lo[j]..=self.hi[j], self.int[j]))
+            .collect();
+        for r in &self.rows {
+            let row: Vec<_> = r.coefs.iter().map(|&(j, a)| (cols[j], a)).collect();
+            pb.add_row(r.lo..=r.hi, &row);
+        }
+        pb
+    }
+
+    /// Fix every integer column at its value in `x` (rounded), leaving an LP.
+    fn fix_integers(&mut self, x: &[f64]) {
+        for j in 0..self.int.len() {
+            if self.int[j] {
+                let v = x[j].round();
+                (self.lo[j], self.hi[j], self.int[j]) = (v, v, false);
+            }
+        }
+    }
+
+    /// The face of time-optimal solutions of this LP, from an optimal solution and its duals:
+    /// by complementary slackness every optimum holds each row with a nonzero dual, and each
+    /// column with a nonzero reduced cost, at the bound `sol` holds it at. Any optimal dual
+    /// gives the same face, built from the problem's own coefficients and bounds only.
+    fn optimal_face(&self, sol: &Solved) -> Milp {
+        let mut face = self.clone();
+        for (r, &y) in face.rows.iter_mut().zip(&sol.row_dual) {
+            if y.abs() > DUAL_TOL && r.lo != r.hi {
+                let (act, _) = r.activity(&sol.x);
+                let b = nearer_bound(act, r.lo, r.hi);
+                (r.lo, r.hi) = (b, b);
+            }
+        }
+        for j in 0..face.lo.len() {
+            if sol.col_dual[j].abs() > DUAL_TOL && face.lo[j] != face.hi[j] {
+                let b = nearer_bound(sol.x[j], face.lo[j], face.hi[j]);
+                (face.lo[j], face.hi[j]) = (b, b);
+            }
+        }
+        face
+    }
+}
+
+fn nearer_bound(v: f64, lo: f64, hi: f64) -> f64 {
+    if !hi.is_finite() || (lo.is_finite() && (v - lo).abs() <= (hi - v).abs()) {
+        lo
+    } else {
+        hi
+    }
+}
+
+/// The vertex of `m` that the solver's `v` approximates, recomputed from `m`'s exact
+/// coefficients so that it doesn't depend on the solver path (decision 0017). Columns within
+/// `SNAP` of a bound are set to it; the rest are solved from the rows tight at `v`, in row order,
+/// by Gaussian elimination with a fixed pivot rule, skipping rows dependent on earlier ones.
+/// `None` if those rows don't determine the free columns or the result breaks a row or bound.
+fn exact_vertex(m: &Milp, v: &[f64]) -> Option<Vec<f64>> {
+    let n = v.len();
+    let mut x = v.to_vec();
+    let mut unknown = vec![usize::MAX; n];
+    let mut cols = Vec::new();
+    for j in 0..n {
+        let (lo, hi) = (m.lo[j], m.hi[j]);
+        if lo == hi || (x[j] - lo).abs() <= SNAP * lo.abs().max(1.0) {
+            x[j] = lo;
+        } else if hi.is_finite() && (x[j] - hi).abs() <= SNAP * hi.abs().max(1.0) {
+            x[j] = hi;
+        } else {
+            unknown[j] = cols.len();
+            cols.push(j);
+        }
+    }
+    let k = cols.len();
+    // Pivot rows: (coefficients over the unknowns, right-hand side, pivot column).
+    let mut piv: Vec<(Vec<f64>, f64, usize)> = Vec::with_capacity(k);
+    for r in &m.rows {
+        if piv.len() == k {
+            break;
+        }
+        let Some(b) = r.tight_bound(v) else {
+            continue;
+        };
+        let mut a = vec![0.0; k];
+        let mut rhs = b;
+        for &(j, c) in &r.coefs {
+            if unknown[j] == usize::MAX {
+                rhs -= c * x[j];
+            } else {
+                a[unknown[j]] += c;
+            }
+        }
+        let amax = a.iter().fold(0.0_f64, |m, y| m.max(y.abs()));
+        if amax == 0.0 {
+            continue;
+        }
+        for (p, pb, pc) in &piv {
+            let f = a[*pc] / p[*pc];
+            if f != 0.0 {
+                for i in 0..k {
+                    a[i] -= f * p[i];
+                }
+                rhs -= f * pb;
+                a[*pc] = 0.0;
+            }
+        }
+        let (mut pc, mut best) = (0, 0.0);
+        for (i, ai) in a.iter().enumerate() {
+            if ai.abs() > best {
+                (pc, best) = (i, ai.abs());
+            }
+        }
+        if best > RANK * amax {
+            piv.push((a, rhs, pc));
+        }
+    }
+    if piv.len() < k {
+        return None;
+    }
+    let mut y = vec![0.0; k];
+    for (p, b, pc) in piv.iter().rev() {
+        let mut acc = *b;
+        for (i, pi) in p.iter().enumerate() {
+            if i != *pc {
+                acc -= pi * y[i];
+            }
+        }
+        y[*pc] = acc / p[*pc];
+    }
+    let finite = |b: f64| if b.is_finite() { b.abs() } else { 0.0 };
+    for (i, &j) in cols.iter().enumerate() {
+        let tol = 10.0 * SNAP * finite(m.lo[j]).max(finite(m.hi[j])).max(1.0);
+        if y[i] < m.lo[j] - tol || y[i] > m.hi[j] + tol {
+            return None;
+        }
+        x[j] = y[i].clamp(m.lo[j], m.hi[j]);
+    }
+    for r in &m.rows {
+        let (act, mag) = r.activity(&x);
+        let tol = 10.0 * TIGHT * (1.0 + mag);
+        if act < r.lo - tol || act > r.hi + tol {
+            return None;
+        }
+    }
+    Some(x)
+}
+
+/// A solver result: primal values, objective, row duals and column reduced costs.
+struct Solved {
+    x: Vec<f64>,
+    fun: f64,
+    row_dual: Vec<f64>,
+    col_dual: Vec<f64>,
+}
+
+/// Solve to optimality (no MIP gap), optionally starting from a known feasible `start`.
+fn solve_exact(
+    pb: RowProblem,
+    mip: bool,
+    start: Option<&[f64]>,
+) -> Result<Option<Solved>, CostError> {
+    let mut model = pb.optimise(Sense::Minimise);
+    model.make_quiet();
+    model.set_option("threads", 1);
+    if mip {
+        // No gap: a gap would let the solver path choose among near-optimal integer choices.
+        model.set_option("mip_rel_gap", 0.0);
+        model.set_option("mip_abs_gap", 0.0);
+        model.set_option("time_limit", 60.0);
+    }
+    if let Some(x) = start {
+        // Only a hint: a rejected start leaves the search as it was.
+        let _ = model.try_set_solution(Some(x), None, None, None);
+    }
+    #[cfg(test)]
+    TEST_SOLVER_PATH.with(|p| {
+        let (presolve_off, seed) = p.get();
+        if presolve_off {
+            model.set_option("presolve", "off");
+        }
+        model.set_option("random_seed", seed);
+    });
+    let solved = model.solve();
+    match solved.status() {
+        HighsModelStatus::Optimal => {
+            let sol = solved.get_solution();
+            Ok(Some(Solved {
+                x: sol.columns().to_vec(),
+                fun: solved.objective_value(),
+                row_dual: sol.dual_rows().to_vec(),
+                col_dual: sol.dual_columns().to_vec(),
+            }))
+        }
+        HighsModelStatus::Infeasible => Ok(None),
+        other => Err(CostError::Plan(format!(
+            "placement solver failed: {other:?}"
+        ))),
+    }
+}
+
+/// The MILP's optimum. Its LP relaxation is solved first: when that is already integral, it is
+/// the MILP's optimum and the branch and bound is skipped.
+fn solve_mip(
+    m: &Milp,
+    canonical: bool,
+    start: Option<&[f64]>,
+) -> Result<Option<Solved>, CostError> {
+    if !m.int.iter().any(|&i| i) {
+        return solve_exact(m.problem(canonical), false, None);
+    }
+    let mut relaxed = m.clone();
+    relaxed.int.fill(false);
+    let Some(lp) = solve_exact(relaxed.problem(canonical), false, None)? else {
+        return Ok(None);
+    };
+    let integral = m
+        .int
+        .iter()
+        .zip(&lp.x)
+        .all(|(&i, &v)| !i || (v - v.round()).abs() <= 1e-9);
+    if integral {
+        return Ok(Some(lp));
+    }
+    solve_exact(m.problem(canonical), true, start)
+}
+
+/// Lexicographic placement of one stage (decision 0017): the time optimum, then the canonical
+/// optimum among time-optimal solutions, recomputed exactly. Returns the columns and their time
+/// objective (microseconds), both independent of the solver path.
+///
+/// 1. The time MILP gives the optimal time. 2. If the problem has integer columns, the canonical
+/// MILP with time held at that optimum (started from the first solution) chooses them. 3. With
+/// them fixed, the time LP's duals give the face of time-optimal solutions exactly
+/// ([`Milp::optimal_face`]), the canonical LP picks its vertex, and [`exact_vertex`] recomputes
+/// that vertex from the problem's coefficients.
+fn solve_canonical(m: &Milp) -> Result<Option<(Vec<f64>, f64)>, CostError> {
+    let fail = |what: &str| CostError::Plan(format!("canonical placement: {what}"));
+    let Some(first) = solve_mip(m, false, None)? else {
+        return Ok(None);
+    };
+    let mut fixed = m.clone();
+    if m.int.iter().any(|&i| i) {
+        let mut held = m.clone();
+        let bound = first.fun * (1.0 + CANON_REL_SLACK) + CANON_ABS_SLACK_US;
+        let time_cols: Vec<_> = (0..m.time.len())
+            .filter(|&j| m.time[j] != 0.0)
+            .map(|j| (j, m.time[j]))
+            .collect();
+        held.add_row(..=bound, time_cols);
+        let ints = solve_mip(&held, true, Some(&first.x))?
+            .ok_or_else(|| fail("no placement at the time optimum"))?
+            .x;
+        fixed.fix_integers(&ints);
+    }
+    let timed = solve_exact(fixed.problem(false), false, None)?
+        .ok_or_else(|| fail("the integer choice has no placement"))?;
+    let face = fixed.optimal_face(&timed);
+    let canon = solve_exact(face.problem(true), false, None)?
+        .ok_or_else(|| fail("no placement on the time-optimal face"))?;
+    let xs = exact_vertex(&face, &canon.x).unwrap_or_else(|| {
+        #[cfg(test)]
+        INEXACT.with(|c| c.set(c.get() + 1));
+        canon.x.clone()
+    });
+    let fun = m.time.iter().zip(&xs).map(|(c, v)| c * v).sum();
+    Ok(Some((xs, fun)))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Solver path for tests: (presolve off, random seed). A placement must not depend on it.
+    static TEST_SOLVER_PATH: std::cell::Cell<(bool, i32)> = const { std::cell::Cell::new((false, 0)) };
+    /// Canonical placements whose vertex couldn't be recomputed exactly (fell back to the
+    /// solver's values).
+    static INEXACT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn solve_lp_with_duals(pb: RowProblem) -> Result<Option<(Vec<f64>, f64)>, CostError> {
     let mut model = pb.optimise(Sense::Minimise);
     model.make_quiet();
@@ -2222,6 +2341,7 @@ fn solve_lp_with_duals(pb: RowProblem) -> Result<Option<(Vec<f64>, f64)>, CostEr
     }
 }
 
+#[cfg(test)]
 fn solve_problem(pb: RowProblem, mip: bool) -> Result<Option<(Vec<f64>, f64)>, CostError> {
     let mut model = pb.optimise(Sense::Minimise);
     model.make_quiet();
@@ -2795,6 +2915,110 @@ mod tests {
             "high-latency fallback: obj {:.12e} vs monolithic {:.12e} (rel={rel:.3e})",
             got.objective_s,
             want
+        );
+    }
+
+    /// Place with the given solver path: (presolve off, random seed).
+    fn place_on_path(
+        cm: &CostModel<'_>,
+        plan: &Plan,
+        state: &State,
+        mode: Mode,
+        path: (bool, i32),
+    ) -> Option<Placed> {
+        TEST_SOLVER_PATH.with(|p| p.set(path));
+        let placed = cm.place(plan, state, mode).expect("place");
+        TEST_SOLVER_PATH.with(|p| p.set((false, 0)));
+        placed
+    }
+
+    /// Cases where capacity binds, so the time optimum has many placements (#157).
+    fn spilling_cases() -> Vec<(&'static str, &'static str, u32, u32, usize, u32)> {
+        vec![
+            ("llama-3.1-8b", "corsair-1card", 4, 2, 16, 4096),
+            ("gemma-3-1b", "corsair-2card-bridged", 4, 4, 16, 4096),
+            ("qwen3.5-4b", "corsair-1card", 2, 2, 8, 8192),
+            ("llama-3.1-8b", "rtx4060-1", 1, 1, 8, 4096),
+            ("qwen3-30b-a3b", "rtx4090x4", 2, 2, 32, 8192),
+            ("gemma-3-4b", "rtx4060-1", 1, 1, 16, 8192),
+        ]
+    }
+
+    fn load_case(model_name: &str, machine_name: &str) -> (Inventory, Machine) {
+        let root = repo_root();
+        let spec = ModelSpec::from_hf_config_path(
+            root.join("models").join(model_name).join("config.json"),
+        )
+        .expect("model");
+        let m = Machine::load(root.join("machines").join(format!("{machine_name}.yaml")))
+            .expect("machine")
+            .machine;
+        (Inventory::from_spec(&spec), m)
+    }
+
+    #[test]
+    fn placement_does_not_depend_on_solver_path() {
+        let paths = [(false, 0), (true, 0), (false, 7), (true, 12345)];
+        let mut checked = 0;
+        for (model_name, machine_name, tp, pp, conc, ctx_len) in spilling_cases() {
+            let (model, m) = load_case(model_name, machine_name);
+            let cm = CostModel::new(&model, &m, Calib::default());
+            let mut plan = Plan {
+                tp,
+                pp,
+                ..Plan::default()
+            };
+            if machine_name.starts_with("corsair") {
+                plan.weight_format = NumFormat::Mxint8;
+                plan.compute_format = Some(NumFormat::Mxint8);
+            }
+            let state = State {
+                contexts: vec![f64::from(ctx_len); conc],
+                ..State::default()
+            };
+            for mode in [Mode::Hal, Mode::Engine] {
+                let at = format!("{model_name}@{machine_name} tp{tp} pp{pp} {mode:?}");
+                let first = place_on_path(&cm, &plan, &state, mode, paths[0]);
+                for &path in &paths[1..] {
+                    let other = place_on_path(&cm, &plan, &state, mode, path);
+                    match (&first, &other) {
+                        (None, None) => {}
+                        (Some(a), Some(b)) => {
+                            assert_eq!(
+                                a.plan.layer_placement, b.plan.layer_placement,
+                                "{at}: layer placement differs on solver path {path:?}"
+                            );
+                            assert_eq!(
+                                a.plan.placement, b.plan.placement,
+                                "{at}: head/embedding placement differs on solver path {path:?}"
+                            );
+                            assert!(
+                                a.step.tpot.to_bits() == b.step.tpot.to_bits(),
+                                "{at}: TPOT {} vs {} on solver path {path:?}",
+                                a.step.tpot,
+                                b.step.tpot
+                            );
+                            assert!(
+                                a.objective_s.to_bits() == b.objective_s.to_bits(),
+                                "{at}: objective {} vs {} on solver path {path:?}",
+                                a.objective_s,
+                                b.objective_s
+                            );
+                        }
+                        _ => panic!("{at}: feasibility differs on solver path {path:?}"),
+                    }
+                }
+                checked += usize::from(first.is_some());
+            }
+        }
+        assert!(
+            checked >= 6,
+            "too few feasible cases ({checked}) to test anything"
+        );
+        assert_eq!(
+            INEXACT.with(std::cell::Cell::get),
+            0,
+            "a canonical vertex fell back to the solver's values"
         );
     }
 }

@@ -1448,7 +1448,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
         // The aggregated problem is small, so the exact lexicographic solve (decision 0017)
         // runs on it directly.
         let (milp, all_mask_cols, xh_base, xe_base, xd_base, _) = build_pb();
-        let Some((xs, obj_us)) = solve_canonical(&milp)? else {
+        let Some((xs, obj_us)) = solve_canonical(&milp, None)? else {
             return Ok(AggregatedSolve::Solved(None));
         };
 
@@ -1786,7 +1786,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             pb.add_row(..=CAP_RHS, &row);
         }
 
-        let Some((xs, obj_us)) = solve_canonical(&pb)? else {
+        let Some((xs, obj_us)) = solve_canonical(&pb, None)? else {
             return Ok(None);
         };
         let mut layers = Vec::with_capacity(nl);
@@ -1963,9 +1963,9 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
 /// pass ([`solve_canonical`]) fixes columns, binds rows and swaps objectives, then recomputes the
 /// final vertex from these exact coefficients ([`exact_vertex`]).
 #[derive(Clone, Default)]
-struct Milp {
-    time: Vec<f64>,
-    canon: Vec<f64>,
+pub(crate) struct Milp {
+    pub(crate) time: Vec<f64>,
+    pub(crate) canon: Vec<f64>,
     lo: Vec<f64>,
     hi: Vec<f64>,
     int: Vec<bool>,
@@ -2020,11 +2020,11 @@ impl MilpRow {
 }
 
 impl Milp {
-    fn add_column<R: RangeBounds<f64>>(&mut self, time: f64, range: R) -> usize {
+    pub(crate) fn add_column<R: RangeBounds<f64>>(&mut self, time: f64, range: R) -> usize {
         self.add_column_with_integrality(time, range, false)
     }
 
-    fn add_column_with_integrality<R: RangeBounds<f64>>(
+    pub(crate) fn add_column_with_integrality<R: RangeBounds<f64>>(
         &mut self,
         time: f64,
         range: R,
@@ -2039,11 +2039,15 @@ impl Milp {
         self.time.len() - 1
     }
 
-    fn set_canon(&mut self, col: usize, weight: f64) {
+    pub(crate) fn set_canon(&mut self, col: usize, weight: f64) {
         self.canon[col] = weight;
     }
 
-    fn add_row<R: RangeBounds<f64>, C: AsRef<[(usize, f64)]>>(&mut self, range: R, coefs: C) {
+    pub(crate) fn add_row<R: RangeBounds<f64>, C: AsRef<[(usize, f64)]>>(
+        &mut self,
+        range: R,
+        coefs: C,
+    ) {
         let (lo, hi) = bounds(&range);
         let coefs = coefs.as_ref().to_vec();
         self.rows.push(MilpRow { lo, hi, coefs });
@@ -2060,6 +2064,16 @@ impl Milp {
             pb.add_row(r.lo..=r.hi, &row);
         }
         pb
+    }
+
+    /// Fix column `j` at `v`.
+    pub(crate) fn fix_column(&mut self, j: usize, v: f64) {
+        (self.lo[j], self.hi[j], self.int[j]) = (v, v, false);
+    }
+
+    /// The LP relaxation: every column continuous.
+    pub(crate) fn relax(&mut self) {
+        self.int.fill(false);
     }
 
     /// Fix every integer column at its value in `x` (rounded), leaving an LP.
@@ -2201,9 +2215,9 @@ fn exact_vertex(m: &Milp, v: &[f64]) -> Option<Vec<f64>> {
 }
 
 /// A solver result: primal values, objective, row duals and column reduced costs.
-struct Solved {
-    x: Vec<f64>,
-    fun: f64,
+pub(crate) struct Solved {
+    pub(crate) x: Vec<f64>,
+    pub(crate) fun: f64,
     row_dual: Vec<f64>,
     col_dual: Vec<f64>,
 }
@@ -2255,7 +2269,7 @@ fn solve_exact(
 
 /// The MILP's optimum. Its LP relaxation is solved first: when that is already integral, it is
 /// the MILP's optimum and the branch and bound is skipped.
-fn solve_mip(
+pub(crate) fn solve_mip(
     m: &Milp,
     canonical: bool,
     start: Option<&[f64]>,
@@ -2289,23 +2303,39 @@ fn solve_mip(
 /// 3. With them fixed, the time LP's duals give the face of time-optimal solutions exactly
 ///    ([`Milp::optimal_face`]), the canonical LP picks its vertex, and [`exact_vertex`]
 ///    recomputes that vertex from the problem's coefficients.
-fn solve_canonical(m: &Milp) -> Result<Option<(Vec<f64>, f64)>, CostError> {
+pub(crate) fn solve_canonical(
+    m: &Milp,
+    start: Option<&[f64]>,
+) -> Result<Option<(Vec<f64>, f64)>, CostError> {
     let fail = |what: &str| CostError::Plan(format!("canonical placement: {what}"));
-    let Some(first) = solve_mip(m, false, None)? else {
+    let Some(first) = solve_mip(m, false, start)? else {
         return Ok(None);
     };
     let mut fixed = m.clone();
     if m.int.iter().any(|&i| i) {
         let mut held = m.clone();
-        let bound = first.fun * (1.0 + CANON_REL_SLACK) + CANON_ABS_SLACK_US;
+        // Held at the larger of the solver's optimum and its value with the integer columns
+        // rounded: a solution within the solver's tolerance of integral can report slightly
+        // less than any integral one reaches.
+        let rounded: f64 = (0..m.time.len())
+            .map(|j| {
+                m.time[j]
+                    * if m.int[j] {
+                        first.x[j].round()
+                    } else {
+                        first.x[j]
+                    }
+            })
+            .sum();
+        let bound = first.fun.max(rounded) * (1.0 + CANON_REL_SLACK) + CANON_ABS_SLACK_US;
         let time_cols: Vec<_> = (0..m.time.len())
             .filter(|&j| m.time[j] != 0.0)
             .map(|j| (j, m.time[j]))
             .collect();
         held.add_row(..=bound, time_cols);
-        let ints = solve_mip(&held, true, Some(&first.x))?
-            .ok_or_else(|| fail("no placement at the time optimum"))?
-            .x;
+        let canon_sol = solve_mip(&held, true, Some(&first.x))?
+            .ok_or_else(|| fail("no placement at the time optimum"))?;
+        let ints = canon_sol.x;
         fixed.fix_integers(&ints);
     }
     let timed = solve_exact(fixed.problem(false), false, None)?
@@ -2325,7 +2355,7 @@ fn solve_canonical(m: &Milp) -> Result<Option<(Vec<f64>, f64)>, CostError> {
 #[cfg(test)]
 thread_local! {
     /// Solver path for tests: (presolve off, random seed). A placement must not depend on it.
-    static TEST_SOLVER_PATH: std::cell::Cell<(bool, i32)> = const { std::cell::Cell::new((false, 0)) };
+    pub(crate) static TEST_SOLVER_PATH: std::cell::Cell<(bool, i32)> = const { std::cell::Cell::new((false, 0)) };
     /// Canonical placements whose vertex couldn't be recomputed exactly (fell back to the
     /// solver's values).
     static INEXACT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };

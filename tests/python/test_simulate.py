@@ -156,8 +156,8 @@ def test_decode_admission_waits_for_kv_room() -> None:
     assert firsts[2] > finishes[1] - 1e-9
     # A request too long for the instance even alone is rejected, not run.
     big = [sim.Req(0.0, 4000, 10)]
-    r = sim.simulate(kv, [sim.Instance("prefill", "{}", 1, 8192), sim.Instance("decode", "{}", 8, 0)],
-                     big)  # fmt: skip
+    pd = [sim.Instance("prefill", "{}", 1, 8192), sim.Instance("decode", "{}", 8, 0)]
+    r = sim.simulate(kv, pd, big)
     assert r.completed == 0 and big[0].first_token is None
 
     # A prompt a prefill instance can't hold is rejected on arrival; the others still run.

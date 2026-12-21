@@ -363,7 +363,9 @@ def _summary(reqs: list[Req], ttft_target_s: float | None,
     half = len(done) // 2
     early, late = ttft[: half // 2], ttft[-max(1, half // 2) :]
     rejected = sum(r.rejected for r in reqs)
-    stable = len(done) + rejected == len(reqs) and (not early or _pct(late, 50) <= 2 * _pct(early, 50) + 0.05)
+    stable = len(done) + rejected == len(reqs) and (
+        not early or _pct(late, 50) <= 2 * _pct(early, 50) + 0.05
+    )
     return SimResult(
         requests=len(reqs),
         completed=len(done),

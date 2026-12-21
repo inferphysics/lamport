@@ -142,7 +142,8 @@ def test_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
 
 def test_rejected_requests_are_misses_not_failures() -> None:
     """Issue #270: a request too long for an instance's KV is rejected. In the P99 it counts as
-    one infinite miss: 9 in 1000 leave the interpolated P99 finite, 11 make it infinite; a request admitted but never finished still fails the run."""
+    one infinite miss: 9 in 1000 leave the interpolated P99 finite, 11 make it infinite. A
+    request admitted but never finished still fails the run."""
     from lamport import simulate  # noqa: PLC0415
 
     tp = tail.TailPlanner(_sizer(), replications=2, requests=1000, warmup=0.0)

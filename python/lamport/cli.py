@@ -1667,11 +1667,12 @@ def _afd(args: argparse.Namespace) -> int:
                 _core.parse_quantity("bytes_per_s", args.link_bytes_per_s))  # fmt: skip
     try:
         mbs = tuple(int(x) for x in args.microbatches.split(","))
-        result = afd.AfdPlanner(args.model, args.machine, concurrency=args.concurrency,
-                                context=args.context, formats=formats, microbatches=mbs,
-                                ffn_machine=args.ffn_machine, link=link,
-                                calibration=args.calibration,
-                                ffn_calibration=args.ffn_calibration).run()  # fmt: skip
+        planner_ = afd.AfdPlanner(args.model, args.machine, concurrency=args.concurrency,
+                                  context=args.context, formats=formats, microbatches=mbs,
+                                  ffn_machine=args.ffn_machine, link=link,
+                                  calibration=args.calibration,
+                                  ffn_calibration=args.ffn_calibration)  # fmt: skip
+        result = planner_.run()
     except (ValueError, OSError) as e:
         print(f"lamport afd: {e}", file=sys.stderr)
         return 2
@@ -1682,6 +1683,18 @@ def _afd(args: argparse.Namespace) -> int:
     if args.output:
         _write_json(args.output, result)
         print(f"wrote {args.output}")
+    if args.deployment:
+        if planner_.best is None or result["verdict"] != "disaggregate attention and FFN":
+            print(f"lamport afd: no deployment record written: the verdict is "
+                  f"'{result['verdict']}'", file=sys.stderr)  # fmt: skip
+            return 0
+        try:
+            rec = afd.deployment(planner_, planner_.best)
+        except ValueError as e:
+            print(f"lamport afd: {e}", file=sys.stderr)
+            return 2
+        _write_json(args.deployment, rec)
+        print(f"wrote {args.deployment} (deployment-v2, kind afd)")
     return 0
 
 
@@ -1715,6 +1728,11 @@ def _add_afd_parser(sub: Any) -> None:
         "--ffn-calibration", help="calibration for --ffn-machine (a file, or 'public[:engine]')"
     )
     p.add_argument("-o", "--output", help="write the result as JSON")
+    p.add_argument(
+        "--deployment",
+        help="write the recommended AFD layout as a deployment-v2 record (attention and ffn "
+        "roles, each half's plan, the activations links), when the verdict is to disaggregate",
+    )
     p.set_defaults(func=_afd)
 
 

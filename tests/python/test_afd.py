@@ -95,3 +95,43 @@ def test_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert data["transfer"]["latency_s"] == pytest.approx(5e-6)
     assert main([*base, "--ffn-machine", str(H100X8)]) == 2
     assert "needs --link-bytes-per-s" in capsys.readouterr().err
+
+
+def test_the_layout_is_a_deployment_record(planner: afd.AfdPlanner) -> None:
+    """#284: an AFD layout is a ``deployment-v2`` record with ``attention`` and ``ffn`` roles,
+    each half's plan, and an activations link each way; the exporters refuse it."""
+    import copy  # noqa: PLC0415
+    import json  # noqa: PLC0415
+
+    from lamport import _core, orchestrators  # noqa: PLC0415
+
+    planner.run()
+    best = planner.best
+    assert best is not None
+    rec = afd.deployment(planner, best)
+    assert rec["kind"] == "afd"
+    att, ffn = rec["roles"]
+    assert (att["kind"], ffn["kind"]) == ("attention", "ffn")
+    assert att["instances"] == best.attention_instances
+    assert att["devices_per_instance"] == best.attention_devices
+    assert ffn["devices_per_instance"] == best.ffn_devices
+    assert ffn["first_device"] == best.attention_instances * best.attention_devices
+    assert rec["prediction"]["tpot_s"] == pytest.approx(best.tpot_s)
+    assert rec["prediction"]["concurrency"] == 64
+    assert {(link["from"], link["to"], link["carries"]) for link in rec["links"]} == {
+        ("attention", "ffn", "activations"), ("ffn", "attention", "activations")}  # fmt: skip
+    assert "workload" not in rec and "requests_per_s" not in rec["prediction"]
+
+    text, sha = _core.load_machine(str(H100X8))
+    counts = json.dumps({sha: int(json.loads(text)["device_count"])})
+    assert json.loads(_core.validate_deployment(json.dumps(rec), counts)) == rec  # round trip
+    bad = copy.deepcopy(rec)
+    bad["links"].pop()
+    with pytest.raises(ValueError, match="activations link each way"):
+        _core.validate_deployment(json.dumps(bad), counts)
+    bad = copy.deepcopy(rec)
+    del bad["prediction"]["tpot_s"]
+    with pytest.raises(ValueError, match="concurrency, context and tpot_s"):
+        _core.validate_deployment(json.dumps(bad), counts)
+    with pytest.raises(orchestrators.ExportError, match="aren't exported yet"):
+        orchestrators.dynamo(rec, orchestrators.Options(model="Qwen/Qwen3-30B-A3B"))

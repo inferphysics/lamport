@@ -62,27 +62,52 @@ pub enum DeploymentKind {
     Disaggregated,
     /// Prefill and decode pools on two machines.
     Paired,
+    /// Attention and FFN instances, on one machine or two (`lamport afd`).
+    Afd,
 }
 
-/// What a role does.
+/// What a role does (decision 0018: a role is an id and a kind).
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
-pub enum RoleName {
+pub enum RoleKind {
     /// Prefill and decode on the same instances.
     Colocated,
     /// Prefill only; hands each request's KV to a decode instance.
     Prefill,
     /// Decode only.
     Decode,
+    /// Attention half of attention-FFN disaggregation (`lamport afd`).
+    Attention,
+    /// FFN half (dense MLP or experts) of attention-FFN disaggregation.
+    Ffn,
+}
+
+impl RoleKind {
+    /// The kind a role of this name has when the record gives none (records before the kind
+    /// field, whose names were the kinds).
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "colocated" => Self::Colocated,
+            "prefill" => Self::Prefill,
+            "decode" => Self::Decode,
+            "attention" => Self::Attention,
+            "ffn" => Self::Ffn,
+            _ => return None,
+        })
+    }
 }
 
 /// One pool of identical instances.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Role {
-    /// What the role does.
-    pub name: RoleName,
+    /// The role's id: unique in the deployment; links and the prediction refer to it.
+    pub name: String,
+    /// What the role does (records without it read it from `name`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<RoleKind>,
     /// Machine file path as given (its name and SHA-256 are in `plan.provenance`).
     pub machine_path: String,
     /// Number of instances.
@@ -102,8 +127,10 @@ pub struct Role {
     /// First device of the role on each of its machines; roles sharing a machine don't
     /// overlap.
     pub first_device: u32,
-    /// Requests per second one instance sustains within the targets.
-    pub requests_per_s_per_instance: f64,
+    /// Requests per second one instance sustains within the targets (every kind but `afd`'s
+    /// halves, which share one batch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests_per_s_per_instance: Option<f64>,
     /// Decode batch the plan was searched for (decode and colocated roles).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch: Option<u32>,
@@ -127,6 +154,8 @@ pub struct Role {
 pub enum Carries {
     /// Each request's KV cache (and recurrent state), prefill to decode.
     Kv,
+    /// Each layer's activations, between attention and FFN instances (`lamport afd`).
+    Activations,
 }
 
 /// Where a link's figures come from.
@@ -145,10 +174,10 @@ pub struct Link {
     /// Identifier (`deployment-v2`; records without one get `{from}-{to}`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub id: String,
-    /// Sending role.
-    pub from: RoleName,
-    /// Receiving role.
-    pub to: RoleName,
+    /// Sending role (its id).
+    pub from: String,
+    /// Receiving role (its id).
+    pub to: String,
     /// What crosses it.
     pub carries: Carries,
     /// Bandwidth per device, bytes/s: a hand-off moves over `min(p, d)` devices at this rate.
@@ -196,11 +225,21 @@ pub struct Targets {
 /// What the deployment as a whole sustains.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DeploymentPrediction {
-    /// Requests per second, within the targets.
-    pub requests_per_s: f64,
-    /// The role whose capacity sets `requests_per_s`, or, with `binding_link`, the role
-    /// with the least capacity.
-    pub binding_role: RoleName,
+    /// Requests per second, within the targets (every kind but `afd`, which sizes one batch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests_per_s: Option<f64>,
+    /// The role whose capacity sets the prediction, or, with `binding_link`, the role with the
+    /// least capacity.
+    pub binding_role: String,
+    /// Requests decoding together (`afd`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concurrency: Option<u32>,
+    /// Context of each request, tokens (`afd`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<f64>,
+    /// Decode step time at that batch, seconds (`afd`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tpot_s: Option<f64>,
     /// The link whose capacity sets `requests_per_s`, when a link rather than a role does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binding_link: Option<String>,
@@ -215,12 +254,15 @@ pub struct Deployment {
     pub lamport_version: String,
     /// How the roles divide the work.
     pub kind: DeploymentKind,
-    /// Workload file the deployment was sized for, and its SHA-256.
-    pub workload: String,
+    /// Workload file the deployment was sized for (every kind but `afd`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workload: Option<String>,
     /// SHA-256 of the workload file.
-    pub workload_sha256: String,
-    /// Targets.
-    pub targets: Targets,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workload_sha256: Option<String>,
+    /// Targets (every kind but `afd`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub targets: Option<Targets>,
     /// The machines, in pools (`deployment-v2`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pools: Vec<Pool>,
@@ -232,17 +274,8 @@ pub struct Deployment {
     pub prediction: DeploymentPrediction,
 }
 
-/// A role as it appears in a generated link id.
-fn role_word(r: RoleName) -> &'static str {
-    match r {
-        RoleName::Colocated => "colocated",
-        RoleName::Prefill => "prefill",
-        RoleName::Decode => "decode",
-    }
-}
-
 /// Devices a role uses on one machine: first device, end (exclusive), role.
-type Span = (u32, u32, RoleName);
+type Span<'a> = (u32, u32, &'a str);
 
 /// Why a deployment record is inconsistent.
 #[derive(Debug, thiserror::Error)]
@@ -258,11 +291,23 @@ pub enum DeploymentError {
 impl Role {
     /// Each launch runs this role: keyed by its engine, the same P/D role, the same first
     /// device, and replicas covering exactly the role's devices.
+    /// The role's kind: as given, or read from its name.
+    #[must_use]
+    pub fn kind(&self) -> Option<RoleKind> {
+        self.kind.or_else(|| RoleKind::from_name(&self.name))
+    }
+
     fn validate_launch(&self) -> Result<(), String> {
-        let want = match self.name {
-            RoleName::Colocated => None,
-            RoleName::Prefill => Some(PdRole::Prefill),
-            RoleName::Decode => Some(PdRole::Decode),
+        let want = match self.kind() {
+            Some(RoleKind::Prefill) => Some(PdRole::Prefill),
+            Some(RoleKind::Decode) => Some(PdRole::Decode),
+            Some(RoleKind::Attention | RoleKind::Ffn) if !self.launch.is_empty() => {
+                return Err(format!(
+                    "role {:?}: launches for attention and FFN roles aren't modelled",
+                    self.name
+                ));
+            }
+            _ => None,
         };
         for (key, l) in &self.launch {
             let at = format!("role {:?} launch {key:?}", self.name);
@@ -320,9 +365,14 @@ impl Deployment {
     /// file, named after the file (a suffix tells apart two files of one name). A v2 record is
     /// left as it is.
     pub fn upgrade(&mut self) {
+        for r in &mut self.roles {
+            if r.kind.is_none() {
+                r.kind = RoleKind::from_name(&r.name);
+            }
+        }
         for l in &mut self.links {
             if l.id.is_empty() {
-                l.id = format!("{}-{}", role_word(l.from), role_word(l.to));
+                l.id = format!("{}-{}", l.from, l.to);
             }
         }
         if self.schema == DeploymentSchema::DeploymentV2 {
@@ -379,19 +429,34 @@ impl Deployment {
         if self.roles.is_empty() {
             return bad("no roles".into());
         }
-        let names: BTreeSet<RoleName> = self.roles.iter().map(|r| r.name).collect();
+        let names: BTreeSet<&str> = self.roles.iter().map(|r| r.name.as_str()).collect();
         if names.len() != self.roles.len() {
             return bad("two roles with the same name".into());
         }
-        let want: BTreeSet<RoleName> = match self.kind {
-            DeploymentKind::Colocated => [RoleName::Colocated].into(),
-            _ => [RoleName::Prefill, RoleName::Decode].into(),
+        let mut kinds = Vec::with_capacity(self.roles.len());
+        for r in &self.roles {
+            let Some(k) = r.kind() else {
+                return bad(format!("role {:?} has no kind", r.name));
+            };
+            kinds.push(k);
+        }
+        kinds.sort_unstable();
+        let want: Vec<RoleKind> = match self.kind {
+            DeploymentKind::Colocated => vec![RoleKind::Colocated],
+            DeploymentKind::Disaggregated | DeploymentKind::Paired => {
+                vec![RoleKind::Prefill, RoleKind::Decode]
+            }
+            DeploymentKind::Afd => vec![RoleKind::Attention, RoleKind::Ffn],
         };
-        if names != want {
+        if kinds != want {
             return bad(format!(
-                "{:?} needs roles {want:?}, got {names:?}",
+                "{:?} needs roles of kinds {want:?}, got {kinds:?}",
                 self.kind
             ));
+        }
+        let afd = self.kind == DeploymentKind::Afd;
+        if !afd && (self.workload.is_none() || self.targets.is_none()) {
+            return bad(format!("{:?} needs its workload and targets", self.kind));
         }
         let models: BTreeSet<&str> = self
             .roles
@@ -428,9 +493,12 @@ impl Deployment {
                     r.name, r.devices_per_instance
                 ));
             }
-            if !(r.requests_per_s_per_instance.is_finite() && r.requests_per_s_per_instance >= 0.0)
-            {
-                return bad(format!("role {:?}: rate must be finite and >= 0", r.name));
+            match r.requests_per_s_per_instance {
+                None if !afd => return bad(format!("role {:?} needs its rate", r.name)),
+                Some(v) if !(v.is_finite() && v >= 0.0) => {
+                    return bad(format!("role {:?}: rate must be finite and >= 0", r.name));
+                }
+                _ => {}
             }
             if r.prefill_tokens_per_s
                 .is_some_and(|t| !(t.is_finite() && t > 0.0))
@@ -443,12 +511,32 @@ impl Deployment {
             r.validate_launch().map_err(DeploymentError::Invalid)?;
         }
         self.validate_links(&names)?;
-        if !names.contains(&self.prediction.binding_role) {
+        self.validate_prediction(&names)
+    }
+
+    /// The binding role is a role; the rate is finite (required except for `afd`, which
+    /// gives its batch, context and step time instead).
+    fn validate_prediction(&self, names: &BTreeSet<&str>) -> Result<(), DeploymentError> {
+        let bad = |m: String| Err(DeploymentError::Invalid(m));
+        let p = &self.prediction;
+        if !names.contains(p.binding_role.as_str()) {
             return bad("the binding role isn't one of the roles".into());
         }
-        let rps = self.prediction.requests_per_s;
-        if !(rps.is_finite() && rps >= 0.0) {
-            return bad("requests_per_s must be finite and >= 0".into());
+        match p.requests_per_s {
+            Some(r) if !(r.is_finite() && r >= 0.0) => {
+                return bad("requests_per_s must be finite and >= 0".into());
+            }
+            None if self.kind != DeploymentKind::Afd => {
+                return bad("the prediction needs requests_per_s".into());
+            }
+            _ => {}
+        }
+        if self.kind == DeploymentKind::Afd
+            && !(p.concurrency.is_some_and(|c| c > 0)
+                && p.context_tokens.is_some_and(|c| c.is_finite() && c >= 0.0)
+                && p.tpot_s.is_some_and(|t| t.is_finite() && t > 0.0))
+        {
+            return bad("an afd prediction needs its concurrency, context and tpot_s".into());
         }
         Ok(())
     }
@@ -498,7 +586,7 @@ impl Deployment {
 
     /// Links name roles that exist, have usable figures, convert KV exactly when the roles'
     /// KV formats differ, and a prefill role sends its KV to decode.
-    fn validate_links(&self, names: &BTreeSet<RoleName>) -> Result<(), DeploymentError> {
+    fn validate_links(&self, names: &BTreeSet<&str>) -> Result<(), DeploymentError> {
         let bad = |m: String| Err(DeploymentError::Invalid(m));
         let ids: BTreeSet<&str> = self.links.iter().map(|l| l.id.as_str()).collect();
         if ids.len() != self.links.len() || ids.contains("") {
@@ -510,7 +598,7 @@ impl Deployment {
             return bad(format!("the binding link {b:?} isn't one of the links"));
         }
         for l in &self.links {
-            if !names.contains(&l.from) || !names.contains(&l.to) {
+            if !names.contains(l.from.as_str()) || !names.contains(l.to.as_str()) {
                 return bad(format!(
                     "link {:?} -> {:?} names a missing role",
                     l.from, l.to
@@ -532,14 +620,14 @@ impl Deployment {
                 return bad("a link needs a positive bandwidth and a non-negative latency".into());
             }
         }
-        let kv_of = |n: RoleName| {
+        let kv_of = |n: &str| {
             self.roles
                 .iter()
                 .find(|r| r.name == n)
                 .map(|r| r.plan.formats.kv)
         };
-        for l in &self.links {
-            let (from, to) = (kv_of(l.from), kv_of(l.to));
+        for l in self.links.iter().filter(|l| l.carries == Carries::Kv) {
+            let (from, to) = (kv_of(&l.from), kv_of(&l.to));
             match &l.kv_conversion {
                 Some(c) if Some(c.from) != from || Some(c.to) != to || c.from == c.to => {
                     return bad(format!(
@@ -557,12 +645,23 @@ impl Deployment {
                 _ => {}
             }
         }
-        if names.contains(&RoleName::Prefill)
-            && !self.links.iter().any(|l| {
-                l.from == RoleName::Prefill && l.to == RoleName::Decode && l.carries == Carries::Kv
+        let kind_of = |n: &str| self.roles.iter().find(|r| r.name == n).and_then(Role::kind);
+        let joins = |from: RoleKind, to: RoleKind, what: Carries| {
+            self.links.iter().any(|l| {
+                kind_of(&l.from) == Some(from) && kind_of(&l.to) == Some(to) && l.carries == what
             })
-        {
+        };
+        let has = |k: RoleKind| self.roles.iter().any(|r| r.kind() == Some(k));
+        if has(RoleKind::Prefill) && !joins(RoleKind::Prefill, RoleKind::Decode, Carries::Kv) {
             return bad("prefill and decode roles need a KV link from prefill to decode".into());
+        }
+        if has(RoleKind::Attention)
+            && !(joins(RoleKind::Attention, RoleKind::Ffn, Carries::Activations)
+                && joins(RoleKind::Ffn, RoleKind::Attention, Carries::Activations))
+        {
+            return bad(
+                "attention and FFN roles need an activations link each way between them".into(),
+            );
         }
         Ok(())
     }
@@ -616,7 +715,7 @@ impl Deployment {
                 by_machine.entry((pool.id.as_str(), m)).or_default().push((
                     r.first_device,
                     r.first_device + k * r.devices_per_instance,
-                    r.name,
+                    r.name.as_str(),
                 ));
                 left -= k;
                 m += 1;

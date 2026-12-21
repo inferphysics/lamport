@@ -136,6 +136,8 @@ class AfdPlanner:
         self.microbatches = tuple(sorted(set(microbatches)))
         m = machine.load(machine_path).data
         self.machines = [str(m["name"])]
+        self.machine_paths = [str(machine_path)] + ([] if ffn_machine is None
+                                                    else [str(ffn_machine)])  # fmt: skip
         self.n = int(m["device_count"])
         self.n_ffn = self.n
         self.shared = ffn_machine is None
@@ -157,6 +159,7 @@ class AfdPlanner:
         self.sizes = [d for d in range(1, self.n + 1) if self.n % d == 0]
         self.ffn_sizes = [d for d in range(1, self.n_ffn + 1) if self.n_ffn % d == 0]
         self._sides: dict[tuple[str, int, int, int], Side | None] = {}
+        self.best: AfdCandidate | None = None
 
     def _state(self, requests: int) -> str:
         return json.dumps({"contexts": [self.context] * requests})
@@ -243,6 +246,7 @@ class AfdPlanner:
         colos = self.colocated()
         colo = min(colos, key=lambda c: c["tpot_s"], default=None)
         best = cands[0] if cands else None
+        self.best = best
         if best is None and colo is None:
             verdict = "neither fits"
         elif best is None:
@@ -309,3 +313,73 @@ def report(r: dict[str, Any]) -> str:
         lines.append("  across two machines, weigh the devices' costs before choosing: this "
                      "compares speed only")  # fmt: skip
     return "\n".join(lines)
+
+
+def deployment(p: AfdPlanner, c: AfdCandidate) -> dict[str, Any]:
+    """The ``deployment-v2`` record of an AFD layout (decision 0018, #284): an ``attention``
+    role of ``r`` instances and an ``ffn`` role of one instance, each half's plan, and an
+    activations link each way. AFD sizes one batch, so the record gives its concurrency,
+    context and step time instead of a request rate; it has no workload or targets."""
+    if not math.isfinite(p.beta):
+        raise ValueError("no deployment record: the halves share a device, so no link joins them")
+    hold = math.ceil(p.b / c.attention_instances)
+    run = math.ceil(hold / c.microbatches)
+    at = p._side("attention", c.attention_devices, hold, run)
+    ff = p._side("ffn", c.ffn_devices, math.ceil(p.b / c.microbatches),
+                 math.ceil(p.b / c.microbatches))  # fmt: skip
+    assert at is not None and ff is not None
+
+    def ir(cm: Any, side: Side, hold: int) -> dict[str, Any]:
+        """The half's plan IR, from the same search that sized it."""
+        state = json.loads(p._state(hold))
+        r = planner.search_state(cm, json.loads(p.base), state, side.devices, mode="hal")
+        if r is None or _split(r) != side.split:
+            raise ValueError("no deployment record: the half's plan could not be reproduced")
+        out: dict[str, Any] = r["ir"]
+        return out
+
+    at_ir, ff_ir = ir(p.attn, at, hold), ir(p.ffn, ff, p.b)
+    paths = p.machine_paths
+    ids = [Path(x).stem for x in paths]
+    if len(ids) == 2 and ids[0] == ids[1]:
+        ids = [f"{ids[0]}-attention", f"{ids[1]}-ffn"]
+    shas = []
+    counts = {}
+    for path, n in zip(paths, (p.n, p.n_ffn), strict=False):
+        _, sha = _core.load_machine(path)
+        shas.append(sha)
+        counts[sha] = n
+    pools = [{"id": ids[i], "machine_path": paths[i], "machine_sha256": shas[i], "count": 1}
+             for i in range(len(paths))]  # fmt: skip
+    ffn_pool = ids[-1]
+    first_ffn = c.attention_instances * c.attention_devices if p.shared else 0
+
+    roles = [
+        {"name": "attention", "kind": "attention", "machine_path": paths[0], "pool": ids[0],
+         "machine": 0, "instances": c.attention_instances, "devices_per_instance": at.devices,
+         "first_device": 0, "batch": hold, "plan": at_ir},
+        {"name": "ffn", "kind": "ffn", "machine_path": paths[-1], "pool": ffn_pool,
+         "machine": 0, "instances": 1, "devices_per_instance": ff.devices,
+         "first_device": first_ffn, "batch": p.b, "plan": ff_ir},
+    ]  # fmt: skip
+    src = "machine_topology" if p.shared else "given"
+    links = [{"id": f"{a}-{b}", "from": a, "to": b, "carries": "activations",
+              "bytes_per_s": p.beta, "latency_s": p.alpha, "source": src}
+             for a, b in (("attention", "ffn"), ("ffn", "attention"))]  # fmt: skip
+    prediction: dict[str, Any] = {
+        "binding_role": "ffn" if c.bound == "ffn" else "attention",
+        "concurrency": p.b, "context_tokens": p.context, "tpot_s": c.tpot_s,
+    }  # fmt: skip
+    if c.bound in ("transfer", "latency"):
+        prediction["binding_link"] = "attention-ffn"
+    rec = {
+        "schema": "deployment-v2",
+        "lamport_version": at_ir["provenance"]["lamport_version"],
+        "kind": "afd",
+        "pools": pools,
+        "roles": roles,
+        "links": links,
+        "prediction": prediction,
+    }
+    out: dict[str, Any] = json.loads(_core.validate_deployment(json.dumps(rec), json.dumps(counts)))
+    return out

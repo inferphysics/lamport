@@ -178,6 +178,11 @@
           "const": "kv",
           "description": "Each request's KV cache (and recurrent state), prefill to decode.",
           "type": "string"
+        },
+        {
+          "const": "activations",
+          "description": "Each layer's activations, between attention and FFN instances (`lamport afd`).",
+          "type": "string"
         }
       ]
     },
@@ -198,6 +203,11 @@
           "const": "paired",
           "description": "Prefill and decode pools on two machines.",
           "type": "string"
+        },
+        {
+          "const": "afd",
+          "description": "Attention and FFN instances, on one machine or two (`lamport afd`).",
+          "type": "string"
         }
       ]
     },
@@ -212,17 +222,44 @@
           ]
         },
         "binding_role": {
-          "$ref": "#/$defs/RoleName",
-          "description": "The role whose capacity sets `requests_per_s`, or, with `binding_link`, the role\nwith the least capacity."
+          "description": "The role whose capacity sets the prediction, or, with `binding_link`, the role with the\nleast capacity.",
+          "type": "string"
+        },
+        "concurrency": {
+          "description": "Requests decoding together (`afd`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "context_tokens": {
+          "description": "Context of each request, tokens (`afd`).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
         },
         "requests_per_s": {
-          "description": "Requests per second, within the targets.",
+          "description": "Requests per second, within the targets (every kind but `afd`, which sizes one batch).",
           "format": "double",
-          "type": "number"
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "tpot_s": {
+          "description": "Decode step time at that batch, seconds (`afd`).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
         }
       },
       "required": [
-        "requests_per_s",
         "binding_role"
       ],
       "type": "object"
@@ -525,8 +562,8 @@
           "description": "What crosses it."
         },
         "from": {
-          "$ref": "#/$defs/RoleName",
-          "description": "Sending role."
+          "description": "Sending role (its id).",
+          "type": "string"
         },
         "id": {
           "description": "Identifier (`deployment-v2`; records without one get `{from}-{to}`).",
@@ -569,8 +606,8 @@
           "description": "Where the figures come from."
         },
         "to": {
-          "$ref": "#/$defs/RoleName",
-          "description": "Receiving role."
+          "description": "Receiving role (its id).",
+          "type": "string"
         }
       },
       "required": [
@@ -1055,6 +1092,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoleKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the role does (records without it read it from `name`)."
+        },
         "launch": {
           "additionalProperties": {
             "$ref": "#/$defs/EngineLaunch"
@@ -1074,8 +1122,8 @@
           "type": "string"
         },
         "name": {
-          "$ref": "#/$defs/RoleName",
-          "description": "What the role does."
+          "description": "The role's id: unique in the deployment; links and the prediction refer to it.",
+          "type": "string"
         },
         "per_machine": {
           "description": "Instances on each machine, filled in order from `machine`; by default as many as fit\nfrom `first_device` on.",
@@ -1106,9 +1154,12 @@
           ]
         },
         "requests_per_s_per_instance": {
-          "description": "Requests per second one instance sustains within the targets.",
+          "description": "Requests per second one instance sustains within the targets (every kind but `afd`'s\nhalves, which share one batch).",
           "format": "double",
-          "type": "number"
+          "type": [
+            "number",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1117,13 +1168,12 @@
         "instances",
         "devices_per_instance",
         "first_device",
-        "requests_per_s_per_instance",
         "plan"
       ],
       "type": "object"
     },
-    "RoleName": {
-      "description": "What a role does.",
+    "RoleKind": {
+      "description": "What a role does (decision 0018: a role is an id and a kind).",
       "oneOf": [
         {
           "const": "colocated",
@@ -1138,6 +1188,16 @@
         {
           "const": "decode",
           "description": "Decode only.",
+          "type": "string"
+        },
+        {
+          "const": "attention",
+          "description": "Attention half of attention-FFN disaggregation (`lamport afd`).",
+          "type": "string"
+        },
+        {
+          "const": "ffn",
+          "description": "FFN half (dense MLP or experts) of attention-FFN disaggregation.",
           "type": "string"
         }
       ]
@@ -1425,25 +1485,35 @@
       "description": "`deployment-v2` (a `deployment-v1` record is converted when parsed)."
     },
     "targets": {
-      "$ref": "#/$defs/Targets",
-      "description": "Targets."
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Targets"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Targets (every kind but `afd`)."
     },
     "workload": {
-      "description": "Workload file the deployment was sized for, and its SHA-256.",
-      "type": "string"
+      "description": "Workload file the deployment was sized for (every kind but `afd`).",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "workload_sha256": {
       "description": "SHA-256 of the workload file.",
-      "type": "string"
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [
     "schema",
     "lamport_version",
     "kind",
-    "workload",
-    "workload_sha256",
-    "targets",
     "roles",
     "links",
     "prediction"

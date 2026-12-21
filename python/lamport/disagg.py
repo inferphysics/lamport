@@ -1154,6 +1154,7 @@ def _role(name: str, sizer: Sizer, pool: Pool, *, instances: int, first: int,
           per_machine: int | None = None) -> dict[str, Any]:  # fmt: skip
     role: dict[str, Any] = {
         "name": name,
+        "kind": name,
         "machine_path": str(sizer.machine_path),
         "pool": pool_id or Path(sizer.machine_path).stem,
         "machine": 0,

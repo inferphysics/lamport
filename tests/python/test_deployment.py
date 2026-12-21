@@ -225,3 +225,28 @@ def test_pools_must_match_their_roles(paired: dict[str, Any]) -> None:
     r = copy.deepcopy(paired)
     r["pools"][0]["count"] = 0
     _bad(r, H100X8, SN40L8, match="no machines")
+
+
+def test_roles_are_an_id_and_a_kind(paired: dict[str, Any]) -> None:
+    """#284: a role's name is its id and its kind says what it does; records without kinds
+    read them from the names. Links and the prediction refer to roles by id."""
+    rec = copy.deepcopy(paired)
+    ids = {"prefill": "gpu-prompts", "decode": "rdu-tokens"}
+    for r in rec["roles"]:
+        r["name"] = ids[r["kind"]]
+    for link in rec["links"]:
+        link["from"], link["to"] = ids[link["from"]], ids[link["to"]]
+    rec["prediction"]["binding_role"] = ids[rec["prediction"]["binding_role"]]
+    got = _validate(rec, H100X8, SN40L8)
+    assert [(r["name"], r["kind"]) for r in got["roles"]] == [
+        ("gpu-prompts", "prefill"), ("rdu-tokens", "decode")]  # fmt: skip
+    old = copy.deepcopy(paired)
+    for r in old["roles"]:
+        del r["kind"]
+    assert [r["kind"] for r in _validate(old, H100X8, SN40L8)["roles"]] == ["prefill", "decode"]
+    bad = copy.deepcopy(rec)
+    del bad["roles"][0]["kind"]
+    _bad(bad, H100X8, SN40L8, match="has no kind")
+    bad = copy.deepcopy(rec)
+    bad["roles"][1]["kind"] = "prefill"
+    _bad(bad, H100X8, SN40L8, match="needs roles of kinds")

@@ -99,6 +99,9 @@ def _devices_per_node(path: str) -> int | None:
 
 def _roles(rec: dict[str, Any]) -> tuple[list[_Role], list[str]]:
     """The record's roles as workers, and notes for the operator."""
+    if rec.get("kind") == "afd":
+        raise ExportError("an afd record's attention and FFN roles aren't exported yet: Dynamo "
+                          "and llm-d deploy prefill and decode workers only")  # fmt: skip
     if rec.get("kind") not in ("disaggregated", "paired"):
         raise ExportError(f"a {rec.get('kind')} record has no prefill and decode pools; launch "
                           "it with lamport serve")  # fmt: skip
@@ -109,9 +112,9 @@ def _roles(rec: dict[str, Any]) -> tuple[list[_Role], list[str]]:
                               "the roles; vLLM's NIXL connector sends it as it is, so both "
                               "roles need one KV format")  # fmt: skip
     out, notes = [], []
-    by_name = {r["name"]: r for r in rec["roles"]}
+    by_kind = {r.get("kind", r["name"]): r for r in rec["roles"]}
     for name in _ROLES:
-        r = by_name[name]
+        r = by_kind[name]
         machine_name = r["plan"]["provenance"]["machine"]
         launch = r.get("launch", {})
         lv = launch.get("vllm")

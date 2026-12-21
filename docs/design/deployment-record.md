@@ -20,12 +20,12 @@ lamport pd --model models/llama-3.1-70b --machine machines/h100x8-nvlink.yaml \
 
 | Field | Meaning |
 |---|---|
-| `kind` | `colocated` (one role), `disaggregated` (prefill and decode on one machine) or `paired` (on two machines) |
+| `kind` | `colocated` (one role), `disaggregated` (prefill and decode on one machine), `paired` (on two machines) or `afd` (attention and FFN, on one machine or two) |
 | `pools[]` | Machines of one machine file: `id`, `machine_path`, `machine_sha256`, `count` (how many machines), and optionally `prices` |
-| `roles[]` | One set of identical instances each: `name` (`colocated`, `prefill`, `decode`), `machine_path`, `pool` (the pool's id), `machine` (the first machine of the pool it uses, from 0), `per_machine` (instances on each machine; by default as many as fit), `instances`, `devices_per_instance`, `first_device` (on each of its machines), `requests_per_s_per_instance`, `batch` (decode and colocated), `plan` (the `plan-v1` IR every instance runs), `launch` (per engine, the `engine-launch-v1` settings that run it; absent for a plan-only role) and `prefill_tokens_per_s` (prefill roles: one chunk over its predicted time) |
+| `roles[]` | One set of identical instances each: `name` (the role's id, unique; links and the prediction refer to it), `kind` (`colocated`, `prefill`, `decode`, `attention` or `ffn`; records without it read it from `name`; #284), `machine_path`, `pool` (the pool's id), `machine` (the first machine of the pool it uses, from 0), `per_machine` (instances on each machine; by default as many as fit), `instances`, `devices_per_instance`, `first_device` (on each of its machines), `requests_per_s_per_instance`, `batch` (decode and colocated), `plan` (the `plan-v1` IR every instance runs), `launch` (per engine, the `engine-launch-v1` settings that run it; absent for a plan-only role) and `prefill_tokens_per_s` (prefill roles: one chunk over its predicted time) |
 | `links[]` | `id`, `from` and `to` roles, what they carry (`kv`), `bytes_per_s` per device (a hand-off moves over `min(p, d)` devices at this rate), `capacity_bytes_per_s` (the whole link, shared by every hand-off; #283), `latency_s`, `source`: `given` (between machines, from `--link-bytes-per-s`) or `machine_topology` (the slowest level spanning one machine), `kv_conversion` (`from`, `to`) when the roles keep KV in different formats, and the hand-off: `overhead_s` (connector cost per request), `relayout` and `layerwise` |
-| `targets` | Mean TTFT and TPOT targets the deployment was sized for |
-| `prediction` | `requests_per_s` within the targets, the `binding_role` whose capacity sets it, and `binding_link` when a link's capacity sets it instead |
+| `targets` | Mean TTFT and TPOT targets the deployment was sized for (every kind but `afd`) |
+| `prediction` | `requests_per_s` within the targets, the `binding_role` whose capacity sets it, and `binding_link` when a link's capacity sets it instead. An `afd` record sizes one batch instead: its `concurrency`, `context_tokens` and `tpot_s`, with no request rate |
 | `workload`, `workload_sha256`, `lamport_version` | Provenance |
 
 A role's machine name and SHA-256, calibration, formats, split and placement are in its plan's `provenance` and fields, unchanged from `plan-v1`. A deployment record adds only what a single plan can't say: how many machines, how many instances, where they sit, and what crosses between roles.
@@ -38,7 +38,8 @@ A role's machine name and SHA-256, calibration, formats, split and placement are
 
 Before it is written, the record is validated in Rust (`Deployment::validate`, `Deployment::check_devices`). The writer refuses:
 - no roles, or two roles with one name;
-- roles that don't fit the kind (`colocated` alone, or `prefill` and `decode`);
+- a role without a kind, or roles whose kinds don't fit the deployment's (`colocated` alone; `prefill` and `decode`; `attention` and `ffn`);
+- a record other than `afd` without its workload, targets, request rate, or each role's rate; an `afd` record without its concurrency, context and step time;
 - a paired deployment on one machine, or a disaggregated one on two;
 - roles that plan different models (config SHA-256);
 - instances whose devices don't match their plan's split;
@@ -47,7 +48,7 @@ Before it is written, the record is validated in Rust (`Deployment::validate`, `
 - instances that don't fit a machine, a role that needs more machines than its pool has, or roles that overlap on any machine of a pool;
 - a link to a missing role, or one with a non-positive bandwidth or capacity, or a negative latency;
 - links without distinct ids (records without ids get `{from}-{to}`), or a binding link that isn't one of them;
-- prefill and decode roles without a KV link between them;
+- prefill and decode roles without a KV link between them; attention and FFN roles without an activations link each way;
 - a KV conversion that doesn't match the two roles' KV formats, or roles whose KV formats differ with no conversion on the link;
 - a binding role that isn't one of the roles;
 - a launch keyed by another engine, for another role, starting at another device, or whose replicas don't cover exactly the role's devices.
@@ -83,6 +84,14 @@ lamport export deployment.json --to dynamo --model meta-llama/Llama-3.1-70B-Inst
 
 ## What it doesn't record yet
 
-- **`afd`'s attention and FFN roles.** `afd` searches each half with its own cost model and keeps no plan IR per half; that comes next.
 - **Tail targets.** `--tail` with `--deployment` is refused; the record holds the mean-target layout.
 - **When pairing loses.** If `pd --decode-machine`'s verdict is to run each machine separately, nothing is written. Plan each machine with its own `lamport pd`.
+
+## Attention-FFN records
+
+`lamport afd ... --deployment FILE` writes the recommended AFD layout when the verdict is to disaggregate (#284). It has:
+- an `attention` role of `r` instances and an `ffn` role of one instance, each with its half's plan;
+- an `activations` link each way, at the machine's slowest topology level (one machine) or as given (`--ffn-machine`, `--link-bytes-per-s`);
+- the batch it was sized for.
+
+AFD sizes one batch at one context, so the record has no workload, targets or request rate. `lamport export` refuses it: Dynamo and llm-d deploy prefill and decode workers only.

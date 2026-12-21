@@ -171,20 +171,20 @@ def test_the_link_caps_a_paired_layout(tmp_path: Path) -> None:
 
     check(rec)
     bad = copy.deepcopy(rec)
-    bad["prediction"]["binding_link"] = "fabric"  # type: ignore[index]
+    bad["prediction"]["binding_link"] = "fabric"
     with pytest.raises(ValueError, match="binding link"):
         check(bad)
     bad = copy.deepcopy(rec)
-    bad["links"][0]["capacity_bytes_per_s"] = 0.0  # type: ignore[index]
+    bad["links"][0]["capacity_bytes_per_s"] = 0.0
     with pytest.raises(ValueError, match="capacity must be > 0"):
         check(bad)
     bad = copy.deepcopy(rec)
-    bad["links"].append(dict(bad["links"][0]))  # type: ignore[attr-defined]
+    bad["links"].append(dict(bad["links"][0]))
     with pytest.raises(ValueError, match="distinct"):
         check(bad)
     old = copy.deepcopy(rec)
-    del old["links"][0]["id"]  # type: ignore[attr-defined]
-    del old["prediction"]["binding_link"]  # type: ignore[attr-defined]
+    del old["links"][0]["id"]
+    del old["prediction"]["binding_link"]
     got = json.loads(_core.validate_deployment(json.dumps(old), json.dumps(counts)))
     assert got["links"][0]["id"] == "prefill-decode"  # records without ids get one
 

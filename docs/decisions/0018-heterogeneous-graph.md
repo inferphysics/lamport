@@ -1,6 +1,6 @@
 # 0018: Deployments are graphs of units on pools
 
-- **Status:** proposed, 2026-12-21. Design: [heterogeneous deployments as a graph](../design/heterogeneous-graph.md).
+- **Status:** proposed, 2026-12-21. Issue #279. Design: [heterogeneous deployments as a graph](../design/heterogeneous-graph.md).
 - **Context:**
   - [Decision 0015](0015-heterogeneous-deployments.md) let one deployment span two machine files: prefill on one and decode on the other, or attention and the FFN. Each feature built on it (paired sizing, residency, tail planning, export) is a special case for two machines and one link.
   - Mixed deployments in production now pair more than two kinds of hardware, and a model's parts (encoder, drafter, experts) can sit on different chips.

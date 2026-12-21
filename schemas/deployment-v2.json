@@ -186,6 +186,33 @@
         }
       ]
     },
+    "DeploymentCost": {
+      "description": "What the deployment costs, when its pools are priced.",
+      "properties": {
+        "currency": {
+          "description": "Currency of the price files.",
+          "type": "string"
+        },
+        "per_request_per_s": {
+          "description": "`total` per request/s sustained, when the deployment has a request rate.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "total": {
+          "description": "Sum over pools of `count x machine_cost`. The price files say what a price means\n(purchase, rental, or a relative figure); Lamport adds them up.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "currency",
+        "total"
+      ],
+      "type": "object"
+    },
     "DeploymentKind": {
       "description": "How the roles divide the work.",
       "oneOf": [
@@ -873,15 +900,39 @@
     "Pool": {
       "description": "A number of identical machines: one machine file.",
       "properties": {
+        "available": {
+          "description": "Machines of this kind that can be had; `count` may not exceed it.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "count": {
           "description": "Number of machines.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
+        "currency": {
+          "description": "Currency of `machine_cost`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "description": "Identifier the roles refer to.",
           "type": "string"
+        },
+        "machine_cost": {
+          "description": "Cost of one machine from that price file, in `currency` (decision 0018, step 5).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
         },
         "machine_path": {
           "description": "Machine file path as given.",
@@ -1447,6 +1498,17 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "A deployment: its roles, the links between them, and what it sustains.",
   "properties": {
+    "cost": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DeploymentCost"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "What it costs (decision 0018, step 5), when its pools are priced."
+    },
     "kind": {
       "$ref": "#/$defs/DeploymentKind",
       "description": "How the roles divide the work."

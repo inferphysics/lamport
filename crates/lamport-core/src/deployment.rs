@@ -37,7 +37,7 @@ pub enum DeploymentSchema {
 }
 
 /// A number of identical machines: one machine file.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Pool {
     /// Identifier the roles refer to.
     pub id: String,
@@ -50,6 +50,28 @@ pub struct Pool {
     /// Price file of one machine, if the deployment was sized by cost.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prices: Option<String>,
+    /// Cost of one machine from that price file, in `currency` (decision 0018, step 5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_cost: Option<f64>,
+    /// Currency of `machine_cost`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    /// Machines of this kind that can be had; `count` may not exceed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available: Option<u32>,
+}
+
+/// What the deployment costs, when its pools are priced.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DeploymentCost {
+    /// Currency of the price files.
+    pub currency: String,
+    /// Sum over pools of `count x machine_cost`. The price files say what a price means
+    /// (purchase, rental, or a relative figure); Lamport adds them up.
+    pub total: f64,
+    /// `total` per request/s sustained, when the deployment has a request rate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_request_per_s: Option<f64>,
 }
 
 /// How the roles divide the work.
@@ -272,6 +294,9 @@ pub struct Deployment {
     pub links: Vec<Link>,
     /// What the deployment sustains.
     pub prediction: DeploymentPrediction,
+    /// What it costs (decision 0018, step 5), when its pools are priced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<DeploymentCost>,
 }
 
 /// Devices a role uses on one machine: first device, end (exclusive), role.
@@ -338,6 +363,11 @@ impl Role {
     }
 }
 
+/// `a` matches `b` to 1e-9 relative (absolute below 1); false when either is NaN.
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-9 * b.abs().max(1.0)
+}
+
 impl Deployment {
     /// The JSON Schema of the deployment record.
     #[must_use]
@@ -401,6 +431,9 @@ impl Deployment {
                     machine_sha256: sha.clone(),
                     count: 1,
                     prices: None,
+                    machine_cost: None,
+                    currency: None,
+                    available: None,
                 });
                 id
             };
@@ -558,6 +591,19 @@ impl Deployment {
         if let Some(p) = self.pools.iter().find(|p| p.count == 0) {
             return bad(format!("pool {:?} has no machines", p.id));
         }
+        if let Some(p) = self
+            .pools
+            .iter()
+            .find(|p| p.available.is_some_and(|a| p.count > a))
+        {
+            return bad(format!(
+                "pool {:?} uses {} machines, but only {} are available",
+                p.id,
+                p.count,
+                p.available.unwrap_or(0)
+            ));
+        }
+        self.validate_cost()?;
         for r in &self.roles {
             let Some(id) = &r.pool else {
                 return bad(format!("role {:?} names no pool", r.name));
@@ -580,6 +626,53 @@ impl Deployment {
             if r.per_machine == Some(0) {
                 return bad(format!("role {:?}: per_machine must be > 0", r.name));
             }
+        }
+        Ok(())
+    }
+
+    /// Priced pools have a finite cost >= 0 and a currency; the deployment's cost is in that
+    /// currency, priced only when every pool is, and adds up the pools.
+    fn validate_cost(&self) -> Result<(), DeploymentError> {
+        let bad = |m: String| Err(DeploymentError::Invalid(m));
+        let priced: Vec<&Pool> = self
+            .pools
+            .iter()
+            .filter(|p| p.machine_cost.is_some())
+            .collect();
+        for p in &priced {
+            if !p.machine_cost.is_some_and(|c| c.is_finite() && c >= 0.0) || p.currency.is_none() {
+                return bad(format!(
+                    "pool {:?}: machine_cost must be finite and >= 0, with a currency",
+                    p.id
+                ));
+            }
+        }
+        let Some(cost) = &self.cost else {
+            return Ok(());
+        };
+        if priced.len() != self.pools.len() {
+            return bad("a deployment cost needs every pool priced".into());
+        }
+        if priced
+            .iter()
+            .any(|p| p.currency.as_deref() != Some(cost.currency.as_str()))
+        {
+            return bad("pools are priced in another currency than the deployment".into());
+        }
+        let total: f64 = priced
+            .iter()
+            .map(|p| f64::from(p.count) * p.machine_cost.unwrap_or(0.0))
+            .sum();
+        if !close(cost.total, total) {
+            return bad(format!(
+                "the deployment's cost {} isn't its pools' {total}",
+                cost.total
+            ));
+        }
+        if let (Some(per), Some(rate)) = (cost.per_request_per_s, self.prediction.requests_per_s)
+            && !close(per * rate, total)
+        {
+            return bad("cost per request/s doesn't match the total and the rate".into());
         }
         Ok(())
     }

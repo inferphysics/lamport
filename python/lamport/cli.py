@@ -1421,17 +1421,26 @@ def _pd_mix(args: argparse.Namespace, hs: disagg.HeteroSizer) -> dict[str, Any]:
     cost_p = sizing.machine_cost(hs.prefill.m, books[0])
     cost_d = sizing.machine_cost(hs.decode.m, books[1])
     rates = [float(x) for x in args.target_rps.split(",")]
-    rows = disagg.size_mix(hs, rates, prefill_cost=cost_p, decode_cost=cost_d)
+    available = {k: v for k, v in (("prefill", args.available),
+                                   ("decode", args.decode_available)) if v is not None}  # fmt: skip
+    if any(v < 1 for v in available.values()):
+        raise ValueError("--available and --decode-available must be at least 1")
+    rows = disagg.size_mix(hs, rates, prefill_cost=cost_p, decode_cost=cost_d,
+                           available=available)  # fmt: skip
     out = {"currency": books[0].currency, "machine_cost": {"prefill": cost_p, "decode": cost_d},
            "prices_sha256": {"prefill": books[0].sha256, "decode": books[1].sha256},
            "rows": rows}  # fmt: skip
     if args.deployment:
         if len(rates) != 1:
             raise ValueError("--deployment records one layout: give one --target-rps rate")
-        opt = disagg.cheapest_mix(hs, rates[0], prefill_cost=cost_p, decode_cost=cost_d)
+        opt = disagg.cheapest_mix(hs, rates[0], prefill_cost=cost_p, decode_cost=cost_d,
+                                  available=available)  # fmt: skip
         if opt is None:
             raise ValueError("no deployment record: no mix meets the targets at that rate")
-        out["record"] = disagg.mix_deployment(hs, opt)
+        cur = books[0].currency
+        prices = {"prefill": disagg.Priced(args.prices, cost_p, cur),
+                  "decode": disagg.Priced(args.decode_prices, cost_d, cur)}  # fmt: skip
+        out["record"] = disagg.mix_deployment(hs, opt, prices, available)
     return out
 
 
@@ -1612,7 +1621,8 @@ def _pd(args: argparse.Namespace) -> int:
         return _pd_hetero(args, formats)
     for flag in ("decode_calibration", "link_bytes_per_s", "link_capacity_bytes_per_s",
                  "target_rps", "decode_prices", "decode_weights", "decode_kv", "decode_experts",
-                 "link_overhead_us", "kv_relayout", "kv_layerwise", "decode_engine"):  # fmt: skip
+                 "link_overhead_us", "kv_relayout", "kv_layerwise", "decode_engine",
+                 "available", "decode_available"):  # fmt: skip
         if getattr(args, flag):
             print(f"lamport pd: --{flag.replace('_', '-')} needs --decode-machine",
                   file=sys.stderr)  # fmt: skip
@@ -1822,6 +1832,16 @@ def _add_pd_parser(sub: Any) -> None:
     p.add_argument(
         "--link-bytes-per-s",
         help="with --decode-machine: per-device bandwidth between the machines, e.g. 50GB/s",
+    )
+    p.add_argument(
+        "--available",
+        type=int,
+        help="with --target-rps: machine copies of --machine that can be had (default: no limit)",
+    )
+    p.add_argument(
+        "--decode-available",
+        type=int,
+        help="with --target-rps: machine copies of --decode-machine that can be had",
     )
     p.add_argument(
         "--link-capacity-bytes-per-s",

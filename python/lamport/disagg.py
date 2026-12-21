@@ -1315,7 +1315,57 @@ def _pool_ids(p: Sizer, d: Sizer) -> tuple[str, str]:
     return (a, b) if a != b else (f"{a}-prefill", f"{b}-decode")
 
 
-def mix_deployment(hs: HeteroSizer, opt: MixOption) -> dict[str, Any]:
+@dataclass(frozen=True)
+class Priced:
+    """A machine's price file, the cost of one machine from it, and its currency."""
+
+    path: str
+    machine_cost: float
+    currency: str
+
+
+def _price(rec: dict[str, Any], machines: dict[str, Priced],
+           available: dict[str, int]) -> dict[str, Any]:  # fmt: skip
+    """Add prices, availability and the deployment's cost to a record's pools (step 5)."""
+    roles = {r["pool"]: r["kind"] for r in rec["roles"]}
+    for pool in rec["pools"]:
+        kind = roles.get(pool["id"], "colocated")
+        machine = "decode" if kind == "decode" else "prefill"
+        if len(machines) == 1:
+            machine = next(iter(machines))
+        pr = machines[machine]
+        pool.update(prices=pr.path, machine_cost=pr.machine_cost, currency=pr.currency)
+        if machine in available:
+            pool["available"] = available[machine]
+    total = sum(p["count"] * p["machine_cost"] for p in rec["pools"])
+    rate = rec["prediction"].get("requests_per_s")
+    rec["cost"] = {"currency": rec["pools"][0]["currency"], "total": total}
+    if rate:
+        rec["cost"]["per_request_per_s"] = total / rate
+    return rec
+
+
+def mix_deployment(hs: HeteroSizer, opt: MixOption, prices: dict[str, Priced] | None = None,
+                   available: dict[str, int] | None = None) -> dict[str, Any]:  # fmt: skip
+    """``mix_deployment_unpriced``, with each pool's price and availability and the record's
+    cost when ``prices`` (keyed ``"prefill"``, ``"decode"``) are given."""
+    rec = mix_deployment_unpriced(hs, opt)
+    if prices is None:
+        return rec
+    used = ({"prefill": prices["prefill"], "decode": prices["decode"]} if opt.kind == "paired"
+            else {k: v for k, v in prices.items()
+                  if (k == "prefill") == (opt.kind == "prefill_machine_only")})  # fmt: skip
+    priced = _price(rec, used, available or {})
+    counts = {}
+    for m in (hs.prefill, hs.decode) if opt.kind == "paired" else (
+            hs.prefill_alone if opt.kind == "prefill_machine_only" else hs.decode,):  # fmt: skip
+        counts[_machine_sha(m)] = m.n
+    out: dict[str, Any] = json.loads(_core.validate_deployment(json.dumps(priced),
+                                                               json.dumps(counts)))  # fmt: skip
+    return out
+
+
+def mix_deployment_unpriced(hs: HeteroSizer, opt: MixOption) -> dict[str, Any]:
     """The ``deployment-v2`` record of a sized mix (``size_mix``): the machine copies it buys as
     pools, each role's instances filling them. Paired mixes keep the KV link; a mix of one
     machine type repeats that machine's best layout on every copy. Plan-only: no launches."""
@@ -1373,14 +1423,18 @@ def _copies(instances: int, devices: int, per_machine: int) -> int:
     return math.ceil(instances / per) if per > 0 else 0
 
 
-def _replicated(kind: str, lays: Sequence[Layout], rate: float, cost: float) -> MixOption | None:
+def _replicated(kind: str, lays: Sequence[Layout], rate: float, cost: float,
+                available: int | None = None) -> MixOption | None:  # fmt: skip
     """The cheapest number of copies of one machine, each running its best single-machine
-    layout (colocated, or prefill and decode within the copy), to sustain ``rate``."""
+    layout (colocated, or prefill and decode within the copy), to sustain ``rate``, with at
+    most ``available`` copies."""
     best: MixOption | None = None
     for lay in lays:
         if lay.requests_per_s <= 0:
             continue
         k = math.ceil(rate / lay.requests_per_s * (1 - 1e-12))
+        if available is not None and k > available:
+            continue
         machine = "prefill" if kind.startswith("prefill") else "decode"
         opt = MixOption(kind, k * cost, {machine: k},
                         {n: k * c for n, c in lay.instances.items()}, lay.pools,
@@ -1411,10 +1465,21 @@ def _mix_inputs(hs: HeteroSizer) -> tuple[list[tuple[Pool, Pool]], list[Layout],
     return pools, [*alone_p[0], *alone_p[1]], [*alone_d[0], *alone_d[1]]
 
 
-def _mix_options(hs: HeteroSizer, inputs: tuple[list[tuple[Pool, Pool]], list[Layout],
-                 list[Layout]], rate: float, prefill_cost: float,
-                 decode_cost: float) -> dict[str, MixOption | None]:  # fmt: skip
-    """The cheapest paired mix and the cheapest of each machine alone, at ``rate``."""
+MixInputs = tuple[list[tuple[Pool, Pool]], list[Layout], list[Layout]]
+
+
+def _mix_options(
+    hs: HeteroSizer,
+    inputs: MixInputs,
+    rate: float,
+    *,
+    prefill_cost: float,
+    decode_cost: float,
+    available: dict[str, int] | None = None,
+) -> dict[str, MixOption | None]:
+    """The cheapest paired mix and the cheapest of each machine alone, at ``rate``, buying at
+    most ``available[machine]`` copies of each machine (``"prefill"``, ``"decode"``)."""
+    avail = available or {}
     if rate <= 0:
         raise ValueError("target rates must be > 0")
     p, d = hs.prefill, hs.decode
@@ -1432,6 +1497,8 @@ def _mix_options(hs: HeteroSizer, inputs: tuple[list[tuple[Pool, Pool]], list[La
             lanes = math.ceil(need / hs.link[1] * (1 - 1e-12))
             k_p = max(k_p, math.ceil(lanes / p.n))
             k_d = max(k_d, math.ceil(lanes / d.n))
+        if k_p > avail.get("prefill", k_p) or k_d > avail.get("decode", k_d):
+            continue
         opt = MixOption("paired", k_p * prefill_cost + k_d * decode_cost,
                         {"prefill": k_p, "decode": k_d}, {"prefill": n_p, "decode": n_d},
                         {"prefill": pre, "decode": dec},
@@ -1440,8 +1507,12 @@ def _mix_options(hs: HeteroSizer, inputs: tuple[list[tuple[Pool, Pool]], list[La
             best = opt
     return {
         "paired": best,
-        "prefill_machine_only": _replicated("prefill_machine_only", alone_p, rate, prefill_cost),
-        "decode_machine_only": _replicated("decode_machine_only", alone_d, rate, decode_cost),
+        "prefill_machine_only": _replicated(
+            "prefill_machine_only", alone_p, rate, prefill_cost, avail.get("prefill")
+        ),
+        "decode_machine_only": _replicated(
+            "decode_machine_only", alone_d, rate, decode_cost, avail.get("decode")
+        ),
     }
 
 
@@ -1451,7 +1522,12 @@ def _cheapest(options: dict[str, MixOption | None]) -> str | None:
 
 
 def size_mix(
-    hs: HeteroSizer, rates: Sequence[float], *, prefill_cost: float, decode_cost: float
+    hs: HeteroSizer,
+    rates: Sequence[float],
+    *,
+    prefill_cost: float,
+    decode_cost: float,
+    available: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
     """For each target rate: the cheapest paired mix (copies of the prefill machine running
     prefill instances, copies of the decode machine running decode instances, the KV over the
@@ -1460,7 +1536,8 @@ def size_mix(
     inputs = _mix_inputs(hs)
     rows = []
     for rate in rates:
-        options = _mix_options(hs, inputs, rate, prefill_cost, decode_cost)
+        options = _mix_options(hs, inputs, rate, prefill_cost=prefill_cost,
+                               decode_cost=decode_cost, available=available)  # fmt: skip
         rows.append({
             "requests_per_s": rate,
             **{k: None if v is None else asdict(v) for k, v in options.items()},
@@ -1470,10 +1547,16 @@ def size_mix(
 
 
 def cheapest_mix(
-    hs: HeteroSizer, rate: float, *, prefill_cost: float, decode_cost: float
+    hs: HeteroSizer,
+    rate: float,
+    *,
+    prefill_cost: float,
+    decode_cost: float,
+    available: dict[str, int] | None = None,
 ) -> MixOption | None:
     """The cheapest option ``size_mix`` finds at ``rate``."""
-    options = _mix_options(hs, _mix_inputs(hs), rate, prefill_cost, decode_cost)
+    options = _mix_options(hs, _mix_inputs(hs), rate, prefill_cost=prefill_cost,
+                           decode_cost=decode_cost, available=available)  # fmt: skip
     best = _cheapest(options)
     return None if best is None else options[best]
 

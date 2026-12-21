@@ -21,7 +21,8 @@ lamport pd --model models/llama-3.1-70b --machine machines/h100x8-nvlink.yaml \
 | Field | Meaning |
 |---|---|
 | `kind` | `colocated` (one role), `disaggregated` (prefill and decode on one machine), `paired` (on two machines) or `afd` (attention and FFN, on one machine or two) |
-| `pools[]` | Machines of one machine file: `id`, `machine_path`, `machine_sha256`, `count` (how many machines), and optionally `prices` |
+| `pools[]` | Machines of one machine file: `id`, `machine_path`, `machine_sha256`, `count` (how many machines), and optionally `prices` (the price file), `machine_cost` and `currency` (one machine's cost from it), and `available` (how many can be had; `count` may not exceed it) |
+| `cost` | When every pool is priced: `currency`, `total` (sum of `count × machine_cost`) and `per_request_per_s`. A price file says what its prices mean (purchase, rental or a relative figure); Lamport only adds them up, so the record has no cost per hour or per token |
 | `roles[]` | One set of identical instances each: `name` (the role's id, unique; links and the prediction refer to it), `kind` (`colocated`, `prefill`, `decode`, `attention` or `ffn`; records without it read it from `name`; #284), `machine_path`, `pool` (the pool's id), `machine` (the first machine of the pool it uses, from 0), `per_machine` (instances on each machine; by default as many as fit), `instances`, `devices_per_instance`, `first_device` (on each of its machines), `requests_per_s_per_instance`, `batch` (decode and colocated), `plan` (the `plan-v1` IR every instance runs), `launch` (per engine, the `engine-launch-v1` settings that run it; absent for a plan-only role) and `prefill_tokens_per_s` (prefill roles: one chunk over its predicted time) |
 | `links[]` | `id`, `from` and `to` roles, what they carry (`kv`), `bytes_per_s` per device (a hand-off moves over `min(p, d)` devices at this rate), `capacity_bytes_per_s` (the whole link, shared by every hand-off; #283), `latency_s`, `source`: `given` (between machines, from `--link-bytes-per-s`) or `machine_topology` (the slowest level spanning one machine), `kv_conversion` (`from`, `to`) when the roles keep KV in different formats, and the hand-off: `overhead_s` (connector cost per request), `relayout` and `layerwise` |
 | `targets` | Mean TTFT and TPOT targets the deployment was sized for (every kind but `afd`) |
@@ -32,7 +33,7 @@ A role's machine name and SHA-256, calibration, formats, split and placement are
 
 **Where instances sit.** A role's instances fill machines in order. Starting at machine `machine` of its pool, each machine holds `per_machine` instances from `first_device` on, then the next machine takes over. For example, with 8-device machines and 2-device instances, 7 instances from device 0 fill machine 0 (4 instances) and then machine 1 (3 instances). A layout repeated on every machine, such as prefill and decode within each copy, sets `per_machine` on both roles and starts decode after prefill's devices.
 
-**Several machines of a type.** `lamport pd --decode-machine ... --target-rps R --prices A --decode-prices B --deployment FILE` writes the cheapest layout at rate `R`. That is either the paired mix or one machine type alone. Its pools hold the machine copies it buys. The record is plan-only: launches for machine copies aren't written yet, so `--engine` is refused.
+**Several machines of a type.** `lamport pd --decode-machine ... --target-rps R --prices A --decode-prices B --deployment FILE` writes the cheapest layout at rate `R`. That is either the paired mix or one machine type alone. Its pools hold the machine copies it buys, each with its price, and the record has the total cost. `--available N` and `--decode-available N` cap how many copies of each machine a mix may buy, and are recorded on the pools (decision 0018, step 5). The record is plan-only: launches for machine copies aren't written yet, so `--engine` is refused.
 
 ## What is checked
 
@@ -43,7 +44,8 @@ Before it is written, the record is validated in Rust (`Deployment::validate`, `
 - a paired deployment on one machine, or a disaggregated one on two;
 - roles that plan different models (config SHA-256);
 - instances whose devices don't match their plan's split;
-- no pools, two pools with one id, or a pool with no machines;
+- no pools, two pools with one id, a pool with no machines, or one using more machines than are `available`;
+- a priced pool without a finite cost and a currency; a deployment cost when not every pool is priced, in another currency, or that isn't the sum of its pools (or the rate);
 - a role that names a missing pool, a pool of another machine file, or a machine its pool doesn't have;
 - instances that don't fit a machine, a role that needs more machines than its pool has, or roles that overlap on any machine of a pool;
 - a link to a missing role, or one with a non-positive bandwidth or capacity, or a negative latency;

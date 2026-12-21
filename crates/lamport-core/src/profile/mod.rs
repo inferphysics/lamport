@@ -819,7 +819,7 @@ impl EngineTarget {
     /// # Errors
     /// If a group expression cannot be evaluated for the plan.
     pub fn sharding_groups(&self, plan: &Plan) -> Result<BTreeMap<String, u64>, String> {
-        let (_, sizes, refusals) = self.group_sizes(plan, &self.facts, &self.knobs);
+        let (_, sizes, refusals) = self.profile.group_sizes(plan, &self.facts, &self.knobs);
         if let Some(refusal) = refusals.first() {
             return Err(format!("{}: {}", refusal.rule, refusal.detail));
         }

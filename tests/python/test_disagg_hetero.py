@@ -129,3 +129,85 @@ def test_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main([*base, "--decode-machine", str(SN40L8), "--link-bytes-per-s", "50GB/s",
                  "--tail", "--simulate", "200"]) == 2  # fmt: skip
     assert "--tail" in capsys.readouterr().err
+
+
+def test_the_link_caps_a_paired_layout(tmp_path: Path) -> None:
+    """#283: the KV every request sends must fit the link. With the default capacity (each
+    device's link busy at once) it doesn't bind here, so the rate is the pools'; a link too slow
+    for the decode pool's intake caps the rate and is named in the output and the record."""
+    import copy  # noqa: PLC0415
+    import json  # noqa: PLC0415
+
+    from lamport import _core  # noqa: PLC0415
+
+    free = disagg.HeteroSizer(LLAMA8, H100X8, SN40L8, WORKLOAD, link=LINK,
+                              ttft_target_s=0.3, tpot_target_s=0.02)  # fmt: skip
+    lay = free.paired(2, 2)
+    assert lay is not None and not lay.link_bound
+    pools = min(lay.instances[k] * lay.pools[k].rate for k in ("prefill", "decode"))
+    assert lay.requests_per_s == pytest.approx(pools)
+    assert free.link_capacity_for() == LINK[1] * min(free.prefill.n, free.decode.n)
+
+    cap = 0.5 * pools * free.kv_bytes_per_request()  # half what the pools could send
+    tight = disagg.HeteroSizer(LLAMA8, H100X8, SN40L8, WORKLOAD, link=LINK, link_capacity=cap,
+                               ttft_target_s=0.3, tpot_target_s=0.02)  # fmt: skip
+    capped = tight.paired(2, 2)
+    assert capped is not None and capped.link_bound
+    assert capped.requests_per_s == pytest.approx(cap / tight.kv_bytes_per_request())
+    result = tight.run()
+    assert result["link"]["capacity_source"] == "given"
+    assert "the link binds" in disagg.hetero_report(result)
+    rec = disagg.paired_deployment(tight, capped)
+    assert rec["prediction"]["binding_link"] == "kv"
+    assert rec["links"][0]["capacity_bytes_per_s"] == pytest.approx(cap)
+
+    counts = {}
+    for m in (H100X8, SN40L8):
+        text, sha = _core.load_machine(str(m))
+        counts[sha] = int(json.loads(text)["device_count"])
+
+    def check(r: dict[str, object]) -> None:
+        _core.validate_deployment(json.dumps(r), json.dumps(counts))
+
+    check(rec)
+    bad = copy.deepcopy(rec)
+    bad["prediction"]["binding_link"] = "fabric"  # type: ignore[index]
+    with pytest.raises(ValueError, match="binding link"):
+        check(bad)
+    bad = copy.deepcopy(rec)
+    bad["links"][0]["capacity_bytes_per_s"] = 0.0  # type: ignore[index]
+    with pytest.raises(ValueError, match="capacity must be > 0"):
+        check(bad)
+    bad = copy.deepcopy(rec)
+    bad["links"].append(dict(bad["links"][0]))  # type: ignore[attr-defined]
+    with pytest.raises(ValueError, match="distinct"):
+        check(bad)
+    old = copy.deepcopy(rec)
+    del old["links"][0]["id"]  # type: ignore[attr-defined]
+    del old["prediction"]["binding_link"]  # type: ignore[attr-defined]
+    got = json.loads(_core.validate_deployment(json.dumps(old), json.dumps(counts)))
+    assert got["links"][0]["id"] == "prefill-decode"  # records without ids get one
+
+
+def test_a_given_link_limits_the_mix() -> None:
+    """With a given link capacity, a paired mix can't exceed what it carries; with the default,
+    buying more machines brings more link."""
+    free = disagg.HeteroSizer(LLAMA8, H100X8, SN40L8, WORKLOAD, link=LINK,
+                              ttft_target_s=0.3, tpot_target_s=0.02)  # fmt: skip
+    per = free.kv_bytes_per_request()
+    tight = disagg.HeteroSizer(LLAMA8, H100X8, SN40L8, WORKLOAD, link=LINK,
+                               link_capacity=20 * per, ttft_target_s=0.3,
+                               tpot_target_s=0.02)  # fmt: skip
+    rows = disagg.size_mix(tight, [10.0, 40.0], prefill_cost=1.0, decode_cost=1.0)
+    assert rows[0]["paired"] is not None  # 10 req/s fits a 20 req/s link
+    assert rows[0]["paired"]["requests_per_s"] <= 20 * (1 + 1e-9)
+    assert rows[1]["paired"] is None  # 40 req/s doesn't
+    slow = disagg.HeteroSizer(LLAMA8, H100X8, SN40L8, WORKLOAD, link=(10e-6, per),
+                              ttft_target_s=0.3, tpot_target_s=0.02)  # fmt: skip
+    row = disagg.size_mix(slow, [40.0], prefill_cost=1.0, decode_cost=1.0)[0]
+    opt = row["paired"]
+    assert opt is not None
+    lanes = min(
+        opt["machines"]["prefill"] * slow.prefill.n, opt["machines"]["decode"] * slow.decode.n
+    )
+    assert lanes * per >= 40 * per * (1 - 1e-9)  # enough machines on each side for the KV

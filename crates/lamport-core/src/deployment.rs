@@ -142,14 +142,20 @@ pub enum LinkSource {
 /// A link between two roles.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Link {
+    /// Identifier (`deployment-v2`; records without one get `{from}-{to}`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     /// Sending role.
     pub from: RoleName,
     /// Receiving role.
     pub to: RoleName,
     /// What crosses it.
     pub carries: Carries,
-    /// Bandwidth per device, bytes/s.
+    /// Bandwidth per device, bytes/s: a hand-off moves over `min(p, d)` devices at this rate.
     pub bytes_per_s: f64,
+    /// The whole link's bandwidth, bytes/s: all the deployment's hand-offs share it (#283).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capacity_bytes_per_s: Option<f64>,
     /// Latency, seconds.
     pub latency_s: f64,
     /// Where the figures come from.
@@ -192,8 +198,12 @@ pub struct Targets {
 pub struct DeploymentPrediction {
     /// Requests per second, within the targets.
     pub requests_per_s: f64,
-    /// The role whose capacity sets `requests_per_s`.
+    /// The role whose capacity sets `requests_per_s`, or, with `binding_link`, the role
+    /// with the least capacity.
     pub binding_role: RoleName,
+    /// The link whose capacity sets `requests_per_s`, when a link rather than a role does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding_link: Option<String>,
 }
 
 /// A deployment: its roles, the links between them, and what it sustains.
@@ -220,6 +230,15 @@ pub struct Deployment {
     pub links: Vec<Link>,
     /// What the deployment sustains.
     pub prediction: DeploymentPrediction,
+}
+
+/// A role as it appears in a generated link id.
+fn role_word(r: RoleName) -> &'static str {
+    match r {
+        RoleName::Colocated => "colocated",
+        RoleName::Prefill => "prefill",
+        RoleName::Decode => "decode",
+    }
 }
 
 /// Devices a role uses on one machine: first device, end (exclusive), role.
@@ -301,6 +320,11 @@ impl Deployment {
     /// file, named after the file (a suffix tells apart two files of one name). A v2 record is
     /// left as it is.
     pub fn upgrade(&mut self) {
+        for l in &mut self.links {
+            if l.id.is_empty() {
+                l.id = format!("{}-{}", role_word(l.from), role_word(l.to));
+            }
+        }
         if self.schema == DeploymentSchema::DeploymentV2 {
             return;
         }
@@ -476,12 +500,26 @@ impl Deployment {
     /// KV formats differ, and a prefill role sends its KV to decode.
     fn validate_links(&self, names: &BTreeSet<RoleName>) -> Result<(), DeploymentError> {
         let bad = |m: String| Err(DeploymentError::Invalid(m));
+        let ids: BTreeSet<&str> = self.links.iter().map(|l| l.id.as_str()).collect();
+        if ids.len() != self.links.len() || ids.contains("") {
+            return bad("links need distinct, non-empty ids".into());
+        }
+        if let Some(b) = &self.prediction.binding_link
+            && !ids.contains(b.as_str())
+        {
+            return bad(format!("the binding link {b:?} isn't one of the links"));
+        }
         for l in &self.links {
             if !names.contains(&l.from) || !names.contains(&l.to) {
                 return bad(format!(
                     "link {:?} -> {:?} names a missing role",
                     l.from, l.to
                 ));
+            }
+            if l.capacity_bytes_per_s
+                .is_some_and(|c| !(c.is_finite() && c > 0.0))
+            {
+                return bad(format!("link {:?}: its capacity must be > 0", l.id));
             }
             if !(l.overhead_s.is_finite() && l.overhead_s >= 0.0) {
                 return bad("a link's connector overhead must be finite and >= 0".into());

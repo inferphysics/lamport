@@ -204,9 +204,16 @@
     "DeploymentPrediction": {
       "description": "What the deployment as a whole sustains.",
       "properties": {
+        "binding_link": {
+          "description": "The link whose capacity sets `requests_per_s`, when a link rather than a role does.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "binding_role": {
           "$ref": "#/$defs/RoleName",
-          "description": "The role whose capacity sets `requests_per_s`."
+          "description": "The role whose capacity sets `requests_per_s`, or, with `binding_link`, the role\nwith the least capacity."
         },
         "requests_per_s": {
           "description": "Requests per second, within the targets.",
@@ -501,9 +508,17 @@
       "description": "A link between two roles.",
       "properties": {
         "bytes_per_s": {
-          "description": "Bandwidth per device, bytes/s.",
+          "description": "Bandwidth per device, bytes/s: a hand-off moves over `min(p, d)` devices at this rate.",
           "format": "double",
           "type": "number"
+        },
+        "capacity_bytes_per_s": {
+          "description": "The whole link's bandwidth, bytes/s: all the deployment's hand-offs share it (#283).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
         },
         "carries": {
           "$ref": "#/$defs/Carries",
@@ -512,6 +527,10 @@
         "from": {
           "$ref": "#/$defs/RoleName",
           "description": "Sending role."
+        },
+        "id": {
+          "description": "Identifier (`deployment-v2`; records without one get `{from}-{to}`).",
+          "type": "string"
         },
         "kv_conversion": {
           "anyOf": [

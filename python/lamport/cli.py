@@ -1474,8 +1474,10 @@ def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
     link = (args.link_latency_us * 1e-6,
             _core.parse_quantity("bytes_per_s", args.link_bytes_per_s))  # fmt: skip
     try:
+        cap = args.link_capacity_bytes_per_s
         hs = disagg.HeteroSizer(
             args.model, args.machine, args.decode_machine, args.workload, link=link,
+            link_capacity=None if cap is None else _core.parse_quantity("bytes_per_s", cap),
             decode_formats=_decode_formats(args, formats),
             handoff=disagg.Handoff(args.link_overhead_us * 1e-6, args.kv_relayout,
                                    args.kv_layerwise),
@@ -1608,9 +1610,9 @@ def _pd(args: argparse.Namespace) -> int:
         return _pd_shared(args, formats)
     if args.decode_machine:
         return _pd_hetero(args, formats)
-    for flag in ("decode_calibration", "link_bytes_per_s", "target_rps", "decode_prices",
-                 "decode_weights", "decode_kv", "decode_experts", "link_overhead_us",
-                 "kv_relayout", "kv_layerwise", "decode_engine"):  # fmt: skip
+    for flag in ("decode_calibration", "link_bytes_per_s", "link_capacity_bytes_per_s",
+                 "target_rps", "decode_prices", "decode_weights", "decode_kv", "decode_experts",
+                 "link_overhead_us", "kv_relayout", "kv_layerwise", "decode_engine"):  # fmt: skip
         if getattr(args, flag):
             print(f"lamport pd: --{flag.replace('_', '-')} needs --decode-machine",
                   file=sys.stderr)  # fmt: skip
@@ -1802,6 +1804,11 @@ def _add_pd_parser(sub: Any) -> None:
     p.add_argument(
         "--link-bytes-per-s",
         help="with --decode-machine: per-device bandwidth between the machines, e.g. 50GB/s",
+    )
+    p.add_argument(
+        "--link-capacity-bytes-per-s",
+        help="with --decode-machine: the whole link's bandwidth, e.g. 400GB/s; every request's "
+        "KV must fit it (default: the per-device bandwidth times the smaller side's devices)",
     )
     p.add_argument(
         "--link-latency-us",

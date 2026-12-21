@@ -23,9 +23,9 @@ lamport pd --model models/llama-3.1-70b --machine machines/h100x8-nvlink.yaml \
 | `kind` | `colocated` (one role), `disaggregated` (prefill and decode on one machine) or `paired` (on two machines) |
 | `pools[]` | Machines of one machine file: `id`, `machine_path`, `machine_sha256`, `count` (how many machines), and optionally `prices` |
 | `roles[]` | One set of identical instances each: `name` (`colocated`, `prefill`, `decode`), `machine_path`, `pool` (the pool's id), `machine` (the first machine of the pool it uses, from 0), `per_machine` (instances on each machine; by default as many as fit), `instances`, `devices_per_instance`, `first_device` (on each of its machines), `requests_per_s_per_instance`, `batch` (decode and colocated), `plan` (the `plan-v1` IR every instance runs), `launch` (per engine, the `engine-launch-v1` settings that run it; absent for a plan-only role) and `prefill_tokens_per_s` (prefill roles: one chunk over its predicted time) |
-| `links[]` | `from` and `to` roles, what they carry (`kv`), `bytes_per_s` per device, `latency_s`, `source`: `given` (between machines, from `--link-bytes-per-s`) or `machine_topology` (the slowest level spanning one machine), `kv_conversion` (`from`, `to`) when the roles keep KV in different formats, and the hand-off: `overhead_s` (connector cost per request), `relayout` and `layerwise` |
+| `links[]` | `id`, `from` and `to` roles, what they carry (`kv`), `bytes_per_s` per device (a hand-off moves over `min(p, d)` devices at this rate), `capacity_bytes_per_s` (the whole link, shared by every hand-off; #283), `latency_s`, `source`: `given` (between machines, from `--link-bytes-per-s`) or `machine_topology` (the slowest level spanning one machine), `kv_conversion` (`from`, `to`) when the roles keep KV in different formats, and the hand-off: `overhead_s` (connector cost per request), `relayout` and `layerwise` |
 | `targets` | Mean TTFT and TPOT targets the deployment was sized for |
-| `prediction` | `requests_per_s` within the targets, and the `binding_role` whose capacity sets it |
+| `prediction` | `requests_per_s` within the targets, the `binding_role` whose capacity sets it, and `binding_link` when a link's capacity sets it instead |
 | `workload`, `workload_sha256`, `lamport_version` | Provenance |
 
 A role's machine name and SHA-256, calibration, formats, split and placement are in its plan's `provenance` and fields, unchanged from `plan-v1`. A deployment record adds only what a single plan can't say: how many machines, how many instances, where they sit, and what crosses between roles.
@@ -45,7 +45,8 @@ Before it is written, the record is validated in Rust (`Deployment::validate`, `
 - no pools, two pools with one id, or a pool with no machines;
 - a role that names a missing pool, a pool of another machine file, or a machine its pool doesn't have;
 - instances that don't fit a machine, a role that needs more machines than its pool has, or roles that overlap on any machine of a pool;
-- a link to a missing role, or one with a non-positive bandwidth or a negative latency;
+- a link to a missing role, or one with a non-positive bandwidth or capacity, or a negative latency;
+- links without distinct ids (records without ids get `{from}-{to}`), or a binding link that isn't one of them;
 - prefill and decode roles without a KV link between them;
 - a KV conversion that doesn't match the two roles' KV formats, or roles whose KV formats differ with no conversion on the link;
 - a binding role that isn't one of the roles;

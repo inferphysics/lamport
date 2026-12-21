@@ -119,6 +119,16 @@ def trace_rate(trace: Sequence[TraceRequest]) -> float:
     return (len(trace) - 1) / span
 
 
+def _p99(xs: Sequence[float]) -> float:
+    """``bench.percentile(xs, 99)``, infinite when it would interpolate towards an infinite
+    value (where plain interpolation can give NaN)."""
+    s = sorted(xs)
+    pos = (len(s) - 1) * 0.99
+    if math.isinf(s[min(math.floor(pos) + (pos > math.floor(pos)), len(s) - 1)]):
+        return math.inf
+    return simulate._pct(s, 99)
+
+
 def ucb(xs: Sequence[float], level: float) -> float:
     """One-sided upper confidence bound on the mean of ``xs`` (Student t)."""
     if len(xs) < 2:
@@ -139,6 +149,7 @@ class Check:
     ttft_ucb_s: float
     tpot_ucb_s: float | None
     accepted: bool
+    rejected: int = 0  # requests too long for an instance's KV, over all replications
 
 
 @dataclass(frozen=True)
@@ -210,13 +221,18 @@ class TailPlanner:
         return runs
 
     def _p99s(self, reqs: list[simulate.Req]) -> tuple[float, float]:
+        """P99 TTFT and TPOT over the measured requests. A rejected request (too long for an
+        instance's KV) is a miss on both, counted as infinite; a request admitted but not
+        finished means the run didn't keep up, and both P99s are infinite."""
         kept = reqs[int(len(reqs) * self.warmup) :]
-        ttft = [r.first_token - r.arrival for r in kept if r.first_token is not None]
-        tpot = [(r.finish - r.first_token) / (r.output - 1) for r in kept
-                if r.finish is not None and r.first_token is not None and r.output > 1]  # fmt: skip
-        if len(ttft) < len(kept):
+        served = [r for r in kept if not r.rejected]
+        if any(r.finish is None or r.first_token is None for r in served):
             return math.inf, math.inf
-        return (simulate._pct(ttft, 99), simulate._pct(tpot, 99) if tpot else 0.0)
+        misses = [math.inf] * (len(kept) - len(served))
+        ttft = [r.first_token - r.arrival for r in served] + misses  # type: ignore[operator]
+        tpot = [(r.finish - r.first_token) / (r.output - 1) for r in served  # type: ignore[operator]
+                if r.output > 1] + misses  # fmt: skip
+        return _p99(ttft), _p99(tpot) if tpot else 0.0
 
     def _instances(self, lay: disagg.Layout) -> tuple[list[Any], Any]:
         return disagg._instances(self.sizer, lay)
@@ -224,12 +240,13 @@ class TailPlanner:
     def check(self, lay: disagg.Layout, rate: float) -> Check:
         """Simulate every replication at ``rate`` and apply the acceptance rule."""
         s = self.sizer
-        ttfts, tpots, stable = [], [], True
+        ttfts, tpots, stable, rejected = [], [], True, 0
         for reqs in self._runs(rate):
             insts, xfer = self._instances(lay)
             res = simulate.simulate(self.step_time, insts, reqs, transfer_s=xfer)
             self.simulations += 1
             stable &= res.stable
+            rejected += res.rejected
             a, b = self._p99s(reqs)
             ttfts.append(a)
             tpots.append(b)
@@ -238,7 +255,7 @@ class TailPlanner:
         p_ucb = None if s.tpot is None else (ucb(tpots, self.level) if finite else math.inf)
         ok = (stable and t_ucb <= s.ttft
               and (s.tpot is None or (p_ucb is not None and p_ucb <= s.tpot)))  # fmt: skip
-        return Check(rate, stable, ttfts, tpots, t_ucb, p_ucb, ok)
+        return Check(rate, stable, ttfts, tpots, t_ucb, p_ucb, ok, rejected)
 
     def certify(self, lay: disagg.Layout) -> tuple[float, Check | None, float]:
         """The highest accepted rate, the check there, and the lowest rate tried.
@@ -331,6 +348,14 @@ def _candidate(c: Candidate) -> dict[str, Any]:
             "layout": asdict(c.layout)}  # fmt: skip
 
 
+def _rejected_words(check: dict[str, Any], method: dict[str, Any]) -> str:
+    n = check.get("rejected", 0)
+    if not n:
+        return ""
+    total = method["replications"] * method["requests"]
+    return f" ({n} of {total} requests too long for an instance's KV, counted as misses)"
+
+
 def report(r: dict[str, Any]) -> str:
     """Plain-text summary of :meth:`TailPlanner.run`."""
     t = r["targets"]
@@ -354,7 +379,7 @@ def report(r: dict[str, Any]) -> str:
             p = "" if ch["tpot_ucb_s"] is None else f", P99 TPOT <= {ch['tpot_ucb_s'] * 1e3:.2f} ms"
             tail = (
                 f"P99 TTFT <= {ch['ttft_ucb_s'] * 1e3:.0f} ms{p} at "
-                f"{c['certified_requests_per_s']:.2f} req/s"
+                f"{c['certified_requests_per_s']:.2f} req/s{_rejected_words(ch, m)}"
             )
         lines.append(f"  {c['kind']:<13s} {shape}: analytic {c['analytic_requests_per_s']:.2f} "
                      f"req/s (mean targets) -> certified {c['certified_requests_per_s']:.2f} "
@@ -438,8 +463,9 @@ def hetero_report(r: dict[str, Any]) -> str:
         lay = c["layout"]
         shape = ", ".join(f"{n} x {lay['pools'][k]['devices']} dev ({k})"
                           for k, n in lay["instances"].items())  # fmt: skip
+        rej = "" if c["check"] is None else _rejected_words(c["check"], r["method"])
         lines.append(f"  paired {shape}: analytic {c['analytic_requests_per_s']:.2f} -> "
-                     f"certified {c['certified_requests_per_s']:.2f} req/s")  # fmt: skip
+                     f"certified {c['certified_requests_per_s']:.2f} req/s{rej}")  # fmt: skip
     for k, v in r["separate"]["by_machine"].items():
         lines.append(f"  {k.replace('_', ' ')} alone: certified "
                      f"{v['certified_requests_per_s']:.2f} req/s")  # fmt: skip

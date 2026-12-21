@@ -683,7 +683,8 @@ def simulate_layout(
                                  ttft_target_s=sizer.ttft, tpot_target_s=sizer.tpot)  # fmt: skip
 
     def ok(r: simulate.SimResult) -> bool:
-        return r.stable and r.ttft["mean"] <= sizer.ttft and (
+        # A rejected request (too long for an instance's KV) is an infinite TTFT: the mean fails.
+        return r.stable and not r.rejected and r.ttft["mean"] <= sizer.ttft and (
             sizer.tpot is None or r.tpot["mean"] <= sizer.tpot)  # fmt: skip
 
     analytic = lay.requests_per_s
@@ -985,7 +986,8 @@ def simulate_paired(
                                  tpot_target_s=s.tpot)  # fmt: skip
 
     def ok(r: simulate.SimResult) -> bool:
-        return r.stable and r.ttft["mean"] <= s.ttft and (
+        # A rejected request (too long for an instance's KV) is an infinite TTFT: the mean fails.
+        return r.stable and not r.rejected and r.ttft["mean"] <= s.ttft and (
             s.tpot is None or r.tpot["mean"] <= s.tpot)  # fmt: skip
 
     analytic = lay.requests_per_s

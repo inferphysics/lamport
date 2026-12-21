@@ -119,8 +119,74 @@ def test_prefill_shrinks_to_the_kv_room(setup: tuple[Any, str]) -> None:
     def never(plan_json: str, state_json: str) -> float | None:
         return None
 
-    with pytest.raises(ValueError, match="infeasible"):
-        sim.simulate(never, [sim.Instance("colocated", pj, 64, 2048)], sim.arrivals(CONV, 5.0, 5))
+    # A request that can't fit even alone is rejected, not run: nothing completes or raises.
+    five = sim.arrivals(CONV, 5.0, 5)
+    r = sim.simulate(never, [sim.Instance("colocated", pj, 64, 2048)], five)
+    assert r.completed == 0 and r.rejected == 5
+    assert all(q.first_token is None for q in five)
+
+
+def test_decode_admission_waits_for_kv_room() -> None:
+    """Issue #270: a decode instance whose KV holds 3000 tokens receives four requests of 1000
+    prompt and 10 output tokens at once (batch limit 8). Two fit together (2020 <= 3000), a third
+    doesn't (3030): it waits in the queue and starts when the first two finish, rather than the
+    step failing. Every step takes 1 s."""
+    cap = 3000
+
+    def kv(plan_json: str, state_json: str) -> float | None:
+        st = json.loads(state_json)
+        return None if sum(st["contexts"]) > cap else 1.0
+
+    reqs = [sim.Req(0.0, 1000, 10) for _ in range(4)]
+    batches: list[int] = []
+
+    def seen(plan_json: str, state_json: str) -> float | None:
+        t = kv(plan_json, state_json)
+        if t is not None and "prefill_tokens" not in json.loads(state_json):
+            batches.append(len(json.loads(state_json)["contexts"]))
+        return t
+
+    insts = [sim.Instance("prefill", "{}", 1, 8192), sim.Instance("decode", "{}", 8, 0)]
+    r = sim.simulate(seen, insts, reqs)
+    assert r.completed == 4
+    firsts = sorted(q.first_token for q in reqs if q.first_token is not None)
+    finishes = sorted(q.finish for q in reqs if q.finish is not None)
+    # Never more than two decode together; the later pair starts only after the first pair ends.
+    assert max(batches) == 2
+    assert firsts[2] > finishes[1] - 1e-9
+    # A request too long for the instance even alone is rejected, not run.
+    big = [sim.Req(0.0, 4000, 10)]
+    r = sim.simulate(kv, [sim.Instance("prefill", "{}", 1, 8192), sim.Instance("decode", "{}", 8, 0)],
+                     big)  # fmt: skip
+    assert r.completed == 0 and big[0].first_token is None
+
+    # A prompt a prefill instance can't hold is rejected on arrival; the others still run.
+    def prefill_kv(plan_json: str, state_json: str) -> float | None:
+        st = json.loads(state_json)
+        return None if st.get("prefill_context", 0) + st.get("prefill_tokens", 0) > cap else 1.0
+
+    mixed = [sim.Req(0.0, 5000, 10), sim.Req(0.0, 500, 10)]
+    r = sim.simulate(prefill_kv, [sim.Instance("prefill", "{}", 1, 8192),
+                                  sim.Instance("decode", "{}", 8, 0)], mixed)  # fmt: skip
+    assert r.completed == 1 and mixed[0].first_token is None and mixed[1].finish is not None
+
+
+def test_admission_changes_nothing_below_the_kv_limit(
+    setup: tuple[Any, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When no batch reaches the KV limit, KV-aware admission gives exactly the simulation that
+    admitting by count alone (the plan's batch size) gives."""
+    cm, pj = setup
+
+    def run() -> list[tuple[float | None, float | None]]:
+        reqs = sim.arrivals(CONV, 8.0, 200, seed=5)
+        sim.simulate(cm.step_time, [sim.Instance("colocated", pj, 64, 2048)], reqs)
+        return [(q.first_token, q.finish) for q in reqs]
+
+    kv_aware = run()
+    monkeypatch.setattr(sim, "_fits", lambda *_: True)
+    assert run() == kv_aware
+    assert all(f is not None for _, f in kv_aware)
 
 
 def test_pd_simulation_checks_the_analytic_layouts() -> None:

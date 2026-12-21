@@ -138,3 +138,31 @@ def test_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert "--trace goes with --tail" in capsys.readouterr().err
     assert main([*base, "--tail", "--simulate", "100"]) == 2
     assert "drop --simulate" in capsys.readouterr().err
+
+
+def test_rejected_requests_are_misses_not_failures() -> None:
+    """Issue #270: a request too long for an instance's KV is rejected. In the P99 it counts as
+    one infinite miss: 9 in 1000 leave the interpolated P99 finite, 11 make it infinite; a request admitted but never finished still fails the run."""
+    from lamport import simulate  # noqa: PLC0415
+
+    tp = tail.TailPlanner(_sizer(), replications=2, requests=1000, warmup=0.0)
+
+    def reqs(rejected: int, unfinished: int = 0) -> list[simulate.Req]:
+        out = []
+        for i in range(1000):
+            r = simulate.Req(float(i), 100, 11, first_token=i + 0.2, finish=i + 1.2)
+            if i < rejected:
+                r.rejected, r.first_token, r.finish = True, None, None
+            elif i < rejected + unfinished:
+                r.finish = None
+            out.append(r)
+        return out
+
+    ttft, tpot = tp._p99s(reqs(0))
+    assert ttft == pytest.approx(0.2) and tpot == pytest.approx(0.1)
+    ttft, tpot = tp._p99s(reqs(9))
+    assert ttft == pytest.approx(0.2) and tpot == pytest.approx(0.1)
+    assert tp._p99s(reqs(11)) == (math.inf, math.inf)  # the P99 reaches a miss (not NaN)
+    assert tp._p99s(reqs(0, unfinished=1)) == (math.inf, math.inf)
+    assert tail._p99([0.1] * 990 + [math.inf] * 10) == math.inf  # interpolates into the misses
+    assert tail._p99([0.1] * 991 + [math.inf] * 9) == pytest.approx(0.1)

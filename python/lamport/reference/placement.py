@@ -25,8 +25,9 @@ Size: O(L * (C * T + P)) variables for L layers, C = 3 classes, T tiers and P pa
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, milp  # type: ignore[import-untyped]
@@ -400,19 +401,27 @@ class _Milp:
         return float(res.fun) / US + sum(lt.t_const for lt in self.terms)
 
     def run(self) -> PlacementResult | None:
-        cost, cons, integ, bounds = self.build()
-        res = milp(
-            cost,
-            constraints=cons,
-            integrality=integ,
-            bounds=bounds,
-            options={"mip_rel_gap": 1e-6, "time_limit": 60.0},
-        )
-        if res.status == 2:  # infeasible: nothing fits
-            return None
-        if res.x is None:
-            raise RuntimeError(f"placement MILP failed: {res.message}")
-        return self.decode(np.asarray(res.x), float(res.fun), str(res.message))
+        """Exact lexicographic placement, stage by stage (decision 0017)."""
+        from lamport.reference import stage_placement  # noqa: PLC0415
+
+        return stage_placement.run(self)
+
+    def assemble(self, stages: Sequence[Any]) -> PlacementResult:
+        """One result from the stages' solutions (``place_for_stages`` in the Rust model)."""
+        layer_placement = {}
+        placement = dict(self.plan.placement)
+        it = iter(self.layers)
+        fun = 0.0
+        for sol in stages:
+            fun += sol.obj_us
+            for w, e, kv in sol.layers:
+                layer = next(it)
+                classes = {t.cls for t in layer.tensors if t.shard != "expert"}
+                layer_placement[layer.index] = {**dict.fromkeys(classes, w), "expert": e, "kv": kv}
+            for key, value in (("lm_head", sol.head), ("embedding", sol.emb), ("draft", sol.draft)):
+                if value is not None:
+                    placement[key] = value
+        return self.finish(layer_placement, placement, fun, "canonical")
 
     def frac(self, values: list[float]) -> dict[str, float]:
         # Drop fractions below the MIP feasibility tolerance: otherwise a 1e-7 sliver could sit on
@@ -422,26 +431,14 @@ class _Milp:
         v = v / v.sum()
         return {self.tiers[t]: float(v[t]) for t in range(self.nt) if v[t] > 0}
 
-    def decode(self, xs: FloatArray, fun: float, message: str) -> PlacementResult:
+    def finish(self, layer_placement: dict[int, dict[str, dict[str, float]]],
+               placement: dict[str, Any], fun: float,
+               message: str) -> PlacementResult:  # fmt: skip
         cm, plan, mv = self.cm, self.plan, self.cm.mv
-        layer_placement = {}
-        for li, layer in enumerate(self.layers):
-            w, e, kv = (self.frac([xs[self.x(li, c, t)] for t in range(self.nt)]) for c in range(3))
-            classes = {t.cls for t in layer.tensors if t.shard != "expert"}
-            layer_placement[layer.index] = {**dict.fromkeys(classes, w), "expert": e, "kv": kv}
         placed = dataclasses.replace(
             plan,
             layer_placement=layer_placement,
-            placement={
-                **plan.placement,
-                "lm_head": self.frac([xs[self.h0 + t] for t in range(self.nt)]),
-                "embedding": self.frac([xs[self.e0 + t] for t in range(self.nt)]),
-                **(
-                    {"draft": self.frac([xs[self.d0 + t] for t in range(self.nt)])}
-                    if self.drafter is not None
-                    else {}
-                ),
-            },
+            placement=placement,
             default_placement={self.tiers[0]: 1.0},
             expert_tiers=None,
         )

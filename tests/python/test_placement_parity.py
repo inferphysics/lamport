@@ -64,6 +64,26 @@ def test_rust_milp_matches_reference(
     assert rust["objective_s"] == pytest.approx(ref.objective_s, rel=2e-6)
     assert rust["step"]["tpot"] == pytest.approx(ref.step.tpot, rel=2e-6)
     assert rust["step"]["feasible"] and ref.step.feasible
+    # Decision 0017: both choose the same canonical placement, not just the same time.
+    _same_fractions(rust["plan"], ref.plan, f"{model}@{machine} {mode}")
+
+
+def _same_fractions(rust: dict[str, Any], ref: Plan, at: str) -> None:
+    got = {str(k): v for k, v in rust["layer_placement"].items()}
+    want = {str(k): v for k, v in ref.layer_placement.items()}
+    assert got.keys() == want.keys(), at
+    for layer, classes in want.items():
+        for cls, fr in classes.items():
+            assert got[layer][cls].keys() == fr.keys(), f"{at}: layer {layer} {cls}"
+            for tier, f in fr.items():
+                assert got[layer][cls][tier] == pytest.approx(f, abs=1e-9), (
+                    f"{at}: layer {layer} {cls} on {tier}"
+                )
+    for key in ("lm_head", "embedding", "draft"):
+        if key in ref.placement:
+            assert rust["placement"][key] == pytest.approx(ref.placement[key], abs=1e-9), (
+                f"{at}: {key}"
+            )
 
 
 SEARCH_CASES = [

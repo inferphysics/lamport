@@ -1211,7 +1211,10 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
                 let mut mcols_for_type = Vec::with_capacity(info.masks.len());
                 let mut sum_m_row = Vec::with_capacity(info.masks.len());
 
-                for &mask in &info.masks {
+                for (mask_pos, &mask) in info.masks.iter().enumerate() {
+                    // Groups with more paths (later in mask order) take spills first, so the
+                    // split between groups is canonical too.
+                    let from_end = info.masks.len() - 1 - mask_pos;
                     let m_col = pb.add_column_with_integrality(0.0, 0.0..=cnt_f, true);
                     // Canonical charge per latency path a layer uses: among equally fast
                     // choices, fewer layers use extra paths.
@@ -1244,7 +1247,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
                                 continue;
                             }
                             let col = pb.add_column(0.0, 0.0..=(cnt_f * self.tier_hi[t][c]));
-                            pb.set_canon(col, self.canonical_weight(lt.read[c], c, t, 0));
+                            pb.set_canon(col, self.canonical_weight(lt.read[c], c, t, from_end));
                             let idx = col_count;
                             col_count += 1;
                             class_meta.push((t, idx));

@@ -1,0 +1,184 @@
+# Challenge 8. One 7 nm logic die with four 24 GiB HBM4 stacks on a fan-out
+# organic RDL interposer (TSMC CoWoS-R class).
+# Builds on #252 (lyjlcbhtq: ATLAS 73.12 mm2 residual, Chiplet Actuary +
+# AccelStack package equations), #266 (a88132100: 1-die 4x24 GiB HBM4 layout
+# and JESD270-4A addressing) and #268 (Miniswarm: 23-array 471.719 mm2 die).
+# Two sourced changes from #268:
+#   1. Replace the monolithic silicon interposer (CoWoS-S) with a fan-out
+#      organic RDL interposer (Chiplet Actuary / AccelStack [FO], CoWoS-R
+#      class), matching GUC's taped-out 12 Gbps HBM4 PHY/controller on TSMC
+#      CoWoS-R.
+#   2. Price HBM4 consistently in JEDEC binary GiB (per: 1GiB): a 12-high
+#      24 Gb-die HBM4 stack is 36 GiB (JESD270-4A), matching the per: 1GiB
+#      DRAM unit convention in silicon/n7-gddr6.yaml (#260).
+# Package rates and idle power are computed for the 23-array, 471.719 mm2 die.
+# Recompute after resizing. Notes in experiments/hackathon/hbm4_cowos_r.md.
+schema: silicon-v1
+description: "One 7 nm BF16 die, four 8-high HBM4 stacks (96 GiB), ATLAS non-core residual, fan-out RDL interposer (CoWoS-R)."
+currency: USD
+wafer:
+  price:
+    value: 9500
+    range: [8100, 10900]
+    source:
+      confidence: estimate
+      ref: >-
+        TSMC N7, USD per 300 mm wafer, midpoint of the published range.
+        https://siliconanalysts.com/guide/semiconductor-costs
+  diameter_mm: 300
+  edge_exclusion_mm: 3
+  defect_density_per_cm2:
+    value: 0.09
+    source:
+      confidence: paper
+      ref: >-
+        Feng and Ma, Chiplet Actuary, DAC 2022 Fig. 2, 7 nm defects per cm2.
+        https://arxiv.org/pdf/2203.12268#page=2
+  yield_alpha:
+    value: 10
+    source:
+      confidence: paper
+      ref: >-
+        Chiplet Actuary, Fig. 2, 7 nm clustering parameter.
+        https://arxiv.org/pdf/2203.12268#page=2
+  reticle_mm2:
+    value: 858
+    source:
+      confidence: vendor_doc
+      ref: >-
+        ASML, 26 x 33 mm field. Applies to the logic die.
+        https://www.asml.com/en/products/euv-lithography-systems/twinscan-nxe-3600d
+area:
+  fixed:
+    mm2: 73.12
+    source:
+      confidence: paper
+      ref: >-
+        Li et al., ATLAS 7 nm accelerator model, Sec. 3.4 and Table 3, p. 7.
+        https://arxiv.org/pdf/2604.08044#page=7
+        800 mm2 logic die minus 16 x 45.43 mm2 cores = 73.12 mm2 full-chip
+        non-core residual, matching merged n7-hbm3e.yaml (#252) and #268.
+  sram:
+    mm2: 0.274
+    per: 1MB
+    source:
+      confidence: paper
+      ref: >-
+        Unused. No separately addressable SRAM tier. Yokoyama, 7 nm SRAM,
+        8 / 29.2 Mbit/mm2 per decimal MB, p. 111.
+        https://www-vlsi.es.kit.ac.jp/thesis/doctor/pdf/yokoyama.pdf#page=111
+  compute:
+    format: bf16
+    mm2: 318.84
+    per: 1e15
+    source:
+      confidence: paper
+      ref: >-
+        Jouppi et al., ISCA 2021, TPUv4i, Tables 1 and 7. Upper area proxy
+        for dense BF16 arrays at 7 nm, 0.11 x 400 mm2 / 0.138 PFLOP/s.
+        https://markgottscho.com/cv/papers/2021_NJouppi_ISCA.pdf
+        Credit to Miniswarm in #178 for the MXU normalization.
+  memory_interface:
+    hbm:
+      mm2: 12.21
+      per: 1TB/s
+      source:
+        confidence: estimate
+        ref: >-
+          Das Sharma et al., p. 6. HBM4 footprint at 6.4 GT/s gives
+          1000 / 81.9 GB/s/mm2. Retain that areal bandwidth density at
+          11.7 Gb/s (36.57 mm2 per stack interface, above the 8 x 2.5 mm
+          bump footprint). Same conservative figure as #266 and #268.
+          https://arxiv.org/pdf/2510.06513#page=6
+memory:
+  hbm:
+    price: 15.28
+    per: 1GiB
+    source:
+      confidence: estimate
+      ref: >-
+        Silicon Analysts, HBM Specifications by Generation, HBM4 factory-gate
+        estimate of USD 550 for a 36 GB 12-high stack (USD 15.28/GiB, rounded
+        up from 550 / 36 = 15.2778). Per JEDEC JESD270-4A (Ramulator 2
+        https://github.com/CMU-SAFARI/ramulator2/blob/7bead6cb7c4b03e095c6d4769ae3181a8e0bf6da/python/ramulator/dram/hbm4.py#L176-L183),
+        each 24 Gb DRAM die is 24 x 2^30 bits = 3 GiB, so 12-high is 36 GiB
+        and 8-high is 24 GiB (matching the binary per: 1GiB DRAM pricing unit
+        in silicon/n7-gddr6.yaml). An 8-high contract price is unavailable;
+        see hbm4_cowos_r.md for decimal-GB and flat-stack sensitivities.
+        https://siliconanalysts.com/data/hbm-pricing
+packaging:
+  per_device:
+    price: 237.55
+    source:
+      confidence: estimate
+      ref: >-
+        Fan-out organic RDL interposer (TSMC CoWoS-R class), chip-last.
+        HBM4 up to 12 Gbps on TSMC CoWoS-R validated by GUC's HBM4 PHY/controller
+        tape-out (https://www.techpowerup.com/333671/guc-announces-tape-out-of-the-worlds-first-hbn4-ip-on-tsmc-n3p)
+        and 12 Gbps HBM4 demo press release
+        (https://www.guc-asic.com/en/news/PressReleases/PR_20260423),
+        and TSMC CoWoS family overview:
+        https://3dfabric.tsmc.com/english/dedicatedFoundry/technology/cowos.htm
+        Recurring cost from Feng and Ma, Chiplet Actuary, DAC 2022 Eq. 4 and
+        class FO (wafer USD 1,200, D0 0.05/cm2, alpha 3, area_scale 1.2,
+        bonding_yield 0.98, os_scale 4, os_rate 0.005/mm2, os_bond 0.99,
+        C4 0.005/mm2, uBump 0.01/mm2):
+        https://arxiv.org/pdf/2203.12268#page=3
+        https://github.com/Yinxiao-Feng/chiplet-actuary/blob/42dd5deeec2b2f2daf13b1f3ac6042df2d4e3b62/chiplet_actuary/package.py#L169-L221
+        with AccelStack [FO] wafer_yield 0.97:
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+        Four 12.8 x 11 mm HBM4 footprints = 563.2 mm2 (Mirae Asset Securities,
+        15 June 2026, Fig. 2,
+        https://securities.miraeasset.com/bbs/download/2145269.pdf?attachmentId=2145269#page=2).
+        For the 471.719 mm2 logic die (1,034.919 mm2 top area, 1,241.902 mm2
+        RDL interposer, Y1 = 0.5517, Y2*Y3 = 0.98^5 * 0.99 = 0.8949), charge
+        563.2 mm2 at USD 0.115829/mm2 plus KGD scrap on USD 1,466.88 of HBM4,
+        rounded up. Rebuilt in test_silicon_n7_hbm4_cowos_r.py.
+  per_mm2:
+    price: 0.1474
+    source:
+      confidence: estimate
+      ref: >-
+        Same Chiplet Actuary / AccelStack [FO] fan-out organic RDL interposer
+        model (chip-last, wafer_yield 0.97). For the 471.719 mm2 N7 logic die,
+        RDL interposer + organic substrate + C4/uBumps total USD 119.87
+        (USD 0.115829/mm2 of top area), plus bonding scrap on USD 126.47 of
+        logic at 0.98^5 * 0.99 = 0.8949 (USD 14.86 / 471.719 = 0.031493/mm2),
+        rounded up. Rebuilt in test_silicon_n7_hbm4_cowos_r.py.
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/cost_model/package.py#L149-L237
+power:
+  static_w:
+    value: 64.87
+    source:
+      confidence: estimate
+      ref: >-
+        Jouppi et al., Table 1. TPUv4i idle power per die area,
+        55 W / 400 mm2 x 471.719 mm2 rounded up. A lower-bound proxy.
+        https://markgottscho.com/cv/papers/2021_NJouppi_ISCA.pdf#page=2
+  pj_per_flop:
+    format: bf16
+    value: 0.204
+    source:
+      confidence: estimate
+      ref: >-
+        Li et al., ATLAS Table 3 and p. 10 ATLAS power breakdown (b).
+        3.13 W / 15.36 TFLOP/s for the matrix engine. FP16 proxy for BF16.
+        https://arxiv.org/pdf/2604.08044#page=10
+  pj_per_bit:
+    hbm:
+      value: 0.9
+      source:
+        confidence: estimate
+        ref: >-
+          Wide I/O only. HBM4 controller study, Table I,
+          https://arxiv.org/pdf/2611.10930#page=3
+          using the HBM3 interface energy of Das Sharma et al., p. 6.
+          https://arxiv.org/pdf/2510.06513#page=6
+          Excludes internal DRAM power.
+  cap_w:
+    value: 1000
+    source:
+      confidence: vendor_doc
+      ref: >-
+        NVIDIA HGX B200 PCF summary, p. 1. Adopt the per-GPU power envelope.
+        https://images.nvidia.com/aem-dam/Solutions/documents/HGX-B200-PCF-Summary.pdf#page=1

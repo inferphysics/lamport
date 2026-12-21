@@ -718,9 +718,12 @@ impl PyCostModel {
         let p = match part {
             "attention" => Part::Attention,
             "ffn" => Part::Ffn,
+            "encoder" => Part::Encoder,
+            "text" => Part::Text,
             other => {
                 return Err(PyValueError::new_err(format!(
-                    "part must be \"attention\" or \"ffn\", not {other:?}"
+                    "part must be \"attention\", \"ffn\", \"encoder\" or \"text\", not \
+                     {other:?}"
                 )));
             }
         };

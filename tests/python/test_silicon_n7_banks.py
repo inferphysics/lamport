@@ -114,6 +114,8 @@ def test_tp8_also_works_with_reduced_unpriced_rates() -> None:
         step = json.loads(cm.search(request, state, 8, [1], "engine"))["best"]["step"]
         assert step["feasible"] and step["realisable_engine"]
         assert step["capacity_used"]["host"] == 0
-        assert step["capacity_used"]["stacked_dram"] == 11_504_713_728
+        # The canonical placement (decision 0017) keeps a little more KV out of stacked DRAM
+        # than the solver's arbitrary choice did, at the same TPOT.
+        assert step["capacity_used"]["stacked_dram"] == pytest.approx(11_497_113_735.6, rel=1e-12)
         assert step["tpot"] <= 0.010
         assert step["tpot"] == pytest.approx(best["tpot_s"], rel=1e-9)

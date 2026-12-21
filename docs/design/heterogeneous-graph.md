@@ -1,6 +1,6 @@
 # Heterogeneous deployments as a graph (proposed)
 
-**Status: reviewed 2026-12-21; recorded in [decision 0018](../decisions/0018-heterogeneous-graph.md). Nothing here is implemented yet.** Line references are to `main` at `0ec6a79`.
+**Status: reviewed 2026-12-21; recorded in [decision 0018](../decisions/0018-heterogeneous-graph.md). Steps 1–5 are implemented; step 6's Rust solve is in `crates/lamport-core/src/graph.rs`.** Line references are to `main` at `0ec6a79`.
 
 Lamport already plans deployments that mix machines. It can put prefill on one machine and decode on another (`pd --decode-machine`), and attention and the FFN on two machines (`afd --ffn-machine`). It can also keep several models resident on one machine (`pd --mix`). [Decision 0015](../decisions/0015-heterogeneous-deployments.md) set the rules for these:
 - roles name their machine;
@@ -108,6 +108,21 @@ Before we claim this scales, we measure it on synthetic instances: up to hundred
 - identical records across solver paths.
 
 If the speed test fails, the fallback is to enumerate the best few pools per unit, and to say so in the output.
+
+**Gate results (22 Dec 2026).** The speed test failed for an exact solve over every pool, so the fallback applies above 5 pools.
+
+- **Exact over every pool is too slow at 10 pools.** On synthetic graphs with 10 pools, 5 units and 50 configurations per (unit, pool), the highest rate took 8–48 s. The lowest cost at a target rate took 0.1–2.4 s at 20 requests/s, but 9–77 s at 50–99% of the fleet's capacity. It is a max-min integer allocation; the stages after the first (fewest devices, lowest cost, the tie-break) each re-prove optimality on a tight set.
+- **Up to 5 pools the solve is exact:** 0.9–3.8 s on three graphs, for the highest rate and for the lowest cost at 50% and 90% of capacity.
+- **Above 5 pools, a limited solve:**
+  - The LP relaxation over every pool is solved like placement (decision 0017), so its vertex doesn't depend on the solver path.
+  - Its 5 most-used pools are solved exactly.
+  - The other pools keep the relaxation's machine counts, rounded down. Each pool's spare machines go back to the largest fractional parts, so no pool is overfilled.
+  - The record names the pools solved exactly (`pools_limited_to`).
+  - At 10 pools this took 0.01–3.9 s. It reached 95–97.5% of the exact highest rate, and cost 0–2.1% more than exact at 50% of capacity.
+  - Near capacity (90%) it can find no answer, even though one exists. The output says so, and an exact solve over every pool remains available.
+- **Identical answers on every solver path:** checked on four paths (presolve on/off, two seeds) for every case above.
+  - Getting there needed the hold on each earlier stage taken at its rounded integer value, not the solver's figure: a solution within the solver's tolerance of integral can report slightly less than any integral one reaches. Placement's canonical solve had the same latent issue and now uses the same rule; no placement result changes.
+- **The same best layout as `HeteroSizer`** is checked with the Python binding (next PR). `HeteroSizer` uses one (prefill size, decode size) pair, and its prefill rate depends on the decode size, so each pair enters as its own configuration.
 
 **Certification stays as it is.** The analytic model screens the candidates. The simulator and the P99 tail planner (`python/lamport/tail.py:396`) then certify the best ones, with links as queued resources once step 7 lands.
 

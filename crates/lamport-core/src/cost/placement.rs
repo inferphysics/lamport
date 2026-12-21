@@ -1999,6 +1999,7 @@ impl MilpRow {
     }
 
     /// The bound this row is held at by `x`, if it is tight there.
+    #[allow(clippy::float_cmp)] // equal bounds are copied, not computed
     fn tight_bound(&self, x: &[f64]) -> Option<f64> {
         if self.lo == self.hi {
             return Some(self.lo);
@@ -2072,6 +2073,7 @@ impl Milp {
     /// by complementary slackness every optimum holds each row with a nonzero dual, and each
     /// column with a nonzero reduced cost, at the bound `sol` holds it at. Any optimal dual
     /// gives the same face, built from the problem's own coefficients and bounds only.
+    #[allow(clippy::float_cmp)] // equal bounds are copied, not computed
     fn optimal_face(&self, sol: &Solved) -> Milp {
         let mut face = self.clone();
         for (r, &y) in face.rows.iter_mut().zip(&sol.row_dual) {
@@ -2104,6 +2106,7 @@ fn nearer_bound(v: f64, lo: f64, hi: f64) -> f64 {
 /// `SNAP` of a bound are set to it; the rest are solved from the rows tight at `v`, in row order,
 /// by Gaussian elimination with a fixed pivot rule, skipping rows dependent on earlier ones.
 /// `None` if those rows don't determine the free columns or the result breaks a row or bound.
+#[allow(clippy::float_cmp)] // equal bounds are copied, not computed
 fn exact_vertex(m: &Milp, v: &[f64]) -> Option<Vec<f64>> {
     let n = v.len();
     let mut x = v.to_vec();
@@ -2277,11 +2280,12 @@ fn solve_mip(
 /// optimum among time-optimal solutions, recomputed exactly. Returns the columns and their time
 /// objective (microseconds), both independent of the solver path.
 ///
-/// 1. The time MILP gives the optimal time. 2. If the problem has integer columns, the canonical
-/// MILP with time held at that optimum (started from the first solution) chooses them. 3. With
-/// them fixed, the time LP's duals give the face of time-optimal solutions exactly
-/// ([`Milp::optimal_face`]), the canonical LP picks its vertex, and [`exact_vertex`] recomputes
-/// that vertex from the problem's coefficients.
+/// 1. The time MILP gives the optimal time.
+/// 2. If the problem has integer columns, the canonical MILP with time held at that optimum
+///    (started from the first solution) chooses them.
+/// 3. With them fixed, the time LP's duals give the face of time-optimal solutions exactly
+///    ([`Milp::optimal_face`]), the canonical LP picks its vertex, and [`exact_vertex`]
+///    recomputes that vertex from the problem's coefficients.
 fn solve_canonical(m: &Milp) -> Result<Option<(Vec<f64>, f64)>, CostError> {
     let fail = |what: &str| CostError::Plan(format!("canonical placement: {what}"));
     let Some(first) = solve_mip(m, false, None)? else {

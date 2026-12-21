@@ -135,7 +135,8 @@ pub fn candidates(model: &Inventory, base: &Plan, space: &SplitSpace, batch: usi
         };
         for dp in dps {
             let pp = rest / dp;
-            if pp > n_layers || space.max_pp.is_some_and(|m| pp > m) {
+            // A part with no decoder layers (the vision encoder) runs as one stage.
+            if pp > n_layers.max(1) || space.max_pp.is_some_and(|m| pp > m) {
                 continue;
             }
             let can_ep = moe && space.allow_ep && tp * dp > 1 && ep_ok;

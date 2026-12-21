@@ -394,7 +394,9 @@ impl Layer {
             .filter(|t| keep(t.class))
             .collect();
         match part {
-            Part::Attention => Layer {
+            // Whole-model parts: `Inventory::part` handles them without splitting layers.
+            Part::Text => self.clone(),
+            Part::Encoder | Part::Attention => Layer {
                 tensors,
                 moe: None,
                 lora: LoraDims::default(),
@@ -429,6 +431,11 @@ pub enum Part {
     Attention,
     /// Dense MLP, experts and router; no KV, no head.
     Ffn,
+    /// The vision encoder and projector alone (decision 0018, step 4): no decoder layers, no
+    /// embedding or head.
+    Encoder,
+    /// Everything but the vision encoder: the language model.
+    Text,
 }
 
 /// A model as the cost model sees it.
@@ -741,6 +748,28 @@ impl Inventory {
     /// embedding or LM head (vocabulary 0) and no vision encoder.
     #[must_use]
     pub fn part(&self, part: Part) -> Inventory {
+        match part {
+            Part::Encoder => {
+                return Inventory {
+                    vocab: 0,
+                    tied: false,
+                    layers: Vec::new(),
+                    mtp_layers: Vec::new(),
+                    draft: None,
+                    lora_targets: Vec::new(),
+                    holds_embedding: true,
+                    holds_head: false,
+                    ..self.clone()
+                };
+            }
+            Part::Text => {
+                return Inventory {
+                    vision: None,
+                    ..self.clone()
+                };
+            }
+            Part::Attention | Part::Ffn => {}
+        }
         let ffn = part == Part::Ffn;
         Inventory {
             vocab: if ffn { 0 } else { self.vocab },

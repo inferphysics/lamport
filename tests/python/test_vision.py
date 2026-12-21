@@ -112,3 +112,46 @@ def test_disaggregated_prefill_and_simulation_encode_images() -> None:
     a.prefilled = 2048
     state, _ = simulate._batch(inst, 0.0)
     assert state["prefill_images"] == 1.0  # a continues (no images again), b starts
+
+
+def test_encoder_and_language_model_are_parts() -> None:
+    """Decision 0018, step 4: ``part("encoder")`` is the vision encoder alone and
+    ``part("text")`` everything else. Their stored bytes add up to the whole model's; the
+    encoder's step is exactly the whole model's image time plus its own instance's host time;
+    and each can be planned on its own machine."""
+    cm = _core.CostModel(str(GEMMA4B), H100, "{}", None)
+    enc, text = cm.part("encoder"), cm.part("text")
+    base = json.dumps({"weight_format": "bf16", "kv_format": "bf16"})
+    decode = json.dumps({"contexts": [4096.0] * 8})
+    images = {"contexts": [1.0], "prefill_images": 8}
+
+    def best(part: Any, state: str, n: int = 1) -> dict[str, Any]:
+        out: dict[str, Any] = json.loads(part.search(base, state, n, [1], "hal"))["best"]
+        assert out is not None
+        return out
+
+    whole, t, e = best(cm, decode), best(text, decode), best(enc, json.dumps(images))
+    for tier, used in whole["step"]["capacity_used"].items():
+        got = t["step"]["capacity_used"][tier] + e["step"]["capacity_used"][tier]
+        assert got == pytest.approx(used, rel=1e-12, abs=1.0)
+    assert e["step"]["capacity_used"]["hbm"] > 0  # the encoder's weights
+
+    w = best(cm, json.dumps({**images, "contexts": [4096.0] * 4, "prefill_tokens": 512}), 2)
+    plan = w["plan"]
+    with_images = {**images, "contexts": [4096.0] * 4, "prefill_tokens": 512}
+    diff = (json.loads(cm.step(json.dumps(plan), json.dumps(with_images), True))["tpot"]
+            - json.loads(cm.step(json.dumps(plan), json.dumps({**with_images,
+                                                                "prefill_images": 0}),
+                                 True))["tpot"])  # fmt: skip
+    eplan = {**best(enc, json.dumps(images), 2)["plan"], "tp": plan["tp"], "dp": plan["dp"]}
+    got = json.loads(enc.step(json.dumps(eplan), json.dumps(images), True))
+    assert got["tpot"] == pytest.approx(diff + got["t_cpu"], rel=1e-9)
+    idle = json.loads(enc.step(json.dumps(eplan), json.dumps({**images, "prefill_images": 0}),
+                               True))  # fmt: skip
+    assert idle["tpot"] == pytest.approx(idle["t_cpu"])  # no images, no encoder time
+
+    # Two machines: the encoder on an H100 node, the language model on SN40L.
+    sn = _core.CostModel(str(GEMMA4B), str(ROOT / "machines" / "sn40l-8.yaml"), "{}", None)
+    assert best(sn.part("text"), decode)["step"]["feasible"]
+    with pytest.raises(ValueError, match="encoder"):
+        cm.part("vision")

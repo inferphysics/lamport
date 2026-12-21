@@ -1,6 +1,6 @@
 # Heterogeneous deployments as a graph (proposed)
 
-**Status: draft for design review. Nothing here is implemented.** Line references are to `main` at `0ec6a79`.
+**Status: reviewed 2026-12-21; recorded in [decision 0018](../decisions/0018-heterogeneous-graph.md). Nothing here is implemented yet.** Line references are to `main` at `0ec6a79`.
 
 Lamport already plans deployments that mix machines. It can put prefill on one machine and decode on another (`pd --decode-machine`), and attention and the FFN on two machines (`afd --ffn-machine`). It can also keep several models resident on one machine (`pd --mix`). [Decision 0015](../decisions/0015-heterogeneous-deployments.md) set the rules for these:
 - roles name their machine;
@@ -33,9 +33,16 @@ Each layer holds one kind of data. Attributes, capacities and topology are kept 
    - A *machine* stays a `machine-v1` file, unchanged.
    - A *pool* is a number of machines of one SKU, with an optional price and an optional limit on how many are available.
    - A *fabric link* is a named edge between pools. It has bandwidth, hop latency and whether it is shared, the same fields as `TopologyLevel`. It also says which NIC path or shared node it uses up.
+     - **Bandwidth is per link**, as a cabling diagram states it; the spread over devices is derived. v1 records' per-device figures are still accepted and converted.
+     - **Figures come from the user or a named fabric preset** (for example a 400G RoCE or NVLink-switch file), and the record always says which. They are never guessed from the machine files.
+   - A *time-shared pool* (`shares: time`) holds several units that take turns, as multi-model residency (`pd --mix`) does. Its capacity follows the residency model's cycle, including switching time, not a split of devices.
 2. **Phases: what has to run.**
    - A *unit* is something that can be placed. It has an id, a kind (`colocated`, `prefill`, `decode`, `attention`, `ffn`, `drafter`, `encoder`, and later more), a model, and the part of that model it holds.
-   - An *edge* joins two units and says what crosses it: KV pages, activations per layer, draft tokens or embeddings.
+   - An *edge* joins two units and says what crosses it: KV pages, activations per layer or embeddings.
+   - **Not every unit has an independent rate.** Prefill, decode, colocated and encoder units are per request, so their throughputs add and the outer solve sizes them. Three kinds run in lockstep with another unit, so they are sized with it:
+     - **A drafter** runs with its decode unit, k draft passes per verify. It stays colocated by default. Putting it on another pool is an explicit what-if, costed as the link's latency added to every decode step, not as a flow.
+     - **Attention and FFN (AFD), and experts on another pool,** exchange activations twice per layer. They keep `afd`'s pairwise enumeration, and the record stores the result.
+   - Each unit carries its own speculation settings and its calibration status, so the report can name the least-calibrated side.
 3. **Mapping: the answer.**
    - For each unit: its pool, how many instances, and one `plan-v1` per instance. The plan IR doesn't change.
    - For each edge: the link it uses and its bytes per second.
@@ -49,22 +56,22 @@ pools:
   - {id: gpu, machine: machines/h100x8-nvlink.yaml, count: 4, prices: prices/h100.yaml}
   - {id: rdu, machine: machines/sn40l-16.yaml, count: 2}
 links:
-  - {id: fabric, between: [gpu, rdu], bytes_per_s_per_device: 50e9, latency_s: 10e-6,
-     shared: true, source: given}
+  - {id: fabric, between: [gpu, rdu], bytes_per_s: 400e9, latency_s: 10e-6,
+     shared: true, source: {preset: fabrics/roce-400g.yaml}}
 units:
   - {id: pf, kind: prefill, model: models/llama-3.1-70b}
   - {id: dc, kind: decode, model: models/llama-3.1-70b}
-  - {id: dr, kind: drafter, model: models/llama-3.2-1b}
+  - {id: dr, kind: drafter, model: models/llama-3.2-1b, with: dc}   # colocated with decode
 edges:
   - {from: pf, to: dc, carries: kv, layerwise: true, relayout: true}
-  - {from: dr, to: dc, carries: draft_tokens}
 mapping:                                  # written by the solver
   - {unit: pf, pool: gpu, instances: 4, devices_per_instance: 2, plan: {...plan-v1...}}
   - {unit: dc, pool: rdu, instances: 2, devices_per_instance: 8, plan: {...plan-v1...}}
   - {unit: dr, pool: rdu, colocated_with: dc}
 flows:
   - {edge: pf->dc, link: fabric, bytes_per_s: 2.1e10}
-prediction: {requests_per_s: 13.0, binding: [dc], cost_per_hour: ...}
+prediction: {requests_per_s: 13.0, binding: [dc], cost_per_hour: ...,
+             calibration: {pf: public, dc: uncalibrated}}
 ```
 
 Today's records become simple cases. A colocated record is one unit. A paired record is two units, one edge and one link, on one or two pools. The cost model doesn't change: each unit's instances are planned and costed exactly as roles are now. A unit that holds part of a model uses `Inventory::part`, as AFD does.
@@ -74,7 +81,7 @@ Today's records become simple cases. A colocated record is one unit. A paired re
 Two levels. The inner level is the exact machinery we already have; only the outer level is new.
 
 1. **Per unit and pool (unchanged and exact).** For each unit and each pool that may hold it, we enumerate instance sizes. For each size, the split search and the placement MILP give a plan, a rate per instance and the bytes per request on each edge. `Sizer` already memoises this (`disagg.py:210-212`, `:282-299`).
-2. **Across units (new).** One HiGHS model.
+2. **Across units (new).** One HiGHS model, written in Rust beside the placement MILP (`lamport-core`, a new `graph` module). Until the pool sizers are ported, the Python sizers enumerate each unit's configurations and pass them in through the bindings.
    - **Variables:** integer instance counts per (unit, pool, configuration), and the served rate.
    - **Constraints:**
      - each pool's machines (devices used ≤ count × devices per machine);
@@ -84,9 +91,23 @@ Two levels. The inner level is the exact machinery we already have; only the out
    - **Objective:** the highest rate, or the lowest cost at a target rate.
    - **Variable count:** machines of one SKU are interchangeable, so counts replace per-device binaries. The number of variables grows with configurations, not devices.
 
-Exactness holds over the enumerated configurations, with stage two solved to the MIP gap. We say that in the output, as the search does today.
+Exactness holds over the enumerated configurations, and the outer model is solved to optimality. We say that in the output, as the search does today.
+
+**Deterministic, like placement (decision 0017).** When several count choices give the same rate or cost, the outer solve takes:
+1. the fewest devices;
+2. then the lowest cost;
+3. then pool and unit order.
+
+It is solved lexicographically, as placement is, so the record is the same on every solver path.
 
 Before we claim this scales, we measure it on synthetic instances: up to hundreds of pools and several shared links. The published flow-graph planners we know of (Helix; HexGen-2) place individual devices or groups. Their reported search times grow quickly with cluster size and with the number of device types. Counting machines is meant to avoid that, but nobody has shown it yet.
+
+**The gate.** Step 6 ships only when synthetic tests show all of the following:
+- the same best layout as `HeteroSizer` on every shipped two-machine case;
+- under 10 s for 10 pools, 5 units and 50 configurations per (unit, pool);
+- identical records across solver paths.
+
+If the speed test fails, the fallback is to enumerate the best few pools per unit, and to say so in the output.
 
 **Certification stays as it is.** The analytic model screens the candidates. The simulator and the P99 tail planner (`python/lamport/tail.py:396`) then certify the best ones, with links as queued resources once step 7 lands.
 
@@ -145,10 +166,10 @@ Each step merges and ships on its own. Every step keeps today's commands and rec
 ### 6. The outer solve
 
 - **Change.**
-  - Add the count-based HiGHS model above, in a new module `python/lamport/graph.py`. It takes pools, units, edges and links, and calls the per-unit sizers.
+  - Add the count-based HiGHS model above in Rust (`crates/lamport-core/src/graph.rs`), with a binding. It takes pools, units, edges, links and each unit's enumerated configurations. Python's sizers produce those configurations until they are ported.
   - `HeteroSizer.run` (`disagg.py:833-837`) and the pool product in `size_mix` (`:1288-1300`) call it.
   - Prefill sizing that depends on the decode size (`prefill_pool(p, d)`, `:317`) enters as one configuration per pair (prefill size, decode size). That keeps the outer model linear.
-- **Touches.** `disagg.py`, `residency.py` (mix sizing), `cli.py` (`pd`).
+- **Touches.** `lamport-core` (new `graph` module), `lamport-py` (binding), `disagg.py`, `residency.py` (mix sizing), `cli.py` (`pd`).
 - **Compatibility.** `HeteroSizer` stays as the regression oracle, and a test checks that both give the same best layout on every existing two-machine case. A test also runs synthetic graphs with 3–5 machine types and shared links, and records solve time.
 - **Done when.** `pd` accepts a graph file (`--deployment-graph`) with more than two pools, and the two-machine results are unchanged.
 
@@ -178,19 +199,34 @@ Proposed order: 1, 2, 3, 4, 5, 6, 7.
 - The plan IR (`plan-v1`).
 - The cost model, the split search and the placement MILP.
 - Calibration per machine.
-- Decision 0015's rule that links are inputs, because they depend on cabling. A link can also come from a fabric preset, but it is never inferred from the machine files.
+- Decision 0015's rule that links depend on cabling. A link is given by the user or taken from a named fabric preset, always with its source, and never inferred from the machine files.
+
+## Toward a runtime
+
+The review chose to design toward a run-time controller: a multi-vendor counterpart to an SLA planner, which re-solves as load changes and drives the orchestrators that run the deployment. Nothing in steps 1–7 builds it, but they must not block it. So:
+- **A record is a complete solve input.** Its inputs (pools, units, edges, links, targets) are kept apart from the answer, so a controller can change the load or availability and solve again.
+- **The outer solve is fast and deterministic** (Rust, lexicographic). A controller can re-run it often, and a small change in load doesn't reshuffle the whole deployment for no reason.
+- **The record keeps what a controller needs.** That's each unit's rate per instance and its configurations, so it can scale a unit up or down a step without a full search.
+- **A controller would drive Dynamo, llm-d and engines through their APIs.** It doesn't replace them. Deciding to build one is a separate decision, after steps 1–3.
+
+This changes decision 0009's "applying a plan stays static" for the future, not for now.
 
 ## Not in scope
 
-- Run-time routing, autoscaling or failover. Lamport plans; engines and orchestrators run.
+- Building the run-time controller (see above).
 - Pipeline stages split across machine types. This is possible later as a unit kind, but it isn't needed for the steps above.
 - Mixed SKUs inside one instance.
 
-## Questions for the review
+## Decisions from the review (2026-12-21)
 
-1. **Record version.** Should graph records be `deployment-v2`, or a separate `deployment-graph-v1` that embeds v1 records per unit?
-2. **Link figures.** Should a link's bandwidth be per device (as today) or per link? Per link is what a cabling diagram gives. Per device is what the paired formula uses.
-3. **Drafter placement.** Is the drafter a unit placed with its decode unit (today's behaviour, `colocated_with`), a unit that may go to another pool, or both?
-4. **The `afd` command.** Should step 3 move `afd` onto the record, or leave AFD's pairwise enumeration in place? Its per-layer exchange is synchronous, so it doesn't break down into independent rates.
-5. **The outer solver.** Should the outer model live in Python (fast to change) or in Rust (beside the placement MILP)?
-6. **Exporters.** Should Dynamo and llm-d export stay limited to the roles they support, or should we add a generic Kubernetes export for the other kinds?
+1. **Scope.** Steps 1–3 now. Step 6 waits for the gate. Steps 4, 5 and 7 follow.
+2. **Record version.** `deployment-v2`, with a reader that converts v1 records for at least two minor releases. Changes after v2 are additive only, until a v3 with a written migration.
+3. **Link figures.** Per link. They come from the user or a named fabric preset, always with the source.
+4. **Drafter.** Colocated by default. Putting it on another pool is a what-if, costed as a decode step-time term.
+5. **The `afd` command.** It emits a record with `attention` and `ffn` roles and keeps its own enumeration. *(This is the review's default; not separately confirmed.)*
+6. **Outer solver.** Rust, from the start.
+7. **Exporters.** Dynamo and llm-d export only the roles they support, and refuse the others with a reason. *(This is the review's default; not separately confirmed.)*
+8. **Commitments.**
+   - Determinism everywhere, the outer solve included.
+   - Honest confidence for each unit in the record and the report.
+9. **Runtime.** Design toward one (above).

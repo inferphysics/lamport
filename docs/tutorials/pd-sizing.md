@@ -80,5 +80,5 @@ lamport pd \
 ```
 
 With `--decode-machine`, the verdict is either `pair the machines` or `run each separately`. Lamport
-writes the `deployment-v1` record only when the verdict is `pair the machines`; if it recommends
+writes the `deployment-v2` record only when the verdict is `pair the machines`; if it recommends
 running separately, plan each machine with its own `lamport pd` command.

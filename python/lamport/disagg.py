@@ -1074,7 +1074,7 @@ def hetero_report(r: dict[str, Any]) -> str:
     return "\n".join(out)
 
 
-# --- Deployment record (deployment-v1, decision 0015) ---------------------------------------
+# --- Deployment record (deployment-v2, decisions 0015 and 0018) ----------------------------
 
 
 def _mla_tp_check(sizer: Sizer, pre: Pool, dec: Pool, launches: dict[str, Any]) -> None:
@@ -1096,17 +1096,28 @@ def _ir(got: tuple[dict[str, Any], dict[str, Any]] | None) -> dict[str, Any]:
     return ir
 
 
+def _pool(sizer: Sizer, count: int = 1, pool_id: str | None = None) -> dict[str, Any]:
+    """A ``deployment-v2`` pool: ``count`` machines of the sizer's machine file."""
+    return {"id": pool_id or Path(sizer.machine_path).stem, "machine_path": str(sizer.machine_path),
+            "machine_sha256": _machine_sha(sizer), "count": count}  # fmt: skip
+
+
 def _role(name: str, sizer: Sizer, pool: Pool, *, instances: int, first: int,
-          ir: dict[str, Any], launch: dict[str, Any] | None = None) -> dict[str, Any]:  # fmt: skip
+          ir: dict[str, Any], launch: dict[str, Any] | None = None, pool_id: str | None = None,
+          per_machine: int | None = None) -> dict[str, Any]:  # fmt: skip
     role: dict[str, Any] = {
         "name": name,
         "machine_path": str(sizer.machine_path),
+        "pool": pool_id or Path(sizer.machine_path).stem,
+        "machine": 0,
         "instances": instances,
         "devices_per_instance": pool.devices,
         "first_device": first,
         "requests_per_s_per_instance": pool.rate,
         "plan": ir,
     }
+    if per_machine is not None:
+        role["per_machine"] = per_machine
     if pool.batch is not None:
         role["batch"] = pool.batch
     if launch:
@@ -1117,22 +1128,23 @@ def _role(name: str, sizer: Sizer, pool: Pool, *, instances: int, first: int,
 
 
 def _record(kind: str, sizer: Sizer, roles: list[dict[str, Any]], *,
-            links: list[dict[str, Any]], rate: float,
-            device_counts: dict[str, int]) -> dict[str, Any]:  # fmt: skip
-    """Assemble a ``deployment-v1`` record and validate it (schema, consistency, and that roles
-    sharing a machine fit it)."""
+            links: list[dict[str, Any]], rate: float, device_counts: dict[str, int],
+            pools: list[dict[str, Any]]) -> dict[str, Any]:  # fmt: skip
+    """Assemble a ``deployment-v2`` record and validate it (schema, consistency, and that every
+    role fits its pool's machines without overlapping another)."""
     _, wsha = _core.load_workload(str(sizer.workload))
     cap = {r["name"]: r["instances"] * r["requests_per_s_per_instance"] for r in roles}
     targets: dict[str, Any] = {"ttft_s": sizer.ttft}
     if sizer.tpot is not None:
         targets["tpot_s"] = sizer.tpot
     rec = {
-        "schema": "deployment-v1",
+        "schema": "deployment-v2",
         "lamport_version": roles[0]["plan"]["provenance"]["lamport_version"],
         "kind": kind,
         "workload": str(sizer.workload),
         "workload_sha256": wsha,
         "targets": targets,
+        "pools": pools,
         "roles": roles,
         "links": links,
         "prediction": {"requests_per_s": rate, "binding_role": min(cap, key=lambda k: cap[k])},
@@ -1148,7 +1160,7 @@ def _machine_sha(sizer: Sizer) -> str:
 
 
 def deployment(sizer: Sizer, lay: Layout) -> dict[str, Any]:
-    """The ``deployment-v1`` record of a colocated or disaggregated layout on one machine."""
+    """The ``deployment-v2`` record of a colocated or disaggregated layout on one machine."""
     counts = {_machine_sha(sizer): sizer.n}
     if lay.kind == "colocated":
         pool = lay.pools["colocated"]
@@ -1159,9 +1171,8 @@ def deployment(sizer: Sizer, lay: Layout) -> dict[str, Any]:
             _role("colocated", sizer, pool, instances=lay.instances["colocated"], first=0, ir=ir,
                   launch=launch)
         ]  # fmt: skip
-        return _record(
-            "colocated", sizer, roles, links=[], rate=lay.requests_per_s, device_counts=counts
-        )
+        return _record("colocated", sizer, roles, links=[], rate=lay.requests_per_s,
+                       device_counts=counts, pools=[_pool(sizer)])  # fmt: skip
     pre, dec = lay.pools["prefill"], lay.pools["decode"]
     assert dec.batch is not None
     n_p, n_d = lay.instances["prefill"], lay.instances["decode"]
@@ -1177,9 +1188,8 @@ def deployment(sizer: Sizer, lay: Layout) -> dict[str, Any]:
         raise ValueError("this machine has no link between devices to carry the KV")
     links = [{"from": "prefill", "to": "decode", "carries": "kv", "bytes_per_s": bw,
               "latency_s": 0.0, "source": "machine_topology"}]  # fmt: skip
-    return _record(
-        "disaggregated", sizer, roles, links=links, rate=lay.requests_per_s, device_counts=counts
-    )
+    return _record("disaggregated", sizer, roles, links=links, rate=lay.requests_per_s,
+                   device_counts=counts, pools=[_pool(sizer)])  # fmt: skip
 
 
 def paired_launches(
@@ -1210,18 +1220,26 @@ def paired_deployment(
     engines: Sequence[str] = (),
     decode_engines: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """The ``deployment-v1`` record of a paired layout: prefill on one machine, decode on the
+    """The ``deployment-v2`` record of a paired layout: prefill on one machine, decode on the
     other, the KV over the given link. Each role carries launch settings for its machine's
     engines (``paired_launches``); a role without engines is plan-only."""
+    return _paired_record(hs, lay, paired_launches(hs, lay, engines, decode_engines),
+                          {"prefill": 1, "decode": 1})  # fmt: skip
+
+
+def _paired_record(hs: HeteroSizer, lay: Layout, ls: dict[str, Any],
+                   machines: dict[str, int]) -> dict[str, Any]:  # fmt: skip
+    """A paired record on ``machines[role]`` machines of each type, instances filling them."""
     pre, dec = lay.pools["prefill"], lay.pools["decode"]
     assert dec.batch is not None
     p, d = hs.prefill, hs.decode
-    ls = paired_launches(hs, lay, engines, decode_engines)
+    ids = _pool_ids(p, d)
     roles = [
         _role("prefill", p, pre, instances=lay.instances["prefill"], first=0,
-              ir=_ir(p.prefill_plan(pre.devices)), launch=ls["prefill"]),
+              ir=_ir(p.prefill_plan(pre.devices)), launch=ls["prefill"], pool_id=ids[0]),
         _role("decode", d, dec, instances=lay.instances["decode"], first=0,
-              ir=_ir(d.decode_plan(dec.devices, dec.batch)), launch=ls["decode"]),
+              ir=_ir(d.decode_plan(dec.devices, dec.batch)), launch=ls["decode"],
+              pool_id=ids[1]),
     ]  # fmt: skip
     link: dict[str, Any] = {"from": "prefill", "to": "decode", "carries": "kv",
                             "bytes_per_s": hs.link[1], "latency_s": hs.link[0],
@@ -1233,7 +1251,51 @@ def paired_deployment(
     counts = {_machine_sha(p): p.n, _machine_sha(d): d.n}
     if len(counts) == 1:
         raise ValueError("--decode-machine is the same machine file as --machine; drop it")
-    return _record("paired", p, roles, links=links, rate=lay.requests_per_s, device_counts=counts)
+    pools = [_pool(p, machines["prefill"], ids[0]), _pool(d, machines["decode"], ids[1])]
+    return _record("paired", p, roles, links=links, rate=lay.requests_per_s,
+                   device_counts=counts, pools=pools)  # fmt: skip
+
+
+def _pool_ids(p: Sizer, d: Sizer) -> tuple[str, str]:
+    """Pool ids for two machine files: their names, told apart when they are the same."""
+    a, b = Path(p.machine_path).stem, Path(d.machine_path).stem
+    return (a, b) if a != b else (f"{a}-prefill", f"{b}-decode")
+
+
+def mix_deployment(hs: HeteroSizer, opt: MixOption) -> dict[str, Any]:
+    """The ``deployment-v2`` record of a sized mix (``size_mix``): the machine copies it buys as
+    pools, each role's instances filling them. Paired mixes keep the KV link; a mix of one
+    machine type repeats that machine's best layout on every copy. Plan-only: no launches."""
+    if opt.kind == "paired":
+        lay = Layout("paired", opt.requests_per_s, 0, dict(opt.instances), dict(opt.pools))
+        return _paired_record(hs, lay, {"prefill": {}, "decode": {}}, dict(opt.machines))
+    sizer = hs.prefill_alone if opt.kind == "prefill_machine_only" else hs.decode
+    k = next(iter(opt.machines.values()))
+    per = {name: n // k for name, n in opt.instances.items()}
+    counts = {_machine_sha(sizer): sizer.n}
+    pools = [_pool(sizer, k)]
+    if "colocated" in opt.pools:
+        pool = opt.pools["colocated"]
+        assert pool.batch is not None
+        roles = [_role("colocated", sizer, pool, instances=opt.instances["colocated"], first=0,
+                       ir=_ir(sizer.decode_plan(pool.devices, pool.batch)),
+                       per_machine=per["colocated"])]  # fmt: skip
+        return _record("colocated", sizer, roles, links=[], rate=opt.requests_per_s,
+                       device_counts=counts, pools=pools)  # fmt: skip
+    pre, dec = opt.pools["prefill"], opt.pools["decode"]
+    assert dec.batch is not None
+    roles = [
+        _role("prefill", sizer, pre, instances=opt.instances["prefill"], first=0,
+              ir=_ir(sizer.prefill_plan(pre.devices)), per_machine=per["prefill"]),
+        _role("decode", sizer, dec, instances=opt.instances["decode"],
+              first=per["prefill"] * pre.devices,
+              ir=_ir(sizer.decode_plan(dec.devices, dec.batch)), per_machine=per["decode"]),
+    ]  # fmt: skip
+    bw = sizer._link_bytes_per_s()
+    links = [{"from": "prefill", "to": "decode", "carries": "kv", "bytes_per_s": bw,
+              "latency_s": 0.0, "source": "machine_topology"}]  # fmt: skip
+    return _record("disaggregated", sizer, roles, links=links, rate=opt.requests_per_s,
+                   device_counts=counts, pools=pools)  # fmt: skip
 
 
 # --- Sizing a mix (#228): the cheapest count of each machine for a target rate ---------------
@@ -1280,13 +1342,8 @@ def _mix_key(o: MixOption) -> tuple[float, int]:
     return o.cost, sum(n * o.pools[k].devices for k, n in o.instances.items())
 
 
-def size_mix(
-    hs: HeteroSizer, rates: Sequence[float], *, prefill_cost: float, decode_cost: float
-) -> list[dict[str, Any]]:
-    """For each target rate: the cheapest paired mix (copies of the prefill machine running
-    prefill instances, copies of the decode machine running decode instances, the KV over the
-    link), and the cheapest way with only one machine type, each copy running that machine's
-    best layout. Costs are per machine copy (``sizing.machine_cost``)."""
+def _mix_inputs(hs: HeteroSizer) -> tuple[list[tuple[Pool, Pool]], list[Layout], list[Layout]]:
+    """Every (prefill pool, decode pool) pairing, and each machine's layouts on its own."""
     p, d = hs.prefill, hs.decode
     pools = []
     for dd in d.sizes():
@@ -1298,37 +1355,66 @@ def size_mix(
             if pre is not None:
                 pools.append((pre, dec))
     alone_p, alone_d = hs.prefill_alone.layouts(), d.layouts()
+    return pools, [*alone_p[0], *alone_p[1]], [*alone_d[0], *alone_d[1]]
+
+
+def _mix_options(hs: HeteroSizer, inputs: tuple[list[tuple[Pool, Pool]], list[Layout],
+                 list[Layout]], rate: float, prefill_cost: float,
+                 decode_cost: float) -> dict[str, MixOption | None]:  # fmt: skip
+    """The cheapest paired mix and the cheapest of each machine alone, at ``rate``."""
+    if rate <= 0:
+        raise ValueError("target rates must be > 0")
+    p, d = hs.prefill, hs.decode
+    pools, alone_p, alone_d = inputs
+    best: MixOption | None = None
+    for pre, dec in pools:
+        n_p = math.ceil(rate / pre.rate * (1 - 1e-12))
+        n_d = math.ceil(rate / dec.rate * (1 - 1e-12))
+        k_p, k_d = _copies(n_p, pre.devices, p.n), _copies(n_d, dec.devices, d.n)
+        opt = MixOption("paired", k_p * prefill_cost + k_d * decode_cost,
+                        {"prefill": k_p, "decode": k_d}, {"prefill": n_p, "decode": n_d},
+                        {"prefill": pre, "decode": dec},
+                        min(n_p * pre.rate, n_d * dec.rate))  # fmt: skip
+        if best is None or _mix_key(opt) < _mix_key(best):
+            best = opt
+    return {
+        "paired": best,
+        "prefill_machine_only": _replicated("prefill_machine_only", alone_p, rate, prefill_cost),
+        "decode_machine_only": _replicated("decode_machine_only", alone_d, rate, decode_cost),
+    }
+
+
+def _cheapest(options: dict[str, MixOption | None]) -> str | None:
+    priced = {k: v.cost for k, v in options.items() if v is not None}
+    return min(priced, key=lambda k: priced[k]) if priced else None
+
+
+def size_mix(
+    hs: HeteroSizer, rates: Sequence[float], *, prefill_cost: float, decode_cost: float
+) -> list[dict[str, Any]]:
+    """For each target rate: the cheapest paired mix (copies of the prefill machine running
+    prefill instances, copies of the decode machine running decode instances, the KV over the
+    link), and the cheapest way with only one machine type, each copy running that machine's
+    best layout. Costs are per machine copy (``sizing.machine_cost``)."""
+    inputs = _mix_inputs(hs)
     rows = []
     for rate in rates:
-        if rate <= 0:
-            raise ValueError("target rates must be > 0")
-        best: MixOption | None = None
-        for pre, dec in pools:
-            n_p = math.ceil(rate / pre.rate * (1 - 1e-12))
-            n_d = math.ceil(rate / dec.rate * (1 - 1e-12))
-            k_p, k_d = _copies(n_p, pre.devices, p.n), _copies(n_d, dec.devices, d.n)
-            opt = MixOption("paired", k_p * prefill_cost + k_d * decode_cost,
-                            {"prefill": k_p, "decode": k_d}, {"prefill": n_p, "decode": n_d},
-                            {"prefill": pre, "decode": dec},
-                            min(n_p * pre.rate, n_d * dec.rate))  # fmt: skip
-            if best is None or _mix_key(opt) < _mix_key(best):
-                best = opt
-        options = {
-            "paired": best,
-            "prefill_machine_only": _replicated(
-                "prefill_machine_only", [*alone_p[0], *alone_p[1]], rate, prefill_cost
-            ),
-            "decode_machine_only": _replicated(
-                "decode_machine_only", [*alone_d[0], *alone_d[1]], rate, decode_cost
-            ),
-        }
-        priced = {k: v.cost for k, v in options.items() if v is not None}
+        options = _mix_options(hs, inputs, rate, prefill_cost, decode_cost)
         rows.append({
             "requests_per_s": rate,
             **{k: None if v is None else asdict(v) for k, v in options.items()},
-            "cheapest": min(priced, key=lambda k: priced[k]) if priced else None,
+            "cheapest": _cheapest(options),
         })  # fmt: skip
     return rows
+
+
+def cheapest_mix(
+    hs: HeteroSizer, rate: float, *, prefill_cost: float, decode_cost: float
+) -> MixOption | None:
+    """The cheapest option ``size_mix`` finds at ``rate``."""
+    options = _mix_options(hs, _mix_inputs(hs), rate, prefill_cost, decode_cost)
+    best = _cheapest(options)
+    return None if best is None else options[best]
 
 
 def mix_report(mix: dict[str, Any]) -> str:

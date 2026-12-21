@@ -1229,7 +1229,7 @@ def _add_export_parser(sub: Any) -> None:
         help="write an orchestrator's files for a prefill/decode deployment record "
         "(NVIDIA Dynamo, llm-d)",
     )
-    p.add_argument("deployment", help="deployment-v1 record from 'lamport pd --deployment'")
+    p.add_argument("deployment", help="deployment-v2 (or v1) record from 'lamport pd --deployment'")
     p.add_argument("--to", required=True, choices=["dynamo", "llm-d"], help="orchestrator")
     p.add_argument(
         "--model",
@@ -1398,7 +1398,7 @@ def _pd_mean(args: argparse.Namespace, sizer: disagg.Sizer) -> dict[str, Any]:
 def _write_record(path: str | None, record: dict[str, Any] | None) -> None:
     if path is not None and record is not None:
         _write_json(path, record)
-        print(f"wrote {path} (deployment-v1)")
+        print(f"wrote {path} (deployment-v2)")
 
 
 def _pd_record(sizer: disagg.Sizer, result: dict[str, Any]) -> dict[str, Any]:
@@ -1422,9 +1422,17 @@ def _pd_mix(args: argparse.Namespace, hs: disagg.HeteroSizer) -> dict[str, Any]:
     cost_d = sizing.machine_cost(hs.decode.m, books[1])
     rates = [float(x) for x in args.target_rps.split(",")]
     rows = disagg.size_mix(hs, rates, prefill_cost=cost_p, decode_cost=cost_d)
-    return {"currency": books[0].currency, "machine_cost": {"prefill": cost_p, "decode": cost_d},
-            "prices_sha256": {"prefill": books[0].sha256, "decode": books[1].sha256},
-            "rows": rows}  # fmt: skip
+    out = {"currency": books[0].currency, "machine_cost": {"prefill": cost_p, "decode": cost_d},
+           "prices_sha256": {"prefill": books[0].sha256, "decode": books[1].sha256},
+           "rows": rows}  # fmt: skip
+    if args.deployment:
+        if len(rates) != 1:
+            raise ValueError("--deployment records one layout: give one --target-rps rate")
+        opt = disagg.cheapest_mix(hs, rates[0], prefill_cost=cost_p, decode_cost=cost_d)
+        if opt is None:
+            raise ValueError("no deployment record: no mix meets the targets at that rate")
+        out["record"] = disagg.mix_deployment(hs, opt)
+    return out
 
 
 def _decode_formats(args: argparse.Namespace, formats: dict[str, Any]) -> dict[str, Any] | None:
@@ -1444,6 +1452,9 @@ def _hetero_refusal(args: argparse.Namespace) -> str | None:
     elif args.tail and (args.simulate or args.deployment or args.target_rps):
         why = ("--tail simulates and certifies P99s; drop --simulate, --deployment and "
                "--target-rps with it")  # fmt: skip
+    elif (args.engine or args.decode_engine) and args.target_rps:
+        why = ("--target-rps --deployment writes a plan-only record (launches for machine "
+               "copies aren't written yet); drop --engine and --decode-engine")  # fmt: skip
     elif (args.engine or args.decode_engine) and not args.deployment:
         why = ("with --decode-machine, launch settings go into the deployment record: add "
                "--deployment FILE (--engine for the prefill machine, --decode-engine for the "
@@ -1494,6 +1505,13 @@ def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
     if args.output:
         _write_json(args.output, result)
         print(f"wrote {args.output}")
+    if args.deployment and "mix" in result:
+        rec = result["mix"].pop("record")
+        _write_json(args.deployment, rec)
+        pools = ", ".join(f"{p['count']} x {p['id']}" for p in rec["pools"])
+        print(f"wrote {args.deployment} (deployment-v2: the cheapest layout at "
+              f"{args.target_rps} req/s, {pools}; plan only)")  # fmt: skip
+        return 0
     if args.deployment:
         if result["verdict"] != "pair the machines" or hs.best_paired is None:
             print(f"lamport pd: no deployment record written: the verdict is "
@@ -1503,7 +1521,7 @@ def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
         rec = disagg.paired_deployment(hs, hs.best_paired, args.engine or (),
                                        args.decode_engine or ())  # fmt: skip
         _write_json(args.deployment, rec)
-        print(f"wrote {args.deployment} (deployment-v1)")
+        print(f"wrote {args.deployment} (deployment-v2)")
         for role in rec["roles"]:
             if not role.get("launch"):
                 print(f"  {role['name']}: plan only (no engine given for its machine; add "
@@ -1741,7 +1759,7 @@ def _add_pd_parser(sub: Any) -> None:
     p.add_argument(
         "--deployment",
         metavar="FILE",
-        help="write the recommended layout as a deployment-v1 record (each role's machine, "
+        help="write the recommended layout as a deployment-v2 record (each role's machine, "
         "plan and instances, and the link between them)",
     )
     p.add_argument(

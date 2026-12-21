@@ -98,3 +98,26 @@ def test_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     single = base[:-4]
     assert main([*single, "--target-rps", "5"]) == 2
     assert "needs --decode-machine" in capsys.readouterr().err
+
+
+def test_cli_records_the_cheapest_mix(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """``--target-rps R --deployment FILE`` writes the cheapest layout at ``R`` as a
+    ``deployment-v2`` record, with the machines it buys as pools (#281)."""
+    import json  # noqa: PLC0415
+
+    base = ["pd", "--model", str(LLAMA8), "--machine", str(H100X8), "--workload", str(WORKLOAD),
+            "--ttft-target-ms", "300", "--tpot-target-ms", "20",
+            "--decode-machine", str(SN40L8), "--link-bytes-per-s", "50GB/s"]  # fmt: skip
+    prices = ["--prices", _prices(tmp_path, "a", 300), "--decode-prices", _prices(tmp_path, "b", 1)]
+    out = tmp_path / "mix.json"
+    assert main([*base, "--target-rps", "300", *prices, "--deployment", str(out)]) == 0
+    assert "deployment-v2" in capsys.readouterr().out
+    rec = json.loads(out.read_text())
+    assert rec["schema"] == "deployment-v2"
+    assert rec["prediction"]["requests_per_s"] >= 300 * (1 - 1e-9)
+    assert sum(p["count"] for p in rec["pools"]) > 2  # several machines of a type
+    assert main([*base, "--target-rps", "5,40", *prices, "--deployment", str(out)]) == 2
+    assert "one --target-rps rate" in capsys.readouterr().err
+    assert main([*base, "--target-rps", "5", *prices, "--deployment", str(out),
+                 "--engine", "vllm"]) == 2  # fmt: skip
+    assert "plan-only" in capsys.readouterr().err

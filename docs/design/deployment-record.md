@@ -1,6 +1,13 @@
 # Deployment record
 
-`deployment-v1` describes a whole deployment in one file: every role, the machine each runs on, the plan its instances run, and the links between machines ([decision 0015](../decisions/0015-heterogeneous-deployments.md), #227). `lamport pd` writes it with `--deployment FILE`. The schema is [`schemas/deployment-v1.json`](../../schemas/deployment-v1.json), generated from `crates/lamport-core/src/deployment.rs`.
+`deployment-v2` describes a whole deployment in one file:
+- every role, and the pool of machines it runs on;
+- the plan its instances run;
+- the links between machines.
+
+It comes from decisions [0015](../decisions/0015-heterogeneous-deployments.md) and [0018](../decisions/0018-heterogeneous-graph.md) (#227, #281). `lamport pd` writes it with `--deployment FILE`. The schema is [`schemas/deployment-v2.json`](../../schemas/deployment-v2.json), generated from `crates/lamport-core/src/deployment.rs`.
+
+**v1 records.** Lamport still reads `deployment-v1` records (frozen schema: [`schemas/deployment-v1.json`](../../schemas/deployment-v1.json)). It converts each to v2, with one pool of one machine per machine file, named after the file.
 
 ```sh
 lamport pd --model models/llama-3.1-70b --machine machines/h100x8-nvlink.yaml \
@@ -14,13 +21,18 @@ lamport pd --model models/llama-3.1-70b --machine machines/h100x8-nvlink.yaml \
 | Field | Meaning |
 |---|---|
 | `kind` | `colocated` (one role), `disaggregated` (prefill and decode on one machine) or `paired` (on two machines) |
-| `roles[]` | One pool of identical instances each: `name` (`colocated`, `prefill`, `decode`), `machine_path`, `instances`, `devices_per_instance`, `first_device`, `requests_per_s_per_instance`, `batch` (decode and colocated), `plan` (the `plan-v1` IR every instance runs), `launch` (per engine, the `engine-launch-v1` settings that run it; absent for a plan-only role) and `prefill_tokens_per_s` (prefill roles: one chunk over its predicted time) |
+| `pools[]` | Machines of one machine file: `id`, `machine_path`, `machine_sha256`, `count` (how many machines), and optionally `prices` |
+| `roles[]` | One set of identical instances each: `name` (`colocated`, `prefill`, `decode`), `machine_path`, `pool` (the pool's id), `machine` (the first machine of the pool it uses, from 0), `per_machine` (instances on each machine; by default as many as fit), `instances`, `devices_per_instance`, `first_device` (on each of its machines), `requests_per_s_per_instance`, `batch` (decode and colocated), `plan` (the `plan-v1` IR every instance runs), `launch` (per engine, the `engine-launch-v1` settings that run it; absent for a plan-only role) and `prefill_tokens_per_s` (prefill roles: one chunk over its predicted time) |
 | `links[]` | `from` and `to` roles, what they carry (`kv`), `bytes_per_s` per device, `latency_s`, `source`: `given` (between machines, from `--link-bytes-per-s`) or `machine_topology` (the slowest level spanning one machine), `kv_conversion` (`from`, `to`) when the roles keep KV in different formats, and the hand-off: `overhead_s` (connector cost per request), `relayout` and `layerwise` |
 | `targets` | Mean TTFT and TPOT targets the deployment was sized for |
 | `prediction` | `requests_per_s` within the targets, and the `binding_role` whose capacity sets it |
 | `workload`, `workload_sha256`, `lamport_version` | Provenance |
 
-A role's machine name and SHA-256, calibration, formats, split and placement are in its plan's `provenance` and fields, unchanged from `plan-v1`. A deployment record adds only what a single plan can't say: how many instances, where they sit, and what crosses between roles.
+A role's machine name and SHA-256, calibration, formats, split and placement are in its plan's `provenance` and fields, unchanged from `plan-v1`. A deployment record adds only what a single plan can't say: how many machines, how many instances, where they sit, and what crosses between roles.
+
+**Where instances sit.** A role's instances fill machines in order. Starting at machine `machine` of its pool, each machine holds `per_machine` instances from `first_device` on, then the next machine takes over. For example, with 8-device machines and 2-device instances, 7 instances from device 0 fill machine 0 (4 instances) and then machine 1 (3 instances). A layout repeated on every machine, such as prefill and decode within each copy, sets `per_machine` on both roles and starts decode after prefill's devices.
+
+**Several machines of a type.** `lamport pd --decode-machine ... --target-rps R --prices A --decode-prices B --deployment FILE` writes the cheapest layout at rate `R`. That is either the paired mix or one machine type alone. Its pools hold the machine copies it buys. The record is plan-only: launches for machine copies aren't written yet, so `--engine` is refused.
 
 ## What is checked
 
@@ -30,7 +42,9 @@ Before it is written, the record is validated in Rust (`Deployment::validate`, `
 - a paired deployment on one machine, or a disaggregated one on two;
 - roles that plan different models (config SHA-256);
 - instances whose devices don't match their plan's split;
-- roles that overlap on a machine or exceed its devices;
+- no pools, two pools with one id, or a pool with no machines;
+- a role that names a missing pool, a pool of another machine file, or a machine its pool doesn't have;
+- instances that don't fit a machine, a role that needs more machines than its pool has, or roles that overlap on any machine of a pool;
 - a link to a missing role, or one with a non-positive bandwidth or a negative latency;
 - prefill and decode roles without a KV link between them;
 - a KV conversion that doesn't match the two roles' KV formats, or roles whose KV formats differ with no conversion on the link;

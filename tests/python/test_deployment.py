@@ -1,6 +1,6 @@
-"""``deployment-v1`` (decision 0015, #227): every role of a deployment, the machine it runs on,
-and the links between machines. Records come from ``lamport pd`` and are validated in Rust
-(``Deployment::validate``, ``check_devices``) before they are written."""
+"""``deployment-v2`` (decisions 0015 and 0018; #227, #281): every role of a deployment, the pool
+of machines it runs on, and the links between machines. Records come from ``lamport pd`` and are
+validated in Rust (``Deployment::validate``, ``check_devices``) before they are written."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ H100X8 = ROOT / "machines" / "h100x8-nvlink.yaml"
 SN40L8 = ROOT / "machines" / "sn40l-8.yaml"
 LLAMA8 = ROOT / "models" / "llama-3.1-8b"
 WORKLOAD = ROOT / "workloads" / "azure-code-2023.yaml"
-SCHEMA = json.loads((ROOT / "schemas" / "deployment-v1.json").read_text(encoding="utf-8"))
+SCHEMA = json.loads((ROOT / "schemas" / "deployment-v2.json").read_text(encoding="utf-8"))
 
 
 def _counts(*machines: Path) -> dict[str, int]:
@@ -117,7 +117,7 @@ def test_inconsistent_records_are_refused(
     _bad(r, H100X8, match="overlap")
     r = copy.deepcopy(dis)
     r["roles"][1]["instances"] += 8
-    _bad(r, H100X8, match="its machine has 8")
+    _bad(r, H100X8, match="more than the 1 machines")
     r = copy.deepcopy(dis)
     r["roles"][1]["plan"]["provenance"]["config_sha256"] = "0" * 64
     _bad(r, H100X8, match="different models")
@@ -147,7 +147,7 @@ def test_cli_writes_the_recommended_layout(
             "--ttft-target-ms", "300", "--tpot-target-ms", "8"]  # fmt: skip
     out = tmp_path / "dep.json"
     assert main([*base, "--deployment", str(out)]) == 0
-    assert "(deployment-v1)" in capsys.readouterr().out
+    assert "(deployment-v2)" in capsys.readouterr().out
     rec = json.loads(out.read_text(encoding="utf-8"))
     jsonschema.validate(rec, SCHEMA)
     assert rec["kind"] == "disaggregated"  # this target's verdict
@@ -159,3 +159,68 @@ def test_cli_writes_the_recommended_layout(
                  "50GB/s", "--deployment", str(sep)]) == 0  # fmt: skip
     assert not sep.exists()
     assert "no deployment record written" in capsys.readouterr().err
+
+
+def _v1(rec: dict[str, Any]) -> dict[str, Any]:
+    """The same record as ``deployment-v1`` wrote it: no pools."""
+    old = copy.deepcopy(rec)
+    old["schema"] = "deployment-v1"
+    old.pop("pools")
+    for r in old["roles"]:
+        for key in ("pool", "machine", "per_machine"):
+            r.pop(key, None)
+    return old
+
+
+def test_v1_records_are_read_as_one_machine_per_pool(paired: dict[str, Any]) -> None:
+    got = _validate(_v1(paired), H100X8, SN40L8)
+    assert got["schema"] == "deployment-v2"
+    assert [(p["id"], p["count"]) for p in got["pools"]] == [("h100x8-nvlink", 1), ("sn40l-8", 1)]
+    assert [r["pool"] for r in got["roles"]] == ["h100x8-nvlink", "sn40l-8"]
+    assert got["roles"] == [{**r, "machine": 0} for r in paired["roles"]]
+
+
+def test_a_role_fills_its_pool_machine_by_machine(single: dict[str, dict[str, Any]]) -> None:
+    """Instances fill each machine of the pool in order; a pool too small, a machine the pool
+    hasn't got, or two roles meeting on a later machine are refused."""
+    rec = copy.deepcopy(single["colocated"])
+    role = rec["roles"][0]
+    fit = 8 // role["devices_per_instance"]
+    role["instances"] = 3 * fit
+    _bad(rec, H100X8, match="more than the 1 machines")
+    rec["pools"][0]["count"] = 3
+    assert _validate(rec, H100X8)["pools"][0]["count"] == 3
+    role["machine"] = 1
+    _bad(rec, H100X8, match="more than the 3 machines")
+    role["machine"] = 3
+    _bad(rec, H100X8, match="starts on machine 3")
+    role["machine"] = 0
+    role["per_machine"] = fit + 1
+    _bad(rec, H100X8, match="don't fit a machine")
+
+    dis = copy.deepcopy(single["disaggregated"])
+    pre, dec = dis["roles"]
+    dis["pools"][0]["count"] = 2
+    pre["per_machine"], dec["per_machine"] = pre["instances"], dec["instances"]
+    pre["instances"] *= 2
+    dec["instances"] *= 2
+    assert _validate(dis, H100X8)["kind"] == "disaggregated"
+    dec["first_device"] = 0
+    _bad(dis, H100X8, match="overlap on machine 0")
+    dec["first_device"], dec["machine"] = pre["per_machine"] * pre["devices_per_instance"], 1
+    _bad(dis, H100X8, match="more than the 2 machines")
+
+
+def test_pools_must_match_their_roles(paired: dict[str, Any]) -> None:
+    r = copy.deepcopy(paired)
+    r["roles"][1]["pool"] = r["roles"][0]["pool"]
+    _bad(r, H100X8, SN40L8, match="another machine file")
+    r = copy.deepcopy(paired)
+    r["roles"][0]["pool"] = "nowhere"
+    _bad(r, H100X8, SN40L8, match="missing pool")
+    r = copy.deepcopy(paired)
+    r["pools"][1]["id"] = r["pools"][0]["id"]
+    _bad(r, H100X8, SN40L8, match="same id")
+    r = copy.deepcopy(paired)
+    r["pools"][0]["count"] = 0
+    _bad(r, H100X8, SN40L8, match="no machines")

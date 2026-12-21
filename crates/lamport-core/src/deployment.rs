@@ -1,13 +1,20 @@
-//! Deployment record (`deployment-v1`, decision 0015): every role of a deployment, the machine
-//! it runs on, and the links between machines.
+//! Deployment record (`deployment-v2`, decisions 0015 and 0018): every role of a deployment, the
+//! pool of machines it runs on, and the links between machines.
 //!
-//! A deployment is one or more roles. Each role is a pool of identical instances running one
-//! plan (`plan-v1`, unchanged, so a role's machine, calibration, split and placement are in its
-//! plan's provenance). Roles on different machines exchange data over a link, which is an
-//! input rather than read from either machine file, because it depends on the cabling.
+//! A *pool* is a number of identical machines (one machine file). A deployment is one or more
+//! roles. Each role is a set of identical instances running one plan (`plan-v1`, unchanged, so a
+//! role's machine, calibration, split and placement are in its plan's provenance), on machines
+//! of one pool. Roles on different machines exchange data over a link, which is an input rather
+//! than read from either machine file, because it depends on the cabling.
+//!
+//! A role's instances fill machines in order: from machine `machine` of its pool, each machine
+//! holds `per_machine` instances (by default as many as fit from `first_device` on), starting at
+//! `first_device`, then the next machine. `deployment-v1` records (no pools) are read as one pool
+//! of one machine per machine file ([`Deployment::parse`]).
 //!
 //! [`Deployment::validate`] checks that the record is consistent: one model across roles,
-//! distinct role names, known links, and no machine whose devices the roles oversubscribe.
+//! distinct role names, known pools and links; [`Deployment::check_devices`] that no machine's
+//! devices are oversubscribed.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,9 +28,28 @@ use crate::plan::PlanIr;
 /// Schema tag of the deployment record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum DeploymentSchema {
-    /// Version 1.
+    /// Version 1: no pools; read and converted to version 2.
     #[serde(rename = "deployment-v1")]
     DeploymentV1,
+    /// Version 2: roles run on pools of machines (decision 0018).
+    #[serde(rename = "deployment-v2")]
+    DeploymentV2,
+}
+
+/// A number of identical machines: one machine file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Pool {
+    /// Identifier the roles refer to.
+    pub id: String,
+    /// Machine file path as given.
+    pub machine_path: String,
+    /// SHA-256 of the machine file (the roles' plans carry the same).
+    pub machine_sha256: String,
+    /// Number of machines.
+    pub count: u32,
+    /// Price file of one machine, if the deployment was sized by cost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prices: Option<String>,
 }
 
 /// How the roles divide the work.
@@ -63,7 +89,18 @@ pub struct Role {
     pub instances: u32,
     /// Devices per instance (`tp · dp · pp` of the plan).
     pub devices_per_instance: u32,
-    /// First device of the role on its machine; roles sharing a machine don't overlap.
+    /// Pool the role runs on (`deployment-v2`; set from the machine file for v1 records).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<String>,
+    /// First machine of the pool the role uses (0-based).
+    #[serde(default)]
+    pub machine: u32,
+    /// Instances on each machine, filled in order from `machine`; by default as many as fit
+    /// from `first_device` on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_machine: Option<u32>,
+    /// First device of the role on each of its machines; roles sharing a machine don't
+    /// overlap.
     pub first_device: u32,
     /// Requests per second one instance sustains within the targets.
     pub requests_per_s_per_instance: f64,
@@ -162,7 +199,7 @@ pub struct DeploymentPrediction {
 /// A deployment: its roles, the links between them, and what it sustains.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Deployment {
-    /// Always `deployment-v1`.
+    /// `deployment-v2` (a `deployment-v1` record is converted when parsed).
     pub schema: DeploymentSchema,
     /// Lamport version that wrote it.
     pub lamport_version: String,
@@ -174,6 +211,9 @@ pub struct Deployment {
     pub workload_sha256: String,
     /// Targets.
     pub targets: Targets,
+    /// The machines, in pools (`deployment-v2`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pools: Vec<Pool>,
     /// The roles.
     pub roles: Vec<Role>,
     /// Links between roles.
@@ -181,6 +221,9 @@ pub struct Deployment {
     /// What the deployment sustains.
     pub prediction: DeploymentPrediction,
 }
+
+/// Devices a role uses on one machine: first device, end (exclusive), role.
+type Span = (u32, u32, RoleName);
 
 /// Why a deployment record is inconsistent.
 #[derive(Debug, thiserror::Error)]
@@ -247,10 +290,51 @@ impl Deployment {
     /// If the JSON doesn't match the schema, or the record is inconsistent
     /// ([`Deployment::validate`]).
     pub fn parse(text: &str) -> Result<Self, DeploymentError> {
-        let d: Self =
+        let mut d: Self =
             serde_json::from_str(text).map_err(|e| DeploymentError::Parse(e.to_string()))?;
+        d.upgrade();
         d.validate()?;
         Ok(d)
+    }
+
+    /// Convert a `deployment-v1` record to `deployment-v2`: one pool of one machine per machine
+    /// file, named after the file (a suffix tells apart two files of one name). A v2 record is
+    /// left as it is.
+    pub fn upgrade(&mut self) {
+        if self.schema == DeploymentSchema::DeploymentV2 {
+            return;
+        }
+        let mut pools: Vec<Pool> = Vec::new();
+        for r in &mut self.roles {
+            let sha = &r.plan.provenance.machine_sha256;
+            let id = if let Some(p) = pools.iter().find(|p| &p.machine_sha256 == sha) {
+                p.id.clone()
+            } else {
+                let stem = std::path::Path::new(&r.machine_path)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("machine")
+                    .to_owned();
+                let mut id = stem.clone();
+                let mut n = 2;
+                while pools.iter().any(|p| p.id == id) {
+                    id = format!("{stem}-{n}");
+                    n += 1;
+                }
+                pools.push(Pool {
+                    id: id.clone(),
+                    machine_path: r.machine_path.clone(),
+                    machine_sha256: sha.clone(),
+                    count: 1,
+                    prices: None,
+                });
+                id
+            };
+            r.pool = Some(id);
+            r.machine = 0;
+        }
+        self.pools = pools;
+        self.schema = DeploymentSchema::DeploymentV2;
     }
 
     /// Check the record is consistent.
@@ -307,6 +391,7 @@ impl Deployment {
             }
             _ => {}
         }
+        self.validate_pools()?;
         for r in &self.roles {
             let s = &r.plan.split;
             let per = s.tp * s.dp * s.pp;
@@ -340,6 +425,49 @@ impl Deployment {
         let rps = self.prediction.requests_per_s;
         if !(rps.is_finite() && rps >= 0.0) {
             return bad("requests_per_s must be finite and >= 0".into());
+        }
+        Ok(())
+    }
+
+    /// Pools have distinct ids and at least one machine; every role names a pool whose machine
+    /// file is its plan's, and starts on a machine the pool has.
+    fn validate_pools(&self) -> Result<(), DeploymentError> {
+        let bad = |m: String| Err(DeploymentError::Invalid(m));
+        if self.schema != DeploymentSchema::DeploymentV2 {
+            return bad("a deployment-v1 record must be converted before it is checked".into());
+        }
+        if self.pools.is_empty() {
+            return bad("no pools".into());
+        }
+        let ids: BTreeSet<&str> = self.pools.iter().map(|p| p.id.as_str()).collect();
+        if ids.len() != self.pools.len() {
+            return bad("two pools with the same id".into());
+        }
+        if let Some(p) = self.pools.iter().find(|p| p.count == 0) {
+            return bad(format!("pool {:?} has no machines", p.id));
+        }
+        for r in &self.roles {
+            let Some(id) = &r.pool else {
+                return bad(format!("role {:?} names no pool", r.name));
+            };
+            let Some(p) = self.pools.iter().find(|p| &p.id == id) else {
+                return bad(format!("role {:?} names a missing pool {id:?}", r.name));
+            };
+            if p.machine_sha256 != r.plan.provenance.machine_sha256 {
+                return bad(format!(
+                    "role {:?} runs on pool {id:?}, but its plan is for another machine file",
+                    r.name
+                ));
+            }
+            if r.machine >= p.count {
+                return bad(format!(
+                    "role {:?} starts on machine {} of pool {id:?}, which has {}",
+                    r.name, r.machine, p.count
+                ));
+            }
+            if r.per_machine == Some(0) {
+                return bad(format!("role {:?}: per_machine must be > 0", r.name));
+            }
         }
         Ok(())
     }
@@ -401,44 +529,70 @@ impl Deployment {
         Ok(())
     }
 
-    /// Check that roles sharing a machine fit it without overlapping. `device_counts` maps a
-    /// machine file's SHA-256 to its `device_count`.
+    /// Check that every role's instances fit its pool's machines, and that roles sharing a
+    /// machine don't overlap. `device_counts` maps a machine file's SHA-256 to its
+    /// `device_count`.
     ///
     /// # Errors
-    /// If a machine is missing from `device_counts`, or its roles overlap or exceed it.
+    /// If a pool's machine is missing from `device_counts`, an instance doesn't fit a machine,
+    /// a role needs more machines than its pool has, or two roles overlap on one machine.
     pub fn check_devices(
         &self,
         device_counts: &BTreeMap<String, u32>,
     ) -> Result<(), DeploymentError> {
-        let mut by_machine: BTreeMap<&str, Vec<(u32, u32, RoleName)>> = BTreeMap::new();
+        let bad = |m: String| Err(DeploymentError::Invalid(m));
+        let mut by_machine: BTreeMap<(&str, u32), Vec<Span>> = BTreeMap::new();
         for r in &self.roles {
-            let span = r.instances * r.devices_per_instance;
-            by_machine
-                .entry(r.plan.provenance.machine_sha256.as_str())
-                .or_default()
-                .push((r.first_device, r.first_device + span, r.name));
-        }
-        for (sha, mut spans) in by_machine {
-            let Some(&n) = device_counts.get(sha) else {
-                return Err(DeploymentError::Invalid(format!(
-                    "no device count for machine {sha}"
-                )));
+            let Some(pool) = r
+                .pool
+                .as_deref()
+                .and_then(|id| self.pools.iter().find(|p| p.id == id))
+            else {
+                return bad(format!("role {:?} names no known pool", r.name));
             };
+            let Some(&n) = device_counts.get(&pool.machine_sha256) else {
+                return bad(format!(
+                    "no device count for machine {}",
+                    pool.machine_sha256
+                ));
+            };
+            let fit = n.saturating_sub(r.first_device) / r.devices_per_instance.max(1);
+            let per = r.per_machine.unwrap_or(fit);
+            if per == 0 || per > fit {
+                return bad(format!(
+                    "role {:?}: {per} instances of {} devices from device {} don't fit a machine \
+                     of {n}",
+                    r.name, r.devices_per_instance, r.first_device
+                ));
+            }
+            let mut left = r.instances;
+            let mut m = r.machine;
+            while left > 0 {
+                if m >= pool.count {
+                    return bad(format!(
+                        "role {:?} needs more than the {} machines of pool {:?}",
+                        r.name, pool.count, pool.id
+                    ));
+                }
+                let k = left.min(per);
+                by_machine.entry((pool.id.as_str(), m)).or_default().push((
+                    r.first_device,
+                    r.first_device + k * r.devices_per_instance,
+                    r.name,
+                ));
+                left -= k;
+                m += 1;
+            }
+        }
+        for ((pool, m), mut spans) in by_machine {
             spans.sort_unstable();
             for w in spans.windows(2) {
                 if w[1].0 < w[0].1 {
-                    return Err(DeploymentError::Invalid(format!(
-                        "roles {:?} and {:?} overlap on one machine",
+                    return bad(format!(
+                        "roles {:?} and {:?} overlap on machine {m} of pool {pool:?}",
                         w[0].2, w[1].2
-                    )));
+                    ));
                 }
-            }
-            if let Some(&(_, end, name)) = spans.last()
-                && end > n
-            {
-                return Err(DeploymentError::Invalid(format!(
-                    "role {name:?} ends at device {end}, but its machine has {n}"
-                )));
             }
         }
         Ok(())

@@ -35,6 +35,7 @@ import json
 import math
 import os
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -314,10 +315,13 @@ class GraphSizer:
     decode on different machines need a link from the pool to itself."""
 
     def __init__(self, path: str | Path, model: str | Path, workload: str | Path, *,
-                 formats: dict[str, Any] | None = None, **kwargs: Any) -> None:  # fmt: skip
-        """``formats``: the command's; a pool's ``formats`` override them. ``kwargs`` are
-        ``Sizer``'s (targets, chunk, budget, max_model_len, speculative)."""
+                 formats: dict[str, Any] | None = None, workers: int | None = None,
+                 **kwargs: Any) -> None:  # fmt: skip
+        """``formats``: the command's; a pool's ``formats`` override them. ``workers``: plan
+        searches run at once while sizing (default: the CPU count; 1 runs them in turn).
+        ``kwargs`` are ``Sizer``'s (targets, chunk, budget, max_model_len, speculative)."""
         self.path = Path(path)
+        self.workers = workers or os.cpu_count() or 1
         self.pools, self.links = load(path)
         base = formats or {"weight_format": "bf16", "kv_format": "bf16"}
         self.sizers = {
@@ -346,6 +350,7 @@ class GraphSizer:
         prefill per link and decode configuration."""
         if self._options is not None:
             return self._options
+        self._search()
         out = [o for p in self.pools for o in self._own(p)]
         decode = [k for k, o in enumerate(out) if o.kind == "decode"]
         for (a, b), hs in self.pairs.items():
@@ -356,6 +361,27 @@ class GraphSizer:
                                           hs.kv_bytes_per_request()))  # fmt: skip
         self._options = out
         return out
+
+    def _search(self) -> None:
+        """Run every plan search the configurations need, ``workers`` at a time, into each
+        pool's ``Sizer`` caches. The searches are independent and release the GIL; the
+        configurations are then read from the caches in order, so the answer doesn't depend on
+        ``workers``."""
+        senders = {a for a, _ in self.pairs}
+        jobs: list[Any] = []
+        for p in self.pools:
+            s = self.sizers[p.id]
+            if {"decode", "colocated", "disaggregated"} & set(p.serves):
+                jobs += [(s.decode_plan, d, b) for d in s.sizes() for b in s.batches()]
+            if p.id in senders or "disaggregated" in p.serves:
+                jobs += [(s.prefill_plan, d) for d in s.sizes()]
+        if self.workers <= 1:
+            for f, *args in jobs:
+                f(*args)
+            return
+        with ThreadPoolExecutor(self.workers) as ex:
+            for fut in [ex.submit(f, *args) for f, *args in jobs]:
+                fut.result()
 
     def _own(self, p: PoolSpec) -> list[Option]:
         """A pool's configurations that need no link: decode, colocated, and its machine's best

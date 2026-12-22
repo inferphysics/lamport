@@ -546,6 +546,7 @@ impl PyCostModel {
     )]
     fn plan(
         &self,
+        py: Python<'_>,
         base_plan_json: &str,
         state_json: &str,
         devices: u32,
@@ -611,9 +612,13 @@ impl PyCostModel {
             ..SplitSpace::new(devices)
         };
         let cm = CostModel::new(&self.inv, &self.machine, self.calib.clone());
-        let r = cm
-            .search_with_ties(&base, &state, &space, mode_v, true, DEFAULT_TIE_BAND)
-            .map_err(|e| bad(&e))?;
+        // The search is pure Rust: release the GIL so callers can plan machines in parallel.
+        let r = py
+            .detach(|| {
+                cm.search_with_ties(&base, &state, &space, mode_v, true, DEFAULT_TIE_BAND)
+                    .map_err(|e| e.to_string())
+            })
+            .map_err(PyValueError::new_err)?;
         let ties: Vec<serde_json::Value> = r
             .ties
             .iter()

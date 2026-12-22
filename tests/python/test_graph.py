@@ -339,3 +339,18 @@ def test_shipped_example_loads() -> None:
     assert [p.id for p in pools] == ["h100", "a100", "sn40l"]
     assert all(p.machine.is_file() and p.serves == graph.KINDS for p in pools)
     assert len(links) == 3 and all(x.bytes_per_s == 400e9 for x in links)
+
+
+def test_parallel_sizing_gives_the_same_options(tmp_path: Path) -> None:
+    # One H100 pool handing off between its own machines: every plan search the sizing needs,
+    # run in turn and four at a time.
+    pools = [{"id": "h", "machine": str(H100X8), "count": 2}]
+    links = [{"between": ["h", "h"], "bytes_per_s": "400GB/s", "device_bytes_per_s": "50GB/s"}]
+    path = _graph_file(tmp_path, pools, links)
+    got = []
+    for workers in (1, 4):
+        gs = graph.GraphSizer(path, LLAMA8, CODE, ttft_target_s=0.3, tpot_target_s=0.02,
+                              workers=workers)  # fmt: skip
+        got.append(([(o.kind, o.devices, o.rate, o.to) for o in gs.options()], gs.solve()))
+    assert got[0] == got[1]
+    assert any(k == "prefill" for k, *_ in got[0][0])

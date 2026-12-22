@@ -22,22 +22,27 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 use crate::cost::CostError;
 use crate::cost::placement::{Milp, solve_canonical, solve_mip};
 
 /// Machines of one kind.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Pool {
     /// How many machines the deployment may use.
     pub machines: u32,
     /// Devices on one machine.
     pub devices_per_machine: u32,
     /// One machine's cost, if priced.
+    #[serde(default)]
     pub machine_cost: Option<f64>,
 }
 
 /// One way to run one instance of a unit on one pool.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     /// The unit it runs.
     pub unit: usize,
@@ -50,7 +55,8 @@ pub struct Config {
 }
 
 /// Units `from` and `to` exchange `bytes_per_request` for every request.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Edge {
     /// The sending unit.
     pub from: usize,
@@ -62,7 +68,8 @@ pub struct Edge {
 
 /// A directed link from one pool to another (or to itself), with its capacity. Several edges
 /// may share it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Link {
     /// The sending pool.
     pub from_pool: usize,
@@ -82,7 +89,8 @@ pub enum Goal {
 }
 
 /// Pools, units, their configurations, the edges between units and the links between pools.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Graph {
     /// Machine pools.
     pub pools: Vec<Pool>,
@@ -91,13 +99,15 @@ pub struct Graph {
     /// Every unit's configurations on every pool that may hold it.
     pub configs: Vec<Config>,
     /// Traffic between units.
+    #[serde(default)]
     pub edges: Vec<Edge>,
     /// Links between pools.
+    #[serde(default)]
     pub links: Vec<Link>,
 }
 
 /// Instances (and the machines they take) of one configuration.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Chosen {
     /// Index into [`Graph::configs`].
     pub config: usize,
@@ -108,7 +118,7 @@ pub struct Chosen {
 }
 
 /// Requests per second of an edge between two pools.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Flow {
     /// Index into [`Graph::edges`].
     pub edge: usize,
@@ -121,7 +131,7 @@ pub struct Flow {
 }
 
 /// The outer solve's answer.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Solution {
     /// The rate served.
     pub requests_per_s: f64,

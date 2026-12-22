@@ -873,11 +873,16 @@ class HeteroSizer:
             w += energy.machine_watts(pw, s.n, [] if lay is None else energy.role_loads(lay))
         return {"paired": paired, "separate": energy.figures(w, separate_rate, out, conf)}
 
-    def run(self) -> dict[str, Any]:
-        """The best paired layout, each machine's best layout on its own, and the verdict."""
+    def best_pair(self) -> Layout | None:
+        """The best paired layout over every (prefill size, decode size) pair: the most
+        requests/s, then the fewest devices in use, then the first pair in size order."""
         pairs = [x for p in self.prefill.sizes() for d in self.decode.sizes()
                  if (x := self.paired(p, d)) is not None]  # fmt: skip
-        best = max(pairs, key=lambda x: (x.requests_per_s, -x.devices_used), default=None)
+        return max(pairs, key=lambda x: (x.requests_per_s, -x.devices_used), default=None)
+
+    def run(self) -> dict[str, Any]:
+        """The best paired layout, each machine's best layout on its own, and the verdict."""
+        best = self.best_pair()
         self.best_paired = best
         alone = {"prefill_machine": self.prefill_alone.run(), "decode_machine": self.decode.run()}
         rates = {k: _best_rate(v) for k, v in alone.items()}

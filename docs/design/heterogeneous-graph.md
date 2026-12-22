@@ -1,6 +1,6 @@
 # Heterogeneous deployments as a graph (proposed)
 
-**Status: reviewed 2026-12-21; recorded in [decision 0018](../decisions/0018-heterogeneous-graph.md). Steps 1–5 are implemented; step 6's Rust solve is in `crates/lamport-core/src/graph.rs`.** Line references are to `main` at `0ec6a79`.
+**Status: reviewed 2026-12-21; recorded in [decision 0018](../decisions/0018-heterogeneous-graph.md). Steps 1–5 are implemented; step 6's Rust solve is in `crates/lamport-core/src/graph.rs`, with its binding in `python/lamport/graph.py`.** Line references are to `main` at `0ec6a79`.
 
 Lamport already plans deployments that mix machines. It can put prefill on one machine and decode on another (`pd --decode-machine`), and attention and the FFN on two machines (`afd --ffn-machine`). It can also keep several models resident on one machine (`pd --mix`). [Decision 0015](../decisions/0015-heterogeneous-deployments.md) set the rules for these:
 - roles name their machine;
@@ -122,7 +122,7 @@ If the speed test fails, the fallback is to enumerate the best few pools per uni
   - Near capacity (90%) it can find no answer, even though one exists. The output says so, and an exact solve over every pool remains available.
 - **Identical answers on every solver path:** checked on four paths (presolve on/off, two seeds) for every case above.
   - Getting there needed the hold on each earlier stage taken at its rounded integer value, not the solver's figure: a solution within the solver's tolerance of integral can report slightly less than any integral one reaches. Placement's canonical solve had the same latent issue and now uses the same rule; no placement result changes.
-- **The same best layout as `HeteroSizer`** is checked with the Python binding (next PR). `HeteroSizer` uses one (prefill size, decode size) pair, and its prefill rate depends on the decode size, so each pair enters as its own configuration.
+- **The same best layout as `HeteroSizer`** on all five shipped two-machine cases (H100 with SN40L; the same with a binding link, an FP8-to-BF16 KV conversion, and a re-blocking hand-off; H100 with A100): the same (prefill size, decode size) pair, rate, instances, devices and link-bound flag, through the Python binding (`lamport.graph`, `tests/python/test_graph.py`). `HeteroSizer` scores one pair at a time, and its prefill rate depends on the decode size, so each pair is its own two-pool graph. The solve takes whole machines; the instances in use are the ones its rate needs, as `HeteroSizer.paired` counts them.
 
 **Certification stays as it is.** The analytic model screens the candidates. The simulator and the P99 tail planner (`python/lamport/tail.py:396`) then certify the best ones, with links as queued resources once step 7 lands.
 

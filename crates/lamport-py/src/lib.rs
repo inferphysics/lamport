@@ -186,6 +186,34 @@ fn step(
     json(&r)
 }
 
+/// The outer solve over a deployment graph (decision 0018): pools, units, configurations,
+/// edges and links as JSON, as `lamport_core::graph::Graph` reads them. With
+/// `target_requests_per_s` the cheapest deployment serving that rate, otherwise the highest
+/// rate. Graphs with more than `exact_pools` pools (default `EXACT_POOLS`) solve only their
+/// most-used pools exactly. Returns the solution as JSON, or `None` if no deployment serves it.
+#[pyfunction]
+#[pyo3(signature = (graph_json, target_requests_per_s = None, exact_pools = None))]
+fn solve_graph(
+    py: Python<'_>,
+    graph_json: &str,
+    target_requests_per_s: Option<f64>,
+    exact_pools: Option<usize>,
+) -> PyResult<Option<String>> {
+    use lamport_core::graph::{EXACT_POOLS, Goal, Graph};
+    let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
+    let g: Graph = serde_json::from_str(graph_json).map_err(|e| bad(&e))?;
+    let goal = target_requests_per_s.map_or(Goal::MaxRate, Goal::MinCost);
+    let limit = exact_pools.unwrap_or(EXACT_POOLS);
+    if limit == 0 {
+        return Err(PyValueError::new_err("exact_pools must be >= 1"));
+    }
+    // Pure Rust: release the GIL so callers can solve graphs in parallel.
+    let out = py
+        .detach(|| g.solve_limited(goal, limit))
+        .map_err(|e| bad(&e))?;
+    out.as_ref().map(json).transpose()
+}
+
 /// The vendor calibration kit template for a machine (YAML).
 #[pyfunction]
 fn calibrate_kit(machine_path: &str) -> PyResult<String> {
@@ -837,5 +865,6 @@ fn core_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyCostModel>()?;
     m.add_function(wrap_pyfunction!(calibrate_kit, m)?)?;
     m.add_function(wrap_pyfunction!(calibrate_fit, m)?)?;
+    m.add_function(wrap_pyfunction!(solve_graph, m)?)?;
     Ok(())
 }

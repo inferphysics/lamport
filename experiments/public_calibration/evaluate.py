@@ -1,6 +1,8 @@
 """Fit public calibrations and measure their held-out accuracy.
 
-Usage: ``python experiments/public_calibration/evaluate.py``
+Usage: ``python experiments/public_calibration/evaluate.py [--vllm-only]``
+
+Use --vllm-only to leave other engines and their calibration files untouched.
 
 For each machine with vLLM points in the InferenceMAX corpus (and each machine with multi-model
 SGLang points across InferenceMAX and ``sglang.yaml``):
@@ -21,6 +23,7 @@ score, and counted.
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import sys
@@ -503,7 +506,9 @@ def _ttft_index(t: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def write_index(rows: Sequence[dict[str, Any]]) -> None:
+def write_index(
+    rows: Sequence[dict[str, Any]], points: list[public.Point], *, vllm_only: bool = False
+) -> None:
     """``calibrations/public/index.json``: each shipped calibration's measured accuracy, printed
     by ``--calibration public``."""
     index = {}
@@ -523,6 +528,13 @@ def write_index(rows: Sequence[dict[str, Any]]) -> None:
             "ttft": _ttft_index(r["ttft"]),
         }
     path = ROOT / "calibrations" / "public" / "index.json"
+    if path.exists():
+        from serving_data import retain_profiles
+
+        previous = json.loads(path.read_bytes())
+        retain_profiles(index, previous, points)
+        if vllm_only:
+            index.update({k: v for k, v in previous.items() if not k.endswith(".vllm")})
     path.write_bytes((json.dumps(index, indent=2, sort_keys=True) + "\n").encode("utf-8"))
 
 
@@ -562,12 +574,17 @@ def _print_tables(rows: Sequence[dict[str, Any]], label: str | None = None) -> N
                   f"{_pct(d['uncalibrated'])} uncalibrated")  # fmt: skip
 
 
-def main() -> int:
+def main(*, vllm_only: bool = False) -> int:
     fit_pts = public.load_corpus(CORPUS / "inferencemax.yaml")
-    sglang_pts = fit_pts + public.load_corpus(CORPUS / "sglang.yaml")
-    # Catch stale downloads before overwriting any vLLM files. Recheck after feasibility filtering.
-    for name in sorted(SGLANG_SHIPPED):
-        _require_sglang_models(name, sglang_pts)
+    sglang_pts = []
+    if not vllm_only:
+        sglang_pts = fit_pts + public.load_corpus(CORPUS / "sglang.yaml")
+        # Catch stale downloads before overwriting vLLM files. Check feasibility again later.
+        for name in sorted(SGLANG_SHIPPED):
+            _require_sglang_models(name, sglang_pts)
+    from serving_data import normalize_formats, training_points
+
+    fit_pts = training_points(normalize_formats(fit_pts))
     ext = public.load_corpus(CORPUS / "nim.yaml") + public.load_corpus(CORPUS / "amd.yaml")
     rows = [evaluate(m, fit_pts, ext, ENGINE) for m in MACHINES]
     sglang_rows = [
@@ -579,11 +596,16 @@ def main() -> int:
             ship=m in SGLANG_SHIPPED,
         )
         for m in SGLANG_MACHINES
+        if not vllm_only
     ]
     RESULTS.mkdir(parents=True, exist_ok=True)
     (RESULTS / "summary.json").write_bytes(json.dumps(rows, indent=2).encode("utf-8"))
-    (RESULTS / "summary_sglang.json").write_bytes(json.dumps(sglang_rows, indent=2).encode("utf-8"))
-    write_index(rows + [r for r in sglang_rows if r["machine"] in SGLANG_SHIPPED])
+    if not vllm_only:
+        (RESULTS / "summary_sglang.json").write_bytes(
+            json.dumps(sglang_rows, indent=2).encode("utf-8")
+        )
+    shipped = rows + [r for r in sglang_rows if r["machine"] in SGLANG_SHIPPED]
+    write_index(shipped, fit_pts, vllm_only=vllm_only)
     _print_tables(rows)
     print("\nExternal (never fitted): median |error|, calibrated vs uncalibrated")
     for r in rows:
@@ -593,6 +615,8 @@ def main() -> int:
                 f"{_pct(d['calibrated'])} (bias {100 * d['calibrated']['bias']:+.0f}%) vs "
                 f"{_pct(d['uncalibrated'])} (bias {100 * d['uncalibrated']['bias']:+.0f}%)"
             )
+    if vllm_only:
+        return 0
     _print_tables(sglang_rows, "SGLang:")
     for r in sglang_rows:
         for url, d in r["external"].items():
@@ -605,4 +629,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--vllm-only", action="store_true", help="refit only the vLLM engine")
+    sys.exit(main(vllm_only=parser.parse_args().vllm_only))

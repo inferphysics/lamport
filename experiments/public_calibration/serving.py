@@ -8,7 +8,7 @@ queueing). InferenceMAX measured that regime: ``vllm bench serve --max-concurren
 --request-rate inf``, random lengths in [0.8L, L] with ``--ignore-eos``, 10*C measured
 requests after any warm-up drains. We replay vLLM runs at concurrency >= 32 (nominal output
 <= 1,024 tokens to bound run time) in a closed loop with the published model, TP and
-formats, vLLM's default token budget, and the shipped public calibration (and the uncalibrated
+formats, vLLM's default token budget, and the frozen device profile (and the uncalibrated
 model, for comparison). It compares, per run:
 
 - median TTFT: never fitted at this concurrency (the prefill fit stops at 16), so out of sample;
@@ -21,8 +21,10 @@ Writes ``results/public_calibration/serving.json`` and prints a summary table.
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import json
+import math
 import random
 import re
 import sys
@@ -75,12 +77,108 @@ def _with_popularity(step: sim.StepTime, pop: tuple[float, ...] | None) -> sim.S
     return routed
 
 
-def replay(p: public.Point, calibration: Path | None) -> dict[str, float]:
-    """Simulate the run behind TPOT point ``p``: median TTFT, mean TPOT, output tok/s per GPU."""
-    cfg = ROOT / "models" / p.model / "config.json"
-    cm = _core.CostModel(str(cfg), str(ROOT / "machines" / f"{p.machine}.yaml"), "{}",
-                         None if calibration is None else str(calibration))  # fmt: skip
+def family(p: public.Point) -> str:
+    """Tensor formats affect the kernel, tensor parallelism affects its width."""
+    return "/".join(
+        (p.weight_format, p.expert_format or "-", p.kv_format, str(int(p.expert_parallel)))
+    )
+
+
+@functools.cache
+def _hidden(model: str) -> int:
+    return int(json.loads((ROOT / "models" / model / "config.json").read_bytes())["hidden_size"])
+
+
+def feature(p: public.Point, basis: str) -> float:
+    """Centered features in [-1/2, 1/2] on the supported shard widths."""
+    if basis == "length":
+        return p.isl / (p.isl + 1024) - 0.5
+    if basis == "curve":
+        return 4.5 * (math.log2(p.tp) / 3 - 0.5) ** 2 - 0.625
+    if basis == "area":
+        # Approximate the activation footprint per shard in elements.
+        size = p.isl * _hidden(p.model) / p.tp
+        return size / (size + 2**21) - 0.5
+    raise ValueError(f"unknown serving basis {basis}")
+
+
+def correction(p: public.Point, field: dict[str, Any], key: str, efficiency: float) -> float:
+    """Reconstruct a bounded logit adjustment without any training-run metadata."""
+    if not field:
+        return efficiency
+    q = math.log2(p.tp)
+    group = family(p)
+    x = math.log2(p.isl / 1024) if key == "prefill" or field["mode"] == "context" else 0.0
+    effects = []
+    for (column, kind, a, b), coefficient in zip(field["nodes"], field["weights"], strict=True):
+        if key != column:
+            continue
+        if group == kind or (column == "bw" and field["mode"] == "pooled"):
+            factor = 1.0
+        elif field["kernel"] == "shared" and bool(p.expert_format) == (kind.split("/")[1] != "-"):
+            factor = 0.5
+        else:
+            continue
+        distance = math.sqrt(3.0) * math.hypot(x - a, q - b)
+        effects.append(coefficient * factor * (1 + distance) * math.exp(-distance))
+    if not effects:
+        return efficiency
+    return 1.0 / (1.0 + (1.0 / efficiency - 1.0) * math.exp(-math.fsum(effects)))
+
+
+def busy_fraction(schedule: str, concurrency: int) -> float:
+    """Probability of a run with one extra batch queued."""
+    if schedule == "ordinary":
+        return 0.0
+    if schedule == "double":
+        return 1.0
+    if schedule == "half":
+        return 0.5
+    if schedule == "ratio":
+        return (concurrency - 1) / (concurrency + 7)
+    raise ValueError(f"unknown scheduler {schedule}")
+
+
+def device_parameters(p: public.Point, entry: dict[str, Any]) -> dict[str, float] | None:
+    """Evaluate one device profile, interpolating log efficiencies over TP 1 to 8.
+
+    The fixed host overhead belongs to the report and the scorer. It never
+    enters the step function or the throughput prediction.
+    """
+    profile = entry.get("serving_profile")
+    if not profile or p.tp not in (1, 2, 4, 8) or p.dp != 1 or p.pp != 1:
+        return None
+    group = profile["formats"].get(family(p))
+    if group is None:
+        return None
+    shared = profile["shared"]
+    if shared["t0"] != entry["ttft"]["serving_overhead_s"]:
+        raise ValueError("inconsistent serving overhead")
+    x = math.log2(p.tp) / 3 - 0.5
+    bw = group["bw"] * math.exp(group["db"] * x)
+    prefill = group["prefill"] * math.exp(group["dp"] * x)
+    if "basis" in group:
+        prefill *= math.exp(group["ds"] * feature(p, group["basis"]))
+    field = profile.get("field", {})
+    prefill = correction(p, field, "prefill", prefill)
+    bw = correction(p, field, "bw", bw)
+    if not (0 < bw <= 1 and 0 < prefill <= 1):
+        raise ValueError("invalid serving efficiency")
+    return dict(bw=bw, prefill=prefill, hop=shared["hop"], c0=shared["c0"])
+
+
+def replay(
+    p: public.Point, calibration: Path | dict[str, float] | None, *, lookahead: bool = False
+) -> dict[str, float]:
+    """Simulate the run behind TPOT point p with one frozen device calibration."""
     base = machine.load(ROOT / "machines" / f"{p.machine}.yaml").data
+    if isinstance(calibration, dict):
+        space = public.space(base, (), calibration)
+        cm = public.Predictor(ROOT, base, space)._cm(p.model, space.start)
+    else:
+        cfg = ROOT / "models" / p.model / "config.json"
+        cm = _core.CostModel(str(cfg), str(ROOT / "machines" / f"{p.machine}.yaml"), "{}",
+                             None if calibration is None else str(calibration))  # fmt: skip
     tier = public.space(base, ()).tier
     step = _with_popularity(cm.step_time, public._expert_popularity(ROOT, base, p))
     inst = sim.Instance("colocated", public._plan(p, tier), p.concurrency, BUDGET)
@@ -90,11 +188,32 @@ def replay(p: public.Point, calibration: Path | None) -> dict[str, float]:
     # seeded suffix, but let the first C measured requests compete for the full
     # prefill budget together. There is no persistent prefix cache in this model.
     measured = reqs[2 * c :]
-    r = sim.simulate(sim.cached(step), [inst], measured, concurrency=c)
+    r = sim.simulate(sim.cached(step), [inst], measured, concurrency=c, lookahead=lookahead)
+    if r.completed != len(measured) or r.rejected:
+        raise ValueError(f"{p.id}: incomplete serving replay")
     t0 = min(q.arrival for q in measured)
     t1 = max(q.finish or 0.0 for q in measured)
     out = sum(q.output for q in measured)
     return {"ttft": r.ttft["p50"], "tpot": r.tpot["mean"], "tput_per_gpu": out / (t1 - t0) / p.tp}
+
+
+def scheduled_replay(
+    p: public.Point, profile: Path | dict[str, float], entry: dict[str, Any]
+) -> dict[str, float]:
+    """Mix whole runs with identical requests. Average elapsed time for rates."""
+    if isinstance(profile, Path):
+        return replay(p, profile)
+    mode = entry["serving_profile"].get("scheduler", "ordinary")
+    prob = busy_fraction(mode, p.concurrency)
+    if prob == 1.0:
+        return replay(p, profile, lookahead=True)
+    first = replay(p, profile)
+    if not prob:
+        return first
+    second = replay(p, profile, lookahead=True)
+    latency = {k: first[k] + prob * (second[k] - first[k]) for k in ("ttft", "tpot")}
+    rate = 1.0 / ((1.0 - prob) / first["tput_per_gpu"] + prob / second["tput_per_gpu"])
+    return {**latency, "tput_per_gpu": rate}
 
 
 ProfileKey = tuple[str, str, str, str, str, str | None, bool, int, int]
@@ -196,14 +315,16 @@ def main() -> int:
         "excluding every replay source",
     )
     args = ap.parse_args()
-    pts = public.load_corpus(CORPUS)
+    from serving_data import normalize_formats
+
+    pts = normalize_formats(public.load_corpus(CORPUS))
     index = json.loads((ROOT / "calibrations" / "public" / "index.json").read_text("utf-8"))
     by_id = {p.id: p for p in pts}
     runs = [p for p in pts if p.engine == "vllm" and p.metric == "tpot"
             and p.concurrency >= MIN_CONCURRENCY and _nominal(p.osl) <= MAX_OSL]  # fmt: skip
     if args.prefill_from is None:
-        return report(runs, by_id, index, args.limit, {})
-    samples = public.load_corpus(args.prefill_from)
+        return report(runs, by_id, index, args.limit, None)
+    samples = normalize_formats(public.load_corpus(args.prefill_from))
     with tempfile.TemporaryDirectory() as tmp:
         profiles = fit_profiles(samples, runs, index, Path(tmp))
         print(f"Experimental prefill profiles: {len(profiles)}. Unmatched runs use shipped values.")
@@ -215,7 +336,7 @@ def report(
     by_id: dict[str, public.Point],
     index: dict[str, Any],
     limit: int,
-    profiles: dict[ProfileKey, Path],
+    profiles: dict[ProfileKey, Path] | None,
 ) -> int:
     per_machine: dict[str, list[public.Point]] = defaultdict(list)
     for p in sorted(runs, key=lambda q: q.id):
@@ -229,9 +350,17 @@ def report(
             tput = by_id.get(f"{p.id}-tput")
             if ttft is None or tput is None:
                 continue
-            profile = profiles.get(profile_key(p), cal)
+            # --prefill-from isolates its own low-load fit, including unmatched rows.
+            profile: Path | dict[str, float]
+            if profiles is None:
+                profile = device_parameters(p, index.get(name + ".vllm", {})) or cal
+            else:
+                profile = profiles.get(profile_key(p), cal)
             try:
-                got = {"calibrated": replay(p, profile), "uncalibrated": replay(p, None)}
+                got = {
+                    "calibrated": scheduled_replay(p, profile, index.get(name + ".vllm", {})),
+                    "uncalibrated": replay(p, None),
+                }
             except ValueError:
                 skipped[name] += 1  # the plan doesn't fit at this batch on Lamport's reserve
                 continue

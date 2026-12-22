@@ -54,6 +54,10 @@ Colocated decode wins all three:
 
 AFD should be decided per workload and machine pair rather than assumed. That is what the command does.
 
+## Deployment record
+
+`--deployment FILE` writes the recommended layout, when the verdict is to disaggregate, as a `deployment-v2` record of kind `afd` ([deployment record](deployment-record.md#attention-ffn-records), #284). It has `attention` and `ffn` roles with each half's plan IR, the instances and devices sized here, and the activations link each way. It carries no launch settings, for the reason under Limits.
+
 ## Limits
 
 - **Decode only.** Prefill is not disaggregated this way; `lamport pd` covers prefill/decode.

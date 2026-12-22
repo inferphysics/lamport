@@ -30,6 +30,7 @@ from lamport import (
     serve,
     silicon,
     sizing,
+    speculative,
     tail,
     vendor,
 )
@@ -178,7 +179,15 @@ def _plan_mix(args: argparse.Namespace) -> None:
     print(f"wrote {path}")
 
 
+def _print_speculative(spec: speculative.Speculative | None, args: argparse.Namespace) -> None:
+    if spec is not None:
+        print(spec.describe())
+        if getattr(args, "engine", None):
+            print("  note: engine launch settings don't include speculative decoding yet")
+
+
 def _plan_checked(args: argparse.Namespace) -> int:
+    spec = speculative.from_args(args)
     result = planner.plan(
         args.model,
         args.machine,
@@ -206,10 +215,12 @@ def _plan_checked(args: argparse.Namespace) -> int:
         kv_probability=args.kv_probability,
         exact_stages=args.exact_stages,
         knobs=args.knob or (),
+        speculative=spec,
     )
     if result is None:
         print("no feasible plan: the model and KV do not fit this machine", file=sys.stderr)
         return 1
+    _print_speculative(spec, args)
     ir = result["ir"]
     split, pred, prov = ir["split"], ir["prediction"], ir["provenance"]
     print(
@@ -552,6 +563,9 @@ def _size(args: argparse.Namespace) -> int:
 
 
 def _size_checked(args: argparse.Namespace) -> int:
+    spec = speculative.from_args(args)
+    if spec is not None:
+        print(spec.describe())
     if (args.tpot_target_ms is not None or args.prices is not None or args.ttft_target_ms
             or args.frontier or args.confidence is not None):  # fmt: skip
         return _size_inverse(args)
@@ -577,6 +591,7 @@ def _size_checked(args: argparse.Namespace) -> int:
         groups=[int(g) for g in args.groups.split(",")],
         mode=args.mode,
         calibration=args.calibration,
+        speculative=spec,
     )
     print(f"{param:>32s}  {'ms/token':>9s}  {'tok/s':>9s}  split            bottleneck")
     for text, r in zip(raw.split(","), rows, strict=True):
@@ -699,6 +714,7 @@ def _size_kw(args: argparse.Namespace) -> dict[str, Any]:
         ttft_target_s=None if args.ttft_target_ms is None else args.ttft_target_ms / 1e3,
         prompt_tokens=args.prompt,
         workers=args.jobs,
+        speculative=speculative.from_args(args),
     )
 
 
@@ -1213,7 +1229,7 @@ def _add_export_parser(sub: Any) -> None:
         help="write an orchestrator's files for a prefill/decode deployment record "
         "(NVIDIA Dynamo, llm-d)",
     )
-    p.add_argument("deployment", help="deployment-v1 record from 'lamport pd --deployment'")
+    p.add_argument("deployment", help="deployment-v2 (or v1) record from 'lamport pd --deployment'")
     p.add_argument("--to", required=True, choices=["dynamo", "llm-d"], help="orchestrator")
     p.add_argument(
         "--model",
@@ -1382,7 +1398,7 @@ def _pd_mean(args: argparse.Namespace, sizer: disagg.Sizer) -> dict[str, Any]:
 def _write_record(path: str | None, record: dict[str, Any] | None) -> None:
     if path is not None and record is not None:
         _write_json(path, record)
-        print(f"wrote {path} (deployment-v1)")
+        print(f"wrote {path} (deployment-v2)")
 
 
 def _pd_record(sizer: disagg.Sizer, result: dict[str, Any]) -> dict[str, Any]:
@@ -1405,10 +1421,27 @@ def _pd_mix(args: argparse.Namespace, hs: disagg.HeteroSizer) -> dict[str, Any]:
     cost_p = sizing.machine_cost(hs.prefill.m, books[0])
     cost_d = sizing.machine_cost(hs.decode.m, books[1])
     rates = [float(x) for x in args.target_rps.split(",")]
-    rows = disagg.size_mix(hs, rates, prefill_cost=cost_p, decode_cost=cost_d)
-    return {"currency": books[0].currency, "machine_cost": {"prefill": cost_p, "decode": cost_d},
-            "prices_sha256": {"prefill": books[0].sha256, "decode": books[1].sha256},
-            "rows": rows}  # fmt: skip
+    available = {k: v for k, v in (("prefill", args.available),
+                                   ("decode", args.decode_available)) if v is not None}  # fmt: skip
+    if any(v < 1 for v in available.values()):
+        raise ValueError("--available and --decode-available must be at least 1")
+    rows = disagg.size_mix(hs, rates, prefill_cost=cost_p, decode_cost=cost_d,
+                           available=available)  # fmt: skip
+    out = {"currency": books[0].currency, "machine_cost": {"prefill": cost_p, "decode": cost_d},
+           "prices_sha256": {"prefill": books[0].sha256, "decode": books[1].sha256},
+           "rows": rows}  # fmt: skip
+    if args.deployment:
+        if len(rates) != 1:
+            raise ValueError("--deployment records one layout: give one --target-rps rate")
+        opt = disagg.cheapest_mix(hs, rates[0], prefill_cost=cost_p, decode_cost=cost_d,
+                                  available=available)  # fmt: skip
+        if opt is None:
+            raise ValueError("no deployment record: no mix meets the targets at that rate")
+        cur = books[0].currency
+        prices = {"prefill": disagg.Priced(args.prices, cost_p, cur),
+                  "decode": disagg.Priced(args.decode_prices, cost_d, cur)}  # fmt: skip
+        out["record"] = disagg.mix_deployment(hs, opt, prices, available)
+    return out
 
 
 def _decode_formats(args: argparse.Namespace, formats: dict[str, Any]) -> dict[str, Any] | None:
@@ -1428,6 +1461,9 @@ def _hetero_refusal(args: argparse.Namespace) -> str | None:
     elif args.tail and (args.simulate or args.deployment or args.target_rps):
         why = ("--tail simulates and certifies P99s; drop --simulate, --deployment and "
                "--target-rps with it")  # fmt: skip
+    elif (args.engine or args.decode_engine) and args.target_rps:
+        why = ("--target-rps --deployment writes a plan-only record (launches for machine "
+               "copies aren't written yet); drop --engine and --decode-engine")  # fmt: skip
     elif (args.engine or args.decode_engine) and not args.deployment:
         why = ("with --decode-machine, launch settings go into the deployment record: add "
                "--deployment FILE (--engine for the prefill machine, --decode-engine for the "
@@ -1447,8 +1483,10 @@ def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
     link = (args.link_latency_us * 1e-6,
             _core.parse_quantity("bytes_per_s", args.link_bytes_per_s))  # fmt: skip
     try:
+        cap = args.link_capacity_bytes_per_s
         hs = disagg.HeteroSizer(
             args.model, args.machine, args.decode_machine, args.workload, link=link,
+            link_capacity=None if cap is None else _core.parse_quantity("bytes_per_s", cap),
             decode_formats=_decode_formats(args, formats),
             handoff=disagg.Handoff(args.link_overhead_us * 1e-6, args.kv_relayout,
                                    args.kv_layerwise),
@@ -1457,7 +1495,7 @@ def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
             ttft_target_s=args.ttft_target_ms / 1e3 if args.ttft_target_ms else None,
             tpot_target_s=args.tpot_target_ms / 1e3 if args.tpot_target_ms else None,
             formats=formats, chunk=args.chunk, budget=args.budget,
-            max_model_len=args.max_model_len,
+            max_model_len=args.max_model_len, speculative=args.speculative,
         )  # fmt: skip
         result = tail.HeteroTailPlanner(hs, **_tail_options(args)).run() if args.tail else hs.run()
     except (ValueError, bench.BenchError, OSError) as e:
@@ -1478,6 +1516,13 @@ def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
     if args.output:
         _write_json(args.output, result)
         print(f"wrote {args.output}")
+    if args.deployment and "mix" in result:
+        rec = result["mix"].pop("record")
+        _write_json(args.deployment, rec)
+        pools = ", ".join(f"{p['count']} x {p['id']}" for p in rec["pools"])
+        print(f"wrote {args.deployment} (deployment-v2: the cheapest layout at "
+              f"{args.target_rps} req/s, {pools}; plan only)")  # fmt: skip
+        return 0
     if args.deployment:
         if result["verdict"] != "pair the machines" or hs.best_paired is None:
             print(f"lamport pd: no deployment record written: the verdict is "
@@ -1487,7 +1532,7 @@ def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
         rec = disagg.paired_deployment(hs, hs.best_paired, args.engine or (),
                                        args.decode_engine or ())  # fmt: skip
         _write_json(args.deployment, rec)
-        print(f"wrote {args.deployment} (deployment-v1)")
+        print(f"wrote {args.deployment} (deployment-v2)")
         for role in rec["roles"]:
             if not role.get("launch"):
                 print(f"  {role['name']}: plan only (no engine given for its machine; add "
@@ -1548,15 +1593,36 @@ def _pd_shared(args: argparse.Namespace, formats: dict[str, Any]) -> int:
     return 0
 
 
+def _pd_speculative(args: argparse.Namespace) -> int | None:
+    """Set ``args.speculative`` for ``pd``; an exit code if refused. Refused where the step
+    model ignores it: the request simulator and tail planner emit one token per step, and the
+    multi-model mix sizes plain decode."""
+    try:
+        spec = speculative.from_args(args)
+        for flag in ("simulate", "tail", "mix"):
+            if spec is not None and getattr(args, flag):
+                raise ValueError(f"--spec-k with --{flag} isn't supported yet: the request "
+                                 "simulator emits one token per step")  # fmt: skip
+    except ValueError as e:
+        print(f"lamport pd: {e}", file=sys.stderr)
+        return 2
+    _print_speculative(spec, args)
+    args.speculative = spec
+    return None
+
+
 def _pd(args: argparse.Namespace) -> int:
     formats = _pd_formats(args)
+    if (code := _pd_speculative(args)) is not None:
+        return code
     if args.mix:
         return _pd_shared(args, formats)
     if args.decode_machine:
         return _pd_hetero(args, formats)
-    for flag in ("decode_calibration", "link_bytes_per_s", "target_rps", "decode_prices",
-                 "decode_weights", "decode_kv", "decode_experts", "link_overhead_us",
-                 "kv_relayout", "kv_layerwise", "decode_engine"):  # fmt: skip
+    for flag in ("decode_calibration", "link_bytes_per_s", "link_capacity_bytes_per_s",
+                 "target_rps", "decode_prices", "decode_weights", "decode_kv", "decode_experts",
+                 "link_overhead_us", "kv_relayout", "kv_layerwise", "decode_engine",
+                 "available", "decode_available"):  # fmt: skip
         if getattr(args, flag):
             print(f"lamport pd: --{flag.replace('_', '-')} needs --decode-machine",
                   file=sys.stderr)  # fmt: skip
@@ -1569,6 +1635,7 @@ def _pd(args: argparse.Namespace) -> int:
             formats=formats, chunk=args.chunk, budget=args.budget,
             max_model_len=args.max_model_len, engines=args.engine or (),
             simulate_requests=args.simulate, calibration=args.calibration,
+            speculative=args.speculative,
         )  # fmt: skip
         if args.tail and args.deployment:
             raise ValueError("--deployment records the mean-target layout; drop --tail")
@@ -1610,11 +1677,12 @@ def _afd(args: argparse.Namespace) -> int:
                 _core.parse_quantity("bytes_per_s", args.link_bytes_per_s))  # fmt: skip
     try:
         mbs = tuple(int(x) for x in args.microbatches.split(","))
-        result = afd.AfdPlanner(args.model, args.machine, concurrency=args.concurrency,
-                                context=args.context, formats=formats, microbatches=mbs,
-                                ffn_machine=args.ffn_machine, link=link,
-                                calibration=args.calibration,
-                                ffn_calibration=args.ffn_calibration).run()  # fmt: skip
+        planner_ = afd.AfdPlanner(args.model, args.machine, concurrency=args.concurrency,
+                                  context=args.context, formats=formats, microbatches=mbs,
+                                  ffn_machine=args.ffn_machine, link=link,
+                                  calibration=args.calibration,
+                                  ffn_calibration=args.ffn_calibration)  # fmt: skip
+        result = planner_.run()
     except (ValueError, OSError) as e:
         print(f"lamport afd: {e}", file=sys.stderr)
         return 2
@@ -1625,6 +1693,18 @@ def _afd(args: argparse.Namespace) -> int:
     if args.output:
         _write_json(args.output, result)
         print(f"wrote {args.output}")
+    if args.deployment:
+        if planner_.best is None or result["verdict"] != "disaggregate attention and FFN":
+            print(f"lamport afd: no deployment record written: the verdict is "
+                  f"'{result['verdict']}'", file=sys.stderr)  # fmt: skip
+            return 0
+        try:
+            rec = afd.deployment(planner_, planner_.best)
+        except ValueError as e:
+            print(f"lamport afd: {e}", file=sys.stderr)
+            return 2
+        _write_json(args.deployment, rec)
+        print(f"wrote {args.deployment} (deployment-v2, kind afd)")
     return 0
 
 
@@ -1658,6 +1738,11 @@ def _add_afd_parser(sub: Any) -> None:
         "--ffn-calibration", help="calibration for --ffn-machine (a file, or 'public[:engine]')"
     )
     p.add_argument("-o", "--output", help="write the result as JSON")
+    p.add_argument(
+        "--deployment",
+        help="write the recommended AFD layout as a deployment-v2 record (attention and ffn "
+        "roles, each half's plan, the activations links), when the verdict is to disaggregate",
+    )
     p.set_defaults(func=_afd)
 
 
@@ -1685,6 +1770,7 @@ def _add_pd_parser(sub: Any) -> None:
     p = sub.add_parser(
         "pd", help="size prefill and decode pools: disaggregate or colocate, and how many devices"
     )
+    speculative.add_args(p)
     p.add_argument("--model", required=True, help="HF config.json or its directory")
     p.add_argument("--machine", required=True, help="machine file (prefill, or both pools)")
     p.add_argument(
@@ -1703,7 +1789,7 @@ def _add_pd_parser(sub: Any) -> None:
     p.add_argument(
         "--deployment",
         metavar="FILE",
-        help="write the recommended layout as a deployment-v1 record (each role's machine, "
+        help="write the recommended layout as a deployment-v2 record (each role's machine, "
         "plan and instances, and the link between them)",
     )
     p.add_argument(
@@ -1746,6 +1832,21 @@ def _add_pd_parser(sub: Any) -> None:
     p.add_argument(
         "--link-bytes-per-s",
         help="with --decode-machine: per-device bandwidth between the machines, e.g. 50GB/s",
+    )
+    p.add_argument(
+        "--available",
+        type=int,
+        help="with --target-rps: machine copies of --machine that can be had (default: no limit)",
+    )
+    p.add_argument(
+        "--decode-available",
+        type=int,
+        help="with --target-rps: machine copies of --decode-machine that can be had",
+    )
+    p.add_argument(
+        "--link-capacity-bytes-per-s",
+        help="with --decode-machine: the whole link's bandwidth, e.g. 400GB/s; every request's "
+        "KV must fit it (default: the per-device bandwidth times the smaller side's devices)",
     )
     p.add_argument(
         "--link-latency-us",
@@ -1961,6 +2062,7 @@ def _add_serve_parser(sub: Any) -> None:
 
 def _add_plan_parser(sub: Any) -> None:
     p = sub.add_parser("plan", help="search splits and placement; write the plan IR")
+    speculative.add_args(p)
     p.add_argument("--model", required=True, help="HF config.json or its directory")
     p.add_argument("--machine", required=True, help="machine file")
     p.add_argument("--concurrency", type=int)
@@ -2046,6 +2148,7 @@ def _add_size_parser(sub: Any) -> None:
         help="pre-silicon sizing: vary one machine parameter, or find the cheapest machine "
         "meeting a TPOT target (--tpot-target-ms with --prices, several --vary)",
     )
+    speculative.add_args(p)
     p.add_argument("--model", required=True)
     p.add_argument("--machine", required=True)
     p.add_argument(

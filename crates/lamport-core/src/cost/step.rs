@@ -15,6 +15,8 @@ use super::inventory::{Inventory, Layer, MoeShape, Shard};
 use super::stats::{expected_max_normal, expected_max_normal_from_groups, touched_probability};
 use super::{Calib, CostError, Fractions, LayerCost, MachineView, Plan, State, StepResult};
 
+pub(crate) type UniformEmaxCache = std::collections::HashMap<[(u64, u64, i32); 2], f64>;
+
 pub(super) fn class_name(c: TensorClass) -> &'static str {
     match c {
         TensorClass::Embedding => "embedding",
@@ -231,7 +233,24 @@ pub struct CostModel<'a> {
     pub mv: MachineView<'a>,
     /// Calibration.
     pub calib: Calib,
+    /// The draft model's cost model, when the model has one (`Inventory::draft`).
+    draft_cm: Option<Box<CostModel<'a>>>,
 }
+
+/// The drafter of speculative decoding (`cost-model.md` §5): a separate draft model, else the
+/// model's MTP layers.
+pub(crate) struct Drafter<'c, 'a> {
+    /// The cost model its layers are costed with (the draft model's, or this one's for MTP).
+    pub(crate) cm: &'c CostModel<'a>,
+    /// Its layers, run in sequence once per draft pass.
+    pub(crate) layers: &'a [Layer],
+    /// A draft model has its own embedding and head; MTP layers share the target's head.
+    pub(crate) own_head: bool,
+}
+
+/// Why a speculative step can't be costed without a drafter.
+const NO_DRAFTER: &str = "speculative decoding needs a drafter: this model has no MTP layers, \
+                          so give a draft model";
 
 impl<'a> CostModel<'a> {
     /// Build a cost model.
@@ -263,6 +282,10 @@ impl<'a> CostModel<'a> {
                     t.capacity_bytes.get() * (1.0 - r)
                 })
                 .collect();
+        let draft_cm = model
+            .draft
+            .as_deref()
+            .map(|d| Box::new(CostModel::new(d, machine, calib.clone())));
         Self {
             first_only,
             layer_types,
@@ -271,7 +294,156 @@ impl<'a> CostModel<'a> {
             model,
             mv,
             calib,
+            draft_cm,
         }
+    }
+
+    /// The drafter, if the model has one: its draft model, else its MTP layers.
+    pub(crate) fn drafter(&self) -> Option<Drafter<'_, 'a>> {
+        if let Some(d) = &self.draft_cm {
+            Some(Drafter {
+                cm: d,
+                layers: &d.model.layers,
+                own_head: true,
+            })
+        } else if self.model.mtp_layers.is_empty() {
+            None
+        } else {
+            Some(Drafter {
+                cm: self,
+                layers: &self.model.mtp_layers,
+                own_head: false,
+            })
+        }
+    }
+
+    /// The plan the drafter runs with. With a `draft` placement (from the placement solver or
+    /// the user), all of the drafter's weights and KV sit there; a draft model's head and
+    /// embedding too, while MTP layers read the target's head. Without one, MTP layers keep the
+    /// plan's class placements, as before; a draft model takes the default placement. Either
+    /// way it runs on the last stage at the plan's TP and DP.
+    pub(crate) fn drafter_plan(plan: &Plan, own_head: bool) -> std::borrow::Cow<'_, Plan> {
+        use std::borrow::Cow;
+        let draft = plan.placement.get("draft");
+        if !own_head && draft.is_none() {
+            return Cow::Borrowed(plan);
+        }
+        let mut p = Plan {
+            layer_placement: BTreeMap::new(),
+            pp: 1,
+            stage_layers: None,
+            expert_tiers: if own_head {
+                None
+            } else {
+                plan.expert_tiers.clone()
+            },
+            ..plan.clone()
+        };
+        if let Some(f) = draft {
+            p.default_placement = Some(f.clone());
+            p.placement
+                .retain(|class, _| !own_head && class.as_str() == "lm_head");
+        } else {
+            p.placement.clear();
+        }
+        Cow::Owned(p)
+    }
+
+    /// The state a draft pass sees: every request's context, one token each.
+    fn drafter_state(state: &State, own_head: bool) -> State {
+        State {
+            contexts: state.contexts.clone(),
+            expert_popularity: if own_head {
+                None
+            } else {
+                state.expert_popularity.clone()
+            },
+            ..State::default()
+        }
+    }
+
+    /// Bytes per tier the drafter stores on the last stage when speculating: its weights and
+    /// its KV for every request, and a draft model's embedding and head. Empty without
+    /// speculation or before the last stage.
+    ///
+    /// # Errors
+    /// If speculating without a drafter.
+    pub(crate) fn drafter_capacity_adds(
+        &self,
+        plan: &Plan,
+        state: &State,
+    ) -> Result<Vec<(usize, f64)>, CostError> {
+        if state.spec_k == 0 || !self.model.holds_head {
+            return Ok(Vec::new());
+        }
+        let d = self
+            .drafter()
+            .ok_or_else(|| CostError::State(NO_DRAFTER.into()))?;
+        let dplan = Self::drafter_plan(plan, d.own_head);
+        let dstate = Self::drafter_state(state, d.own_head);
+        let load = StepLoad::new(&dstate, &dplan);
+        let mut adds = Vec::new();
+        for m in d.layers {
+            let lp = Self::layer_override(&dplan, Some(m.index));
+            adds.extend(d.cm.layer_capacity_adds(m, &dplan, lp, &load, &dstate));
+        }
+        if d.own_head {
+            let copies = if d.cm.model.tied { 1.0 } else { 2.0 };
+            #[allow(clippy::cast_precision_loss)]
+            let bytes = copies
+                * (d.cm.model.vocab * d.cm.model.hidden) as f64
+                * fmt_bytes(dplan.weight_format)
+                / f64::from(dplan.tp);
+            for (tier, f) in d.cm.fractions(&dplan, "lm_head", None) {
+                adds.push((self.mv.tier_idx(tier)?, bytes * f));
+            }
+        }
+        Ok(adds)
+    }
+
+    /// Per-pass terms of the drafter at `state`, for the placement solver: bytes read and
+    /// stored per class (a draft model's head counted as weights), compute and constant time.
+    /// `None` without speculation or before the last stage.
+    ///
+    /// # Errors
+    /// If speculating without a drafter.
+    pub(crate) fn drafter_terms(
+        &self,
+        plan: &Plan,
+        state: &State,
+    ) -> Result<Option<(LayerTerms, bool)>, CostError> {
+        if state.spec_k == 0 || !self.model.holds_head {
+            return Ok(None);
+        }
+        let d = self
+            .drafter()
+            .ok_or_else(|| CostError::State(NO_DRAFTER.into()))?;
+        let dplan = Self::drafter_plan(plan, d.own_head);
+        let dstate = Self::drafter_state(state, d.own_head);
+        let load = StepLoad::new(&dstate, &dplan);
+        let mut sum = LayerTerms {
+            read: [0.0; 3],
+            stored: [0.0; 3],
+            t_comp: 0.0,
+            t_const: 0.0,
+        };
+        for m in d.layers {
+            let lt = d.cm.layer_terms_with_load(m, &dplan, &dstate, &load)?;
+            for c in 0..3 {
+                sum.read[c] += lt.read[c];
+                sum.stored[c] += lt.stored[c];
+            }
+            sum.t_comp += lt.t_comp;
+            sum.t_const += lt.t_const;
+        }
+        if d.own_head {
+            let (bytes, comp, _) = d.cm.head_terms_with_load(&dplan, &load);
+            let copies = if d.cm.model.tied { 1.0 } else { 2.0 };
+            sum.read[0] += bytes;
+            sum.stored[0] += copies * bytes;
+            sum.t_comp += comp;
+        }
+        Ok(Some((sum, d.own_head)))
     }
 
     pub(crate) fn layer_types(&self) -> &[usize] {
@@ -628,13 +800,14 @@ impl<'a> CostModel<'a> {
     }
 
     /// Expected expert reads of the slowest EP device for an unmasked expert set.
-    fn expert_emax_unmasked(
+    fn expert_emax_unmasked_cached(
         &self,
         layer: &Layer,
         plan: &Plan,
         state: &State,
         ep_tokens: f64,
         per_expert: f64,
+        cache: Option<&mut UniformEmaxCache>,
     ) -> Result<f64, CostError> {
         let moe = layer.moe.expect("caller checked");
         let ep = Self::ep_size(plan) as usize;
@@ -661,6 +834,20 @@ impl<'a> CostModel<'a> {
                 rho,
                 per_expert,
             );
+            if let Some(c) = cache
+                && groups.len() <= 2
+            {
+                let mut key = [(0u64, 0u64, 0i32); 2];
+                for (i, &(m, v, cnt)) in groups.iter().enumerate() {
+                    key[i] = (m.to_bits(), v.to_bits(), cnt);
+                }
+                if let Some(&hit) = c.get(&key) {
+                    return Ok(hit);
+                }
+                let val = expected_max_normal_from_groups(&groups);
+                c.insert(key, val);
+                return Ok(val);
+            }
             return Ok(expected_max_normal_from_groups(&groups));
         }
         let owned;
@@ -674,6 +861,72 @@ impl<'a> CostModel<'a> {
         let groups = Self::expert_devices(moe, plan, p)?;
         let (mu, var) = experts::device_moments(&groups, p, ep_tokens, rho, per_expert, None);
         Ok(expected_max_normal(&mu, &var))
+    }
+
+    pub(crate) fn layer_terms_with_load_cached(
+        &self,
+        layer: &Layer,
+        plan: &Plan,
+        state: &State,
+        load: &StepLoad,
+        cache: Option<&mut UniformEmaxCache>,
+    ) -> Result<LayerTerms, CostError> {
+        #[allow(clippy::cast_precision_loss)]
+        let dense: f64 = layer
+            .tensors
+            .iter()
+            .filter(|t| t.shard != Shard::Expert)
+            .map(|t| {
+                (t.params * t.count) as f64
+                    * layer.shard_factor(t, plan.tp)
+                    * fmt_bytes(plan.weight_format)
+            })
+            .sum();
+        let kv_read = Self::kv_read_bytes_with_load(layer, load, state, plan);
+        let kv_stored = f64::from(plan.groups_in_flight)
+            * Self::stored_bytes_with_load(layer, load, state, plan);
+        let (mut e_read, mut e_stored) = (0.0, 0.0);
+        if let Some(moe) = layer.moe {
+            let ep = Self::ep_size(plan);
+            let per_e = self.expert_elements(moe, plan)
+                * fmt_bytes(plan.experts_format())
+                * if ep > 1 {
+                    1.0
+                } else {
+                    1.0 / f64::from(plan.tp)
+                };
+            e_read =
+                self.expert_emax_unmasked_cached(layer, plan, state, load.ep_tokens, per_e, cache)?;
+            e_stored = f64::from(Self::expert_slots(moe, plan)) * per_e;
+        }
+        let t_comp = self.compute_time(layer, plan, state, load)?;
+        let overhead = if self.mv.m.cost_kind == CostKind::Dataflow {
+            0.0
+        } else {
+            self.calib.overhead_layer_s
+        };
+        let t_const = self.sync_time(layer, plan, state, load)? + overhead;
+        #[allow(clippy::cast_precision_loss)]
+        let requests = load.slow_len() as f64 + if load.prefill { 1.0 } else { 0.0 };
+        let lora_read = Self::lora_read_bytes(layer, plan, requests);
+        let lora_stored = Self::lora_stored_bytes(layer, plan);
+        Ok(LayerTerms {
+            read: [dense + lora_read, e_read, kv_read],
+            stored: [dense + lora_stored, e_stored, kv_stored],
+            t_comp,
+            t_const,
+        })
+    }
+
+    fn expert_emax_unmasked(
+        &self,
+        layer: &Layer,
+        plan: &Plan,
+        state: &State,
+        ep_tokens: f64,
+        per_expert: f64,
+    ) -> Result<f64, CostError> {
+        self.expert_emax_unmasked_cached(layer, plan, state, ep_tokens, per_expert, None)
     }
 
     /// Adds expected expert reads of the slowest EP device; returns `(t_cold, uses_cold)`.
@@ -1214,12 +1467,27 @@ impl<'a> CostModel<'a> {
     }
 
     fn head_time_with_load(&self, plan: &Plan, load: &StepLoad) -> Result<f64, CostError> {
+        self.projection_time(
+            plan,
+            plan.weight_format,
+            self.dense_peak(plan),
+            load.max_tok,
+        )
+    }
+
+    fn projection_time(
+        &self,
+        plan: &Plan,
+        format: NumFormat,
+        peak: f64,
+        rows: f64,
+    ) -> Result<f64, CostError> {
         if !self.model.holds_head {
             return Ok(0.0);
         }
         #[allow(clippy::cast_precision_loss)]
         let (v, h) = (self.model.vocab as f64, self.model.hidden as f64);
-        let b = v * h * fmt_bytes(plan.weight_format) / f64::from(plan.tp);
+        let b = v * h * fmt_bytes(format) / f64::from(plan.tp);
         let mut t_read = 0.0;
         let imc = self.mv.m.cost_kind == CostKind::InMemoryCompute;
         for (tier, f) in self.fractions(plan, "lm_head", None) {
@@ -1229,8 +1497,7 @@ impl<'a> CostModel<'a> {
             }
             t_read += b * f / self.mv.tier_bw_idx(ti);
         }
-        let flops = 2.0 * load.max_tok * v * h / f64::from(plan.tp);
-        let peak = self.dense_peak(plan);
+        let flops = 2.0 * rows * v * h / f64::from(plan.tp);
         Ok(t_read.max(flops / (peak * self.mv.m.device.compute.efficiency.decode)))
     }
 
@@ -1417,26 +1684,27 @@ impl<'a> CostModel<'a> {
         Ok(comp.max(read))
     }
 
-    /// Speculative / MTP drafts (§5): `k_s` sequential passes of the MTP layers plus the head.
+    /// Speculative drafts (§5): `k_s` sequential passes of the drafter (the draft model's
+    /// layers and head, else the MTP layers and the shared head), on the last stage.
     fn draft_time(&self, plan: &Plan, state: &State, hal: bool) -> Result<f64, CostError> {
         if state.spec_k == 0 || !self.model.holds_head {
             return Ok(0.0);
         }
-        let draft = State {
-            contexts: state.contexts.clone(),
-            expert_popularity: state.expert_popularity.clone(),
-            ..State::default()
-        };
-        let draft_load = StepLoad::new(&draft, plan);
+        let d = self
+            .drafter()
+            .ok_or_else(|| CostError::State(NO_DRAFTER.into()))?;
+        let dplan = Self::drafter_plan(plan, d.own_head);
+        let draft = Self::drafter_state(state, d.own_head);
+        let draft_load = StepLoad::new(&draft, &dplan);
         let mut per_pass = 0.0;
-        for m in &self.model.mtp_layers {
-            let lp = Self::layer_override(plan, Some(m.index));
-            per_pass += self
-                .layer_cost(m, plan, lp, &draft, &draft_load, hal)?
-                .0
-                .t_layer;
+        for m in d.layers {
+            let lp = Self::layer_override(&dplan, Some(m.index));
+            per_pass +=
+                d.cm.layer_cost(m, &dplan, lp, &draft, &draft_load, hal)?
+                    .0
+                    .t_layer;
         }
-        per_pass += self.head_time_with_load(plan, &draft_load)?;
+        per_pass += d.cm.head_time_with_load(&dplan, &draft_load)?;
         Ok(f64::from(state.spec_k) * per_pass)
     }
 
@@ -1522,18 +1790,44 @@ impl<'a> CostModel<'a> {
     /// [`CostError`] if the plan or state is inconsistent with the model or machine.
     pub fn step(&self, plan: &Plan, state: &State, hal: bool) -> Result<StepResult, CostError> {
         let Some((b, sq)) = self.bucket(state)? else {
-            return self.step_inner(plan, state, hal);
+            return self.step_inner(plan, state, hal, None);
         };
         let padded = State {
             contexts: vec![f64::from(sq); b as usize],
             ..state.clone()
         };
-        let mut r = self.step_inner(plan, &padded, hal)?;
+        let mut r = self.step_inner(plan, &padded, hal, None)?;
         #[allow(clippy::cast_precision_loss)]
         let real = state.batch() as f64;
         r.throughput = f64::from(plan.groups_in_flight) * real * r.tokens_per_step / r.cycle;
         r.padding_waste = 1.0 - state.contexts.iter().sum::<f64>() / (f64::from(b) * f64::from(sq));
         Ok(r)
+    }
+
+    /// Generation step with vocabulary tables in activation precision. Project the last
+    /// scheduled position of each request, including each prompt in the prefill aggregate.
+    /// The transformer still processes every input token. Used for public calibration.
+    ///
+    /// # Errors
+    /// Requires plain TP generation without speculative tokens, padding or prompt logprobs.
+    /// Each prefill request must account for at least one scheduled token.
+    pub fn sampled_step(
+        &self,
+        plan: &Plan,
+        state: &State,
+        prompts: u64,
+    ) -> Result<StepResult, CostError> {
+        if plan.dp != 1 || plan.pp != 1 || state.spec_k != 0 || self.bucket(state)?.is_some() {
+            return Err(CostError::Plan(
+                "sampling needs unpadded TP generation".into(),
+            ));
+        }
+        if (prompts == 0) != (state.prefill_tokens == 0) || prompts > state.prefill_tokens {
+            return Err(CostError::Plan("invalid prefill request count".into()));
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let rows = state.contexts.len() as f64 + prompts as f64;
+        self.step_inner(plan, state, false, Some(rows))
     }
 
     /// Resolve a TP routing prior once per padded step. Approximate a mixed
@@ -1588,7 +1882,13 @@ impl<'a> CostModel<'a> {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn step_inner(&self, plan: &Plan, state: &State, hal: bool) -> Result<StepResult, CostError> {
+    fn step_inner(
+        &self,
+        plan: &Plan,
+        state: &State,
+        hal: bool,
+        sampled_rows: Option<f64>,
+    ) -> Result<StepResult, CostError> {
         self.validate_plan(plan)?;
         let routed = self.routed_state(plan, state)?;
         let state = routed.as_ref().unwrap_or(state);
@@ -1612,8 +1912,13 @@ impl<'a> CostModel<'a> {
         let mut worst_cap = vec![0.0_f64; nt];
         let mut stage_cap = vec![0.0_f64; nt];
         let last_stage = sizes.len() - 1;
+        let vocab_format = if sampled_rows.is_some() {
+            plan.act_format
+        } else {
+            plan.weight_format
+        };
         #[allow(clippy::cast_precision_loss)]
-        let emb = (self.model.vocab * self.model.hidden) as f64 * fmt_bytes(plan.weight_format)
+        let emb = (self.model.vocab * self.model.hidden) as f64 * fmt_bytes(vocab_format)
             / f64::from(plan.tp);
         let mut idx = 0usize;
         for (s, &n) in sizes.iter().enumerate() {
@@ -1658,11 +1963,18 @@ impl<'a> CostModel<'a> {
                 }
             }
             if s == last_stage {
-                total += self.head_time_with_load(plan, &load)?;
+                total += if let Some(rows) = sampled_rows {
+                    self.projection_time(plan, vocab_format, self.mv.peak(vocab_format), rows)?
+                } else {
+                    self.head_time_with_load(plan, &load)?
+                };
                 if self.model.holds_head && !self.tied_shared(plan) {
                     for (tier, f) in self.fractions(plan, "lm_head", None) {
                         stage_cap[self.mv.tier_idx(tier).expect("validated tier")] += emb * f;
                     }
+                }
+                for (ti, bytes) in self.drafter_capacity_adds(plan, state)? {
+                    stage_cap[ti] += bytes;
                 }
             }
             for (w, &u) in worst_cap.iter_mut().zip(&stage_cap) {
@@ -1978,6 +2290,7 @@ mod tests {
         let inv = Inventory {
             layers: vec![make_layer(0), make_layer(1)],
             mtp_layers: Vec::new(),
+            draft: None,
             vocab: 1,
             hidden: 1,
             tied: true,

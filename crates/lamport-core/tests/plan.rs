@@ -131,7 +131,7 @@ fn schemas_are_up_to_date() {
         ("schemas/plan-v1.json", PlanIr::json_schema()),
         ("schemas/plan-export-v1.json", PlanExport::json_schema()),
         (
-            "schemas/deployment-v1.json",
+            "schemas/deployment-v2.json",
             lamport_core::deployment::Deployment::json_schema(),
         ),
         (

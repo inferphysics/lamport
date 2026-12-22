@@ -376,7 +376,11 @@ class Predictor:
         plan = _plan(p, self.sp.tier)
         pop = _expert_popularity(self.root, self.base, p)
 
-        def step(contexts: list[float], prefill: int = 0, prefill_ctx: int = 0) -> float:
+        sampled = _samples_last_position(p)
+
+        def step(
+            contexts: list[float], prefill: int = 0, prefill_ctx: int = 0, prompts: int = 0
+        ) -> float:
             st: dict[str, Any] = {
                 "contexts": contexts,
                 "prefill_tokens": prefill,
@@ -384,7 +388,11 @@ class Predictor:
             }
             if pop is not None:
                 st["expert_popularity"] = list(pop)
-            r = json.loads(cm.step(plan, json.dumps(st)))
+            payload = json.dumps(st)
+            if sampled:
+                r = json.loads(cm.sampled_step(plan, payload, prompts or int(prefill > 0)))
+            else:
+                r = json.loads(cm.step(plan, payload))
             if not r["feasible"]:
                 raise ValueError(f"{p.id}: configuration does not fit on {p.machine}")
             return float(r["cycle"])
@@ -414,18 +422,48 @@ class Predictor:
             # Keep whole prompts: even one can touch almost every MoE expert.
             mixed = (p.statistic == "mean" or p.metric == "throughput") and not p.single_batch
             n, remainder = divmod(c - 1, p.osl) if mixed else (0, 0)
-            t = step(ctx[: c - n], n * p.isl)
+            t = step(ctx[: c - n], n * p.isl, prompts=n)
             if remainder:
                 r = remainder / p.osl
-                t = (1 - r) * t + r * step(ctx[: c - n - 1], (n + 1) * p.isl)
+                t = (1 - r) * t + r * step(ctx[: c - n - 1], (n + 1) * p.isl, prompts=n + 1)
             return c / t if p.metric == "throughput" else t
         # e2e of a static batch: one prefill, then osl - 1 decode steps (Simpson's rule).
-        t_pf = step([], c * p.isl, 0)
+        t_pf = step([], c * p.isl, prompts=c)
         n = p.osl - 1
         if n <= 0:
             return t_pf
         lo, mid, hi = (step([float(p.isl + k)] * c) for k in (1, 1 + n / 2, n))
         return t_pf + n * (lo + 4 * mid + hi) / 6
+
+
+def _samples_last_position(p: Point) -> bool:
+    """Ordinary vLLM generation with unquantized vocabulary tables in InferenceMAX."""
+    prefix = "https://github.com/SemiAnalysisAI/InferenceX/actions/runs/"
+    if p.engine != "vllm" or p.dp != 1 or p.pp != 1 or not p.source.url.startswith(prefix):
+        return False
+    if p.model == "llama-3.1-70b":
+        return (
+            not p.engine_version
+            and p.weight_format in {"fp8", "nvfp4", "mxfp4"}
+            and (
+                p.source.url.removeprefix(prefix)
+                in {"18924448230/attempts/2", "18924487526/attempts/3", "18924543242/attempts/2"}
+            )
+        )
+    return (
+        p.model == "gpt-oss-120b"
+        and p.weight_format == "bf16"
+        and p.expert_format == "mxfp4"
+        and p.engine_version
+        in {
+            "vllm/vllm-openai:v0.15.1",
+            "vllm/vllm-openai:v0.18.0",
+            "vllm/vllm-openai:v0.21.0",
+            "vllm/vllm-openai:v0.22.0",
+            "vllm/vllm-openai-rocm:v0.17.0",
+            "vllm/vllm-openai-rocm:v0.22.0",
+        }
+    )
 
 
 def _expert_alignment(p: Point) -> int | None:
@@ -693,11 +731,63 @@ def fit_points(
     x0 = sp.start.copy()
     uncal = tuple(pr.predict(p, x0) for p in pts)
 
+    r0 = _fit_residuals(pts, uncal, within_source)
+    z, s, w, flat = _solve_points(
+        pr, pts, z, r0, iterations=iterations, robust=robust, within_source=within_source
+    )
+    if robust and flat and not within_source and all(prefill_point(p) for p in pts):
+        # With memory-bound prompts the first Jacobian can hide the compute term.
+        # Try one prior standard deviation lower, keeping the original prior centre.
+        seed = np.array([-math.log(PRIOR_FACTOR), 0.0])
+        initial, _ = _residuals(pr, pts, seed, False)
+        alt, scale, weights, _ = _solve_points(
+            pr, pts, seed, initial, iterations=iterations, robust=True, within_source=False
+        )
+        if _prefer_restart(pr, pts, z, alt):
+            z, s, w = alt, scale, weights
+    est, pred = _estimates(pr, pts, z, s, w, within_source=within_source)
+    return Fit(machine_name, est, tuple(pts), pred, uncal,
+               len({p.source.url for p in pts}))  # fmt: skip
+
+
+def _prefer_restart(
+    pr: Predictor, pts: Sequence[Point], original: np.ndarray, alternate: np.ndarray
+) -> bool:
+    """Compare both solutions at the original scale, weights and prior."""
+    r, prior = _residuals(pr, pts, original, False)
+    other, penalty = _residuals(pr, pts, alternate, False)
+    scale = _mad_scale(r)
+    weights = _huber_weights(r, scale)
+
+    def scores(err: np.ndarray, regularizer: np.ndarray) -> tuple[float, float]:
+        u = np.abs(err) / scale
+        cost = float(regularizer @ regularizer)
+        huber = np.where(u <= HUBER_C, u**2, HUBER_C * (2 * u - HUBER_C))
+        return float(weights @ (u**2)) + cost, float(np.sum(huber)) + cost
+
+    least, robust = scores(r, prior)
+    new_least, new_robust = scores(other, penalty)
+    return new_least < least and new_robust < robust
+
+
+def _solve_points(
+    pr: Predictor,
+    pts: Sequence[Point],
+    z: np.ndarray,
+    r0: np.ndarray,
+    *,
+    iterations: int,
+    robust: bool,
+    within_source: bool,
+) -> tuple[np.ndarray, float, np.ndarray | None, bool]:
+    """Run the fit and report whether the initial prefill sensitivity vanished."""
+    sp = pr.sp
+    k = len(sp.names)
+
     def stacked(zz: np.ndarray, s: float, sw: np.ndarray | None = None) -> np.ndarray:
         r, prior = _residuals(pr, pts, zz, within_source)
         return np.concatenate([r / s if sw is None else sw * r / s, prior])
 
-    r0 = _fit_residuals(pts, uncal, within_source)
     # Robust: weights held within an LM step, refreshed (with the scale) after each.
     w: np.ndarray | None = None
     if robust:
@@ -706,10 +796,14 @@ def fit_points(
     else:
         s = _sigma(r0, 0)
     lam = 1e-2
-    for _ in range(iterations):
+    flat = False
+    for step in range(iterations):
         sw = None if w is None else np.sqrt(w)
         f0 = stacked(z, s, sw)
         jac = _jacobian(functools.partial(stacked, s=s, sw=sw), z, f0, sp)
+        if step == 0 and sp.names == PREFILL_PARAMS:
+            # Exclude the prior rows, whose diagonal is always nonzero.
+            flat = not np.any(jac[: len(pts), 0])
         g = jac.T @ f0
         h = jac.T @ jac
         while True:
@@ -731,9 +825,7 @@ def fit_points(
             s = s_new
             break
         s = s_new
-    est, pred = _estimates(pr, pts, z, s, w, within_source=within_source)
-    return Fit(machine_name, est, tuple(pts), pred, uncal,
-               len({p.source.url for p in pts}))  # fmt: skip
+    return z, s, w, flat
 
 
 def _estimates(
@@ -1056,6 +1148,14 @@ def public_dir() -> Path:
     return Path(__file__).resolve().parents[2] / PUBLIC_DIR
 
 
+def point_overhead_s(entry: Mapping[str, Any]) -> float:
+    """Host delay paired with the point calibration, even after a replay fit."""
+    profile = entry.get("serving_profile")
+    if profile:
+        return float(profile["point_overhead_s"])
+    return float(entry["ttft"]["serving_overhead_s"])
+
+
 @dataclass(frozen=True)
 class Resolved:
     """A shipped public calibration and its measured accuracy (``index.json``)."""
@@ -1083,7 +1183,7 @@ class Resolved:
             if t.get("held_out_model") is not None:
                 tp.append(f"{100 * t['held_out_model']:.0f}% on a held-out model")
             text += (f"\n  TTFT (prefill calibrated): median error {', '.join(tp)}, "
-                     f"with about {1e3 * t['serving_overhead_s']:.0f} ms of serving overhead "
+                     f"with about {1e3 * point_overhead_s(a):.0f} ms of serving overhead "
                      "per request that Lamport's TTFT leaves out")  # fmt: skip
         elif t:
             text += ("\n  TTFT: prefill left at the model's default (a fitted value didn't beat it "

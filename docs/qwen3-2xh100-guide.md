@@ -18,7 +18,7 @@ Everything in sections 1–4 runs on a laptop CPU with no GPU or network access.
 - **Machine:** `machines/h100x8-nvlink.yaml` with `--devices 2` — a 2-GPU NVLink 4 slice (80 GB HBM3, 3.35 TB/s nominal HBM bandwidth, 450 GB/s per-direction NVLink per GPU).
   - Using `machines/h100x8-nvlink.yaml --devices 2` rather than a custom file lets `--calibration public` match the machine's `name` (`h100x8-nvlink`) to its shipped calibration. If your host is PCIe-only rather than NVLink SXM, generate a machine file with `lamport detect -o machines/this-host.yaml` and calibrate on your hardware instead — the NVLink public calibration does not describe a PCIe host.
 - **Workload:** `workloads/azure-conv-2023.yaml` — lognormal fit to the Azure 2023 conversation trace (concurrency 64; prompt length median 1,020, p99 4,142; output length median 129, p99 601; steady-state mean context 1,357 tokens).
-- **Calibration:** `--calibration public` — resolves `calibrations/public/h100x8-nvlink.vllm.calib.yaml` (SHA-256 `ba4009669744`), fitted to 85 TPOT and 54 low-concurrency TTFT observations from 5 InferenceMAX runs, and prints its measured accuracy from `calibrations/public/index.json`.
+- **Calibration:** `--calibration public` — resolves `calibrations/public/h100x8-nvlink.vllm.calib.yaml` (SHA-256 `1711177f2bb6`), fitted to 85 TPOT and 54 low-concurrency TTFT observations from 5 InferenceMAX runs, and prints its measured accuracy from `calibrations/public/index.json`.
 
 With a prebuilt release wheel installed, drop the `uv run` prefix from the commands below.
 
@@ -37,20 +37,20 @@ uv run lamport plan \
 The [regression test](../tests/python/test_public_calibration.py) runs this command with the [replacement prompt accounting](design/public-calibration.md#predicting-a-published-number) and the Marlin calibration from the 17 December snapshot.
 
 ```text
-public calibration for h100x8-nvlink (vllm): TPOT median error 5% on held-out benchmark runs, 7% on a held-out model, 10% against NVIDIA NIM (never fitted); fitted to published results, not your deployment
-  TTFT (prefill calibrated): median error 12% on held-out runs, 9% on a held-out model, with about 15 ms of serving overhead per request that Lamport's TTFT leaves out
+public calibration for h100x8-nvlink (vllm): TPOT median error 5% on held-out benchmark runs, 8% on a held-out model, 11% against NVIDIA NIM (never fitted); fitted to published results, not your deployment
+  TTFT (prefill calibrated): median error 12% on held-out runs, 9% on a held-out model, with about 19 ms of serving overhead per request that Lamport's TTFT leaves out
 split: tp=2 dp=1 pp=1 ep=False groups=1
-predicted: 16.030 ms/token, 3992 tok/s, 1.01x its split's lower bound (calibrated model, ba4009669744)
-stage 0 time: memory 73%, sync 14%, overhead 1%, head 1%, host 11%; layers limited by read:hbm 48
-unloaded TTFT (1357-token prompt): 0.016 s; goodput at target 3992 tok/s; $0.348 per million tokens
-energy: 602 tok/s per kW, 1.661 J per output token at 6.63 kW (devices at full rate, the rest idle; power figures: assumed)
+predicted: 15.896 ms/token, 4026 tok/s, 1.01x its split's lower bound (calibrated model, 1711177f2bb6)
+stage 0 time: memory 72%, sync 15%, overhead 2%, head 1%, host 10%; layers limited by read:hbm 48
+unloaded TTFT (1357-token prompt): 0.016 s; goodput at target 4026 tok/s; $0.345 per million tokens
+energy: 607 tok/s per kW, 1.647 J per output token at 6.63 kW (devices at full rate, the rest idle; power figures: assumed)
 memory per device (hbm, stage 0): weights 28.45, room for KV 38.61 of 67.06 GiB
-under load (simulated, Poisson): keeps up to 20.88 req/s (decode alone: 24.75); at 80% of that, TTFT p50 28 ms, p99 79 ms, TPOT 15.7 ms
-streaming from pcie at 20.00 ms/token: 901.0 MB/step overlapped, 198.5 MB/step serial
+under load (simulated, Poisson): keeps up to 21.06 req/s (decode alone: 24.96); at 80% of that, TTFT p50 28 ms, p99 73 ms, TPOT 15.4 ms
+streaming from pcie at 20.00 ms/token: 903.3 MB/step overlapped, 205.2 MB/step serial
 search: 5 splits, 3 placed, 2 pruned
 ties (within the 10% paired-error band, count as no difference):
   tp=1 dp=2 pp=1 ep=True groups=1: 1.039x
-  tp=2 dp=1 pp=1 ep=True groups=1: 1.078x
+  tp=2 dp=1 pp=1 ep=True groups=1: 1.085x
 wrote qwen3-2xh100.json
 vllm (realisable; verified against vLLM v0.34.0 (62d4bc3c)), 1 x 2 devices:
   vllm serve models/qwen3-30b-a3b --tensor-parallel-size 2 --max-num-seqs 64 --max-model-len 32768 --dtype bfloat16 --kv-cache-dtype bfloat16
@@ -68,31 +68,31 @@ This writes two files:
 At concurrency 64, almost every one of Qwen3-30B-A3B's 128 routed experts is touched on each decode step (`1 − (1 − 8/128)^64 ≈ 98%`). Sharding the 56.9 GiB BF16 weights across both GPUs puts 28.45 GiB of weights on each H100 and leaves 38.61 GiB of HBM per GPU for KV cache (out of 67.06 GiB usable after Lamport's scratch and framework reserve). All 48 layers are limited by HBM read bandwidth (`read:hbm 48`).
 
 Two other splits sit within the 10% paired-error band:
-- `tp=1 dp=2 pp=1 ep=True` (`1.039×` slower, ~16.7 ms/token): attention runs replicated with data parallelism (32 sequences per rank), while experts are sharded across the 2 GPUs with expert parallelism.
-- `tp=2 dp=1 pp=1 ep=True` (`1.078×` slower, ~17.3 ms/token): tensor-parallel attention plus expert-parallel routing.
+- `tp=1 dp=2 pp=1 ep=True` (`1.039×` slower, ~16.5 ms/token): attention runs replicated with data parallelism (32 sequences per rank), while experts are sharded across the 2 GPUs with expert parallelism.
+- `tp=2 dp=1 pp=1 ep=True` (`1.085×` slower, ~17.2 ms/token): tensor-parallel attention plus expert-parallel routing.
 
-Lamport lists them as **ties** rather than claiming TP=2 beats them. Across 1,256 measured GPU pairs in [the public calibration evaluation](design/public-calibration.md#ranking-and-choices), pairs predicted within 10% were ordered correctly 77% of the time (against 98.7% when predicted more than 10% apart). If you care about the last few percent between `tp=2` and `tp=1 dp=2 ep=True`, measure both on your GPUs ([section 5](#comparing-a-tied-split)).
+Lamport reports **ties** within the 10% band. The [public calibration evaluation](design/public-calibration.md#ranking-and-choices) covers 1,262 measured GPU pairs. It orders 69% of pairs correctly inside that band and 98.6% outside it. Measure the alternatives on your GPUs when the difference matters ([section 5](#comparing-a-tied-split)).
 
 ### What `--calibration public` changed
 
-`calibrations/public/h100x8-nvlink.vllm.calib.yaml` replaces four machine assumptions with values fitted to published vLLM runs (with cluster-robust 95% intervals):
+`calibrations/public/h100x8-nvlink.vllm.calib.yaml` replaces four machine assumptions with values fitted to published vLLM runs (with cluster-robust 95% intervals conditional on the preceding fit):
 
 | Parameter | Uncalibrated default | Public calibration (95% CI) |
 |---|---|---|
-| HBM read bandwidth | 3.35 TB/s (100% nominal) | 2.87 TB/s (86%, [2.65, 3.11] TB/s) |
-| NVLink hop latency (`alpha_s.node`) | 2.0 µs | 22.6 µs ([16.9, 30.2] µs) |
-| Host time per step (`c0_s`) | 0.50 ms | 1.36 ms ([0.95, 1.96] ms) |
-| Prefill compute efficiency | 0.75 | 0.41 ([0.34, 0.49]) |
+| HBM read bandwidth | 3.35 TB/s (100% nominal) | 2.94 TB/s (88%, [2.70, 3.20] TB/s) |
+| NVLink hop latency (`alpha_s.node`) | 2.0 µs | 24.5 µs ([20.1, 29.9] µs) |
+| Host time per step (`c0_s`) | 0.50 ms | 1.32 ms ([0.89, 1.97] ms) |
+| Prefill compute efficiency | 0.75 | 0.48 ([0.40, 0.57]) |
 
 Running the exact same command without `--calibration public`, and with `--weights fp8 --kv fp8` for comparison:
 
 | Configuration | Split | TPOT | Throughput | Stage 0 time (mem / sync / host) | Unloaded TTFT | Weights / KV room per GPU | $/Mtok (at $2.50/GPU-hr) |
 |---|---|---|---|---|---|---|---|
 | BF16, uncalibrated | `tp=2 dp=1` | 11.497 ms | 5,567 tok/s | 88% / 2% / 7% | 12 ms | 28.45 / 38.61 GiB | $0.249 |
-| **BF16, `--calibration public`** | **`tp=2 dp=1`** | **16.030 ms** | **3,992 tok/s** | **73% / 14% / 11%** | **16 ms** | **28.45 / 38.61 GiB** | **$0.348** |
-| FP8, `--calibration public` (`--weights fp8 --kv fp8`) | `tp=2 dp=1` | 10.102 ms | 6,335 tok/s | 58% / 22% / 17% | 11 ms | 14.22 / 52.83 GiB | $0.219 |
+| **BF16, `--calibration public`** | **`tp=2 dp=1`** | **15.896 ms** | **4,026 tok/s** | **72% / 15% / 10%** | **16 ms** | **28.45 / 38.61 GiB** | **$0.345** |
+| FP8, `--calibration public` (`--weights fp8 --kv fp8`) | `tp=2 dp=1` | 10.107 ms | 6,332 tok/s | 57% / 24% / 16% | 11 ms | 14.22 / 52.83 GiB | $0.219 |
 
-The uncalibrated TPOT prediction is 28% lower (11.5 ms vs 16.0 ms). The public calibration reduces effective HBM bandwidth and raises the NVLink and host latency estimates. With FP8 weights and KV, the weights occupy 14.22 GiB per GPU. Predicted TPOT falls to 10.102 ms and simulated Poisson capacity rises from 20.88 to 33.14 req/s. The EP split at `tp=1 dp=2` stays within the tie band at `1.034×`.
+The uncalibrated TPOT prediction is 28% lower (11.5 ms vs 15.9 ms). The public calibration reduces effective HBM bandwidth and raises the NVLink and host latency estimates. With FP8 weights and KV, the weights occupy 14.22 GiB per GPU. Predicted TPOT falls to 10.107 ms and simulated Poisson capacity rises from 21.06 to 33.12 req/s. The EP split at `tp=1 dp=2` stays within the tie band at `1.033×`.
 
 ## 3. Accuracy and limits
 
@@ -101,10 +101,10 @@ The first two lines of `lamport plan` report the measured accuracy of `h100x8-nv
 | Check (vLLM on 8× H100 SXM) | Median \|error\| | What it tells you for this plan |
 |---|---|---|
 | Held-out benchmark run (85 points, 5 runs) | 5% | TPOT on the two models in the vLLM fit, Llama-3.1-70B and gpt-oss-120b |
-| **Held-out model** | **7%** (p90 16%, 95% within 20%) | Qwen3-30B-A3B is absent from the fit corpus. These two model holdouts give a check on transfer. |
-| External validation: NVIDIA NIM (236 points, never fitted) | 10% | Cross-publisher check including Llama-3.1-8B, absent from the fit |
-| Serving simulator throughput under load (20 runs, C ≥ 32) | 4% | Output tokens/s per GPU on the published workloads |
-| Serving simulator median TTFT under load (20 runs) | 16% absolute error, 14% with 15 ms overhead | The median signed error goes from −9% to +7%. Validate before relying on TTFT. |
+| **Held-out model** | **8%** (p90 16%, 96% within 20%) | Qwen3-30B-A3B is absent from the fit corpus. These two model holdouts give a check on transfer. |
+| External validation: NVIDIA NIM (236 points, never fitted) | 11% | Cross-publisher check including Llama-3.1-8B, absent from the fit |
+| Serving simulator throughput under load (22 runs, C ≥ 32) | 3% | Output tokens/s per GPU on the published workloads |
+| Serving simulator median TTFT under load (22 runs) | 8% absolute error, 7% with the replay’s 3.55 ms host delay | The median signed error goes from −4% to −1%. Validate before relying on TTFT. |
 
 **Spot check on Qwen3-30B-A3B itself.** The [accuracy statement](accuracy.md#absolute-accuracy-uncalibrated) and `experiments/headroom/checks_gpu.py` (`C-MoE`) record one third-party vLLM measurement of Qwen3-30B-A3B BF16 on 2× H100 (TP=2, concurrency 60, ShareGPT prompts, 256 output tokens; midpoint decode context modelled as 428 tokens): **15.35 ms** mean TPOT.
 
@@ -115,12 +115,12 @@ uv run lamport plan --model models/qwen3-30b-a3b \
 ```
 
 - The uncalibrated prediction is **10.401 ms** (−32% vs 15.35 ms, outside the ±20% trust check).
-- With `--calibration public`, the prediction is **14.730 ms** (−4.0% vs 15.35 ms). Qwen3-30B-A3B was unseen during fitting.
+- With `--calibration public`, the prediction is **14.630 ms** (−4.7% vs 15.35 ms). Qwen3-30B-A3B was unseen during fitting.
 
-Take that spot check with its caveats: it is a single third-party blog run with an unrecorded vLLM version, an assumed 300-token ShareGPT prompt length, and continuous-batching prefill interference in the measured mean. The two model holdouts give a median absolute error of 7% and a 90th percentile of 16%.
+Take that spot check with its caveats: it is a single third-party blog run with an unrecorded vLLM version, an assumed 300-token ShareGPT prompt length, and continuous-batching prefill interference in the measured mean. The two model holdouts give a median absolute error of 8% and a 90th percentile of 16%.
 
 **What this calibration does not cover:**
-- **TTFT and serving overhead.** Prefill efficiency is 0.41. The unloaded TTFT of 16 ms excludes HTTP, tokenisation and scheduling overhead. The public fit estimates roughly 15 ms of additional time per request. Measure this on your server.
+- **TTFT and serving overhead.** Prefill efficiency is 0.48. The unloaded TTFT of 16 ms excludes HTTP, tokenisation and scheduling overhead. The public fit estimates roughly 19 ms of additional time per request. Measure this on your server.
 - **Engine version drift.** The shipped H100 calibration was fitted to `vllm/vllm-openai:v0.18.0` and `v0.21.0`. Newer vLLM releases, different attention backends or FP8 kernels can shift both bandwidth utilisation and host step time.
 - **Your deployment.** `--calibration public` describes published vLLM runs, not your host. Run `lamport calibrate kit` / `lamport calibrate fit` on your hardware if you need a deployment-specific calibration.
 

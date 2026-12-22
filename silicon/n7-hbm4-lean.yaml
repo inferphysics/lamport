@@ -1,0 +1,163 @@
+# Challenge 8. One 7 nm logic die between four 24 GiB HBM4 stacks, with the
+# ATLAS full-chip non-core residual as the fixed area.
+# This is #266's n7-hbm4.yaml (a88132100) with one figure swapped: area.fixed is
+# the 73.12 mm2 residual sourced in #252 (lyjlcbhtq) and in the merged
+# n7-3ddram-tpuv4i-fcbga.yaml, not twelve per-cluster allowances. Package rates
+# and idle power are recomputed for the 23-array, 471.719 mm2 die. Recompute
+# after resizing. Notes in experiments/hackathon/hbm4_lean.md.
+schema: silicon-v1
+description: "One 7 nm BF16 die, four 8-high HBM4 stacks, ATLAS non-core residual as fixed area, silicon interposer."
+currency: USD
+wafer:
+  price:
+    value: 9500
+    range: [8100, 10900]
+    source:
+      confidence: estimate
+      ref: >-
+        TSMC N7, USD per 300 mm wafer, midpoint of the published range.
+        https://siliconanalysts.com/guide/semiconductor-costs
+  diameter_mm: 300
+  edge_exclusion_mm: 3
+  defect_density_per_cm2:
+    value: 0.09
+    source:
+      confidence: paper
+      ref: >-
+        Feng and Ma, Chiplet Actuary, DAC 2022 Fig. 2, 7 nm defects per cm2.
+        https://arxiv.org/pdf/2203.12268#page=2
+  yield_alpha:
+    value: 10
+    source:
+      confidence: paper
+      ref: >-
+        Chiplet Actuary, Fig. 2, 7 nm clustering parameter.
+        https://arxiv.org/pdf/2203.12268#page=2
+  reticle_mm2:
+    value: 858
+    source:
+      confidence: vendor_doc
+      ref: >-
+        ASML, 26 x 33 mm field. Applies to the logic die.
+        https://www.asml.com/en/products/euv-lithography-systems/twinscan-nxe-3600d
+area:
+  fixed:
+    mm2: 73.12
+    source:
+      confidence: paper
+      ref: >-
+        Li et al., ATLAS 7 nm accelerator model, Sec. 3.4 and Table 3, p. 7.
+        https://arxiv.org/pdf/2604.08044#page=7
+        800 mm2 logic die minus 16 x 45.43 mm2 cores = 73.12 mm2 full-chip
+        non-core residual. Same figure and source as #252 and the merged
+        n7-3ddram-tpuv4i-fcbga.yaml. Per-cluster NoC, control and private
+        SRAM of #266 are not charged here. See hbm4_lean.md.
+  sram:
+    mm2: 0.274
+    per: 1MB
+    source:
+      confidence: paper
+      ref: >-
+        Unused. No separately addressable SRAM tier. Yokoyama, 7 nm SRAM,
+        8 / 29.2 Mbit/mm2 per decimal MB, p. 111.
+        https://www-vlsi.es.kit.ac.jp/thesis/doctor/pdf/yokoyama.pdf#page=111
+  compute:
+    format: bf16
+    mm2: 318.84
+    per: 1e15
+    source:
+      confidence: paper
+      ref: >-
+        Jouppi et al., ISCA 2021, TPUv4i, Tables 1 and 7. Upper area proxy
+        for dense BF16 arrays at 7 nm, 0.11 x 400 mm2 / 0.138 PFLOP/s.
+        https://markgottscho.com/cv/papers/2021_NJouppi_ISCA.pdf
+        Thanks to Miniswarm in #178 for the MXU normalization.
+  memory_interface:
+    hbm:
+      mm2: 12.21
+      per: 1TB/s
+      source:
+        confidence: estimate
+        ref: >-
+          Das Sharma et al., p. 6. HBM4 footprint at 6.4 GT/s gives
+          1000 / 81.9 GB/s/mm2. Retain that areal bandwidth
+          density at 11.7 Gb/s. This budgets 36.57 mm2 per interface,
+          above the 8 by 2.5 mm bump footprint. Routing remains unverified.
+          https://arxiv.org/pdf/2510.06513#page=6
+memory:
+  hbm:
+    price: 15.28
+    per: 1GB
+    source:
+      confidence: estimate
+      ref: >-
+        Silicon Analysts, HBM Specifications by Generation, HBM4 cost per GB.
+        https://siliconanalysts.com/data/hbm-pricing
+        Factory-gate estimate based on a 36 GB 12-high stack. Apply the
+        published USD/GB rate to every decimal GB of 96 GiB. An 8-high
+        purchase price is unavailable. See hbm4.md for flat-stack pricing.
+packaging:
+  per_device:
+    price: 579.49
+    source:
+      confidence: estimate
+      ref: >-
+        Feng and Ma, Chiplet Actuary Eq. 4, silicon interposer, chip last.
+        https://arxiv.org/pdf/2203.12268#page=3
+        https://github.com/Yinxiao-Feng/chiplet-actuary/blob/42dd5deeec2b2f2daf13b1f3ac6042df2d4e3b62/parameter.ini
+        AccelStack CoWoS wafer yield 0.97 applied as in #252.
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+        HBM4 size from Mirae Asset Securities, Samsung Electronics,
+        15 June 2026, Fig. 2, 12.8 x 11 mm per footprint.
+        https://securities.miraeasset.com/bbs/download/2145269.pdf?attachmentId=2145269#page=2
+        Charge 563.2 mm2 at USD 0.174804/mm2 plus the scrap on USD 1575.05
+        of stacked memory at attachment yield 0.95^5 x 0.99. Round up.
+        Method from #266, recomputed for the 1138.411 mm2 interposer.
+  per_mm2:
+    price: 0.2567
+    source:
+      confidence: estimate
+      ref: >-
+        Same Chiplet Actuary silicon interposer model. Charge the logic
+        die its area share and its own bonding loss. For 471.719 mm2 of
+        N7 logic, the 1138.411 mm2 interposer, substrate and bumps total
+        USD 180.91 before chip scrap. USD 0.174804/mm2 plus the bonding
+        loss on USD 126.47 of logic, rounded up. Method from #266. The
+        test reconstructs the bill.
+        https://github.com/Yinxiao-Feng/chiplet-actuary/blob/42dd5deeec2b2f2daf13b1f3ac6042df2d4e3b62/chiplet_actuary/package.py#L169-L214
+power:
+  static_w:
+    value: 64.87
+    source:
+      confidence: estimate
+      ref: >-
+        Jouppi et al., Table 1. TPUv4i idle power per die area,
+        55 W / 400 mm2 x 471.719 mm2 rounded up. A lower-bound proxy.
+        https://markgottscho.com/cv/papers/2021_NJouppi_ISCA.pdf#page=2
+  pj_per_flop:
+    format: bf16
+    value: 0.204
+    source:
+      confidence: estimate
+      ref: >-
+        Li et al., ATLAS Table 3 and p. 10 ATLAS power breakdown (b).
+        3.13 W / 15.36 TFLOP/s for the matrix engine. FP16 proxy for BF16.
+        https://arxiv.org/pdf/2604.08044#page=10
+  pj_per_bit:
+    hbm:
+      value: 0.9
+      source:
+        confidence: estimate
+        ref: >-
+          Wide I/O only. HBM4 controller study, Table I,
+          https://arxiv.org/pdf/2611.10930#page=3
+          using the HBM3 interface energy of Das Sharma et al., p. 6.
+          https://arxiv.org/pdf/2510.06513#page=6
+          Excludes internal DRAM power. See the power sensitivity in hbm4.md.
+  cap_w:
+    value: 1000
+    source:
+      confidence: vendor_doc
+      ref: >-
+        NVIDIA HGX B200 PCF summary, p. 1. Adopt the per-GPU power envelope.
+        https://images.nvidia.com/aem-dam/Solutions/documents/HGX-B200-PCF-Summary.pdf#page=1

@@ -1,13 +1,20 @@
-//! Deployment record (`deployment-v1`, decision 0015): every role of a deployment, the machine
-//! it runs on, and the links between machines.
+//! Deployment record (`deployment-v2`, decisions 0015 and 0018): every role of a deployment, the
+//! pool of machines it runs on, and the links between machines.
 //!
-//! A deployment is one or more roles. Each role is a pool of identical instances running one
-//! plan (`plan-v1`, unchanged, so a role's machine, calibration, split and placement are in its
-//! plan's provenance). Roles on different machines exchange data over a link, which is an
-//! input rather than read from either machine file, because it depends on the cabling.
+//! A *pool* is a number of identical machines (one machine file). A deployment is one or more
+//! roles. Each role is a set of identical instances running one plan (`plan-v1`, unchanged, so a
+//! role's machine, calibration, split and placement are in its plan's provenance), on machines
+//! of one pool. Roles on different machines exchange data over a link, which is an input rather
+//! than read from either machine file, because it depends on the cabling.
+//!
+//! A role's instances fill machines in order: from machine `machine` of its pool, each machine
+//! holds `per_machine` instances (by default as many as fit from `first_device` on), starting at
+//! `first_device`, then the next machine. `deployment-v1` records (no pools) are read as one pool
+//! of one machine per machine file ([`Deployment::parse`]).
 //!
 //! [`Deployment::validate`] checks that the record is consistent: one model across roles,
-//! distinct role names, known links, and no machine whose devices the roles oversubscribe.
+//! distinct role names, known pools and links; [`Deployment::check_devices`] that no machine's
+//! devices are oversubscribed.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,9 +28,50 @@ use crate::plan::PlanIr;
 /// Schema tag of the deployment record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum DeploymentSchema {
-    /// Version 1.
+    /// Version 1: no pools; read and converted to version 2.
     #[serde(rename = "deployment-v1")]
     DeploymentV1,
+    /// Version 2: roles run on pools of machines (decision 0018).
+    #[serde(rename = "deployment-v2")]
+    DeploymentV2,
+}
+
+/// A number of identical machines: one machine file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Pool {
+    /// Identifier the roles refer to.
+    pub id: String,
+    /// Machine file path as given.
+    pub machine_path: String,
+    /// SHA-256 of the machine file (the roles' plans carry the same).
+    pub machine_sha256: String,
+    /// Number of machines.
+    pub count: u32,
+    /// Price file of one machine, if the deployment was sized by cost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prices: Option<String>,
+    /// Cost of one machine from that price file, in `currency` (decision 0018, step 5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_cost: Option<f64>,
+    /// Currency of `machine_cost`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    /// Machines of this kind that can be had; `count` may not exceed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available: Option<u32>,
+}
+
+/// What the deployment costs, when its pools are priced.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DeploymentCost {
+    /// Currency of the price files.
+    pub currency: String,
+    /// Sum over pools of `count x machine_cost`. The price files say what a price means
+    /// (purchase, rental, or a relative figure); Lamport adds them up.
+    pub total: f64,
+    /// `total` per request/s sustained, when the deployment has a request rate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_request_per_s: Option<f64>,
 }
 
 /// How the roles divide the work.
@@ -36,37 +84,75 @@ pub enum DeploymentKind {
     Disaggregated,
     /// Prefill and decode pools on two machines.
     Paired,
+    /// Attention and FFN instances, on one machine or two (`lamport afd`).
+    Afd,
 }
 
-/// What a role does.
+/// What a role does (decision 0018: a role is an id and a kind).
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
-pub enum RoleName {
+pub enum RoleKind {
     /// Prefill and decode on the same instances.
     Colocated,
     /// Prefill only; hands each request's KV to a decode instance.
     Prefill,
     /// Decode only.
     Decode,
+    /// Attention half of attention-FFN disaggregation (`lamport afd`).
+    Attention,
+    /// FFN half (dense MLP or experts) of attention-FFN disaggregation.
+    Ffn,
+}
+
+impl RoleKind {
+    /// The kind a role of this name has when the record gives none (records before the kind
+    /// field, whose names were the kinds).
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "colocated" => Self::Colocated,
+            "prefill" => Self::Prefill,
+            "decode" => Self::Decode,
+            "attention" => Self::Attention,
+            "ffn" => Self::Ffn,
+            _ => return None,
+        })
+    }
 }
 
 /// One pool of identical instances.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Role {
-    /// What the role does.
-    pub name: RoleName,
+    /// The role's id: unique in the deployment; links and the prediction refer to it.
+    pub name: String,
+    /// What the role does (records without it read it from `name`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<RoleKind>,
     /// Machine file path as given (its name and SHA-256 are in `plan.provenance`).
     pub machine_path: String,
     /// Number of instances.
     pub instances: u32,
     /// Devices per instance (`tp · dp · pp` of the plan).
     pub devices_per_instance: u32,
-    /// First device of the role on its machine; roles sharing a machine don't overlap.
+    /// Pool the role runs on (`deployment-v2`; set from the machine file for v1 records).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<String>,
+    /// First machine of the pool the role uses (0-based).
+    #[serde(default)]
+    pub machine: u32,
+    /// Instances on each machine, filled in order from `machine`; by default as many as fit
+    /// from `first_device` on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_machine: Option<u32>,
+    /// First device of the role on each of its machines; roles sharing a machine don't
+    /// overlap.
     pub first_device: u32,
-    /// Requests per second one instance sustains within the targets.
-    pub requests_per_s_per_instance: f64,
+    /// Requests per second one instance sustains within the targets (every kind but `afd`'s
+    /// halves, which share one batch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests_per_s_per_instance: Option<f64>,
     /// Decode batch the plan was searched for (decode and colocated roles).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch: Option<u32>,
@@ -90,6 +176,8 @@ pub struct Role {
 pub enum Carries {
     /// Each request's KV cache (and recurrent state), prefill to decode.
     Kv,
+    /// Each layer's activations, between attention and FFN instances (`lamport afd`).
+    Activations,
 }
 
 /// Where a link's figures come from.
@@ -105,14 +193,20 @@ pub enum LinkSource {
 /// A link between two roles.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Link {
-    /// Sending role.
-    pub from: RoleName,
-    /// Receiving role.
-    pub to: RoleName,
+    /// Identifier (`deployment-v2`; records without one get `{from}-{to}`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    /// Sending role (its id).
+    pub from: String,
+    /// Receiving role (its id).
+    pub to: String,
     /// What crosses it.
     pub carries: Carries,
-    /// Bandwidth per device, bytes/s.
+    /// Bandwidth per device, bytes/s: a hand-off moves over `min(p, d)` devices at this rate.
     pub bytes_per_s: f64,
+    /// The whole link's bandwidth, bytes/s: all the deployment's hand-offs share it (#283).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capacity_bytes_per_s: Option<f64>,
     /// Latency, seconds.
     pub latency_s: f64,
     /// Where the figures come from.
@@ -153,34 +247,60 @@ pub struct Targets {
 /// What the deployment as a whole sustains.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DeploymentPrediction {
-    /// Requests per second, within the targets.
-    pub requests_per_s: f64,
-    /// The role whose capacity sets `requests_per_s`.
-    pub binding_role: RoleName,
+    /// Requests per second, within the targets (every kind but `afd`, which sizes one batch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests_per_s: Option<f64>,
+    /// The role whose capacity sets the prediction, or, with `binding_link`, the role with the
+    /// least capacity.
+    pub binding_role: String,
+    /// Requests decoding together (`afd`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concurrency: Option<u32>,
+    /// Context of each request, tokens (`afd`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<f64>,
+    /// Decode step time at that batch, seconds (`afd`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tpot_s: Option<f64>,
+    /// The link whose capacity sets `requests_per_s`, when a link rather than a role does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding_link: Option<String>,
 }
 
 /// A deployment: its roles, the links between them, and what it sustains.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Deployment {
-    /// Always `deployment-v1`.
+    /// `deployment-v2` (a `deployment-v1` record is converted when parsed).
     pub schema: DeploymentSchema,
     /// Lamport version that wrote it.
     pub lamport_version: String,
     /// How the roles divide the work.
     pub kind: DeploymentKind,
-    /// Workload file the deployment was sized for, and its SHA-256.
-    pub workload: String,
+    /// Workload file the deployment was sized for (every kind but `afd`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workload: Option<String>,
     /// SHA-256 of the workload file.
-    pub workload_sha256: String,
-    /// Targets.
-    pub targets: Targets,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workload_sha256: Option<String>,
+    /// Targets (every kind but `afd`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub targets: Option<Targets>,
+    /// The machines, in pools (`deployment-v2`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pools: Vec<Pool>,
     /// The roles.
     pub roles: Vec<Role>,
     /// Links between roles.
     pub links: Vec<Link>,
     /// What the deployment sustains.
     pub prediction: DeploymentPrediction,
+    /// What it costs (decision 0018, step 5), when its pools are priced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<DeploymentCost>,
 }
+
+/// Devices a role uses on one machine: first device, end (exclusive), role.
+type Span<'a> = (u32, u32, &'a str);
 
 /// Why a deployment record is inconsistent.
 #[derive(Debug, thiserror::Error)]
@@ -196,11 +316,23 @@ pub enum DeploymentError {
 impl Role {
     /// Each launch runs this role: keyed by its engine, the same P/D role, the same first
     /// device, and replicas covering exactly the role's devices.
+    /// The role's kind: as given, or read from its name.
+    #[must_use]
+    pub fn kind(&self) -> Option<RoleKind> {
+        self.kind.or_else(|| RoleKind::from_name(&self.name))
+    }
+
     fn validate_launch(&self) -> Result<(), String> {
-        let want = match self.name {
-            RoleName::Colocated => None,
-            RoleName::Prefill => Some(PdRole::Prefill),
-            RoleName::Decode => Some(PdRole::Decode),
+        let want = match self.kind() {
+            Some(RoleKind::Prefill) => Some(PdRole::Prefill),
+            Some(RoleKind::Decode) => Some(PdRole::Decode),
+            Some(RoleKind::Attention | RoleKind::Ffn) if !self.launch.is_empty() => {
+                return Err(format!(
+                    "role {:?}: launches for attention and FFN roles aren't modelled",
+                    self.name
+                ));
+            }
+            _ => None,
         };
         for (key, l) in &self.launch {
             let at = format!("role {:?} launch {key:?}", self.name);
@@ -231,6 +363,11 @@ impl Role {
     }
 }
 
+/// `a` matches `b` to 1e-9 relative (absolute below 1); false when either is NaN.
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-9 * b.abs().max(1.0)
+}
+
 impl Deployment {
     /// The JSON Schema of the deployment record.
     #[must_use]
@@ -247,10 +384,64 @@ impl Deployment {
     /// If the JSON doesn't match the schema, or the record is inconsistent
     /// ([`Deployment::validate`]).
     pub fn parse(text: &str) -> Result<Self, DeploymentError> {
-        let d: Self =
+        let mut d: Self =
             serde_json::from_str(text).map_err(|e| DeploymentError::Parse(e.to_string()))?;
+        d.upgrade();
         d.validate()?;
         Ok(d)
+    }
+
+    /// Convert a `deployment-v1` record to `deployment-v2`: one pool of one machine per machine
+    /// file, named after the file (a suffix tells apart two files of one name). A v2 record is
+    /// left as it is.
+    pub fn upgrade(&mut self) {
+        for r in &mut self.roles {
+            if r.kind.is_none() {
+                r.kind = RoleKind::from_name(&r.name);
+            }
+        }
+        for l in &mut self.links {
+            if l.id.is_empty() {
+                l.id = format!("{}-{}", l.from, l.to);
+            }
+        }
+        if self.schema == DeploymentSchema::DeploymentV2 {
+            return;
+        }
+        let mut pools: Vec<Pool> = Vec::new();
+        for r in &mut self.roles {
+            let sha = &r.plan.provenance.machine_sha256;
+            let id = if let Some(p) = pools.iter().find(|p| &p.machine_sha256 == sha) {
+                p.id.clone()
+            } else {
+                let stem = std::path::Path::new(&r.machine_path)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("machine")
+                    .to_owned();
+                let mut id = stem.clone();
+                let mut n = 2;
+                while pools.iter().any(|p| p.id == id) {
+                    id = format!("{stem}-{n}");
+                    n += 1;
+                }
+                pools.push(Pool {
+                    id: id.clone(),
+                    machine_path: r.machine_path.clone(),
+                    machine_sha256: sha.clone(),
+                    count: 1,
+                    prices: None,
+                    machine_cost: None,
+                    currency: None,
+                    available: None,
+                });
+                id
+            };
+            r.pool = Some(id);
+            r.machine = 0;
+        }
+        self.pools = pools;
+        self.schema = DeploymentSchema::DeploymentV2;
     }
 
     /// Check the record is consistent.
@@ -271,19 +462,34 @@ impl Deployment {
         if self.roles.is_empty() {
             return bad("no roles".into());
         }
-        let names: BTreeSet<RoleName> = self.roles.iter().map(|r| r.name).collect();
+        let names: BTreeSet<&str> = self.roles.iter().map(|r| r.name.as_str()).collect();
         if names.len() != self.roles.len() {
             return bad("two roles with the same name".into());
         }
-        let want: BTreeSet<RoleName> = match self.kind {
-            DeploymentKind::Colocated => [RoleName::Colocated].into(),
-            _ => [RoleName::Prefill, RoleName::Decode].into(),
+        let mut kinds = Vec::with_capacity(self.roles.len());
+        for r in &self.roles {
+            let Some(k) = r.kind() else {
+                return bad(format!("role {:?} has no kind", r.name));
+            };
+            kinds.push(k);
+        }
+        kinds.sort_unstable();
+        let want: Vec<RoleKind> = match self.kind {
+            DeploymentKind::Colocated => vec![RoleKind::Colocated],
+            DeploymentKind::Disaggregated | DeploymentKind::Paired => {
+                vec![RoleKind::Prefill, RoleKind::Decode]
+            }
+            DeploymentKind::Afd => vec![RoleKind::Attention, RoleKind::Ffn],
         };
-        if names != want {
+        if kinds != want {
             return bad(format!(
-                "{:?} needs roles {want:?}, got {names:?}",
+                "{:?} needs roles of kinds {want:?}, got {kinds:?}",
                 self.kind
             ));
+        }
+        let afd = self.kind == DeploymentKind::Afd;
+        if !afd && (self.workload.is_none() || self.targets.is_none()) {
+            return bad(format!("{:?} needs its workload and targets", self.kind));
         }
         let models: BTreeSet<&str> = self
             .roles
@@ -307,6 +513,7 @@ impl Deployment {
             }
             _ => {}
         }
+        self.validate_pools()?;
         for r in &self.roles {
             let s = &r.plan.split;
             let per = s.tp * s.dp * s.pp;
@@ -319,9 +526,12 @@ impl Deployment {
                     r.name, r.devices_per_instance
                 ));
             }
-            if !(r.requests_per_s_per_instance.is_finite() && r.requests_per_s_per_instance >= 0.0)
-            {
-                return bad(format!("role {:?}: rate must be finite and >= 0", r.name));
+            match r.requests_per_s_per_instance {
+                None if !afd => return bad(format!("role {:?} needs its rate", r.name)),
+                Some(v) if !(v.is_finite() && v >= 0.0) => {
+                    return bad(format!("role {:?}: rate must be finite and >= 0", r.name));
+                }
+                _ => {}
             }
             if r.prefill_tokens_per_s
                 .is_some_and(|t| !(t.is_finite() && t > 0.0))
@@ -334,26 +544,163 @@ impl Deployment {
             r.validate_launch().map_err(DeploymentError::Invalid)?;
         }
         self.validate_links(&names)?;
-        if !names.contains(&self.prediction.binding_role) {
+        self.validate_prediction(&names)
+    }
+
+    /// The binding role is a role; the rate is finite (required except for `afd`, which
+    /// gives its batch, context and step time instead).
+    fn validate_prediction(&self, names: &BTreeSet<&str>) -> Result<(), DeploymentError> {
+        let bad = |m: String| Err(DeploymentError::Invalid(m));
+        let p = &self.prediction;
+        if !names.contains(p.binding_role.as_str()) {
             return bad("the binding role isn't one of the roles".into());
         }
-        let rps = self.prediction.requests_per_s;
-        if !(rps.is_finite() && rps >= 0.0) {
-            return bad("requests_per_s must be finite and >= 0".into());
+        match p.requests_per_s {
+            Some(r) if !(r.is_finite() && r >= 0.0) => {
+                return bad("requests_per_s must be finite and >= 0".into());
+            }
+            None if self.kind != DeploymentKind::Afd => {
+                return bad("the prediction needs requests_per_s".into());
+            }
+            _ => {}
+        }
+        if self.kind == DeploymentKind::Afd
+            && !(p.concurrency.is_some_and(|c| c > 0)
+                && p.context_tokens.is_some_and(|c| c.is_finite() && c >= 0.0)
+                && p.tpot_s.is_some_and(|t| t.is_finite() && t > 0.0))
+        {
+            return bad("an afd prediction needs its concurrency, context and tpot_s".into());
+        }
+        Ok(())
+    }
+
+    /// Pools have distinct ids and at least one machine; every role names a pool whose machine
+    /// file is its plan's, and starts on a machine the pool has.
+    fn validate_pools(&self) -> Result<(), DeploymentError> {
+        let bad = |m: String| Err(DeploymentError::Invalid(m));
+        if self.schema != DeploymentSchema::DeploymentV2 {
+            return bad("a deployment-v1 record must be converted before it is checked".into());
+        }
+        if self.pools.is_empty() {
+            return bad("no pools".into());
+        }
+        let ids: BTreeSet<&str> = self.pools.iter().map(|p| p.id.as_str()).collect();
+        if ids.len() != self.pools.len() {
+            return bad("two pools with the same id".into());
+        }
+        if let Some(p) = self.pools.iter().find(|p| p.count == 0) {
+            return bad(format!("pool {:?} has no machines", p.id));
+        }
+        if let Some(p) = self
+            .pools
+            .iter()
+            .find(|p| p.available.is_some_and(|a| p.count > a))
+        {
+            return bad(format!(
+                "pool {:?} uses {} machines, but only {} are available",
+                p.id,
+                p.count,
+                p.available.unwrap_or(0)
+            ));
+        }
+        self.validate_cost()?;
+        for r in &self.roles {
+            let Some(id) = &r.pool else {
+                return bad(format!("role {:?} names no pool", r.name));
+            };
+            let Some(p) = self.pools.iter().find(|p| &p.id == id) else {
+                return bad(format!("role {:?} names a missing pool {id:?}", r.name));
+            };
+            if p.machine_sha256 != r.plan.provenance.machine_sha256 {
+                return bad(format!(
+                    "role {:?} runs on pool {id:?}, but its plan is for another machine file",
+                    r.name
+                ));
+            }
+            if r.machine >= p.count {
+                return bad(format!(
+                    "role {:?} starts on machine {} of pool {id:?}, which has {}",
+                    r.name, r.machine, p.count
+                ));
+            }
+            if r.per_machine == Some(0) {
+                return bad(format!("role {:?}: per_machine must be > 0", r.name));
+            }
+        }
+        Ok(())
+    }
+
+    /// Priced pools have a finite cost >= 0 and a currency; the deployment's cost is in that
+    /// currency, priced only when every pool is, and adds up the pools.
+    fn validate_cost(&self) -> Result<(), DeploymentError> {
+        let bad = |m: String| Err(DeploymentError::Invalid(m));
+        let priced: Vec<&Pool> = self
+            .pools
+            .iter()
+            .filter(|p| p.machine_cost.is_some())
+            .collect();
+        for p in &priced {
+            if !p.machine_cost.is_some_and(|c| c.is_finite() && c >= 0.0) || p.currency.is_none() {
+                return bad(format!(
+                    "pool {:?}: machine_cost must be finite and >= 0, with a currency",
+                    p.id
+                ));
+            }
+        }
+        let Some(cost) = &self.cost else {
+            return Ok(());
+        };
+        if priced.len() != self.pools.len() {
+            return bad("a deployment cost needs every pool priced".into());
+        }
+        if priced
+            .iter()
+            .any(|p| p.currency.as_deref() != Some(cost.currency.as_str()))
+        {
+            return bad("pools are priced in another currency than the deployment".into());
+        }
+        let total: f64 = priced
+            .iter()
+            .map(|p| f64::from(p.count) * p.machine_cost.unwrap_or(0.0))
+            .sum();
+        if !close(cost.total, total) {
+            return bad(format!(
+                "the deployment's cost {} isn't its pools' {total}",
+                cost.total
+            ));
+        }
+        if let (Some(per), Some(rate)) = (cost.per_request_per_s, self.prediction.requests_per_s)
+            && !close(per * rate, total)
+        {
+            return bad("cost per request/s doesn't match the total and the rate".into());
         }
         Ok(())
     }
 
     /// Links name roles that exist, have usable figures, convert KV exactly when the roles'
     /// KV formats differ, and a prefill role sends its KV to decode.
-    fn validate_links(&self, names: &BTreeSet<RoleName>) -> Result<(), DeploymentError> {
+    fn validate_links(&self, names: &BTreeSet<&str>) -> Result<(), DeploymentError> {
         let bad = |m: String| Err(DeploymentError::Invalid(m));
+        let ids: BTreeSet<&str> = self.links.iter().map(|l| l.id.as_str()).collect();
+        if ids.len() != self.links.len() || ids.contains("") {
+            return bad("links need distinct, non-empty ids".into());
+        }
+        if let Some(b) = &self.prediction.binding_link
+            && !ids.contains(b.as_str())
+        {
+            return bad(format!("the binding link {b:?} isn't one of the links"));
+        }
         for l in &self.links {
-            if !names.contains(&l.from) || !names.contains(&l.to) {
+            if !names.contains(l.from.as_str()) || !names.contains(l.to.as_str()) {
                 return bad(format!(
                     "link {:?} -> {:?} names a missing role",
                     l.from, l.to
                 ));
+            }
+            if l.capacity_bytes_per_s
+                .is_some_and(|c| !(c.is_finite() && c > 0.0))
+            {
+                return bad(format!("link {:?}: its capacity must be > 0", l.id));
             }
             if !(l.overhead_s.is_finite() && l.overhead_s >= 0.0) {
                 return bad("a link's connector overhead must be finite and >= 0".into());
@@ -366,14 +713,14 @@ impl Deployment {
                 return bad("a link needs a positive bandwidth and a non-negative latency".into());
             }
         }
-        let kv_of = |n: RoleName| {
+        let kv_of = |n: &str| {
             self.roles
                 .iter()
                 .find(|r| r.name == n)
                 .map(|r| r.plan.formats.kv)
         };
-        for l in &self.links {
-            let (from, to) = (kv_of(l.from), kv_of(l.to));
+        for l in self.links.iter().filter(|l| l.carries == Carries::Kv) {
+            let (from, to) = (kv_of(&l.from), kv_of(&l.to));
             match &l.kv_conversion {
                 Some(c) if Some(c.from) != from || Some(c.to) != to || c.from == c.to => {
                     return bad(format!(
@@ -391,54 +738,91 @@ impl Deployment {
                 _ => {}
             }
         }
-        if names.contains(&RoleName::Prefill)
-            && !self.links.iter().any(|l| {
-                l.from == RoleName::Prefill && l.to == RoleName::Decode && l.carries == Carries::Kv
+        let kind_of = |n: &str| self.roles.iter().find(|r| r.name == n).and_then(Role::kind);
+        let joins = |from: RoleKind, to: RoleKind, what: Carries| {
+            self.links.iter().any(|l| {
+                kind_of(&l.from) == Some(from) && kind_of(&l.to) == Some(to) && l.carries == what
             })
-        {
+        };
+        let has = |k: RoleKind| self.roles.iter().any(|r| r.kind() == Some(k));
+        if has(RoleKind::Prefill) && !joins(RoleKind::Prefill, RoleKind::Decode, Carries::Kv) {
             return bad("prefill and decode roles need a KV link from prefill to decode".into());
+        }
+        if has(RoleKind::Attention)
+            && !(joins(RoleKind::Attention, RoleKind::Ffn, Carries::Activations)
+                && joins(RoleKind::Ffn, RoleKind::Attention, Carries::Activations))
+        {
+            return bad(
+                "attention and FFN roles need an activations link each way between them".into(),
+            );
         }
         Ok(())
     }
 
-    /// Check that roles sharing a machine fit it without overlapping. `device_counts` maps a
-    /// machine file's SHA-256 to its `device_count`.
+    /// Check that every role's instances fit its pool's machines, and that roles sharing a
+    /// machine don't overlap. `device_counts` maps a machine file's SHA-256 to its
+    /// `device_count`.
     ///
     /// # Errors
-    /// If a machine is missing from `device_counts`, or its roles overlap or exceed it.
+    /// If a pool's machine is missing from `device_counts`, an instance doesn't fit a machine,
+    /// a role needs more machines than its pool has, or two roles overlap on one machine.
     pub fn check_devices(
         &self,
         device_counts: &BTreeMap<String, u32>,
     ) -> Result<(), DeploymentError> {
-        let mut by_machine: BTreeMap<&str, Vec<(u32, u32, RoleName)>> = BTreeMap::new();
+        let bad = |m: String| Err(DeploymentError::Invalid(m));
+        let mut by_machine: BTreeMap<(&str, u32), Vec<Span>> = BTreeMap::new();
         for r in &self.roles {
-            let span = r.instances * r.devices_per_instance;
-            by_machine
-                .entry(r.plan.provenance.machine_sha256.as_str())
-                .or_default()
-                .push((r.first_device, r.first_device + span, r.name));
-        }
-        for (sha, mut spans) in by_machine {
-            let Some(&n) = device_counts.get(sha) else {
-                return Err(DeploymentError::Invalid(format!(
-                    "no device count for machine {sha}"
-                )));
+            let Some(pool) = r
+                .pool
+                .as_deref()
+                .and_then(|id| self.pools.iter().find(|p| p.id == id))
+            else {
+                return bad(format!("role {:?} names no known pool", r.name));
             };
+            let Some(&n) = device_counts.get(&pool.machine_sha256) else {
+                return bad(format!(
+                    "no device count for machine {}",
+                    pool.machine_sha256
+                ));
+            };
+            let fit = n.saturating_sub(r.first_device) / r.devices_per_instance.max(1);
+            let per = r.per_machine.unwrap_or(fit);
+            if per == 0 || per > fit {
+                return bad(format!(
+                    "role {:?}: {per} instances of {} devices from device {} don't fit a machine \
+                     of {n}",
+                    r.name, r.devices_per_instance, r.first_device
+                ));
+            }
+            let mut left = r.instances;
+            let mut m = r.machine;
+            while left > 0 {
+                if m >= pool.count {
+                    return bad(format!(
+                        "role {:?} needs more than the {} machines of pool {:?}",
+                        r.name, pool.count, pool.id
+                    ));
+                }
+                let k = left.min(per);
+                by_machine.entry((pool.id.as_str(), m)).or_default().push((
+                    r.first_device,
+                    r.first_device + k * r.devices_per_instance,
+                    r.name.as_str(),
+                ));
+                left -= k;
+                m += 1;
+            }
+        }
+        for ((pool, m), mut spans) in by_machine {
             spans.sort_unstable();
             for w in spans.windows(2) {
                 if w[1].0 < w[0].1 {
-                    return Err(DeploymentError::Invalid(format!(
-                        "roles {:?} and {:?} overlap on one machine",
+                    return bad(format!(
+                        "roles {:?} and {:?} overlap on machine {m} of pool {pool:?}",
                         w[0].2, w[1].2
-                    )));
+                    ));
                 }
-            }
-            if let Some(&(_, end, name)) = spans.last()
-                && end > n
-            {
-                return Err(DeploymentError::Invalid(format!(
-                    "role {name:?} ends at device {end}, but its machine has {n}"
-                )));
             }
         }
         Ok(())

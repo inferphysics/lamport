@@ -10,6 +10,7 @@ pub mod calibrate;
 pub mod cost;
 pub mod deployment;
 pub mod engine;
+pub mod graph;
 pub mod machine;
 pub mod model;
 pub mod plan;

@@ -43,6 +43,29 @@ def test_resolves_each_phase(n: int, m: int) -> None:
     )
 
 
+@pytest.mark.parametrize("n,m,prompts", [(0, 1024, 2), (8, 0, 0), (3, 4096, 2), (63, 7391, 1)])
+def test_routing_uses_all_queries_before_logit_selection(n: int, m: int, prompts: int) -> None:
+    """Expert routing counts input tokens. Only the final projection uses sampled rows."""
+    routes = prior()
+    plan = Plan(tp=2, marlin_moe=True, expert_format="mxfp4", phase_routing=routes)
+    state = State(contexts=np.full(n, 1024.0), prefill_tokens=m)
+    pop = np.average([routes["decode"], routes["prefill"]], axis=0, weights=[n, m])
+    explicit = replace(state, expert_popularity=pop)
+    bare = replace(plan, phase_routing=None)
+    ref = reference()
+    expected = ref.sampled_step(bare, explicit, prompts)
+    routed = ref.sampled_step(plan, state, prompts)
+    assert routed.cycle == pytest.approx(expected.cycle, rel=1e-12)
+    native = _core.CostModel(str(MODEL), str(DEVICE))
+    got = json.loads(native.sampled_step(plan.to_json(), state.to_json(), prompts))
+    direct = json.loads(native.sampled_step(bare.to_json(), explicit.to_json(), prompts))
+    assert got["cycle"] == pytest.approx(expected.cycle, rel=1e-9)
+    assert got["cycle"] == pytest.approx(direct["cycle"], rel=1e-12)
+    assert got["feasible"] == expected.feasible
+    assert got["layers"] == json.loads(native.step(plan.to_json(), state.to_json()))["layers"]
+    assert state.expert_popularity is None
+
+
 def test_state_overrides_both_phases() -> None:
     cm = reference()
     plan = Plan(tp=2, marlin_moe=True, expert_format="mxfp4", phase_routing=prior())
@@ -79,11 +102,12 @@ def test_speculative_queries_count_towards_decode_share() -> None:
     s = State(contexts=np.full(12, 128.0), prefill_tokens=36, spec_k=2, acceptance=(0.5, 0.25))
     # Each live sequence submits three queries, regardless of how many are accepted.
     explicit = replace(s, expert_popularity=np.mean(list(routes.values()), axis=0))
-    cm = reference()
+    draft = MODEL.parents[1] / "gpt-oss-20b" / "config.json"
+    cm = reference(draft)
     assert cm.step(plan, s).cycle == pytest.approx(
         cm.step(replace(plan, phase_routing=None), explicit).cycle, rel=1e-12
     )
-    assert_parity(cm, plan, s)
+    assert_parity(cm, plan, s, draft=draft)
 
 
 @pytest.mark.parametrize("change", [{"dp": 2}, {"expert_parallel": True}])

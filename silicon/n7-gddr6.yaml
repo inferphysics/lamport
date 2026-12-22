@@ -1,0 +1,163 @@
+# Challenge 8. One 7 nm die on organic substrate per module, discrete GDDR6.
+# Derived from #216 (wafer, SRAM macro, MXU density, links, package model).
+# Thanks to #144, #162, #176 and #178 for sources and the explicit BF16 run,
+# and to #252 for the merchant-memory alternative to custom bonded DRAM.
+# Use with l40sx8-pcie as the GDDR template. Its "hbm" is a tier name,
+# "pcie" a topology label. Neither describes the new physical interfaces.
+schema: silicon-v1
+description: "28 x32 GDDR6 parts per die, seven peer links, no interposer or memory stack."
+currency: USD
+wafer:
+  price:
+    value: 9500
+    range: [8100, 10900]
+    source: {ref: "N7 midpoint in USD per 300 mm wafer. https://siliconanalysts.com/guide/semiconductor-costs", confidence: estimate}
+  diameter_mm: 300
+  edge_exclusion_mm: 3
+  defect_density_per_cm2:
+    value: 0.09
+    source: {ref: "Feng and Ma, Chiplet Actuary, Fig. 2, 7 nm defect density in defects/cm2. https://arxiv.org/pdf/2203.12268#page=2", confidence: paper}
+  yield_alpha:
+    value: 10
+    source: {ref: "Chiplet Actuary, Fig. 2, clustering parameter c for 7 nm. https://arxiv.org/pdf/2203.12268#page=2", confidence: paper}
+  reticle_mm2:
+    value: 858
+    source: {ref: "26 x 33 mm maximum field. https://www.asml.com/en/products/euv-lithography-systems/twinscan-nxe-3600d", confidence: vendor_doc}
+area:
+  fixed:
+    mm2: 254.96
+    source:
+      confidence: estimate
+      ref: >-
+        Li et al., ATLAS Tables 3 and 4, 7 nm, ATLAS row on p. 10.
+        https://arxiv.org/pdf/2604.08044#page=7
+        Allocate eight clusters. Per cluster in mm2: 1.25 vector + 15.78
+        SRAM + 6.60 NoC + 3.67 control + (800 - 16 x 45.43) / 16 outside
+        cores = 31.87. The eight internal 4 MB buffers are charged here,
+        not exposed to the planner. Replace both the reference matrix
+        unit and the 3D memory controller with the rates below.
+  sram:
+    mm2: 0.274
+    per: 1MB
+    source: {ref: "Yokoyama et al., 7 nm high-density SRAM macro, 8 / 29.2 Mbit/mm2 per decimal MB. https://www-vlsi.es.kit.ac.jp/thesis/doctor/pdf/yokoyama.pdf#page=111", confidence: paper}
+  compute:
+    format: bf16
+    mm2: 318.84
+    per: 1e15
+    source:
+      confidence: paper
+      ref: >-
+        Jouppi et al., ISCA 2021, TPUv4i, Tables 1 and 7
+        (https://users.cs.duke.edu/~lkw34/papers/tpu-lessons-isca2021.pdf).
+        7 nm array area upper bound, 11% x 400 mm2 / 0.138 BF16 PFLOP/s.
+        MXUs only, excluding vector and sequencer area. Credit to Miniswarm in #178.
+  memory_interface:
+    gddr:
+      mm2: 80
+      per: 560GB/s
+      source:
+        confidence: estimate
+        ref: >-
+          Golem.de's 7 nm Navi 10 based estimate of 80 mm2 for five
+          64-bit GDDR6 controllers. At 14 Gb/s per pin that is
+          5 x 64 x 14 / 8 = 560 GB/s. Charge 14 controllers for 28 x32
+          devices. Linear replication of controller area, no routing claim.
+          https://www.golem.de/news/microsoft-was-in-den-400-mm-chip-der-naechsten-xbox-passt-2001-145951.html
+          https://www.amd.com/en/support/downloads/drivers.html/graphics/radeon-rx/radeon-rx-5000-series/amd-radeon-rx-5700-xt.html
+  links:
+    mm2: 0.63
+    per: 14GB/s
+    source:
+      confidence: paper
+      ref: >-
+        Zhang et al., JSSC 2023. One 7 nm RX/TX pair per lane at 112 Gb/s
+        (14 GB/s one way). https://doi.org/10.1109/JSSC.2023.3313524
+        Seven x8 peer links per module per OCP OAM v1.5 sec. 9.2.5, FC
+        portion only, 112G PAM4 in Table 3. This is raw injection bandwidth.
+        https://www.opencompute.org/documents/ocp-accelerator-module-design-specification-v1p5-final-20220223-docx-1-pdf/#page=60
+memory:
+  gddr:
+    price: 14.25
+    range: [10.50, 18.00]
+    per: 1GiB
+    source:
+      confidence: estimate
+      ref: >-
+        TrendForce, GDDR Spot Price, GDDR6 8Gb, 2026-12-07 14:40 GMT+8.
+        USD per part, session low 10.50 and high 18.00. Use the midpoint,
+        not the session average of 12.585. Density quote, no speed premium
+        or volume discount. https://www.trendforce.com/price/dram/gddr_spot
+        Geometry example K4Z80325BC-HC14, 14 Gb/s, two 256M x16 channels
+        per part (2 x 2^28 x 16 bits = 1 GiB).
+        https://documents.cdn.ifixit.com/6CDKaYBxmjUbYdZA.pdf#page=47
+packaging:
+  per_device:
+    price: 0
+    source:
+      confidence: estimate
+      ref: >-
+        Zero intercept in the single-chip organic recurring-cost law.
+        Substrate and C4 are both proportional to area. See OS.area,
+        OS.cost_raw_package and OS.cost_RE in
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/cost_model/package.py.
+  per_mm2:
+    price: 0.025253
+    source:
+      confidence: estimate
+      ref: >-
+        USD per mm2 of footprint. AccelStack [OS] rates for one die
+        per organic substrate, no lateral chiplets. (4 x 0.005 substrate
+        + 0.005 C4 bump) / 0.99 attach yield, rounded up.
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+        and Gemini, HPCA 2024, p. 8, organic substrate USD 0.005/mm2
+        (https://people.iiis.tsinghua.edu.cn/~gaomy/pubs/gemini.hpca24.pdf#page=8).
+power:
+  static_w:
+    value: 76.75
+    source:
+      confidence: estimate
+      ref: >-
+        Jouppi et al., ISCA 2021, Table 1. 7 nm TPUv4i idle 55 W,
+        die under 400 mm2. Lower-bound density 55 / 400 = 0.1375 W/mm2
+        x (254.96 + 224 + 137.6256 x 0.31884 + 56 x 0.63) mm2 =
+        76.741575 W, rounded up. Sized for the largest die in this grid,
+        also the winner. Recompute when changing geometry.
+        https://users.cs.duke.edu/~lkw34/papers/tpu-lessons-isca2021.pdf#page=2
+  pj_per_flop:
+    format: bf16
+    value: 0.639
+    source:
+      confidence: estimate
+      ref: >-
+        ATLAS Tables 3 and 4 (ATLAS row, panel b), 7 nm.
+        Matrix, vector, core control, SRAM and NoC power per tensor FLOP:
+        (3.13 + 0.38 + 0.73 + 5.09 + 0.48) W / 15.36 TFLOP/s.
+        FP16 as BF16 proxy, includes internal movement, excludes 3D-DRAM.
+        This full-rate term can overlap the idle charge.
+        https://arxiv.org/pdf/2604.08044#page=10
+  pj_per_bit:
+    gddr:
+      value: 6.5
+      source:
+        confidence: vendor_doc
+        ref: >-
+          Micron GDDR7 product brief, Table 1, GDDR6 column. Per-bit
+          energy proxy from the 16 Gb 18 Gb/s part for the same memory
+          technology. No separate energy figure for the host PHY.
+          https://assets.micron.com/adobe/assets/urn%3Aaaid%3Aaem%3A087330f6-6d71-4575-b622-cb10f20cdaf0/original/as/gddr7-product-brief.pdf#page=2
+  link_pj_per_bit:
+    value: 6.161
+    source:
+      confidence: paper
+      ref: >-
+        Zhang et al., 690 mW per 7 nm RX/TX pair / 112 Gb/s one way,
+        rounded up. Count the pair once per lane on each module.
+        https://doi.org/10.1109/JSSC.2023.3313524
+  cap_w:
+    value: 350
+    source:
+      confidence: vendor_doc
+      ref: >-
+        OCP Accelerator Module design specification v1.5, 12 V nominal
+        input, 350 W TDP per module. A design constraint, not certification.
+        https://www.opencompute.org/documents/ocp-accelerator-module-design-specification-v1p5-final-20220223-docx-1-pdf/#page=48

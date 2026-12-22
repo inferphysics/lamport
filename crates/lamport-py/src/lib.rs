@@ -186,6 +186,34 @@ fn step(
     json(&r)
 }
 
+/// The outer solve over a deployment graph (decision 0018): pools, units, configurations,
+/// edges and links as JSON, as `lamport_core::graph::Graph` reads them. With
+/// `target_requests_per_s` the cheapest deployment serving that rate, otherwise the highest
+/// rate. Graphs with more than `exact_pools` pools (default `EXACT_POOLS`) solve only their
+/// most-used pools exactly. Returns the solution as JSON, or `None` if no deployment serves it.
+#[pyfunction]
+#[pyo3(signature = (graph_json, target_requests_per_s = None, exact_pools = None))]
+fn solve_graph(
+    py: Python<'_>,
+    graph_json: &str,
+    target_requests_per_s: Option<f64>,
+    exact_pools: Option<usize>,
+) -> PyResult<Option<String>> {
+    use lamport_core::graph::{EXACT_POOLS, Goal, Graph};
+    let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
+    let g: Graph = serde_json::from_str(graph_json).map_err(|e| bad(&e))?;
+    let goal = target_requests_per_s.map_or(Goal::MaxRate, Goal::MinCost);
+    let limit = exact_pools.unwrap_or(EXACT_POOLS);
+    if limit == 0 {
+        return Err(PyValueError::new_err("exact_pools must be >= 1"));
+    }
+    // Pure Rust: release the GIL so callers can solve graphs in parallel.
+    let out = py
+        .detach(|| g.solve_limited(goal, limit))
+        .map_err(|e| bad(&e))?;
+    out.as_ref().map(json).transpose()
+}
+
 /// The vendor calibration kit template for a machine (YAML).
 #[pyfunction]
 fn calibrate_kit(machine_path: &str) -> PyResult<String> {
@@ -219,6 +247,30 @@ struct PyCostModel {
     model_name: String,
     config_sha256: String,
     calibration: String,
+    /// The draft model's name and config hash (speculative decoding), if any.
+    draft: Option<(String, String)>,
+}
+
+/// The model's inventory, with a speculative-decoding draft model when one is given.
+fn inventory_with_draft(
+    spec: &ModelSpec,
+    draft_config_path: Option<&str>,
+) -> PyResult<(Inventory, Option<(String, String)>)> {
+    let inv = Inventory::from_spec(spec);
+    let Some(path) = draft_config_path else {
+        return Ok((inv, None));
+    };
+    let draft = ModelSpec::from_hf_config_path(path)
+        .map_err(|e| PyValueError::new_err(format!("draft model: {e}")))?;
+    if draft.vocab != spec.vocab {
+        return Err(PyValueError::new_err(format!(
+            "draft model vocabulary {} differs from the model's {}: speculative decoding needs \
+             the same tokenizer",
+            draft.vocab, spec.vocab
+        )));
+    }
+    let id = (draft.name.clone(), draft.source.config_sha256.clone());
+    Ok((inv.with_draft(Inventory::from_spec(&draft)), Some(id)))
 }
 
 fn hex_sha256(bytes: &[u8]) -> String {
@@ -235,11 +287,12 @@ impl PyCostModel {
     /// A cost model on a machine given as normalized JSON (as `load_machine` returns), for
     /// what-if sizing. The machine is validated; its hash is of the JSON text.
     #[staticmethod]
-    #[pyo3(signature = (config_path, machine_json, calib_json = "{}"))]
+    #[pyo3(signature = (config_path, machine_json, calib_json = "{}", draft_config_path = None))]
     fn from_machine_json(
         config_path: &str,
         machine_json: &str,
         calib_json: &str,
+        draft_config_path: Option<&str>,
     ) -> PyResult<Self> {
         let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
         let spec = ModelSpec::from_hf_config_path(config_path).map_err(|e| bad(&e))?;
@@ -253,9 +306,11 @@ impl PyCostModel {
             )));
         }
         let calib: Calib = serde_json::from_str(calib_json).map_err(|e| bad(&e))?;
+        let (inv, draft) = inventory_with_draft(&spec, draft_config_path)?;
         Ok(Self {
             calibration: "uncalibrated".into(),
-            inv: Inventory::from_spec(&spec),
+            inv,
+            draft,
             facts: lamport_core::model::facts::CheckpointFacts::from_hf_config_path(config_path)
                 .map_err(|e| bad(&e))?,
             spec: spec.clone(),
@@ -268,12 +323,14 @@ impl PyCostModel {
     }
 
     #[new]
-    #[pyo3(signature = (config_path, machine_path, calib_json = "{}", calibration_path = None))]
+    #[pyo3(signature = (config_path, machine_path, calib_json = "{}", calibration_path = None,
+                        draft_config_path = None))]
     fn new(
         config_path: &str,
         machine_path: &str,
         calib_json: &str,
         calibration_path: Option<&str>,
+        draft_config_path: Option<&str>,
     ) -> PyResult<Self> {
         let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
         let spec = ModelSpec::from_hf_config_path(config_path).map_err(|e| bad(&e))?;
@@ -308,9 +365,11 @@ impl PyCostModel {
             };
             calibration = hex_sha256(&bytes);
         }
+        let (inv, draft) = inventory_with_draft(&spec, draft_config_path)?;
         Ok(Self {
             calibration,
-            inv: Inventory::from_spec(&spec),
+            inv,
+            draft,
             facts: lamport_core::model::facts::CheckpointFacts::from_hf_config_path(config_path)
                 .map_err(|e| bad(&e))?,
             spec: spec.clone(),
@@ -343,6 +402,17 @@ impl PyCostModel {
         let state: State = serde_json::from_str(state_json).map_err(|e| bad(&e))?;
         let r = CostModel::new(&self.inv, &self.machine, self.calib.clone())
             .step(&plan, &state, hal)
+            .map_err(|e| bad(&e))?;
+        json(&r)
+    }
+
+    /// One logit row per scheduled request, with full-precision vocabulary matrices.
+    fn sampled_step(&self, plan_json: &str, state_json: &str, prompts: u64) -> PyResult<String> {
+        let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
+        let plan: Plan = serde_json::from_str(plan_json).map_err(|e| bad(&e))?;
+        let state: State = serde_json::from_str(state_json).map_err(|e| bad(&e))?;
+        let r = CostModel::new(&self.inv, &self.machine, self.calib.clone())
+            .sampled_step(&plan, &state, prompts)
             .map_err(|e| bad(&e))?;
         json(&r)
     }
@@ -582,6 +652,26 @@ impl PyCostModel {
             }),
         };
         let mut ir = PlanIr::build(&cm, &best.plan, &best.step, provenance).map_err(|e| bad(&e))?;
+        if state.spec_k > 0 {
+            let placement = best
+                .plan
+                .placement
+                .get("draft")
+                .or(best.plan.default_placement.as_ref())
+                .cloned()
+                .unwrap_or_default();
+            ir.speculative = Some(lamport_core::plan::Speculative {
+                draft_tokens: state.spec_k,
+                acceptance: state.acceptance.clone(),
+                tokens_per_step: state.tokens_per_step().map_err(|e| bad(&e))?,
+                drafter: self
+                    .draft
+                    .as_ref()
+                    .map_or_else(|| "mtp".to_owned(), |(name, _)| name.clone()),
+                draft_config_sha256: self.draft.as_ref().map(|(_, sha)| sha.clone()),
+                placement,
+            });
+        }
         let gs = lamport_core::cost::search::group_state(&state, &best.plan);
         ir.analysis = Some(
             lamport_core::analysis::Analysis::build(
@@ -656,9 +746,12 @@ impl PyCostModel {
         let p = match part {
             "attention" => Part::Attention,
             "ffn" => Part::Ffn,
+            "encoder" => Part::Encoder,
+            "text" => Part::Text,
             other => {
                 return Err(PyValueError::new_err(format!(
-                    "part must be \"attention\" or \"ffn\", not {other:?}"
+                    "part must be \"attention\", \"ffn\", \"encoder\" or \"text\", not \
+                     {other:?}"
                 )));
             }
         };
@@ -672,6 +765,11 @@ impl PyCostModel {
             model_name: format!("{}#{part}", self.model_name),
             config_sha256: self.config_sha256.clone(),
             calibration: self.calibration.clone(),
+            draft: if p == Part::Ffn {
+                None
+            } else {
+                self.draft.clone()
+            },
         })
     }
 
@@ -767,5 +865,6 @@ fn core_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyCostModel>()?;
     m.add_function(wrap_pyfunction!(calibrate_kit, m)?)?;
     m.add_function(wrap_pyfunction!(calibrate_fit, m)?)?;
+    m.add_function(wrap_pyfunction!(solve_graph, m)?)?;
     Ok(())
 }

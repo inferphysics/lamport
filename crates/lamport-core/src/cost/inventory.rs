@@ -394,7 +394,9 @@ impl Layer {
             .filter(|t| keep(t.class))
             .collect();
         match part {
-            Part::Attention => Layer {
+            // Whole-model parts: `Inventory::part` handles them without splitting layers.
+            Part::Text => self.clone(),
+            Part::Encoder | Part::Attention => Layer {
                 tensors,
                 moe: None,
                 lora: LoraDims::default(),
@@ -429,6 +431,11 @@ pub enum Part {
     Attention,
     /// Dense MLP, experts and router; no KV, no head.
     Ffn,
+    /// The vision encoder and projector alone (decision 0018, step 4): no decoder layers, no
+    /// embedding or head.
+    Encoder,
+    /// Everything but the vision encoder: the language model.
+    Text,
 }
 
 /// A model as the cost model sees it.
@@ -458,6 +465,9 @@ pub struct Inventory {
     pub tp_units: Vec<TpUnit>,
     /// The config's `model_type` (engines apply a few rules per architecture, e.g. gpt-oss).
     pub model_type: String,
+    /// A separate draft model for speculative decoding (`cost-model.md` §5), run on the last
+    /// pipeline stage at the same TP and DP; without it the drafter is the MTP layers.
+    pub draft: Option<std::sync::Arc<Inventory>>,
 }
 
 fn attention_tensors(a: &Attention, h: u64, out: &mut Vec<Tensor>) -> (u64, u32, u64, u64) {
@@ -738,6 +748,28 @@ impl Inventory {
     /// embedding or LM head (vocabulary 0) and no vision encoder.
     #[must_use]
     pub fn part(&self, part: Part) -> Inventory {
+        match part {
+            Part::Encoder => {
+                return Inventory {
+                    vocab: 0,
+                    tied: false,
+                    layers: Vec::new(),
+                    mtp_layers: Vec::new(),
+                    draft: None,
+                    lora_targets: Vec::new(),
+                    holds_embedding: true,
+                    holds_head: false,
+                    ..self.clone()
+                };
+            }
+            Part::Text => {
+                return Inventory {
+                    vision: None,
+                    ..self.clone()
+                };
+            }
+            Part::Attention | Part::Ffn => {}
+        }
         let ffn = part == Part::Ffn;
         Inventory {
             vocab: if ffn { 0 } else { self.vocab },
@@ -745,6 +777,7 @@ impl Inventory {
             layers: self.layers.iter().map(|l| l.part(part)).collect(),
             mtp_layers: self.mtp_layers.iter().map(|l| l.part(part)).collect(),
             vision: if ffn { None } else { self.vision },
+            draft: if ffn { None } else { self.draft.clone() },
             ..self.clone()
         }
     }
@@ -765,6 +798,7 @@ impl Inventory {
                 Vec::new()
             },
             vision: if first { self.vision } else { None },
+            draft: if last { self.draft.clone() } else { None },
             holds_embedding: self.holds_embedding && first,
             holds_head: self.holds_head && last,
             ..self.clone()
@@ -854,7 +888,15 @@ impl Inventory {
             holds_head: true,
             tp_units: units,
             model_type: spec.source.model_type.clone(),
+            draft: None,
         }
+    }
+
+    /// This model with `draft` as its speculative-decoding draft model.
+    #[must_use]
+    pub fn with_draft(mut self, draft: Inventory) -> Self {
+        self.draft = Some(std::sync::Arc::new(draft));
+        self
     }
 }
 

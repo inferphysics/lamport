@@ -35,9 +35,14 @@ POINT = public.Point(
 )
 
 
-def reference() -> CostModel:
+def reference(draft: Path | None = None) -> CostModel:
     cfg = json.loads(MODEL.read_text())
-    return CostModel(layers.from_config("gpt-oss-120b", cfg), machine.load(DEVICE))
+    model = layers.from_config("gpt-oss-120b", cfg)
+    if draft is not None:
+        model = replace(
+            model, draft=layers.from_config(draft.parent.name, json.loads(draft.read_text()))
+        )
+    return CostModel(model, machine.load(DEVICE))
 
 
 @pytest.mark.parametrize("gpu,minor", [("h100", 18), ("h100", 21), ("h200", 18), ("h200", 22)])
@@ -109,11 +114,16 @@ def test_marlin_layout(tp: int, local: int) -> None:
     assert_parity(cm, plan, state)
 
 
-def assert_parity(cm: CostModel, plan: Plan, state: State) -> None:
+def assert_parity(cm: CostModel, plan: Plan, state: State, *, draft: Path | None = None) -> None:
     ref = cm.step(plan, state)
-    native = _core.CostModel(str(MODEL), str(DEVICE))
+    native = _core.CostModel(
+        str(MODEL), str(DEVICE), draft_config_path=str(draft) if draft is not None else None
+    )
     got = json.loads(native.step(plan.to_json(), state.to_json()))
     assert got["feasible"] and ref.feasible
+    if state.spec_k:
+        assert ref.t_draft > 0
+        assert got["t_draft"] == pytest.approx(ref.t_draft, rel=1e-9)
     assert got["capacity_used"] == pytest.approx(ref.capacity_used, rel=1e-9)
     assert got["cycle"] == pytest.approx(ref.cycle, rel=1e-9)
     for a, b in zip(got["layers"], ref.layers, strict=True):

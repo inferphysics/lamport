@@ -1,0 +1,1585 @@
+{
+  "$defs": {
+    "Analysis": {
+      "description": "Analysis of a plan at its state.",
+      "properties": {
+        "breakdown": {
+          "$ref": "#/$defs/Breakdown",
+          "description": "Bottleneck breakdown of the slowest stage."
+        },
+        "goodput_tok_s": {
+          "description": "Throughput if TPOT meets the target, else 0. Present when a target is given.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "kv_room": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KvRoom"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Memory left for the KV cache after weights and LoRA slots."
+        },
+        "streaming": {
+          "description": "Streaming bounds for every path other than the first tier's.",
+          "items": {
+            "$ref": "#/$defs/StreamingBound"
+          },
+          "type": "array"
+        },
+        "streaming_at_tpot_s": {
+          "description": "TPOT the streaming bounds are stated at: the target if given, else the plan's TPOT.",
+          "format": "double",
+          "type": "number"
+        },
+        "ttft_images": {
+          "description": "Images in that prompt (the workload's `images_per_request`), encoded with its first\nchunk; 0 for text-only prompts.",
+          "format": "double",
+          "type": "number"
+        },
+        "ttft_prompt_tokens": {
+          "description": "Prompt length the TTFT is stated for (the workload's mean context), tokens.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ttft_unloaded_s": {
+          "description": "Time to first token for one prompt alone, prefilled in `TTFT_CHUNK_TOKENS` chunks.",
+          "format": "double",
+          "type": "number"
+        },
+        "usd_per_mtok": {
+          "description": "Dollars per million output tokens at the planned throughput. Present when a device price\nis given.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "breakdown",
+        "streaming_at_tpot_s",
+        "streaming",
+        "ttft_prompt_tokens",
+        "ttft_unloaded_s"
+      ],
+      "type": "object"
+    },
+    "BoundGap": {
+      "description": "A bound and the plan's gap to it.",
+      "properties": {
+        "gap": {
+          "description": "`prediction / bound`.",
+          "format": "double",
+          "type": "number"
+        },
+        "tpot_bound_s": {
+          "description": "Lower bound on TPOT, seconds.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "tpot_bound_s",
+        "gap"
+      ],
+      "type": "object"
+    },
+    "Breakdown": {
+      "description": "Where the slowest stage's time goes, seconds per step.",
+      "properties": {
+        "bottlenecks": {
+          "additionalProperties": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "Layers per bottleneck over the whole model (a read tier, `compute`, `cold_expert`).",
+          "type": "object"
+        },
+        "cold_expert_s": {
+          "description": "Cold-expert misses on the critical path (HAL mode).",
+          "format": "double",
+          "type": "number"
+        },
+        "compute_bound_s": {
+          "description": "Layers whose time is set by compute: their compute time.",
+          "format": "double",
+          "type": "number"
+        },
+        "critical_stage": {
+          "description": "Index of the slowest pipeline stage (it sets the cycle).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "draft_s": {
+          "default": 0.0,
+          "description": "Speculative draft model (last stage only).",
+          "format": "double",
+          "type": "number"
+        },
+        "encoder_s": {
+          "default": 0.0,
+          "description": "Vision encoder for the step's images (first stage only).",
+          "format": "double",
+          "type": "number"
+        },
+        "head_s": {
+          "description": "LM head (last stage only).",
+          "format": "double",
+          "type": "number"
+        },
+        "host_s": {
+          "description": "Host time per step (scheduling, sampling).",
+          "format": "double",
+          "type": "number"
+        },
+        "memory_bound_s": {
+          "description": "Layers whose time is set by memory reads: their read time.",
+          "format": "double",
+          "type": "number"
+        },
+        "overhead_s": {
+          "description": "Fixed per-layer overhead.",
+          "format": "double",
+          "type": "number"
+        },
+        "sync_s": {
+          "description": "Collectives (TP all-reduce, EP dispatch and combine).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "critical_stage",
+        "memory_bound_s",
+        "compute_bound_s",
+        "sync_s",
+        "cold_expert_s",
+        "overhead_s",
+        "head_s",
+        "host_s",
+        "bottlenecks"
+      ],
+      "type": "object"
+    },
+    "Carries": {
+      "description": "What crosses a link.",
+      "oneOf": [
+        {
+          "const": "kv",
+          "description": "Each request's KV cache (and recurrent state), prefill to decode.",
+          "type": "string"
+        },
+        {
+          "const": "activations",
+          "description": "Each layer's activations, between attention and FFN instances (`lamport afd`).",
+          "type": "string"
+        }
+      ]
+    },
+    "DeploymentCost": {
+      "description": "What the deployment costs, when its pools are priced.",
+      "properties": {
+        "currency": {
+          "description": "Currency of the price files.",
+          "type": "string"
+        },
+        "per_request_per_s": {
+          "description": "`total` per request/s sustained, when the deployment has a request rate.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "total": {
+          "description": "Sum over pools of `count x machine_cost`. The price files say what a price means\n(purchase, rental, or a relative figure); Lamport adds them up.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "currency",
+        "total"
+      ],
+      "type": "object"
+    },
+    "DeploymentKind": {
+      "description": "How the roles divide the work.",
+      "oneOf": [
+        {
+          "const": "colocated",
+          "description": "One role serves prefill and decode (chunked prefill).",
+          "type": "string"
+        },
+        {
+          "const": "disaggregated",
+          "description": "Prefill and decode pools on one machine.",
+          "type": "string"
+        },
+        {
+          "const": "paired",
+          "description": "Prefill and decode pools on two machines.",
+          "type": "string"
+        },
+        {
+          "const": "afd",
+          "description": "Attention and FFN instances, on one machine or two (`lamport afd`).",
+          "type": "string"
+        }
+      ]
+    },
+    "DeploymentPrediction": {
+      "description": "What the deployment as a whole sustains.",
+      "properties": {
+        "binding_link": {
+          "description": "The link whose capacity sets `requests_per_s`, when a link rather than a role does.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "binding_role": {
+          "description": "The role whose capacity sets the prediction, or, with `binding_link`, the role with the\nleast capacity.",
+          "type": "string"
+        },
+        "concurrency": {
+          "description": "Requests decoding together (`afd`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "context_tokens": {
+          "description": "Context of each request, tokens (`afd`).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "requests_per_s": {
+          "description": "Requests per second, within the targets (every kind but `afd`, which sizes one batch).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "tpot_s": {
+          "description": "Decode step time at that batch, seconds (`afd`).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "binding_role"
+      ],
+      "type": "object"
+    },
+    "DeploymentSchema": {
+      "description": "Schema tag of the deployment record.",
+      "oneOf": [
+        {
+          "const": "deployment-v1",
+          "description": "Version 1: no pools; read and converted to version 2.",
+          "type": "string"
+        },
+        {
+          "const": "deployment-v2",
+          "description": "Version 2: roles run on pools of machines (decision 0018).",
+          "type": "string"
+        }
+      ]
+    },
+    "Engine": {
+      "description": "A serving engine.",
+      "oneOf": [
+        {
+          "const": "vllm",
+          "description": "vLLM (`vllm serve <model> ARGS`).",
+          "type": "string"
+        },
+        {
+          "const": "sglang",
+          "description": "SGLang (`python -m sglang.launch_server --model-path <model> ARGS`).",
+          "type": "string"
+        }
+      ]
+    },
+    "EngineLaunch": {
+      "description": "Launch settings for one engine (`engine-launch-v1`).",
+      "properties": {
+        "approximations": {
+          "description": "What the engine rounds (realised, but not exactly as planned).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "args": {
+          "description": "Arguments after the model (`vllm serve <model> ...`; SGLang: after `--model-path <model>`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "devices_per_replica": {
+          "description": "Devices per instance.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "engine": {
+          "$ref": "#/$defs/Engine",
+          "description": "Target engine."
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Environment for every worker of the instance.",
+          "type": "object"
+        },
+        "first_device": {
+          "description": "Device of replica 0; replica `i` uses `[first_device + i·d, first_device + (i+1)·d)`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "port": {
+          "description": "HTTP port of replica 0 (replica `i` uses `port + i`); the engine's default when absent.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance",
+          "description": "Plan IR provenance, unchanged."
+        },
+        "realisable": {
+          "description": "Whether the engine can run the plan as planned (possibly rounded, see `approximations`).",
+          "type": "boolean"
+        },
+        "replicas": {
+          "description": "Identical instances to launch (each with `args` and `env`), behind one router.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "role": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PdRole"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Prefill/decode role (disaggregated pools only)."
+        },
+        "schema": {
+          "$ref": "#/$defs/LaunchSchema",
+          "description": "Always `engine-launch-v1`."
+        },
+        "unrealised": {
+          "description": "What the engine cannot express. Non-empty means `realisable` may be false.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "verified_against": {
+          "description": "Engine version the flag mapping was verified against.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema",
+        "engine",
+        "verified_against",
+        "replicas",
+        "devices_per_replica",
+        "args",
+        "env",
+        "realisable",
+        "approximations",
+        "unrealised",
+        "provenance"
+      ],
+      "type": "object"
+    },
+    "Formats": {
+      "description": "Formats.",
+      "properties": {
+        "activations": {
+          "$ref": "#/$defs/NumFormat",
+          "description": "Activations."
+        },
+        "compute": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NumFormat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Compute."
+        },
+        "experts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NumFormat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Routed experts, when they differ from `weights`."
+        },
+        "kv": {
+          "$ref": "#/$defs/NumFormat",
+          "description": "KV cache."
+        },
+        "weights": {
+          "$ref": "#/$defs/NumFormat",
+          "description": "Weights."
+        }
+      },
+      "required": [
+        "weights",
+        "kv",
+        "activations"
+      ],
+      "type": "object"
+    },
+    "GroupPlacement": {
+      "description": "Placement of a run of consecutive layers with identical placement.",
+      "properties": {
+        "classes": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "object"
+          },
+          "description": "Tensor class (`attn_qkv`, `mlp`, `expert`, `kv`, ...) → tier → fraction.",
+          "type": "object"
+        },
+        "layers": {
+          "$ref": "#/$defs/Range",
+          "description": "Layers."
+        }
+      },
+      "required": [
+        "layers",
+        "classes"
+      ],
+      "type": "object"
+    },
+    "KvConversion": {
+      "description": "The KV crosses in the sender's format and is converted by the receiver.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/NumFormat",
+          "description": "Format on the link (the sending role's KV format)."
+        },
+        "to": {
+          "$ref": "#/$defs/NumFormat",
+          "description": "Format the receiving role keeps."
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
+    "KvRoom": {
+      "description": "Memory left for the KV cache on one device of the stage with the least room, on the tier\nthat holds most of the KV: the tier's usable bytes less the weights (embedding, head and\nvision encoder included) and the preallocated LoRA slots there.",
+      "properties": {
+        "kv_room_bytes": {
+          "description": "What is left for the KV cache (negative: the weights alone don't fit).",
+          "format": "double",
+          "type": "number"
+        },
+        "limit_bytes": {
+          "description": "Usable bytes of the tier per device.",
+          "format": "double",
+          "type": "number"
+        },
+        "lora_bytes": {
+          "description": "Preallocated LoRA adapter slots there (0 without LoRA).",
+          "format": "double",
+          "type": "number"
+        },
+        "stage": {
+          "description": "Pipeline stage with the least room.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tier": {
+          "description": "The tier.",
+          "type": "string"
+        },
+        "weights_bytes": {
+          "description": "Weights there, LoRA slots excluded.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "tier",
+        "stage",
+        "limit_bytes",
+        "weights_bytes",
+        "lora_bytes",
+        "kv_room_bytes"
+      ],
+      "type": "object"
+    },
+    "LaunchSchema": {
+      "description": "Schema tag of the launch settings.",
+      "oneOf": [
+        {
+          "const": "engine-launch-v1",
+          "description": "Version 1.",
+          "type": "string"
+        }
+      ]
+    },
+    "Link": {
+      "description": "A link between two roles.",
+      "properties": {
+        "bytes_per_s": {
+          "description": "Bandwidth per device, bytes/s: a hand-off moves over `min(p, d)` devices at this rate.",
+          "format": "double",
+          "type": "number"
+        },
+        "capacity_bytes_per_s": {
+          "description": "The whole link's bandwidth, bytes/s: all the deployment's hand-offs share it (#283).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "carries": {
+          "$ref": "#/$defs/Carries",
+          "description": "What crosses it."
+        },
+        "from": {
+          "description": "Sending role (its id).",
+          "type": "string"
+        },
+        "id": {
+          "description": "Identifier (`deployment-v2`; records without one get `{from}-{to}`).",
+          "type": "string"
+        },
+        "kv_conversion": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KvConversion"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "KV format change on arrival, when the roles keep their KV in different formats."
+        },
+        "latency_s": {
+          "description": "Latency, seconds.",
+          "format": "double",
+          "type": "number"
+        },
+        "layerwise": {
+          "default": false,
+          "description": "The KV streams layer by layer while the sender prefills, overlapping it.",
+          "type": "boolean"
+        },
+        "overhead_s": {
+          "default": 0.0,
+          "description": "The connector's fixed cost per request, seconds (measured; 0 when not modelled).",
+          "format": "double",
+          "type": "number"
+        },
+        "relayout": {
+          "default": false,
+          "description": "The receiver re-blocks the KV on arrival (page size or head layout differ).",
+          "type": "boolean"
+        },
+        "source": {
+          "$ref": "#/$defs/LinkSource",
+          "description": "Where the figures come from."
+        },
+        "to": {
+          "description": "Receiving role (its id).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "carries",
+        "bytes_per_s",
+        "latency_s",
+        "source"
+      ],
+      "type": "object"
+    },
+    "LinkSource": {
+      "description": "Where a link's figures come from.",
+      "oneOf": [
+        {
+          "const": "given",
+          "description": "Given by the user (between machines).",
+          "type": "string"
+        },
+        {
+          "const": "machine_topology",
+          "description": "The slowest topology level spanning the machine (within one machine).",
+          "type": "string"
+        }
+      ]
+    },
+    "Lora": {
+      "additionalProperties": false,
+      "description": "LoRA serving (C1): `adapters` slots of rank `rank`, preallocated in every targeted layer\n(`inventory::LoraDims`), in BF16 (the model dtype engines default to).",
+      "properties": {
+        "adapters": {
+          "description": "Adapter slots on the device (vLLM `--max-loras`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rank": {
+          "description": "Maximum adapter rank (vLLM and SGLang `--max-lora-rank`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "adapters",
+        "rank"
+      ],
+      "type": "object"
+    },
+    "NumFormat": {
+      "description": "Number formats for weights, KV and compute.",
+      "oneOf": [
+        {
+          "const": "fp32",
+          "description": "IEEE float32.",
+          "type": "string"
+        },
+        {
+          "const": "tf32",
+          "description": "TensorFloat-32.",
+          "type": "string"
+        },
+        {
+          "const": "bf16",
+          "description": "bfloat16.",
+          "type": "string"
+        },
+        {
+          "const": "fp16",
+          "description": "IEEE float16.",
+          "type": "string"
+        },
+        {
+          "const": "fp8",
+          "description": "8-bit float (E4M3/E5M2).",
+          "type": "string"
+        },
+        {
+          "const": "fp4",
+          "description": "4-bit float.",
+          "type": "string"
+        },
+        {
+          "const": "int8",
+          "description": "8-bit integer.",
+          "type": "string"
+        },
+        {
+          "const": "int4",
+          "description": "4-bit integer.",
+          "type": "string"
+        },
+        {
+          "const": "mxint8",
+          "description": "Block-scaled 8-bit integer (OCP MX).",
+          "type": "string"
+        },
+        {
+          "const": "mxint4",
+          "description": "Block-scaled 4-bit integer (OCP MX).",
+          "type": "string"
+        },
+        {
+          "const": "mxfp8",
+          "description": "Block-scaled 8-bit float (OCP MX).",
+          "type": "string"
+        },
+        {
+          "const": "mxfp4",
+          "description": "Block-scaled 4-bit float (OCP MX).",
+          "type": "string"
+        },
+        {
+          "const": "nvfp4",
+          "description": "NVIDIA block-scaled 4-bit float.",
+          "type": "string"
+        }
+      ]
+    },
+    "PdRole": {
+      "description": "The side of a prefill/decode disaggregated deployment an instance serves.",
+      "oneOf": [
+        {
+          "const": "prefill",
+          "description": "Runs prompts and sends their KV to a decode instance.",
+          "type": "string"
+        },
+        {
+          "const": "decode",
+          "description": "Receives KV and generates tokens.",
+          "type": "string"
+        }
+      ]
+    },
+    "PlanIr": {
+      "description": "The plan IR.",
+      "properties": {
+        "analysis": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Analysis"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the prediction is made of (bottlenecks, streaming bounds, TTFT, goodput, cost)."
+        },
+        "embedding": {
+          "additionalProperties": {
+            "format": "double",
+            "type": "number"
+          },
+          "description": "Embedding tier fractions.",
+          "type": "object"
+        },
+        "expert_tiers": {
+          "description": "Routed expert → tier, if experts are tiered individually (HAL only).",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "formats": {
+          "$ref": "#/$defs/Formats",
+          "description": "Formats."
+        },
+        "lm_head": {
+          "additionalProperties": {
+            "format": "double",
+            "type": "number"
+          },
+          "description": "LM head tier fractions.",
+          "type": "object"
+        },
+        "lora": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Lora"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "LoRA adapter slots and rank the plan reserves memory for."
+        },
+        "placement": {
+          "description": "Placement per layer group, plus the LM head and embedding.",
+          "items": {
+            "$ref": "#/$defs/GroupPlacement"
+          },
+          "type": "array"
+        },
+        "prediction": {
+          "$ref": "#/$defs/Prediction",
+          "description": "Prediction."
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance",
+          "description": "Provenance."
+        },
+        "realisable": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Realisation"
+          },
+          "description": "How each target realises the placement.",
+          "type": "object"
+        },
+        "schema": {
+          "$ref": "#/$defs/PlanSchema",
+          "description": "Always `plan-v1`."
+        },
+        "speculative": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Speculative"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Speculative decoding, when planned for."
+        },
+        "split": {
+          "$ref": "#/$defs/Split",
+          "description": "Split; binding on every target."
+        },
+        "targets": {
+          "additionalProperties": {
+            "$ref": "#/$defs/TargetVerdict"
+          },
+          "description": "Per engine the plan was checked against (`plan --engine`): whether it accepts this split,\nthe rules it breaks, and the profile used (engine profiles §9). Additive beside\n`realisable`, which stays.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "schema",
+        "provenance",
+        "formats",
+        "split",
+        "placement",
+        "lm_head",
+        "embedding",
+        "realisable",
+        "prediction"
+      ],
+      "type": "object"
+    },
+    "PlanSchema": {
+      "description": "Schema tag of the plan IR.",
+      "oneOf": [
+        {
+          "const": "plan-v1",
+          "description": "Version 1.",
+          "type": "string"
+        }
+      ]
+    },
+    "Pool": {
+      "description": "A number of identical machines: one machine file.",
+      "properties": {
+        "available": {
+          "description": "Machines of this kind that can be had; `count` may not exceed it.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "count": {
+          "description": "Number of machines.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "currency": {
+          "description": "Currency of `machine_cost`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Identifier the roles refer to.",
+          "type": "string"
+        },
+        "machine_cost": {
+          "description": "Cost of one machine from that price file, in `currency` (decision 0018, step 5).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "machine_path": {
+          "description": "Machine file path as given.",
+          "type": "string"
+        },
+        "machine_sha256": {
+          "description": "SHA-256 of the machine file (the roles' plans carry the same).",
+          "type": "string"
+        },
+        "prices": {
+          "description": "Price file of one machine, if the deployment was sized by cost.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "machine_path",
+        "machine_sha256",
+        "count"
+      ],
+      "type": "object"
+    },
+    "Prediction": {
+      "description": "The cost model's prediction for the plan.",
+      "properties": {
+        "cycle_s": {
+          "description": "Pipeline cycle, seconds.",
+          "format": "double",
+          "type": "number"
+        },
+        "feasible": {
+          "description": "Fits every tier.",
+          "type": "boolean"
+        },
+        "stage_times_s": {
+          "description": "Time per stage, seconds.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": "array"
+        },
+        "throughput_tok_s": {
+          "description": "Tokens per second over all groups.",
+          "format": "double",
+          "type": "number"
+        },
+        "tpot_s": {
+          "description": "Time per output token, seconds.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "tpot_s",
+        "cycle_s",
+        "throughput_tok_s",
+        "stage_times_s",
+        "feasible"
+      ],
+      "type": "object"
+    },
+    "Provenance": {
+      "description": "Where a plan came from (N13).",
+      "properties": {
+        "bound": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoundGap"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Lower bound on TPOT at the same state, seconds, and the gap to the prediction."
+        },
+        "calibration": {
+          "description": "Calibration file hash, or `uncalibrated`.",
+          "type": "string"
+        },
+        "config_sha256": {
+          "description": "SHA-256 of the model config.",
+          "type": "string"
+        },
+        "engine": {
+          "description": "Engine name and version, if planned for an engine.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lamport_version": {
+          "description": "Lamport version.",
+          "type": "string"
+        },
+        "machine": {
+          "description": "Machine name.",
+          "type": "string"
+        },
+        "machine_sha256": {
+          "description": "SHA-256 of the machine file.",
+          "type": "string"
+        },
+        "model": {
+          "description": "Model name.",
+          "type": "string"
+        },
+        "split_space": {
+          "description": "The declared split space, in words (e.g. `tp x dp x pp over 16 devices, G in {1,2,4}`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workload": {
+          "$ref": "#/$defs/Workload",
+          "description": "Workload the plan was optimised for."
+        }
+      },
+      "required": [
+        "lamport_version",
+        "machine",
+        "machine_sha256",
+        "model",
+        "config_sha256",
+        "calibration",
+        "workload"
+      ],
+      "type": "object"
+    },
+    "Range": {
+      "description": "A half-open range `[start, end)`.",
+      "properties": {
+        "end": {
+          "description": "One past the last index.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "description": "First index.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
+    "Realisation": {
+      "description": "How a target can realise a placement.",
+      "oneOf": [
+        {
+          "const": "exact",
+          "description": "Exactly as planned (HAL L1+).",
+          "type": "string"
+        },
+        {
+          "const": "layer",
+          "description": "Rounded to whole layers or named parameters (engines' offload controls).",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "Not realisable on this target (e.g. cold-expert tiering under vLLM/SGLang).",
+          "type": "string"
+        },
+        {
+          "const": "advisory",
+          "description": "Advisory only (external compilers via `lower_to`).",
+          "type": "string"
+        }
+      ]
+    },
+    "Role": {
+      "description": "One pool of identical instances.",
+      "properties": {
+        "batch": {
+          "description": "Decode batch the plan was searched for (decode and colocated roles).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "devices_per_instance": {
+          "description": "Devices per instance (`tp · dp · pp` of the plan).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "first_device": {
+          "description": "First device of the role on each of its machines; roles sharing a machine don't\noverlap.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "instances": {
+          "description": "Number of instances.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoleKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the role does (records without it read it from `name`)."
+        },
+        "launch": {
+          "additionalProperties": {
+            "$ref": "#/$defs/EngineLaunch"
+          },
+          "description": "Launch settings per engine (`engine-launch-v1`, keyed by engine), for the engines the\nrole's machine runs. Empty for a plan-only role: one whose engine Lamport has no\nprofile for, or that wasn't asked for (`lamport pd --engine`, `--decode-engine`).",
+          "type": "object"
+        },
+        "machine": {
+          "default": 0,
+          "description": "First machine of the pool the role uses (0-based).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "machine_path": {
+          "description": "Machine file path as given (its name and SHA-256 are in `plan.provenance`).",
+          "type": "string"
+        },
+        "name": {
+          "description": "The role's id: unique in the deployment; links and the prediction refer to it.",
+          "type": "string"
+        },
+        "per_machine": {
+          "description": "Instances on each machine, filled in order from `machine`; by default as many as fit\nfrom `first_device` on.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "plan": {
+          "$ref": "#/$defs/PlanIr",
+          "description": "The plan every instance of the role runs."
+        },
+        "pool": {
+          "description": "Pool the role runs on (`deployment-v2`; set from the machine file for v1 records).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prefill_tokens_per_s": {
+          "description": "Prompt tokens per second one instance prefills, for routers that estimate time to\nfirst token from queued tokens (prefill and colocated roles): the prefill chunk over\nits predicted time.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "requests_per_s_per_instance": {
+          "description": "Requests per second one instance sustains within the targets (every kind but `afd`'s\nhalves, which share one batch).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "machine_path",
+        "instances",
+        "devices_per_instance",
+        "first_device",
+        "plan"
+      ],
+      "type": "object"
+    },
+    "RoleKind": {
+      "description": "What a role does (decision 0018: a role is an id and a kind).",
+      "oneOf": [
+        {
+          "const": "colocated",
+          "description": "Prefill and decode on the same instances.",
+          "type": "string"
+        },
+        {
+          "const": "prefill",
+          "description": "Prefill only; hands each request's KV to a decode instance.",
+          "type": "string"
+        },
+        {
+          "const": "decode",
+          "description": "Decode only.",
+          "type": "string"
+        },
+        {
+          "const": "attention",
+          "description": "Attention half of attention-FFN disaggregation (`lamport afd`).",
+          "type": "string"
+        },
+        {
+          "const": "ffn",
+          "description": "FFN half (dense MLP or experts) of attention-FFN disaggregation.",
+          "type": "string"
+        }
+      ]
+    },
+    "Speculative": {
+      "description": "Speculative decoding the plan was made for (`cost-model.md` §5). The acceptance rates are\ninputs, not predictions.",
+      "properties": {
+        "acceptance": {
+          "description": "Per-position conditional acceptance rates, as given.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": "array"
+        },
+        "draft_config_sha256": {
+          "description": "SHA-256 of the draft model's `config.json`, when there is one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "draft_tokens": {
+          "description": "Draft tokens per step.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "drafter": {
+          "description": "`\"mtp\"` (the model's MTP layers) or the draft model's name.",
+          "type": "string"
+        },
+        "placement": {
+          "additionalProperties": {
+            "format": "double",
+            "type": "number"
+          },
+          "description": "Tier fractions of the drafter's weights and KV, on the last pipeline stage.",
+          "type": "object"
+        },
+        "tokens_per_step": {
+          "description": "Tokens per step they imply, `1 + Σ_j Π_{i≤j} a_i`.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "draft_tokens",
+        "acceptance",
+        "tokens_per_step",
+        "drafter",
+        "placement"
+      ],
+      "type": "object"
+    },
+    "Split": {
+      "description": "The split.",
+      "properties": {
+        "dp": {
+          "description": "Attention data-parallel ranks per stage.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "expert_parallel": {
+          "description": "Expert parallel over the `tp·dp` devices of a stage.",
+          "type": "boolean"
+        },
+        "groups_in_flight": {
+          "description": "In-flight groups.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pp": {
+          "description": "Pipeline stages.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "redundant_experts": {
+          "description": "Redundant expert replicas over the EP group (balanced expert placement); 0 = contiguous.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stages": {
+          "description": "Stages.",
+          "items": {
+            "$ref": "#/$defs/Stage"
+          },
+          "type": "array"
+        },
+        "tp": {
+          "description": "Tensor parallel degree.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "tp",
+        "dp",
+        "pp",
+        "expert_parallel",
+        "groups_in_flight",
+        "stages"
+      ],
+      "type": "object"
+    },
+    "Stage": {
+      "description": "One pipeline stage.",
+      "properties": {
+        "devices": {
+          "$ref": "#/$defs/Range",
+          "description": "Global device indices of the stage (TP innermost, then DP)."
+        },
+        "layers": {
+          "$ref": "#/$defs/Range",
+          "description": "Decoder layers of the stage."
+        }
+      },
+      "required": [
+        "layers",
+        "devices"
+      ],
+      "type": "object"
+    },
+    "StreamingBound": {
+      "description": "Bytes a slow path can stream per decode step and still meet a TPOT (`cost-model.md` §8).",
+      "properties": {
+        "overlap_bytes": {
+          "description": "`X_max^overlap`: streaming fully overlapped with fast reads and compute (used to prune).",
+          "format": "double",
+          "type": "number"
+        },
+        "path": {
+          "description": "Access path.",
+          "type": "string"
+        },
+        "serial_bytes": {
+          "description": "`X_max^serial`: streaming after fast reads and compute (pessimistic).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "path",
+        "overlap_bytes",
+        "serial_bytes"
+      ],
+      "type": "object"
+    },
+    "TargetVerdict": {
+      "description": "One engine's verdict on a plan's split.",
+      "properties": {
+        "legal": {
+          "description": "The engine accepts the split.",
+          "type": "boolean"
+        },
+        "profile_id": {
+          "description": "The engine profile used (`vllm@0.34.0`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "profile_sha256": {
+          "description": "SHA-256 of the profile file.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rules": {
+          "description": "Ids of the rules it breaks (empty when legal).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "legal"
+      ],
+      "type": "object"
+    },
+    "Targets": {
+      "description": "Targets the deployment was sized for.",
+      "properties": {
+        "tpot_s": {
+          "description": "TPOT target, seconds, if any.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "ttft_s": {
+          "description": "Mean TTFT target, seconds.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "ttft_s"
+      ],
+      "type": "object"
+    },
+    "Workload": {
+      "description": "The workload cell a plan is for.",
+      "properties": {
+        "concurrency": {
+          "description": "Concurrent requests (all groups).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "file_sha256": {
+          "description": "SHA-256 of the workload file the state came from, if any (`workload-v1`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mean_context": {
+          "description": "Mean context of those requests, tokens.",
+          "format": "double",
+          "type": "number"
+        },
+        "tpot_target_s": {
+          "description": "TPOT target, seconds, if any.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "concurrency",
+        "mean_context"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A deployment: its roles, the links between them, and what it sustains.",
+  "properties": {
+    "cost": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DeploymentCost"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "What it costs (decision 0018, step 5), when its pools are priced."
+    },
+    "kind": {
+      "$ref": "#/$defs/DeploymentKind",
+      "description": "How the roles divide the work."
+    },
+    "lamport_version": {
+      "description": "Lamport version that wrote it.",
+      "type": "string"
+    },
+    "links": {
+      "description": "Links between roles.",
+      "items": {
+        "$ref": "#/$defs/Link"
+      },
+      "type": "array"
+    },
+    "pools": {
+      "description": "The machines, in pools (`deployment-v2`).",
+      "items": {
+        "$ref": "#/$defs/Pool"
+      },
+      "type": "array"
+    },
+    "prediction": {
+      "$ref": "#/$defs/DeploymentPrediction",
+      "description": "What the deployment sustains."
+    },
+    "roles": {
+      "description": "The roles.",
+      "items": {
+        "$ref": "#/$defs/Role"
+      },
+      "type": "array"
+    },
+    "schema": {
+      "$ref": "#/$defs/DeploymentSchema",
+      "description": "`deployment-v2` (a `deployment-v1` record is converted when parsed)."
+    },
+    "targets": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Targets"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Targets (every kind but `afd`)."
+    },
+    "workload": {
+      "description": "Workload file the deployment was sized for (every kind but `afd`).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "workload_sha256": {
+      "description": "SHA-256 of the workload file.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "lamport_version",
+    "kind",
+    "roles",
+    "links",
+    "prediction"
+  ],
+  "title": "Deployment",
+  "type": "object"
+}

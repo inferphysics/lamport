@@ -6,7 +6,7 @@
 lamport plan --model models/llama-3.1-70b --machine machines/h100x8-nvlink.yaml \
   --concurrency 32 --context 2048 --weights fp8 --calibration public
 # public calibration for h100x8-nvlink (vllm): TPOT median error 5% on held-out benchmark runs,
-#   7% on a held-out model, 10% against NVIDIA NIM (never fitted)
+#   8% on a held-out model, 11% against NVIDIA NIM (never fitted)
 #   TTFT (prefill calibrated): median error 12% on held-out runs, 9% on a held-out model
 
 # refit, or fit another machine or engine
@@ -154,16 +154,16 @@ Keep the H200 calibration with its TP 1 anchors. Applying the same workload prio
 
 ## Held-out accuracy
 
-`python experiments/public_calibration/evaluate.py` writes the calibrations and `results/public_calibration/summary.json`. The table reports vLLM median absolute error of mean TPOT. All vLLM rows and comparisons use the 17 December snapshot. The held-out columns measure stage 1. The in-sample column uses `in_sample_as_shipped`, including any fitted prefill efficiency. On MI300X this is 13.11% (13% rounded). The first stage alone gives 12.63% (`in_sample`).
+`python experiments/public_calibration/evaluate.py` writes the calibrations and `results/public_calibration/summary.json`. The table reports vLLM median absolute error of mean TPOT. All vLLM rows and comparisons use the 17 December snapshot. The held-out columns measure stage 1. The in-sample column uses `in_sample_as_shipped`, including any fitted prefill efficiency. On MI300X this is 13.50% (13% rounded). The first stage alone gives 12.88% (`in_sample`).
 
 | Machine | Points | Uncalibrated (bias) | In sample | Held-out run | Held-out model (p90) | Held-out model within 20% |
 |---|---|---|---|---|---|---|
-| 8× H100 SXM | 85 | 42% (−42%) | 4% | 5% | **7%** (16%) | 95% |
-| 8× H200 | 108 | 42% (−42%) | 3% | 5% | **9%** (18%) | 96% |
-| 8× B200 | 176 | 51% (−51%) | 10% | 11% | 25% (61%) | 36% |
-| 8× MI300X | 112 | 55% (−55%) | 13% | 14% | 16% (34%) | 58% |
-| 8× MI325X | 104 | 56% (−56%) | 16% | 26% | 25% (55%) | 40% |
-| 8× MI355X | 151 | 58% (−58%) | 13% | 15% | 35% (78%) | 18% |
+| 8× H100 SXM | 85 | 41% (−41%) | 3% | 5% | 8% (16%) | 96% |
+| 8× H200 | 108 | 42% (−42%) | 4% | 5% | 8% (16%) | 97% |
+| 8× B200 | 176 | 51% (−51%) | 9% | 11% | 23% (57%) | 41% |
+| 8× MI300X | 112 | 55% (−55%) | 13% | 14% | 16% (35%) | 54% |
+| 8× MI325X | 104 | 56% (−56%) | 17% | 27% | 27% (56%) | 40% |
+| 8× MI355X | 151 | 58% (−58%) | 13% | 14% | 34% (76%) | 20% |
 
 - **Held-out run:** each of the 5 benchmark runs per machine is predicted by a fit to the other runs.
 - **Held-out model:** Llama is predicted by a fit to gpt-oss only, and gpt-oss by a fit to Llama only. This is the test that matters for planning a model nobody has measured.
@@ -172,25 +172,25 @@ Keep the H200 calibration with its TP 1 anchors. Applying the same workload prio
 
 | Machine | Source | Points | Calibrated | Uncalibrated |
 |---|---|---|---|---|
-| H100 | NVIDIA NIM page (engine not stated; includes Llama-3.1-8B, absent from the fit) | 236 | **10%** (bias −6%) | 36% (−36%) |
-| H200 | NVIDIA NIM page | 81 | **15%** (bias −1%) | 36% (−36%) |
+| H100 | NVIDIA NIM page (engine not stated; includes Llama-3.1-8B, absent from the fit) | 236 | **11%** (bias −7%) | 36% (−36%) |
+| H200 | NVIDIA NIM page | 81 | **15%** (bias −2%) | 36% (−36%) |
 | MI300X | AMD ROCm blog (vLLM 0.6.7, static batches, Llama-3.1-70B and 405B) | 32 | **5%** (bias −4%) | 55% (−55%) |
 
 **Fitted values (vLLM):**
 
 | Machine | Bandwidth reached | Hop latency | Host time per step |
 |---|---|---|---|
-| H100 | 86% [79, 93] | 23 µs [17, 30] | 1.4 ms [1.0, 2.0] |
-| H200 | 81% [73, 90] | 15 µs [11, 21] | 1.9 ms [1.5, 2.4] |
-| B200 | 74% [68, 81] | 21 µs [18, 25] | 1.3 ms [0.6, 2.7] |
-| MI300X | 50% [39, 64] | 9 µs [2, 37] | 3.6 ms [2.8, 4.8] |
-| MI325X | 62% [45, 86] | 1.6 µs [0.02, 125] | 6.6 ms [3.3, 13] |
-| MI355X | 47% [39, 56] | 27 µs [20, 36] | 1.3 ms [0.3, 4.8] |
+| H100 | 88% [81, 95] | 24.5 µs [20.1, 29.9] | 1.3 ms [0.89, 2.0] |
+| H200 | 85% [78, 92] | 15.5 µs [11.0, 21.6] | 2.1 ms [1.8, 2.5] |
+| B200 | 75% [67, 83] | 20.7 µs [17.4, 24.6] | 1.3 ms [0.63, 2.6] |
+| MI300X | 50% [38, 65] | 8.7 µs [2.0, 37.8] | 3.7 ms [2.8, 4.9] |
+| MI325X | 63% [45, 87] | 1.6 µs [0.027, 100.6] | 6.6 ms [3.3, 13.0] |
+| MI355X | 47% [40, 57] | 26.3 µs [19.8, 34.9] | 1.3 ms [0.37, 4.6] |
 
 **How to read them.** They are *effective* values for the model as it stands, not hardware measurements. Two corroborate earlier estimates:
 
-- H100's 86% of datasheet bandwidth matches the 80–90% that decode kernels are known to reach.
-- H100's 23 µs hop latency matches the ~20 µs per small all-reduce the accuracy statement inferred from the 70B gap.
+- H100's 88% of datasheet bandwidth matches the 80–90% that decode kernels are known to reach.
+- H100's 25 µs hop latency matches the ~20 µs per small all-reduce the accuracy statement inferred from the 70B gap.
 
 Elsewhere, a wide interval means the corpus barely constrains that value, as with hop latency on MI300X and MI325X.
 
@@ -228,7 +228,7 @@ The usual second stage estimates **prefill compute efficiency** and request over
 
 **The prediction.** The prompt is prefilled in chunks of the engine's token budget (8,192, vLLM's online default) beside the other C − 1 requests decoding, plus `t0`.
 
-**`t0`, the serving overhead.** This covers HTTP, tokenisation, scheduling and waiting for the step in flight. Fitting it alongside prefill efficiency keeps that efficiency from absorbing the overhead and over-predicting long prompts. We report `t0` (15–31 ms on vLLM) separately because Lamport's TTFT measures compute time.
+**`t0`, the serving overhead.** This covers HTTP, tokenisation, scheduling and waiting for the step in flight. Fitting it alongside prefill efficiency keeps that efficiency from absorbing the overhead and over-predicting long prompts. We report `t0` (19–31 ms on vLLM) separately because Lamport's TTFT measures compute time.
 
 **When prefill efficiency ships.** A published TTFT always includes serving overhead. So the baseline a fitted prefill efficiency must beat is not the bare uncalibrated model, but the default efficiency with `t0` fitted. It ships for a machine only if it beats that baseline on **both** held-out tests. When a run or model is held out, stage 1 is refitted without it too, so neither stage ever sees the data it's scored on.
 
@@ -240,7 +240,7 @@ The usual second stage estimates **prefill compute efficiency** and request over
 
 The conditional estimate must be identified, preserve every fitted low-concurrency TTFT prediction exactly, improve stage-1 in-sample median TPOT error and satisfy the original held-out-run bound. If this fails, test whether the mixed steps themselves identify prefill. The bandwidth interval is conditional on the fixed parameters. Stage-1 cross-validation remains a separate diagnostic. External and in-sample scores use the exported decode parameters.
 
-On H100 adding prefill alone raises median TPOT error from 4.21% to 5.59%, above the 4.54% bound. The conditional bandwidth fit brings it to 3.73%. On H200 the corresponding errors are 4.18%, 5.63% and 2.85%, with a 4.83% bound. Compared with the calibration before the Marlin change on this snapshot, H200 stage-1 held-out-model TPOT error rises from 7.86% to 8.96% and external NVIDIA NIM error from 14.07% to 14.85%.
+On H100 and H200, adding the initial prefill estimate raises median TPOT error from 4.42% to 5.76% and from 4.49% to 5.66%. These exceed the respective 4.62% and 4.90% bounds. Refitting bandwidth alone gives 3.61% and 2.73% but changes low-load TTFT predictions on both GPUs. Both therefore use the mixed-step estimates below.
 
 **Estimating prefill from mixed steps.** A prompt admitted alongside decoding requests changes their step time. Mean TPOT therefore carries information about prefill as concurrency and the output length vary. The alternative runs only when the initial prefill estimate is identified and beats overhead alone on both nonempty TTFT holdouts, but exceeds the TPOT ceiling and the bandwidth-only correction fails at least one acceptance test.
 
@@ -252,26 +252,26 @@ Median absolute TTFT error, concurrency ≤ 16. Each held-out column gives the e
 
 | Machine | Points | Uncalibrated | Held-out run | Held-out model | Prefill efficiency (95%) | `t0` | Shipped |
 |---|---|---|---|---|---|---|---|
-| 8× H100 | 54 | 56% | 12% (23%) | 9% (21%) | 0.41 [0.34, 0.49] | 15 ms | yes |
-| 8× H200 | 68 | 58% | 11% (26%) | 11% (25%) | 0.41 [0.34, 0.50] | 18 ms | yes |
-| 8× B200 | 104 | 77% | 18% (34%) | 35% (46%) | 0.31 [0.25, 0.39] | 31 ms | yes |
-| 8× MI300X | 70 | 72% | 13% (34%) | 13% (45%) | 0.22 [0.20, 0.25] | 28 ms | yes |
-| 8× MI325X | 64 | 69% | 17% (36%) | 14% (45%) | 0.22 [0.19, 0.25] | 19 ms | yes |
-| 8× MI355X | 94 | 78% | 35% (39%) | 50% (53%) | 0.19 [0.15, 0.25] | 29 ms | no |
+| 8× H100 | 54 | 57% | 12% (23%) | 9% (21%) | 0.48 [0.40, 0.57] | 19 ms | yes |
+| 8× H200 | 68 | 59% | 12% (27%) | 20% (26%) | 0.52 [0.45, 0.61] | 24 ms | yes |
+| 8× B200 | 104 | 78% | 17% (34%) | 32% (45%) | 0.31 [0.25, 0.38] | 31 ms | yes |
+| 8× MI300X | 70 | 73% | 14% (35%) | 13% (45%) | 0.22 [0.19, 0.25] | 28 ms | yes |
+| 8× MI325X | 64 | 70% | 17% (35%) | 14% (45%) | 0.22 [0.19, 0.25] | 19 ms | yes |
+| 8× MI355X | 94 | 78% | 35% (39%) | 51% (53%) | 0.19 [0.15, 0.25] | 29 ms | no |
 
 **What it shows:**
 - On MI300X and MI325X, vLLM prefill reaches under a quarter of peak (0.22), well below the default 0.75. Calibrating it reduces TTFT error on both holdouts.
-- B200's initial prefill moves median TPOT error from 9.73% to 11.32%, above 11.23%. The bandwidth-only correction gets TPOT error down to 9.70%, but changes low-load TTFT predictions, so it fails the preservation test. Estimating prefill from 176 TPOT points gives 9.68%. Its low-load TTFT holdouts cover 104 points. The gain in in-sample TPOT over stage 1 is small.
-- MI355X keeps default prefill. The first attempt gives 17.18% TPOT error against a 14.82% ceiling. Bandwidth alone gives 15.03%. The mixed-step alternative improves pooled model-held-out TTFT error from 53.30% to 51.90%, but worsens held-out Llama from 48.90% to 49.21%. The table shows the original TTFT fit on rejection. The replay adds its 29 ms overhead to the default prefill prediction. This follows the existing index convention, so the table and replay use different prefill efficiencies here.
-- On both H100 and H200 the [Marlin layout](#marlin-on-h200) and the conditional bandwidth estimate pass the prefill and TPOT checks.
+- B200’s initial prefill raises median TPOT error from 9.41% to 10.87%, above 10.84%. Refitting bandwidth alone gives 9.67% and changes low-load TTFT predictions. Estimating prefill from 176 TPOT points gives 9.18%. The TTFT holdouts cover 104 points.
+- MI355X keeps default prefill. Adding the TTFT estimate gives 17.19% TPOT error and refitting bandwidth gives 14.79%, both above the 14.32% bound. The mixed-step fallback also fails its acceptance checks. The row reports the initial TTFT fit. The point fit has a 29 ms host delay. The serving replay uses its own profile.
+- H100 and H200 use mean TPOT from 85 and 108 points to estimate prefill. Their final TPOT errors are 3.49% and 3.62%. The table counts the low-load TTFT points used to estimate request overhead.
 
-On all five machines with fitted vLLM prefill, the exported TPOT median passes the stage-1 held-out-run bound. AMD's end-to-end latency check, never fitted, is 5% off. The NIM page's TTFT is 41–43% off with `t0` included, against 57–59% uncalibrated. Serving overhead can vary with the stack.
+On all five machines with fitted vLLM prefill, the exported TPOT median passes the stage-1 held-out-run bound. AMD's end-to-end latency check, never fitted, is 5% off. The NIM page's TTFT is 42–43% off with `t0` included, against 57–59% uncalibrated. Serving overhead can vary with the stack.
 
 `--calibration public` prints the TTFT accuracy when prefill is calibrated, and says so when it isn't. `lamport calibrate public --prefill` runs the second stage for any corpus.
 
 ## Serving under load
 
-`lamport pd` sizes capacity with the serving simulator: continuous batching, chunked prefill and queueing. `python experiments/public_calibration/serving.py` replays every published vLLM run at concurrency ≥ 32 with outputs up to 1,024 tokens, 188 runs on six GPUs, through that simulator.
+`lamport pd` sizes capacity with the serving simulator: continuous batching, chunked prefill and queueing. `python experiments/public_calibration/serving.py` replays every published vLLM run at concurrency ≥ 32 with outputs up to 1,024 tokens, 192 runs on six GPUs, through that simulator. The optional one-batch lookahead applies only to the explicit replay profile. Ordinary planner calls keep their original scheduling semantics.
 
 The replay simulates C closed-loop clients with no pacing. Each client issues its next request when the previous one finishes. It draws lengths uniformly in [0.8L, L] with `--ignore-eos`, uses the run's model, TP and formats, and assumes a shared budget of 8,192 tokens per step. This is a simplification. For example, the [MI355X MXFP4 launcher](https://github.com/SemiAnalysisAI/InferenceX/blob/9596d23d74e9e1e4f4bcdb27572c87cafb746a02/benchmarks/70b_fp4_mi355x_docker.sh#L52) sets 131,072.
 
@@ -281,29 +281,22 @@ The simulator carries no prefix cache across phases. It keeps the last 10·C req
 
 For native MoE kernels, both calibrated and uncalibrated replay use the same [expert popularity](#moe-expert-skew) as the public predictor. Each replay has its own step cache and a fixed distribution. Explicit per-step probabilities take precedence. This affects expected HBM reads when several tokens select the same experts. The published runs provide no measured histogram.
 
-Neither the throughput nor the TTFT at this concurrency was ever fitted. Mean TPOT was fitted, through a simpler formula, so it is a check of the simulator, not of the fit.
+The [serving profile](../../experiments/public_calibration/README.md#calibrating-the-serving-replay) fits mean TPOT together with median TTFT at concurrency ≤ 16. Only vLLM data before 13 December 2026 enters this fit. The same high-load runs can supply TPOT. This limits what the throughput comparison establishes. No high-load TTFT or throughput observation enters the fit. The scorer adds the host delay once. The ordinary point calibration keeps its original host delay for the planner’s accuracy report.
 
-Median absolute error (median signed error):
+The table gives median absolute percentage errors. Signed median errors appear in parentheses. Each machine contributes one median to each overall score.
 
-| Machine | Runs | Output tokens/s per GPU: calibrated | uncalibrated | Median TTFT: calibrated | + serving overhead | Mean TPOT: calibrated |
-|---|---|---|---|---|---|---|
-| 8× H100 | 20 | **4%** (+3%) | 61% (+61%) | 16% (−9%) | 14% (+7%) | 4% (−3%) |
-| 8× H200 | 27 | **5%** (+1%) | 62% (+62%) | 14% (−14%) | 8% (+1%) | 4% (+0%) |
-| 8× B200 | 48 | **11%** (+6%) | 93% (+93%) | 45% (−45%) | 16% (−6%) | 11% (−5%) |
-| 8× MI300X | 29 | **11%** (−5%) | 113% (+113%) | 23% (−21%) | 13% (+1%) | 11% (+4%) |
-| 8× MI325X | 26 | **10%** (−3%) | 105% (+105%) | 19% (−16%) | 13% (+4%) | 10% (+4%) |
-| 8× MI355X | 38 | **13%** (+3%) | 94% (+94%) | 43% (−43%) | 13% (−12%) | 13% (−2%) |
+| Machine | Runs | Output/GPU | Output/GPU uncalibrated | TTFT | TTFT with overhead | TPOT |
+|---|---:|---:|---:|---:|---:|---:|
+| 8× H100 | 22 | 3% (+0%) | 57% (+57%) | 8% (−4%) | 7% (−1%) | 5% (−0%) |
+| 8× H200 | 29 | 5% (+0%) | 60% (+60%) | 15% (−14%) | 9% (−7%) | 5% (−1%) |
+| 8× B200 | 48 | 5% (−2%) | 93% (+93%) | 16% (−16%) | 8% (−7%) | 6% (+2%) |
+| 8× MI300X | 29 | 6% (+0%) | 113% (+113%) | 9% (−7%) | 6% (−1%) | 6% (+0%) |
+| 8× MI325X | 26 | 7% (+1%) | 105% (+105%) | 20% (−20%) | 11% (−10%) | 6% (−1%) |
+| 8× MI355X | 38 | 11% (−1%) | 94% (+94%) | 22% (−22%) | 12% (−6%) | 11% (+3%) |
 
-**What it shows:**
-- **Median absolute throughput error ranges from 4% to 13%** with public calibration and from 61% to 113% without it.
-- **Median absolute TTFT error ranges from 8% to 16%** after adding per-request serving overhead. MI355X has the largest signed underestimate (−12% rounded).
-- For a TTFT-bound `lamport pd` plan, allow a margin or validate with `lamport bench`.
+Across all six devices the local replay gives **9.10% TTFT error** and **6.25% throughput error**. All 192 runs complete. Capacity probes use exact lengths independently of the quantized step-time cache. The largest TTFT errors by machine are on MI325X and MI355X. Relative to main at `c9df9fc`, MI355X throughput error increases from 10.29% to 10.85% and TPOT error from 10.19% to 11.39%.
 
-Four batches exceed the KV reserve, two each on H100 and H200. With the verified FP8 KV format on B200, `imax-40030` and `imax-40752` now fit. The six-device mean of median absolute TTFT errors is 12.73% on both the original 186 IDs and all 188 feasible runs.
-
-The simulator gained two things for this replay:
-- closed-loop arrivals (`simulate(..., concurrency=C)`);
-- batching of requests that arrive at the same instant, as an engine's scheduler does. Before, they started one step apart.
+**Limits of transfer.** When fitting TTFT only through eight clients and predicting at sixteen, error is 8.38%. Holding out the source as well gives 11.90%, and holding out the model gives 20.92%. The latter exercises fallback to a point fit trained on the remaining model. These are low-load cross-checks. Validate new deployments with measured traffic.
 
 ### Replay with a separate prefill calibration sample
 
@@ -345,26 +338,26 @@ for the held-out results and the limits of applying a profile to another workloa
 | Predicted gap | Pairs | Correctly ordered |
 |---|---|---|
 | ≤ 5% | 19 | 47% |
-| 5–10% | 35 | 80% |
-| 10–20% | 107 | 93% |
-| 20–30% | 151 | 95% |
-| > 30% | 950 | 99.8% |
-| **> 10% (outside the tie band)** | 1,208 | **98.6%** |
-| **> 20% (target ≥ 95%)** | 1,101 | **99.1%** |
+| 5–10% | 33 | 82% |
+| 10–20% | 108 | 93% |
+| 20–30% | 154 | 95% |
+| > 30% | 948 | 99.8% |
+| **> 10% (outside the tie band)** | 1,210 | **98.6%** |
+| **> 20% (target ≥ 95%)** | 1,102 | **99.2%** |
 
-Inside the 10% tie band, 69% of pairs are ordered correctly. Outside it, 98.6% are ordered correctly. Median paired error is 7% (90th percentile 26%), against 20% (51%) uncalibrated. The 90th percentile is 12% on H100, 17% on H200, 22% on B200, 24% on MI325X, 32% on MI355X and 38% on MI300X.
+Inside the 10% tie band, 69% of pairs are ordered correctly. Outside it, 98.6% are ordered correctly. Median paired error is 7% (90th percentile 26%), against 20% (51%) uncalibrated. The 90th percentile is 13% on H100, 17% on H200, 22% on B200, 24% on MI325X, 32% on MI355X and 39% on MI300X.
 
 **Choosing a configuration.** The decision is the tensor-parallel size with the most output tokens per GPU whose TPOT meets a target. It is scored against the best measured choice in each group where some size meets the target:
 
 | Rule, 20 ms TPOT target (255 decisions) | Best measured choice | Missed the target | Declined (predicted none meets it) | Output per GPU lost when it met the target |
 |---|---|---|---|---|
-| Lamport, calibrated | **209 (82%)** | 21 (8%) | 0 | 3.0% |
-| Lamport, calibrated, 10% safety margin | 185 (73%) | **13 (5%)** | 2 | 6.9% |
+| Lamport, calibrated | **208 (82%)** | 21 (8%) | 0 | 3.2% |
+| Lamport, calibrated, 10% safety margin | 185 (73%) | **12 (5%)** | 2 | 6.9% |
 | Lamport, uncalibrated | 158 (62%) | 97 (38%) | 0 | 0% |
 | Always TP=8 | 16 (6%) | 2 (1%) | 0 | **56%** |
 | Smallest TP that holds the model | 141 (55%) | 114 (45%) | 0 | 0% |
 
-At a 10 ms target (173 decisions) the calibrated pick is the best measured choice in 71% of decisions and misses in 9%. At 40 ms (271 decisions) those figures are 94% and 4%. A tighter target leaves less room for the model's error. That is the case for picking with a margin, or with `lamport size --confidence`.
+At a 10 ms target (173 decisions) the calibrated pick is the best measured choice in 71% of decisions and misses in 10%. At 40 ms (271 decisions) those figures are 95% and 3%. A tighter target leaves less room for the model's error. That is the case for picking with a margin, or with `lamport size --confidence`.
 
 What this shows is a choice among configurations someone actually ran, on GPUs, for decode at fixed concurrency. It doesn't show a measured speedup of a Lamport plan over an engine's default. That is what `lamport bench ab` measures on your hardware.
 

@@ -36,6 +36,7 @@ from typing import Any, Literal
 
 from lamport import _core, machine, tdist
 from lamport.silicon import SiliconBook, load_silicon
+from lamport.speculative import Speculative
 
 _DIMS = {"capacity_bytes": "bytes", "read_bytes_per_s": "bytes_per_s",
          "bytes_per_s": "bytes_per_s", "hop_ns": "ns"}  # fmt: skip
@@ -159,6 +160,17 @@ def vary(m: dict[str, Any], param: str, value: float) -> dict[str, Any]:
     return out
 
 
+def _state(concurrency: int, context: float, speculative: Speculative | None) -> dict[str, Any]:
+    state: dict[str, Any] = {"contexts": [float(context)] * concurrency}
+    return state if speculative is None else speculative.apply(state)
+
+
+def _draft(speculative: Speculative | None) -> str | None:
+    if speculative is None or speculative.draft_model is None:
+        return None
+    return str(speculative.draft_model)
+
+
 def size(
     model: str | Path,
     machine_path: str | Path,
@@ -176,6 +188,7 @@ def size(
     groups: Sequence[int] = (1,),
     mode: str = "hal",
     calibration: str | Path | None = None,
+    speculative: Speculative | None = None,
 ) -> list[SizingRow]:
     """Best plan for each value of ``param`` (on the calibrated model, if a calibration is
     given; see :class:`SizingCalibration`)."""
@@ -184,12 +197,13 @@ def size(
     config = Path(model) / "config.json" if Path(model).is_dir() else Path(model)
     plan = _formats(weight_format, kv_format, compute_format, expert_format=expert_format,
                     state_format=state_format, lora=lora)  # fmt: skip
-    state = json.dumps({"contexts": [float(context)] * concurrency})
+    state = json.dumps(_state(concurrency, context, speculative))
     rows = []
     for v in values:
         m = calibrate_machine(vary(base_machine, param, v), cal)
         cm = _core.CostModel.from_machine_json(str(config), json.dumps(m),
-                                               cal.calib_json if cal else "{}")  # fmt: skip
+                                               cal.calib_json if cal else "{}",
+                                               _draft(speculative))  # fmt: skip
         r = json.loads(cm.search(plan, state, int(m["device_count"]), list(groups), mode))
         best = r["best"]
         if best is None:
@@ -556,8 +570,10 @@ class _Inverse:
                  grid: Mapping[str, Sequence[float]], prices: Book, *, plan_json: str,
                  state_json: str, groups: Sequence[int], mode: str,
                  ttft: tuple[float, int] | None = None, workers: int = 1,
-                 calibration: SizingCalibration | None = None) -> None:  # fmt: skip
+                 calibration: SizingCalibration | None = None,
+                 draft: str | None = None) -> None:  # fmt: skip
         self.config, self.base, self.prices = config, base_machine, prices
+        self.draft = draft
         self.plan_json, self.state_json, self.groups, self.mode = (
             plan_json,
             state_json,
@@ -655,7 +671,8 @@ class _Inverse:
         cal = self.calibration
         return _core.CostModel.from_machine_json(str(self.config),
                                                  json.dumps(calibrate_machine(m, cal)),
-                                                 cal.calib_json if cal else "{}")  # fmt: skip
+                                                 cal.calib_json if cal else "{}",
+                                                 self.draft)  # fmt: skip
 
     def valid_at(self, values: tuple[float, ...]) -> bool:
         """The machine file's rules hold at these values (e.g. tiers stay fastest first)."""
@@ -766,17 +783,19 @@ class _Setup:
     ttft: tuple[float, int] | None
     workers: int
     base: dict[str, Any]
+    draft: str | None = None
 
 
 def _setup(model: str | Path, machine_path: str | Path, *, concurrency: int, context: float,
            weight_format: str, kv_format: str, compute_format: str | None,
            expert_format: str | None, state_format: str | None,
            lora: Mapping[str, int] | None, ttft_target_s: float | None,
-           prompt_tokens: int | None, workers: int | None) -> _Setup:  # fmt: skip
+           prompt_tokens: int | None, workers: int | None,
+           speculative: Speculative | None = None) -> _Setup:  # fmt: skip
     config = Path(model) / "config.json" if Path(model).is_dir() else Path(model)
     plan_json = _formats(weight_format, kv_format, compute_format, expert_format=expert_format,
                          state_format=state_format, lora=lora)  # fmt: skip
-    state = json.dumps({"contexts": [float(context)] * concurrency})
+    state = json.dumps(_state(concurrency, context, speculative))
     ttft = None
     if ttft_target_s is not None:
         prompt = max(1, round(context)) if prompt_tokens is None else int(prompt_tokens)
@@ -785,7 +804,15 @@ def _setup(model: str | Path, machine_path: str | Path, *, concurrency: int, con
         ttft = (float(ttft_target_s), prompt)
     if workers is None:
         workers = min(8, os.cpu_count() or 1)
-    return _Setup(config, plan_json, state, ttft, workers, machine.load(machine_path).data)
+    return _Setup(
+        config,
+        plan_json,
+        state,
+        ttft,
+        workers,
+        machine.load(machine_path).data,
+        _draft(speculative),
+    )
 
 
 def _inverse(st: _Setup, grid: Mapping[str, Sequence[float]], prices: Book, *,
@@ -793,7 +820,7 @@ def _inverse(st: _Setup, grid: Mapping[str, Sequence[float]], prices: Book, *,
              cal: SizingCalibration | None) -> _Inverse:  # fmt: skip
     return _Inverse(st.config, st.base, grid, prices, plan_json=st.plan_json,
                     state_json=st.state_json, groups=groups, mode=mode, ttft=st.ttft,
-                    workers=st.workers, calibration=cal)  # fmt: skip
+                    workers=st.workers, calibration=cal, draft=st.draft)  # fmt: skip
 
 
 def _answers(inv: _Inverse, targets: Sequence[float]) -> list[Cheapest]:
@@ -842,6 +869,7 @@ def cheapest(
     ttft_target_s: float | None = None,
     prompt_tokens: int | None = None,
     workers: int | None = None,
+    speculative: Speculative | None = None,
     calibration: str | Path | None = None,
     calibration_bound: Bound = "value",
 ) -> InverseResult:
@@ -868,7 +896,7 @@ def cheapest(
                 weight_format=weight_format, kv_format=kv_format, compute_format=compute_format,
                 expert_format=expert_format, state_format=state_format, lora=lora,
                 ttft_target_s=ttft_target_s, prompt_tokens=prompt_tokens,
-                workers=workers)  # fmt: skip
+                workers=workers, speculative=speculative)  # fmt: skip
     cal = (None if calibration is None
            else load_calibration(calibration, st.base, calibration_bound))  # fmt: skip
     inv = _inverse(st, grid, prices, groups=groups, mode=mode, cal=cal)
@@ -954,6 +982,7 @@ def cheapest_with_confidence(
     ttft_target_s: float | None = None,
     prompt_tokens: int | None = None,
     workers: int | None = None,
+    speculative: Speculative | None = None,
 ) -> ConfidentResult:
     """The cheapest machine on ``grid`` whose best plan meets each TPOT target with confidence
     at least ``confidence`` over the calibration's fitted values (:func:`load_confidence`), next
@@ -969,7 +998,7 @@ def cheapest_with_confidence(
                 weight_format=weight_format, kv_format=kv_format, compute_format=compute_format,
                 expert_format=expert_format, state_format=state_format, lora=lora,
                 ttft_target_s=ttft_target_s, prompt_tokens=prompt_tokens,
-                workers=workers)  # fmt: skip
+                workers=workers, speculative=speculative)  # fmt: skip
     est_cal = load_calibration(calibration, st.base)
     rob_cal, bound = load_confidence(calibration, st.base, confidence)
     low_cal, _ = load_confidence(calibration, st.base, confidence, "fast")
@@ -1078,6 +1107,7 @@ def frontier(
     ttft_target_s: float | None = None,
     prompt_tokens: int | None = None,
     workers: int | None = None,
+    speculative: Speculative | None = None,
     calibration: str | Path | None = None,
     bracket: bool = False,
 ) -> FrontierResult:
@@ -1097,7 +1127,7 @@ def frontier(
                 weight_format=weight_format, kv_format=kv_format, compute_format=compute_format,
                 expert_format=expert_format, state_format=state_format, lora=lora,
                 ttft_target_s=ttft_target_s, prompt_tokens=prompt_tokens,
-                workers=workers)  # fmt: skip
+                workers=workers, speculative=speculative)  # fmt: skip
     bounds: tuple[Bound, ...] = ("value", "pessimistic", "optimistic") if bracket else ("value",)
     invs: dict[Bound, _Inverse] = {}
     for b in bounds:
@@ -1279,6 +1309,7 @@ def floors(
     ttft_target_s: float | None = None,
     prompt_tokens: int | None = None,
     workers: int | None = None,
+    speculative: Speculative | None = None,
     calibration: str | Path | None = None,
     confidence: float | None = None,
     rel_tol: float = 1e-3,
@@ -1304,7 +1335,7 @@ def floors(
                 weight_format=weight_format, kv_format=kv_format, compute_format=compute_format,
                 expert_format=expert_format, state_format=state_format, lora=lora,
                 ttft_target_s=ttft_target_s, prompt_tokens=prompt_tokens,
-                workers=workers)  # fmt: skip
+                workers=workers, speculative=speculative)  # fmt: skip
     cal = None
     if calibration is not None:
         cal = (load_calibration(calibration, st.base) if confidence is None

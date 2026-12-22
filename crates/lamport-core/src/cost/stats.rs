@@ -231,6 +231,9 @@ fn integrate_from(lo: usize, hi: f64, step: f64, mut eval: impl FnMut(f64) -> f6
     let mut prev = if lo == 0 { eval(0.0) } else { 1.0 };
     for i in lo.max(1)..GRID {
         let cur = eval(grid_x(i, hi, step));
+        if prev == 0.0 && cur == 0.0 {
+            break;
+        }
         total += f64::midpoint(prev, cur) * step;
         prev = cur;
     }

@@ -180,6 +180,25 @@ pub struct Formats {
     pub compute: Option<NumFormat>,
 }
 
+/// Speculative decoding the plan was made for (`cost-model.md` §5). The acceptance rates are
+/// inputs, not predictions.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Speculative {
+    /// Draft tokens per step.
+    pub draft_tokens: u32,
+    /// Per-position conditional acceptance rates, as given.
+    pub acceptance: Vec<f64>,
+    /// Tokens per step they imply, `1 + Σ_j Π_{i≤j} a_i`.
+    pub tokens_per_step: f64,
+    /// `"mtp"` (the model's MTP layers) or the draft model's name.
+    pub drafter: String,
+    /// SHA-256 of the draft model's `config.json`, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_config_sha256: Option<String>,
+    /// Tier fractions of the drafter's weights and KV, on the last pipeline stage.
+    pub placement: Fractions,
+}
+
 /// The cost model's prediction for the plan.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Prediction {
@@ -230,6 +249,9 @@ pub struct PlanIr {
     /// What the prediction is made of (bottlenecks, streaming bounds, TTFT, goodput, cost).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub analysis: Option<crate::analysis::Analysis>,
+    /// Speculative decoding, when planned for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speculative: Option<Speculative>,
 }
 
 impl PlanIr {
@@ -346,6 +368,7 @@ impl PlanIr {
                 feasible: step.feasible,
             },
             analysis: None,
+            speculative: None,
         })
     }
 

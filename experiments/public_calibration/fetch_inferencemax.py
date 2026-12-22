@@ -107,6 +107,16 @@ def formats(model: str, precision: str, machine: str) -> dict[str, Any]:
     return {"weight_format": "fp8", "kv_format": kv}
 
 
+def verified_fp8_kv(machine: str, model: str, run_url: str, image: str) -> set[str]:
+    """Checkpoint precisions with a verified FP8 KV cache for this vLLM launch."""
+    known = VLLM_FP8_KV.get(run_url)
+    if not known or image != known[1] or (known[0], model) not in MODELS.values():
+        return set()
+    if machine == "b200x8-nvlink" or (machine == "mi355x8-xgmi" and known[0] == "llama70b"):
+        return known[2]
+    return set()
+
+
 def select(name: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     record_model, model = MODELS[name]
     latest: dict[tuple[Any, ...], dict[str, Any]] = {}
@@ -156,16 +166,8 @@ def select(name: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
         else:
             fmt = formats(model, r["precision"], machine)
             if engine == "vllm":
-                known = VLLM_FP8_KV.get(r["run_url"])
-                if (
-                    known
-                    and (r["model"], r["image"] or "") == known[:2]
-                    and r["precision"] in known[2]
-                    and (
-                        machine == "b200x8-nvlink"
-                        or (machine == "mi355x8-xgmi" and r["model"] == "llama70b")
-                    )
-                ):
+                verified = verified_fp8_kv(machine, model, r["run_url"], r["image"] or "")
+                if r["precision"] in verified:
                     fmt["kv_format"] = "fp8"
         common = {
             "source": {"url": r["run_url"], "kind": "open-benchmark", "date": r["date"],

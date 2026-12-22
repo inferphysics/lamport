@@ -98,3 +98,84 @@ def test_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     single = base[:-4]
     assert main([*single, "--target-rps", "5"]) == 2
     assert "needs --decode-machine" in capsys.readouterr().err
+
+
+def test_cli_records_the_cheapest_mix(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """``--target-rps R --deployment FILE`` writes the cheapest layout at ``R`` as a
+    ``deployment-v2`` record, with the machines it buys as pools (#281)."""
+    import json  # noqa: PLC0415
+
+    base = ["pd", "--model", str(LLAMA8), "--machine", str(H100X8), "--workload", str(WORKLOAD),
+            "--ttft-target-ms", "300", "--tpot-target-ms", "20",
+            "--decode-machine", str(SN40L8), "--link-bytes-per-s", "50GB/s"]  # fmt: skip
+    prices = ["--prices", _prices(tmp_path, "a", 300), "--decode-prices", _prices(tmp_path, "b", 1)]
+    out = tmp_path / "mix.json"
+    assert main([*base, "--target-rps", "300", *prices, "--deployment", str(out)]) == 0
+    assert "deployment-v2" in capsys.readouterr().out
+    rec = json.loads(out.read_text())
+    assert rec["schema"] == "deployment-v2"
+    assert rec["prediction"]["requests_per_s"] >= 300 * (1 - 1e-9)
+    assert sum(p["count"] for p in rec["pools"]) > 2  # several machines of a type
+    assert main([*base, "--target-rps", "5,40", *prices, "--deployment", str(out)]) == 2
+    assert "one --target-rps rate" in capsys.readouterr().err
+    assert main([*base, "--target-rps", "5", *prices, "--deployment", str(out),
+                 "--engine", "vllm"]) == 2  # fmt: skip
+    assert "plan-only" in capsys.readouterr().err
+
+
+def test_records_carry_cost_and_availability(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Decision 0018, step 5: a sized mix's record prices its pools and adds them up, and
+    ``--available`` caps the machines a mix may buy (and is checked in the record)."""
+    import copy  # noqa: PLC0415
+    import json  # noqa: PLC0415
+
+    from lamport import _core  # noqa: PLC0415
+
+    base = ["pd", "--model", str(LLAMA8), "--machine", str(H100X8), "--workload", str(WORKLOAD),
+            "--ttft-target-ms", "300", "--tpot-target-ms", "20",
+            "--decode-machine", str(SN40L8), "--link-bytes-per-s", "50GB/s"]  # fmt: skip
+    prices = ["--prices", _prices(tmp_path, "a", 300), "--decode-prices", _prices(tmp_path, "b", 1)]
+    out = tmp_path / "mix.json"
+    assert main([*base, "--target-rps", "300", *prices, "--deployment", str(out)]) == 0
+    capsys.readouterr()
+    rec = json.loads(out.read_text())
+    total = sum(p["count"] * p["machine_cost"] for p in rec["pools"])
+    assert rec["cost"]["total"] == pytest.approx(total)
+    assert rec["cost"]["per_request_per_s"] == pytest.approx(
+        total / rec["prediction"]["requests_per_s"])  # fmt: skip
+    assert {p["currency"] for p in rec["pools"]} == {"relative"}
+
+    # Too few machines: fewer copies than the cheapest layout needs changes or refuses it.
+    most = max(p["count"] for p in rec["pools"])
+    capped = tmp_path / "capped.json"
+    code = main([*base, "--target-rps", "300", *prices, "--deployment", str(capped),
+                 "--available", str(most - 1), "--decode-available", str(most - 1)])  # fmt: skip
+    capsys.readouterr()
+    if code == 0:
+        got = json.loads(capped.read_text())
+        assert all(p["count"] <= p["available"] == most - 1 for p in got["pools"])
+    else:
+        assert code == 2
+
+    counts = {}
+    for m in (H100X8, SN40L8):
+        text, sha = _core.load_machine(str(m))
+        counts[sha] = int(json.loads(text)["device_count"])
+
+    def check(r: dict[str, Any]) -> None:
+        _core.validate_deployment(json.dumps(r), json.dumps(counts))
+
+    bad = copy.deepcopy(rec)
+    bad["pools"][0]["available"] = bad["pools"][0]["count"] - 1
+    with pytest.raises(ValueError, match="available"):
+        check(bad)
+    bad = copy.deepcopy(rec)
+    bad["cost"]["total"] *= 2
+    with pytest.raises(ValueError, match="isn't its pools'"):
+        check(bad)
+    bad = copy.deepcopy(rec)
+    del bad["pools"][0]["machine_cost"]
+    with pytest.raises(ValueError, match="every pool priced"):
+        check(bad)

@@ -248,6 +248,9 @@ class ModelLayers:
     vision: tuple[int, int, float] | None = None  # (matmul, other elements, FLOPs per image)
     # Whole-unit TP dimensions over every layer group, sorted and unique (``tp_units``).
     tp_units: tuple[TpUnit, ...] = ()
+    # A separate draft model for speculative decoding (``cost-model.md`` s5); without it the
+    # drafter is ``mtp_layers``.
+    draft: ModelLayers | None = None
 
 
 def _attention(

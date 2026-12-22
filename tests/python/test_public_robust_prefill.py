@@ -398,3 +398,64 @@ def test_within_source_bandwidth_from_variable_batch() -> None:
     (bw,) = fit.estimates
     assert bw.identified and bw.value == pytest.approx(DECODE["bw"], rel=0.02)
     assert bw.lo < bw.value < bw.hi
+
+
+def _memory_bound_prompts(efficiency: float) -> list[public.Point]:
+    """Synthetic measurements whose prompt costs are flat at the nominal efficiency."""
+    base = _base()
+    sp = public.space(base, public.PREFILL_PARAMS, DECODE)
+    pr = public.Predictor(ROOT, base, sp)
+    truth = sp.start.copy()
+    truth[0] = efficiency
+    probe = sp.start.copy()
+    probe[0] *= math.exp(1e-4)
+    points = []
+    for i, (tp, isl) in enumerate(itertools.product((2, 8), (128, 160, 192, 224, 256))):
+        p = _point(
+            i,
+            model="llama-3.1-70b",
+            metric="ttft",
+            statistic="median",
+            weight_format="fp8",
+            concurrency=4,
+            source=_src(i % 3),
+            tp=tp,
+            isl=isl,
+        )
+        assert pr.predict(p, sp.start) == pr.predict(p, probe)
+        points.append(replace(p, value=pr.predict(p, truth)))
+    return points
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_flat_prefill_start_can_recover_compute_cost(reverse: bool) -> None:
+    efficiency = 0.15
+    pts = _memory_bound_prompts(efficiency)
+    if reverse:
+        pts.reverse()
+    fit = public.fit_points(ROOT, H100, pts, public.PREFILL_PARAMS, fixed=DECODE, robust=True)
+    plain = public.fit_points(ROOT, H100, pts, public.PREFILL_PARAMS, fixed=DECODE)
+    assert fit.uncalibrated == plain.uncalibrated
+    assert not plain.estimates[0].identified
+    prefill, overhead = fit.estimates
+    assert prefill.identified and overhead.identified
+    assert prefill.start == plain.estimates[0].start
+    assert prefill.value == pytest.approx(efficiency, rel=0.01)
+    assert overhead.value == pytest.approx(overhead.start, rel=0.01)
+    assert np.median(abs(fit.errors())) < 0.01
+
+
+def test_flat_prefill_keeps_an_exact_nominal_solution() -> None:
+    pts = _memory_bound_prompts(float(public.space(_base(), public.PREFILL_PARAMS).start[0]))
+    fit = public.fit_points(ROOT, H100, pts, public.PREFILL_PARAMS, fixed=DECODE, robust=True)
+    assert fit.predicted == fit.uncalibrated == tuple(p.value for p in pts)
+    assert not fit.estimates[0].identified
+
+
+def test_prefill_with_sensitivity_does_not_restart(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unexpected(*args: object) -> bool:
+        pytest.fail("Restart compared despite a nonzero initial prefill derivative")
+
+    monkeypatch.setattr(public, "_prefer_restart", unexpected)
+    fit = public.fit_points(ROOT, H100, _ttft(), public.PREFILL_PARAMS, fixed=DECODE, robust=True)
+    assert fit.estimates[0].identified

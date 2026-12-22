@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from lamport import _core, machine
+from lamport.speculative import Speculative
 
 Mode = Literal["hal", "engine"]
 
@@ -46,6 +47,7 @@ def plan(
     kv_probability: float | None = None,
     exact_stages: bool = False,
     knobs: Sequence[str] = (),
+    speculative: Speculative | None = None,
 ) -> dict[str, Any] | None:
     """Best plan for ``concurrency`` requests at ``context`` tokens, or for a ``workload-v1``
     file (steady-state batch contexts, expert skew, TPOT target); ``None`` if nothing fits.
@@ -63,6 +65,9 @@ def plan(
     ``kv_probability`` (with a workload) sizes KV capacity so the KV of a batch of
     independent requests drawn from the workload fits on a step with that probability, instead
     of fitting the steady-state batch, whose total is the mean (``cost-model.md``).
+
+    ``speculative`` plans speculative decoding: its draft length and acceptance go into the
+    state, and its draft model (else the MTP layers) is costed and placed on the last stage.
     """
     m = machine.load(machine_path)
     n = devices or int(m.data["device_count"])
@@ -71,7 +76,9 @@ def plan(
         str(machine_path),
         "{}",
         None if calibration is None else str(calibration),
-    )
+        None if speculative is None or speculative.draft_model is None
+        else str(speculative.draft_model),
+    )  # fmt: skip
     base: dict[str, Any] = {"weight_format": weight_format, "kv_format": kv_format,
             "compute_format": compute_format}  # fmt: skip
     if expert_format is not None:
@@ -97,6 +104,8 @@ def plan(
         raise ValueError("give a workload file, or both concurrency and context")
     else:
         state = {"contexts": [float(context)] * concurrency}
+    if speculative is not None:
+        state = speculative.apply(state)
     result = search_state(
         cm, base, state, n,
         groups=groups, mode=mode, tpot_target_s=tpot_target_s, export=export,

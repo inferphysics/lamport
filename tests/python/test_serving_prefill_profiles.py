@@ -76,10 +76,18 @@ def test_profile_uses_replay_configuration_and_pools_tp() -> None:
 
 @pytest.mark.parametrize("identified", [False, True])
 @pytest.mark.parametrize(
-    "machine,shipped", [("h100x8-nvlink", True), ("b200x8-nvlink", True), ("mi355x8-xgmi", False)]
+    "machine,fit_metric",
+    [
+        ("h100x8-nvlink", "tpot"),
+        ("h200x8-nvlink", "tpot"),
+        ("b200x8-nvlink", "tpot"),
+        ("mi300x8-xgmi", "ttft"),
+        ("mi325x8-xgmi", "ttft"),
+        ("mi355x8-xgmi", None),
+    ],
 )
 def test_only_prefill_is_changed_and_only_if_identified(
-    tmp_path: Path, identified: bool, machine: str, shipped: bool
+    tmp_path: Path, identified: bool, machine: str, fit_metric: str | None
 ) -> None:
     samples = [replace(_point(2), machine=machine), replace(_point(3), machine=machine, tp=8)]
     target = replace(_point(1), machine=machine, metric="tpot", concurrency=32, osl=922)
@@ -104,12 +112,13 @@ def test_only_prefill_is_changed_and_only_if_identified(
     assert path.parent == tmp_path
     got = json.loads(_core.load_calibration(str(path))[0])
     base = json.loads(_core.load_calibration(str(original))[0])
+    shipped = fit_metric is not None
     assert ("prefill" in base["efficiency"]) == shipped
     if shipped:
         previous = base["efficiency"].pop("prefill")
         entry = INDEX[machine + ".vllm"]
-        # B200 estimates prefill on mean TPOT, H100 on low-load TTFT.
-        source = entry if machine == "b200x8-nvlink" else entry["ttft"]
+        # A mixed-step fit takes prefill from TPOT. An ordinary fit uses low-load TTFT.
+        source = entry if fit_metric == "tpot" else entry["ttft"]
         assert previous["n"] == source["points"]
         assert previous["value"] != estimate.value
     assert got["efficiency"].pop("prefill") == {

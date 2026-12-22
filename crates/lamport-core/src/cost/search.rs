@@ -10,8 +10,10 @@ use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
 use super::inventory::Inventory;
-use super::placement::{Mode, Placed, PlacementContext, add_down, div_down, mul_down};
-use super::step::StepLoad;
+use super::placement::{
+    Mode, Placed, PlacementContext, StageMilpCache, add_down, div_down, mul_down,
+};
+use super::step::{StepLoad, UniformEmaxCache};
 use super::{CostError, CostModel, Plan, State};
 
 /// The declared split space (recorded in the plan's provenance).
@@ -133,7 +135,8 @@ pub fn candidates(model: &Inventory, base: &Plan, space: &SplitSpace, batch: usi
         };
         for dp in dps {
             let pp = rest / dp;
-            if pp > n_layers || space.max_pp.is_some_and(|m| pp > m) {
+            // A part with no decoder layers (the vision encoder) runs as one stage.
+            if pp > n_layers.max(1) || space.max_pp.is_some_and(|m| pp > m) {
                 continue;
             }
             let can_ep = moe && space.allow_ep && tp * dp > 1 && ep_ok;
@@ -544,11 +547,23 @@ impl CostModel<'_> {
 
     /// Re-place `placed` with its stages rebalanced from its own per-layer times (up to three
     /// rounds); returns the better of the two. Reuses `ctx`'s precomputed terms.
+    #[allow(dead_code)]
     fn rebalance_with_ctx(
+        split: &Plan,
+        placed: Placed,
+        eval_state: &State,
+        ctx: &PlacementContext<'_, '_>,
+    ) -> Result<Placed, CostError> {
+        let mut stage_cache = StageMilpCache::new();
+        Self::rebalance_with_ctx_cached(split, placed, eval_state, ctx, &mut stage_cache)
+    }
+
+    fn rebalance_with_ctx_cached(
         split: &Plan,
         mut placed: Placed,
         eval_state: &State,
         ctx: &PlacementContext<'_, '_>,
+        stage_cache: &mut StageMilpCache,
     ) -> Result<Placed, CostError> {
         for _ in 0..3 {
             let step = &placed.step;
@@ -565,7 +580,7 @@ impl CostModel<'_> {
                 stage_layers: Some(new),
                 ..split.clone()
             };
-            match ctx.place_for_stages(&cand, eval_state) {
+            match ctx.place_for_stages_cached(&cand, eval_state, stage_cache) {
                 Ok(Some(r)) if r.step.feasible && r.step.tpot < placed.step.tpot => placed = r,
                 Ok(_) | Err(CostError::Plan(_)) => break,
                 Err(e) => return Err(e),
@@ -644,26 +659,38 @@ impl CostModel<'_> {
         plan: &Plan,
         state: &State,
     ) -> Result<(State, Vec<f64>), CostError> {
+        self.bound_stage_times_cached(plan, state, None)
+    }
+
+    fn bound_stage_times_cached(
+        &self,
+        plan: &Plan,
+        state: &State,
+        mut emax_cache: Option<&mut UniformEmaxCache>,
+    ) -> Result<(State, Vec<f64>), CostError> {
         let st = self.padded(&group_state(state, plan))?;
         let load = StepLoad::new(&st, plan);
         #[allow(clippy::cast_possible_truncation)]
         let sizes = plan.stages(self.model.layers.len() as u32)?;
         let all_bw = self.mv.all_paths_bw();
         let weights_bound = self.mv.weights_bound();
-        let type_lb: Vec<f64> = self
-            .unique_layers()
-            .iter()
-            .map(|&u| {
-                let lt = self.layer_terms_with_load(&self.model.layers[u], plan, &st, &load)?;
-                let read = lt.read[2]
-                    + if weights_bound {
-                        0.0
-                    } else {
-                        lt.read[0] + lt.read[1]
-                    };
-                Ok(lt.t_comp.max(read / all_bw) + lt.t_const)
-            })
-            .collect::<Result<_, CostError>>()?;
+        let mut type_lb = Vec::with_capacity(self.unique_layers().len());
+        for &u in self.unique_layers() {
+            let lt = self.layer_terms_with_load_cached(
+                &self.model.layers[u],
+                plan,
+                &st,
+                &load,
+                emax_cache.as_deref_mut(),
+            )?;
+            let read = lt.read[2]
+                + if weights_bound {
+                    0.0
+                } else {
+                    lt.read[0] + lt.read[1]
+                };
+            type_lb.push(lt.t_comp.max(read / all_bw) + lt.t_const);
+        }
         let layer_types = self.layer_types();
         let mut stage_times = Vec::with_capacity(sizes.len());
         let mut i = 0usize;
@@ -790,12 +817,21 @@ impl CostModel<'_> {
         ttft: Option<TtftLimit>,
     ) -> Result<SearchResult, CostError> {
         let cands = candidates(self.model, base, space, state.batch());
+        let mut emax_cache = UniformEmaxCache::new();
         let mut scored: Vec<(f64, usize, Plan)> = Vec::with_capacity(cands.len());
         for (i, p) in cands.into_iter().enumerate() {
             let bound = if space.stages == Stages::Exact && p.pp > 1 {
-                self.partition_free_bound(&p, state)
+                self.bound_stage_times_cached(&p, state, Some(&mut emax_cache))
+                    .and_then(|(st, times)| {
+                        let total: f64 = times.iter().sum();
+                        self.pipeline_bound(&p, &st, &[total / f64::from(p.pp)], total)
+                    })
             } else {
-                self.split_bound(&p, state)
+                self.bound_stage_times_cached(&p, state, Some(&mut emax_cache))
+                    .and_then(|(st, times)| {
+                        let total: f64 = times.iter().sum();
+                        self.pipeline_bound(&p, &st, &times, total)
+                    })
             };
             match bound {
                 Ok(b) => scored.push((b, i, p)),
@@ -849,7 +885,13 @@ impl CostModel<'_> {
                     let padded = self.padded(&gst)?;
                     #[allow(clippy::cast_possible_truncation)]
                     let even_sizes = plan.stages(self.model.layers.len() as u32)?;
-                    let ctx = match PlacementContext::new(self, &plan, &padded, mode) {
+                    let ctx = match PlacementContext::new_with_cache(
+                        self,
+                        &plan,
+                        &padded,
+                        mode,
+                        Some(&mut emax_cache),
+                    ) {
                         Ok(c) => c,
                         Err(CostError::Plan(_)) => continue,
                         Err(e) => return Err(e),
@@ -1009,7 +1051,13 @@ impl CostModel<'_> {
                     let padded = self.padded(&gst)?;
                     #[allow(clippy::cast_possible_truncation)]
                     let even_sizes = plan.stages(self.model.layers.len() as u32)?;
-                    let ctx = match PlacementContext::new(self, &plan, &padded, mode) {
+                    let ctx = match PlacementContext::new_with_cache(
+                        self,
+                        &plan,
+                        &padded,
+                        mode,
+                        Some(&mut emax_cache),
+                    ) {
                         Ok(c) => c,
                         Err(CostError::Plan(_)) => continue,
                         Err(e) => return Err(e),
@@ -1032,10 +1080,11 @@ impl CostModel<'_> {
                         let limit = (estimate * (1.0 + tie_band)).min(inc.unwrap_or(f64::INFINITY));
                         window.fill(scope, &WINDOW, splits.as_slice(), limit, tie_band);
                     }
+                    let mut stage_cache = StageMilpCache::new();
                     let result = if let Some(p) = ready {
                         Ok(Some(p))
                     } else {
-                        ctx.place_for_stages(&plan, &gst)
+                        ctx.place_for_stages_cached(&plan, &gst, &mut stage_cache)
                     };
                     let r = match result {
                         Ok(r) => r,
@@ -1064,7 +1113,13 @@ impl CostModel<'_> {
                         continue;
                     };
                     if space.stages == Stages::Rebalanced && plan.pp > 1 {
-                        r = Self::rebalance_with_ctx(&plan, r, &gst, &ctx)?;
+                        r = Self::rebalance_with_ctx_cached(
+                            &plan,
+                            r,
+                            &gst,
+                            &ctx,
+                            &mut stage_cache,
+                        )?;
                     }
                     if let Some(l) = ttft {
                         let t = crate::analysis::unloaded_ttft(
@@ -1400,6 +1455,7 @@ mod tests {
         Inventory {
             layers,
             mtp_layers: Vec::new(),
+            draft: None,
             vocab,
             hidden,
             tied: false,
@@ -1889,6 +1945,7 @@ mod tests {
         let inv = Inventory {
             layers,
             mtp_layers: Vec::new(),
+            draft: None,
             vocab: 1_000_000,
             hidden: 1_000,
             tied: false,

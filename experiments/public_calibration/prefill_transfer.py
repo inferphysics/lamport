@@ -101,6 +101,10 @@ def main() -> None:
     ap.add_argument("corpus", type=Path)
     args = ap.parse_args()
     index = json.loads((serving.ROOT / "calibrations/public/index.json").read_text())
+    # This diagnostic compares point calibrations. Keep their original host delays.
+    for entry in index.values():
+        if entry.get("serving_profile"):
+            entry["ttft"]["serving_overhead_s"] = public.point_overhead_s(entry)
     table = []
     paired: list[Error] = []
     for run, train, held in folds(public.load_corpus(args.corpus)):

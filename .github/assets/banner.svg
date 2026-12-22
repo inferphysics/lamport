@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" role="img" aria-label="Lamport: decide where every byte of an LLM lives, then measure whether you were right">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" role="img" aria-label="Lamport: decide which machine runs what and where every byte lives, then measure whether you were right. A GPU pool runs prefill and hands each request's KV over a link to another vendor's pool running decode.">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#0f1a08"/>
@@ -9,6 +9,9 @@
       <stop offset="0" stop-color="#ffffff" stop-opacity="0.10"/>
       <stop offset="1" stop-color="#ffffff" stop-opacity="0.04"/>
     </linearGradient>
+    <marker id="kv" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0 0L10 5L0 10z" fill="#c9e3a6"/>
+    </marker>
   </defs>
   <rect width="1200" height="320" rx="20" fill="url(#bg)"/>
   <g fill="none" stroke="#ffffff" stroke-opacity="0.05">
@@ -16,35 +19,48 @@
     <path d="M150 0V320M300 0V320M450 0V320M600 0V320M750 0V320M900 0V320M1050 0V320"/>
   </g>
 
-  <text x="64" y="138" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="76" font-weight="800" fill="#ffffff" letter-spacing="-2">Lamport</text>
-  <text x="66" y="186" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="24" fill="#e6efd9">Decide where every byte of an LLM lives,</text>
-  <text x="66" y="218" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="24" fill="#e6efd9">then measure whether you were right.</text>
-  <text x="66" y="266" font-family="JetBrains Mono, Consolas, Menlo, monospace" font-size="16" fill="#a9c98a">deployment planner · pre-silicon sizer · vLLM / SGLang launch</text>
+  <text x="64" y="126" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="76" font-weight="800" fill="#ffffff" letter-spacing="-2">Lamport</text>
+  <g font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="24" fill="#e6efd9">
+    <text x="66" y="174">Decide which machine runs what</text>
+    <text x="66" y="206">and where every byte lives,</text>
+    <text x="66" y="238">then measure whether you were right.</text>
+  </g>
+  <text x="66" y="282" font-family="JetBrains Mono, Consolas, Menlo, monospace" font-size="16" fill="#a9c98a">planner · mixed fleets · pre-silicon sizer · vLLM / SGLang</text>
 
-  <!-- Memory tiers: what Lamport places -->
-  <g font-family="JetBrains Mono, Consolas, Menlo, monospace" font-size="14">
-    <g transform="translate(720 64)">
-      <rect width="420" height="52" rx="10" fill="url(#bar)" stroke="#ffffff" stroke-opacity="0.18"/>
-      <text x="16" y="31" fill="#cfe3b8">SRAM</text>
-      <rect x="110" y="14" width="120" height="24" rx="5" fill="#8fc24f"/>
-      <text x="170" y="31" fill="#10200a" text-anchor="middle">weights</text>
-      <rect x="240" y="14" width="70" height="24" rx="5" fill="#c9e3a6"/>
-      <text x="275" y="31" fill="#10200a" text-anchor="middle">KV</text>
+  <!-- Two machine pools: what Lamport decides across a fleet -->
+  <g font-family="JetBrains Mono, Consolas, Menlo, monospace" font-size="13">
+    <g transform="translate(690 56)">
+      <rect width="210" height="176" rx="12" fill="url(#bar)" stroke="#ffffff" stroke-opacity="0.18"/>
+      <text x="16" y="30" font-size="16" font-weight="700" fill="#ffffff">GPU × 4</text>
+      <rect x="16" y="42" width="74" height="22" rx="5" fill="#8fc24f"/>
+      <text x="53" y="58" fill="#10200a" text-anchor="middle">prefill</text>
+      <text x="16" y="99" fill="#cfe3b8">HBM</text>
+      <rect x="64" y="84" width="74" height="22" rx="5" fill="#8fc24f"/>
+      <text x="101" y="100" fill="#10200a" text-anchor="middle">weights</text>
+      <rect x="144" y="84" width="50" height="22" rx="5" fill="#c9e3a6"/>
+      <text x="169" y="100" fill="#10200a" text-anchor="middle">KV</text>
+      <text x="16" y="135" fill="#cfe3b8">Host</text>
+      <rect x="64" y="120" width="60" height="22" rx="5" fill="none" stroke="#c9e3a6" stroke-dasharray="4 3"/>
+      <text x="94" y="136" fill="#c9e3a6" text-anchor="middle">cold</text>
+      <text x="16" y="164" fill="#a9c98a">tp=2 · 4 / machine</text>
     </g>
-    <g transform="translate(720 132)">
-      <rect width="420" height="52" rx="10" fill="url(#bar)" stroke="#ffffff" stroke-opacity="0.18"/>
-      <text x="16" y="31" fill="#cfe3b8">HBM</text>
-      <rect x="110" y="14" width="170" height="24" rx="5" fill="#8fc24f"/>
-      <text x="195" y="31" fill="#10200a" text-anchor="middle">experts</text>
-      <rect x="290" y="14" width="110" height="24" rx="5" fill="#c9e3a6"/>
-      <text x="345" y="31" fill="#10200a" text-anchor="middle">KV cache</text>
+    <g transform="translate(964 56)">
+      <rect width="196" height="176" rx="12" fill="url(#bar)" stroke="#ffffff" stroke-opacity="0.18"/>
+      <text x="16" y="30" font-size="16" font-weight="700" fill="#ffffff">Accelerator × 2</text>
+      <rect x="16" y="42" width="74" height="22" rx="5" fill="#c9e3a6"/>
+      <text x="53" y="58" fill="#10200a" text-anchor="middle">decode</text>
+      <text x="16" y="99" fill="#cfe3b8">SRAM</text>
+      <rect x="64" y="84" width="74" height="22" rx="5" fill="#8fc24f"/>
+      <text x="101" y="100" fill="#10200a" text-anchor="middle">weights</text>
+      <text x="16" y="135" fill="#cfe3b8">HBM</text>
+      <rect x="64" y="120" width="74" height="22" rx="5" fill="#8fc24f"/>
+      <text x="101" y="136" fill="#10200a" text-anchor="middle">experts</text>
+      <rect x="144" y="120" width="40" height="22" rx="5" fill="#c9e3a6"/>
+      <text x="164" y="136" fill="#10200a" text-anchor="middle">KV</text>
+      <text x="16" y="164" fill="#a9c98a">tp=8 · batch 64</text>
     </g>
-    <g transform="translate(720 200)">
-      <rect width="420" height="52" rx="10" fill="url(#bar)" stroke="#ffffff" stroke-opacity="0.18"/>
-      <text x="16" y="31" fill="#cfe3b8">Host</text>
-      <rect x="110" y="14" width="90" height="24" rx="5" fill="none" stroke="#c9e3a6" stroke-dasharray="4 3"/>
-      <text x="155" y="31" fill="#c9e3a6" text-anchor="middle">cold</text>
-    </g>
-    <text x="930" y="290" fill="#a9c98a" text-anchor="middle">tp=4 · dp=2 · ep · 4.2 ms/token</text>
+    <line x1="904" y1="144" x2="958" y2="144" stroke="#c9e3a6" stroke-width="2" marker-end="url(#kv)"/>
+    <text x="931" y="134" fill="#c9e3a6" text-anchor="middle">KV</text>
+    <text x="925" y="276" fill="#a9c98a" text-anchor="middle">machines per pool · hand-offs · cheapest mix</text>
   </g>
 </svg>

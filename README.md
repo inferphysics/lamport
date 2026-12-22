@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src=".github/assets/banner.svg" alt="Lamport: decide where every byte of an LLM lives, then measure whether you were right" width="100%">
+<img src=".github/assets/banner.svg" alt="Lamport: decide which machine runs what and where every byte lives, then measure whether you were right" width="100%">
 
 <br>
 
@@ -19,14 +19,15 @@
 
 ---
 
-**Lamport is an open-source deployment planner and hardware sizer for LLM inference.** Give it a Hugging Face config, a machine file and a workload. It returns the split across devices, where weights, experts and KV cache live, the exact vLLM or SGLang command, and a prediction you can check on your own hardware.
+**Lamport is an open-source deployment planner and hardware sizer for LLM inference, on one machine type or a mix of vendors.** Give it a Hugging Face config, machine files and a workload. For each machine it returns the split across devices and where weights, experts and KV cache live. Across several machine types (say GPUs for prefill and another vendor's accelerator for decode), it decides how many machines of each run prefill, decode or whole requests, where each request's KV goes, and how much each link carries. It writes the exact vLLM or SGLang command, a deployment record for NVIDIA Dynamo or llm-d, and a prediction you can check on your own hardware.
 
 <table>
 <tr>
-<td width="25%" valign="top"><b>🎯 Exact</b><br><sub>The search provably keeps the best split; placement is an optimal MILP. Near-equal options are reported as ties, not wins.</sub></td>
-<td width="25%" valign="top"><b>🔍 Explains itself</b><br><sub>Where the time goes (memory, compute, sync, host), the gap to a proven lower bound, and the cost per million tokens.</sub></td>
-<td width="25%" valign="top"><b>📏 Honest</b><br><sub>Every number is labelled predicted or measured, with its error, including what didn't work.</sub></td>
-<td width="25%" valign="top"><b>🧪 Pre-silicon</b><br><sub>Sweep SRAM, bandwidth or card count on a chip that doesn't exist yet, and find the cheapest design meeting a latency target.</sub></td>
+<td width="20%" valign="top"><b>🎯 Exact</b><br><sub>The search provably keeps the best split; placement is an optimal MILP. Near-equal options are reported as ties, not wins.</sub></td>
+<td width="20%" valign="top"><b>🔀 Mixed hardware</b><br><sub>Prefill on one vendor, decode on another, or any number of machine pools: one deterministic solve picks the machines, the KV hand-offs and the cheapest mix at your prices.</sub></td>
+<td width="20%" valign="top"><b>🔍 Explains itself</b><br><sub>Where the time goes (memory, compute, sync, host), the gap to a proven lower bound, which pool or link binds, and the cost per million tokens.</sub></td>
+<td width="20%" valign="top"><b>📏 Honest</b><br><sub>Every number is labelled predicted or measured, with its error, including what didn't work.</sub></td>
+<td width="20%" valign="top"><b>🧪 Pre-silicon</b><br><sub>Sweep SRAM, bandwidth or card count on a chip that doesn't exist yet, and find the cheapest design meeting a latency target.</sub></td>
 </tr>
 </table>
 
@@ -192,12 +193,25 @@ tier.sram.capacity_bytes   ms/token   split          bottleneck
 
 Once the weights fit in SRAM, the bottleneck moves to compute and the best split changes: the cliff a hardware team needs to see before tape-out.
 
+**Mix** machine types: GPU prefill handing its KV to SN40L decode, compared with running each machine on its own. Or describe any number of pools and links in a graph file, and let the outer solve place prefill, decode and whole-request instances across them:
+
+```sh
+uv run lamport pd --model models/llama-3.1-8b --machine machines/h100x8-nvlink.yaml \
+  --decode-machine machines/sn40l-8.yaml --link-bytes-per-s 50GB/s \
+  --workload workloads/azure-code-2023.yaml --ttft-target-ms 300 --tpot-target-ms 20
+uv run lamport pd --deployment-graph graphs/h100-a100-sn40l.yaml --model models/llama-3.1-8b \
+  --workload workloads/azure-code-2023.yaml --ttft-target-ms 300 --tpot-target-ms 20
+```
+
+Each reports the layout, which pool or link binds, and (with `--target-rps` and prices) the cheapest number of machines of each type. `--deployment` writes it as one deployment record; two-machine records export to Dynamo or llm-d with `lamport export`.
+
 | Command | What it does |
 |---|---|
 | `plan` | Split, placement, prediction and engine flags |
 | `serve` · `bench ab` | Launch a plan; A/B it against the engine default |
 | `size` | Sweep or find the cheapest machine meeting TPOT/TTFT targets |
-| `pd` · `afd` | Prefill/decode and attention/FFN disaggregation: whether, and how many devices |
+| `pd` · `afd` | Prefill/decode and attention/FFN disaggregation: whether, how many devices, and across machine types (`--decode-machine`, `--deployment-graph`) |
+| `export` | A deployment record as NVIDIA Dynamo or llm-d manifests |
 | `calibrate` | Fit to your measurements or to published results |
 | `detect` · `report` | Machine file for this host; one-file report for reviews |
 
@@ -213,12 +227,12 @@ Full options: [CLI reference](https://zenedgex.in/lamport/docs/reference/cli/).
 
 ## How it works
 
-<img src=".github/assets/how-it-works.svg" alt="How Lamport works: describe the model, machine, workload and calibration; the Rust core models costs, searches splits, places memory and simulates load; use the plan to launch engines, size hardware and export; verify with bench ab and feed measurements back through calibrate fit" width="100%">
+<img src=".github/assets/how-it-works.svg" alt="How Lamport works: describe the model, the machines and fleet, the workload and calibration; the Rust core models costs, searches splits, places memory, solves the fleet across machine types and simulates load; use the plan to launch engines, size hardware and fleets, and export deployment records; verify with bench ab and feed measurements back through calibrate fit" width="100%">
 
 | Step | What happens |
 |---|---|
 | **1 · Describe** | A model is built from its Hugging Face config, with exact parameter counts. Hardware is a YAML machine file: memory tiers, links and compute peaks, each with a cited source and a confidence label. Workloads come from public traces (Azure, Mooncake). A calibration is optional: `--calibration public` uses one fitted to published results, or fit your own. |
-| **2 · Decide** | One analytic cost model prices a decode or prefill step on any split. The search enumerates TP/DP/PP/EP and prunes with proven lower bounds, so the best split is kept. A MILP places weights, experts and KV across tiers. A trace simulator predicts TTFT and TPOT under load. Options within the model's error band are reported as ties. |
+| **2 · Decide** | One analytic cost model prices a decode or prefill step on any split. The search enumerates TP/DP/PP/EP and prunes with proven lower bounds, so the best split is kept. A MILP places weights, experts and KV across tiers. A trace simulator predicts TTFT and TPOT under load. Across machine types, an outer MILP picks whole machines per pool, the instance size on each, where each prefill hands its KV and what each link carries, at the highest rate or the lowest cost ([heterogeneous graph](docs/design/heterogeneous-graph.md)). Options within the model's error band are reported as ties. |
 | **3 · Use** | Every plan explains where its time goes and how far it is from the bound. `lamport serve` launches it on vLLM or SGLang with allow-listed flags. `lamport size` finds the cheapest machine for a latency target, before silicon exists. |
 | **4 · Verify** | `lamport bench ab` runs the plan against the engine's default on the same devices, with 95% confidence intervals. Measurements feed `lamport calibrate fit`, which tightens the next plan. |
 

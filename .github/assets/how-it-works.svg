@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" role="img" aria-label="How Lamport works: describe the model, machine, workload and calibration; the Rust core models costs, searches splits, places memory and simulates load; the plan is used to launch engines, size hardware and export; bench ab verifies it on hardware and calibrate fit feeds measurements back into the calibration">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" role="img" aria-label="How Lamport works: describe the model, the machines and fleet, the workload and calibration; the Rust core models costs, searches splits, places memory, solves the fleet across machine types and simulates load; the plan is used to launch engines, size hardware and fleets, and export deployment records; bench ab verifies it on hardware and calibrate fit feeds measurements back into the calibration">
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0 0L10 5L0 10z" fill="#3F6B12"/>
@@ -32,8 +32,8 @@
       </g>
       <g transform="translate(40 156)">
         <rect width="200" height="74" rx="10" fill="#ffffff" stroke="#9cbf78"/>
-        <text x="16" y="30" font-weight="700" fill="#1c3009">Machine file</text>
-        <text x="16" y="54" font-size="12" fill="#5b6b4c">tiers · links · peaks, sourced</text>
+        <text x="16" y="30" font-weight="700" fill="#1c3009">Machines · fleet</text>
+        <text x="16" y="54" font-size="12" fill="#5b6b4c">tiers · peaks · pools · links</text>
       </g>
       <g transform="translate(40 246)">
         <rect width="200" height="74" rx="10" fill="#ffffff" stroke="#9cbf78"/>
@@ -48,7 +48,7 @@
     </g>
 
     <!-- 2 Decide: the core -->
-    <rect x="320" y="60" width="280" height="360" rx="14" fill="url(#core)"/>
+    <rect x="320" y="60" width="280" height="392" rx="14" fill="url(#core)"/>
     <text x="460" y="86" text-anchor="middle" font-size="12" fill="#a9c98a" font-family="JetBrains Mono, Consolas, Menlo, monospace">lamport-core (Rust)</text>
     <g font-size="15" fill="#ffffff">
       <g transform="translate(340 100)">
@@ -56,26 +56,32 @@
         <text x="14" y="25" font-weight="700">Cost model</text>
         <text x="14" y="45" font-size="12" fill="#d6e8c2">layerwise · dataflow · in-memory</text>
       </g>
-      <g transform="translate(340 180)">
+      <g transform="translate(340 170)">
         <rect width="240" height="58" rx="9" fill="#3F6B12" stroke="#6f9c3c"/>
         <text x="14" y="25" font-weight="700">Split search</text>
         <text x="14" y="45" font-size="12" fill="#d6e8c2">TP · DP · PP · EP, bound pruning</text>
       </g>
-      <g transform="translate(340 260)">
+      <g transform="translate(340 240)">
         <rect width="240" height="58" rx="9" fill="#3F6B12" stroke="#6f9c3c"/>
         <text x="14" y="25" font-weight="700">Placement MILP</text>
         <text x="14" y="45" font-size="12" fill="#d6e8c2">weights · experts · KV per tier</text>
       </g>
-      <g transform="translate(340 340)">
+      <g transform="translate(340 310)">
+        <rect width="240" height="58" rx="9" fill="#3F6B12" stroke="#6f9c3c"/>
+        <text x="14" y="25" font-weight="700">Fleet solve</text>
+        <text x="14" y="45" font-size="12" fill="#d6e8c2">machines per pool · KV hand-offs</text>
+      </g>
+      <g transform="translate(340 380)">
         <rect width="240" height="58" rx="9" fill="#3F6B12" stroke="#6f9c3c"/>
         <text x="14" y="25" font-weight="700">Serving simulator</text>
         <text x="14" y="45" font-size="12" fill="#d6e8c2">TTFT · TPOT under load</text>
       </g>
     </g>
     <g stroke="#a9c98a" stroke-width="1.6">
-      <line x1="460" y1="158" x2="460" y2="178"/>
-      <line x1="460" y1="238" x2="460" y2="258"/>
-      <line x1="460" y1="318" x2="460" y2="338"/>
+      <line x1="460" y1="158" x2="460" y2="170"/>
+      <line x1="460" y1="228" x2="460" y2="240"/>
+      <line x1="460" y1="298" x2="460" y2="310"/>
+      <line x1="460" y1="368" x2="460" y2="380"/>
     </g>
 
     <!-- 3 Use -->
@@ -93,12 +99,12 @@
       <g transform="translate(680 246)">
         <rect width="200" height="74" rx="10" fill="#ffffff" stroke="#9cbf78"/>
         <text x="16" y="30" font-weight="700" fill="#1c3009">Sizing</text>
-        <text x="16" y="54" font-size="12" fill="#5b6b4c">cheapest machine · silicon cost</text>
+        <text x="16" y="54" font-size="12" fill="#5b6b4c">cheapest machine or fleet</text>
       </g>
       <g transform="translate(680 336)">
         <rect width="200" height="74" rx="10" fill="#ffffff" stroke="#9cbf78"/>
-        <text x="16" y="30" font-weight="700" fill="#1c3009">Exports · reports</text>
-        <text x="16" y="54" font-size="12" fill="#5b6b4c">Shardy · DTensor · vendor-neutral</text>
+        <text x="16" y="30" font-weight="700" fill="#1c3009">Records · exports</text>
+        <text x="16" y="54" font-size="12" fill="#5b6b4c">Dynamo · llm-d · Shardy</text>
       </g>
     </g>
 
@@ -130,6 +136,6 @@
     <rect x="460" y="466" width="280" height="28" rx="14" fill="#fbfdf8"/>
     <text x="600" y="485" text-anchor="middle" font-size="13" fill="#7a5a00" font-family="JetBrains Mono, Consolas, Menlo, monospace">measurements → lamport calibrate fit</text>
 
-    <text x="600" y="532" text-anchor="middle" font-size="12" fill="#7d8a70">Exact split search and optimal placement under one cost model · Rust core checked against a NumPy reference to 1e-9</text>
+    <text x="600" y="532" text-anchor="middle" font-size="12" fill="#7d8a70">Exact split search, optimal placement and a deterministic fleet solve under one cost model · Rust core checked against a NumPy reference to 1e-9</text>
   </g>
 </svg>

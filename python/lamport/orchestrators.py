@@ -102,6 +102,9 @@ def _roles(rec: dict[str, Any]) -> tuple[list[_Role], list[str]]:
     if rec.get("kind") == "afd":
         raise ExportError("an afd record's attention and FFN roles aren't exported yet: Dynamo "
                           "and llm-d deploy prefill and decode workers only")  # fmt: skip
+    if rec.get("kind") == "graph":
+        raise ExportError("a graph record's roles span several pools; Dynamo and llm-d are "
+                          "exported for one prefill and one decode role yet")  # fmt: skip
     if rec.get("kind") not in ("disaggregated", "paired"):
         raise ExportError(f"a {rec.get('kind')} record has no prefill and decode pools; launch "
                           "it with lamport serve")  # fmt: skip

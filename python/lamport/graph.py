@@ -455,18 +455,38 @@ class GraphSizer:
         """The highest rate (or with a target, the lowest cost serving it) over the graph, as
         ``read`` describes it; None if no deployment serves it. ``exact`` lifts the limits on
         pools and pinned targets solved exactly (slower)."""
-        costs, currency = self.costs() if target_requests_per_s is not None else (None, None)
-        big = 1 << 30
-        limit = big if exact else None
-        g = self.graph(costs)
-        sol = solve(g, target_requests_per_s=target_requests_per_s, exact_pools=limit,
-                    exact_targets=limit)  # fmt: skip
-        if sol is None:
+        got = self._solve(target_requests_per_s, exact)
+        if got is None:
             return None
+        sol, _, currency = got
         out = self.read(sol)
         if currency is not None:
             out["currency"] = currency
         return out
+
+    def _solve(self, target: float | None, exact: bool) -> tuple[dict[str, Any],
+                                                                 dict[str, float] | None,
+                                                                 str | None] | None:  # fmt: skip
+        """The outer solve's raw solution, with the costs and currency it was priced at."""
+        costs, currency = self.costs() if target is not None else (None, None)
+        limit = 1 << 30 if exact else None
+        sol = solve(self.graph(costs), target_requests_per_s=target, exact_pools=limit,
+                    exact_targets=limit)  # fmt: skip
+        return None if sol is None else (sol, costs, currency)
+
+    def deployment(self, target_requests_per_s: float | None = None, *,
+                   exact: bool = False) -> dict[str, Any] | None:  # fmt: skip
+        """The ``deployment-v2`` record (kind ``graph``) of ``solve``'s answer: a pool per graph
+        pool in use (its machines in use, the file's count as ``available``), a role per
+        configuration chosen (two for prefill and decode inside one machine), each filling
+        whole machines in configuration order, and a KV link from each prefill role to the
+        decode role it hands off to. Links over one graph link share it as a ``fabric``.
+        Plan only: no launch settings. None if no deployment serves the target."""
+        got = self._solve(target_requests_per_s, exact)
+        if got is None:
+            return None
+        sol, costs, currency = got
+        return _Record(self, costs, currency).build(sol)
 
     def read(self, sol: dict[str, Any]) -> dict[str, Any]:
         """A solution in the graph file's terms: per pool, its machines in use and what runs on
@@ -636,3 +656,114 @@ def run(gs: GraphSizer, rates: list[float] | None = None, *, exact: bool = False
             rows.append({"requests_per_s": rate, "solution": sol})
         out["rows"] = rows
     return out
+
+
+class _Record:
+    """Builds ``GraphSizer.deployment``'s record from a raw solution."""
+
+    def __init__(self, gs: GraphSizer, costs: Mapping[str, float] | None,
+                 currency: str | None) -> None:  # fmt: skip
+        self.gs, self.costs, self.currency = gs, costs, currency
+        self.opts = gs.options()
+        self.roles: list[dict[str, Any]] = []
+        self.links: list[dict[str, Any]] = []
+        self.names: dict[int, str] = {}  # configuration -> its role (decode targets)
+        self.used = {p.id: 0 for p in gs.pools}
+
+    def _role(self, name: str, kind: str, pool: str, pl: disagg.Pool, *, instances: int,
+              machine: int, per_machine: int, first: int) -> None:  # fmt: skip
+        s = self.gs.sizers[pool]
+        if kind == "prefill":
+            ir = disagg._ir(s.prefill_plan(pl.devices))
+        else:
+            assert pl.batch is not None
+            ir = disagg._ir(s.decode_plan(pl.devices, pl.batch))
+        role: dict[str, Any] = {
+            "name": name, "kind": kind, "machine_path": str(s.machine_path), "pool": pool,
+            "machine": machine, "instances": instances, "devices_per_instance": pl.devices,
+            "per_machine": per_machine, "first_device": first,
+            "requests_per_s_per_instance": pl.rate, "plan": ir,
+        }  # fmt: skip
+        if pl.batch is not None:
+            role["batch"] = pl.batch
+        if kind in ("prefill", "colocated"):
+            role["prefill_tokens_per_s"] = s.prefill_tokens_per_s(pl.devices)
+        self.roles.append(role)
+
+    def _add(self, k: int, ch: dict[str, Any]) -> None:
+        o, gs = self.opts[k], self.gs
+        n = gs.sizers[o.pool].n
+        first = self.used[o.pool]
+        self.used[o.pool] += ch["machines"]
+        if o.kind == "disaggregated":
+            lay, s = o.detail, gs.sizers[o.pool]
+            n_p, n_d = lay.instances["prefill"], lay.instances["decode"]
+            pre, dec = lay.pools["prefill"], lay.pools["decode"]
+            a, b = f"prefill-{o.pool}-in-machine", f"decode-{o.pool}-in-machine"
+            k_m = ch["machines"]
+            self._role(a, "prefill", o.pool, pre, instances=n_p * k_m, machine=first,
+                       per_machine=n_p, first=0)  # fmt: skip
+            self._role(b, "decode", o.pool, dec, instances=n_d * k_m, machine=first,
+                       per_machine=n_d, first=n_p * pre.devices)  # fmt: skip
+            self.links.append({"id": f"kv-{a}", "from": a, "to": b, "carries": "kv",
+                               "bytes_per_s": s._link_bytes_per_s(), "latency_s": 0.0,
+                               "source": "machine_topology"})  # fmt: skip
+            return
+        pl = o.detail.pools["colocated"] if o.kind == "colocated" else o.detail
+        name = f"{o.kind}-{o.pool}-{o.devices}"
+        if o.to is not None:
+            t = self.opts[o.to]
+            name += f"-to-{t.pool}-{t.devices}"
+        self.names[k] = name
+        self._role(name, o.kind, o.pool, pl, instances=ch["instances"], machine=first,
+                   per_machine=n // o.devices, first=0)  # fmt: skip
+        if o.to is not None:
+            self._link(name, o, self.opts[o.to])
+
+    def _link(self, name: str, o: Option, t: Option) -> None:
+        assert o.to is not None
+        hs = self.gs.pairs[(o.pool, t.pool)]
+        x = next(x for x in self.gs.links if set(x.between) == {o.pool, t.pool})
+        link: dict[str, Any] = {
+            "id": f"kv-{name}", "from": name, "to": self.names[o.to], "carries": "kv",
+            "bytes_per_s": x.device_bytes_per_s, "latency_s": x.latency_s, "source": "given",
+            "capacity_bytes_per_s": x.bytes_per_s, "fabric": f"{o.pool}->{t.pool}",
+            "overhead_s": x.handoff.overhead_s, "relayout": x.handoff.relayout,
+            "layerwise": x.handoff.layerwise,
+        }  # fmt: skip
+        if hs.kv_conversion is not None:
+            link["kv_conversion"] = {"from": hs.kv_conversion["from"],
+                                     "to": hs.kv_conversion["to"]}  # fmt: skip
+        self.links.append(link)
+
+    def build(self, sol: dict[str, Any]) -> dict[str, Any]:
+        gs = self.gs
+        for ch in sol["chosen"]:  # configuration order: decode targets before prefill
+            self._add(ch["config"], ch)
+        pools = []
+        for p in gs.pools:
+            if self.used[p.id] == 0:
+                continue
+            pool: dict[str, Any] = {"id": p.id, "machine_path": str(p.machine),
+                                    "machine_sha256": disagg._machine_sha(gs.sizers[p.id]),
+                                    "count": self.used[p.id], "available": p.count}  # fmt: skip
+            if self.costs is not None:
+                pool.update(prices=str(p.prices), machine_cost=self.costs[p.id],
+                            currency=self.currency)  # fmt: skip
+            pools.append(pool)
+        counts = {disagg._machine_sha(gs.sizers[p["id"]]): gs.sizers[p["id"]].n for p in pools}
+        full = {f"{x['from']}->{x['to']}" for x in gs.read(sol)["links"] if x["full"]}
+        binding = next((x["id"] for x in self.links if x.get("fabric") in full), None)
+        first = gs.sizers[gs.pools[0].id]
+        rec = disagg._record("graph", first, self.roles, links=self.links,
+                             rate=sol["requests_per_s"], device_counts=counts, pools=pools,
+                             binding_link=binding)  # fmt: skip
+        if self.costs is None:
+            return rec
+        total = sum(p["count"] * p["machine_cost"] for p in pools)
+        rec["cost"] = {"currency": self.currency, "total": total}
+        if sol["requests_per_s"] > 0:
+            rec["cost"]["per_request_per_s"] = total / sol["requests_per_s"]
+        out: dict[str, Any] = json.loads(_core.validate_deployment(json.dumps(rec),
+                                                                   json.dumps(counts)))  # fmt: skip
+        return out

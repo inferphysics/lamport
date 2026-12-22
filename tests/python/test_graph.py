@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 import yaml
-from lamport import disagg, graph, sizing
+from lamport import _core, disagg, graph, sizing
 from lamport.cli import main
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -354,3 +354,103 @@ def test_parallel_sizing_gives_the_same_options(tmp_path: Path) -> None:
         got.append(([(o.kind, o.devices, o.rate, o.to) for o in gs.options()], gs.solve()))
     assert got[0] == got[1]
     assert any(k == "prefill" for k, *_ in got[0][0])
+
+
+# --- Deployment records from a graph (#308) ------------------------------------------------
+
+
+@pytest.mark.parametrize("case", ["h100-sn40l", "kv-fp8-to-bf16", "relayout-handoff"])
+def test_two_pool_record_matches_the_pairing(case: str, tmp_path: Path) -> None:
+    hs = CASES[case]()
+    gs = _sizer(_pair_file(tmp_path, hs), hs, pre=hs.prefill_alone, dec=hs.decode)
+    rec = gs.deployment()
+    best = hs.best_pair()
+    assert rec is not None and best is not None
+    assert rec["schema"] == "deployment-v2" and rec["kind"] == "graph"
+    assert rec["prediction"]["requests_per_s"] == pytest.approx(best.requests_per_s, rel=1e-9)
+    kinds = {r["name"]: r["kind"] for r in rec["roles"]}
+    assert sorted(kinds.values()) == ["decode", "prefill"]
+    [link] = rec["links"]
+    assert kinds[link["from"]] == "prefill" and kinds[link["to"]] == "decode"
+    # The same link figures as pd --decode-machine --deployment writes.
+    paired = disagg.paired_deployment(hs, best, (), ())["links"][0]
+    for key in ("carries", "bytes_per_s", "latency_s", "capacity_bytes_per_s", "relayout",
+                "layerwise", "overhead_s", "kv_conversion"):  # fmt: skip
+        assert link.get(key) == paired.get(key), key
+    assert link["fabric"] == "pre->dec"
+    assert {p["id"]: (p["count"], p["available"]) for p in rec["pools"]} == {
+        "pre": (1, 1), "dec": (1, 1)}  # fmt: skip
+
+
+def _three_pools(tmp_path: Path) -> tuple[graph.GraphSizer, dict[str, Any]]:
+    hs = _default()
+    pools = [
+        {"id": "h1", "machine": str(H100X8), "count": 1, "serves": ["prefill"]},
+        {"id": "h2", "machine": str(H100X8), "count": 1, "serves": ["prefill"]},
+        {"id": "sn", "machine": str(SN40L8), "count": 2, "serves": ["decode", "colocated"]},
+    ]
+    link = {"bytes_per_s": hs.link_capacity_for(), "device_bytes_per_s": hs.link[1]}
+    links = [{"between": ["h1", "sn"], **link}, {"between": ["h2", "sn"], **link}]
+    gs = _sizer(_graph_file(tmp_path, pools, links), hs, h1=hs.prefill_alone,
+                h2=hs.prefill_alone, sn=hs.decode)  # fmt: skip
+    rec = gs.deployment()
+    assert rec is not None
+    return gs, rec
+
+
+def test_three_pool_record_validates_and_refuses_bad_edits(tmp_path: Path) -> None:
+    gs, rec = _three_pools(tmp_path)
+    sol = gs.solve()
+    assert sol is not None
+    assert rec["prediction"]["requests_per_s"] == pytest.approx(sol["requests_per_s"])
+    used = {p["id"] for p in sol["pools"] if p["machines_used"]}
+    assert {p["id"] for p in rec["pools"]} == used
+    assert all(p["count"] <= p["available"] for p in rec["pools"])
+    prefill = [r for r in rec["roles"] if r["kind"] == "prefill"]
+    assert prefill and all(any(x["from"] == r["name"] for x in rec["links"]) for r in prefill)
+    counts = {disagg._machine_sha(gs.sizers["sn"]): 8, disagg._machine_sha(gs.sizers["h1"]): 8}
+
+    def refused(edit: dict[str, Any], match: str) -> None:
+        with pytest.raises(ValueError, match=match):
+            _core.validate_deployment(json.dumps(edit), json.dumps(counts))
+
+    lone = copy.deepcopy(rec)
+    lone["links"] = [x for x in lone["links"] if x["from"] != prefill[0]["name"]]
+    refused(lone, "needs a KV link")
+    split = copy.deepcopy(rec)
+    split["links"].append({**split["links"][0], "id": "kv-extra",
+                           "capacity_bytes_per_s": 1.0})  # fmt: skip
+    refused(split, "different capacities")
+    odd = copy.deepcopy(rec)
+    odd["roles"][0]["kind"] = "attention"
+    refused(odd, "Graph needs roles")
+
+
+def test_cli_writes_a_graph_record(tmp_path: Path, capsys: pytest.CaptureFixture[str],
+                                   monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    hs = _default()
+    shared = {str(H100X8): hs.prefill_alone, str(SN40L8): hs.decode}
+    monkeypatch.setattr(disagg, "Sizer", lambda model, path, *a, **kw: shared[str(path)])
+    pa, pb = _prices(tmp_path, "a", 300), _prices(tmp_path, "b", 250)
+    pools = [
+        {"id": "h100", "machine": str(H100X8), "count": 4, "prices": pa, "serves": ["prefill"]},
+        {"id": "sn40l", "machine": str(SN40L8), "count": 4, "prices": pb, "serves": ["decode"]},
+    ]
+    path = _graph_file(tmp_path, pools, [{"between": ["h100", "sn40l"], "bytes_per_s": "400GB/s",
+                                          "device_bytes_per_s": "50GB/s"}])  # fmt: skip
+    out = tmp_path / "rec.json"
+    base = ["pd", "--deployment-graph", str(path), "--model", str(LLAMA8), "--workload",
+            str(CODE), "--ttft-target-ms", "300", "--tpot-target-ms", "20"]  # fmt: skip
+    assert main([*base, "--target-rps", "5", "--deployment", str(out)]) == 0
+    assert "kind graph" in capsys.readouterr().out
+    rec = json.loads(out.read_text(encoding="utf-8"))
+    assert rec["kind"] == "graph" and rec["cost"]["currency"] == "relative"
+    assert rec["cost"]["total"] == pytest.approx(
+        sum(p["count"] * p["machine_cost"] for p in rec["pools"])
+    )
+    assert main([*base, "--target-rps", "5,10", "--deployment", str(out)]) == 2
+    assert "one --target-rps rate" in capsys.readouterr().err
+    # Exporters say why they don't take it yet.
+    assert main(["export", str(out), "--to", "dynamo", "--model", str(LLAMA8),
+                 "-o", str(tmp_path / "dyn")]) == 2  # fmt: skip
+    assert "graph record" in capsys.readouterr().err

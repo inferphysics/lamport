@@ -20,11 +20,11 @@ lamport pd --model models/llama-3.1-70b --machine machines/h100x8-nvlink.yaml \
 
 | Field | Meaning |
 |---|---|
-| `kind` | `colocated` (one role), `disaggregated` (prefill and decode on one machine), `paired` (on two machines) or `afd` (attention and FFN, on one machine or two) |
+| `kind` | `colocated` (one role), `disaggregated` (prefill and decode on one machine), `paired` (on two machines), `afd` (attention and FFN, on one machine or two) or `graph` (any colocated, prefill and decode roles on any pools, from `pd --deployment-graph`; decision 0018) |
 | `pools[]` | Machines of one machine file: `id`, `machine_path`, `machine_sha256`, `count` (how many machines), and optionally `prices` (the price file), `machine_cost` and `currency` (one machine's cost from it), and `available` (how many can be had; `count` may not exceed it) |
 | `cost` | When every pool is priced: `currency`, `total` (sum of `count × machine_cost`) and `per_request_per_s`. A price file says what its prices mean (purchase, rental or a relative figure); Lamport only adds them up, so the record has no cost per hour or per token |
 | `roles[]` | One set of identical instances each: `name` (the role's id, unique; links and the prediction refer to it), `kind` (`colocated`, `prefill`, `decode`, `attention` or `ffn`; records without it read it from `name`; #284), `machine_path`, `pool` (the pool's id), `machine` (the first machine of the pool it uses, from 0), `per_machine` (instances on each machine; by default as many as fit), `instances`, `devices_per_instance`, `first_device` (on each of its machines), `requests_per_s_per_instance`, `batch` (decode and colocated), `plan` (the `plan-v1` IR every instance runs), `launch` (per engine, the `engine-launch-v1` settings that run it; absent for a plan-only role) and `prefill_tokens_per_s` (prefill roles: one chunk over its predicted time) |
-| `links[]` | `id`, `from` and `to` roles, what they carry (`kv`), `bytes_per_s` per device (a hand-off moves over `min(p, d)` devices at this rate), `capacity_bytes_per_s` (the whole link, shared by every hand-off; #283), `latency_s`, `source`: `given` (between machines, from `--link-bytes-per-s`) or `machine_topology` (the slowest level spanning one machine), `kv_conversion` (`from`, `to`) when the roles keep KV in different formats, and the hand-off: `overhead_s` (connector cost per request), `relayout` and `layerwise` |
+| `links[]` | `id`, `from` and `to` roles, what they carry (`kv`), `bytes_per_s` per device (a hand-off moves over `min(p, d)` devices at this rate), `capacity_bytes_per_s` (the whole link, shared by every hand-off; #283), `latency_s`, `source`: `given` (between machines, from `--link-bytes-per-s`) or `machine_topology` (the slowest level spanning one machine), `kv_conversion` (`from`, `to`) when the roles keep KV in different formats, and the hand-off: `overhead_s` (connector cost per request), `relayout` and `layerwise`; `fabric` when several role-to-role links run over one physical link, whose `capacity_bytes_per_s` their traffic shares |
 | `targets` | Mean TTFT and TPOT targets the deployment was sized for (every kind but `afd`) |
 | `prediction` | `requests_per_s` within the targets, the `binding_role` whose capacity sets it, and `binding_link` when a link's capacity sets it instead. An `afd` record sizes one batch instead: its `concurrency`, `context_tokens` and `tpot_s`, with no request rate |
 | `workload`, `workload_sha256`, `lamport_version` | Provenance |
@@ -39,7 +39,7 @@ A role's machine name and SHA-256, calibration, formats, split and placement are
 
 Before it is written, the record is validated in Rust (`Deployment::validate`, `Deployment::check_devices`). The writer refuses:
 - no roles, or two roles with one name;
-- a role without a kind, or roles whose kinds don't fit the deployment's (`colocated` alone; `prefill` and `decode`; `attention` and `ffn`);
+- a role without a kind, or roles whose kinds don't fit the deployment's (`colocated` alone; `prefill` and `decode`; `attention` and `ffn`; for `graph`, any of `colocated`, `prefill` and `decode`);
 - a record other than `afd` without its workload, targets, request rate, or each role's rate; an `afd` record without its concurrency, context and step time;
 - a paired deployment on one machine, or a disaggregated one on two;
 - roles that plan different models (config SHA-256);
@@ -50,7 +50,8 @@ Before it is written, the record is validated in Rust (`Deployment::validate`, `
 - instances that don't fit a machine, a role that needs more machines than its pool has, or roles that overlap on any machine of a pool;
 - a link to a missing role, or one with a non-positive bandwidth or capacity, or a negative latency;
 - links without distinct ids (records without ids get `{from}-{to}`), or a binding link that isn't one of them;
-- prefill and decode roles without a KV link between them; attention and FFN roles without an activations link each way;
+- prefill and decode roles without a KV link between them, or a prefill role with no KV link to a decode role; attention and FFN roles without an activations link each way;
+- links over one `fabric` that don't all give the same capacity;
 - a KV conversion that doesn't match the two roles' KV formats, or roles whose KV formats differ with no conversion on the link;
 - a binding role that isn't one of the roles;
 - a launch keyed by another engine, for another role, starting at another device, or whose replicas don't cover exactly the role's devices.

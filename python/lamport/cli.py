@@ -1617,7 +1617,7 @@ def _pd_speculative(args: argparse.Namespace) -> int | None:
 
 # Flags a graph file replaces (machines, calibration, prices, links per pool) or that need one
 # model's layout (launches, records, the simulator), refused with --deployment-graph.
-_GRAPH_REFUSED = ("machine", "decode_machine", "mix", "tail", "simulate", "engine", "deployment",
+_GRAPH_REFUSED = ("machine", "decode_machine", "mix", "tail", "simulate", "engine",
                   "calibration", "decode_calibration", "prices", "decode_prices", "available",
                   "decode_available", "link_bytes_per_s", "link_capacity_bytes_per_s",
                   "link_overhead_us", "kv_relayout", "kv_layerwise", "decode_engine",
@@ -1628,7 +1628,7 @@ def _graph_refusal(args: argparse.Namespace) -> str | None:
     """Why ``pd --deployment-graph`` can't run with these flags, or None."""
     for flag in _GRAPH_REFUSED:
         if getattr(args, flag):
-            later = flag in ("mix", "tail", "simulate", "engine", "deployment")
+            later = flag in ("mix", "tail", "simulate", "engine")
             what = "not for graphs yet" if later else "the graph file sets it per pool or link"
             return f"--{flag.replace('_', '-')} with --deployment-graph: {what}"
     return None
@@ -1641,6 +1641,8 @@ def _pd_graph(args: argparse.Namespace, formats: dict[str, Any]) -> int:
         return 2
     try:
         rates = [float(x) for x in args.target_rps.split(",")] if args.target_rps else None
+        if args.deployment and rates is not None and len(rates) != 1:
+            raise ValueError("--deployment records one layout: give one --target-rps rate")
         gs = graph.GraphSizer(
             args.deployment_graph, args.model, args.workload, formats=formats,
             ttft_target_s=args.ttft_target_ms / 1e3 if args.ttft_target_ms else None,
@@ -1655,6 +1657,8 @@ def _pd_graph(args: argparse.Namespace, formats: dict[str, Any]) -> int:
         for w in vendor.leak_warnings(files, [args.output]):
             print(f"lamport: warning: {w}", file=sys.stderr)
         result = graph.run(gs, rates, exact=args.exact)
+        record = (gs.deployment(rates[0] if rates else None, exact=args.exact)
+                  if args.deployment else None)  # fmt: skip
     except (ValueError, OSError, yaml.YAMLError) as e:
         print(f"lamport pd: {e}", file=sys.stderr)
         return 2
@@ -1662,6 +1666,14 @@ def _pd_graph(args: argparse.Namespace, formats: dict[str, Any]) -> int:
     if args.output:
         _write_json(args.output, result)
         print(f"wrote {args.output}")
+    if args.deployment:
+        if record is None:
+            print("lamport pd: no deployment record written: no deployment meets the targets",
+                  file=sys.stderr)  # fmt: skip
+            return 0
+        _write_json(args.deployment, record)
+        print(f"wrote {args.deployment} (deployment-v2, kind graph: {len(record['roles'])} "
+              f"roles on {len(record['pools'])} pools; plan only)")  # fmt: skip
     return 0
 
 
@@ -1873,7 +1885,8 @@ def _add_pd_parser(sub: Any) -> None:
         "--deployment",
         metavar="FILE",
         help="write the recommended layout as a deployment-v2 record (each role's machine, "
-        "plan and instances, and the link between them)",
+        "plan and instances, and the link between them); with --deployment-graph, the "
+        "highest-rate deployment, or the cheapest at one --target-rps rate",
     )
     p.add_argument(
         "--target-rps",

@@ -37,6 +37,7 @@ model's tie band (10%).
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import math
 from collections.abc import Callable, Sequence
@@ -1568,6 +1569,85 @@ def _cheapest(options: dict[str, MixOption | None]) -> str | None:
     return min(priced, key=lambda k: priced[k]) if priced else None
 
 
+# The outer solve's mix replaces the one-pair options only when it is cheaper beyond rounding.
+MIX_GAIN = 1e-9
+
+
+def mix_graph(
+    hs: HeteroSizer,
+    *,
+    prefill_cost: float,
+    decode_cost: float,
+    currency: str = "relative",
+    available: dict[str, int] | None = None,
+) -> Any:
+    """``hs``'s two machines as a ``graph.GraphSizer`` priced per machine, for ``mixed``: the
+    outer solve may mix instance sizes on each machine and run whole requests on some
+    machines while others pair. Without ``available``, ``mixed_option`` bounds the counts."""
+    from lamport import graph  # noqa: PLC0415 - graph builds on this module
+
+    avail = available or {}
+    gs = graph.GraphSizer.from_hetero(
+        hs, counts={k: avail.get(k, 1) for k in ("prefill", "decode")},
+        limited={k: k in avail for k in ("prefill", "decode")})  # fmt: skip
+    gs.fixed_costs = ({"prefill": prefill_cost, "decode": decode_cost}, currency)
+    return gs
+
+
+def mixed_deployment(
+    hs: HeteroSizer,
+    row: dict[str, Any],
+    prices: dict[str, Priced],
+    available: dict[str, int] | None = None,
+) -> dict[str, Any] | None:
+    """The ``graph`` record of a ``size_mix`` row whose cheapest option is ``mixed``."""
+    rate = row["requests_per_s"]
+    gs = mix_graph(hs, prefill_cost=prices["prefill"].machine_cost,
+                   decode_cost=prices["decode"].machine_cost,
+                   currency=prices["prefill"].currency, available=available)  # fmt: skip
+    gs.pools = [dataclasses.replace(p, prices=Path(prices[p.id].path)) for p in gs.pools]
+    others = [row[k]["cost"] for k in ("paired", "prefill_machine_only", "decode_machine_only")
+              if row.get(k)]  # fmt: skip
+    if mixed_option(gs, rate, bound_cost=min(others, default=None), available=available) is None:
+        return None
+    out: dict[str, Any] | None = gs.deployment(rate)
+    return out
+
+
+def mixed_option(
+    gs: Any, rate: float, *, bound_cost: float | None, available: dict[str, int] | None = None
+) -> dict[str, Any] | None:
+    """The outer solve's cheapest deployment of ``mix_graph``'s machines at ``rate``, or None.
+    Without an ``available`` count, a pool's machines are bounded by what a deployment no
+    dearer than ``bound_cost`` (the cheapest other option) could buy, else by what its slowest
+    configuration and the link's lanes would need."""
+    avail = available or {}
+    costs = gs.fixed_costs[0]
+    opts = gs.options()
+    need = rate * gs.pairs[("prefill", "decode")].kv_bytes_per_request()
+    pools = []
+    for p in gs.pools:
+        if p.id in avail:
+            pools.append(dataclasses.replace(p, count=avail[p.id]))
+            continue
+        n = gs.sizers[p.id].n
+        per = [n // o.devices * o.rate for o in opts if o.pool == p.id and o.devices <= n]
+        k = math.ceil(rate / min(per)) if per else 1
+        k += math.ceil(need / (gs.links[0].device_bytes_per_s * n))
+        if bound_cost is not None and costs[p.id] > 0:
+            k = min(k, math.floor(bound_cost / costs[p.id] * (1 + 1e-12)))
+        pools.append(dataclasses.replace(p, count=max(k, 1)))
+    gs.pools = pools
+    sol = gs.solve(rate)
+    if sol is None:
+        return None
+    machines = {p["id"]: p["machines_used"] for p in sol["pools"]}
+    return {"kind": "mixed", "cost": sol["cost"], "machines": machines,
+            "requests_per_s": rate, "runs": sol["runs"], "links": sol["links"],
+            "pools_limited_to": sol["pools_limited_to"],
+            "targets_limited_to": sol["targets_limited_to"]}  # fmt: skip
+
+
 def size_mix(
     hs: HeteroSizer,
     rates: Sequence[float],
@@ -1581,14 +1661,21 @@ def size_mix(
     link), and the cheapest way with only one machine type, each copy running that machine's
     best layout. Costs are per machine copy (``sizing.machine_cost``)."""
     inputs = _mix_inputs(hs)
+    gs = mix_graph(hs, prefill_cost=prefill_cost, decode_cost=decode_cost, available=available)
     rows = []
     for rate in rates:
         options = _mix_options(hs, inputs, rate, prefill_cost=prefill_cost,
                                decode_cost=decode_cost, available=available)  # fmt: skip
+        best = _cheapest(options)
+        bound = None if best is None else options[best].cost  # type: ignore[union-attr]
+        mixed = mixed_option(gs, rate, bound_cost=bound, available=available)
+        if mixed is not None and (bound is None or mixed["cost"] < bound * (1 - MIX_GAIN)):
+            best = "mixed"
         rows.append({
             "requests_per_s": rate,
             **{k: None if v is None else asdict(v) for k, v in options.items()},
-            "cheapest": _cheapest(options),
+            "mixed": mixed,
+            "cheapest": best,
         })  # fmt: skip
     return rows
 
@@ -1627,4 +1714,12 @@ def mix_report(mix: dict[str, Any]) -> str:
                              for k, n in o["instances"].items())  # fmt: skip
             out.append(f"  {kind.replace('_', ' ')}: {o['cost']:,.0f} {cur}; {copies}; {inst}; "
                        f"sustains {o['requests_per_s']:.1f} req/s")  # fmt: skip
+        m = row.get("mixed")
+        if m is not None and row["cheapest"] == "mixed":
+            copies = ", ".join(f"{n} {k} machine{'s' if n != 1 else ''}"
+                               for k, n in m["machines"].items() if n)  # fmt: skip
+            runs = "; ".join(f"{r['instances']} x {r['devices_per_instance']}-device "
+                             f"{r['kind']} on the {r['pool']} machine"
+                             for r in m["runs"])  # fmt: skip
+            out.append(f"  mixed (outer solve): {m['cost']:,.0f} {cur}; {copies}; {runs}")
     return "\n".join(out)

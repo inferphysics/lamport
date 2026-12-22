@@ -103,6 +103,11 @@ pub struct Link {
     pub to_pool: usize,
     /// Bytes per second it carries.
     pub capacity_bytes_per_s: f64,
+    /// Bytes per second each device on either end adds, when the link is the machines' own
+    /// links (a NIC per device) rather than a fixed fabric: its traffic also fits this rate
+    /// times the devices of the machines in use at each end.
+    #[serde(default)]
+    pub lane_bytes_per_s: Option<f64>,
 }
 
 /// What the outer solve optimises first.
@@ -323,6 +328,11 @@ impl Graph {
             }
             if !(l.capacity_bytes_per_s.is_finite() && l.capacity_bytes_per_s >= 0.0) {
                 return bad(format!("link {i}'s capacity must be finite and >= 0"));
+            }
+            if l.lane_bytes_per_s
+                .is_some_and(|x| !(x.is_finite() && x > 0.0))
+            {
+                return bad(format!("link {i}'s rate per device must be finite and > 0"));
             }
         }
         Ok(())
@@ -550,7 +560,7 @@ impl Graph {
             }
             m.add_row(0.0..=0.0, split);
         }
-        let (flow, pinned) = self.add_traffic(&mut m, &served, &own);
+        let (flow, pinned) = self.add_traffic(&mut m, &kept, &served, &own);
         (
             m,
             Columns {
@@ -588,6 +598,7 @@ impl Graph {
     fn add_traffic(
         &self,
         m: &mut Milp,
+        kept: &[Kept],
         served: &[((usize, usize), usize)],
         own: &[(usize, usize)],
     ) -> (Vec<FlowCol>, Vec<FlowCol>) {
@@ -663,6 +674,9 @@ impl Graph {
             if row.is_empty() {
                 continue;
             }
+            if let Some(lane) = self.links[l].lane_bytes_per_s {
+                self.add_lanes(m, kept, l, lane, &row);
+            }
             if cap > 0.0 {
                 m.add_row(
                     ..=1.0,
@@ -675,6 +689,48 @@ impl Graph {
             }
         }
         (flow, pinned)
+    }
+
+    /// A link of the machines' own lanes: its traffic (`row`) fits `lane` bytes/s per device
+    /// of the machines whose traffic can use it, a row per end in units of one machine's
+    /// lanes. Sending: configurations on the link's first pool whose unit sends on an edge,
+    /// pinned to the other pool or not pinned. Receiving: those on its second pool whose unit
+    /// receives, that a configuration on the first pool pins to or that aren't pinned to.
+    /// Instances running colocated units send nothing.
+    fn add_lanes(&self, m: &mut Milp, kept: &[Kept], l: usize, lane: f64, row: &[(usize, f64)]) {
+        let (a, b) = (self.links[l].from_pool, self.links[l].to_pool);
+        let targeted = self.targeted();
+        let sends = |c: &Config| {
+            c.pool == a
+                && c.colocated.is_empty()
+                && self.edges.iter().any(|e| e.from == c.unit)
+                && (c.to.is_empty() || c.to.iter().any(|t| self.configs[t.config].pool == b))
+        };
+        let receives = |k: usize| {
+            let c = &self.configs[k];
+            c.pool == b
+                && c.colocated.is_empty()
+                && self.edges.iter().any(|e| e.to == c.unit)
+                && (!targeted.contains(&k)
+                    || (self.configs.iter())
+                        .any(|s| s.pool == a && s.to.iter().any(|t| t.config == k)))
+        };
+        for (p, uses) in [
+            (
+                a,
+                &(|k: usize| sends(&self.configs[k])) as &dyn Fn(usize) -> bool,
+            ),
+            (b, &receives),
+        ] {
+            let per = lane * f64::from(self.pools[p].devices_per_machine);
+            let mut r: Vec<(usize, f64)> = row.iter().map(|&(f, x)| (f, x / per)).collect();
+            r.extend(
+                (kept.iter())
+                    .filter(|k| uses(k.config))
+                    .map(|k| (k.col, -Self::machines_per_unit(k))),
+            );
+            m.add_row(..=0.0, r);
+        }
     }
 
     /// Machines per unit of a kept configuration's column.
@@ -1087,6 +1143,7 @@ mod tests {
                 from_pool: a,
                 to_pool: b,
                 capacity_bytes_per_s: 1e9 * (1.0 + 99.0 * g.next()),
+                lane_bytes_per_s: None,
             });
         }
         Graph {
@@ -1143,6 +1200,7 @@ mod tests {
                         from_pool: a,
                         to_pool: b,
                         capacity_bytes_per_s: 1e9 * (1.0 + 99.0 * g.next()),
+                        lane_bytes_per_s: None,
                     });
                 }
             }
@@ -1272,6 +1330,7 @@ mod tests {
                 from_pool: 0,
                 to_pool: 1,
                 capacity_bytes_per_s: 1e9,
+                lane_bytes_per_s: None,
             }],
         };
         let mut free = g.clone();
@@ -1343,6 +1402,7 @@ mod tests {
             from_pool: 1,
             to_pool,
             capacity_bytes_per_s: 1e9,
+            lane_bytes_per_s: None,
         };
         let g = Graph {
             pools: vec![pool(1, 50.0), pool(1, 100.0), pool(1, 100.0)],
@@ -1432,6 +1492,68 @@ mod tests {
     }
 
     #[test]
+    fn lanes_grow_with_the_machines_in_use() {
+        // Prefill on pool 0 and decode on pool 1, 10/s per 8-device machine each, 1 B per
+        // request over the machines' own lanes at 0.5 B/s per device: 4/s per machine in use
+        // at each end.
+        let pool = |cost| Pool {
+            machines: 4,
+            devices_per_machine: 8,
+            machine_cost: Some(cost),
+        };
+        let cfg = |unit, pool| Config {
+            unit,
+            pool,
+            devices: 8,
+            rate: 10.0,
+            to: vec![],
+            colocated: vec![],
+        };
+        let g = Graph {
+            pools: vec![pool(100.0), pool(60.0)],
+            units: 2,
+            configs: vec![cfg(0, 0), cfg(1, 1)],
+            edges: vec![Edge {
+                from: 0,
+                to: 1,
+                bytes_per_request: 1.0,
+            }],
+            links: vec![Link {
+                from_pool: 0,
+                to_pool: 1,
+                capacity_bytes_per_s: 1e9,
+                lane_bytes_per_s: Some(0.5),
+            }],
+        };
+        for path in [(false, 0), (true, 0), (false, 7), (true, 3)] {
+            // Four machines a side: the lanes carry 16/s of the pools' 40.
+            let s = on_path(&g, Goal::MaxRate, path).unwrap();
+            assert!((s.requests_per_s - 16.0).abs() < 1e-9, "{s:?}");
+            // 12/s needs two machines a side for the pools but three for the lanes.
+            let c = on_path(&g, Goal::MinCost(12.0), path).unwrap();
+            assert!((c.cost - 3.0 * 160.0).abs() < 1e-9, "{c:?}");
+        }
+        // A pool-0 machine serving whole requests (0.1/s) sends no KV, so it adds no lanes:
+        // three prefill machines and it would give 12.1/s, not 16.1.
+        let mut whole = g.clone();
+        whole.configs.push(Config {
+            rate: 0.1,
+            colocated: vec![1],
+            ..cfg(0, 0)
+        });
+        let s = whole.solve(Goal::MaxRate).unwrap().unwrap();
+        assert!((s.requests_per_s - 16.0).abs() < 1e-9, "{s:?}");
+        // Without lanes, two a side serve it.
+        let mut fixed = g.clone();
+        fixed.links[0].lane_bytes_per_s = None;
+        let c = fixed.solve(Goal::MinCost(12.0)).unwrap().unwrap();
+        assert!((c.cost - 2.0 * 160.0).abs() < 1e-9, "{c:?}");
+        let mut bad = g;
+        bad.links[0].lane_bytes_per_s = Some(0.0);
+        assert!(bad.solve(Goal::MaxRate).is_err());
+    }
+
+    #[test]
     fn two_pools_prefill_decode() {
         // Prefill is fast on pool 0, decode on pool 1; one link between them.
         let g = Graph {
@@ -1491,6 +1613,7 @@ mod tests {
                 from_pool: 0,
                 to_pool: 1,
                 capacity_bytes_per_s: 1e9,
+                lane_bytes_per_s: None,
             }],
         };
         let s = g.solve(Goal::MaxRate).unwrap().unwrap();

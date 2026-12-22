@@ -454,3 +454,54 @@ def test_cli_writes_a_graph_record(tmp_path: Path, capsys: pytest.CaptureFixture
     assert main(["export", str(out), "--to", "dynamo", "--model", str(LLAMA8),
                  "-o", str(tmp_path / "dyn")]) == 2  # fmt: skip
     assert "graph record" in capsys.readouterr().err
+
+
+# --- size_mix through the outer solve (#309) -------------------------------------------------
+
+
+def test_mixed_option_never_dearer_and_wins_by_splitting_the_fleet() -> None:
+    # 2,400 per H100 machine, 2,000 per SN40L machine. At 400 req/s the cheapest one-pair
+    # option is three H100 machines colocated (7,200); two H100 machines colocated and one
+    # SN40L machine on its own serve it for 6,800, which only the outer solve considers.
+    hs = _default()
+    rows = disagg.size_mix(hs, [5.0, 150.0, 400.0], prefill_cost=2400.0, decode_cost=2000.0)
+    for row in rows:
+        others = [row[k]["cost"] for k in ("paired", "prefill_machine_only",
+                                            "decode_machine_only") if row[k]]  # fmt: skip
+        m = row["mixed"]
+        assert m is not None and m["cost"] <= min(others) * (1 + 1e-9)
+        assert (row["cheapest"] == "mixed") == (m["cost"] < min(others) * (1 - 1e-9))
+    last = rows[-1]
+    assert last["cheapest"] == "mixed" and last["mixed"]["cost"] == pytest.approx(6800.0)
+    assert last["mixed"]["machines"] == {"prefill": 2, "decode": 1}
+    # Its record is a graph record at that cost.
+    prices = {"prefill": disagg.Priced("a.yaml", 2400.0, "relative"),
+              "decode": disagg.Priced("b.yaml", 2000.0, "relative")}  # fmt: skip
+    rec = disagg.mixed_deployment(hs, last, prices)
+    assert rec is not None and rec["kind"] == "graph"
+    assert rec["cost"]["total"] == pytest.approx(6800.0)
+    assert "available" not in rec["pools"][0]  # no availability given
+    assert "mixed (outer solve): 6,800 relative" in disagg.mix_report(
+        {"currency": "relative", "machine_cost": {"prefill": 2400.0, "decode": 2000.0},
+         "rows": [last]})  # fmt: skip
+
+
+def test_lane_links_grow_with_the_machines_in_use(tmp_path: Path) -> None:
+    hs = _default()
+    pools = [
+        {"id": "pre", "machine": str(H100X8), "count": 3, "serves": ["prefill"]},
+        {"id": "dec", "machine": str(SN40L8), "count": 2, "serves": ["decode"]},
+    ]
+    links = [{"between": ["pre", "dec"], "device_bytes_per_s": "1GB/s"}]  # no bytes_per_s
+    gs = _sizer(_graph_file(tmp_path, pools, links), hs, pre=hs.prefill_alone, dec=hs.decode)
+    [x] = gs.links
+    assert x.bytes_per_s is None
+    g = gs.graph()
+    assert g["links"][0]["lane_bytes_per_s"] == 1e9
+    assert g["links"][0]["capacity_bytes_per_s"] == 1e9 * min(3 * 8, 2 * 8)
+    sol = gs.solve()
+    assert sol is not None
+    [used] = [x for x in sol["links"] if x["bytes_per_s"] > 0]
+    machines = {p["id"]: p["machines_used"] for p in sol["pools"]}
+    assert used["capacity_bytes_per_s"] == 1e9 * 8 * min(machines["pre"], machines["dec"])
+    assert used["bytes_per_s"] <= used["capacity_bytes_per_s"] * (1 + 1e-9)

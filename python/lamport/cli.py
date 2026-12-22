@@ -1431,19 +1431,26 @@ def _pd_mix(args: argparse.Namespace, hs: disagg.HeteroSizer) -> dict[str, Any]:
         raise ValueError("--available and --decode-available must be at least 1")
     rows = disagg.size_mix(hs, rates, prefill_cost=cost_p, decode_cost=cost_d,
                            available=available)  # fmt: skip
-    out = {"currency": books[0].currency, "machine_cost": {"prefill": cost_p, "decode": cost_d},
+    out: dict[str, Any] = {"currency": books[0].currency,
+                           "machine_cost": {"prefill": cost_p, "decode": cost_d},
            "prices_sha256": {"prefill": books[0].sha256, "decode": books[1].sha256},
            "rows": rows}  # fmt: skip
     if args.deployment:
         if len(rates) != 1:
             raise ValueError("--deployment records one layout: give one --target-rps rate")
+        cur = books[0].currency
+        prices = {"prefill": disagg.Priced(args.prices, cost_p, cur),
+                  "decode": disagg.Priced(args.decode_prices, cost_d, cur)}  # fmt: skip
+        if rows[0]["cheapest"] == "mixed":
+            rec = disagg.mixed_deployment(hs, rows[0], prices, available)
+            if rec is None:
+                raise ValueError("no deployment record: the outer solve lost its mix")
+            out["record"] = rec
+            return out
         opt = disagg.cheapest_mix(hs, rates[0], prefill_cost=cost_p, decode_cost=cost_d,
                                   available=available)  # fmt: skip
         if opt is None:
             raise ValueError("no deployment record: no mix meets the targets at that rate")
-        cur = books[0].currency
-        prices = {"prefill": disagg.Priced(args.prices, cost_p, cur),
-                  "decode": disagg.Priced(args.decode_prices, cost_d, cur)}  # fmt: skip
         out["record"] = disagg.mix_deployment(hs, opt, prices, available)
     return out
 

@@ -407,7 +407,7 @@ def _typed_spans(
 def _windowed(c: dict[str, Any], mt: str) -> list[bool]:
     """Which layers are windowed by ``sliding_window`` when the config has no ``layer_types``."""
     n = c["num_hidden_layers"]
-    if mt in ("mistral", "mixtral"):
+    if mt in ("mistral", "mixtral", "phi3"):
         return [bool(c.get("sliding_window"))] * n
     if mt in ("qwen2", "qwen3", "qwen3_moe") and c.get("use_sliding_window"):
         first = c.get("max_window_layers") or 0
@@ -422,7 +422,7 @@ def _windowed(c: dict[str, Any], mt: str) -> list[bool]:
 
 def spans(c: dict[str, Any], mt: str) -> list[tuple[int | None, int | None]]:
     """Each decoder layer's (sliding window, chunk), by the rule HF's own model code applies:
-    ``layer_types`` when present; else Mistral/Mixtral window every layer by ``sliding_window``,
+    ``layer_types`` if given, else Mistral/Mixtral/Phi-3 window every layer by ``sliding_window``,
     Qwen2/Qwen3 window layers ``>= max_window_layers`` only with ``use_sliding_window``, Gemma 2
     windows the even layers and Gemma 3 all but every ``sliding_window_pattern``-th, and Llama 4
     chunks its RoPE layers by ``attention_chunk_size`` when that is set."""

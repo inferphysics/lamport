@@ -31,6 +31,10 @@ fn dense_and_moe_totals_are_exact() {
         // Hermes-3 fine-tune: identical architecture to Llama-3.1-405B (Meta's repo is gated).
         ("llama-3.1-405b", 811_706_777_600),
         ("mistral-7b-v0.1", 14_483_464_192),
+        ("phi-3-mini-4k", 7_642_159_104),
+        ("phi-3-medium-4k", 27_920_476_160),
+        ("phi-4", 29_319_014_400),
+        ("phi-4-mini", 7_672_043_520),
     ] {
         let s = spec(name).summary();
         assert_eq!(s.total_params, total_size_bytes / 2, "{name}");
@@ -131,6 +135,38 @@ fn rejects_unsupported_and_incomplete_configs() {
         .to_string();
     assert!(err.contains("intermediate_size"), "{err}");
     assert!(ModelSpec::from_hf_config_str("x", "not json").is_err());
+}
+
+/// Phi-3's fused projection has one row per Q, K and V element. The GQA checkpoints
+/// therefore read fewer KV heads even though their QKV weights are one tensor.
+#[test]
+fn phi3_projection_shapes_and_cache() {
+    // Layers, query heads, KV heads, head width, FFN width, tied embeddings and
+    // sliding_window from the four pinned Phi3ForCausalLM configs in models/.
+    for (name, layers, heads, kv, width, ffn, tied, window) in [
+        ("phi-3-mini-4k", 32_u64, 32, 32, 96, 8192, false, Some(2047)),
+        ("phi-3-medium-4k", 40, 40, 10, 128, 17920, false, Some(2047)),
+        ("phi-4", 40, 40, 10, 128, 17920, false, None),
+        ("phi-4-mini", 32, 24, 8, 128, 8192, true, Some(262_144)),
+    ] {
+        let m = spec(name);
+        let s = m.summary();
+        let h = u64::from(m.hidden);
+        assert_eq!(m.tied_embeddings, tied, "{name}");
+        assert_eq!(m.groups.len(), 1, "{name}");
+        assert_eq!(m.groups[0].window, window, "{name}");
+        assert_eq!(s.kv_elements_per_token, layers * 2 * kv * width, "{name}");
+        assert_eq!(
+            s.params_by_class[&TensorClass::AttnQkv],
+            layers * h * (heads + 2 * kv) * width,
+            "{name}"
+        );
+        assert_eq!(
+            s.params_by_class[&TensorClass::Mlp],
+            layers * h * 3 * ffn,
+            "{name}"
+        );
+    }
 }
 
 /// Sliding windows follow HF's own rules (`layer_types`; Mistral's `sliding_window`; Qwen's

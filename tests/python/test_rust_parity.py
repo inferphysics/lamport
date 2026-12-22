@@ -393,6 +393,25 @@ def test_qwen35_parity(model: str, state_format: str | None) -> None:
         _close(rust, ref, f"{model} {plan}")
 
 
+@pytest.mark.parametrize("model", ["phi-3-mini-4k", "phi-3-medium-4k", "phi-4", "phi-4-mini"])
+def test_phi3_parity(model: str) -> None:
+    """MHA, GQA and tied weights on both sides of the 4K variants' 2,047-token window."""
+    path = ROOT / "models" / model / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    for tp in (1, 2):
+        case = {
+            "model": model,
+            "machine": "a100x8-nvlink",
+            "cfg": cfg,
+            "plan": {"tp": tp},
+            "hal": False,
+            "state": {"contexts": [2046.0, 2047.0, 2048.0, 3072.0]},
+        }
+        ref, rust = _reference(case), _rust(case)
+        assert isinstance(ref, dict) and isinstance(rust, dict), (ref, rust)
+        _close(rust, ref, f"{model} tp={tp}")
+
+
 @pytest.mark.parametrize("model", ["gemma-4-31b", "gemma-4-26b-a4b", "gemma-4-12b"])
 def test_gemma4_parity(model: str) -> None:
     """Gemma 4 (#136): sliding layers at head_dim 256 and full layers at global_head_dim 512 with

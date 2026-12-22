@@ -20,7 +20,7 @@ MODEL_CFG = ROOT / "models" / "llama-3.1-70b" / "config.json"
 ARRAY_TFLOPS = 34.4064e12
 GRID_PEAKS = (22 * ARRAY_TFLOPS, 23 * ARRAY_TFLOPS, 24 * ARRAY_TFLOPS)
 CAP_BYTES = 96 * 2**30
-BW_BYTES_S = 4 * 2048 * 11.7e9 / 8  # 11,980.8 decimal GB/s
+BW_BYTES_S = 4 * 2048 * 10.3e9 / 8  # 10,547.2 decimal GB/s (10.3 Gbps/pin)
 HBM_FOOTPRINT_MM2 = 4 * 12.8 * 11.0  # 563.2 mm2 (Mirae Asset Samsung HBM4)
 
 
@@ -39,22 +39,26 @@ def _resident_replay(cap_bytes: int, bw_bytes_s: float, peak_bf16: float) -> dic
     peaks["bf16"] = peak_bf16
 
     cm = _core.CostModel.from_machine_json(str(MODEL_CFG), json.dumps(m), "{}")
-    plan = json.dumps({
-        "tp": 1,
-        "pp": 1,
-        "dp": 1,
-        "expert_parallel": False,
-        "weight_format": "fp8",
-        "kv_format": "fp8",
-        "act_format": "bf16",
-        "default_placement": {"hbm": 1.0},
-        "placement": {"kv": {"hbm": 1.0}},
-    })
-    state = json.dumps({
-        "contexts": [4096.0] * 32,
-        "prefill_tokens": 0,
-        "prefill_context": 0,
-    })
+    plan = json.dumps(
+        {
+            "tp": 1,
+            "pp": 1,
+            "dp": 1,
+            "expert_parallel": False,
+            "weight_format": "fp8",
+            "kv_format": "fp8",
+            "act_format": "bf16",
+            "default_placement": {"hbm": 1.0},
+            "placement": {"kv": {"hbm": 1.0}},
+        }
+    )
+    state = json.dumps(
+        {
+            "contexts": [4096.0] * 32,
+            "prefill_tokens": 0,
+            "prefill_context": 0,
+        }
+    )
     return dict(json.loads(cm.step(plan, state)))
 
 
@@ -85,14 +89,14 @@ def test_cowos_r_package_bill_and_rounding() -> None:
     raw = yaml.safe_load(SILICON_PATH.read_text(encoding="utf-8"))
     peak = 23 * ARRAY_TFLOPS
 
-    a_logic = 73.12 + (peak / 1e15) * 318.84 + (BW_BYTES_S / 1e12) * 12.21
-    assert math.isclose(a_logic, 471.718709248, rel_tol=1e-9)
+    a_logic = 73.12 + (peak / 1e15) * 318.84 + (BW_BYTES_S / 1e12) * 10.0
+    assert math.isclose(a_logic, 430.905141248, rel_tol=1e-9)
 
     d_eff_w = 300.0 - 2 * 3.0
     dpw_l = math.pi * (d_eff_w / 2) ** 2 / a_logic - math.pi * d_eff_w / math.sqrt(2 * a_logic)
     y_l = (1.0 + (a_logic / 100.0) * 0.09 / 10.0) ** (-10.0)
     c_logic = 9500.0 / (dpw_l * y_l)
-    c_hbm = 96.0 * 15.28
+    c_hbm = 96.0 * 13.89
 
     # Chiplet Actuary class FO + AccelStack [FO] wafer_yield = 0.97
     a_top = a_logic + HBM_FOOTPRINT_MM2
@@ -126,7 +130,7 @@ def test_cowos_r_package_bill_and_rounding() -> None:
     total_file = c_logic + c_hbm + per_device + per_mm2 * a_logic
     assert total_file >= total_exact
     assert total_file - total_exact < 0.10
-    assert math.isclose(total_file, 1900.43, abs_tol=0.05)
+    assert math.isclose(total_file, 1726.13, abs_tol=0.05)
 
 
 def test_sizing_artifact_and_resident_all_hbm_replay() -> None:
@@ -138,7 +142,7 @@ def test_sizing_artifact_and_resident_all_hbm_replay() -> None:
     assert best is not None
     assert best.get("excluded") is None
     assert best["tpot_s"] <= 0.010
-    assert math.isclose(best["cost"], 1900.43, abs_tol=0.10)
+    assert math.isclose(best["cost"], 1726.13, abs_tol=0.10)
 
     # Replay every grid point strictly on HBM (zero host/NVMe spill, no uncharged FP8 peak).
     for peak in GRID_PEAKS:

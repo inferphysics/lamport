@@ -1,0 +1,58 @@
+# Resident-only profile for the SGLang measurements in experiments/public_calibration/README.md.
+# HGX B300 (eight SXMs), not the GB300 NVL72 rack. No host spill or scale-out.
+schema: machine-v1
+name: b300x8-nvlink
+description: "8x NVIDIA B300 SXM, one NVLink 5 domain, HBM only"
+cost_kind: layerwise
+device_count: 8
+device:
+  paths:
+    - id: hbm
+      read_bytes_per_s: 7.7TB/s
+      latency_ns: 600
+      source:
+        ref: >-
+          NVIDIA Blackwell Ultra datasheet, HGX B300 GPU memory bandwidth
+          (https://resources.nvidia.com/en-us-blackwell-architecture/blackwell-ultra-datasheet).
+          Startup latency assumed as in b200x8-nvlink.
+        confidence: assumed
+  tiers:
+    - name: hbm
+      kind: hbm
+      path: hbm
+      capacity_bytes: 268000000000
+      kv_page_tokens: 16
+      kv_formats: [bf16, fp8]
+      uses: [weights, kv, scratch]
+      source:
+        ref: >-
+          InferenceX B300, https://inferencex.semianalysis.com/chips/b300, 268 GB usable.
+          Assume decimal GB, below the NVIDIA datasheet's 270 GB. Page size as in b200x8-nvlink.
+        confidence: assumed
+  compute:
+    peak_flops_per_s:
+      bf16: 2.25e+15
+      fp16: 2.25e+15
+      fp8: 4.5e+15
+      fp4: 1.35e+16
+    efficiency: {decode: 0.70, prefill: 0.75, attention: 0.60}
+    source:
+      ref: >-
+        NVIDIA https://www.nvidia.com/en-us/data-center/hgx/ HGX B300 table, per 8 GPUs.
+        Footnote 2 halves sparse 36/72 PFLOPS for dense BF16/FP16 and FP8.
+        Footnote 1 lists 108 PFLOPS dense FP4. Efficiencies assumed as in b200x8-nvlink.
+      confidence: vendor_doc
+topology:
+  - level: nvlink
+    devices: 8
+    bytes_per_s: 900GB/s
+    hop_ns: 2000
+    source:
+      ref: >-
+        NVIDIA https://www.nvidia.com/en-us/data-center/hgx/ HGX B300, fifth-generation NVLink.
+        1.8 TB/s bidirectional per GPU divided by two. Hop latency assumed as in b200x8-nvlink.
+      confidence: assumed
+capabilities: {hal_level: 0, decode_from_host: false}
+source:
+  ref: "NVIDIA HGX B300, eight Blackwell Ultra SXMs. https://www.nvidia.com/en-us/data-center/hgx/"
+  confidence: vendor_doc

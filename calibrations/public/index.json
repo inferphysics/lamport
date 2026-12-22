@@ -33,6 +33,23 @@
     },
     "uncalibrated": 0.47125530006891414
   },
+  "b300x8-nvlink.sglang": {
+    "external": [],
+    "held_out_model": 0.15128029439402002,
+    "held_out_run": 0.1336695506234507,
+    "points": 50,
+    "sources": 5,
+    "ttft": {
+      "external": [],
+      "held_out_model": 0.23468516811107343,
+      "held_out_run": 0.22427194407481,
+      "points": 31,
+      "prefill_shipped": true,
+      "serving_overhead_s": 0.12022282806286688,
+      "uncalibrated": 0.825020994446382
+    },
+    "uncalibrated": 0.5599728970695848
+  },
   "h100x8-nvlink.vllm": {
     "external": [
       {

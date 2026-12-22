@@ -40,17 +40,25 @@ MACHINES = (
     "mi300x8-xgmi", "mi325x8-xgmi", "mi355x8-xgmi",
 )  # fmt: skip
 SGLANG_MACHINES = (
-    "a100x8-nvlink", "b200x8-nvlink", "h200x8-nvlink",
+    "a100x8-nvlink", "b200x8-nvlink", "b300x8-nvlink", "h200x8-nvlink",
     "mi300x8-xgmi", "mi325x8-xgmi", "mi355x8-xgmi",
 )  # fmt: skip
 # B200 ships since Qwen3-235B-A22B joined its corpus (13 non-DeepSeek TPOT points of 40):
 # held-out-model error 25%, against 55% with only four non-DeepSeek points.
+# B300: 50 TPOT points in five runs, both Qwen3.5 and DeepSeek-R1 improve on model holdout.
 # H200 ships since Gemma 4 (12B, 26B-A4B, 31B) joined DeepSeek-R1 (21 TPOT points, 4 models):
 # held-out-run error 9%, held-out-model error 18% (against 38% uncalibrated).
 # MI325X: Qwen3.5 and DeepSeek-R1, 45 TPOT points from 8 runs (27% run, 27% model).
 # MI355X: Qwen3.5 and DeepSeek-R1, 55 TPOT points from 8 runs (22% run, 13% model).
 SGLANG_SHIPPED = frozenset(
-    {"b200x8-nvlink", "h200x8-nvlink", "mi300x8-xgmi", "mi325x8-xgmi", "mi355x8-xgmi"}
+    {
+        "b200x8-nvlink",
+        "b300x8-nvlink",
+        "h200x8-nvlink",
+        "mi300x8-xgmi",
+        "mi325x8-xgmi",
+        "mi355x8-xgmi",
+    }
 )
 # A100 has one SGLang model (Llama-3.1-70B, one source), so no held-out test: reproducible only. Its
 # external check is NVIDIA NIM's A100 rows (engine not stated), never fitted.

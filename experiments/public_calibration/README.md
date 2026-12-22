@@ -16,7 +16,7 @@ request lengths and serving overhead. The existing shipped calibration stays fix
 so only the **additional** fit is held out. Each fold discards its temporary fits.
 This command never writes the high-load replay or calls its scorer.
 
-On the 2026-12-17 snapshot (file SHA-256 `5558c8a165f71cc6652a86bd6cbdbe5a359244f417bca10690eb597ce473bb8c`),
+On the 2026-12-17 snapshot (file SHA-256 `a26f1fd9c679d3edd025428f8f7189aaec9a1ad0dda4afca260b3d11960670a9`),
 four of twelve sweeps had a usable fit from another sweep. Values are the median of
 absolute relative errors over the **profiled rows** of each held-out run.
 
@@ -159,7 +159,7 @@ give a nominal mean of 0.9 times each length. The exact per-request draws are un
 ## MI325X SGLang
 
 Regenerate the 2026-12-17 file even if you have the earlier 3,462-point download.
-The file now has 3,552 points. The vLLM rows used by the transfer check above are unchanged.
+That update brought the count to 3,552 points. The vLLM rows used by the transfer check above are unchanged.
 
 ```sh
 python experiments/public_calibration/fetch_inferencemax.py
@@ -201,3 +201,76 @@ in both weight formats. We model this as BF16 using the same dtype assumption
 and length convention documented for [MI355X](#mi355x-sglang). The nominal lengths
 do not recover individual request draws. These two models offer limited evidence
 about transfer to other architectures, especially for TTFT.
+
+## B300 SGLang
+
+Refresh the 2026-12-17 snapshot to get 3,702 measurements. The 3,552 earlier
+measurements are unchanged. B300 adds 50 workloads with mean TPOT, median
+TTFT and output throughput each. One run also benchmarks other hardware.
+The new fit uses just the B300 rows from five run attempts, all from
+InferenceX. Rebuild from the repository root with the development environment:
+
+```sh
+python experiments/public_calibration/fetch_inferencemax.py
+python experiments/public_calibration/evaluate.py
+```
+
+See `results/public_calibration/summary_sglang.json` for both holdout tests,
+and the [accuracy table](../../docs/design/public-calibration.md#held-out-accuracy)
+for the distinction between the decode fit and the shipped prefill adjustment.
+
+The two commands above reproduce the shipping decision. The separate
+`lamport calibrate public --held-out` display takes the upper middle value
+for even counts (14.0% by run). Here `evaluate.py` averages the middle two
+(12.70% and 14.04%, giving 13.37%). It also uses a robust loss for TTFT.
+The CLI with `--prefill` uses the same 81 fitted points and a non-robust
+second stage, so prefill efficiency differs slightly (0.1487 vs 0.1471).
+
+### Auditing the selection
+
+Each model links to the recipe at the run commit. The last column links
+to an example launch log per attempt. To check another row, substitute
+the number after `imax-` in the reproduction URL. Concurrency doubles
+across each range, inclusive. Lengths are nominal input/output tokens.
+
+| Recipe | Lengths | TP | Concurrency | Rows | Run and attempt | Example |
+|---|---|---|---|---:|---|---|
+| [Qwen3.5 BF16](https://github.com/SemiAnalysisAI/InferenceX/blob/0fd4f60ccd08bba74bc02018d4ad748c30bb1d59/benchmarks/single_node/qwen3.5_bf16_b300.sh) | 1k/1k, 8k/1k | 4, 8 | 4–64 | 20 | [26015573402/attempts/1](https://github.com/SemiAnalysisAI/InferenceX/actions/runs/26015573402/attempts/1) | [412187](https://inferencex.semianalysis.com/api/v1/reproduce?id=412187) |
+| [Qwen3.5 FP8](https://github.com/SemiAnalysisAI/InferenceX/blob/cc2d1fe6f7b39272dd9ade5b5d962c8af3b81f0a/benchmarks/single_node/qwen3.5_fp8_b300.sh) | 1k/1k | 4 | 4–256 | 7 | [26252167464/attempts/2](https://github.com/SemiAnalysisAI/InferenceX/actions/runs/26252167464/attempts/2) | [414720](https://inferencex.semianalysis.com/api/v1/reproduce?id=414720) |
+| [DeepSeek-R1 FP8](https://github.com/SemiAnalysisAI/InferenceX/blob/6a4fe2a1272bcd6c9df8ea6539f593088ba90437/benchmarks/single_node/dsr1_fp8_b300.sh) | 1k/1k | 8 | 1–64 | 7 | [26306422380/attempts/1](https://github.com/SemiAnalysisAI/InferenceX/actions/runs/26306422380/attempts/1) | [415280](https://inferencex.semianalysis.com/api/v1/reproduce?id=415280) |
+| [DeepSeek-R1 FP8](https://github.com/SemiAnalysisAI/InferenceX/blob/af75bc8955f508c087effc46e3778b1dd969abe8/inferencex-e2e/benchmarks/single_node/srt-slurm-recipes/dsr1/sglang/b300-fp8/8k1k.yaml) | 8k/1k | 4, 8 | 1–32 (TP4), 1–4 (TP8) | 9 | [37898647160/attempts/1](https://github.com/SemiAnalysisAI/InferenceX/actions/runs/37898647160/attempts/1) | [445470](https://inferencex.semianalysis.com/api/v1/reproduce?id=445470) |
+| [Qwen3.5 FP8](https://github.com/SemiAnalysisAI/InferenceX/blob/2e941106be80dc6c44bc699429b63064c57302f5/inferencex-e2e/benchmarks/single_node/srt-slurm-recipes/qwen3.5/sglang/b300-fp8/8k1k.yaml) | 8k/1k | 4 | 4–256 | 7 | [38572671250/attempts/1](https://github.com/SemiAnalysisAI/InferenceX/actions/runs/38572671250/attempts/1) | [445506](https://inferencex.semianalysis.com/api/v1/reproduce?id=445506) |
+
+For all 50 logs, check `logs.engine.engine_args.args` against the recipe.
+Use `served_model_name` when `model_path` is just `/model`. The checkpoints
+are DeepSeek-R1-0528 (Lamport's DeepSeek-V3 architecture) and Qwen3.5-397B-A17B.
+Each launch is single-node with TP equal to the GPU count in use and
+PP, DP and EP all 1. No speculative decoding, CPU offload, hierarchical
+cache or radix reuse. The maximum running request count covers the sweep.
+The first three attempts use SGLang v0.5.12-cu130 and the last two use
+v0.5.21-cu130. Keep the image and attempt checks together when refreshing.
+
+- All 30 FP8 rows set `kv_cache_dtype=fp8_e4m3`. A single weight format
+  approximates checkpoints with mixed-precision modules.
+- The other 20 leave both dtype and KV cache on `auto`. BF16 is inferred
+  from the [Qwen config](https://huggingface.co/Qwen/Qwen3.5-397B-A17B/blob/main/config.json)
+  and [SGLang's fallback](https://github.com/sgl-project/sglang/blob/v0.5.12/python/sglang/srt/model_executor/model_runner.py#L2341-L2359).
+- Follow the fetcher's 0.9 length convention (922 or 7,373 input and 922
+  output tokens). These are expected lengths. Individual draws can differ.
+
+### What transfers?
+
+The [machine](../../machines/b300x8-nvlink.yaml) covers eight B300 SXMs in
+one NVLink domain with resident weights and KV. It has no host tier. Use
+the HGX B300 datasheet's 7.7 TB/s and conservatively interpret InferenceX's
+usable 268 GB as decimal. Switching to 8 TB/s or to 268 GiB, separately
+or together, keeps all 50 workloads feasible. Launch logs establish the
+serving configuration. The startup latencies and efficiencies remain assumptions.
+
+Holding out a run keeps its entire sweep together. Holding out a model keeps
+both Qwen weight formats together. The 50 points give only five run folds
+and two model folds. Image, model, precision and sequence length vary together,
+so these tests cannot isolate an engine upgrade or predict another architecture.
+One TPOT case regresses on both splits. At TP4 and concurrency 64 on Qwen
+BF16 1k/1k (`imax-412190`), signed error moves from −35.94% uncalibrated to
++42.15% by run and +40.02% by model. Inspect the tails as well as the medians.

@@ -16,7 +16,7 @@ Metrics: mean TPOT (decode fit), median TTFT (prefill fit) and output throughput
 (validation only, ``serving.py``), one point each per run.
 
 Every model uses the same 2026-12-17 API snapshot for serving, transfer and SGLang calibration.
-For MI325X and MI355X SGLang, retain only launches with verified checkpoint and KV formats.
+For B300, MI325X and MI355X SGLang, retain only launches with verified checkpoint and KV formats.
 """
 
 from __future__ import annotations
@@ -43,6 +43,7 @@ MACHINES = {
     "h100": "h100x8-nvlink",
     "h200": "h200x8-nvlink",
     "b200": "b200x8-nvlink",
+    "b300": "b300x8-nvlink",
     "mi300x": "mi300x8-xgmi",
     "mi325x": "mi325x8-xgmi",
     "mi355x": "mi355x8-xgmi",
@@ -53,6 +54,19 @@ ENGINES = {"vllm": "vllm", "sglang": "sglang", "trt": "trtllm"}
 # describes the checkpoint, not the KV cache. Do not extrapolate to new images or FP4 variants.
 RUN = "https://github.com/SemiAnalysisAI/InferenceX/actions/runs/"
 # Producing run/attempt -> (record model, weight format, KV format).
+# Only B300 SGLang has verified recipes here. TP is the active subset of the eight SXMs.
+B300_MAY = "lmsysorg/sglang:v0.5.12-cu130"
+B300_OCT = (
+    "lmsysorg/sglang:v0.5.21-cu130@"
+    "sha256:b1259f3ea3275f66237c498ea388919729018bc9f01c3d638391e06e2cf3f469"
+)
+B300_SGLANG: dict[str, tuple[tuple[str, str, str], str, tuple[int, ...]]] = {
+    RUN + "26015573402/attempts/1": (("qwen3.5", "bf16", "bf16"), B300_MAY, (4, 8)),
+    RUN + "26252167464/attempts/2": (("qwen3.5", "fp8", "fp8"), B300_MAY, (4,)),
+    RUN + "38572671250/attempts/1": (("qwen3.5", "fp8", "fp8"), B300_OCT, (4,)),
+    RUN + "26306422380/attempts/1": (("dsr1", "fp8", "fp8"), B300_MAY, (8,)),
+    RUN + "37898647160/attempts/1": (("dsr1", "fp8", "fp8"), B300_OCT, (4, 8)),
+}
 MI325X_SGLANG = {
     RUN + "22469096331/attempts/1": ("dsr1", "fp8", "fp8"),
     RUN + "22562609881/attempts/1": ("qwen3.5", "bf16", "bf16"),
@@ -73,7 +87,11 @@ MI355X_SGLANG = {
     RUN + "36086631310/attempts/1": ("qwen3.5", "fp8", "bf16"),
     RUN + "39166423424/attempts/1": ("dsr1", "fp8", "fp8"),
 }
-VERIFIED_SGLANG = {"mi325x8-xgmi": MI325X_SGLANG, "mi355x8-xgmi": MI355X_SGLANG}
+VERIFIED_SGLANG = {
+    "b300x8-nvlink": {run: recipe[0] for run, recipe in B300_SGLANG.items()},
+    "mi325x8-xgmi": MI325X_SGLANG,
+    "mi355x8-xgmi": MI355X_SGLANG,
+}
 
 
 def fetch(name: str) -> list[dict[str, Any]]:
@@ -105,12 +123,18 @@ def select(name: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if machine is None or engine is None or r["model"] != record_model:
             continue
         launches = VERIFIED_SGLANG.get(machine) if engine == "sglang" else None
+        if machine == "b300x8-nvlink" and engine != "sglang":
+            continue
         if model == QWEN and launches is None:
             continue
         if launches is not None:
             launch = launches.get(r["run_url"])
             if launch is None or launch[:2] != (record_model, r["precision"]):
                 continue
+            if machine == "b300x8-nvlink":
+                _, image, degrees = B300_SGLANG[r["run_url"]]
+                if r["image"] != image or int(r["decode_tp"]) not in degrees:
+                    continue
             if int(r["decode_ep"]) != 1 or r.get("decode_dp_attention") is not False:
                 continue
         if r["spec_method"] != "none" or r["disagg"] or r["is_multinode"]:

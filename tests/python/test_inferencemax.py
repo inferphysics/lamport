@@ -153,3 +153,65 @@ def test_mi325x_r1_requires_evidence_for_kv_format() -> None:
     vllm = fetcher.select(R1, [dict(row, framework="vllm")])
     assert len(vllm) == 3
     assert {p["kv_format"] for p in vllm} == {"bf16"}
+
+
+B300_MAY = "lmsysorg/sglang:v0.5.12-cu130"
+B300_OCT = (
+    "lmsysorg/sglang:v0.5.21-cu130@"
+    "sha256:b1259f3ea3275f66237c498ea388919729018bc9f01c3d638391e06e2cf3f469"
+)
+
+
+@pytest.mark.parametrize(
+    ("name", "model", "run", "tps", "fmt", "image"),
+    [
+        (QWEN, "qwen3.5", "26015573402/attempts/1", (4, 8), "bf16", B300_MAY),
+        (QWEN, "qwen3.5", "26252167464/attempts/2", (4,), "fp8", B300_MAY),
+        (QWEN, "qwen3.5", "38572671250/attempts/1", (4,), "fp8", B300_OCT),
+        (R1, "dsr1", "26306422380/attempts/1", (8,), "fp8", B300_MAY),
+        (R1, "dsr1", "37898647160/attempts/1", (4, 8), "fp8", B300_OCT),
+    ],
+)
+def test_b300_sglang(
+    name: str, model: str, run: str, tps: tuple[int, ...], fmt: str, image: str
+) -> None:
+    tp = tps[0]
+    row = _row(
+        image=image,
+        hardware="b300",
+        model=model,
+        precision=fmt,
+        run_url=fetcher.RUN + run,
+        decode_tp=tp,
+        num_decode_gpu=tp,
+    )
+    pts = fetcher.select(name, [row, dict(row, id="2", conc=8)])
+    assert len(pts) == 6
+    assert {p["machine"] for p in pts} == {"b300x8-nvlink"}
+    assert {p["source"]["url"] for p in pts} == {row["run_url"]}
+    assert {(p["weight_format"], p["kv_format"]) for p in pts} == {(fmt, fmt)}
+    assert all(p["notes"].endswith("/reproduce?id=" + p["id"].split("-")[1]) for p in pts)
+
+    # Only the audited SGLang launches. Other B300 engines are outside this corpus.
+    for change in (
+        {"hardware": "gb300"},
+        {"run_url": fetcher.RUN + "other"},
+        {"image": "lmsysorg/sglang:latest"},
+        {"decode_tp": 2, "num_decode_gpu": 2},
+        {"precision": "fp4"},
+        {"decode_ep": tp},
+        {"decode_dp_attention": True},
+        {"framework": "vllm"},
+        {"framework": "trt"},
+    ):
+        assert fetcher.select(name, [dict(row, **change)]) == []
+
+    # A run can include two TP widths. Keep the entire sweep in one fold.
+    for degree in (4, 8):
+        other = dict(row, id="3", num_decode_gpu=degree, decode_tp=degree)
+        selected = fetcher.select(name, [other])
+        if degree in tps:
+            assert len(selected) == 3
+            assert {p["source"]["url"] for p in selected} == {row["run_url"]}
+        else:
+            assert not selected

@@ -151,6 +151,23 @@ def test_highest_rate_and_lowest_cost() -> None:
     assert graph.solve(TWO_POOLS, target_requests_per_s=1e6) is None
 
 
+def test_colocated_units_and_pin_bytes() -> None:
+    # Pool-1 machines serve whole requests at 2.5/s: all four (10), plus pool 0 on its own
+    # (one prefill machine, 12, feeding three of decode, 12): 22.
+    whole = {"unit": 0, "pool": 1, "devices": 8, "rate": 2.5, "colocated": [1]}
+    top = graph.solve({**TWO_POOLS, "configs": [*TWO_POOLS["configs"], whole]})
+    assert top is not None and top["requests_per_s"] == pytest.approx(22.0)
+    # All prefill pinned to pool 1's decode over a 4 B/s link: 4/s at the edge's 1 B per
+    # request, 8/s (pool 1's decode) at the pin's own 0.5 B.
+    pre, *rest = TWO_POOLS["configs"]
+    links = [{**TWO_POOLS["links"][0], "capacity_bytes_per_s": 4.0}]
+    for pin, want in (({"edge": 0, "config": 2}, 4.0),
+                      ({"edge": 0, "config": 2, "bytes_per_request": 0.5}, 8.0)):  # fmt: skip
+        g = {**TWO_POOLS, "configs": [{**pre, "to": [pin]}, *rest], "links": links}
+        sol = graph.solve(g)
+        assert sol is not None and sol["requests_per_s"] == pytest.approx(want)
+
+
 def test_bad_graphs_are_refused() -> None:
     bad = {**TWO_POOLS, "configs": [{"unit": 5, "pool": 0, "devices": 1, "rate": 1.0}]}
     with pytest.raises(ValueError, match="doesn't exist"):

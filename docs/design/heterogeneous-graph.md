@@ -134,6 +134,11 @@ If the speed test fails, the fallback is to enumerate the best few pools per uni
   - Identical answers on the four solver paths in every case.
   - Ranking the spare targets by the cheapest pair through them did no better, and was slower. Keeping 8 targets didn't help either: the exact optimum sometimes uses a target the relaxation leaves empty, for integrality.
 
+**Colocated units and the sender's bytes (22 Dec 2026).** Two more inputs, so a graph file can describe what `pd` compares today.
+- A configuration can run other units in the same instances (`colocated`). It serves whole requests (colocated prefill and decode, or both inside one machine), and the traffic between its units stays inside it. So a pool running on its own can join a mix: one pool serving whole requests while two others pair. Every edge touching one of its units must join two of them, and it neither pins nor is pinned to.
+- A pin can carry its own bytes per request, in place of the edge's. The KV crosses in the prefill pool's format, so the bytes depend on the sender.
+- Graphs without either build the same model: the gates above give the same answers.
+
 **Certification stays as it is.** The analytic model screens the candidates. The simulator and the P99 tail planner (`python/lamport/tail.py:396`) then certify the best ones, with links as queued resources once step 7 lands.
 
 ## Migration: seven steps

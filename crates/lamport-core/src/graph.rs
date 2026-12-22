@@ -18,7 +18,9 @@
 //! matters, plus the larger ones that no mix beats; the rest are dropped before the solve.
 //!
 //! Traffic between units on the same pool is free unless a link from that pool to itself is
-//! given; traffic between different pools needs a link between them.
+//! given; traffic between different pools needs a link between them. A configuration may pin
+//! its traffic to one configuration of the receiving unit, or run several units in one instance
+//! (colocated), serving whole requests with no traffic leaving it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -57,16 +59,25 @@ pub struct Config {
     /// hand-off depends on the decode instance's size). Other edges go to any configuration.
     #[serde(default)]
     pub to: Vec<Target>,
+    /// Other units each instance also runs, at the same rate: it serves whole requests through
+    /// all of them (colocated prefill and decode, say), and the traffic between them stays inside
+    /// it. Every edge touching one of its units must join two of them.
+    #[serde(default)]
+    pub colocated: Vec<usize>,
 }
 
 /// An edge's traffic from a configuration, sent only to configuration `config`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Target {
     /// Index into [`Graph::edges`]; the configuration's unit sends on it.
     pub edge: usize,
     /// Index into [`Graph::configs`]; a configuration of the edge's receiving unit.
     pub config: usize,
+    /// Bytes per request of this traffic, in place of the edge's (a hand-off's size can depend
+    /// on the sender: its KV format, say).
+    #[serde(default)]
+    pub bytes_per_request: Option<f64>,
 }
 
 /// Units `from` and `to` exchange `bytes_per_request` for every request.
@@ -227,6 +238,8 @@ struct Columns {
     own: Vec<(usize, usize)>,
     /// Per (unit, pool) with such configurations: the rest of its served rate.
     rest: Vec<usize>,
+    /// Configurations running colocated units: (configuration, served rate column).
+    whole: Vec<(usize, usize)>,
     flow: Vec<FlowCol>,
     /// Pinned traffic: (edge, from pool, to pool, the sender's rate column).
     pinned: Vec<FlowCol>,
@@ -284,7 +297,15 @@ impl Graph {
                 if c.to[..j].iter().any(|o| o.edge == t.edge) {
                     return bad(format!("configuration {i} pins edge {} twice", t.edge));
                 }
+                if t.bytes_per_request
+                    .is_some_and(|b| !(b.is_finite() && b >= 0.0))
+                {
+                    return bad(format!(
+                        "configuration {i}'s target {j} bytes per request must be finite and >= 0"
+                    ));
+                }
             }
+            self.check_colocated(i)?;
         }
         for (i, e) in self.edges.iter().enumerate() {
             if e.from >= self.units || e.to >= self.units || e.from == e.to {
@@ -303,6 +324,37 @@ impl Graph {
             if !(l.capacity_bytes_per_s.is_finite() && l.capacity_bytes_per_s >= 0.0) {
                 return bad(format!("link {i}'s capacity must be finite and >= 0"));
             }
+        }
+        Ok(())
+    }
+
+    /// A configuration's colocated units: real, other than its own, each once, every edge
+    /// touching them inside the instance, and no pins either way.
+    fn check_colocated(&self, i: usize) -> Result<(), CostError> {
+        let c = &self.configs[i];
+        if c.colocated.is_empty() {
+            return Ok(());
+        }
+        let bad = |m: String| Err(CostError::Plan(format!("deployment graph: {m}")));
+        for (j, &u) in c.colocated.iter().enumerate() {
+            if u >= self.units || u == c.unit || c.colocated[..j].contains(&u) {
+                return bad(format!(
+                    "configuration {i}'s colocated units must be other units, each once"
+                ));
+            }
+        }
+        let runs = |u: usize| u == c.unit || c.colocated.contains(&u);
+        if let Some(e) =
+            (0..self.edges.len()).find(|&e| runs(self.edges[e].from) != runs(self.edges[e].to))
+        {
+            return bad(format!(
+                "configuration {i} runs one end of edge {e} but not the other"
+            ));
+        }
+        if !c.to.is_empty() || self.targeted().contains(&i) {
+            return bad(format!(
+                "configuration {i} runs colocated units; it can't pin traffic or be pinned to"
+            ));
         }
         Ok(())
     }
@@ -339,9 +391,10 @@ impl Graph {
                 for k in (0..self.configs.len())
                     .filter(|&k| self.configs[k].unit == u && self.configs[k].pool == p)
                 {
+                    let (a, b) = (&self.configs[k], |g: &Vec<usize>| &self.configs[g[0]]);
                     match groups
                         .iter_mut()
-                        .find(|g| self.configs[g[0]].to == self.configs[k].to)
+                        .find(|g| b(g).to == a.to && b(g).colocated == a.colocated)
                     {
                         Some(g) => g.push(k),
                         None => groups.push(vec![k]),
@@ -447,13 +500,21 @@ impl Graph {
         let targeted = self.targeted();
         let has_own =
             |k: &Kept| !self.configs[k.config].to.is_empty() || targeted.contains(&k.config);
+        let together = |k: &Kept| !self.configs[k.config].colocated.is_empty();
+        let whole = self.add_whole(&mut m, &kept);
         let (mut served, mut own, mut rest) = (Vec::new(), Vec::new(), Vec::new());
         for u in 0..self.units {
             let mut split = vec![(rate, -1.0)];
+            for &(k, z) in &whole {
+                if self.configs[k].unit == u || self.configs[k].colocated.contains(&u) {
+                    split.push((z, 1.0));
+                }
+            }
             for p in 0..self.pools.len() {
                 let ks: Vec<_> = (kept.iter())
                     .filter(|k| {
-                        self.configs[k.config].unit == u && self.configs[k.config].pool == p
+                        let c = &self.configs[k.config];
+                        c.unit == u && c.pool == p && !together(k)
                     })
                     .collect();
                 if ks.is_empty() {
@@ -498,10 +559,25 @@ impl Graph {
                 served,
                 own,
                 rest,
+                whole,
                 flow,
                 pinned,
             },
         )
+    }
+
+    /// Instances running several units serve whole requests: a served rate column per such
+    /// configuration, which counts for each of its units; no traffic leaves them.
+    fn add_whole(&self, m: &mut Milp, kept: &[Kept]) -> Vec<(usize, usize)> {
+        let mut whole = Vec::new();
+        for k in kept {
+            if !self.configs[k.config].colocated.is_empty() {
+                let z = m.add_column(0.0, 0.0..);
+                m.add_row(..=0.0, [(z, 1.0), (k.col, -self.rate_per_unit(k))]);
+                whole.push((k.config, z));
+            }
+        }
+        whole
     }
 
     /// Each edge's traffic between the pools of its two units, over links: a column per
@@ -559,8 +635,9 @@ impl Graph {
                 if a != b && links.is_empty() {
                     m.add_row(..=0.0, [(z, 1.0)]); // nothing joins them
                 }
+                let bytes = t.bytes_per_request.unwrap_or(edge.bytes_per_request);
                 for l in links {
-                    on_link[l].push((z, edge.bytes_per_request));
+                    on_link[l].push((z, bytes));
                 }
                 let i = from.iter().position(|&(p, _)| p == a).expect("served");
                 let j = to.iter().position(|&(p, _)| p == b).expect("served");
@@ -638,7 +715,9 @@ impl Graph {
     #[allow(clippy::cast_precision_loss)] // small counts and primes
     fn canonical(&self, m: &mut Milp, c: &Columns, rate: f64) {
         let ints = c.kept.len();
-        let ps = primes(ints + c.served.len() + c.flow.len() + c.own.len() + c.rest.len());
+        let ps = primes(
+            ints + c.served.len() + c.flow.len() + c.own.len() + c.rest.len() + c.whole.len(),
+        );
         let frac = |i: usize| {
             let r = (ps[i] as f64).sqrt();
             r - r.floor()
@@ -664,7 +743,8 @@ impl Graph {
             .map(|(_, y)| *y)
             .chain(c.flow.iter().map(|f| f.3))
             .chain(c.own.iter().map(|o| o.1))
-            .chain(c.rest.iter().copied());
+            .chain(c.rest.iter().copied())
+            .chain(c.whole.iter().map(|w| w.1));
         for (i, col) in cont.enumerate() {
             m.set_canon(col, scale * (1.0 + frac(ints + i)));
         }
@@ -988,6 +1068,7 @@ mod tests {
                         devices,
                         rate: rate.max(0.001),
                         to: vec![],
+                        colocated: vec![],
                     });
                 }
             }
@@ -1050,6 +1131,7 @@ mod tests {
                     devices: d,
                     rate: (rate * 1000.0).round() / 1000.0,
                     to: vec![],
+                    colocated: vec![],
                 });
             }
         }
@@ -1079,7 +1161,12 @@ mod tests {
                         pool: p,
                         devices: s,
                         rate: (rate * 1000.0).round() / 1000.0,
-                        to: vec![Target { edge: 0, config: t }],
+                        to: vec![Target {
+                            edge: 0,
+                            config: t,
+                            bytes_per_request: None,
+                        }],
+                        colocated: vec![],
                     });
                 }
             }
@@ -1153,8 +1240,15 @@ mod tests {
             devices,
             rate,
             to,
+            colocated: vec![],
         };
-        let pin = |config| vec![Target { edge: 0, config }];
+        let pin = |config| {
+            vec![Target {
+                edge: 0,
+                config,
+                bytes_per_request: None,
+            }]
+        };
         let pool = Pool {
             machines: 1,
             devices_per_machine: 8,
@@ -1202,13 +1296,139 @@ mod tests {
         slow.links[0].capacity_bytes_per_s = 3.5;
         let s = slow.solve(Goal::MaxRate).unwrap().unwrap();
         assert!((s.requests_per_s - 3.5).abs() < 1e-9, "{s:?}");
+        // A pin's own bytes per request replace the edge's on the link. Half as many for the
+        // (8 -> 4) pair lift its cap to 7/s, so its prefill's 4/s binds; twice as many lower it
+        // to 1.75/s, and the (8 -> 8) pair's 3/s is better.
+        for (bytes, want) in [(0.5, 4.0), (2.0, 3.0)] {
+            let mut own = slow.clone();
+            own.configs[1].to[0].bytes_per_request = Some(bytes);
+            let s = own.solve(Goal::MaxRate).unwrap().unwrap();
+            assert!((s.requests_per_s - want).abs() < 1e-9, "{bytes}: {s:?}");
+        }
+        let mut negative = slow.clone();
+        negative.configs[1].to[0].bytes_per_request = Some(-1.0);
+        assert!(negative.solve(Goal::MaxRate).is_err());
         // Pins must name an edge the unit sends on and a configuration of the receiver.
         let mut bad = g.clone();
         bad.configs[0].to = pin(1);
         assert!(bad.solve(Goal::MaxRate).is_err());
         let mut twice = g;
-        twice.configs[0].to.push(Target { edge: 0, config: 3 });
+        twice.configs[0].to.push(Target {
+            edge: 0,
+            config: 3,
+            bytes_per_request: None,
+        });
         assert!(twice.solve(Goal::MaxRate).is_err());
+    }
+
+    #[test]
+    fn colocated_instances_join_a_mix() {
+        // Pool 0 runs whole requests (prefill and decode in one instance, 5/s per machine) or
+        // decode alone (6/s); pool 1 prefill (10/s); pool 2 decode (4/s). Links from pool 1 to
+        // the other two.
+        let cfg = |unit, pool, rate, colocated: Vec<usize>| Config {
+            unit,
+            pool,
+            devices: 8,
+            rate,
+            to: vec![],
+            colocated,
+        };
+        let pool = |machines, cost| Pool {
+            machines,
+            devices_per_machine: 8,
+            machine_cost: Some(cost),
+        };
+        let link = |to_pool| Link {
+            from_pool: 1,
+            to_pool,
+            capacity_bytes_per_s: 1e9,
+        };
+        let g = Graph {
+            pools: vec![pool(1, 50.0), pool(1, 100.0), pool(1, 100.0)],
+            units: 2,
+            configs: vec![
+                cfg(0, 0, 5.0, vec![1]),
+                cfg(1, 0, 6.0, vec![]),
+                cfg(0, 1, 10.0, vec![]),
+                cfg(1, 2, 4.0, vec![]),
+            ],
+            edges: vec![Edge {
+                from: 0,
+                to: 1,
+                bytes_per_request: 1.0,
+            }],
+            links: vec![link(0), link(2)],
+        };
+        for path in [(false, 0), (true, 0), (false, 7), (true, 3)] {
+            // One pool-0 machine: whole requests give 5 + min(10, 4) = 9; decoding gives
+            // min(10, 6 + 4) = 10, prefill feeding decode on pools 0 and 2.
+            let s = on_path(&g, Goal::MaxRate, path).unwrap();
+            assert!((s.requests_per_s - 10.0).abs() < 1e-9, "{s:?}");
+            let picked: Vec<usize> = s.chosen.iter().map(|c| c.config).collect();
+            assert_eq!(picked, vec![1, 2, 3], "{s:?}");
+            // With a second pool-0 machine, one runs whole requests and one decodes: 5 + 10.
+            let mut two = g.clone();
+            two.pools[0].machines = 2;
+            let s = on_path(&two, Goal::MaxRate, path).unwrap();
+            assert!((s.requests_per_s - 15.0).abs() < 1e-9, "{s:?}");
+            let picked: Vec<(usize, u32)> =
+                s.chosen.iter().map(|c| (c.config, c.machines)).collect();
+            assert_eq!(picked, vec![(0, 1), (1, 1), (2, 1), (3, 1)], "{s:?}");
+            let whole: f64 = (s.flows.iter())
+                .filter(|f| f.to_pool == 0)
+                .map(|f| f.requests_per_s)
+                .sum();
+            assert!(
+                (whole - 6.0).abs() < 1e-9,
+                "only the decode machine's traffic: {s:?}"
+            );
+            // At 5/s the colocated machine alone is cheapest; at 9/s the pair joins it.
+            let c = on_path(&g, Goal::MinCost(5.0), path).unwrap();
+            assert!((c.cost - 50.0).abs() < 1e-9, "{c:?}");
+            assert_eq!(c.chosen[0].config, 0);
+            assert!(c.flows.is_empty(), "{c:?}");
+            let c = on_path(&g, Goal::MinCost(9.0), path).unwrap();
+            assert!((c.cost - 250.0).abs() < 1e-9, "{c:?}");
+        }
+        // Without the colocated configuration, pool 0 can only decode: 10/s, and 5/s costs 150.
+        let mut apart = g.clone();
+        apart.configs[0].colocated.clear();
+        apart.configs[0].unit = 1;
+        let c = apart.solve(Goal::MinCost(5.0)).unwrap().unwrap();
+        assert!((c.cost - 150.0).abs() < 1e-9, "{c:?}");
+        // Refused: its own unit, a unit that doesn't exist, twice, pins either way, and an edge
+        // with one end inside the instance.
+        for bad in [vec![0], vec![2], vec![1, 1]] {
+            let mut b = g.clone();
+            b.configs[0].colocated = bad;
+            assert!(b.solve(Goal::MaxRate).is_err());
+        }
+        let mut pins = g.clone();
+        pins.configs[0].to = vec![Target {
+            edge: 0,
+            config: 1,
+            bytes_per_request: None,
+        }];
+        assert!(pins.solve(Goal::MaxRate).is_err());
+        let mut pinned_to = g.clone();
+        pinned_to.configs[0].unit = 1;
+        pinned_to.configs[0].colocated = vec![0];
+        pinned_to.configs[2].to = vec![Target {
+            edge: 0,
+            config: 0,
+            bytes_per_request: None,
+        }];
+        assert!(pinned_to.solve(Goal::MaxRate).is_err());
+        let mut chain = g;
+        chain.units = 3;
+        chain.edges.push(Edge {
+            from: 1,
+            to: 2,
+            bytes_per_request: 1.0,
+        });
+        let err = chain.solve(Goal::MaxRate).unwrap_err().to_string();
+        assert!(err.contains("one end of edge 1"), "{err}");
     }
 
     #[test]
@@ -1235,6 +1455,7 @@ mod tests {
                     devices: 8,
                     rate: 10.0,
                     to: vec![],
+                    colocated: vec![],
                 },
                 Config {
                     unit: 0,
@@ -1242,6 +1463,7 @@ mod tests {
                     devices: 8,
                     rate: 2.0,
                     to: vec![],
+                    colocated: vec![],
                 },
                 Config {
                     unit: 1,
@@ -1249,6 +1471,7 @@ mod tests {
                     devices: 8,
                     rate: 3.0,
                     to: vec![],
+                    colocated: vec![],
                 },
                 Config {
                     unit: 1,
@@ -1256,6 +1479,7 @@ mod tests {
                     devices: 8,
                     rate: 6.0,
                     to: vec![],
+                    colocated: vec![],
                 },
             ],
             edges: vec![Edge {

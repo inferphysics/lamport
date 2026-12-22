@@ -11,7 +11,12 @@ crossing it). The solve picks integer machine counts per configuration:
 
 A configuration can **pin** an edge's traffic to one configuration of the receiving unit
 (``"to": [{"edge": e, "config": k}]``), when its rate was worked out for that receiver: a
-prefill instance's hand-off depends on the decode instance's size and pool.
+prefill instance's hand-off depends on the decode instance's size and pool. A pin may carry
+its own ``bytes_per_request`` (the hand-off's size in the sender's KV format).
+
+A configuration can also run other units in the same instances (``"colocated": [u, ...]``):
+it serves whole requests, colocated prefill and decode say, and the traffic between those units
+stays inside it.
 
 Ties go to pool, unit and configuration order, and the answer is the same on every solver
 path. Graphs with more than ``exact_pools`` pools (default 5), or pinning traffic to more than

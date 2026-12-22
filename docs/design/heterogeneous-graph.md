@@ -1,6 +1,6 @@
 # Heterogeneous deployments as a graph (proposed)
 
-**Status: reviewed 2026-12-21; recorded in [decision 0018](../decisions/0018-heterogeneous-graph.md). Steps 1–5 are implemented; step 6's Rust solve is in `crates/lamport-core/src/graph.rs`, with its binding in `python/lamport/graph.py`.** Line references are to `main` at `0ec6a79`.
+**Status: reviewed 2026-12-21; recorded in [decision 0018](../decisions/0018-heterogeneous-graph.md). Steps 1–5 are implemented; step 6's Rust solve is in `crates/lamport-core/src/graph.rs`, with its binding and graph files (`pd --deployment-graph`) in `python/lamport/graph.py`.** Line references are to `main` at `0ec6a79`.
 
 Lamport already plans deployments that mix machines. It can put prefill on one machine and decode on another (`pd --decode-machine`), and attention and the FFN on two machines (`afd --ffn-machine`). It can also keep several models resident on one machine (`pd --mix`). [Decision 0015](../decisions/0015-heterogeneous-deployments.md) set the rules for these:
 - roles name their machine;
@@ -138,6 +138,26 @@ If the speed test fails, the fallback is to enumerate the best few pools per uni
 - A configuration can run other units in the same instances (`colocated`). It serves whole requests (colocated prefill and decode, or both inside one machine), and the traffic between its units stays inside it. So a pool running on its own can join a mix: one pool serving whole requests while two others pair. Every edge touching one of its units must join two of them, and it neither pins nor is pinned to.
 - A pin can carry its own bytes per request, in place of the edge's. The KV crosses in the prefill pool's format, so the bytes depend on the sender.
 - Graphs without either build the same model: the gates above give the same answers.
+
+**Graph files (`pd --deployment-graph`).** A `deployment-graph-v1` file is the solve's input in the user's terms. Paths in it are relative to the file.
+
+```yaml
+schema: deployment-graph-v1
+pools:
+  - {id: h100, machine: ../machines/h100x8-nvlink.yaml, count: 2, prices: ../prices/h100.yaml}
+  - {id: sn40l, machine: ../machines/sn40l-8.yaml, count: 2, serves: [decode],
+     formats: {kv: bf16}, calibration: public}
+links:
+  - {between: [h100, sn40l], bytes_per_s: 400GB/s, device_bytes_per_s: 50GB/s, latency_us: 10,
+     overhead_us: 0, relayout: false, layerwise: false}
+```
+
+- A pool may run `prefill`, `decode`, `colocated` and `disaggregated` (prefill and decode inside one machine, `pd`'s layout on one machine); all four by default.
+- A link joins two pools in both directions, each with `bytes_per_s`. `device_bytes_per_s` is each device's share during a hand-off, which crosses over `min(p, d)` devices. Both come from the user (decision 0015).
+- Machines aren't shared between configurations, so prefill and decode on two machines of one pool need a link from the pool to itself (`between: [a, a]`).
+- Each pool's machine is sized once (`Sizer`), and every pair of pools a link joins reuses those sizers (`HeteroSizer.from_sizers`).
+- On a three-pool example (H100, A100 and SN40L, two machines each; Llama 3.1 8B, code workload), sizing took 140 s and the solve 0.06 s over 119 configurations, the same answer as the exact solve. Each pool ran best on its own there; restricting H100 and A100 to prefill and SN40L to decode, both GPU pools fed SN40L decode over their own links.
+- A two-pool file gives `HeteroSizer`'s best paired rate on all five shipped cases. Splitting a pool into two identical pools, each with its own link, gives the same rate and devices while no link is full.
 
 **Certification stays as it is.** The analytic model screens the candidates. The simulator and the P99 tail planner (`python/lamport/tail.py:396`) then certify the best ones, with links as queued resources once step 7 lands.
 

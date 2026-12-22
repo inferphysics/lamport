@@ -11,6 +11,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from lamport import (
     __version__,
     _core,
@@ -19,6 +21,7 @@ from lamport import (
     detect,
     disagg,
     energy,
+    graph,
     machine,
     measure,
     model,
@@ -1023,6 +1026,7 @@ def _vendor_init(args: argparse.Namespace) -> int:
 # Arguments that name files a command reads, and files it writes (leak warnings).
 _INPUT_ARGS = (
     "machine",
+    "deployment_graph",
     "prices",
     "decode_prices",
     "calibration",
@@ -1611,14 +1615,76 @@ def _pd_speculative(args: argparse.Namespace) -> int | None:
     return None
 
 
-def _pd(args: argparse.Namespace) -> int:
-    formats = _pd_formats(args)
-    if (code := _pd_speculative(args)) is not None:
-        return code
+# Flags a graph file replaces (machines, calibration, prices, links per pool) or that need one
+# model's layout (launches, records, the simulator), refused with --deployment-graph.
+_GRAPH_REFUSED = ("machine", "decode_machine", "mix", "tail", "simulate", "engine", "deployment",
+                  "calibration", "decode_calibration", "prices", "decode_prices", "available",
+                  "decode_available", "link_bytes_per_s", "link_capacity_bytes_per_s",
+                  "link_overhead_us", "kv_relayout", "kv_layerwise", "decode_engine",
+                  "decode_weights", "decode_kv", "decode_experts")  # fmt: skip
+
+
+def _graph_refusal(args: argparse.Namespace) -> str | None:
+    """Why ``pd --deployment-graph`` can't run with these flags, or None."""
+    for flag in _GRAPH_REFUSED:
+        if getattr(args, flag):
+            later = flag in ("mix", "tail", "simulate", "engine", "deployment")
+            what = "not for graphs yet" if later else "the graph file sets it per pool or link"
+            return f"--{flag.replace('_', '-')} with --deployment-graph: {what}"
+    return None
+
+
+def _pd_graph(args: argparse.Namespace, formats: dict[str, Any]) -> int:
+    """``lamport pd --deployment-graph``: the outer solve over a graph file's pools."""
+    if why := _graph_refusal(args):
+        print(f"lamport pd: {why}", file=sys.stderr)
+        return 2
+    try:
+        rates = [float(x) for x in args.target_rps.split(",")] if args.target_rps else None
+        gs = graph.GraphSizer(
+            args.deployment_graph, args.model, args.workload, formats=formats,
+            ttft_target_s=args.ttft_target_ms / 1e3 if args.ttft_target_ms else None,
+            tpot_target_s=args.tpot_target_ms / 1e3 if args.tpot_target_ms else None,
+            chunk=args.chunk, budget=args.budget, max_model_len=args.max_model_len,
+            speculative=args.speculative,
+        )  # fmt: skip
+        for p in gs.pools:
+            if p.calibration_note:
+                print(f"{p.id}: {p.calibration_note}")
+        files = [f for p in gs.pools for f in (p.machine, p.prices, p.calibration)]
+        for w in vendor.leak_warnings(files, [args.output]):
+            print(f"lamport: warning: {w}", file=sys.stderr)
+        result = graph.run(gs, rates, exact=args.exact)
+    except (ValueError, OSError, yaml.YAMLError) as e:
+        print(f"lamport pd: {e}", file=sys.stderr)
+        return 2
+    print(graph.report(result))
+    if args.output:
+        _write_json(args.output, result)
+        print(f"wrote {args.output}")
+    return 0
+
+
+def _pd_other(args: argparse.Namespace, formats: dict[str, Any]) -> int | None:
+    """``pd`` on a graph file, a mix or two machines; None for one model on one machine."""
+    if args.deployment_graph:
+        return _pd_graph(args, formats)
+    if not args.machine:
+        print("lamport pd: give --machine (or --deployment-graph)", file=sys.stderr)
+        return 2
     if args.mix:
         return _pd_shared(args, formats)
     if args.decode_machine:
         return _pd_hetero(args, formats)
+    return None
+
+
+def _pd(args: argparse.Namespace) -> int:
+    formats = _pd_formats(args)
+    if (code := _pd_speculative(args)) is not None:
+        return code
+    if (code := _pd_other(args, formats)) is not None:
+        return code
     for flag in ("decode_calibration", "link_bytes_per_s", "link_capacity_bytes_per_s",
                  "target_rps", "decode_prices", "decode_weights", "decode_kv", "decode_experts",
                  "link_overhead_us", "kv_relayout", "kv_layerwise", "decode_engine",
@@ -1766,13 +1832,30 @@ def _add_mix_args(p: argparse.ArgumentParser, *, sizes: bool) -> None:
                    "has none or to test another value (reported as assumed)")  # fmt: skip
 
 
+def _add_graph_args(p: Any) -> None:
+    p.add_argument("--machine", help="machine file (prefill, or both pools)")
+    p.add_argument(
+        "--deployment-graph",
+        metavar="FILE",
+        help="a deployment-graph-v1 file instead of --machine: machine pools (each a count of "
+        "one machine file), the links between them and what each may run; the outer solve "
+        "picks how many machines run prefill, decode or whole requests, and where the KV goes",
+    )
+    p.add_argument(
+        "--exact",
+        action="store_true",
+        help="with --deployment-graph: solve over every pool and decode target exactly, not "
+        "only those the LP relaxation uses most (slower above 5 pools or 6 decode targets)",
+    )
+
+
 def _add_pd_parser(sub: Any) -> None:
     p = sub.add_parser(
         "pd", help="size prefill and decode pools: disaggregate or colocate, and how many devices"
     )
     speculative.add_args(p)
     p.add_argument("--model", required=True, help="HF config.json or its directory")
-    p.add_argument("--machine", required=True, help="machine file (prefill, or both pools)")
+    _add_graph_args(p)
     p.add_argument(
         "--decode-machine",
         help="machine file for the decode instances, if different: pair the two machines or "

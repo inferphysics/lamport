@@ -36,6 +36,7 @@ model's tie band (10%).
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 from collections.abc import Callable, Sequence
@@ -232,6 +233,16 @@ class Sizer:
         self._decode: dict[tuple[int, int], tuple[dict[str, Any], dict[str, Any]] | None] = {}
         self._prefill: dict[int, tuple[dict[str, Any], dict[str, Any]] | None] = {}
         self.best: dict[str, Layout | None] = {}
+
+    def linked(self, link: tuple[float, float], kv_conversion: Callable[[float, int], float] | None,
+               handoff: Handoff) -> Sizer:  # fmt: skip
+        """This machine's sizer handing its KV to another machine over ``link`` (``__init__``'s
+        ``link``, ``kv_conversion`` and ``handoff``). It shares this one's cost model, plans and
+        prefill times, which don't depend on the link."""
+        s = copy.copy(self)
+        s.link, s.kv_conversion, s.handoff = link, kv_conversion, handoff
+        s.best = {}
+        return s
 
     @property
     def ttft_budget(self) -> float:
@@ -740,32 +751,52 @@ class HeteroSizer:
         machine's, ``decode_formats`` the decode machine's (default: the same). When the KV
         formats differ, the KV crosses in the prefill format and is converted on the decode
         machine (``kv_conversion_s``)."""
-        if link[1] <= 0 or link[0] < 0:
-            raise ValueError("the link needs a positive bandwidth and a non-negative latency")
-        self.handoff = handoff or Handoff()
-        if not (math.isfinite(self.handoff.overhead_s) and self.handoff.overhead_s >= 0):
-            raise ValueError("the connector overhead must be finite and >= 0")
-        self.link = link
-        if link_capacity is not None and not (math.isfinite(link_capacity) and link_capacity > 0):
-            raise ValueError("the link capacity must be > 0")
-        self.link_capacity = link_capacity
-        self.simulate_requests = simulate_requests
+        _check_link(link, link_capacity, handoff)
         pre = kwargs.pop("formats", None) or {"weight_format": "bf16", "kv_format": "bf16"}
-        self.formats = {"prefill": pre, "decode": decode_formats or dict(pre)}
-        self.decode = Sizer(model, decode_machine, workload, calibration=decode_calibration,
-                            formats=self.formats["decode"], **kwargs)  # fmt: skip
+        decode = Sizer(model, decode_machine, workload, calibration=decode_calibration,
+                       formats=decode_formats or dict(pre), **kwargs)  # fmt: skip
+        alone = Sizer(model, prefill_machine, workload, calibration=calibration, formats=pre,
+                      **kwargs)  # fmt: skip
+        self._pair(alone, decode, link=link, link_capacity=link_capacity, handoff=handoff,
+                   simulate_requests=simulate_requests)  # fmt: skip
+
+    @classmethod
+    def from_sizers(
+        cls,
+        prefill: Sizer,
+        decode: Sizer,
+        *,
+        link: tuple[float, float],
+        link_capacity: float | None = None,
+        handoff: Handoff | None = None,
+        simulate_requests: int = 0,
+    ) -> HeteroSizer:
+        """Pair two machines' sizers, already built (each as it sizes its machine alone): their
+        plans are shared, so a graph of pools sizes each machine once. ``prefill`` may be
+        ``decode`` (two machines of one pool)."""
+        _check_link(link, link_capacity, handoff)
+        self = cls.__new__(cls)
+        self._pair(prefill, decode, link=link, link_capacity=link_capacity, handoff=handoff,
+                   simulate_requests=simulate_requests)  # fmt: skip
+        return self
+
+    def _pair(self, alone: Sizer, decode: Sizer, *, link: tuple[float, float],
+              link_capacity: float | None, handoff: Handoff | None,
+              simulate_requests: int) -> None:  # fmt: skip
+        self.link, self.link_capacity = link, link_capacity
+        self.handoff = handoff or Handoff()
+        self.simulate_requests = simulate_requests
+        self.formats = {"prefill": alone.base, "decode": decode.base}
+        self.decode = decode
         src, dst = (self.formats[r].get("kv_format", "bf16") for r in ("prefill", "decode"))
         self.kv_conversion = None if src == dst else _kv_conversion(src, dst, self.decode)
         self._conv_rate: dict[int, float] = {}
         arrive = (
             None if self.kv_conversion is None and not self.handoff.relayout else self.arrival_s
         )
-        self.prefill = Sizer(model, prefill_machine, workload, calibration=calibration,
-                             link=link, kv_conversion=arrive, handoff=self.handoff, formats=pre,
-                             **kwargs)  # fmt: skip
+        self.prefill = alone.linked(link, arrive, self.handoff)
         # Each machine alone keeps its own KV path (the slowest link spanning it).
-        self.prefill_alone = Sizer(model, prefill_machine, workload, calibration=calibration,
-                                   formats=pre, **kwargs)  # fmt: skip
+        self.prefill_alone = alone
         self.best_paired: Layout | None = None
         self._steps: tuple[Callable[[str, str], float | None], ...] | None = None
 
@@ -932,6 +963,17 @@ class HeteroSizer:
                 "decode": d.calibration is not None,
             },
         }
+
+
+def _check_link(link: tuple[float, float], capacity: float | None,
+                handoff: Handoff | None) -> None:  # fmt: skip
+    if link[1] <= 0 or link[0] < 0:
+        raise ValueError("the link needs a positive bandwidth and a non-negative latency")
+    over = (handoff or Handoff()).overhead_s
+    if not (math.isfinite(over) and over >= 0):
+        raise ValueError("the connector overhead must be finite and >= 0")
+    if capacity is not None and not (math.isfinite(capacity) and capacity > 0):
+        raise ValueError("the link capacity must be > 0")
 
 
 KV_BYTES = {"fp32": 4.0, "bf16": 2.0, "fp16": 2.0, "fp8": 1.0, "int8": 1.0}

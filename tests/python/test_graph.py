@@ -7,12 +7,15 @@ from __future__ import annotations
 
 import copy
 import functools
+import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
-from lamport import disagg, graph
+import yaml
+from lamport import disagg, graph, sizing
+from lamport.cli import main
 
 ROOT = Path(__file__).resolve().parents[2]
 H100X8 = ROOT / "machines" / "h100x8-nvlink.yaml"
@@ -185,3 +188,154 @@ def test_bad_graphs_are_refused() -> None:
     pinned = {**TWO_POOLS, "configs": [to_itself, *rest]}
     with pytest.raises(ValueError, match="target 0"):
         graph.solve(pinned)
+
+
+# --- Graph files (pd --deployment-graph) ---------------------------------------------------
+
+
+def _graph_file(tmp: Path, pools: list[dict[str, Any]], links: list[dict[str, Any]]) -> Path:
+    p = tmp / "graph.yaml"
+    p.write_text(yaml.safe_dump({"schema": graph.SCHEMA, "pools": pools, "links": links}),
+                 encoding="utf-8")  # fmt: skip
+    return p
+
+
+def _pair_file(tmp: Path, hs: disagg.HeteroSizer, count: int = 1) -> Path:
+    """``hs``'s two machines as a graph file: prefill on one pool, decode on the other."""
+    pools = [
+        {"id": "pre", "machine": str(hs.prefill.machine_path), "count": count,
+         "serves": ["prefill"]},
+        {"id": "dec", "machine": str(hs.decode.machine_path), "count": 1, "serves": ["decode"],
+         "formats": {"kv": hs.formats["decode"]["kv_format"],
+                     "weights": hs.formats["decode"]["weight_format"]}},
+    ]  # fmt: skip
+    link = {"between": ["pre", "dec"], "bytes_per_s": hs.link_capacity_for(),
+            "device_bytes_per_s": hs.link[1], "latency_us": hs.link[0] * 1e6,
+            "relayout": hs.handoff.relayout, "layerwise": hs.handoff.layerwise}  # fmt: skip
+    return _graph_file(tmp, pools, [link])
+
+
+def _sizer(path: Path, hs: disagg.HeteroSizer, **share: disagg.Sizer) -> graph.GraphSizer:
+    """A ``GraphSizer`` for ``path`` at ``hs``'s targets, its pools' sizers taken from ``share``
+    (sized once by the cases above)."""
+    gs = graph.GraphSizer(path, LLAMA8, CODE, formats=hs.formats["prefill"],
+                          ttft_target_s=hs.prefill.ttft, tpot_target_s=hs.prefill.tpot)  # fmt: skip
+    gs.sizers.update(share)
+    gs.pair_up()
+    return gs
+
+
+@pytest.mark.parametrize("case", list(CASES))
+def test_two_pool_file_gives_hetero_sizers_rate(case: str, tmp_path: Path) -> None:
+    hs = CASES[case]()
+    gs = _sizer(_pair_file(tmp_path, hs), hs, pre=hs.prefill_alone, dec=hs.decode)
+    best = hs.best_pair()
+    sol = gs.solve()
+    assert best is not None and sol is not None
+    assert sol["requests_per_s"] == pytest.approx(best.requests_per_s, rel=1e-9)
+    kinds = sorted(r["kind"] for r in sol["runs"])
+    assert kinds == ["decode", "prefill"]
+    assert all(r["hands_off_to"]["pool"] == "dec" for r in sol["runs"] if r["kind"] == "prefill")
+
+
+def test_splitting_a_pool_changes_nothing(tmp_path: Path) -> None:
+    # Two H100 machines as one pool, or as two pools of one with a link each: three pools, the
+    # same rate while no link is full.
+    hs = _default()
+    (tmp_path / "one").mkdir()
+    one = _sizer(_pair_file(tmp_path / "one", hs, count=2), hs, pre=hs.prefill_alone,
+                 dec=hs.decode)  # fmt: skip
+    pools = [
+        {"id": "h1", "machine": str(H100X8), "count": 1, "serves": ["prefill"]},
+        {"id": "h2", "machine": str(H100X8), "count": 1, "serves": ["prefill"]},
+        {"id": "sn", "machine": str(SN40L8), "count": 1, "serves": ["decode"]},
+    ]
+    link = {"bytes_per_s": hs.link_capacity_for(), "device_bytes_per_s": hs.link[1]}
+    links = [{"between": ["h1", "sn"], **link}, {"between": ["h2", "sn"], **link}]
+    three = _sizer(_graph_file(tmp_path, pools, links), hs, h1=hs.prefill_alone,
+                   h2=hs.prefill_alone, sn=hs.decode)  # fmt: skip
+    a, b = one.solve(), three.solve()
+    assert a is not None and b is not None
+    assert not any(x["full"] for x in a["links"] + b["links"])
+    assert b["requests_per_s"] == pytest.approx(a["requests_per_s"], rel=1e-9)
+    assert b["devices"] == a["devices"]
+
+
+def _prices(tmp: Path, name: str, price: float, currency: str = "relative") -> str:
+    p = tmp / f"{name}.yaml"
+    p.write_text(f"schema: prices-v1\ndescription: test\ncurrency: {currency}\n"
+                 f"per_device:\n  price: {price}\n"
+                 "  source: {ref: test, confidence: assumed}\nprices: {}\n",
+                 encoding="utf-8")  # fmt: skip
+    return str(p)
+
+
+def test_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str],
+             monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    hs = _default()
+    shared = {str(H100X8): hs.prefill_alone, str(SN40L8): hs.decode}
+    monkeypatch.setattr(disagg, "Sizer", lambda model, path, *a, **kw: shared[str(path)])
+    pa, pb = _prices(tmp_path, "a", 300), _prices(tmp_path, "b", 250)
+    pools = [
+        {"id": "h100", "machine": str(H100X8), "count": 8, "prices": pa},
+        {"id": "sn40l", "machine": str(SN40L8), "count": 8,
+         "prices": pb, "serves": ["decode"]},
+    ]  # fmt: skip
+    path = _graph_file(tmp_path, pools, [{"between": ["h100", "sn40l"], "bytes_per_s": "400GB/s",
+                                          "device_bytes_per_s": "50GB/s"}])  # fmt: skip
+    out = tmp_path / "out.json"
+    base = ["pd", "--deployment-graph", str(path), "--model", str(LLAMA8), "--workload",
+            str(CODE), "--ttft-target-ms", "300", "--tpot-target-ms", "20"]  # fmt: skip
+    assert main([*base, "--target-rps", "5", "-o", str(out)]) == 0
+    text = capsys.readouterr().out
+    assert "deployment graph" in text and "highest rate:" in text and "cheapest at 5 req/s" in text
+    r = json.loads(out.read_text(encoding="utf-8"))
+    assert r["schema"] == "pd-graph-v1" and r["currency"] == "relative"
+    sol = r["rows"][0]["solution"]
+    assert sol["requests_per_s"] == pytest.approx(5.0)
+    # No dearer than the cheapest pairing size_mix finds (one size per side; the graph may mix).
+    cost_p = sizing.machine_cost(hs.prefill.m, sizing.load_prices(pa))
+    cost_d = sizing.machine_cost(hs.decode.m, sizing.load_prices(pb))
+    row = disagg.size_mix(hs, [5.0], prefill_cost=cost_p, decode_cost=cost_d)[0]
+    options = [row[k]["cost"] for k in ("paired", "prefill_machine_only") if row[k]]
+    assert sol["cost"] <= min(options) * (1 + 1e-9)
+    # Refusals: flags the file replaces, a missing machine, unknown fields.
+    assert main([*base, "--machine", str(H100X8)]) == 2
+    assert "the graph file sets it" in capsys.readouterr().err
+    assert main([*base, "--tail"]) == 2
+    assert "not for graphs yet" in capsys.readouterr().err
+    assert main(["pd", "--model", str(LLAMA8), "--workload", str(CODE)]) == 2
+    assert "--deployment-graph" in capsys.readouterr().err
+    unpriced = _graph_file(tmp_path, [{**pools[0], "prices": None}, pools[1]], [])
+    assert main([*base[:2], str(unpriced), *base[3:], "--target-rps", "5"]) == 2
+    assert "prices on every pool" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("pools", "links", "error"), [
+    ([{"id": "a", "machine": str(H100X8), "count": 1, "colour": 1}], [], "unknown field colour"),
+    ([{"id": "a", "machine": str(H100X8), "count": 0}], [], "count"),
+    ([{"id": "a", "machine": "nope.yaml", "count": 1}], [], "no file"),
+    ([{"id": "a", "machine": str(H100X8), "count": 1, "serves": ["encode"]}], [], "serves"),
+    ([{"id": "a", "machine": str(H100X8), "count": 1}] * 2, [], "ids must differ"),
+    ([{"id": "a", "machine": str(H100X8), "count": 1}],
+     [{"between": ["a", "b"], "bytes_per_s": 1e9, "device_bytes_per_s": 1e9}], "two pools"),
+    ([{"id": "a", "machine": str(H100X8), "count": 1}],
+     [{"between": ["a", "a"], "bytes_per_s": 0, "device_bytes_per_s": 1e9}], "positive"),
+    ([{"id": "a", "machine": str(H100X8), "count": 1}],
+     [{"between": ["a", "a"], "bytes_per_s": 1e9, "device_bytes_per_s": 1e9}] * 2, "one link"),
+])  # fmt: skip
+def test_bad_graph_files_are_refused(tmp_path: Path, pools: list[dict[str, Any]],
+                                     links: list[dict[str, Any]], error: str) -> None:  # fmt: skip
+    with pytest.raises(ValueError, match=error):
+        graph.load(_graph_file(tmp_path, pools, links))
+    bad = tmp_path / "schema.yaml"
+    bad.write_text("schema: deployment-graph-v0\npools: []\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="schema must be"):
+        graph.load(bad)
+
+
+def test_shipped_example_loads() -> None:
+    pools, links = graph.load(ROOT / "graphs" / "h100-a100-sn40l.yaml")
+    assert [p.id for p in pools] == ["h100", "a100", "sn40l"]
+    assert all(p.machine.is_file() and p.serves == graph.KINDS for p in pools)
+    assert len(links) == 3 and all(x.bytes_per_s == 400e9 for x in links)

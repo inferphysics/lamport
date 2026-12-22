@@ -25,19 +25,23 @@ relaxation uses most; the solution names them in ``pools_limited_to`` and
 ``targets_limited_to``.
 
 The solve itself is in Rust (``lamport_core::graph``); this module builds graphs and reads
-solutions.
+solutions. ``GraphSizer`` builds one from a graph file (``pd --deployment-graph``): machine
+pools, the links between them, and what each pool may run.
 """
 
 from __future__ import annotations
 
 import json
 import math
-from typing import TYPE_CHECKING, Any
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 
-from lamport import _core
+import yaml
 
-if TYPE_CHECKING:
-    from lamport.disagg import HeteroSizer
+from lamport import _core, disagg, machine, public, sizing
 
 # Rates within this relative band are equal when choosing between graphs (the LP's rate
 # carries the solver's rounding).
@@ -59,7 +63,7 @@ def solve(
     return None if out is None else json.loads(out)
 
 
-def pair_graph(hs: HeteroSizer, p: int, d: int) -> dict[str, Any] | None:
+def pair_graph(hs: disagg.HeteroSizer, p: int, d: int) -> dict[str, Any] | None:
     """``HeteroSizer``'s pairing as a graph: one prefill machine and one decode machine, prefill
     instances of ``p`` devices and decode instances of ``d``, the KV crossing the link. Each
     (``p``, ``d``) pair is its own graph, since the prefill rate depends on the decode size.
@@ -83,7 +87,7 @@ def pair_graph(hs: HeteroSizer, p: int, d: int) -> dict[str, Any] | None:
     }
 
 
-def hetero_graph(hs: HeteroSizer) -> dict[str, Any] | None:
+def hetero_graph(hs: disagg.HeteroSizer) -> dict[str, Any] | None:
     """``HeteroSizer``'s pairing as one graph: a decode configuration per decode size, and a
     prefill configuration per (prefill size, decode size) pair, pinned to that decode size's
     configuration. None if no pair meets the targets."""
@@ -112,7 +116,7 @@ def hetero_graph(hs: HeteroSizer) -> dict[str, Any] | None:
     }
 
 
-def best_pair(hs: HeteroSizer) -> dict[str, Any] | None:
+def best_pair(hs: disagg.HeteroSizer) -> dict[str, Any] | None:
     """The best paired layout by the outer solve, chosen as ``HeteroSizer.run`` chooses: the
     most requests/s, then the fewest devices in use, then the first pair in size order.
 
@@ -150,3 +154,459 @@ def _better(a: dict[str, Any], b: dict[str, Any]) -> bool:
     if abs(ra - rb) > RATE_TIE * max(ra, rb):
         return ra > rb
     return int(a["devices_used"]) < int(b["devices_used"])
+
+
+# --- Graph files (``pd --deployment-graph``) ------------------------------------------------
+
+SCHEMA = "deployment-graph-v1"
+# What a pool may run: prefill or decode instances (handing off over links), colocated
+# instances, or prefill and decode inside one machine (``pd``'s two layouts on one machine).
+KINDS = ("prefill", "decode", "colocated", "disaggregated")
+_FORMATS = {"weights": "weight_format", "kv": "kv_format", "experts": "expert_format",
+            "state": "state_format"}  # fmt: skip
+
+
+@dataclass(frozen=True)
+class PoolSpec:
+    """A graph file's pool: up to ``count`` machines of one file."""
+
+    id: str
+    machine: Path
+    count: int
+    serves: tuple[str, ...]
+    prices: Path | None = None
+    calibration: str | None = None
+    calibration_note: str | None = None  # a public calibration's measured accuracy
+    formats: Mapping[str, str] | None = None  # overrides of the command's formats
+
+
+@dataclass(frozen=True)
+class LinkSpec:
+    """A graph file's link between two pools (or a pool's machines): the whole link's bytes/s
+    in each direction, each device's share during a hand-off, and the connector."""
+
+    between: tuple[str, str]
+    bytes_per_s: float
+    device_bytes_per_s: float
+    latency_s: float
+    handoff: disagg.Handoff
+
+
+def _fields(
+    obj: Any, where: str, required: tuple[str, ...], optional: tuple[str, ...]
+) -> dict[str, Any]:
+    if not isinstance(obj, dict):
+        raise ValueError(f"{where}: expected a mapping")
+    if missing := [k for k in required if k not in obj]:
+        raise ValueError(f"{where}: missing {', '.join(missing)}")
+    if extra := sorted(set(obj) - set(required) - set(optional)):
+        raise ValueError(f"{where}: unknown field {', '.join(extra)}")
+    return obj
+
+
+def _quantity(v: Any, where: str) -> float:
+    x = _core.parse_quantity("bytes_per_s", str(v))
+    if not (math.isfinite(x) and x > 0):
+        raise ValueError(f"{where} must be a positive bandwidth")
+    return x
+
+
+def _number(v: Any, where: str) -> float:
+    if isinstance(v, bool) or not isinstance(v, int | float) or not (math.isfinite(v) and v >= 0):
+        raise ValueError(f"{where} must be a number >= 0")
+    return float(v)
+
+
+def _pool_spec(i: int, raw: Any, base: Path) -> PoolSpec:
+    where = f"pools[{i}]"
+    raw = _fields(raw, where, ("id", "machine", "count"),
+                  ("serves", "prices", "calibration", "formats"))  # fmt: skip
+    pid, count = raw["id"], raw["count"]
+    if not isinstance(pid, str) or not pid:
+        raise ValueError(f"{where}.id must be a name")
+    if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+        raise ValueError(f"{where}.count must be a whole number of machines >= 1")
+    serves = raw.get("serves", list(KINDS))
+    if not (isinstance(serves, list) and serves and set(serves) <= set(KINDS)
+            and len(set(serves)) == len(serves)):  # fmt: skip
+        raise ValueError(f"{where}.serves must list some of {', '.join(KINDS)}, each once")
+    path = Path(os.path.normpath(base / str(raw["machine"])))
+    if not path.is_file():
+        raise ValueError(f"{where}.machine: no file {path}")
+    prices = (
+        None if raw.get("prices") is None else Path(os.path.normpath(base / str(raw["prices"])))
+    )
+    if prices is not None and not prices.is_file():
+        raise ValueError(f"{where}.prices: no file {prices}")
+    cal, note = raw.get("calibration"), None
+    if cal is not None:
+        if public.is_public(str(cal)):
+            r = public.resolve(str(cal), machine.load(path).data["name"])
+            cal, note = str(r.path), r.describe()
+        else:
+            cal = os.path.normpath(base / str(cal))
+    formats = _fields(raw.get("formats", {}), f"{where}.formats", (), tuple(_FORMATS))
+    return PoolSpec(pid, path, count, tuple(k for k in KINDS if k in serves), prices, cal,
+                    note, {_FORMATS[k]: str(v) for k, v in formats.items()})  # fmt: skip
+
+
+def _link_spec(i: int, raw: Any, ids: list[str]) -> LinkSpec:
+    where = f"links[{i}]"
+    raw = _fields(raw, where, ("between", "bytes_per_s", "device_bytes_per_s"),
+                  ("latency_us", "overhead_us", "relayout", "layerwise"))  # fmt: skip
+    between = raw["between"]
+    if not (isinstance(between, list) and len(between) == 2 and set(between) <= set(ids)):
+        raise ValueError(f"{where}.between must name two pools (or one twice)")
+    for flag in ("relayout", "layerwise"):
+        if not isinstance(raw.get(flag, False), bool):
+            raise ValueError(f"{where}.{flag} must be true or false")
+    handoff = disagg.Handoff(_number(raw.get("overhead_us", 0.0), f"{where}.overhead_us") * 1e-6,
+                             raw.get("relayout", False), raw.get("layerwise", False))  # fmt: skip
+    return LinkSpec((between[0], between[1]),
+                    _quantity(raw["bytes_per_s"], f"{where}.bytes_per_s"),
+                    _quantity(raw["device_bytes_per_s"], f"{where}.device_bytes_per_s"),
+                    _number(raw.get("latency_us", 10.0), f"{where}.latency_us") * 1e-6,
+                    handoff)  # fmt: skip
+
+
+def load(path: str | Path) -> tuple[list[PoolSpec], list[LinkSpec]]:
+    """A ``deployment-graph-v1`` file's pools and links. Paths in it are relative to the file;
+    ``calibration`` may also be ``public[:engine]``."""
+    path = Path(path)
+    raw = _fields(yaml.safe_load(path.read_text(encoding="utf-8")), str(path),
+                  ("schema", "pools"), ("links",))  # fmt: skip
+    if raw["schema"] != SCHEMA:
+        raise ValueError(f"{path}: schema must be {SCHEMA}")
+    if not isinstance(raw["pools"], list) or not raw["pools"]:
+        raise ValueError(f"{path}: pools must list at least one pool")
+    pools = [_pool_spec(i, p, path.parent) for i, p in enumerate(raw["pools"])]
+    ids = [p.id for p in pools]
+    if len(set(ids)) != len(ids):
+        raise ValueError(f"{path}: pool ids must differ")
+    links = [_link_spec(i, x, ids) for i, x in enumerate(raw.get("links") or [])]
+    pairs = [frozenset(x.between) for x in links]
+    if len(set(pairs)) != len(pairs):
+        raise ValueError(f"{path}: one link per pair of pools")
+    return pools, links
+
+
+@dataclass(frozen=True)
+class Option:
+    """One configuration of the graph: what it runs, on which pool, and its instance."""
+
+    kind: str  # prefill | decode | colocated | disaggregated
+    pool: str
+    devices: int
+    rate: float
+    detail: Any  # disagg.Pool, or disagg.Layout for a machine's own layout
+    to: int | None = None  # prefill: the decode configuration it hands off to
+    kv_bytes_per_request: float | None = None  # prefill: bytes per hand-off
+
+
+class GraphSizer:
+    """Prefill, decode, colocated and in-machine layouts on every pool of a graph file, sized
+    once per pool (each pool's ``Sizer``), and the outer solve over them.
+
+    A prefill instance's rate depends on where its KV goes, so there is one prefill
+    configuration per (prefill size, decode configuration) reached over a link, pinned to it,
+    with that sender's KV bytes. Colocated instances, and prefill and decode inside one machine
+    (that machine's best such layout), serve whole requests. Within one pool, prefill and
+    decode on different machines need a link from the pool to itself."""
+
+    def __init__(self, path: str | Path, model: str | Path, workload: str | Path, *,
+                 formats: dict[str, Any] | None = None, **kwargs: Any) -> None:  # fmt: skip
+        """``formats``: the command's; a pool's ``formats`` override them. ``kwargs`` are
+        ``Sizer``'s (targets, chunk, budget, max_model_len, speculative)."""
+        self.path = Path(path)
+        self.pools, self.links = load(path)
+        base = formats or {"weight_format": "bf16", "kv_format": "bf16"}
+        self.sizers = {
+            p.id: disagg.Sizer(model, p.machine, workload, calibration=p.calibration,
+                               formats={**base, **(p.formats or {})}, **kwargs)
+            for p in self.pools
+        }  # fmt: skip
+        self._options: list[Option] | None = None
+        self.pair_up()
+
+    def pair_up(self) -> None:
+        """Pair the pools each link joins, prefill to decode, from ``sizers`` (again after
+        replacing any of them)."""
+        serves = {p.id: p.serves for p in self.pools}
+        self.pairs: dict[tuple[str, str], disagg.HeteroSizer] = {}
+        for x in self.links:
+            for a, b in dict.fromkeys([x.between, x.between[::-1]]):
+                if "prefill" in serves[a] and "decode" in serves[b]:
+                    self.pairs[(a, b)] = disagg.HeteroSizer.from_sizers(
+                        self.sizers[a], self.sizers[b], link=(x.latency_s, x.device_bytes_per_s),
+                        link_capacity=x.bytes_per_s, handoff=x.handoff)  # fmt: skip
+        self._options = None
+
+    def options(self) -> list[Option]:
+        """Every configuration, in pool order: decode, colocated and in-machine layouts, then
+        prefill per link and decode configuration."""
+        if self._options is not None:
+            return self._options
+        out = [o for p in self.pools for o in self._own(p)]
+        decode = [k for k, o in enumerate(out) if o.kind == "decode"]
+        for (a, b), hs in self.pairs.items():
+            for k in (k for k in decode if out[k].pool == b):
+                for size in self.sizers[a].sizes():
+                    if (pre := hs.prefill.prefill_pool(size, out[k].devices)) is not None:
+                        out.append(Option("prefill", a, size, pre.rate, pre, k,
+                                          hs.kv_bytes_per_request()))  # fmt: skip
+        self._options = out
+        return out
+
+    def _own(self, p: PoolSpec) -> list[Option]:
+        """A pool's configurations that need no link: decode, colocated, and its machine's best
+        in-machine layout."""
+        s, out = self.sizers[p.id], []
+        for d in s.sizes() if "decode" in p.serves else []:
+            if (dec := s.decode_pool(d)) is not None:
+                out.append(Option("decode", p.id, d, dec.rate, dec))
+        for d in s.sizes() if "colocated" in p.serves else []:
+            if (lay := s.colocated(d)) is not None:
+                out.append(Option("colocated", p.id, d, lay.pools["colocated"].rate, lay))
+        if "disaggregated" in p.serves:
+            _, dis = s.layouts()
+            if best := max(dis, key=lambda x: x.requests_per_s, default=None):
+                out.append(Option("disaggregated", p.id, s.n, best.requests_per_s, best))
+        return out
+
+    def graph(self, costs: Mapping[str, float] | None = None) -> dict[str, Any]:
+        """The outer solve's input; ``costs`` per pool id (one machine's cost)."""
+        idx = {p.id: i for i, p in enumerate(self.pools)}
+        configs: list[dict[str, Any]] = []
+        for o in self.options():
+            c: dict[str, Any] = {
+                "unit": 1 if o.kind == "decode" else 0,
+                "pool": idx[o.pool],
+                "devices": o.devices,
+                "rate": o.rate,
+            }
+            if o.kind in ("colocated", "disaggregated"):
+                c["colocated"] = [1]
+            if o.to is not None:
+                c["to"] = [{"edge": 0, "config": o.to, "bytes_per_request": o.kv_bytes_per_request}]
+            configs.append(c)
+        links = []
+        for x in self.links:
+            for a, b in dict.fromkeys([x.between, x.between[::-1]]):
+                links.append({"from_pool": idx[a], "to_pool": idx[b],
+                              "capacity_bytes_per_s": x.bytes_per_s})  # fmt: skip
+        sent = [o.kv_bytes_per_request or 0.0 for o in self.options()]
+        return {
+            "pools": [
+                {
+                    "machines": p.count,
+                    "devices_per_machine": self.sizers[p.id].n,
+                    "machine_cost": None if costs is None else costs[p.id],
+                }
+                for p in self.pools
+            ],
+            "units": 2,
+            "configs": configs,
+            "edges": [{"from": 0, "to": 1, "bytes_per_request": max(sent, default=0.0)}],
+            "links": links,
+        }
+
+    def costs(self) -> tuple[dict[str, float], str]:
+        """One machine's cost per pool, from its price file, and the currency."""
+        books = {}
+        for p in self.pools:
+            if p.prices is None:
+                raise ValueError(f"--target-rps needs prices on every pool; {p.id} has none")
+            books[p.id] = sizing.load_prices(p.prices)
+        currencies = {b.currency for b in books.values()}
+        if len(currencies) > 1:
+            raise ValueError(f"the pools' prices are in different currencies "
+                             f"({', '.join(sorted(currencies))})")  # fmt: skip
+        costs = {k: sizing.machine_cost(self.sizers[k].m, b) for k, b in books.items()}
+        return costs, currencies.pop()
+
+    def solve(self, target_requests_per_s: float | None = None, *,
+              exact: bool = False) -> dict[str, Any] | None:  # fmt: skip
+        """The highest rate (or with a target, the lowest cost serving it) over the graph, as
+        ``read`` describes it; None if no deployment serves it. ``exact`` lifts the limits on
+        pools and pinned targets solved exactly (slower)."""
+        costs, currency = self.costs() if target_requests_per_s is not None else (None, None)
+        big = 1 << 30
+        limit = big if exact else None
+        g = self.graph(costs)
+        sol = solve(g, target_requests_per_s=target_requests_per_s, exact_pools=limit,
+                    exact_targets=limit)  # fmt: skip
+        if sol is None:
+            return None
+        out = self.read(sol)
+        if currency is not None:
+            out["currency"] = currency
+        return out
+
+    def read(self, sol: dict[str, Any]) -> dict[str, Any]:
+        """A solution in the graph file's terms: per pool, its machines in use and what runs on
+        them; per link, the KV it carries; which pools and links are full."""
+        opts = self.options()
+        idx = {p.id: i for i, p in enumerate(self.pools)}
+        runs = []
+        used = dict.fromkeys(idx, 0)
+        for ch in sol["chosen"]:
+            o = opts[ch["config"]]
+            used[o.pool] += ch["machines"]
+            r: dict[str, Any] = {
+                "pool": o.pool,
+                "kind": o.kind,
+                "devices_per_instance": o.devices,
+                "instances": ch["instances"],
+                "machines": ch["machines"],
+                "requests_per_s_each": o.rate,
+            }
+            if o.kind == "disaggregated":
+                lay = o.detail
+                r["layout"] = {"instances": dict(lay.instances),
+                               "devices": {k: v.devices for k, v in lay.pools.items()}}  # fmt: skip
+            else:
+                pool = o.detail.pools["colocated"] if o.kind == "colocated" else o.detail
+                r["split"], r["detail"] = pool.split, pool.detail
+            if o.to is not None:
+                r["hands_off_to"] = {"pool": opts[o.to].pool, "devices": opts[o.to].devices}
+            runs.append(r)
+        bytes_from = {o.pool: o.kv_bytes_per_request for o in opts if o.kind == "prefill"}
+        carried: dict[tuple[str, str], float] = {}
+        for f in sol["flows"]:
+            a, b = self.pools[f["from_pool"]].id, self.pools[f["to_pool"]].id
+            carried[(a, b)] = f["requests_per_s"] * (bytes_from.get(a) or 0.0)
+        links = []
+        for x in self.links:
+            for a, b in dict.fromkeys([x.between, x.between[::-1]]):
+                got = carried.get((a, b), 0.0)
+                links.append({"from": a, "to": b, "bytes_per_s": got,
+                              "capacity_bytes_per_s": x.bytes_per_s,
+                              "full": got >= x.bytes_per_s * (1 - 1e-6)})  # fmt: skip
+        pools = [{"id": p.id, "machine": str(p.machine), "machines_used": used[p.id],
+                  "machines": p.count, "full": used[p.id] >= p.count,
+                  "calibrated": p.calibration is not None}
+                 for p in self.pools]  # fmt: skip
+        return {
+            "requests_per_s": sol["requests_per_s"],
+            "devices": sol["devices"],
+            "cost": sol["cost"],
+            "runs": runs,
+            "pools": pools,
+            "links": links,
+            "pools_limited_to": None if sol["pools_limited_to"] is None
+            else [self.pools[i].id for i in sol["pools_limited_to"]],
+            "targets_limited_to": None if sol["targets_limited_to"] is None
+            else [_label(opts[k]) for k in sol["targets_limited_to"]],
+        }  # fmt: skip
+
+
+def _label(o: Option) -> str:
+    return f"{o.kind} on {o.pool}, {o.devices} devices"
+
+
+def _solution_lines(sol: dict[str, Any], currency: str | None = None) -> list[str]:
+    head = f"{sol['requests_per_s']:.2f} req/s on {sol['devices']} devices"
+    if currency is not None:
+        head += f", cost {sol['cost']:.6g} {currency}"
+    lines = [head]
+    width = max((len(r["pool"]) for r in sol["runs"]), default=0)
+    for r in sol["runs"]:
+        what = {"prefill": "prefill", "decode": "decode", "colocated": "colocated",
+                "disaggregated": "prefill and decode in each machine"}[r["kind"]]  # fmt: skip
+        line = (f"  {r['pool']:<{width}}  {r['machines']} machine(s): {what}, "
+                f"{r['instances']} x {r['devices_per_instance']}-device instance(s), "
+                f"{r['requests_per_s_each']:.3g} req/s each")  # fmt: skip
+        if r["kind"] == "disaggregated":
+            n, d = r["layout"]["instances"], r["layout"]["devices"]
+            line = (f"  {r['pool']:<{width}}  {r['machines']} machine(s): {what} "
+                    f"({n['prefill']} x {d['prefill']}-device prefill, {n['decode']} x "
+                    f"{d['decode']}-device decode), {r['requests_per_s_each']:.3g} req/s "
+                    "each")  # fmt: skip
+        if to := r.get("hands_off_to"):
+            line += f", KV to {to['pool']} decode ({to['devices']} devices)"
+        lines.append(line)
+    for x in sol["links"]:
+        if x["bytes_per_s"] > 0:
+            lines.append(f"  link {x['from']} -> {x['to']}: {x['bytes_per_s'] / 1e9:.3g} of "
+                         f"{x['capacity_bytes_per_s'] / 1e9:.3g} GB/s"
+                         + (" (full)" if x["full"] else ""))  # fmt: skip
+    full = [p["id"] for p in sol["pools"] if p["full"]]
+    if full:
+        lines.append(f"  every machine in use: {', '.join(full)}")
+    for key, what in (("pools_limited_to", "pools"), ("targets_limited_to", "decode targets")):
+        if sol.get(key):
+            lines.append(f"  solved exactly over the {what} the relaxation uses most "
+                         f"({'; '.join(sol[key])}); --exact searches them all")  # fmt: skip
+    return lines
+
+
+def report(r: dict[str, Any]) -> str:
+    """Plain-text summary of ``pd --deployment-graph``."""
+    out = [f"deployment graph {r['graph']}: {len(r['pools'])} pools, {len(r['links'])} links"]
+    cal = [p["id"] for p in r["pools"] if not p["calibrated"]]
+    if cal:
+        out.append(f"uncalibrated pools: {', '.join(cal)} (add calibration: to them)")
+    if r["highest"] is None:
+        out.append("highest rate: no deployment meets the targets")
+    else:
+        first, *rest = _solution_lines(r["highest"])
+        out += [f"highest rate: {first}", *rest]
+    for row in r.get("rows", []):
+        sol = row["solution"]
+        if sol is None:
+            out.append(f"at {row['requests_per_s']:g} req/s: no deployment serves it")
+        else:
+            first, *rest = _solution_lines(sol, r.get("currency"))
+            out += [f"cheapest at {row['requests_per_s']:g} req/s: {first}", *rest]
+    return "\n".join(out)
+
+
+def run(gs: GraphSizer, rates: list[float] | None = None, *, exact: bool = False) -> dict[str, Any]:
+    """``pd --deployment-graph``'s result: the highest rate, and the cheapest deployment at each
+    of ``rates`` (needs prices on every pool)."""
+    s = next(iter(gs.sizers.values()))
+    out: dict[str, Any] = {
+        "schema": "pd-graph-v1",
+        "graph": str(gs.path),
+        "targets": {"ttft_s": s.ttft, "tpot_s": s.tpot},
+        "lengths": {"prompt_mean": s.len.prompt_mean, "output_mean": s.len.output_mean},
+        "pools": [
+            {
+                "id": p.id,
+                "machine": str(p.machine),
+                "count": p.count,
+                "serves": list(p.serves),
+                "calibrated": p.calibration is not None,
+            }
+            for p in gs.pools
+        ],
+        "links": [
+            {
+                "between": list(x.between),
+                "bytes_per_s": x.bytes_per_s,
+                "device_bytes_per_s": x.device_bytes_per_s,
+                "latency_s": x.latency_s,
+                "overhead_s": x.handoff.overhead_s,
+                "relayout": x.handoff.relayout,
+                "layerwise": x.handoff.layerwise,
+            }
+            for x in gs.links
+        ],
+        "assumptions": {
+            "queueing": "M/G/1 per prefill instance",
+            "machines": "not shared between configurations",
+            "same_pool_handoff": "needs a link from the pool to itself",
+        },
+        "highest": gs.solve(exact=exact),
+    }
+    if rates:
+        if any(not (math.isfinite(x) and x > 0) for x in rates):
+            raise ValueError("target rates must be > 0")
+        rows = []
+        for rate in rates:
+            sol = gs.solve(rate, exact=exact)
+            if sol is not None:
+                out["currency"] = sol.pop("currency")
+            rows.append({"requests_per_s": rate, "solution": sol})
+        out["rows"] = rows
+    return out

@@ -153,3 +153,49 @@ def test_mi325x_r1_requires_evidence_for_kv_format() -> None:
     vllm = fetcher.select(R1, [dict(row, framework="vllm")])
     assert len(vllm) == 3
     assert {p["kv_format"] for p in vllm} == {"bf16"}
+
+
+@pytest.mark.parametrize(
+    ("name", "model", "run", "image", "precision", "tp"),
+    [
+        (QWEN, "qwen3.5", "28719974515/attempts/1", "v0.5.14-cu130", "bf16", 8),
+        (QWEN, "qwen3.5", "28719983892/attempts/1", "v0.5.14-cu130", "fp8", 4),
+        (R1, "dsr1", "23552373331/attempts/2", "v0.5.9-cu130", "fp8", 8),
+    ],
+)
+def test_b200_cache_from_sglang_launch(
+    name: str, model: str, run: str, image: str, precision: str, tp: int
+) -> None:
+    row = _row(
+        hardware="b200",
+        model=model,
+        precision=precision,
+        run_url=fetcher.RUN + run,
+        image="lmsysorg/sglang:" + image,
+        decode_tp=tp,
+        num_decode_gpu=tp,
+    )
+    points = fetcher.select(name, [row, dict(row, id="2", conc=16)])
+    assert len(points) == 6
+    # Same launch stays one holdout, even though each measurement has its own log.
+    assert {p["source"]["url"] for p in points} == {row["run_url"]}
+    assert {p["kv_format"] for p in points} == {precision}
+    assert {p["weight_format"] for p in points} == {precision}
+    assert all(p["notes"].endswith("/reproduce?id=" + p["id"].split("-")[1]) for p in points)
+
+    # Do not transfer cache evidence between images, attempts, or topologies.
+    for changed in (
+        dict(row, image="lmsysorg/sglang:future"),
+        dict(row, run_url=row["run_url"] + "0"),
+        dict(row, precision="fp4"),
+        dict(row, decode_ep=tp),
+        dict(row, num_decode_gpu=2, decode_tp=2),
+    ):
+        assert fetcher.select(name, [changed]) == []
+
+
+def test_b200_r1_cache_correction_is_sglang_only() -> None:
+    row = _row(hardware="b200", model="dsr1", precision="fp8", framework="trt")
+    points = fetcher.select(R1, [row])
+    assert len(points) == 3
+    assert {p["kv_format"] for p in points} == {"bf16"}

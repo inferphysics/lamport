@@ -43,8 +43,8 @@ SGLANG_MACHINES = (
     "a100x8-nvlink", "b200x8-nvlink", "h200x8-nvlink",
     "mi300x8-xgmi", "mi325x8-xgmi", "mi355x8-xgmi",
 )  # fmt: skip
-# B200 ships since Qwen3-235B-A22B joined its corpus (13 non-DeepSeek TPOT points of 40):
-# held-out-model error 25%, against 55% with only four non-DeepSeek points.
+# B200: five models including Qwen3.5 and DeepSeek-R1, 84 TPOT points from 11 sources.
+# Held-out-run error 16%, held-out-model error 18% (against 65% uncalibrated).
 # H200 ships since Gemma 4 (12B, 26B-A4B, 31B) joined DeepSeek-R1 (21 TPOT points, 4 models):
 # held-out-run error 9%, held-out-model error 18% (against 38% uncalibrated).
 # MI325X: Qwen3.5 and DeepSeek-R1, 45 TPOT points from 8 runs (27% run, 27% model).

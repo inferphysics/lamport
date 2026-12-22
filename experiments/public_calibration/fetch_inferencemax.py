@@ -16,7 +16,7 @@ Metrics: mean TPOT (decode fit), median TTFT (prefill fit) and output throughput
 (validation only, ``serving.py``), one point each per run.
 
 Every model uses the same 2026-12-17 API snapshot for serving, transfer and SGLang calibration.
-For MI325X and MI355X SGLang, retain only launches with verified checkpoint and KV formats.
+For B200, MI325X and MI355X SGLang, keep launches with verified checkpoints and KV settings.
 """
 
 from __future__ import annotations
@@ -73,7 +73,36 @@ MI355X_SGLANG = {
     RUN + "36086631310/attempts/1": ("qwen3.5", "fp8", "bf16"),
     RUN + "39166423424/attempts/1": ("dsr1", "fp8", "fp8"),
 }
-VERIFIED_SGLANG = {"mi325x8-xgmi": MI325X_SGLANG, "mi355x8-xgmi": MI355X_SGLANG}
+# On B200 a cached checkpoint path can be a local alias. Bind each format to
+# the run attempt, image tag and TP degrees verified in the reproduction logs.
+B200_SGLANG: dict[str, tuple[tuple[str, str, str], str, tuple[int, ...]]] = {
+    RUN + "22212686855/attempts/1": (
+        ("qwen3.5", "bf16", "bf16"), "nightly-dev-20260216-d3bae71e", (8,),
+    ),
+    RUN + "23467712427/attempts/1": (
+        ("qwen3.5", "fp8", "fp8"), "v0.5.9-cu130-amd64", (8,),
+    ),
+    RUN + "23552373331/attempts/2": (
+        ("dsr1", "fp8", "fp8"), "v0.5.9-cu130", (8,),
+    ),
+    RUN + "26306422380/attempts/1": (
+        ("dsr1", "fp8", "fp8"), "v0.5.12-cu130", (4, 8),
+    ),
+    RUN + "28719974515/attempts/1": (
+        ("qwen3.5", "bf16", "bf16"), "v0.5.14-cu130", (8,),
+    ),
+    RUN + "28719983892/attempts/1": (
+        ("qwen3.5", "fp8", "fp8"), "v0.5.14-cu130", (4, 8),
+    ),
+    RUN + "35317697106/attempts/1": (
+        ("qwen3.5", "fp8", "fp8"), "nightly-dev-cu13-20260918-20518d85", (4, 8),
+    ),
+}  # fmt: skip
+VERIFIED_SGLANG = {
+    "b200x8-nvlink": {run: recipe[0] for run, recipe in B200_SGLANG.items()},
+    "mi325x8-xgmi": MI325X_SGLANG,
+    "mi355x8-xgmi": MI355X_SGLANG,
+}
 
 
 def fetch(name: str) -> list[dict[str, Any]]:
@@ -113,6 +142,10 @@ def select(name: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 continue
             if int(r["decode_ep"]) != 1 or r.get("decode_dp_attention") is not False:
                 continue
+            if machine == "b200x8-nvlink":
+                _, tag, degrees = B200_SGLANG[r["run_url"]]
+                if r["image"] != "lmsysorg/sglang:" + tag or int(r["decode_tp"]) not in degrees:
+                    continue
         if r["spec_method"] != "none" or r["disagg"] or r["is_multinode"]:
             continue
         if r.get("benchmark_type") != "single_turn" or r.get("offload_mode") != "off":

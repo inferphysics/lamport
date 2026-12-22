@@ -16,7 +16,7 @@ request lengths and serving overhead. The existing shipped calibration stays fix
 so only the **additional** fit is held out. Each fold discards its temporary fits.
 This command never writes the high-load replay or calls its scorer.
 
-On the 2026-12-17 snapshot (file SHA-256 `5558c8a165f71cc6652a86bd6cbdbe5a359244f417bca10690eb597ce473bb8c`),
+On the 2026-12-17 snapshot (file SHA-256 `525266cc876033202d5c8110ad99b938bfab602a5e86a8fc8a8647f4dd15fb39`),
 four of twelve sweeps had a usable fit from another sweep. Values are the median of
 absolute relative errors over the **profiled rows** of each held-out run.
 
@@ -158,8 +158,8 @@ give a nominal mean of 0.9 times each length. The exact per-request draws are un
 
 ## MI325X SGLang
 
-Regenerate the 2026-12-17 file even if you have the earlier 3,462-point download.
-The file now has 3,552 points. The vLLM rows used by the transfer check above are unchanged.
+The MI325X update grew the 2026-12-17 download from 3,462 points to 3,552.
+[Refresh it for B200](#b200-sglang) even if you have that copy. The vLLM rows are unchanged.
 
 ```sh
 python experiments/public_calibration/fetch_inferencemax.py
@@ -201,3 +201,77 @@ in both weight formats. We model this as BF16 using the same dtype assumption
 and length convention documented for [MI355X](#mi355x-sglang). The nominal lengths
 do not recover individual request draws. These two models offer limited evidence
 about transfer to other architectures, especially for TTFT.
+
+## B200 SGLang
+
+Refresh the 2026-12-17 download. It now has 3,678 points. Of the previous 3,552,
+3,489 are unchanged. The other 63 change only the KV format and notes on 21
+DeepSeek-R1-0528 records. The 42 new Qwen3.5-397B-A17B records add 126 points.
+Each record supplies mean TPOT, median TTFT and output throughput. Only TPOT
+enters the decode fit.
+
+```sh
+python experiments/public_calibration/fetch_inferencemax.py
+lamport calibrate public calibrations/public/corpus/inferencemax.yaml \
+  calibrations/public/corpus/sglang.yaml --machine b200x8-nvlink --engine sglang \
+  --held-out -o b200-check.yaml
+```
+
+Each row below is one run attempt. The example links go to the reproduction
+records. Follow the URL in each point's notes to inspect its own
+`logs.engine.engine_args.args` and compare the run's `head_sha` with the recipe.
+Within each run, hold out all TP degrees, lengths and concurrencies together.
+
+| 2026 | Weights | TP | Nominal ISL/OSL | Records | Example | Recipe |
+|---|---|---|---|---:|---|---|
+| 02-20 | Qwen BF16 | 8 | 1k/8k | 5 | [94907](https://inferencex.semianalysis.com/api/v1/reproduce?id=94907) | [9dc87a6](https://github.com/SemiAnalysisAI/InferenceX/blob/9dc87a68c19c17bc0bd367e2ed72d3f9f95ed951/benchmarks/single_node/qwen3.5_bf16_b200.sh) |
+| 03-24 | Qwen FP8 | 8 | 1k/8k | 3 | [96371](https://inferencex.semianalysis.com/api/v1/reproduce?id=96371) | [6a5dad4](https://github.com/SemiAnalysisAI/InferenceX/blob/6a5dad463efe03fca04526048d0027a47f7e20be/benchmarks/single_node/qwen3.5_fp8_b200.sh) |
+| 03-25 | R1 FP8 | 8 | 1k/8k | 5 | [96742](https://inferencex.semianalysis.com/api/v1/reproduce?id=96742) | [12ba0ae](https://github.com/SemiAnalysisAI/InferenceX/blob/12ba0ae07289e3212840f8f59913ddee97b07f73/benchmarks/single_node/dsr1_fp8_b200.sh) |
+| 05-22 | R1 FP8 | 4, 8 | 1k/1k, 8k/1k | 16 | [415276](https://inferencex.semianalysis.com/api/v1/reproduce?id=415276) | [6a4fe2a](https://github.com/SemiAnalysisAI/InferenceX/blob/6a4fe2a1272bcd6c9df8ea6539f593088ba90437/benchmarks/single_node/dsr1_fp8_b200.sh) |
+| 07-04 | Qwen BF16 | 8 | 1k/1k, 8k/1k | 10 | [432483](https://inferencex.semianalysis.com/api/v1/reproduce?id=432483) | [9c857ae](https://github.com/SemiAnalysisAI/InferenceX/blob/9c857ae69c82784dc4c665b2e6ffdb1dd18dae3c/benchmarks/single_node/fixed_seq_len/qwen3.5_bf16_b200.sh) |
+| 07-05 | Qwen FP8 | 4, 8 | 1k/1k | 8 | [432680](https://inferencex.semianalysis.com/api/v1/reproduce?id=432680) | [e13168e](https://github.com/SemiAnalysisAI/InferenceX/blob/e13168e5162caddfdc14ee3b6ce013e6d995c611/benchmarks/single_node/fixed_seq_len/qwen3.5_fp8_b200.sh) |
+| 09-18 | Qwen FP8 | 4, 8 | 8k/1k | 16 | [442508](https://inferencex.semianalysis.com/api/v1/reproduce?id=442508) | [4db9e4a](https://github.com/SemiAnalysisAI/InferenceX/blob/4db9e4a2b21054237342f02b6b6412f94841be9b/benchmarks/single_node/fixed_seq_len/qwen3.5_fp8_b200.sh) |
+
+All 63 records use one node, one engine instance, PP, EP and DP of one, and no
+DP attention, speculative decode or offload. Check the model path against the
+record's checkpoint name. R1 sometimes uses a local `dsr1-0528-fp8` alias.
+Both R1 and FP8 Qwen set `kv_cache_dtype=fp8_e4m3`. Qwen's FP8 launch also
+sets `mamba_ssm_dtype=bfloat16`. The single weight format is an approximation.
+BF16 Qwen has no quantization and leaves KV on `auto`. We assume BF16 from the
+[text dtype](https://huggingface.co/Qwen/Qwen3.5-397B-A17B/blob/main/config.json)
+and [SGLang's fallback](https://github.com/sgl-project/sglang/blob/v0.5.14/python/sglang/srt/model_executor/model_runner.py#L2337-L2356).
+The [workflow default](https://github.com/SemiAnalysisAI/InferenceX/blob/4db9e4a2b21054237342f02b6b6412f94841be9b/.github/workflows/benchmark-tmpl.yml#L58-L61),
+[benchmark command](https://github.com/SemiAnalysisAI/InferenceX/blob/4db9e4a2b21054237342f02b6b6412f94841be9b/benchmarks/benchmark_lib.sh#L957-L970)
+and [sampler](https://github.com/SemiAnalysisAI/InferenceX/blob/4db9e4a2b21054237342f02b6b6412f94841be9b/infx/bench_serving/benchmark_serving.py#L265-L271)
+give a nominal mean of 0.9 times each length. Individual draws are unknown.
+
+Of the 63 B200 SGLang InferenceX TPOT points, `imax-415309` now fits in memory with FP8 KV
+and `imax-415278` remains infeasible. Together with 22 Cookbook and blog points,
+that gives 84 usable points from 11 sources. To reproduce both holdouts and
+the prefill decision, run `python experiments/public_calibration/evaluate.py`
+from the root in a clean checkout. This refits all machines and writes
+`results/public_calibration/summary_sglang.json`. The [B200 SGLang file](../../calibrations/public/b200x8-nvlink.sglang.calib.yaml)
+uses the 84 decode points only. Its `data_sha256` is `6bc479dd2a3eee40dc0e1f3a49ce4ed607dbbee4d2dd33ea9485434f3c9b1381`.
+
+Why does the CLI show 16.6% on held-out sources while the index gives 16.1%?
+For an even count the CLI prints the upper middle error (16.55%). The evaluator
+averages the middle pair (15.56% and 16.55%). We use the evaluator below.
+
+What happens on the **same earlier points**? Remove only B200 SGLang Qwen3.5
+from the input to recover the first column, keeping the R1 correction.
+For the second, include Qwen3.5 in training and score the same held-out IDs.
+Values are median absolute relative TPOT error with a whole model held out.
+
+| Held-out model | Points | Before adding Qwen3.5 | Including Qwen3.5 |
+|---|---:|---:|---:|
+| DeepSeek-R1 family | 29 | 21.85% | 9.08% |
+| gpt-oss-120b | 2 | 104.08% | 63.93% |
+| Qwen3-235B-A22B | 9 | 11.26% | 11.95% |
+| Qwen3-Next-80B-A3B | 2 | 50.44% | 55.78% |
+| All earlier points | 42 | 21.89% | 11.79% |
+
+Exactly 21 of these 42 errors shrink. Both earlier Qwen models get worse.
+Holding out sources instead, the median falls from 20.45% to 9.71% on these
+same points but p90 rises from 30.40% to 32.76%. The new model contributes
+half the expanded sample. Holding out both Qwen3.5 precisions together gives
+27.34% median error and 47.82% p90 on its 42 points.

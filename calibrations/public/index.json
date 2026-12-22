@@ -1,20 +1,20 @@
 {
   "b200x8-nvlink.sglang": {
     "external": [],
-    "held_out_model": 0.21450599534695491,
-    "held_out_run": 0.20205633067255335,
-    "points": 41,
-    "sources": 6,
+    "held_out_model": 0.17831527111710793,
+    "held_out_run": 0.16055958638211215,
+    "points": 84,
+    "sources": 11,
     "ttft": {
       "external": [],
-      "held_out_model": 0.494165466648012,
-      "held_out_run": 0.43755846672625753,
-      "points": 29,
-      "prefill_shipped": true,
-      "serving_overhead_s": 0.0992780491919626,
-      "uncalibrated": 0.8581927870078896
+      "held_out_model": 0.4321463919854732,
+      "held_out_run": 0.43734321257483133,
+      "points": 53,
+      "prefill_shipped": false,
+      "serving_overhead_s": 0.14986683955781005,
+      "uncalibrated": 0.8847708065051253
     },
-    "uncalibrated": 0.6906041809361001
+    "uncalibrated": 0.6455523205933471
   },
   "b200x8-nvlink.vllm": {
     "external": [],

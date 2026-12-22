@@ -20,7 +20,7 @@
 //! Traffic between units on the same pool is free unless a link from that pool to itself is
 //! given; traffic between different pools needs a link between them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -52,6 +52,21 @@ pub struct Config {
     pub devices: u32,
     /// Requests per second one instance serves.
     pub rate: f64,
+    /// Edges whose traffic from this configuration must go to one configuration of the
+    /// receiving unit: its rate was worked out for that receiver (for example a prefill whose
+    /// hand-off depends on the decode instance's size). Other edges go to any configuration.
+    #[serde(default)]
+    pub to: Vec<Target>,
+}
+
+/// An edge's traffic from a configuration, sent only to configuration `config`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Target {
+    /// Index into [`Graph::edges`]; the configuration's unit sends on it.
+    pub edge: usize,
+    /// Index into [`Graph::configs`]; a configuration of the edge's receiving unit.
+    pub config: usize,
 }
 
 /// Units `from` and `to` exchange `bytes_per_request` for every request.
@@ -144,8 +159,30 @@ pub struct Solution {
     /// Traffic per edge and pool pair.
     pub flows: Vec<Flow>,
     /// `None` when the solve was exact over every pool. Otherwise the pools solved exactly
-    /// ([`EXACT_POOLS`]); the rest kept their LP relaxation's counts, rounded down.
+    /// ([`Limits::pools`]); the rest kept their LP relaxation's counts, rounded down.
     pub pools_limited_to: Option<Vec<usize>>,
+    /// `None` when the solve was exact over every configuration that traffic is pinned to.
+    /// Otherwise the targets it kept ([`Limits::targets`]); the others, and the configurations
+    /// pinned to them, were left unused.
+    pub targets_limited_to: Option<Vec<usize>>,
+}
+
+/// How much of a large graph is solved exactly.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// Pools solved exactly ([`EXACT_POOLS`] by default).
+    pub pools: usize,
+    /// Configurations that traffic is pinned to, solved exactly ([`EXACT_TARGETS`]).
+    pub targets: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            pools: EXACT_POOLS,
+            targets: EXACT_TARGETS,
+        }
+    }
 }
 
 /// Graphs with at most this many pools are solved exactly. In larger ones only the pools their
@@ -153,6 +190,11 @@ pub struct Solution {
 /// rounded down (decision 0018's fallback). The exact solve over every pool took 8-77 s at 10
 /// pools on synthetic graphs, against a 10 s budget.
 pub const EXACT_POOLS: usize = 5;
+
+/// Graphs pinning traffic to at most this many configurations are solved exactly over them.
+/// In larger ones only the targets their LP relaxation serves most are kept. Pins multiply the
+/// near-equal choices: every prefill machine can serve any decode configuration.
+pub const EXACT_TARGETS: usize = 6;
 
 /// Tolerance when holding an earlier stage's optimum: relative and absolute. The absolute part
 /// sits above the solver's feasibility tolerance, as in placement (decision 0017).
@@ -180,7 +222,14 @@ struct Columns {
     kept: Vec<Kept>,
     /// Per (unit, pool) holding any configuration: its served rate.
     served: Vec<((usize, usize), usize)>,
+    /// Configurations with a rate of their own (they pin traffic, or traffic is pinned to
+    /// them): (configuration, served rate column).
+    own: Vec<(usize, usize)>,
+    /// Per (unit, pool) with such configurations: the rest of its served rate.
+    rest: Vec<usize>,
     flow: Vec<FlowCol>,
+    /// Pinned traffic: (edge, from pool, to pool, the sender's rate column).
+    pinned: Vec<FlowCol>,
 }
 
 /// `n` primes, for tie-break weights whose integer combinations don't coincide.
@@ -222,6 +271,20 @@ impl Graph {
                     "configuration {i} needs devices and a positive rate"
                 ));
             }
+            for (j, t) in c.to.iter().enumerate() {
+                let ok = self.edges.get(t.edge).is_some_and(|e| {
+                    e.from == c.unit && self.configs.get(t.config).is_some_and(|r| r.unit == e.to)
+                });
+                if !ok {
+                    return bad(format!(
+                        "configuration {i}'s target {j} must be an edge its unit sends on and a \
+                         configuration of the receiving unit"
+                    ));
+                }
+                if c.to[..j].iter().any(|o| o.edge == t.edge) {
+                    return bad(format!("configuration {i} pins edge {} twice", t.edge));
+                }
+            }
         }
         for (i, e) in self.edges.iter().enumerate() {
             if e.from >= self.units || e.to >= self.units || e.from == e.to {
@@ -244,54 +307,55 @@ impl Graph {
         Ok(())
     }
 
-    /// Per (unit, pool), the configurations that matter, in configuration order: the first with
-    /// the best rate per machine among those that fit on one machine, and each larger one that
-    /// no other larger one (no more machines, no less rate) or whole machines of the best
-    /// smaller one beats. Dropping the rest keeps every optimum: machines aren't shared, so a
-    /// dropped configuration's machines can always run a kept one instead, at no less rate.
+    /// Configurations some other configuration pins traffic to.
+    fn targeted(&self) -> BTreeSet<usize> {
+        (self.configs.iter())
+            .flat_map(|c| c.to.iter().map(|t| t.config))
+            .collect()
+    }
+
+    /// Per (unit, pool), the configurations that matter, in configuration order. Among those
+    /// pinning the same traffic (`to`): the first with the best rate per machine among those
+    /// that fit on one machine, and each larger one that no other larger one (no more machines,
+    /// no less rate) or whole machines of the best smaller one beats. Dropping the rest keeps
+    /// every optimum: machines aren't shared, so a dropped configuration's machines can always
+    /// run a kept one instead, at no less rate and with the same traffic. Configurations that
+    /// traffic is pinned to are always kept.
     fn kept(&self) -> Vec<(usize, u32, u32)> {
+        let targeted = self.targeted();
         let mut out = Vec::new();
         for p in 0..self.pools.len() {
             let per = self.pools[p].devices_per_machine;
+            let each = |k: usize| self.configs[k].devices.div_ceil(per);
+            let shape = |k: usize| {
+                if self.configs[k].devices <= per {
+                    (k, per / self.configs[k].devices, 0)
+                } else {
+                    (k, 0, each(k))
+                }
+            };
             for u in 0..self.units {
-                let ks: Vec<_> = (0..self.configs.len())
+                let mut groups: Vec<Vec<usize>> = Vec::new();
+                for k in (0..self.configs.len())
                     .filter(|&k| self.configs[k].unit == u && self.configs[k].pool == p)
-                    .collect();
-                let per_machine_rate = |k: usize| {
-                    let c = &self.configs[k];
-                    f64::from(per / c.devices) * c.rate
-                };
-                let mut best: Option<usize> = None;
-                for &k in &ks {
-                    if self.configs[k].devices <= per
-                        && best.is_none_or(|b| per_machine_rate(k) > per_machine_rate(b))
+                {
+                    match groups
+                        .iter_mut()
+                        .find(|g| self.configs[g[0]].to == self.configs[k].to)
                     {
-                        best = Some(k);
+                        Some(g) => g.push(k),
+                        None => groups.push(vec![k]),
                     }
                 }
-                let rho = best.map_or(0.0, per_machine_rate);
-                let each = |k: usize| self.configs[k].devices.div_ceil(per);
                 let mut chosen: Vec<(usize, u32, u32)> = Vec::new();
-                for &k in &ks {
-                    let c = &self.configs[k];
-                    if c.devices <= per {
-                        if Some(k) == best {
-                            chosen.push((k, per / c.devices, 0));
+                for ks in &groups {
+                    self.undominated(ks, per, &mut chosen);
+                }
+                for ks in &groups {
+                    for &k in ks {
+                        if targeted.contains(&k) && !chosen.iter().any(|c| c.0 == k) {
+                            chosen.push(shape(k));
                         }
-                        continue;
-                    }
-                    let m = each(k);
-                    let beaten_small = rho * f64::from(m) >= c.rate;
-                    let beaten_large = ks.iter().any(|&j| {
-                        let o = &self.configs[j];
-                        j != k
-                            && o.devices > per
-                            && each(j) <= m
-                            && o.rate >= c.rate
-                            && (each(j) < m || o.rate > c.rate || j < k)
-                    });
-                    if !beaten_small && !beaten_large {
-                        chosen.push((k, 0, m));
                     }
                 }
                 chosen.sort_unstable();
@@ -299,6 +363,46 @@ impl Graph {
             }
         }
         out
+    }
+
+    /// [`Graph::kept`]'s rule within one group `ks` of a pool with `per` devices per machine.
+    fn undominated(&self, ks: &[usize], per: u32, chosen: &mut Vec<(usize, u32, u32)>) {
+        let per_machine_rate = |k: usize| {
+            let c = &self.configs[k];
+            f64::from(per / c.devices) * c.rate
+        };
+        let mut best: Option<usize> = None;
+        for &k in ks {
+            if self.configs[k].devices <= per
+                && best.is_none_or(|b| per_machine_rate(k) > per_machine_rate(b))
+            {
+                best = Some(k);
+            }
+        }
+        let rho = best.map_or(0.0, per_machine_rate);
+        let each = |k: usize| self.configs[k].devices.div_ceil(per);
+        for &k in ks {
+            let c = &self.configs[k];
+            if c.devices <= per {
+                if Some(k) == best {
+                    chosen.push((k, per / c.devices, 0));
+                }
+                continue;
+            }
+            let m = each(k);
+            let beaten_small = rho * f64::from(m) >= c.rate;
+            let beaten_large = ks.iter().any(|&j| {
+                let o = &self.configs[j];
+                j != k
+                    && o.devices > per
+                    && each(j) <= m
+                    && o.rate >= c.rate
+                    && (each(j) < m || o.rate > c.rate || j < k)
+            });
+            if !beaten_small && !beaten_large {
+                chosen.push((k, 0, m));
+            }
+        }
     }
 
     /// The model with no objective yet, and its columns.
@@ -337,8 +441,13 @@ impl Graph {
                 m.add_row(..=f64::from(pool.machines), row);
             }
         }
-        // Each unit serves the whole rate, split over the pools that hold it.
-        let mut served = Vec::new();
+        // Each unit serves the whole rate, split over the pools that hold it. A configuration
+        // that pins traffic, or that traffic is pinned to, has a rate of its own within its
+        // pool's; the others share one capacity row.
+        let targeted = self.targeted();
+        let has_own =
+            |k: &Kept| !self.configs[k.config].to.is_empty() || targeted.contains(&k.config);
+        let (mut served, mut own, mut rest) = (Vec::new(), Vec::new(), Vec::new());
         for u in 0..self.units {
             let mut split = vec![(rate, -1.0)];
             for p in 0..self.pools.len() {
@@ -351,36 +460,74 @@ impl Graph {
                     continue;
                 }
                 let y = m.add_column(0.0, 0.0..);
-                let mut cap = vec![(y, 1.0)];
-                cap.extend(ks.iter().map(|k| (k.col, -self.rate_per_unit(k))));
-                m.add_row(..=0.0, cap);
+                let (mine, shared): (Vec<&&Kept>, Vec<&&Kept>) =
+                    ks.iter().partition(|k| has_own(k));
+                if mine.is_empty() {
+                    let mut cap = vec![(y, 1.0)];
+                    cap.extend(ks.iter().map(|k| (k.col, -self.rate_per_unit(k))));
+                    m.add_row(..=0.0, cap);
+                } else {
+                    let mut sum = vec![(y, -1.0)];
+                    for k in mine {
+                        let z = m.add_column(0.0, 0.0..);
+                        m.add_row(..=0.0, [(z, 1.0), (k.col, -self.rate_per_unit(k))]);
+                        sum.push((z, 1.0));
+                        own.push((k.config, z));
+                    }
+                    if !shared.is_empty() {
+                        let r = m.add_column(0.0, 0.0..);
+                        let mut cap = vec![(r, 1.0)];
+                        cap.extend(shared.iter().map(|k| (k.col, -self.rate_per_unit(k))));
+                        m.add_row(..=0.0, cap);
+                        sum.push((r, 1.0));
+                        rest.push(r);
+                    }
+                    m.add_row(0.0..=0.0, sum);
+                }
                 split.push((y, 1.0));
                 served.push(((u, p), y));
             }
             m.add_row(0.0..=0.0, split);
         }
-        let flow = self.add_traffic(&mut m, &served);
+        let (flow, pinned) = self.add_traffic(&mut m, &served, &own);
         (
             m,
             Columns {
                 rate,
                 kept,
                 served,
+                own,
+                rest,
                 flow,
+                pinned,
             },
         )
     }
 
     /// Each edge's traffic between the pools of its two units, over links: a column per
-    /// (edge, from pool, to pool) that can carry it.
-    fn add_traffic(&self, m: &mut Milp, served: &[((usize, usize), usize)]) -> Vec<FlowCol> {
+    /// (edge, from pool, to pool) that can carry it. Traffic a configuration pins goes to its
+    /// target at the configuration's own rate (`own`), over the link between their pools, and
+    /// the target serves at least all that is pinned to it. Returns the free and the pinned
+    /// traffic columns.
+    fn add_traffic(
+        &self,
+        m: &mut Milp,
+        served: &[((usize, usize), usize)],
+        own: &[(usize, usize)],
+    ) -> (Vec<FlowCol>, Vec<FlowCol>) {
         let served_at = |u: usize| -> Vec<(usize, usize)> {
             (served.iter())
                 .filter(|((v, _), _)| *v == u)
                 .map(|((_, p), y)| (*p, *y))
                 .collect()
         };
-        let mut flow = Vec::new();
+        let own_col = |k: usize| own.iter().find(|o| o.0 == k).map(|o| o.1);
+        let links_between = |a: usize, b: usize| -> Vec<usize> {
+            (0..self.links.len())
+                .filter(|&l| self.links[l].from_pool == a && self.links[l].to_pool == b)
+                .collect()
+        };
+        let (mut flow, mut pinned) = (Vec::new(), Vec::new());
         let mut on_link: Vec<Vec<(usize, f64)>> = vec![Vec::new(); self.links.len()];
         for (e, edge) in self.edges.iter().enumerate() {
             let (from, to) = (served_at(edge.from), served_at(edge.to));
@@ -388,9 +535,7 @@ impl Graph {
             let mut inn: Vec<Vec<(usize, f64)>> = vec![Vec::new(); to.len()];
             for (i, &(a, _)) in from.iter().enumerate() {
                 for (j, &(b, _)) in to.iter().enumerate() {
-                    let links: Vec<_> = (0..self.links.len())
-                        .filter(|&l| self.links[l].from_pool == a && self.links[l].to_pool == b)
-                        .collect();
+                    let links = links_between(a, b);
                     if a != b && links.is_empty() {
                         continue;
                     }
@@ -402,6 +547,31 @@ impl Graph {
                     }
                     flow.push((e, a, b, f));
                 }
+            }
+            // Pinned traffic, per target in configuration order.
+            let mut to_target: BTreeMap<usize, Vec<(usize, f64)>> = BTreeMap::new();
+            for (k, c) in self.configs.iter().enumerate() {
+                let (Some(t), Some(z)) = (c.to.iter().find(|t| t.edge == e), own_col(k)) else {
+                    continue;
+                };
+                let (a, b) = (c.pool, self.configs[t.config].pool);
+                let links = links_between(a, b);
+                if a != b && links.is_empty() {
+                    m.add_row(..=0.0, [(z, 1.0)]); // nothing joins them
+                }
+                for l in links {
+                    on_link[l].push((z, edge.bytes_per_request));
+                }
+                let i = from.iter().position(|&(p, _)| p == a).expect("served");
+                let j = to.iter().position(|&(p, _)| p == b).expect("served");
+                out[i].push((z, 1.0));
+                inn[j].push((z, 1.0));
+                to_target.entry(t.config).or_default().push((z, 1.0));
+                pinned.push((e, a, b, z));
+            }
+            for (t, mut row) in to_target {
+                row.push((own_col(t).expect("targets have their own rate"), -1.0));
+                m.add_row(..=0.0, row);
             }
             for (side, cols) in [(&from, out), (&to, inn)] {
                 for (&(_, y), mut row) in side.iter().zip(cols) {
@@ -427,7 +597,7 @@ impl Graph {
                 m.add_row(..=0.0, row);
             }
         }
-        flow
+        (flow, pinned)
     }
 
     /// Machines per unit of a kept configuration's column.
@@ -468,7 +638,7 @@ impl Graph {
     #[allow(clippy::cast_precision_loss)] // small counts and primes
     fn canonical(&self, m: &mut Milp, c: &Columns, rate: f64) {
         let ints = c.kept.len();
-        let ps = primes(ints + c.served.len() + c.flow.len());
+        let ps = primes(ints + c.served.len() + c.flow.len() + c.own.len() + c.rest.len());
         let frac = |i: usize| {
             let r = (ps[i] as f64).sqrt();
             r - r.floor()
@@ -492,7 +662,9 @@ impl Graph {
             .served
             .iter()
             .map(|(_, y)| *y)
-            .chain(c.flow.iter().map(|f| f.3));
+            .chain(c.flow.iter().map(|f| f.3))
+            .chain(c.own.iter().map(|o| o.1))
+            .chain(c.rest.iter().copied());
         for (i, col) in cont.enumerate() {
             m.set_canon(col, scale * (1.0 + frac(ints + i)));
         }
@@ -518,19 +690,15 @@ impl Graph {
     ///
     /// Invalid inputs, or a solver failure.
     pub fn solve(&self, goal: Goal) -> Result<Option<Solution>, CostError> {
-        self.solve_limited(goal, EXACT_POOLS)
+        self.solve_limited(goal, Limits::default())
     }
 
-    /// [`Graph::solve`] with the most pools solved exactly given.
+    /// [`Graph::solve`] with the most pools and pinned targets solved exactly given.
     ///
     /// # Errors
     ///
     /// Invalid inputs, or a solver failure.
-    pub fn solve_limited(
-        &self,
-        goal: Goal,
-        exact_pools: usize,
-    ) -> Result<Option<Solution>, CostError> {
+    pub fn solve_limited(&self, goal: Goal, limits: Limits) -> Result<Option<Solution>, CostError> {
         self.check()?;
         if let Goal::MinCost(r) = goal
             && !(r.is_finite() && r > 0.0)
@@ -539,17 +707,50 @@ impl Graph {
                 "deployment graph: target rate must be > 0".into(),
             ));
         }
-        if self.pools.len() <= exact_pools {
+        let targeted = self.targeted();
+        let (by_pool, by_target) = (
+            self.pools.len() > limits.pools,
+            targeted.len() > limits.targets,
+        );
+        if !by_pool && !by_target {
             return self.solve_exact(goal, &BTreeMap::new());
         }
-        let Some((pools, lp)) = self.relaxed(goal, exact_pools)? else {
+        let Some((pools, lp, own)) = self.relaxed(goal, limits.pools)? else {
             return Ok(None);
         };
-        let fixed = self.round_within_pools(&lp, &pools);
+        let mut fixed = if by_pool {
+            self.round_within_pools(&lp, &pools)
+        } else {
+            BTreeMap::new()
+        };
+        let targets = by_target.then(|| {
+            let keep = Self::keep_targets(&own, &targeted, limits.targets);
+            for (k, _) in &lp {
+                let c = &self.configs[*k];
+                let dropped = |t: usize| targeted.contains(&t) && !keep.contains(&t);
+                if dropped(*k) || c.to.iter().any(|t| dropped(t.config)) {
+                    fixed.insert(*k, 0.0);
+                }
+            }
+            keep
+        });
         Ok(self.solve_exact(goal, &fixed)?.map(|mut s| {
-            s.pools_limited_to = Some(pools);
+            s.pools_limited_to = by_pool.then_some(pools);
+            s.targets_limited_to = targets;
             s
         }))
+    }
+
+    /// The `n` targets of pins a limited solve keeps, in configuration order: those the LP
+    /// relaxation serves most (`own`), then the rest in configuration order. Ranking the rest
+    /// by the cheapest pair through them did no better on the synthetic gate and was slower.
+    fn keep_targets(own: &[(usize, f64)], targeted: &BTreeSet<usize>, n: usize) -> Vec<usize> {
+        let served = |t: usize| own.iter().find(|o| o.0 == t).map_or(0.0, |o| o.1);
+        let mut ts: Vec<(usize, f64)> = targeted.iter().map(|&t| (t, served(t))).collect();
+        ts.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        let mut keep: Vec<usize> = ts.iter().take(n).map(|t| t.0).collect();
+        keep.sort_unstable();
+        keep
     }
 
     /// Counts for the pools outside `exact`, from the relaxation's `lp` values: each rounded
@@ -588,8 +789,9 @@ impl Graph {
         out
     }
 
-    /// The `n` pools the LP relaxation uses most (by devices), in pool order, and the
-    /// relaxation's value per kept configuration. The relaxation is solved like placement
+    /// The `n` pools the LP relaxation uses most (by devices), in pool order, the
+    /// relaxation's value per kept configuration, and its served rate per configuration that
+    /// has one of its own (pinning traffic, or a target of pins). The relaxation is solved like placement
     /// (decision 0017): its objective, then a canonical vertex recomputed exactly, so neither
     /// depends on the solver path. `None` if even the relaxation can't serve the goal.
     #[allow(clippy::type_complexity)]
@@ -597,7 +799,7 @@ impl Graph {
         &self,
         goal: Goal,
         n: usize,
-    ) -> Result<Option<(Vec<usize>, Vec<(usize, f64)>)>, CostError> {
+    ) -> Result<Option<(Vec<usize>, Vec<(usize, f64)>, Vec<(usize, f64)>)>, CostError> {
         let (mut m, cols) = self.model(goal);
         m.relax();
         let (devices, cost) = self.spend(&cols);
@@ -627,7 +829,8 @@ impl Graph {
         ps.truncate(n);
         ps.sort_unstable();
         let lp = cols.kept.iter().map(|k| (k.config, x[k.col])).collect();
-        Ok(Some((ps, lp)))
+        let own = cols.own.iter().map(|&(k, z)| (k, x[z])).collect();
+        Ok(Some((ps, lp, own)))
     }
 
     /// The lexicographic optimum, with the `fixed` configurations' columns (machines, or
@@ -707,17 +910,23 @@ impl Graph {
             });
         }
         chosen.sort_by_key(|ch| ch.config);
-        let flows = (c.flow.iter())
-            .filter(|f| x[f.3] > 0.0)
-            .map(|&(edge, from_pool, to_pool, f)| Flow {
+        let mut by_pair: BTreeMap<(usize, usize, usize), f64> = BTreeMap::new();
+        for &(e, a, b, f) in c.flow.iter().chain(&c.pinned) {
+            if x[f] > 0.0 {
+                *by_pair.entry((e, a, b)).or_default() += x[f];
+            }
+        }
+        let flows = (by_pair.into_iter())
+            .map(|((edge, from_pool, to_pool), requests_per_s)| Flow {
                 edge,
                 from_pool,
                 to_pool,
-                requests_per_s: x[f],
+                requests_per_s,
             })
             .collect();
         Solution {
             pools_limited_to: None,
+            targets_limited_to: None,
             requests_per_s: x[c.rate],
             devices,
             cost,
@@ -778,6 +987,7 @@ mod tests {
                         pool: p,
                         devices,
                         rate: rate.max(0.001),
+                        to: vec![],
                     });
                 }
             }
@@ -807,11 +1017,198 @@ mod tests {
         }
     }
 
+    /// A synthetic prefill/decode graph with every hand-off pinned: decode instances of sizes
+    /// 1-16 on every pool, and prefill instances of each size on every pool pinned to every
+    /// decode configuration, at a rate that falls with the hand-off's width (`min(p, d)`) and
+    /// more when the KV crosses pools. About 70% of ordered pool pairs have a link.
+    fn pinned_synthetic(seed: u64, pools: usize) -> Graph {
+        let mut g = Lcg(seed);
+        let pools_v: Vec<_> = (0..pools)
+            .map(|_| Pool {
+                machines: 4 + g.pick(29) as u32,
+                devices_per_machine: [4, 8, 8, 16][g.pick(4)],
+                machine_cost: Some((50.0 + 400.0 * g.next()).round()),
+            })
+            .collect();
+        let sizes = |p: usize| -> Vec<u32> {
+            let most = 2 * pools_v[p].devices_per_machine;
+            [1, 2, 4, 8, 16]
+                .into_iter()
+                .filter(|&s| s <= most)
+                .collect()
+        };
+        let mut cfgs = Vec::new();
+        let mut decode = Vec::new();
+        for p in 0..pools {
+            let speed = 0.2 + 2.0 * g.next();
+            for d in sizes(p) {
+                let rate = speed * f64::from(d).powf(0.8) * (0.7 + 0.6 * g.next());
+                decode.push(cfgs.len());
+                cfgs.push(Config {
+                    unit: 1,
+                    pool: p,
+                    devices: d,
+                    rate: (rate * 1000.0).round() / 1000.0,
+                    to: vec![],
+                });
+            }
+        }
+        let mut ls = Vec::new();
+        for a in 0..pools {
+            for b in (0..pools).filter(|&b| b != a) {
+                if g.next() < 0.7 {
+                    ls.push(Link {
+                        from_pool: a,
+                        to_pool: b,
+                        capacity_bytes_per_s: 1e9 * (1.0 + 99.0 * g.next()),
+                    });
+                }
+            }
+        }
+        for p in 0..pools {
+            let speed = 0.5 + 4.0 * g.next();
+            let cost: Vec<f64> = (0..pools).map(|_| 0.2 + 0.8 * g.next()).collect();
+            for s in sizes(p) {
+                let base = speed * f64::from(s).powf(0.7);
+                for &t in &decode {
+                    let (q, d) = (cfgs[t].pool, cfgs[t].devices);
+                    let h = if q == p { 0.1 } else { cost[q] };
+                    let rate = base / (1.0 + h / f64::from(s.min(d)));
+                    cfgs.push(Config {
+                        unit: 0,
+                        pool: p,
+                        devices: s,
+                        rate: (rate * 1000.0).round() / 1000.0,
+                        to: vec![Target { edge: 0, config: t }],
+                    });
+                }
+            }
+        }
+        Graph {
+            pools: pools_v,
+            units: 2,
+            configs: cfgs,
+            edges: vec![Edge {
+                from: 0,
+                to: 1,
+                bytes_per_request: 1e6 * (1.0 + 50.0 * g.next()),
+            }],
+            links: ls,
+        }
+    }
+
+    #[test]
+    #[ignore = "gate measurement; run with --ignored --nocapture"]
+    fn pinned_gate() {
+        for (pools, seeds) in [(5, 1..=3), (10, 1..=3)] {
+            for seed in seeds {
+                let g = pinned_synthetic(seed, pools);
+                let max = on_path(&g, Goal::MaxRate, (false, 0)).map_or(0.0, |s| s.requests_per_s);
+                let goals = [
+                    Goal::MaxRate,
+                    Goal::MinCost(0.5 * max),
+                    Goal::MinCost(0.9 * max),
+                ];
+                let label = format!(
+                    "pinned {pools} pools seed {seed} ({} configs, max {max:.3})",
+                    g.configs.len()
+                );
+                gate(&g, &goals, 10.0, &label);
+                if pools <= EXACT_POOLS && std::env::var_os("GRAPH_GATE_EXACT").is_some() {
+                    let all = Limits {
+                        pools: usize::MAX,
+                        targets: usize::MAX,
+                    };
+                    for goal in goals {
+                        let t = Instant::now();
+                        let e = g.solve_limited(goal, all).unwrap();
+                        let took = t.elapsed().as_secs_f64();
+                        let l = g.solve(goal).unwrap();
+                        eprintln!(
+                            "{label} {goal:?} exact {took:.1} s: {:?} vs limited {:?}",
+                            e.map(|s| (s.requests_per_s, s.cost)),
+                            l.map(|s| (s.requests_per_s, s.cost, s.targets_limited_to)),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     fn on_path(g: &Graph, goal: Goal, path: (bool, i32)) -> Option<Solution> {
         TEST_SOLVER_PATH.with(|p| p.set(path));
         let s = g.solve(goal).unwrap();
         TEST_SOLVER_PATH.with(|p| p.set((false, 0)));
         s
+    }
+
+    #[test]
+    fn pinned_traffic_goes_to_its_target() {
+        // Prefill on pool 0 is rated for the decode size it hands off to: 10/s into 8-device
+        // decode instances, 4/s into 4-device ones. Decode on pool 1: 3/s per 8-device instance,
+        // 5/s per 4-device one. Unpinned, the best of each side would claim min(10, 10) = 10.
+        let cfg = |unit, pool, devices, rate, to: Vec<Target>| Config {
+            unit,
+            pool,
+            devices,
+            rate,
+            to,
+        };
+        let pin = |config| vec![Target { edge: 0, config }];
+        let pool = Pool {
+            machines: 1,
+            devices_per_machine: 8,
+            machine_cost: None,
+        };
+        let g = Graph {
+            pools: vec![pool.clone(), pool],
+            units: 2,
+            configs: vec![
+                cfg(0, 0, 8, 10.0, pin(2)),
+                cfg(0, 0, 8, 4.0, pin(3)),
+                cfg(1, 1, 8, 3.0, vec![]),
+                cfg(1, 1, 4, 5.0, vec![]),
+            ],
+            edges: vec![Edge {
+                from: 0,
+                to: 1,
+                bytes_per_request: 1.0,
+            }],
+            links: vec![Link {
+                from_pool: 0,
+                to_pool: 1,
+                capacity_bytes_per_s: 1e9,
+            }],
+        };
+        let mut free = g.clone();
+        for c in &mut free.configs {
+            c.to.clear();
+        }
+        let f = free.solve(Goal::MaxRate).unwrap().unwrap();
+        assert!((f.requests_per_s - 10.0).abs() < 1e-9, "{f:?}");
+        // Pinned: (8 -> 8) gives min(10, 3) = 3 and (8 -> 4) gives min(4, 10) = 4.
+        for (presolve, seed) in [(false, 0), (true, 0), (false, 7), (true, 3)] {
+            TEST_SOLVER_PATH.with(|p| p.set((presolve, seed)));
+            let s = g.solve(Goal::MaxRate).unwrap().unwrap();
+            TEST_SOLVER_PATH.with(|p| p.set((false, 0)));
+            assert!((s.requests_per_s - 4.0).abs() < 1e-9, "{s:?}");
+            let picked: Vec<usize> = s.chosen.iter().map(|c| c.config).collect();
+            assert_eq!(picked, vec![1, 3], "{s:?}");
+            assert_eq!(s.flows.len(), 1);
+            assert!((s.flows[0].requests_per_s - 4.0).abs() < 1e-9);
+        }
+        // A pin on a link too slow for it is held to what the link carries.
+        let mut slow = g.clone();
+        slow.links[0].capacity_bytes_per_s = 3.5;
+        let s = slow.solve(Goal::MaxRate).unwrap().unwrap();
+        assert!((s.requests_per_s - 3.5).abs() < 1e-9, "{s:?}");
+        // Pins must name an edge the unit sends on and a configuration of the receiver.
+        let mut bad = g.clone();
+        bad.configs[0].to = pin(1);
+        assert!(bad.solve(Goal::MaxRate).is_err());
+        let mut twice = g;
+        twice.configs[0].to.push(Target { edge: 0, config: 3 });
+        assert!(twice.solve(Goal::MaxRate).is_err());
     }
 
     #[test]
@@ -837,24 +1234,28 @@ mod tests {
                     pool: 0,
                     devices: 8,
                     rate: 10.0,
+                    to: vec![],
                 },
                 Config {
                     unit: 0,
                     pool: 1,
                     devices: 8,
                     rate: 2.0,
+                    to: vec![],
                 },
                 Config {
                     unit: 1,
                     pool: 0,
                     devices: 8,
                     rate: 3.0,
+                    to: vec![],
                 },
                 Config {
                     unit: 1,
                     pool: 1,
                     devices: 8,
                     rate: 6.0,
+                    to: vec![],
                 },
             ],
             edges: vec![Edge {
@@ -953,10 +1354,16 @@ mod tests {
 
     /// The highest rate over every pool, for setting targets in the gate.
     fn exact_max(g: &Graph) -> f64 {
-        g.solve_limited(Goal::MaxRate, usize::MAX)
-            .unwrap()
-            .unwrap()
-            .requests_per_s
+        g.solve_limited(
+            Goal::MaxRate,
+            Limits {
+                pools: usize::MAX,
+                targets: usize::MAX,
+            },
+        )
+        .unwrap()
+        .unwrap()
+        .requests_per_s
     }
 
     /// Decision 0018's scaling gate, as amended: 10 pools, 5 units and 50 configurations per

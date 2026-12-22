@@ -51,13 +51,15 @@ def _tight() -> disagg.HeteroSizer:
 
 # The two-machine cases the HeteroSizer tests ship (test_disagg_hetero, _formats, _handoff,
 # test_energy).
-CASES: dict[str, Callable[[], disagg.HeteroSizer]] = {
+_BUILD: dict[str, Callable[[], disagg.HeteroSizer]] = {
     "h100-sn40l": _default,
     "tight-link": _tight,
     "kv-fp8-to-bf16": lambda: _hs(formats=FP8, decode_formats=BF16),
     "relayout-handoff": lambda: _hs(link=(10e-6, 25e9), handoff=disagg.Handoff(relayout=True)),
     "h100-a100": lambda: _hs(A100X8, ttft_target_s=0.5, tpot_target_s=0.03),
 }
+# Built once and shared by the tests below: sizing the pools is most of their time.
+CASES = {k: functools.cache(v) for k, v in _BUILD.items()}
 
 
 @pytest.mark.parametrize("case", sorted(CASES))
@@ -77,6 +79,31 @@ def test_same_best_paired_layout_as_hetero_sizer(case: str) -> None:
     assert got["link_bound"] == want.link_bound
     if case == "tight-link":
         assert got["link_bound"]
+
+
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_one_pinned_graph_finds_the_best_pair(case: str) -> None:
+    """All pairs in one graph, each prefill size pinned to the decode size it was rated for:
+    the solve's rate is ``HeteroSizer``'s best, and what it picks is a pair that reaches it."""
+    hs = CASES[case]()
+    want = hs.best_pair()
+    g = graph.hetero_graph(hs)
+    if want is None:
+        assert g is None or graph.solve(g) is None
+        return
+    assert g is not None
+    sol = graph.solve(g)
+    assert sol is not None
+    assert sol["pools_limited_to"] is None and sol["targets_limited_to"] is None
+    assert sol["requests_per_s"] == pytest.approx(want.requests_per_s, rel=1e-9)
+    used = [g["configs"][c["config"]] for c in sol["chosen"]]
+    pre = [c for c in used if c["unit"] == 0]
+    dec = [c for c in used if c["unit"] == 1]
+    assert len(pre) == 1 and len(dec) == 1  # one machine each, so one configuration each
+    assert g["configs"][pre[0]["to"][0]["config"]] is dec[0]
+    lay = hs.paired(pre[0]["devices"], dec[0]["devices"])
+    assert lay is not None
+    assert lay.requests_per_s == pytest.approx(want.requests_per_s, rel=1e-9)
 
 
 def test_every_pair_gives_hetero_sizers_rate() -> None:
@@ -134,3 +161,10 @@ def test_bad_graphs_are_refused() -> None:
         graph.solve(TWO_POOLS, target_requests_per_s=0.0)
     with pytest.raises(ValueError, match="exact_pools"):
         graph.solve(TWO_POOLS, exact_pools=0)
+    with pytest.raises(ValueError, match="exact_targets"):
+        graph.solve(TWO_POOLS, exact_targets=0)
+    first, *rest = TWO_POOLS["configs"]
+    to_itself = {**first, "to": [{"edge": 0, "config": 0}]}  # config 0 is a prefill
+    pinned = {**TWO_POOLS, "configs": [to_itself, *rest]}
+    with pytest.raises(ValueError, match="target 0"):
+        graph.solve(pinned)

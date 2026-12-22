@@ -242,6 +242,13 @@ Each step merges and ships on its own. Every step keeps today's commands and rec
 - **Compatibility.** A link with unlimited capacity reproduces today's delays exactly. A test pins that.
 - **Done when.** A P99 run shows a link becoming the bottleneck as load rises.
 
+**Built (#310, first part).**
+- `simulate.Link`: a link's bandwidth per device at each end, an optional shared fabric, and `wire(prompt)` for one hand-off (`simulate.Wire`: bytes, time off the wire, layer-wise credit and floor). A prefill instance with a link sends each finished prompt's KV as a flow; its rate is max-min fair over the sender's lanes, the receiver's lanes and the fabric, and is recomputed whenever a flow starts or ends. This is the same per-end lane count the solve's lane rows use (#309).
+- The decode instance is chosen when the prompt finishes, so its lanes are known when the flow starts. A flow that runs alone takes `Sizer.transfer_s` exactly; a test pins it request by request.
+- `disagg.paired_instances` gives the paired layout's prefill instances a queued link by default (`queued=False` keeps the delay), so `pd --decode-machine --tail` and `--simulate` queue.
+- **Finding.** `HeteroSizer.paired`'s analytic rate doesn't bound the link. On llama-3.1-8b with azure-code-2023, over 2 GB/s per device, the best 2×2 layout's analytic 65 req/s would put four times their bandwidth on the decode machine's lanes. The delay model never saw it; queued, P99 TTFT passes 3 s at a quarter of that rate. The P99 planner now certifies such layouts lower. The analytic screen should get the lane bound too.
+- **Left for the second part:** graph layouts in the simulator (a prefill instance's KV goes to its configuration's decode pool, over that pool pair's link and fabric), and `HeteroTailPlanner` for graphs.
+
 ### Order
 
 - Steps 1, 3 and 4 are independent.

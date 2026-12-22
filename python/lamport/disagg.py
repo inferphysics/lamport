@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Any
 
 from lamport import _core, bench, energy, machine, planner
+from lamport.simulate import Wire
 from lamport.speculative import Speculative
 
 TIE_BAND = 0.10
@@ -278,6 +279,20 @@ class Sizer:
             wire = max(wire - hidden, wire / self.layers)
         conv = self.kv_conversion(prompt, d) if self.kv_conversion is not None else 0.0
         return lat + self.handoff.overhead_s + wire + conv
+
+    def wire(self, prompt: float, p: int, d: int, prefill_s: float | None = None) -> Wire:
+        """:meth:`transfer_s`'s hand-off as a transfer for the simulator's queued links: the
+        bytes, the time off the wire, and the layer-wise overlap. A transfer that runs alone
+        at ``min(p, d)`` lanes takes :meth:`transfer_s`."""
+        bw = min(p, d) * self._link_bytes_per_s()
+        lat = self.link[0] if self.link is not None else 0.0
+        conv = self.kv_conversion(prompt, d) if self.kv_conversion is not None else 0.0
+        size = prompt * self.kv_bytes_per_token + self.state_bytes
+        hidden = floor = 0.0
+        if self.handoff.layerwise and prefill_s is not None:
+            hidden = prefill_s * (self.layers - 1) / self.layers
+            floor = size / bw / self.layers
+        return Wire(size, lat + self.handoff.overhead_s + conv, hidden, floor)
 
     def batches(self) -> list[int]:
         b, out = len(self.state["contexts"]), []
@@ -1030,10 +1045,13 @@ def _hetero_verdict(separate: float, paired: float) -> str:
     return "no layout meets the targets"
 
 
-def paired_instances(hs: HeteroSizer, lay: Layout) -> tuple[list[Any], Callable[[int], float]]:
+def paired_instances(hs: HeteroSizer, lay: Layout, *,
+                     queued: bool = True) -> tuple[list[Any], Callable[[int], float]]:  # fmt: skip
     """Simulator instances for a paired layout, each on its own machine's cost model, and its
     KV hand-off time per prompt (layer-wise overlap uses each prompt's own prefill time, on a
-    128-token grid)."""
+    128-token grid). ``queued``: the prefill instances send their KV over a queued link
+    (:class:`simulate.Link`, the link's bandwidth per device at each end), so transfers in
+    flight together share it; otherwise each hand-off is the delay alone."""
     from lamport import simulate  # noqa: PLC0415
 
     pre, dec = lay.pools["prefill"], lay.pools["decode"]
@@ -1045,17 +1063,26 @@ def paired_instances(hs: HeteroSizer, lay: Layout) -> tuple[list[Any], Callable[
     s, batch = hs.prefill, dec.batch
     pre_s: dict[int, float] = {}
 
-    def xfer(prompt: int) -> float:
+    def prefill_s(prompt: int) -> float | None:
         if not s.handoff.layerwise:
-            return s.transfer_s(prompt, pre.devices, dec.devices)
+            return None
         key = -(-prompt // 128) * 128
         if key not in pre_s:
             pre_s[key] = prefill_time(s.cm, p_plan[1], key, s.chunk, images=s.images)[0]
-        return s.transfer_s(prompt, pre.devices, dec.devices, pre_s[key])
+        return pre_s[key]
 
-    insts = [simulate.Instance("prefill", json.dumps(p_plan[1]), 1, s.chunk, step_time=p_step)
+    def xfer(prompt: int) -> float:
+        return s.transfer_s(prompt, pre.devices, dec.devices, prefill_s(prompt))
+
+    lane = s._link_bytes_per_s()
+    link = None
+    if queued and math.isfinite(lane):
+        link = simulate.Link(lane, lambda x: s.wire(x, pre.devices, dec.devices, prefill_s(x)))
+    insts = [simulate.Instance("prefill", json.dumps(p_plan[1]), 1, s.chunk, step_time=p_step,
+                               devices=pre.devices, link=link)
              for _ in range(lay.instances["prefill"])]  # fmt: skip
-    insts += [simulate.Instance("decode", json.dumps(d_plan[1]), batch, 0, step_time=d_step)
+    insts += [simulate.Instance("decode", json.dumps(d_plan[1]), batch, 0, step_time=d_step,
+                                devices=dec.devices)
               for _ in range(lay.instances["decode"])]  # fmt: skip
     return insts, xfer
 

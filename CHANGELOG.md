@@ -28,6 +28,7 @@ Notable changes per release. Release notes with examples are on the [releases pa
 
 ### Changed
 
+- **KV links queue in the simulator** (decision 0018 step 7, #310): `pd --decode-machine --tail` and `--simulate` send each hand-off over the link as a transfer that shares the prefill and decode instances' lanes with every other transfer in flight (max-min fair), instead of a fixed delay per request. A hand-off alone takes the same time as before. A busy link now queues: on `llama-3.1-8b` with `azure-code-2023`, H100 prefill and SN40L decode over 2 GB/s per device, P99 TTFT is 575 ms against 353 ms with the delay at 10% of the analytic rate, and 3.3 s against 352 ms at 25%, where the decode lanes are full. Over 50 GB/s the two agree within 6% of P99 TTFT up to the analytic rate. Simulation results report the P99 hand-off time (`SimResult.handoff`).
 - **`pd` JSON always has `targets.ttft_charge_s`** (#233): the switch time charged to the TTFT target by `--mix`, in seconds. It is 0 without `--mix`; `targets.ttft_s` stays the target as given.
 
 ### Fixed

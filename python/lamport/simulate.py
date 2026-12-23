@@ -349,8 +349,11 @@ class _Run:
     def __init__(self, step_time: StepTime, instances: list[Instance],
                  transfer_s: Callable[[int], float]) -> None:  # fmt: skip
         self.step_time, self.transfer_s = step_time, transfer_s
-        # Routing ties go to the instance listed first (not to its address: runs repeat).
+        # Routing ties go to the instance given the fewest requests so far, then to the one
+        # listed first (not to its address, so runs repeat): idle instances share arrivals, as
+        # a round-robin router's would, instead of the first idle one taking them all.
         self.order_of = {id(i): n for n, i in enumerate(instances)}
+        self.given = dict.fromkeys(self.order_of, 0)
         self.front = [i for i in instances if i.kind in ("colocated", "prefill")]
         self.decode = [i for i in instances if i.kind == "decode"]
         self.events: list[tuple[float, int, int, Any]] = []
@@ -394,12 +397,14 @@ class _Run:
         inst.steps += 1
         self.push(now + t, 1, (inst, pieces, decoding))
 
-    def _rank(self, i: Instance) -> tuple[float, int]:
-        """Routing order: the soonest to drain its outstanding work, then list order."""
-        return i.load() / i.speed, self.order_of[id(i)]
+    def _rank(self, i: Instance) -> tuple[float, int, int]:
+        """Routing order: the soonest to drain its outstanding work, then the fewest requests
+        given, then list order."""
+        return i.load() / i.speed, self.given[id(i)], self.order_of[id(i)]
 
     def route(self, pool: list[Instance], r: Req, now: float, *, start: bool = True) -> Instance:
         inst = min(pool, key=self._rank)
+        self.given[id(inst)] += 1
         if inst.kind == "prefill" and not _prompt_fits(inst.step_time or self.step_time, inst, r):
             self._reject(r, now)  # the prompt's KV doesn't fit this instance at all
             return inst
@@ -449,6 +454,7 @@ class _Run:
     def send(self, src: Instance, link: Link, r: Req, now: float) -> None:
         """Start ``r``'s KV transfer to the least-loaded of ``src``'s decode instances."""
         dst = min(src.targets or self.decode, key=self._rank)
+        self.given[id(dst)] += 1
         dst.incoming.append(r)
         ports = [self._port(src, link), self._port(dst, link)]
         if link.fabric is not None:

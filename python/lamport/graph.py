@@ -36,7 +36,7 @@ import functools
 import json
 import math
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -668,20 +668,52 @@ class GraphSizer:
             out["currency"] = currency
         return out
 
-    def _solve(self, target: float | None, exact: bool) -> tuple[dict[str, Any],
-                                                                 dict[str, float] | None,
-                                                                 str | None] | None:  # fmt: skip
-        """The outer solve's raw solution, with the costs and currency it was priced at."""
+    def _solve(self, target: float | None, exact: bool,
+               drop: Callable[[Option], bool] | None = None,
+               ) -> tuple[dict[str, Any], dict[str, float] | None, str | None] | None:  # fmt: skip
+        """The outer solve's raw solution, with the costs and currency it was priced at.
+        ``drop``: configurations to leave out (and the prefill configurations handing off to
+        them); the solution still indexes every configuration."""
         costs, currency = self.costs() if target is not None else (None, None)
         limit = 1 << 30 if exact else None
         self.options()
         self._seed_every_machine()  # the pools' counts may have changed since the last solve
         for _ in range(REFINE):
-            sol = solve(self.graph(costs), target_requests_per_s=target, exact_pools=limit,
-                        exact_targets=limit)  # fmt: skip
+            sol = self._solve_once(costs, target, limit, drop)
             if sol is None or not self._refine(sol):
                 break
         return None if sol is None else (sol, costs, currency)
+
+    def _solve_once(self, costs: Mapping[str, float] | None, target: float | None,
+                    limit: int | None, drop: Callable[[Option], bool] | None,
+                    ) -> dict[str, Any] | None:  # fmt: skip
+        """One outer solve over the current configurations, without ``drop``'s (#322); the
+        solution indexes every configuration."""
+        g = self.graph(costs)
+        keep = self._kept(drop) if drop is not None else None
+        if keep is not None:
+            new = {k: i for i, k in enumerate(keep)}
+            configs = []
+            for k in keep:
+                c = dict(g["configs"][k])
+                if "to" in c:
+                    c["to"] = [{**t, "config": new[t["config"]]} for t in c["to"]]
+                configs.append(c)
+            g = {**g, "configs": configs}
+        sol = solve(g, target_requests_per_s=target, exact_pools=limit,
+                    exact_targets=limit)  # fmt: skip
+        if sol is not None and keep is not None:
+            sol["chosen"] = [{**c, "config": keep[c["config"]]} for c in sol["chosen"]]
+            if sol["targets_limited_to"] is not None:
+                sol["targets_limited_to"] = [keep[k] for k in sol["targets_limited_to"]]
+        return sol
+
+    def _kept(self, drop: Callable[[Option], bool]) -> list[int]:
+        """Configurations left after ``drop``, with any prefill handing off to a dropped one."""
+        opts = self.options()
+        out = {k for k, o in enumerate(opts) if not drop(o)}
+        out = {k for k in out if opts[k].to is None or opts[k].to in out}
+        return sorted(out)
 
     def deployment(self, target_requests_per_s: float | None = None, *,
                    exact: bool = False) -> dict[str, Any] | None:  # fmt: skip
@@ -703,11 +735,16 @@ class GraphSizer:
         spec = next(p for p in self.pools if p.id == pool)
         return spec.engines or self.engines
 
-    def raw(self, target_requests_per_s: float | None = None, *,
-            exact: bool = False) -> dict[str, Any] | None:  # fmt: skip
-        """The outer solve's raw solution (``instances``' input), or None."""
-        got = self._solve(target_requests_per_s, exact)
+    def raw(self, target_requests_per_s: float | None = None, *, exact: bool = False,
+            drop: Callable[[Option], bool] | None = None) -> dict[str, Any] | None:  # fmt: skip
+        """The outer solve's raw solution (``instances``' input), or None. ``drop``:
+        configurations to leave out, as in a re-solve without a link (#322)."""
+        got = self._solve(target_requests_per_s, exact, drop)
         return None if got is None else got[0]
+
+    def hand_off(self, o: Option) -> tuple[str, str] | None:
+        """The pools a prefill configuration's KV crosses between, or None (no link)."""
+        return None if o.to is None else (o.pool, self.options()[o.to].pool)
 
     def instances(self, sol: dict[str, Any]) -> list[simulate.Instance]:
         """A raw solution's simulator instances (decision 0018, step 7): every instance it

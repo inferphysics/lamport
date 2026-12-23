@@ -52,7 +52,14 @@ With `--decode-machine`, `lamport pd --tail` certifies paired layouts: prefill i
 
 ## Deployment graphs
 
-`lamport pd --deployment-graph FILE --tail` certifies the outer solve's highest-rate deployment (#310). Every instance it runs is simulated on its own pool's cost model. Each prefill instance hands its KV to its configuration's decode instances over its pool pair's queued link, and the graph link's `bytes_per_s` is shared by every hand-off crossing it. Requests go to the instance that would drain its outstanding work soonest at its rated speed. Only the solve's answer is certified, so a deployment the solve ranks lower could certify higher. `--tail` with `--target-rps` or `--deployment` is refused.
+`lamport pd --deployment-graph FILE --tail` certifies the outer solve's highest-rate deployment (#310). Every instance it runs is simulated on its own pool's cost model. Each prefill instance hands its KV to its configuration's decode instances over its pool pair's queued link, and the graph link's `bytes_per_s` is shared by every hand-off crossing it. Requests go to the instance that would drain its outstanding work soonest at its rated speed. The solve ranks by mean targets, so a deployment it ranks lower can certify higher (#322). Beside its answer, `--tail` certifies up to `--candidates` re-solves, each leaving out something that can make a tail worse than its mean, in this order:
+- the busiest link the answer hands KV over;
+- every link (each pool alone);
+- the prefill configurations the answer hands off from (other sizes, or larger decode instances whose hand-offs spread over more lanes);
+- each pool the answer uses (a pool whose own latency misses the tail);
+- colocated instances (prefill chunks interfering with decode).
+
+Re-solves that find nothing, or a deployment already listed, are skipped. Each candidate is reported with its certified rate, and the pick is the highest, the solve's answer on ties. On the 10 GB/s case of #318 (H100 prefill, SN40L decode, one machine each, `llama-3.1-8b`, `azure-code-2023`, P99 TTFT 300 ms, TPOT 20 ms), the answer (1-device decode instances) certifies at no rate, and the re-solve without its prefill configurations, handing off to 2-device decode instances, certifies at 126.9 req/s (2 replications of 80 requests). `--tail` with `--target-rps` or `--deployment` is refused.
 
 ## What the confidence covers
 

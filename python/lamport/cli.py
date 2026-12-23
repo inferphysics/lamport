@@ -2041,7 +2041,8 @@ def _add_pd_parser(sub: Any) -> None:
     t.add_argument("--warmup", type=float, default=0.1, help="share of each run dropped")
     t.add_argument("--iterations", type=int, default=6, help="bisection steps on the rate")
     t.add_argument("--candidates", type=int, default=2,
-                   help="best analytic layouts of each kind to check")  # fmt: skip
+                   help="best analytic layouts of each kind to check; with "
+                        "--deployment-graph, re-solves to certify beside the answer")  # fmt: skip
     t.add_argument(
         "--cv",
         type=float,

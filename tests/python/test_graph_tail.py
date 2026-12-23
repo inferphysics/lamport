@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from lamport import disagg, graph, tail
 from lamport import simulate as sim
 from lamport.cli import main
@@ -95,11 +96,49 @@ def test_graph_tail_certifies_the_solves_answer() -> None:
     gs._options = None
     r = tail.GraphTailPlanner(gs, **{**SMALL, "replications": 4}).run()
     assert r["schema"] == "pd-graph-tail-v1"
-    assert r["analytic"] is not None
+    assert r["candidates"][0]["candidate"] == "the solve's answer"
+    assert r["analytic"] is not None and r["picked"] is not None
     a = r["analytic"]["requests_per_s"]
     assert 0 < r["certified_requests_per_s"] <= 2 * a
+    assert r["certified_requests_per_s"] == max(c["certified_requests_per_s"]
+                                                for c in r["candidates"])  # fmt: skip
     assert r["check"]["accepted"]
-    assert "certified" in tail.graph_report(r)
+    assert "pick:" in tail.graph_report(r)
+
+
+def test_graph_tail_picks_a_re_solve_on_a_slow_link(tmp_path: Path) -> None:
+    """#322, the 10 GB/s case of #318: H100 prefill and SN40L decode, one machine each, over
+    10 GB/s per device. The solve's answer (1-device decode instances) certifies at no rate:
+    each hand-off lands on one device's lanes. The re-solve without its prefill configurations
+    hands off to 2-device decode instances and certifies."""
+    f = tmp_path / "g.yaml"
+    f.write_text(yaml.safe_dump({"schema": graph.SCHEMA, "pools": [
+        {"id": "h100", "machine": str(H100X8), "count": 1, "serves": ["prefill"]},
+        {"id": "sn40l", "machine": str(SN40L8), "count": 1, "serves": ["decode"]}],
+        "links": [{"between": ["h100", "sn40l"], "device_bytes_per_s": 10e9,
+                   "latency_us": 10}]}), encoding="utf-8")  # fmt: skip
+    gs = graph.GraphSizer(f, LLAMA8, CODE, ttft_target_s=0.3, tpot_target_s=0.02)
+    r = tail.GraphTailPlanner(gs, **SMALL).run()
+    first, *rest = r["candidates"]
+    assert first["candidate"] == "the solve's answer"
+    assert first["certified_requests_per_s"] == 0.0 and first["check"] is None
+    assert rest and r["picked"] != "the solve's answer"
+    assert r["certified_requests_per_s"] > 0 and r["check"]["accepted"]
+    assert "pick: " in tail.graph_report(r)
+
+
+def test_a_re_solve_leaves_configurations_out() -> None:
+    """``raw(drop=...)`` solves without the dropped configurations, and without the prefill
+    configurations pinned to them; the solution still indexes every configuration."""
+    _, gs = _gs()
+    opts, full = gs.options(), gs.raw()
+    alone = gs.raw(drop=lambda o: o.to is not None)
+    assert full is not None and alone is not None
+    assert all(opts[c["config"]].to is None for c in alone["chosen"])
+    assert alone["requests_per_s"] <= full["requests_per_s"] * (1 + 1e-9)
+    no_decode = gs.raw(drop=lambda o: o.kind == "decode")
+    assert no_decode is not None
+    assert {opts[c["config"]].kind for c in no_decode["chosen"]} <= {"colocated", "disaggregated"}
 
 
 @pytest.mark.parametrize("flags", [["--target-rps", "10"], ["--deployment", "x.json"]])

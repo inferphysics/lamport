@@ -302,8 +302,10 @@ def test_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str],
     # Refusals: flags the file replaces, a missing machine, unknown fields.
     assert main([*base, "--machine", str(H100X8)]) == 2
     assert "the graph file sets it" in capsys.readouterr().err
-    assert main([*base, "--tail"]) == 2
+    assert main([*base, "--simulate", "100"]) == 2
     assert "not for graphs yet" in capsys.readouterr().err
+    assert main([*base, "--tail", "--target-rps", "5"]) == 2
+    assert "--tail with --deployment-graph" in capsys.readouterr().err
     assert main(["pd", "--model", str(LLAMA8), "--workload", str(CODE)]) == 2
     assert "--deployment-graph" in capsys.readouterr().err
     unpriced = _graph_file(tmp_path, [{**pools[0], "prices": None}, pools[1]], [])

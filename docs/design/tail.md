@@ -50,6 +50,10 @@ With `--decode-machine`, `lamport pd --tail` certifies paired layouts: prefill i
 
 `--tail` doesn't yet combine with `--simulate`, `--deployment` or `--target-rps`, and says so.
 
+## Deployment graphs
+
+`lamport pd --deployment-graph FILE --tail` certifies the outer solve's highest-rate deployment (#310). Every instance it runs is simulated on its own pool's cost model. Each prefill instance hands its KV to its configuration's decode instances over its pool pair's queued link, and the graph link's `bytes_per_s` is shared by every hand-off crossing it. Requests go to the instance that would drain its outstanding work soonest at its rated speed. Only the solve's answer is certified, so a deployment the solve ranks lower could certify higher. `--tail` with `--target-rps` or `--deployment` is refused.
+
 ## What the confidence covers
 
 It covers **sampling noise in the simulated P99s**, under Lamport's cost model and simulator. It does not cover:

@@ -95,18 +95,30 @@ class Wire(NamedTuple):
 
 
 @dataclass(eq=False)
+class Fabric:
+    """Bandwidth shared by every transfer on the links that name it (one graph link's
+    ``bytes_per_s`` in one direction)."""
+
+    bytes_per_s: float
+
+    def __post_init__(self) -> None:
+        if not self.bytes_per_s > 0:
+            raise ValueError("a fabric's bandwidth must be positive")
+
+
+@dataclass(eq=False)
 class Link:
     """A KV link from prefill instances to decode instances, as a queued resource:
-    ``lane_bytes_per_s`` per device at each end, ``fabric_bytes_per_s`` shared by every
-    transfer on the link (unlimited if the link is only its lanes), and ``wire(prompt)`` the
-    hand-off of one prompt."""
+    ``lane_bytes_per_s`` per device at each end, the ``fabric`` its transfers share with any
+    other link on it (``None``: the link is only its lanes), and ``wire(prompt)`` the hand-off
+    of one prompt."""
 
     lane_bytes_per_s: float
     wire: Callable[[int], Wire]
-    fabric_bytes_per_s: float = math.inf
+    fabric: Fabric | None = None
 
     def __post_init__(self) -> None:
-        if not self.lane_bytes_per_s > 0 or not self.fabric_bytes_per_s > 0:
+        if not self.lane_bytes_per_s > 0:
             raise ValueError("a link's bandwidth must be positive")
 
 
@@ -122,9 +134,15 @@ class Instance:
     # (prefill on one machine file, decode on another); ``None`` uses the run's.
     step_time: StepTime | None = None
     # Devices (the instance's lanes on a link), and for a prefill instance the link its KV
-    # leaves on; ``None`` hands off by the run's ``transfer_s`` delay.
+    # leaves on; ``None`` hands off by a delay: ``transfer_s`` if given, else the run's.
     devices: int = 1
     link: Link | None = None
+    transfer_s: Callable[[int], float] | None = None
+    # A prefill instance's decode instances (``None``: every decode instance of the run).
+    targets: list[Instance] | None = None
+    # Work per second, in the tokens ``load`` counts: routing picks the instance that would
+    # drain its load soonest. Equal speeds route by load alone.
+    speed: float = 1.0
     queue: deque[Req] = field(default_factory=deque)
     incoming: list[Req] = field(default_factory=list)  # decode: KV on its way here
     running: list[Req] = field(default_factory=list)
@@ -331,6 +349,8 @@ class _Run:
     def __init__(self, step_time: StepTime, instances: list[Instance],
                  transfer_s: Callable[[int], float]) -> None:  # fmt: skip
         self.step_time, self.transfer_s = step_time, transfer_s
+        # Routing ties go to the instance listed first (not to its address: runs repeat).
+        self.order_of = {id(i): n for n, i in enumerate(instances)}
         self.front = [i for i in instances if i.kind in ("colocated", "prefill")]
         self.decode = [i for i in instances if i.kind == "decode"]
         self.events: list[tuple[float, int, int, Any]] = []
@@ -340,7 +360,7 @@ class _Run:
         self.flows: list[_Flow] = []  # transfers in flight on every link
         self.net_time = 0.0
         self.net_version = 0
-        self.ports: dict[tuple[int, int], _Port] = {}  # (instance, link) lanes
+        self.ports: dict[tuple[int, float], _Port] = {}  # (instance, lane rate) lanes
         self.fabrics: dict[int, _Port] = {}
 
     def push(self, t: float, typ: int, payload: Any) -> None:
@@ -374,8 +394,12 @@ class _Run:
         inst.steps += 1
         self.push(now + t, 1, (inst, pieces, decoding))
 
+    def _rank(self, i: Instance) -> tuple[float, int]:
+        """Routing order: the soonest to drain its outstanding work, then list order."""
+        return i.load() / i.speed, self.order_of[id(i)]
+
     def route(self, pool: list[Instance], r: Req, now: float, *, start: bool = True) -> Instance:
-        inst = min(pool, key=lambda i: (i.load(), id(i)))
+        inst = min(pool, key=self._rank)
         if inst.kind == "prefill" and not _prompt_fits(inst.step_time or self.step_time, inst, r):
             self._reject(r, now)  # the prompt's KV doesn't fit this instance at all
             return inst
@@ -408,27 +432,29 @@ class _Run:
                 inst.queue.remove(r)
                 r.prefill_done = now
                 if inst.link is None:
-                    self.push(now + self.transfer_s(r.prompt), 2, r)
+                    delay = (inst.transfer_s or self.transfer_s)(r.prompt)
+                    self.push(now + delay, 2, r if inst.targets is None else (r, inst.targets))
                 else:
                     self.send(inst, inst.link, r, now)
         inst.running = [r for r in inst.running if r.finish is None]
         self.start(inst, now)
 
     def _port(self, inst: Instance, link: Link) -> _Port:
-        key = (id(inst), id(link))
+        # An instance's lanes are its own, whichever link uses them (at that link's rate).
+        key = (id(inst), link.lane_bytes_per_s)
         if key not in self.ports:
             self.ports[key] = _Port(inst.devices * link.lane_bytes_per_s)
         return self.ports[key]
 
     def send(self, src: Instance, link: Link, r: Req, now: float) -> None:
-        """Start ``r``'s KV transfer to the least-loaded decode instance."""
-        dst = min(self.decode, key=lambda i: (i.load(), id(i)))
+        """Start ``r``'s KV transfer to the least-loaded of ``src``'s decode instances."""
+        dst = min(src.targets or self.decode, key=self._rank)
         dst.incoming.append(r)
         ports = [self._port(src, link), self._port(dst, link)]
-        if math.isfinite(link.fabric_bytes_per_s):
-            if id(link) not in self.fabrics:
-                self.fabrics[id(link)] = _Port(link.fabric_bytes_per_s)
-            ports.append(self.fabrics[id(link)])
+        if link.fabric is not None:
+            if id(link.fabric) not in self.fabrics:
+                self.fabrics[id(link.fabric)] = _Port(link.fabric.bytes_per_s)
+            ports.append(self.fabrics[id(link.fabric)])
         self._advance(now)
         self.flows.append(_Flow(r, dst, tuple(ports), link.wire(r.prompt), now))
         self._reschedule(now)
@@ -473,18 +499,23 @@ class _Run:
                 started.add(id(inst))
                 self.start(inst, now)
 
-    def kv_arrives(self, payload: Req | tuple[Req, Instance], now: float) -> None:
+    def kv_arrives(self, payload: Req | tuple[Req, Instance | list[Instance]],
+                   now: float) -> None:  # fmt: skip
         """A request's KV reaches the decode side: the instance chosen when its transfer
-        started, or (a delay hand-off) the least-loaded one now."""
-        if isinstance(payload, tuple):
-            r, dst = payload
-            dst.incoming.remove(r)
-            r.kv_arrival = now
-            dst.queue.append(r)
-            self.start(dst, now)
-        else:
+        started, or (a delay hand-off) the least-loaded of its prefill instance's targets, or
+        of every decode instance."""
+        if not isinstance(payload, tuple):
             payload.kv_arrival = now
             self.route(self.decode, payload, now)
+            return
+        r, dst = payload
+        r.kv_arrival = now
+        if isinstance(dst, list):
+            self.route(dst, r, now)
+            return
+        dst.incoming.remove(r)
+        dst.queue.append(r)
+        self.start(dst, now)
 
     def _reject(self, r: Req, now: float) -> None:
         r.rejected = True

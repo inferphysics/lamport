@@ -234,10 +234,11 @@ class TailPlanner:
                 if r.output > 1] + misses  # fmt: skip
         return _p99(ttft), _p99(tpot) if tpot else 0.0
 
-    def _instances(self, lay: disagg.Layout) -> tuple[list[Any], Any]:
+    def _instances(self, lay: disagg.Layout | _Solved) -> tuple[list[Any], Any]:
+        assert isinstance(lay, disagg.Layout)
         return disagg._instances(self.sizer, lay)
 
-    def check(self, lay: disagg.Layout, rate: float) -> Check:
+    def check(self, lay: disagg.Layout | _Solved, rate: float) -> Check:
         """Simulate every replication at ``rate`` and apply the acceptance rule."""
         s = self.sizer
         ttfts, tpots, stable, rejected = [], [], True, 0
@@ -257,7 +258,7 @@ class TailPlanner:
               and (s.tpot is None or (p_ucb is not None and p_ucb <= s.tpot)))  # fmt: skip
         return Check(rate, stable, ttfts, tpots, t_ucb, p_ucb, ok, rejected)
 
-    def certify(self, lay: disagg.Layout) -> tuple[float, Check | None, float]:
+    def certify(self, lay: disagg.Layout | _Solved) -> tuple[float, Check | None, float]:
         """The highest accepted rate, the check there, and the lowest rate tried.
 
         The search starts at 1.5 times the analytic rate (a P99 target is at least as hard as
@@ -405,7 +406,8 @@ class HeteroTailPlanner(TailPlanner):
         super().__init__(hs.prefill, **kw)
         self.hs, self.kw = hs, kw
 
-    def _instances(self, lay: disagg.Layout) -> tuple[list[Any], Any]:
+    def _instances(self, lay: disagg.Layout | _Solved) -> tuple[list[Any], Any]:
+        assert isinstance(lay, disagg.Layout)
         return disagg.paired_instances(self.hs, lay)
 
     def run(self) -> dict[str, Any]:
@@ -474,4 +476,88 @@ def hetero_report(r: dict[str, Any]) -> str:
                     f"{r['ratio']:.2f}x)"))  # fmt: skip
     lines.append("  covers sampling noise in the simulated P99s under Lamport's model, not the "
                  "model's error against hardware")  # fmt: skip
+    return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class _Solved:
+    """A deployment graph's raw solution, as :meth:`TailPlanner.certify` takes a layout."""
+
+    requests_per_s: float
+    sol: dict[str, Any]
+
+
+class GraphTailPlanner(TailPlanner):
+    """P99 acceptance for a deployment graph's answer (decision 0018, step 7).
+
+    The outer solve's highest-rate deployment is certified as a single machine's layouts
+    are: replicated simulations of every instance it runs, each on its own pool's cost
+    model, each prefill instance's KV on its pool pair's queued link
+    (:meth:`graph.GraphSizer.instances`), bisected on the rate. Only the solve's answer is
+    certified: a deployment the solve ranks lower could certify higher."""
+
+    def __init__(self, gs: Any, *, exact: bool = False, **kw: Any) -> None:
+        super().__init__(next(iter(gs.sizers.values())), **kw)
+        self.gs, self.exact = gs, exact
+
+    def _instances(self, lay: disagg.Layout | _Solved) -> tuple[list[Any], Any]:
+        assert isinstance(lay, _Solved)
+        return self.gs.instances(lay.sol), lambda _: 0.0
+
+    def run(self) -> dict[str, Any]:
+        gs, s = self.gs, self.sizer
+        sol = gs.raw(exact=self.exact)
+        rate, at, lowest = (0.0, None, 0.0)
+        if sol is not None and sol["requests_per_s"] > 0:
+            rate, at, lowest = self.certify(_Solved(sol["requests_per_s"], sol))
+        return {
+            "schema": "pd-graph-tail-v1",
+            "graph": str(gs.path),
+            "targets": {"p99_ttft_s": s.ttft, "p99_tpot_s": s.tpot},
+            "confidence": self.confidence,
+            "per_metric_level": self.level,
+            "method": {
+                "replications": self.replications, "requests": self.requests,
+                "warmup": self.warmup, "iterations": self.iterations,
+                "arrivals": ("trace" if self.trace is not None
+                             else f"workload, gamma cv {self.cv:g}"),
+                "seed": self.seed, "simulations": self.simulations,
+                "links": "queued: per-device lanes at each end, the graph link as a fabric",
+                "covers": "simulated P99 sampling noise under Lamport's model, not the model's "
+                          "error against hardware",
+                "certifies": "the solve's highest-rate deployment only",
+            },
+            "analytic": None if sol is None else gs.read(sol),
+            "certified_requests_per_s": rate,
+            "check": None if at is None else asdict(at),
+            "lowest_requests_per_s_tried": lowest,
+        }  # fmt: skip
+
+
+def graph_report(r: dict[str, Any]) -> str:
+    """Plain-text summary of :meth:`GraphTailPlanner.run`."""
+    from lamport import graph  # noqa: PLC0415
+
+    t, m = r["targets"], r["method"]
+    tpot = "" if t["p99_tpot_s"] is None else f", P99 TPOT <= {t['p99_tpot_s'] * 1e3:.1f} ms"
+    lines = [f"P99 targets: TTFT <= {t['p99_ttft_s'] * 1e3:.0f} ms{tpot} at {r['confidence']:.0%} "
+             f"confidence ({m['replications']} replications x {m['requests']} requests, "
+             f"{m['simulations']} simulations; KV links queued)"]  # fmt: skip
+    a = r["analytic"]
+    if a is None:
+        lines.append("no deployment meets the targets")
+        return "\n".join(lines)
+    lines.append(f"the solve's deployment (analytic {a['requests_per_s']:.2f} req/s, mean "
+                 "targets):")  # fmt: skip
+    lines += ["  " + x for x in graph._solution_lines(a)]
+    ch = r["check"]
+    if ch is None:
+        lines.append(f"certified: not accepted down to {r['lowest_requests_per_s_tried']:.3g} "
+                     "req/s")  # fmt: skip
+    else:
+        p = "" if ch["tpot_ucb_s"] is None else f", P99 TPOT <= {ch['tpot_ucb_s'] * 1e3:.2f} ms"
+        lines.append(f"certified: {r['certified_requests_per_s']:.2f} req/s (P99 TTFT <= "
+                     f"{ch['ttft_ucb_s'] * 1e3:.0f} ms{p}){_rejected_words(ch, m)}")  # fmt: skip
+    lines.append("  certifies the solve's answer only; covers sampling noise in the simulated "
+                 "P99s under Lamport's model, not the model's error against hardware")  # fmt: skip
     return "\n".join(lines)

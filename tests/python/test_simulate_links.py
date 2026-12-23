@@ -85,7 +85,7 @@ def test_transfers_in_flight_together_share_the_lanes(setup: tuple[Any, str]) ->
     """Two prompts finishing in one prefill step leave on one instance's lanes at half rate
     each; a fabric narrower than the lanes is shared the same way."""
     cm, _ = setup
-    for fabric, devices in ((math.inf, 1), (LANE, 4)):
+    for fabric, devices in ((None, 1), (sim.Fabric(LANE), 4)):
         reqs = [sim.Req(0.0, 1000, 4), sim.Req(0.0, 1000, 4)]
         insts = _pd(setup, sim.Link(LANE, _wire, fabric), decodes=2, devices=devices)
         res = sim.simulate(cm.step_time, insts, reqs)

@@ -1624,7 +1624,7 @@ def _pd_speculative(args: argparse.Namespace) -> int | None:
 
 # Flags a graph file replaces (machines, calibration, prices, links per pool) or that need one
 # model's layout (launches, records, the simulator), refused with --deployment-graph.
-_GRAPH_REFUSED = ("machine", "decode_machine", "mix", "tail", "simulate", "engine",
+_GRAPH_REFUSED = ("machine", "decode_machine", "mix", "simulate", "engine",
                   "calibration", "decode_calibration", "prices", "decode_prices", "available",
                   "decode_available", "link_bytes_per_s", "link_capacity_bytes_per_s",
                   "link_overhead_us", "kv_relayout", "kv_layerwise", "decode_engine",
@@ -1635,9 +1635,14 @@ def _graph_refusal(args: argparse.Namespace) -> str | None:
     """Why ``pd --deployment-graph`` can't run with these flags, or None."""
     for flag in _GRAPH_REFUSED:
         if getattr(args, flag):
-            later = flag in ("mix", "tail", "simulate", "engine")
+            later = flag in ("mix", "simulate", "engine")
             what = "not for graphs yet" if later else "the graph file sets it per pool or link"
             return f"--{flag.replace('_', '-')} with --deployment-graph: {what}"
+    if args.tail and (args.target_rps or args.deployment):
+        return (
+            "--tail with --deployment-graph certifies the highest rate: drop --target-rps "
+            "and --deployment"
+        )
     return None
 
 
@@ -1663,13 +1668,16 @@ def _pd_graph(args: argparse.Namespace, formats: dict[str, Any]) -> int:
         files = [f for p in gs.pools for f in (p.machine, p.prices, p.calibration)]
         for w in vendor.leak_warnings(files, [args.output]):
             print(f"lamport: warning: {w}", file=sys.stderr)
-        result = graph.run(gs, rates, exact=args.exact)
+        if args.tail:
+            result = tail.GraphTailPlanner(gs, exact=args.exact, **_tail_options(args)).run()
+        else:
+            result = graph.run(gs, rates, exact=args.exact)
         record = (gs.deployment(rates[0] if rates else None, exact=args.exact)
                   if args.deployment else None)  # fmt: skip
     except (ValueError, OSError, yaml.YAMLError) as e:
         print(f"lamport pd: {e}", file=sys.stderr)
         return 2
-    print(graph.report(result))
+    print(tail.graph_report(result) if args.tail else graph.report(result))
     if args.output:
         _write_json(args.output, result)
         print(f"wrote {args.output}")

@@ -20,13 +20,17 @@ LINK = (10e-6, 50e9)
 
 
 @pytest.fixture(scope="module")
-def paired() -> dict[str, object]:
-    hs = disagg.HeteroSizer(LLAMA8, H100X8, SN40L8, WORKLOAD, link=LINK,
-                            ttft_target_s=0.3, tpot_target_s=0.02)  # fmt: skip
+def hs() -> disagg.HeteroSizer:
+    return disagg.HeteroSizer(LLAMA8, H100X8, SN40L8, WORKLOAD, link=LINK,
+                              ttft_target_s=0.3, tpot_target_s=0.02)  # fmt: skip
+
+
+@pytest.fixture(scope="module")
+def paired(hs: disagg.HeteroSizer) -> dict[str, object]:
     return hs.run()
 
 
-def test_paired_layout_is_consistent(paired: dict[str, object]) -> None:
+def test_paired_layout_is_consistent(hs: disagg.HeteroSizer, paired: dict[str, object]) -> None:
     r: dict[str, object] = paired
     lay = r["paired"]
     assert isinstance(lay, dict)
@@ -36,9 +40,15 @@ def test_paired_layout_is_consistent(paired: dict[str, object]) -> None:
     assert n_p * pre["devices"] <= 8 and n_d * dec["devices"] <= 8
     assert lay["devices_used"] == n_p * pre["devices"] + n_d * dec["devices"]
     assert lay["requests_per_s"] == pytest.approx(min(n_p * pre["rate"], n_d * dec["rate"]))
-    # Neither pool keeps an instance it doesn't need.
-    assert (n_p - 1) * pre["rate"] < lay["requests_per_s"]
-    assert (n_d - 1) * dec["rate"] < lay["requests_per_s"]
+    # Neither pool keeps an instance it doesn't need: one fewer falls short of the rate, or
+    # its link queueing breaks the TTFT target (#317).
+    rate, p, d = lay["requests_per_s"], pre["devices"], dec["devices"]
+    budget = hs.prefill.ttft_budget * (1 + 1e-9)
+    assert ((n_p - 1) * pre["rate"] < rate
+            or hs.mean_ttft(p, d, n_p - 1, n_d, rate)[1] > budget)  # fmt: skip
+    assert ((n_d - 1) * dec["rate"] < rate
+            or hs.mean_ttft(p, d, n_p, n_d - 1, rate)[1] > budget)  # fmt: skip
+    assert hs.mean_ttft(p, d, n_p, n_d, rate)[1] <= budget
     assert pre["ttft_s"] <= 0.3 + 1e-9 and dec["tpot_s"] <= 0.02
 
 
@@ -133,8 +143,9 @@ def test_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
 
 def test_the_link_caps_a_paired_layout(tmp_path: Path) -> None:
     """#283: the KV every request sends must fit the link. With the default capacity (each
-    device's link busy at once) it doesn't bind here, so the rate is the pools'; a link too slow
-    for the decode pool's intake caps the rate and is named in the output and the record."""
+    device's link busy at once) the capacity doesn't bind here; the link's queueing (#317) only
+    trims the pools' rate. A link too slow for the decode pool's intake caps the rate below
+    its capacity (a link at 100% never drains) and is named in the output and the record."""
     import copy  # noqa: PLC0415
     import json  # noqa: PLC0415
 
@@ -143,9 +154,11 @@ def test_the_link_caps_a_paired_layout(tmp_path: Path) -> None:
     free = disagg.HeteroSizer(LLAMA8, H100X8, SN40L8, WORKLOAD, link=LINK,
                               ttft_target_s=0.3, tpot_target_s=0.02)  # fmt: skip
     lay = free.paired(2, 2)
-    assert lay is not None and not lay.link_bound
-    pools = min(lay.instances[k] * lay.pools[k].rate for k in ("prefill", "decode"))
-    assert lay.requests_per_s == pytest.approx(pools)
+    assert lay is not None
+    pools = min(free.prefill.n // 2 * lay.pools["prefill"].rate,
+                free.decode.n // 2 * lay.pools["decode"].rate)  # fmt: skip
+    assert free.link_rate() > pools
+    assert 0.9 * pools <= lay.requests_per_s <= pools
     assert free.link_capacity_for() == LINK[1] * min(free.prefill.n, free.decode.n)
 
     cap = 0.5 * pools * free.kv_bytes_per_request()  # half what the pools could send
@@ -153,7 +166,7 @@ def test_the_link_caps_a_paired_layout(tmp_path: Path) -> None:
                                ttft_target_s=0.3, tpot_target_s=0.02)  # fmt: skip
     capped = tight.paired(2, 2)
     assert capped is not None and capped.link_bound
-    assert capped.requests_per_s == pytest.approx(cap / tight.kv_bytes_per_request())
+    assert 0.5 * cap < capped.requests_per_s * tight.kv_bytes_per_request() < cap
     result = tight.run()
     assert result["link"]["capacity_source"] == "given"
     assert "the link binds" in disagg.hetero_report(result)

@@ -1624,7 +1624,7 @@ def _pd_speculative(args: argparse.Namespace) -> int | None:
 
 # Flags a graph file replaces (machines, calibration, prices, links per pool) or that need one
 # model's layout (launches, records, the simulator), refused with --deployment-graph.
-_GRAPH_REFUSED = ("machine", "decode_machine", "mix", "simulate", "engine",
+_GRAPH_REFUSED = ("machine", "decode_machine", "mix", "engine",
                   "calibration", "decode_calibration", "prices", "decode_prices", "available",
                   "decode_available", "link_bytes_per_s", "link_capacity_bytes_per_s",
                   "link_overhead_us", "kv_relayout", "kv_layerwise", "decode_engine",
@@ -1635,7 +1635,7 @@ def _graph_refusal(args: argparse.Namespace) -> str | None:
     """Why ``pd --deployment-graph`` can't run with these flags, or None."""
     for flag in _GRAPH_REFUSED:
         if getattr(args, flag):
-            later = flag in ("mix", "simulate", "engine")
+            later = flag in ("mix", "engine")
             what = "not for graphs yet" if later else "the graph file sets it per pool or link"
             return f"--{flag.replace('_', '-')} with --deployment-graph: {what}"
     if args.tail and (args.target_rps or args.deployment):
@@ -1643,6 +1643,8 @@ def _graph_refusal(args: argparse.Namespace) -> str | None:
             "--tail with --deployment-graph certifies the highest rate: drop --target-rps "
             "and --deployment"
         )
+    if args.tail and args.simulate:
+        return "--tail simulates already; drop --simulate"
     return None
 
 
@@ -1672,6 +1674,8 @@ def _pd_graph(args: argparse.Namespace, formats: dict[str, Any]) -> int:
             result = tail.GraphTailPlanner(gs, exact=args.exact, **_tail_options(args)).run()
         else:
             result = graph.run(gs, rates, exact=args.exact)
+            if args.simulate and (sol := gs.raw(exact=args.exact)) is not None:
+                result["simulation"] = graph.simulate_solution(gs, sol, requests=args.simulate)
         record = (gs.deployment(rates[0] if rates else None, exact=args.exact)
                   if args.deployment else None)  # fmt: skip
     except (ValueError, OSError, yaml.YAMLError) as e:

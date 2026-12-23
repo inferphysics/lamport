@@ -103,3 +103,26 @@ def test_cli_refuses_tail_with_sizing_or_records(
                "--tail", *flags])  # fmt: skip
     assert rc == 2
     assert "--tail with --deployment-graph" in capsys.readouterr().err
+
+
+def test_graph_simulation_checks_the_solves_answer() -> None:
+    """``pd --deployment-graph --simulate`` (#321): the solve's deployment simulated at its rate
+    and bisected for the highest rate meeting the mean targets."""
+    _, gs = _gs()
+    sol = gs.raw()
+    assert sol is not None
+    sim_ = graph.simulate_solution(gs, sol, requests=150, iterations=3)
+    assert sim_["analytic_requests_per_s"] == pytest.approx(sol["requests_per_s"])
+    assert 0 < sim_["simulated_requests_per_s"] <= 2 * sol["requests_per_s"]
+    assert sim_["at_analytic_rate"]["completed"] > 0
+    text = graph.report({"graph": "g", "pools": [], "links": [], "highest": None,
+                         "simulation": sim_})  # fmt: skip
+    assert "simulated (150 requests, KV links queued)" in text
+
+
+def test_cli_refuses_tail_with_simulate(capsys: pytest.CaptureFixture[str]) -> None:
+    rc = main(["pd", "--deployment-graph", str(ROOT / "graphs" / "h100-a100-sn40l.yaml"),
+               "--model", str(LLAMA8), "--workload", str(CODE), "--ttft-target-ms", "300",
+               "--tail", "--simulate", "100"])  # fmt: skip
+    assert rc == 2
+    assert "--tail simulates already" in capsys.readouterr().err

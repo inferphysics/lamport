@@ -37,7 +37,7 @@ import math
 import os
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -758,6 +758,39 @@ def _solution_lines(sol: dict[str, Any], currency: str | None = None) -> list[st
     return lines
 
 
+def simulate_solution(gs: GraphSizer, sol: dict[str, Any], *, requests: int = 1500, seed: int = 0,
+                      iterations: int = 7) -> dict[str, Any]:  # fmt: skip
+    """Check a raw solution by simulation, as ``pd --simulate`` checks one machine's layout
+    (#321): every instance it runs, each on its own pool's cost model, prefill handing off over
+    the queued links (``GraphSizer.instances``). Its metrics at the solve's rate, and the
+    highest simulated rate (bisection up to twice that) at which mean TTFT and mean TPOT meet
+    the targets and the queue stays stable."""
+    s = next(iter(gs.sizers.values()))
+    step = simulate.cached(s.cm.step_time)
+
+    def run(rate: float) -> simulate.SimResult:
+        reqs = simulate.arrivals(str(s.workload), rate, requests, seed=seed,
+                                 max_model_len=s.max_model_len, images=s.images)  # fmt: skip
+        return simulate.simulate(step, gs.instances(sol), reqs, ttft_target_s=s.ttft,
+                                 tpot_target_s=s.tpot)  # fmt: skip
+
+    def ok(r: simulate.SimResult) -> bool:
+        # A rejected request (too long for an instance's KV) is an infinite TTFT: the mean fails.
+        return r.stable and not r.rejected and r.ttft["mean"] <= s.ttft and (
+            s.tpot is None or r.tpot["mean"] <= s.tpot)  # fmt: skip
+
+    analytic = sol["requests_per_s"]
+    at = run(analytic)
+    lo, hi = 0.0, 2.0 * analytic
+    for _ in range(iterations):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if ok(run(mid)) else (lo, mid)
+    return {"analytic_requests_per_s": analytic, "simulated_requests_per_s": lo,
+            "ratio": lo / analytic if analytic > 0 else None,
+            "at_analytic_rate": asdict(at), "requests": requests, "seed": seed,
+            "links": "queued: per-device lanes, the graph link as a fabric"}  # fmt: skip
+
+
 def report(r: dict[str, Any]) -> str:
     """Plain-text summary of ``pd --deployment-graph``."""
     out = [f"deployment graph {r['graph']}: {len(r['pools'])} pools, {len(r['links'])} links"]
@@ -776,6 +809,13 @@ def report(r: dict[str, Any]) -> str:
         else:
             first, *rest = _solution_lines(sol, r.get("currency"))
             out += [f"cheapest at {row['requests_per_s']:g} req/s: {first}", *rest]
+    if (sim := r.get("simulation")) is not None:
+        at = sim["at_analytic_rate"]
+        out.append(f"simulated ({sim['requests']} requests, KV links queued): "
+                   f"{sim['simulated_requests_per_s']:.2f} req/s meets the mean targets "
+                   f"({sim['ratio']:.2f}x the solve's {sim['analytic_requests_per_s']:.2f}); at "
+                   f"the solve's rate mean TTFT {at['ttft']['mean'] * 1e3:.0f} ms, mean TPOT "
+                   f"{at['tpot']['mean'] * 1e3:.1f} ms")  # fmt: skip
     return "\n".join(out)
 
 

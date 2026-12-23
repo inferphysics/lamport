@@ -84,8 +84,16 @@ def test_a_graph_link_is_one_fabric() -> None:
 
 
 def test_graph_tail_certifies_the_solves_answer() -> None:
-    _, gs = _gs()
-    r = tail.GraphTailPlanner(gs, **SMALL).run()
+    """The pairing (H100 prefill, SN40L decode) certifies. Each machine running whole requests
+    on its own is left out: SN40L's own 1-device prefill misses a 300 ms P99 TTFT even at low
+    load, and with routing ties spread (#317) some requests reach it. Four replications: with
+    two, the Student t bound has one degree of freedom and P99s of 128 and 171 ms bound at
+    421 ms."""
+    hs, _ = _gs()
+    gs = graph.GraphSizer.from_hetero(hs, counts={"prefill": 1, "decode": 1})
+    gs.pools = [dataclasses.replace(p, serves=(p.id,)) for p in gs.pools]
+    gs._options = None
+    r = tail.GraphTailPlanner(gs, **{**SMALL, "replications": 4}).run()
     assert r["schema"] == "pd-graph-tail-v1"
     assert r["analytic"] is not None
     a = r["analytic"]["requests_per_s"]

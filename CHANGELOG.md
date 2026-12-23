@@ -39,6 +39,7 @@ Notable changes per release. Release notes with examples are on the [releases pa
 - **`pd` JSON always has `targets.ttft_charge_s`** (#233): the switch time charged to the TTFT target by `--mix`, in seconds. It is 0 without `--mix`; `targets.ttft_s` stays the target as given.
 
 ### Fixed
+- **Prefill beside speculating decodes** (#327): a colocated mixed step's prefill chunk took the step's time per accepted token, not its wall time, so with `--spec-k` colocated prefill came out about `tokens_per_step` times too fast (3.3x at k=4, acceptance 0.79). `prefill_time` now sums each step's wall time, and a colocated layout's TPOT divides its mixed-step time by the tokens each decode accepts. Prefill-only pools and runs without speculation are unchanged. On `llama-3.1-70b` (H100 prefill with public calibration, SN40L-16 decode, both speculating with a Llama 3.2 1B draft, k=4, acceptance 0.79 assumed), the H100 alone falls from 39.8 to 16.2 req/s at TPOT 30 ms (`azure-conv-2023`, TTFT 500 ms), and pairing over running each machine alone goes from 0.53x to 1.09x; at TPOT 15 ms from 0.66x to 1.23x; at TPOT 20 ms on `azure-code-2023` (TTFT 1 s) from 0.40x to 0.92x; at TPOT 8 ms unchanged at 1.49x.
 - **Tenstorrent p150x4 figures** (#124), corrected by Tenstorrent: Ethernet is 50 GB/s per link per direction (the file had summed the ports to 400 GB/s), collectives use tt-metal's measured line all-reduce fit (58 GB/s, about 2.6 µs per step), p150a SRAM is 210 MB, and P150x4 runs as a (1, 4) line.
 
 ## 0.4.0 (2026-12-15)

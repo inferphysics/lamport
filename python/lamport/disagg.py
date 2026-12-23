@@ -82,11 +82,13 @@ def lengths(workload: str | Path, max_model_len: int | None, seed: int = 0) -> L
     return Lengths(grid, sum(ps) / len(ps), sum(r.output_tokens for r in reqs) / len(reqs))
 
 
-def _step(cm: Any, plan: dict[str, Any], state: dict[str, Any]) -> float:
+def _wall(cm: Any, plan: dict[str, Any], state: dict[str, Any]) -> tuple[float, float]:
+    """One step's wall time and the tokens each decode accepts in it (#327)."""
     r = json.loads(cm.step(json.dumps(plan), json.dumps(state)))
     if not r["feasible"]:
-        return math.inf
-    return float(r["tpot"])
+        return math.inf, 1.0
+    tps = float(r["tokens_per_step"])
+    return float(r["tpot"]) * tps, tps
 
 
 def prefill_time(
@@ -100,7 +102,8 @@ def prefill_time(
 ) -> tuple[float, int]:
     """Seconds and steps to prefill ``prompt`` tokens in chunks of ``chunk`` beside the decodes
     of ``state`` (one token of context alone if ``None``); ``images`` are encoded with the first
-    chunk (vision-language models)."""
+    chunk (vision-language models). Each step counts its wall time: with speculating decodes
+    beside the chunk, that is the time per token times the tokens they accept (#327)."""
     base = state or {"contexts": [1.0]}
     t, steps, done, total = 0.0, 0, 0, max(1, round(prompt))
     while done < total:
@@ -108,7 +111,7 @@ def prefill_time(
         st = {**base, "prefill_tokens": n, "prefill_context": done}
         if done == 0 and images:
             st["prefill_images"] = images
-        t += _step(cm, plan, st)
+        t += _wall(cm, plan, st)[0]
         steps += 1
         done += n
     return t, steps
@@ -402,7 +405,8 @@ class Sizer:
                 continue
             r, plan = got
             st_b = self.batch_state(b)
-            t_dec = _step(self.cm, plan, st_b)
+            t_dec, tps = _wall(self.cm, plan, st_b)
+            t_dec /= tps  # per output token
             room = max(1, self.budget - b)
             if (d, b) not in self._coloc_runs:
                 self._coloc_runs[(d, b)] = [
@@ -411,7 +415,8 @@ class Sizer:
             runs = self._coloc_runs[(d, b)]
             s_c = [t for t, _ in runs]
             es, es2 = sum(s_c) / len(s_c), sum(x * x for x in s_c) / len(s_c)
-            t_mix = sum(s_c) / sum(n for _, n in runs)
+            # A mixed step's wall time; each decode beside it gains ``tps`` tokens (#327).
+            t_mix = sum(s_c) / sum(n for _, n in runs) / tps
             if not (math.isfinite(es) and math.isfinite(t_dec)):
                 continue
 
@@ -443,7 +448,7 @@ class Sizer:
                     ttft_s=es + mg1_wait(rho, es, es2),
                     tpot_s=tpot(rho),
                     detail=f"batch {b}, prefill utilisation {rho:.2f}, mixed step "
-                    f"{t_mix * 1e3:.1f} ms, decode step {t_dec * 1e3:.1f} ms",
+                    f"{t_mix * tps * 1e3:.1f} ms, decode step {t_dec * tps * 1e3:.1f} ms",
                 )
         if best is None:
             return None

@@ -93,6 +93,32 @@ def test_speculation_trades_draft_passes_for_tokens_per_step() -> None:
     assert 2.0 < plain["tpot"] / spec["tpot"] < spec["tokens_per_step"]
 
 
+def test_a_prefill_chunk_beside_speculating_decodes_takes_the_steps_wall_time() -> None:
+    """#327: a mixed step's prefill chunk takes the step's wall time, not its time per accepted
+    token. Speculation adds draft and verify work to the step, so prefilling beside
+    speculating decodes is no faster than beside plain ones; before, it came out about
+    ``tokens_per_step`` times faster."""
+    from lamport import disagg  # noqa: PLC0415
+
+    plan = {"tp": 8}
+    cm = rust("llama-3.1-70b", "h100x8-nvlink", "llama-3.1-8b")
+    plain = {"contexts": [2048.0] * 8}
+    spec = {**plain, "spec_k": 4, "acceptance": [0.8] * 4}
+    t_plain, n_plain = disagg.prefill_time(cm, plan, 4096, 512, plain)
+    t_spec, n_spec = disagg.prefill_time(cm, plan, 4096, 512, spec)
+    assert n_spec == n_plain == 8
+    assert t_spec >= t_plain
+    step = json.loads(cm.step(json.dumps(plan), json.dumps(
+        {**spec, "prefill_tokens": 512, "prefill_context": 0}), False))  # fmt: skip
+    assert disagg.prefill_time(cm, plan, 512, 512, spec)[0] == pytest.approx(
+        step["tpot"] * step["tokens_per_step"], rel=1e-12
+    )
+    # Without decodes beside it, a prefill-only step is unchanged.
+    assert disagg.prefill_time(cm, plan, 4096, 512)[0] == pytest.approx(
+        disagg.prefill_time(rust("llama-3.1-70b", "h100x8-nvlink"), plan, 4096, 512)[0]
+    )
+
+
 # ---- memory ---------------------------------------------------------------------------------
 
 

@@ -359,14 +359,14 @@ impl Role {
                 ));
             }
             let per = self.per_machine.filter(|&m| self.instances > m);
-            if let Some(m) = per {
-                if !self.instances.is_multiple_of(m) {
-                    return Err(format!(
-                        "{at}: the role spans machines with {} instances, not a whole number \
-                         of {m} per machine; one launch per machine needs them filled",
-                        self.instances
-                    ));
-                }
+            if let Some(m) = per
+                && !self.instances.is_multiple_of(m)
+            {
+                return Err(format!(
+                    "{at}: the role spans machines with {} instances, not a whole number \
+                     of {m} per machine; one launch per machine needs them filled",
+                    self.instances
+                ));
             }
             let (got, devices) = (
                 u64::from(l.replicas) * u64::from(l.devices_per_replica),

@@ -32,7 +32,7 @@ Every answer is a prediction you can check: `lamport bench ab` measures it again
 ## 1. Design principles
 
 1. **Lamport decides; others execute.** Engines, vendor runtimes and orchestrators run kernels, own physical layouts and route requests. Lamport hands them settings through their documented interfaces: launch flags, deployment manifests, the vendor-neutral export and the HAL.
-2. **One cost model.** The split search, placement, pool sizing, the outer graph solve, the simulator, pre-silicon sizing and model-side analysis all price steps with `CostModel::step`. A calibration improves every one of them ([decision 0014](decisions/0014-model-side-analysis.md)).
+2. **One cost model.** The split search, placement, pool sizing, the outer graph solve, the simulator and pre-silicon sizing all price steps with `CostModel::step`, so a calibration improves every one of them. Model-side analysis will be derived from it too ([decision 0014](decisions/0014-model-side-analysis.md), proposed).
 3. **Machines are data.** A new chip is a machine file; a new model family is one adapter. A mixed fleet is a graph file that names machine files (decision 0018).
 4. **Specs are the contract:** plan IR, machine file, deployment record, graph file, engine launch file and HAL, each versioned (§9).
 5. **Exact where it can be, and said so.** "Exact" needs a proof or a stated relaxation. Heuristics are measured against oracles. Results within the model's error band are ties.
@@ -160,8 +160,8 @@ Specified in `design/cost-model.md` (v3). It covers:
 | `cost/step` | One step's time on a split and state; the bottleneck of each layer |
 | `cost/placement` | Per-stage placement MILP, canonical and exact (decision 0017) |
 | `cost/search` | Enumerate the declared split space, bound, prune, place; exact uneven stages |
-| `cost/experts`, `cost/inventory`, `cost/stats` | Expert coverage, per-layer byte inventory, statistics for KV capacity |
-| `analysis` | What a prediction is made of: bottleneck breakdown, streaming bound, model-side analysis (0014) |
+| `cost/experts`, `cost/inventory`, `cost/stats` | Routed-expert placement over EP devices (contiguous, or EPLB-style with replicas); per-layer tensor inventory with sharding rules; expert-read probabilities |
+| `analysis` | What a prediction is made of: the slowest stage's bottleneck breakdown, streaming bounds per slow path, unloaded TTFT |
 | `graph` | The outer solve over pools, units and links (decision 0018) |
 | `deployment` | The deployment record (`deployment-v2`; reads v1) and its validation |
 | `engine`, `profile` | Engine launch settings from a plan; engine profiles and split legality |
@@ -448,5 +448,7 @@ Chosen by evidence; see decisions 0001 and 0002.
 - **#110:** Furiosa-LLM launch settings.
 - **#126:** Tenstorrent launch settings.
 - **#137:** Tenstorrent Blackhole Galaxy.
+
+**Model-side analysis** (decision 0014, #152): regime maps and strategy crossovers from the cost model, and the query-head legality rule.
 
 **Decisions:** 0014, 0017 and 0018 are marked proposed in their records, though 0017's placement and 0018's seven steps have shipped. Their status should be settled.

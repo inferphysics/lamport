@@ -209,9 +209,11 @@ def _pair_file(tmp: Path, hs: disagg.HeteroSizer, count: int = 1) -> Path:
          "formats": {"kv": hs.formats["decode"]["kv_format"],
                      "weights": hs.formats["decode"]["weight_format"]}},
     ]  # fmt: skip
-    link = {"between": ["pre", "dec"], "bytes_per_s": hs.link_capacity_for(),
-            "device_bytes_per_s": hs.link[1], "latency_us": hs.link[0] * 1e6,
-            "relayout": hs.handoff.relayout, "layerwise": hs.handoff.layerwise}  # fmt: skip
+    link = {"between": ["pre", "dec"], "device_bytes_per_s": hs.link[1],
+            "latency_us": hs.link[0] * 1e6, "relayout": hs.handoff.relayout,
+            "layerwise": hs.handoff.layerwise}  # fmt: skip
+    if hs.link_capacity is not None:  # else the machines' own lanes, as hs has (#319)
+        link["bytes_per_s"] = hs.link_capacity
     return _graph_file(tmp, pools, [link])
 
 
@@ -250,7 +252,7 @@ def test_splitting_a_pool_changes_nothing(tmp_path: Path) -> None:
         {"id": "h2", "machine": str(H100X8), "count": 1, "serves": ["prefill"]},
         {"id": "sn", "machine": str(SN40L8), "count": 1, "serves": ["decode"]},
     ]
-    link = {"bytes_per_s": hs.link_capacity_for(), "device_bytes_per_s": hs.link[1]}
+    link = {"device_bytes_per_s": hs.link[1]}  # the machines' own lanes, as in ``one``
     links = [{"between": ["h1", "sn"], **link}, {"between": ["h2", "sn"], **link}]
     three = _sizer(_graph_file(tmp_path, pools, links), hs, h1=hs.prefill_alone,
                    h2=hs.prefill_alone, sn=hs.decode)  # fmt: skip
@@ -259,6 +261,33 @@ def test_splitting_a_pool_changes_nothing(tmp_path: Path) -> None:
     assert not any(x["full"] for x in a["links"] + b["links"])
     assert b["requests_per_s"] == pytest.approx(a["requests_per_s"], rel=1e-9)
     assert b["devices"] == a["devices"]
+
+
+def test_a_solve_refines_to_the_machines_it_uses(tmp_path: Path) -> None:
+    """#319: two prefill machines and one decode machine over a capacity-limited link. The
+    first loads are at every machine; the solve then adds the loads at the counts it uses, so
+    its rate reaches the best pairing at those counts, and its mean TTFT fits the target at
+    the loads it plans."""
+    hs = _tight()
+    gs = _sizer(_pair_file(tmp_path, hs, count=2), hs, pre=hs.prefill_alone, dec=hs.decode)
+    sol = gs.raw()
+    assert sol is not None
+    opts = gs.options()
+    m_p = sum(c["machines"] for c in sol["chosen"] if opts[c["config"]].kind == "prefill")
+    m_d = sum(c["machines"] for c in sol["chosen"] if opts[c["config"]].kind == "decode")
+    want = max(x.requests_per_s for p in hs.prefill.sizes() for d in hs.decode.sizes()
+               if (x := hs.paired(p, d, (m_p, m_d))) is not None)  # fmt: skip
+    assert sol["requests_per_s"] >= want * (1 - 1e-9)
+    budget = hs.prefill.ttft_budget * (1 + 1e-6)
+    for c in sol["chosen"]:
+        o = opts[c["config"]]
+        if o.kind != "prefill" or o.to is None:
+            continue
+        # Every instance runs at most its configuration's rate, and the link carries at most
+        # the solution's rate, so the TTFT at those loads bounds the real one.
+        t = opts[o.to]
+        ttft = hs.ttft_at(o.devices, t.devices, o.rate, t.rate, sol["requests_per_s"])[1]
+        assert ttft <= budget
 
 
 def _prices(tmp: Path, name: str, price: float, currency: str = "relative") -> str:
@@ -391,7 +420,7 @@ def _three_pools(tmp_path: Path) -> tuple[graph.GraphSizer, dict[str, Any]]:
         {"id": "h2", "machine": str(H100X8), "count": 1, "serves": ["prefill"]},
         {"id": "sn", "machine": str(SN40L8), "count": 2, "serves": ["decode", "colocated"]},
     ]
-    link = {"bytes_per_s": hs.link_capacity_for(), "device_bytes_per_s": hs.link[1]}
+    link = {"device_bytes_per_s": hs.link[1]}  # the machines' own lanes, as in ``one``
     links = [{"between": ["h1", "sn"], **link}, {"between": ["h2", "sn"], **link}]
     gs = _sizer(_graph_file(tmp_path, pools, links), hs, h1=hs.prefill_alone,
                 h2=hs.prefill_alone, sn=hs.decode)  # fmt: skip

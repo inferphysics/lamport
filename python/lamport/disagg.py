@@ -908,8 +908,14 @@ class HeteroSizer:
         idle devices carry nothing). Returns the waits at the sending side (its lanes) and the
         receiving side (its lanes and the shared capacity); 0 for a link inside one machine
         (unlimited)."""
+        return self.waits_at(p, d, rate / n_p, rate / n_d, rate)
+
+    def waits_at(self, p: int, d: int, per_prefill: float, per_decode: float,
+                 total: float) -> tuple[float, float]:  # fmt: skip
+        """``link_waits`` by load: requests/s on each prefill instance's lanes, on each decode
+        instance's lanes, and over the link in all (#319)."""
         lane = self.prefill._link_bytes_per_s()
-        if not math.isfinite(lane) or rate <= 0:
+        if not math.isfinite(lane) or total <= 0:
             return 0.0, 0.0
         if self._bytes is None:
             self._bytes = self.prefill.handoff_bytes()
@@ -918,10 +924,10 @@ class HeteroSizer:
         def wait(arrivals: float, bw: float) -> float:
             return mg1_wait(arrivals * eb / bw, eb / bw, eb2 / (bw * bw))
 
-        send = wait(rate / n_p, p * lane)
-        recv = wait(rate / n_d, d * lane)
+        send = wait(per_prefill, p * lane)
+        recv = wait(per_decode, d * lane)
         if self.link_capacity is not None:
-            recv += wait(rate, self.link_capacity)
+            recv += wait(total, self.link_capacity)
         return send, recv
 
     def mean_ttft(self, p: int, d: int, n_p: int, n_d: int, rate: float) -> tuple[float, float]:
@@ -929,12 +935,38 @@ class HeteroSizer:
         what more prefill instances shorten (the prefill queue and the senders' lanes) and
         the rest (prefill, the hand-off alone, the receivers' lanes): returns (that share,
         the total)."""
+        return self.ttft_at(p, d, rate / n_p, rate / n_d, rate)
+
+    def ttft_at(self, p: int, d: int, per_prefill: float, per_decode: float,
+                total: float) -> tuple[float, float]:  # fmt: skip
+        """``mean_ttft`` by load: requests/s on each prefill instance, on each decode instance
+        and over the link (#319). Call ``prefill.prefill_pool(p, d)`` first."""
         es, es2 = self.prefill.prefill_moments(p)
-        queue = mg1_wait(rate / n_p * es, es, es2)
-        send, recv = self.link_waits(p, d, n_p, n_d, rate)
+        queue = mg1_wait(per_prefill * es, es, es2)
+        send, recv = self.waits_at(p, d, per_prefill, per_decode, total)
         if (p, d) not in self._alone:
             self._alone[p, d] = self.prefill.handoff_mean_s(p, d)
         return queue + send, es + self._alone[p, d] + queue + send + recv
+
+    def prefill_rate(self, p: int, d: int, per_decode: float, total: float) -> float | None:
+        """The most requests/s one ``p``-device prefill instance can take within the mean TTFT
+        target while each ``d``-device decode instance it hands off to takes ``per_decode`` and
+        the link carries ``total`` in all (#319): its pool's rate less the link's queueing.
+        None if no load fits."""
+        pre = self.prefill.prefill_pool(p, d)
+        if pre is None:
+            return None
+        budget = self.prefill.ttft_budget * (1 + 1e-9)
+        if self.ttft_at(p, d, 0.0, per_decode, total)[1] > budget:
+            return None
+        if self.ttft_at(p, d, pre.rate, per_decode, total)[1] <= budget:
+            return pre.rate
+        lo, hi = 0.0, pre.rate
+        for _ in range(60):
+            mid = (lo + hi) / 2
+            fits = self.ttft_at(p, d, mid, per_decode, total)[1] <= budget
+            lo, hi = (mid, hi) if fits else (lo, mid)
+        return lo if lo > 0 else None
 
     def instances_for(self, pre: Pool, dec: Pool, rate: float, *, most: tuple[int, int]
                       ) -> tuple[int, int] | None:  # fmt: skip
@@ -960,19 +992,20 @@ class HeteroSizer:
                 return None
         return None
 
-    def paired(self, p: int, d: int) -> Layout | None:
+    def paired(self, p: int, d: int, machines: tuple[int, int] = (1, 1)) -> Layout | None:
         """The best paired layout with prefill instances of ``p`` devices and decode instances
         of ``d``: the most requests/s, then the fewest devices on either machine. The link
         caps the rate at what it can carry (``link_rate``), and its queueing counts in the
         mean TTFT (``instances_for``): instances are added to carry it, and the rate is
-        lowered only when the machines can't (#317)."""
+        lowered only when the machines can't (#317). ``machines``: copies of the prefill and the
+        decode machine (one each by default)."""
         dec = self.decode.decode_pool(d)
         pre = self.prefill.prefill_pool(p, d) if dec is not None else None
         if dec is None or pre is None:
             return None
-        most = (self.prefill.n // p, self.decode.n // d)
+        most = (machines[0] * (self.prefill.n // p), machines[1] * (self.decode.n // d))
         pools_rate = min(most[0] * pre.rate, most[1] * dec.rate)
-        rate = min(pools_rate, self.link_rate())
+        rate = min(pools_rate, self.link_rate(*machines))
         got = self.instances_for(pre, dec, rate, most=most)
         if got is None:  # the link's queue doesn't fit at this rate: the highest that fits
             lo, hi = 0.0, rate

@@ -64,6 +64,11 @@ pub struct Config {
     /// it. Every edge touching one of its units must join two of them.
     #[serde(default)]
     pub colocated: Vec<usize>,
+    /// The highest share of a link's capacity at which this configuration's rate holds (its
+    /// rate counts the link's queueing at that load, #319): when it runs, every link its pinned
+    /// traffic crosses carries at most this share. `None`: any load up to the capacity.
+    #[serde(default)]
+    pub link_load: Option<f64>,
 }
 
 /// An edge's traffic from a configuration, sent only to configuration `config`.
@@ -335,11 +340,29 @@ impl Graph {
                 return bad(format!("link {i}'s rate per device must be finite and > 0"));
             }
         }
-        Ok(())
+        self.check_link_loads()
     }
 
     /// A configuration's colocated units: real, other than its own, each once, every edge
     /// touching them inside the instance, and no pins either way.
+    fn check_link_loads(&self) -> Result<(), CostError> {
+        for (i, c) in self.configs.iter().enumerate() {
+            if let Some(u) = c.link_load {
+                if !(u.is_finite() && u > 0.0 && u <= 1.0) {
+                    return Err(CostError::Plan(format!(
+                        "deployment graph: configuration {i}'s link load must be in (0, 1]"
+                    )));
+                }
+                if c.to.is_empty() {
+                    return Err(CostError::Plan(format!(
+                        "deployment graph: configuration {i} has a link load but pins no traffic"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn check_colocated(&self, i: usize) -> Result<(), CostError> {
         let c = &self.configs[i];
         if c.colocated.is_empty() {
@@ -402,10 +425,11 @@ impl Graph {
                     .filter(|&k| self.configs[k].unit == u && self.configs[k].pool == p)
                 {
                     let (a, b) = (&self.configs[k], |g: &Vec<usize>| &self.configs[g[0]]);
-                    match groups
-                        .iter_mut()
-                        .find(|g| b(g).to == a.to && b(g).colocated == a.colocated)
-                    {
+                    match groups.iter_mut().find(|g| {
+                        b(g).to == a.to
+                            && b(g).colocated == a.colocated
+                            && b(g).link_load == a.link_load
+                    }) {
                         Some(g) => g.push(k),
                         None => groups.push(vec![k]),
                     }
@@ -616,6 +640,8 @@ impl Graph {
         };
         let (mut flow, mut pinned) = (Vec::new(), Vec::new());
         let mut on_link: Vec<Vec<(usize, f64)>> = vec![Vec::new(); self.links.len()];
+        // Per link: configurations whose pinned traffic crosses it at a stated load.
+        let mut loaded: Vec<Vec<(usize, f64)>> = vec![Vec::new(); self.links.len()];
         for (e, edge) in self.edges.iter().enumerate() {
             let (from, to) = (served_at(edge.from), served_at(edge.to));
             let mut out: Vec<Vec<(usize, f64)>> = vec![Vec::new(); from.len()];
@@ -649,6 +675,9 @@ impl Graph {
                 let bytes = t.bytes_per_request.unwrap_or(edge.bytes_per_request);
                 for l in links {
                     on_link[l].push((z, bytes));
+                    if let Some(u) = c.link_load {
+                        loaded[l].push((k, u));
+                    }
                 }
                 let i = from.iter().position(|&(p, _)| p == a).expect("served");
                 let j = to.iter().position(|&(p, _)| p == b).expect("served");
@@ -678,17 +707,49 @@ impl Graph {
                 self.add_lanes(m, kept, l, lane, &row);
             }
             if cap > 0.0 {
-                m.add_row(
-                    ..=1.0,
-                    row.into_iter()
-                        .map(|(f, b)| (f, b / cap))
-                        .collect::<Vec<_>>(),
-                );
+                let scaled: Vec<(usize, f64)> = row.iter().map(|&(f, b)| (f, b / cap)).collect();
+                self.add_link_loads(m, kept, &loaded[l], &scaled);
+                m.add_row(..=1.0, scaled);
             } else {
                 m.add_row(..=0.0, row);
             }
         }
         (flow, pinned)
+    }
+
+    /// Link loads (#319): for each load `u` below 1 that configurations crossing the link state,
+    /// a binary that those configurations need to run (their machine or instance columns are
+    /// held at 0 without it) and that holds the link's traffic (`scaled`, in units of its
+    /// capacity) to at most `u`.
+    fn add_link_loads(
+        &self,
+        m: &mut Milp,
+        kept: &[Kept],
+        loaded: &[(usize, f64)],
+        scaled: &[(usize, f64)],
+    ) {
+        let mut levels: Vec<f64> = loaded
+            .iter()
+            .map(|&(_, u)| u)
+            .filter(|&u| u < 1.0)
+            .collect();
+        levels.sort_by(f64::total_cmp);
+        levels.dedup();
+        for u in levels {
+            let y = m.add_column_with_integrality(0.0, 0.0..=1.0, true);
+            for &(k, v) in loaded {
+                if v.to_bits() != u.to_bits() {
+                    continue;
+                }
+                if let Some(kk) = kept.iter().find(|kk| kk.config == k) {
+                    let hi = f64::from(self.pools[self.configs[k].pool].machines);
+                    m.add_row(..=0.0, [(kk.col, 1.0), (y, -hi)]);
+                }
+            }
+            let mut r = scaled.to_vec();
+            r.push((y, 1.0 - u));
+            m.add_row(..=1.0, r);
+        }
     }
 
     /// A link of the machines' own lanes: its traffic (`row`) fits `lane` bytes/s per device
@@ -1125,6 +1186,7 @@ mod tests {
                         rate: rate.max(0.001),
                         to: vec![],
                         colocated: vec![],
+                        link_load: None,
                     });
                 }
             }
@@ -1189,6 +1251,7 @@ mod tests {
                     rate: (rate * 1000.0).round() / 1000.0,
                     to: vec![],
                     colocated: vec![],
+                    link_load: None,
                 });
             }
         }
@@ -1225,6 +1288,7 @@ mod tests {
                             bytes_per_request: None,
                         }],
                         colocated: vec![],
+                        link_load: None,
                     });
                 }
             }
@@ -1299,6 +1363,7 @@ mod tests {
             rate,
             to,
             colocated: vec![],
+            link_load: None,
         };
         let pin = |config| {
             vec![Target {
@@ -1392,6 +1457,7 @@ mod tests {
             rate,
             to: vec![],
             colocated,
+            link_load: None,
         };
         let pool = |machines, cost| Pool {
             machines,
@@ -1508,6 +1574,7 @@ mod tests {
             rate: 10.0,
             to: vec![],
             colocated: vec![],
+            link_load: None,
         };
         let g = Graph {
             pools: vec![pool(100.0), pool(60.0)],
@@ -1539,6 +1606,7 @@ mod tests {
         whole.configs.push(Config {
             rate: 0.1,
             colocated: vec![1],
+            link_load: None,
             ..cfg(0, 0)
         });
         let s = whole.solve(Goal::MaxRate).unwrap().unwrap();
@@ -1550,6 +1618,79 @@ mod tests {
         assert!((c.cost - 2.0 * 160.0).abs() < 1e-9, "{c:?}");
         let mut bad = g;
         bad.links[0].lane_bytes_per_s = Some(0.0);
+        assert!(bad.solve(Goal::MaxRate).is_err());
+    }
+
+    #[test]
+    fn a_link_load_holds_the_link_below_it() {
+        // One prefill machine (pool 0) feeds one decode machine (pool 1) over a 10-request/s
+        // link. Prefill rated at 9/s holds only if the link runs at most half full; rated at
+        // 4/s, at any load. The loaded configuration can carry only 5/s, so the unloaded one
+        // wins; without the load it would carry 9/s.
+        let cfg = |unit, pool, rate, to: Vec<Target>, link_load| Config {
+            unit,
+            pool,
+            devices: 8,
+            rate,
+            to,
+            colocated: vec![],
+            link_load,
+        };
+        let pin = || {
+            vec![Target {
+                edge: 0,
+                config: 0,
+                bytes_per_request: None,
+            }]
+        };
+        let g = Graph {
+            pools: vec![
+                Pool {
+                    machines: 1,
+                    devices_per_machine: 8,
+                    machine_cost: None,
+                },
+                Pool {
+                    machines: 1,
+                    devices_per_machine: 8,
+                    machine_cost: None,
+                },
+            ],
+            units: 2,
+            configs: vec![
+                cfg(1, 1, 20.0, vec![], None),
+                cfg(0, 0, 9.0, pin(), Some(0.5)),
+                cfg(0, 0, 4.0, pin(), None),
+            ],
+            edges: vec![Edge {
+                from: 0,
+                to: 1,
+                bytes_per_request: 1.0,
+            }],
+            links: vec![Link {
+                from_pool: 0,
+                to_pool: 1,
+                capacity_bytes_per_s: 10.0,
+                lane_bytes_per_s: None,
+            }],
+        };
+        let s = g.solve(Goal::MaxRate).unwrap().unwrap();
+        assert!((s.requests_per_s - 5.0).abs() < 1e-9, "{s:?}");
+        assert!(s.chosen.iter().any(|c| c.config == 1), "{s:?}");
+        let mut slow = g.clone();
+        slow.configs[2].rate = 6.0;
+        let s = slow.solve(Goal::MaxRate).unwrap().unwrap();
+        assert!((s.requests_per_s - 6.0).abs() < 1e-9, "{s:?}");
+        assert!(s.chosen.iter().any(|c| c.config == 2), "{s:?}");
+        let mut free = g.clone();
+        free.configs[1].link_load = None;
+        let s = free.solve(Goal::MaxRate).unwrap().unwrap();
+        assert!((s.requests_per_s - 9.0).abs() < 1e-9, "{s:?}");
+        let mut bad = g.clone();
+        bad.configs[1].link_load = Some(0.0);
+        assert!(bad.solve(Goal::MaxRate).is_err());
+        bad.configs[1].link_load = Some(0.5);
+        bad.configs[1].to.clear();
         assert!(bad.solve(Goal::MaxRate).is_err());
     }
 
@@ -1578,6 +1719,7 @@ mod tests {
                     rate: 10.0,
                     to: vec![],
                     colocated: vec![],
+                    link_load: None,
                 },
                 Config {
                     unit: 0,
@@ -1586,6 +1728,7 @@ mod tests {
                     rate: 2.0,
                     to: vec![],
                     colocated: vec![],
+                    link_load: None,
                 },
                 Config {
                     unit: 1,
@@ -1594,6 +1737,7 @@ mod tests {
                     rate: 3.0,
                     to: vec![],
                     colocated: vec![],
+                    link_load: None,
                 },
                 Config {
                     unit: 1,
@@ -1602,6 +1746,7 @@ mod tests {
                     rate: 6.0,
                     to: vec![],
                     colocated: vec![],
+                    link_load: None,
                 },
             ],
             edges: vec![Edge {

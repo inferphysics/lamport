@@ -39,7 +39,10 @@ def test_paired_layout_is_consistent(hs: disagg.HeteroSizer, paired: dict[str, o
     # Each pool stays on its own machine.
     assert n_p * pre["devices"] <= 8 and n_d * dec["devices"] <= 8
     assert lay["devices_used"] == n_p * pre["devices"] + n_d * dec["devices"]
-    assert lay["requests_per_s"] == pytest.approx(min(n_p * pre["rate"], n_d * dec["rate"]))
+    # The pools' rates bound it; below them only the link's queue or capacity binds (#317).
+    pools = min(n_p * pre["rate"], n_d * dec["rate"])
+    assert lay["requests_per_s"] <= pools * (1 + 1e-9)
+    assert lay["link_bound"] or lay["requests_per_s"] == pytest.approx(pools)
     # Neither pool keeps an instance it doesn't need: one fewer falls short of the rate, or
     # its link queueing breaks the TTFT target (#317).
     rate, p, d = lay["requests_per_s"], pre["devices"], dec["devices"]

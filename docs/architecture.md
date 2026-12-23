@@ -451,4 +451,4 @@ Chosen by evidence; see decisions 0001 and 0002.
 
 **Model-side analysis** (decision 0014, #152): regime maps and strategy crossovers from the cost model, and the query-head legality rule.
 
-**Decisions:** 0014, 0017 and 0018 are marked proposed in their records, though 0017's placement and 0018's seven steps have shipped. Their status should be settled.
+**Decisions:** 0014 is proposed; it is settled when #152 is built.

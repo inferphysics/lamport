@@ -1,6 +1,6 @@
 # 0017: Placement is canonical and exact
 
-- **Status:** proposed, 2026-12-21. Issue #157.
+- **Status:** accepted, 2026-12-23 (proposed 2026-12-21). Issue #157.
 - **Context:** A split usually has many placements with the same predicted time. Compute-bound layers have slack, identical layers are interchangeable, and classes with no bytes can sit anywhere. Which one the placement MILP returned depended on HiGHS's path: presolve, random seed, version. #61's sweep found 1,276 cases placing bytes differently at equal cost, and 6 plans slower (one by 28%) because stage rebalancing started from different per-layer times. #255's comparison with `main` found the same kind of difference: 13 searches whose rebalanced split changed. So the plan, its launch flags and sometimes its speed depended on the solver, not only on the model, machine and workload.
 
 ## Decision

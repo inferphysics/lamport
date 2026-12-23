@@ -19,7 +19,7 @@
 
 ---
 
-**Lamport is an open-source deployment planner and hardware sizer for LLM inference, on one machine type or a mix of vendors.** Give it a Hugging Face config, machine files and a workload. For each machine it returns the split across devices and where weights, experts and KV cache live. Across several machine types (say GPUs for prefill and another vendor's accelerator for decode), it decides how many machines of each run prefill, decode or whole requests, where each request's KV goes, and how much each link carries. It writes the exact vLLM or SGLang command, a deployment record for NVIDIA Dynamo or llm-d, and a prediction you can check on your own hardware.
+**Lamport is an open-source LLM inference planner for GPU and accelerator fleets: what runs where, how many machines, and vLLM/SGLang launch settings.** Give it a Hugging Face config, machine files and a workload. It picks each machine's split and where weights, experts and KV cache live, and across machine types, which machines run prefill, decode or whole requests. It writes the launch command, a deployment record for NVIDIA Dynamo or llm-d, and a prediction you can check on your own hardware.
 
 <table>
 <tr>

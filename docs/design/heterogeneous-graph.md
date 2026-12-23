@@ -1,6 +1,6 @@
-# Heterogeneous deployments as a graph (proposed)
+# Heterogeneous deployments as a graph
 
-**Status: reviewed 2026-12-21; recorded in [decision 0018](../decisions/0018-heterogeneous-graph.md). Steps 1–5 are implemented; step 6's Rust solve is in `crates/lamport-core/src/graph.rs`, with its binding and graph files (`pd --deployment-graph`) in `python/lamport/graph.py`.** Line references are to `main` at `0ec6a79`.
+**Status: reviewed 2026-12-21; recorded in [decision 0018](../decisions/0018-heterogeneous-graph.md). All seven steps are implemented: the outer solve is in `crates/lamport-core/src/graph.rs`, graph files (`pd --deployment-graph`) and the binding in `python/lamport/graph.py`, queued links in `python/lamport/simulate.py`, and P99 certification of the solve's answer in `python/lamport/tail.py` (#310, #318). Follow-ups are #317, #319–#323.** Line references are to `main` at `0ec6a79`.
 
 Lamport already plans deployments that mix machines. It can put prefill on one machine and decode on another (`pd --decode-machine`), and attention and the FFN on two machines (`afd --ffn-machine`). It can also keep several models resident on one machine (`pd --mix`). [Decision 0015](../decisions/0015-heterogeneous-deployments.md) set the rules for these:
 - roles name their machine;

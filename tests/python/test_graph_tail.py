@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 from lamport import disagg, graph, tail
 from lamport import simulate as sim
 from lamport.cli import main
@@ -85,11 +84,9 @@ def test_a_graph_link_is_one_fabric() -> None:
 
 
 def test_graph_tail_certifies_the_solves_answer() -> None:
-    """The pairing (H100 prefill, SN40L decode) certifies. Each machine running whole requests
-    on its own is left out: SN40L's own 1-device prefill misses a 300 ms P99 TTFT even at low
-    load, and with routing ties spread (#317) some requests reach it. Four replications: with
-    two, the Student t bound has one degree of freedom and P99s of 128 and 171 ms bound at
-    421 ms."""
+    """The pairing alone (H100 prefill, SN40L decode) certifies. Four replications: with two,
+    the Student t bound has one degree of freedom and P99s of 128 and 171 ms bound at
+    421 ms, above the 300 ms target."""
     hs, _ = _gs()
     gs = graph.GraphSizer.from_hetero(hs, counts={"prefill": 1, "decode": 1})
     gs.pools = [dataclasses.replace(p, serves=(p.id,)) for p in gs.pools]
@@ -106,25 +103,23 @@ def test_graph_tail_certifies_the_solves_answer() -> None:
     assert "pick:" in tail.graph_report(r)
 
 
-def test_graph_tail_picks_a_re_solve_on_a_slow_link(tmp_path: Path) -> None:
-    """#322, the 10 GB/s case of #318: H100 prefill and SN40L decode, one machine each, over
-    10 GB/s per device. The solve's answer (1-device decode instances) certifies at no rate:
-    each hand-off lands on one device's lanes. The re-solve without its prefill configurations
-    hands off to 2-device decode instances and certifies."""
-    f = tmp_path / "g.yaml"
-    f.write_text(yaml.safe_dump({"schema": graph.SCHEMA, "pools": [
-        {"id": "h100", "machine": str(H100X8), "count": 1, "serves": ["prefill"]},
-        {"id": "sn40l", "machine": str(SN40L8), "count": 1, "serves": ["decode"]}],
-        "links": [{"between": ["h100", "sn40l"], "device_bytes_per_s": 10e9,
-                   "latency_us": 10}]}), encoding="utf-8")  # fmt: skip
-    gs = graph.GraphSizer(f, LLAMA8, CODE, ttft_target_s=0.3, tpot_target_s=0.02)
-    r = tail.GraphTailPlanner(gs, **SMALL).run()
+def test_graph_tail_certifies_re_solves_beside_the_answer() -> None:
+    """#322: beside the answer (H100 colocated, SN40L running its own prefill and decode),
+    re-solves without each pool are certified and reported; the pick is the highest
+    certified rate. SN40L alone certifies at no rate (its 1-device prefill misses the
+    300 ms P99 TTFT), and the report says so."""
+    _, gs = _gs()
+    r = tail.GraphTailPlanner(gs, **{**SMALL, "replications": 4, "candidates": 2}).run()
     first, *rest = r["candidates"]
     assert first["candidate"] == "the solve's answer"
-    assert first["certified_requests_per_s"] == 0.0 and first["check"] is None
-    assert rest and r["picked"] != "the solve's answer"
-    assert r["certified_requests_per_s"] > 0 and r["check"]["accepted"]
-    assert "pick: " in tail.graph_report(r)
+    assert [c["candidate"] for c in rest] == ["without the decode pool", "without the prefill pool"]
+    best = max(r["candidates"], key=lambda c: c["certified_requests_per_s"])
+    assert r["picked"] == best["candidate"]
+    assert r["certified_requests_per_s"] == best["certified_requests_per_s"] > 0
+    alone = rest[1]
+    assert alone["certified_requests_per_s"] == 0.0 and alone["check"] is None
+    text = tail.graph_report(r)
+    assert "without the prefill pool" in text and "not accepted down to" in text
 
 
 def test_a_re_solve_leaves_configurations_out() -> None:

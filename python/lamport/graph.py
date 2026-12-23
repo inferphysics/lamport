@@ -181,6 +181,7 @@ class PoolSpec:
     calibration_note: str | None = None  # a public calibration's measured accuracy
     formats: Mapping[str, str] | None = None  # overrides of the command's formats
     limited: bool = True  # ``count`` is what can be had (a record's ``available``)
+    engines: tuple[str, ...] = ()  # engines its machines run (launch settings in records)
 
 
 @dataclass(frozen=True)
@@ -222,10 +223,13 @@ def _number(v: Any, where: str) -> float:
     return float(v)
 
 
+ENGINES = ("vllm", "sglang")  # engines Lamport writes launch settings for
+
+
 def _pool_spec(i: int, raw: Any, base: Path) -> PoolSpec:
     where = f"pools[{i}]"
     raw = _fields(raw, where, ("id", "machine", "count"),
-                  ("serves", "prices", "calibration", "formats"))  # fmt: skip
+                  ("serves", "prices", "calibration", "formats", "engines"))  # fmt: skip
     pid, count = raw["id"], raw["count"]
     if not isinstance(pid, str) or not pid:
         raise ValueError(f"{where}.id must be a name")
@@ -251,8 +255,13 @@ def _pool_spec(i: int, raw: Any, base: Path) -> PoolSpec:
         else:
             cal = os.path.normpath(base / str(cal))
     formats = _fields(raw.get("formats", {}), f"{where}.formats", (), tuple(_FORMATS))
+    engines = raw.get("engines", [])
+    if not (isinstance(engines, list) and set(engines) <= set(ENGINES)
+            and len(set(engines)) == len(engines)):  # fmt: skip
+        raise ValueError(f"{where}.engines must list some of {', '.join(ENGINES)}, each once")
     return PoolSpec(pid, path, count, tuple(k for k in KINDS if k in serves), prices, cal,
-                    note, {_FORMATS[k]: str(v) for k, v in formats.items()})  # fmt: skip
+                    note, {_FORMATS[k]: str(v) for k, v in formats.items()},
+                    engines=tuple(engines))  # fmt: skip
 
 
 def _link_spec(i: int, raw: Any, ids: list[str]) -> LinkSpec:
@@ -321,11 +330,13 @@ class GraphSizer:
 
     def __init__(self, path: str | Path, model: str | Path, workload: str | Path, *,
                  formats: dict[str, Any] | None = None, workers: int | None = None,
-                 **kwargs: Any) -> None:  # fmt: skip
+                 engines: tuple[str, ...] = (), **kwargs: Any) -> None:  # fmt: skip
         """``formats``: the command's; a pool's ``formats`` override them. ``workers``: plan
         searches run at once while sizing (default: the CPU count; 1 runs them in turn).
+        ``engines``: launch settings in records for every pool without its own ``engines``.
         ``kwargs`` are ``Sizer``'s (targets, chunk, budget, max_model_len, speculative)."""
         self.path = Path(path)
+        self.engines = tuple(engines)
         self.workers = workers or os.cpu_count() or 1
         self.pools, self.links = load(path)
         base = formats or {"weight_format": "bf16", "kv_format": "bf16"}
@@ -364,6 +375,7 @@ class GraphSizer:
                                hs.handoff)]  # fmt: skip
         self.sizers = {"prefill": hs.prefill_alone, "decode": hs.decode}
         self.workers = os.cpu_count() or 1
+        self.engines = ()
         self._options = None
         self.fixed_costs = None
         self.pairs = {("prefill", "decode"): hs}
@@ -549,12 +561,18 @@ class GraphSizer:
         configuration chosen (two for prefill and decode inside one machine), each filling
         whole machines in configuration order, and a KV link from each prefill role to the
         decode role it hands off to. Links over one graph link share it as a ``fabric``.
-        Plan only: no launch settings. None if no deployment serves the target."""
+        Roles on pools with engines (``engines_for``) carry launch settings, one launch per
+        machine (#321); other roles are plan-only. None if no deployment serves the target."""
         got = self._solve(target_requests_per_s, exact)
         if got is None:
             return None
         sol, costs, currency = got
         return _Record(self, costs, currency).build(sol)
+
+    def engines_for(self, pool: str) -> tuple[str, ...]:
+        """Engines a pool's machines run: its own, else the command's."""
+        spec = next(p for p in self.pools if p.id == pool)
+        return spec.engines or self.engines
 
     def raw(self, target_requests_per_s: float | None = None, *,
             exact: bool = False) -> dict[str, Any] | None:  # fmt: skip
@@ -884,8 +902,14 @@ class _Record:
         self.chosen: list[dict[str, Any]] = []  # the solution's configurations in use
 
     def _role(self, name: str, kind: str, pool: str, pl: disagg.Pool, *, instances: int,
-              machine: int, per_machine: int, first: int) -> None:  # fmt: skip
+              machine: int, per_machine: int, first: int, machines: int = 1) -> None:  # fmt: skip
+        """A role on ``machines`` machines from ``machine``. With engines (#321), each machine
+        runs one launch of ``per_machine`` instances, so a role on several machines fills
+        them: more instances than the solve needs, never fewer."""
         s = self.gs.sizers[pool]
+        engines = self.gs.engines_for(pool)
+        if engines and machines > 1:
+            instances = machines * per_machine
         if kind == "prefill":
             ir = disagg._ir(s.prefill_plan(pl.devices))
         else:
@@ -901,6 +925,19 @@ class _Record:
             role["batch"] = pl.batch
         if kind in ("prefill", "colocated"):
             role["prefill_tokens_per_s"] = s.prefill_tokens_per_s(pl.devices)
+        if engines:
+            if kind == "prefill":
+                state = s.chunk_state()
+            else:
+                assert pl.batch is not None
+                state = s.batch_state(pl.batch)
+            opts: dict[str, Any] = {"instances": per_machine if machines > 1 else instances,
+                                    "first_device": first}  # fmt: skip
+            if kind != "colocated":
+                opts.update(role=kind, port=disagg.PORTS[kind])
+            if kind == "prefill":
+                opts["prefill_chunk"] = s.chunk
+            role["launch"] = s._launch(state, pl.devices, opts, engines=engines)
         self.roles.append(role)
 
     def _add(self, k: int, ch: dict[str, Any]) -> None:
@@ -915,9 +952,9 @@ class _Record:
             a, b = f"prefill-{o.pool}-in-machine", f"decode-{o.pool}-in-machine"
             k_m = ch["machines"]
             self._role(a, "prefill", o.pool, pre, instances=n_p * k_m, machine=first,
-                       per_machine=n_p, first=0)  # fmt: skip
+                       per_machine=n_p, first=0, machines=k_m)  # fmt: skip
             self._role(b, "decode", o.pool, dec, instances=n_d * k_m, machine=first,
-                       per_machine=n_d, first=n_p * pre.devices)  # fmt: skip
+                       per_machine=n_d, first=n_p * pre.devices, machines=k_m)  # fmt: skip
             self.links.append({"id": f"kv-{a}", "from": a, "to": b, "carries": "kv",
                                "bytes_per_s": s._link_bytes_per_s(), "latency_s": 0.0,
                                "source": "machine_topology"})  # fmt: skip
@@ -929,7 +966,7 @@ class _Record:
             name += f"-to-{t.pool}-{t.devices}"
         self.names[k] = name
         self._role(name, o.kind, o.pool, pl, instances=ch["instances"], machine=first,
-                   per_machine=n // o.devices, first=0)  # fmt: skip
+                   per_machine=n // o.devices, first=0, machines=ch["machines"])  # fmt: skip
         if o.to is not None:
             self._link(name, o, self.opts[o.to])
 

@@ -1624,7 +1624,7 @@ def _pd_speculative(args: argparse.Namespace) -> int | None:
 
 # Flags a graph file replaces (machines, calibration, prices, links per pool) or that need one
 # model's layout (launches, records, the simulator), refused with --deployment-graph.
-_GRAPH_REFUSED = ("machine", "decode_machine", "mix", "engine",
+_GRAPH_REFUSED = ("machine", "decode_machine", "mix",
                   "calibration", "decode_calibration", "prices", "decode_prices", "available",
                   "decode_available", "link_bytes_per_s", "link_capacity_bytes_per_s",
                   "link_overhead_us", "kv_relayout", "kv_layerwise", "decode_engine",
@@ -1635,7 +1635,7 @@ def _graph_refusal(args: argparse.Namespace) -> str | None:
     """Why ``pd --deployment-graph`` can't run with these flags, or None."""
     for flag in _GRAPH_REFUSED:
         if getattr(args, flag):
-            later = flag in ("mix", "engine")
+            later = flag == "mix"
             what = "not for graphs yet" if later else "the graph file sets it per pool or link"
             return f"--{flag.replace('_', '-')} with --deployment-graph: {what}"
     if args.tail and (args.target_rps or args.deployment):
@@ -1645,6 +1645,9 @@ def _graph_refusal(args: argparse.Namespace) -> str | None:
         )
     if args.tail and args.simulate:
         return "--tail simulates already; drop --simulate"
+    if args.engine and not args.deployment:
+        return ("with --deployment-graph, launch settings go into the deployment record: add "
+                "--deployment FILE")  # fmt: skip
     return None
 
 
@@ -1662,7 +1665,7 @@ def _pd_graph(args: argparse.Namespace, formats: dict[str, Any]) -> int:
             ttft_target_s=args.ttft_target_ms / 1e3 if args.ttft_target_ms else None,
             tpot_target_s=args.tpot_target_ms / 1e3 if args.tpot_target_ms else None,
             chunk=args.chunk, budget=args.budget, max_model_len=args.max_model_len,
-            speculative=args.speculative,
+            speculative=args.speculative, engines=tuple(args.engine or ()),
         )  # fmt: skip
         for p in gs.pools:
             if p.calibration_note:
@@ -1691,8 +1694,10 @@ def _pd_graph(args: argparse.Namespace, formats: dict[str, Any]) -> int:
                   file=sys.stderr)  # fmt: skip
             return 0
         _write_json(args.deployment, record)
+        launched = sum(bool(r.get("launch")) for r in record["roles"])
+        what = f"{launched} with launch settings" if launched else "plan only"
         print(f"wrote {args.deployment} (deployment-v2, kind graph: {len(record['roles'])} "
-              f"roles on {len(record['pools'])} pools; plan only)")  # fmt: skip
+              f"roles on {len(record['pools'])} pools; {what})")  # fmt: skip
     return 0
 
 

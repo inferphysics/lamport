@@ -126,3 +126,45 @@ def test_cli_refuses_tail_with_simulate(capsys: pytest.CaptureFixture[str]) -> N
                "--tail", "--simulate", "100"])  # fmt: skip
     assert rc == 2
     assert "--tail simulates already" in capsys.readouterr().err
+
+
+def test_graph_record_launches_fill_every_machine() -> None:
+    """``pd --deployment-graph --engine`` (#321): every role carries launch settings, one launch
+    per machine; a role on several machines fills each of them, and the record validates."""
+    hs, _ = _gs()
+    gs = graph.GraphSizer.from_hetero(hs, counts={"prefill": 2, "decode": 2})
+    plain = gs.deployment()
+    gs.engines = ("vllm",)
+    rec = gs.deployment()
+    assert plain is not None and rec is not None
+    assert not any(r.get("launch") for r in plain["roles"])
+    spans = 0
+    for r, p in zip(rec["roles"], plain["roles"], strict=True):
+        launch = r["launch"]["vllm"]
+        per = r.get("per_machine", r["instances"])
+        if r["instances"] > per:
+            spans += 1
+            assert r["instances"] % per == 0
+            assert r["instances"] >= p["instances"]
+            assert launch["replicas"] == per
+        else:
+            assert launch["replicas"] == r["instances"] == p["instances"]
+        assert launch.get("first_device", 0) == r["first_device"]  # omitted when 0
+    assert spans > 0
+
+
+def test_graph_file_engines(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    machine = ROOT / "machines" / "h100x8-nvlink.yaml"
+    f = tmp_path / "g.yaml"
+    pool = f"{{id: a, machine: {machine.as_posix()}, count: 1, engines: [sglang]}}"
+    f.write_text(f"schema: deployment-graph-v1\npools:\n  - {pool}\n", encoding="utf-8")
+    pools, _ = graph.load(f)
+    assert pools[0].engines == ("sglang",)
+    f.write_text(f.read_text(encoding="utf-8").replace("[sglang]", "[trt]"), encoding="utf-8")
+    with pytest.raises(ValueError, match="engines must list"):
+        graph.load(f)
+    rc = main(["pd", "--deployment-graph", str(ROOT / "graphs" / "h100-a100-sn40l.yaml"),
+               "--model", str(LLAMA8), "--workload", str(CODE), "--ttft-target-ms", "300",
+               "--engine", "vllm"])  # fmt: skip
+    assert rc == 2
+    assert "add --deployment FILE" in capsys.readouterr().err

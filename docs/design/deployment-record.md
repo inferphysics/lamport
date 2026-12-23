@@ -54,11 +54,13 @@ Before it is written, the record is validated in Rust (`Deployment::validate`, `
 - links over one `fabric` that don't all give the same capacity;
 - a KV conversion that doesn't match the two roles' KV formats, or roles whose KV formats differ with no conversion on the link;
 - a binding role that isn't one of the roles;
-- a launch keyed by another engine, for another role, starting at another device, or whose replicas don't cover exactly the role's devices.
+- a launch keyed by another engine, for another role, starting at another device, or whose replicas don't cover exactly the role's devices: on its one machine, or for a role on several machines (`instances` above `per_machine`), on each machine, with the role filling them (a whole number of `per_machine`).
 
 ## Launch settings
 
 `lamport pd --engine vllm --deployment FILE` puts each role's launch settings in the record. With `--decode-machine`, `--engine` names what runs the prefill machine and `--decode-engine` what runs the decode machine. Lamport has no way to tell from a machine file which engines run on it, so it doesn't guess. A role with no engine given is **plan-only**: its plan, instances and devices are recorded, with no launch, and `lamport pd` says so.
+
+With `--deployment-graph`, `--engine` names what runs every pool, and a pool's `engines` in the graph file override it (#321). A launch describes one machine, so a role on several machines runs the same launch on each and fills them: it can have more instances than the solve needs, never fewer. Its prediction stays the solve's rate.
 
 ## Exporting to orchestrators
 

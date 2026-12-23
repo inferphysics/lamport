@@ -303,7 +303,7 @@ def test_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str],
     assert main([*base, "--machine", str(H100X8)]) == 2
     assert "the graph file sets it" in capsys.readouterr().err
     assert main([*base, "--engine", "vllm"]) == 2
-    assert "not for graphs yet" in capsys.readouterr().err
+    assert "add --deployment FILE" in capsys.readouterr().err
     assert main([*base, "--tail", "--target-rps", "5"]) == 2
     assert "--tail with --deployment-graph" in capsys.readouterr().err
     assert main(["pd", "--model", str(LLAMA8), "--workload", str(CODE)]) == 2

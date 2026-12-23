@@ -321,14 +321,17 @@ pub enum DeploymentError {
 }
 
 impl Role {
-    /// Each launch runs this role: keyed by its engine, the same P/D role, the same first
-    /// device, and replicas covering exactly the role's devices.
     /// The role's kind: as given, or read from its name.
     #[must_use]
     pub fn kind(&self) -> Option<RoleKind> {
         self.kind.or_else(|| RoleKind::from_name(&self.name))
     }
 
+    /// Each launch runs this role: keyed by its engine, the same P/D role, the same first
+    /// device, and replicas covering exactly the role's devices on one machine. A role on
+    /// several machines (`instances` above `per_machine`) runs the same launch on each, so it
+    /// fills them: `instances` is a whole number of machines' `per_machine`, and the launch
+    /// has `per_machine` replicas.
     fn validate_launch(&self) -> Result<(), String> {
         let want = match self.kind() {
             Some(RoleKind::Prefill) => Some(PdRole::Prefill),
@@ -355,13 +358,24 @@ impl Role {
                     l.first_device, self.first_device
                 ));
             }
+            let per = self.per_machine.filter(|&m| self.instances > m);
+            if let Some(m) = per {
+                if !self.instances.is_multiple_of(m) {
+                    return Err(format!(
+                        "{at}: the role spans machines with {} instances, not a whole number \
+                         of {m} per machine; one launch per machine needs them filled",
+                        self.instances
+                    ));
+                }
+            }
             let (got, devices) = (
                 u64::from(l.replicas) * u64::from(l.devices_per_replica),
-                u64::from(self.instances) * u64::from(self.devices_per_instance),
+                u64::from(per.unwrap_or(self.instances)) * u64::from(self.devices_per_instance),
             );
             if got != devices {
+                let on = if per.is_some() { " per machine" } else { "" };
                 return Err(format!(
-                    "{at}: {} replicas x {} devices, but the role has {devices} devices",
+                    "{at}: {} replicas x {} devices, but the role has {devices} devices{on}",
                     l.replicas, l.devices_per_replica
                 ));
             }

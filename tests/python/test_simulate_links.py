@@ -53,7 +53,8 @@ def _pd(setup: tuple[Any, str], link: sim.Link | None, *, prefills: int = 1, dec
     _, pj = setup
     return ([sim.Instance("prefill", pj, 1, 16384, devices=devices, link=link)
              for _ in range(prefills)]
-            + [sim.Instance("decode", pj, 64, 0, devices=devices) for _ in range(decodes)])  # fmt: skip
+            + [sim.Instance("decode", pj, 64, 0, devices=devices)
+               for _ in range(decodes)])  # fmt: skip
 
 
 def _wire(prompt: int) -> sim.Wire:

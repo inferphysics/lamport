@@ -55,8 +55,7 @@ def _held_out_predictions(
         space = public.space(base, PARAMS)
         for engine in ENGINES:
             selected = [
-                p for p in points
-                if p.machine == name and p.engine == engine and p.metric == "tpot"
+                p for p in points if p.machine == name and p.engine == engine and p.metric == "tpot"
             ]
             predictor = public.Predictor(ROOT, base, space)
             usable = []
@@ -83,15 +82,17 @@ def _held_out_predictions(
                     except ValueError:
                         excluded["held_out_prediction_failures"] += 1
                         continue
-                    rows.append({
-                        "key": _key(point),
-                        "engine": engine,
-                        "source": point.source.url,
-                        "measured_tpot_s": point.value,
-                        "predicted_tpot_s": predicted,
-                        "tp": point.tp,
-                        "engine_version": point.engine_version,
-                    })
+                    rows.append(
+                        {
+                            "key": _key(point),
+                            "engine": engine,
+                            "source": point.source.url,
+                            "measured_tpot_s": point.value,
+                            "predicted_tpot_s": predicted,
+                            "tp": point.tp,
+                            "engine_version": point.engine_version,
+                        }
+                    )
     return rows, excluded
 
 
@@ -103,10 +104,7 @@ def _best(rows: Sequence[dict[str, Any]], field: str) -> list[str]:
     if not best:
         return []
     minimum = min(best.values())
-    return sorted(
-        engine for engine, value in best.items()
-        if value <= minimum * (1.0 + TIE_BAND)
-    )
+    return sorted(engine for engine, value in best.items() if value <= minimum * (1.0 + TIE_BAND))
 
 
 def _raw_key(p: Mapping[str, Any]) -> tuple[Any, ...]:
@@ -128,10 +126,7 @@ def _matched_workloads(points: Sequence[Mapping[str, Any]]) -> set[tuple[Any, ..
         engine = point.get("engine")
         if point.get("metric") == "tpot" and engine in ENGINES:
             engines_by_workload[_raw_key(point)].add(engine)
-    return {
-        key for key, engines in engines_by_workload.items()
-        if engines == set(ENGINES)
-    }
+    return {key for key, engines in engines_by_workload.items() if engines == set(ENGINES)}
 
 
 def evaluate(points: Sequence[Any], matched: set[tuple[Any, ...]]) -> dict[str, Any]:
@@ -147,21 +142,23 @@ def evaluate(points: Sequence[Any], matched: set[tuple[Any, ...]]) -> dict[str, 
         measured = _best(rows, "measured_tpot_s")
         prediction = _best(rows, "predicted_tpot_s")
         correct = measured == prediction
-        comparisons.append({
-            "machine": key[0],
-            "model": key[1],
-            "weight_format": key[2],
-            "expert_format": key[3],
-            "kv_format": key[4],
-            "concurrency": key[5],
-            "isl": key[6],
-            "osl": key[7],
-            "measured_best": measured,
-            "predicted_best": prediction,
-            "correct": correct,
-            "miss": not correct,
-            "points": rows,
-        })
+        comparisons.append(
+            {
+                "machine": key[0],
+                "model": key[1],
+                "weight_format": key[2],
+                "expert_format": key[3],
+                "kv_format": key[4],
+                "concurrency": key[5],
+                "isl": key[6],
+                "osl": key[7],
+                "measured_best": measured,
+                "predicted_best": prediction,
+                "correct": correct,
+                "miss": not correct,
+                "points": rows,
+            }
+        )
 
     n = len(comparisons)
     return {
@@ -178,8 +175,9 @@ def evaluate(points: Sequence[Any], matched: set[tuple[Any, ...]]) -> dict[str, 
         "misses": sum(row["miss"] for row in comparisons),
         "hit_rate": sum(row["correct"] for row in comparisons) / n if n else None,
         "comparisons": comparisons,
-        "note": None if n else
-        "No exactly matched workload produced two held-out predictions; a cross-engine hit rate "
+        "note": None
+        if n
+        else "No exactly matched workload produced two held-out predictions; a cross-engine hit rate "
         "cannot be estimated.",
     }
 
@@ -188,7 +186,8 @@ def main() -> int:
     paths = (CORPUS / "inferencemax.yaml", CORPUS / "sglang.yaml")
     raw_points = [
         point
-        for path in paths if path.is_file()
+        for path in paths
+        if path.is_file()
         for point in (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("points", [])
     ]
     matched = _matched_workloads(raw_points)
@@ -197,7 +196,8 @@ def main() -> int:
 
         points = [
             point
-            for path in paths if path.is_file()
+            for path in paths
+            if path.is_file()
             for point in public.load_corpus(path)
             if point.engine in ENGINES and point.metric == "tpot"
         ]
@@ -219,7 +219,8 @@ def main() -> int:
                     for point in raw_points
                     if point.get("metric") == "tpot"
                     and (point.get("machine"), point.get("model")) == machine_model
-                } >= set(ENGINES)
+                }
+                >= set(ENGINES)
             ),
             "scored_groups": 0,
             "excluded": {"infeasible_points": 0, "held_out_prediction_failures": 0},

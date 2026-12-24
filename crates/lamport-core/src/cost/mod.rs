@@ -61,6 +61,16 @@ impl Default for Calib {
     }
 }
 
+/// Per-token inclusion probabilities in matching expert order. Each vector sums to top-k.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PhaseRouting {
+    /// Distribution across live decode tokens.
+    pub decode: Vec<f64>,
+    /// Distribution across prompt tokens.
+    pub prefill: Vec<f64>,
+}
+
 /// A split plus placement (`cost-model.md` §1). Field names match the reference `Plan`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -85,6 +95,16 @@ pub struct Plan {
     /// None costs the logical checkpoint dimensions.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expert_alignment: Option<NonZeroU16>,
+    /// TP Marlin expert layout and grouped GEMM row tiles (vLLM MXFP4, BF16 input).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub marlin_moe: bool,
+    /// TP routing prior. An explicit state distribution takes precedence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase_routing: Option<Box<PhaseRouting>>,
+    /// Triton TP W4A16 row tiles. The dequant rate is relative to the padded
+    /// gfx942 reference workload described in public-calibration.md.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub triton_moe: bool,
     /// Compute rate relative to the fallback format when a weight format is narrower than the
     /// fallback compute format and absent from `peak_flops_per_s` (software-unpacked GEMMs,
     /// e.g. vLLM Marlin on SM90 or Triton W4A16 on gfx942). In `(0, 1]`; `None` means 1.0.
@@ -152,6 +172,9 @@ impl Default for Plan {
             weight_format: NumFormat::Bf16,
             expert_format: None,
             expert_alignment: None,
+            marlin_moe: false,
+            phase_routing: None,
+            triton_moe: false,
             software_dequant: None,
             kv_format: NumFormat::Bf16,
             state_format: None,

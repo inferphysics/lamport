@@ -1,0 +1,158 @@
+{
+  "purpose": "Training evidence only. One line per verified launch family. Pairs are [tensor parallel size, concurrent requests]. No measurements or row IDs.",
+  "evidence": "https://github.com/SemiAnalysisAI/InferenceX/blob/9596d23d74e9e1e4f4bcdb27572c87cafb746a02/benchmarks/70b_fp4_mi355x_docker.sh#L14-L46",
+  "sha256": "2e6f66ac20f6737a7e134e5d3d65b06de3be1a41e31e1d890c356876534a4dc3",
+  "environment": {
+    "VLLM_TRITON_FP4_GEMM_USE_ASM": null,
+    "VLLM_ROCM_USE_AITER_TRITON_BF16_GEMM": "0"
+  },
+  "launches": [
+    {
+      "source": "https://github.com/SemiAnalysisAI/InferenceX/actions/runs/18924448230/attempts/2",
+      "machine": "mi355x8-xgmi",
+      "weight_format": "mxfp4",
+      "input_tokens": 1024,
+      "output_tokens": 1024,
+      "pairs": [
+        [
+          1,
+          4
+        ],
+        [
+          1,
+          8
+        ],
+        [
+          1,
+          16
+        ],
+        [
+          2,
+          4
+        ],
+        [
+          2,
+          8
+        ],
+        [
+          2,
+          16
+        ],
+        [
+          4,
+          4
+        ],
+        [
+          4,
+          8
+        ],
+        [
+          4,
+          16
+        ],
+        [
+          8,
+          4
+        ],
+        [
+          8,
+          8
+        ],
+        [
+          8,
+          16
+        ]
+      ]
+    },
+    {
+      "source": "https://github.com/SemiAnalysisAI/InferenceX/actions/runs/18924487526/attempts/3",
+      "machine": "mi355x8-xgmi",
+      "weight_format": "mxfp4",
+      "input_tokens": 8192,
+      "output_tokens": 1024,
+      "pairs": [
+        [
+          2,
+          4
+        ],
+        [
+          2,
+          8
+        ],
+        [
+          4,
+          4
+        ],
+        [
+          4,
+          8
+        ],
+        [
+          8,
+          4
+        ],
+        [
+          8,
+          8
+        ]
+      ]
+    },
+    {
+      "source": "https://github.com/SemiAnalysisAI/InferenceX/actions/runs/18924543242/attempts/2",
+      "machine": "mi355x8-xgmi",
+      "weight_format": "mxfp4",
+      "input_tokens": 1024,
+      "output_tokens": 8192,
+      "pairs": [
+        [
+          1,
+          4
+        ],
+        [
+          1,
+          8
+        ],
+        [
+          1,
+          16
+        ],
+        [
+          2,
+          4
+        ],
+        [
+          2,
+          8
+        ],
+        [
+          2,
+          16
+        ],
+        [
+          4,
+          4
+        ],
+        [
+          4,
+          8
+        ],
+        [
+          4,
+          16
+        ],
+        [
+          8,
+          4
+        ],
+        [
+          8,
+          8
+        ],
+        [
+          8,
+          16
+        ]
+      ]
+    }
+  ]
+}

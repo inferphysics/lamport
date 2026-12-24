@@ -51,6 +51,7 @@ decode starts (no preemption).
 
 from __future__ import annotations
 
+import functools
 import heapq
 import json
 import math
@@ -179,6 +180,15 @@ def arrivals(
 StepTime = Callable[[str, str], "float | None"]
 
 
+@dataclass(frozen=True)
+class _CachedStep:
+    timed: StepTime
+    probe: StepTime
+
+    def __call__(self, plan_json: str, state_json: str) -> float | None:
+        return self.timed(plan_json, state_json)
+
+
 def cached(step_time: StepTime, quantum: int = 128) -> StepTime:
     """``step_time`` memoised on the step's shape: decodes, total decode context rounded to
     ``quantum`` tokens, prefill tokens and prefill context rounded likewise. Neighbouring steps
@@ -199,23 +209,35 @@ def cached(step_time: StepTime, quantum: int = 128) -> StepTime:
             memo[key] = step_time(plan_json, state_json)
         return memo[key]
 
-    return f
+    # Admission is a hard capacity check. A rounded key can admit an oversized request,
+    # reject a smaller one, or seed the next decode time with a future context. Reuse
+    # only an identical probe while the same batch waits for a request to finish.
+    probe = (
+        step_time.probe
+        if isinstance(step_time, _CachedStep)
+        else functools.lru_cache(maxsize=1)(step_time)
+    )
+    return _CachedStep(f, probe)
+
+
+def _feasible(step_time: StepTime, inst: Instance, state: dict[str, Any]) -> bool:
+    probe = step_time.probe if isinstance(step_time, _CachedStep) else step_time
+    t = probe(inst.plan_json, json.dumps(state))
+    return t is not None and math.isfinite(t)
 
 
 def _fits(step_time: StepTime, inst: Instance, reqs: Sequence[Req]) -> bool:
     """Whether ``reqs`` fit the instance's KV together at their final lengths (prompt plus
     output): the cost model gives a finite decode step for that batch."""
     state = {"contexts": [float(r.prompt + r.output) for r in reqs]}
-    t = step_time(inst.plan_json, json.dumps(state))
-    return t is not None and math.isfinite(t)
+    return _feasible(step_time, inst, state)
 
 
 def _prompt_fits(step_time: StepTime, inst: Instance, r: Req) -> bool:
     """Whether a prefill instance can hold ``r``'s whole prompt in KV (its last prefill token
     at the prompt's full context)."""
     state = {"contexts": [1.0], "prefill_tokens": 1, "prefill_context": r.prompt - 1}
-    t = step_time(inst.plan_json, json.dumps(state))
-    return t is not None and math.isfinite(t)
+    return _feasible(step_time, inst, state)
 
 
 def _admit(inst: Instance, now: float, step_time: StepTime) -> list[Req]:
@@ -561,6 +583,34 @@ class _Run:
                 self.step_end(inst, pieces, decoding, now)
 
 
+class _LookaheadRun(_Run):
+    """One colocated engine that queues its next batch before delivering results.
+
+    The client's clock starts at completion. With a batch in flight, its
+    replacement misses the next scheduling decision too. An idle device
+    accepts the replacement immediately. No fixed time is added to a step.
+    """
+
+    successors: list[Req] | None = None
+
+    def _issue_next(self, now: float) -> None:
+        if self.successors is None:
+            super()._issue_next(now)
+        elif self.pending:
+            r = self.pending.popleft()
+            r.arrival = now
+            self.successors.append(r)
+
+    def step_end(self, inst: Instance, pieces: list[tuple[Req, int]], decoding: list[Req],
+                 now: float) -> None:  # fmt: skip
+        clients: list[Req] = []
+        self.successors = clients
+        super().step_end(inst, pieces, decoding, now)
+        self.successors = None
+        for req in clients:
+            self.push(inst.busy_until if inst.busy_until is not None else now, 0, req)
+
+
 def _summary(reqs: list[Req], ttft_target_s: float | None,
              tpot_target_s: float | None) -> SimResult:  # fmt: skip
     done = [r for r in reqs if r.finish is not None and r.first_token is not None]
@@ -611,14 +661,22 @@ def simulate(
     horizon_s: float | None = None,
     concurrency: int | None = None,
     measure: slice | None = None,
+    lookahead: bool = False,
 ) -> SimResult:
     """Run ``reqs`` through ``instances`` (colocated ones, or prefill and decode pools).
 
     ``concurrency``: closed loop, as ``vllm bench serve --max-concurrency C --request-rate
     inf`` runs: the first ``C`` requests start at once and each finishing request's client
     issues the next (the requests' own arrival times are ignored). ``measure``: summarise only
-    these requests (e.g. ``slice(warmup, None)`` to drop warm-up requests)."""
-    _Run(step_time, instances, transfer_s).run(
+    these requests (e.g. ``slice(warmup, None)`` to drop warm-up requests).
+    ``lookahead``: single colocated closed loop with one extra batch queued before
+    the engine processes a replacement request. The initial wave is unchanged."""
+    if lookahead and (
+        concurrency is None or len(instances) != 1 or instances[0].kind != "colocated"
+    ):
+        raise ValueError("lookahead requires one colocated instance and closed-loop requests")
+    runner = _LookaheadRun if lookahead else _Run
+    runner(step_time, instances, transfer_s).run(
         reqs, horizon_s if horizon_s is not None else math.inf, concurrency
     )
     return _summary(reqs if measure is None else reqs[measure], ttft_target_s, tpot_target_s)

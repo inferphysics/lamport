@@ -1,6 +1,8 @@
 """Fit public calibrations and measure their held-out accuracy.
 
-Usage: ``python experiments/public_calibration/evaluate.py``
+Usage: ``python experiments/public_calibration/evaluate.py [--vllm-only]``
+
+Use --vllm-only to leave other engines and their calibration files untouched.
 
 For each machine with vLLM points in the InferenceMAX corpus (and each machine with multi-model
 SGLang points across InferenceMAX and ``sglang.yaml``):
@@ -21,10 +23,12 @@ score, and counted.
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import sys
 from collections.abc import Sequence
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -140,17 +144,173 @@ def _med(e: list[float]) -> float:
 
 
 def _shipped_predictor(base: dict[str, Any], f2: public.Fit | None) -> public.Predictor:
-    """Stage-1 parameters (``_x`` of the stage-1 fit) on the file as shipped: prefill
-    efficiency from ``f2`` if given, else the default."""
+    """Use the supplied decode parameters and the prefill efficiency from f2, if any."""
     final = {} if f2 is None else {"prefill": _fixed(f2)["prefill"]}
     return public.Predictor(ROOT, base, public.space(base, PARAMS, final))
+
+
+def _refit_bandwidth(
+    base: dict[str, Any], f1: public.Fit, f2: public.Fit, tpot_loso: float,
+) -> dict[str, Any]:  # fmt: skip
+    """One conditional TPOT fit. Preserve both the low-load predictions and the original guard.
+
+    Mean TPOT includes mixed steps. Once prefill compute is known, the bandwidth that
+    explained those steps with default compute may no longer describe pure decode.
+    A changed TTFT would invalidate the prefill fit, so reject that case outright.
+    """
+    fixed = _fixed(f1)
+    del fixed["bw"]
+    fixed["prefill"] = _fixed(f2)["prefill"]
+    refit = public.fit_points(ROOT, f1.machine, f1.points, ("bw",), fixed=fixed)
+    (bw,) = refit.estimates
+    sp = public.space(base, (), _fixed(f1) | _fixed(f2) | {"bw": bw.value})
+    pr = public.Predictor(ROOT, base, sp)
+    unchanged = all(
+        pr.predict(p, sp.start) == pred for p, pred in zip(f2.points, f2.predicted, strict=True)
+    )
+    error = _med(list(refit.errors()))
+    return {
+        "estimate": asdict(bw),
+        "tpot": error,
+        "ttft_unchanged": unchanged,
+        "accepted": bw.identified
+        and unchanged
+        and error <= tpot_loso
+        and error < _med(list(f1.errors())),
+    }
+
+
+def _improves_each_model(
+    ttft: list[public.Point], errors: list[float], baseline: list[float]
+) -> bool:
+    """Both holdouts append one block per model in sorted model order."""
+    if len(ttft) != len(errors) or len(ttft) != len(baseline) or _med(errors) >= _med(baseline):
+        return False
+    offset = 0
+    for model in sorted({p.model for p in ttft}):
+        end = offset + sum(p.model == model for p in ttft)
+        if not _med(errors[offset:end]) < _med(baseline[offset:end]):
+            return False
+        offset = end
+    return True
+
+
+def _mixed_prefill(
+    name: str,
+    base: dict[str, Any],
+    tpot: list[public.Point],
+    ttft: list[public.Point],
+    limit: float,
+    stage1: float,
+    overhead_run: float,
+    overhead_model: list[float],
+) -> tuple[public.Fit, public.Fit, list[float], list[float]] | None:
+    """Separate GPU time from request overhead when mixed steps identify prefill.
+
+    Use within-run variation in mean TPOT to identify bandwidth without
+    absorbing a launch-specific constant. Estimate hop, step overhead and
+    prefill from absolute TPOT at that bandwidth. TTFT only estimates
+    request overhead. Refit all three fits inside each holdout. For this
+    alternative estimator, require improvement for every held-out model
+    as well as the two pooled medians. Unequal sweep sizes can hide a loss.
+    """
+    if (
+        not tpot
+        or len({p.model for p in ttft}) < 2
+        or not all(
+            p.engine == "vllm"
+            and p.metric == "tpot"
+            and p.statistic == "mean"
+            and not p.single_batch
+            for p in tpot
+        )
+    ):
+        return None
+
+    # The comparison fit holds out URLs and models. Require matching folds:
+    # no run shared between models, or split across multiple attempts.
+    sources: dict[str, tuple[str, str]] = {}
+    for p in (*tpot, *ttft):
+        run = p.source.url.partition("/attempts/")[0].rstrip("/")
+        pair = p.source.url, p.model
+        if sources.setdefault(run, pair) != pair:
+            return None
+
+    def gpu(points: list[public.Point]) -> public.Fit:
+        slope = public.fit_points(ROOT, name, points, ("bw", "hop", "prefill"), within_source=True)
+        bw = next(v for v in slope.estimates if v.name == "bw")
+        absolute = public.fit_points(
+            ROOT, name, points, ("hop", "c0", "prefill"), fixed={"bw": bw.value}
+        )
+        return replace(absolute, estimates=(bw, *absolute.estimates))
+
+    def host(points: list[public.Point], fit: public.Fit) -> public.Fit:
+        return public.fit_points(ROOT, name, points, ("t0",), fixed=_fixed(fit), robust=True)
+
+    device = gpu(tpot)
+    error = _med(list(device.errors()))
+    if not (error < stage1 and error <= limit and all(p.identified for p in device.estimates)):
+        return None
+    serving = host(ttft, device)
+    if not serving.estimates[0].identified:
+        return None
+
+    def held(by_model: bool) -> list[float]:
+        def key(p: public.Point) -> str:
+            return p.model if by_model else p.source.url
+
+        errors = []
+        for group in sorted({key(p) for p in ttft}):
+            test = [p for p in ttft if key(p) == group]
+            train1 = [p for p in tpot if key(p) != group]
+            train2 = [p for p in ttft if key(p) != group]
+            if not train1 or not train2:
+                return []
+            f = gpu(train1)
+            t = host(train2, f)
+            sp = public.space(base, (), _fixed(f) | _fixed(t))
+            pr = public.Predictor(ROOT, base, sp)
+            errors.extend(pr.predict(p, sp.start) / p.value - 1 for p in test)
+        return errors
+
+    runs, models = held(False), held(True)
+    if not (
+        runs and _med(runs) < overhead_run and _improves_each_model(ttft, models, overhead_model)
+    ):
+        return None
+    prefill = next(e for e in device.estimates if e.name == "prefill")
+    tt = replace(serving, estimates=(prefill, *serving.estimates), prefill_from_tpot=True)
+    return device, tt, runs, models
+
+
+def _shipped_decode(base: dict[str, Any], f1: public.Fit, info: dict[str, Any]) -> public.Fit:
+    """Use the accepted refit in the calibration file and the external predictions."""
+    mixed = info.get("mixed_decode")
+    refit = info.get("bandwidth_refit")
+    if mixed:
+        estimates = tuple(public.Estimate(**mixed[e.name]) for e in f1.estimates)
+    elif refit and refit["accepted"]:
+        bw = public.Estimate(**refit["estimate"])
+        estimates = tuple(bw if e.name == "bw" else e for e in f1.estimates)
+    else:
+        return f1
+    fixed = {e.name: e.value for e in estimates} | {
+        "prefill": info["estimates"]["prefill"]["value"]
+    }
+    sp = public.space(base, (), fixed)
+    pr = public.Predictor(ROOT, base, sp)
+    predictions = tuple(pr.predict(p, sp.start) for p in f1.points)
+    return replace(f1, estimates=estimates, predicted=predictions)
 
 
 def _stage2(
     name: str, base: dict[str, Any], pts: list[public.Point], tpot: list[public.Point],
     f1: public.Fit, ext: list[public.Point], tpot_loso: float,
 ) -> tuple[public.Fit | None, dict[str, Any]]:  # fmt: skip
-    """Prefill efficiency and serving overhead from TTFT, decode held at the stage-1 fit.
+    """Start with prefill efficiency and serving overhead from TTFT at the stage-1 fit.
+
+    After a failed bandwidth correction, a mixed-step estimate needs fresh
+    held-out TTFT tests and must improve the in-sample TPOT as well.
 
     The prefill efficiency ships only if it beats the overhead alone (default efficiency, the
     serving overhead fitted) on both held-out tests: a published TTFT always carries serving
@@ -172,6 +332,31 @@ def _stage2(
     fpr = _shipped_predictor(base, f2)
     tpot_shipped = _med([fpr.predict(p, _x(f1)) / p.value - 1 for p in tpot])
     ship = beats and identified and tpot_shipped <= tpot_loso
+    initial = tpot_shipped
+    refit = None
+    mixed_decode = None
+    # Unlike the ordinary gate, require actual evidence on both splits
+    # before trying to recover a blocked fit (including single-model corpora).
+    if loso and lomo and beats and identified and not ship:
+        refit = _refit_bandwidth(base, f1, f2, tpot_loso)
+        if refit["accepted"]:
+            ship = True
+            tpot_shipped = refit["tpot"]
+            fixed = _fixed(f1) | {"bw": refit["estimate"]["value"]}
+            sp = public.space(base, public.PREFILL_PARAMS, fixed)
+            pr = public.Predictor(ROOT, base, sp)
+        else:
+            mixed = _mixed_prefill(
+                name, base, tpot, ttft, tpot_loso, tpot_stage1, _med(b_loso), b_lomo
+            )
+            if mixed is not None:
+                device, f2, loso, lomo = mixed
+                mixed_decode = {e.name: asdict(e) for e in device.estimates if e.name in PARAMS}
+                fixed = {k: v["value"] for k, v in mixed_decode.items()}
+                sp = public.space(base, public.PREFILL_PARAMS, fixed)
+                pr = public.Predictor(ROOT, base, sp)
+                ship = True
+                tpot_shipped = _med(list(device.errors()))
     unc_sp = public.space(base, ())
     unc = public.Predictor(ROOT, base, unc_sp)
     ext_pts, _ = _usable([p for p in ext if p.machine == name and _prefill(p)], pr, sp)
@@ -184,10 +369,13 @@ def _stage2(
         "points": len(ttft),
         "dropped_infeasible": dropped,
         "shipped": ship,
+        "bandwidth_refit": refit,
+        "mixed_decode": mixed_decode,
         "tpot_guard": {
             "beats_overhead_only": beats,
             "prefill_identified": identified,
             "tpot_in_sample": tpot_stage1,
+            "tpot_before_refit": initial,
             "tpot_as_shipped_with_prefill": tpot_shipped,
             "tpot_held_out_run": tpot_loso,
         },
@@ -234,6 +422,7 @@ def evaluate(
     f = public.fit_points(ROOT, name, pts, PARAMS)
     loso = public.leave_one_source_out(ROOT, name, pts, PARAMS)
     f2, ttft = _stage2(name, base, mine, pts, f, ext, _med([h.error for h in loso]))
+    shipped = _shipped_decode(base, f, ttft)
     guard = ttft.get("tpot_guard")
     if guard is None:
         print(f"{name} ({engine}): stage 2 not fitted ({ttft['points']} TTFT points, < 2 sources)")
@@ -244,7 +433,7 @@ def evaluate(
               f"tpot_held_out_run={100 * guard['tpot_held_out_run']:.1f}% "
               f"prefill_ships={ttft['shipped']}")  # fmt: skip
     if ship:
-        doc = public.to_calibration(f, base, f2)
+        doc = public.to_calibration(shipped, base, f2)
         public.write_calibration(
             doc, ROOT / "calibrations" / "public" / f"{name}.{engine}.calib.yaml"
         )
@@ -256,15 +445,15 @@ def evaluate(
             continue
         g = public.fit_points(ROOT, name, rest, PARAMS)
         lomo += [pr.predict(p, _x(g)) / p.value - 1 for p in pts if p.model == model]
-    # The shipped file: decode from stage 1, prefill efficiency from stage 2. Mean TPOT mixes in
-    # prefill steps, so in-sample and external decode accuracy are scored on the file as shipped.
+    # Keep the stage-1 held-out tests separate. Score in-sample and external
+    # predictions with exactly the parameters exported, including a conditional bw.
     fpr = _shipped_predictor(base, f2)
     ext_pts, ext_dropped = _usable([p for p in ext if p.machine == name and _decode(p)], pr, sp)
     by_source: dict[str, dict[str, Any]] = {}
     for p in ext_pts:
         key = p.source.url
         d = by_source.setdefault(key, {"cal": [], "uncal": []})
-        d["cal"].append(fpr.predict(p, _x(f)) / p.value - 1)
+        d["cal"].append(fpr.predict(p, _x(shipped)) / p.value - 1)
         d["uncal"].append(pr.predict(p, sp.start) / p.value - 1)
     return {
         "machine": name,
@@ -275,11 +464,12 @@ def evaluate(
         "models": sorted({p.model for p in pts}),
         "estimates": {
             e.name: {"value": e.value, "lo": e.lo, "hi": e.hi, "identified": e.identified}
-            for e in f.estimates
+            for e in shipped.estimates
         },
+        "stage1_estimates": {e.name: asdict(e) for e in f.estimates},
         "uncalibrated": _stats(uncal),
         "in_sample": _stats(list(f.errors())),
-        "in_sample_as_shipped": _stats([fpr.predict(p, _x(f)) / p.value - 1 for p in pts]),
+        "in_sample_as_shipped": _stats([fpr.predict(p, _x(shipped)) / p.value - 1 for p in pts]),
         "leave_one_source_out": _stats([h.error for h in loso]),
         "leave_one_model_out": _stats(lomo),
         "external": {
@@ -316,7 +506,9 @@ def _ttft_index(t: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def write_index(rows: Sequence[dict[str, Any]]) -> None:
+def write_index(
+    rows: Sequence[dict[str, Any]], points: list[public.Point], *, vllm_only: bool = False
+) -> None:
     """``calibrations/public/index.json``: each shipped calibration's measured accuracy, printed
     by ``--calibration public``."""
     index = {}
@@ -336,6 +528,13 @@ def write_index(rows: Sequence[dict[str, Any]]) -> None:
             "ttft": _ttft_index(r["ttft"]),
         }
     path = ROOT / "calibrations" / "public" / "index.json"
+    if path.exists():
+        from serving_data import retain_profiles
+
+        previous = json.loads(path.read_bytes())
+        retain_profiles(index, previous, points)
+        if vllm_only:
+            index.update({k: v for k, v in previous.items() if not k.endswith(".vllm")})
     path.write_bytes((json.dumps(index, indent=2, sort_keys=True) + "\n").encode("utf-8"))
 
 
@@ -375,12 +574,17 @@ def _print_tables(rows: Sequence[dict[str, Any]], label: str | None = None) -> N
                   f"{_pct(d['uncalibrated'])} uncalibrated")  # fmt: skip
 
 
-def main() -> int:
+def main(*, vllm_only: bool = False) -> int:
     fit_pts = public.load_corpus(CORPUS / "inferencemax.yaml")
-    sglang_pts = fit_pts + public.load_corpus(CORPUS / "sglang.yaml")
-    # Catch stale downloads before overwriting any vLLM files. Recheck after feasibility filtering.
-    for name in sorted(SGLANG_SHIPPED):
-        _require_sglang_models(name, sglang_pts)
+    sglang_pts = []
+    if not vllm_only:
+        sglang_pts = fit_pts + public.load_corpus(CORPUS / "sglang.yaml")
+        # Catch stale downloads before overwriting vLLM files. Check feasibility again later.
+        for name in sorted(SGLANG_SHIPPED):
+            _require_sglang_models(name, sglang_pts)
+    from serving_data import normalize_formats, training_points
+
+    fit_pts = training_points(normalize_formats(fit_pts))
     ext = public.load_corpus(CORPUS / "nim.yaml") + public.load_corpus(CORPUS / "amd.yaml")
     rows = [evaluate(m, fit_pts, ext, ENGINE) for m in MACHINES]
     sglang_rows = [
@@ -392,11 +596,16 @@ def main() -> int:
             ship=m in SGLANG_SHIPPED,
         )
         for m in SGLANG_MACHINES
+        if not vllm_only
     ]
     RESULTS.mkdir(parents=True, exist_ok=True)
     (RESULTS / "summary.json").write_bytes(json.dumps(rows, indent=2).encode("utf-8"))
-    (RESULTS / "summary_sglang.json").write_bytes(json.dumps(sglang_rows, indent=2).encode("utf-8"))
-    write_index(rows + [r for r in sglang_rows if r["machine"] in SGLANG_SHIPPED])
+    if not vllm_only:
+        (RESULTS / "summary_sglang.json").write_bytes(
+            json.dumps(sglang_rows, indent=2).encode("utf-8")
+        )
+    shipped = rows + [r for r in sglang_rows if r["machine"] in SGLANG_SHIPPED]
+    write_index(shipped, fit_pts, vllm_only=vllm_only)
     _print_tables(rows)
     print("\nExternal (never fitted): median |error|, calibrated vs uncalibrated")
     for r in rows:
@@ -406,6 +615,8 @@ def main() -> int:
                 f"{_pct(d['calibrated'])} (bias {100 * d['calibrated']['bias']:+.0f}%) vs "
                 f"{_pct(d['uncalibrated'])} (bias {100 * d['uncalibrated']['bias']:+.0f}%)"
             )
+    if vllm_only:
+        return 0
     _print_tables(sglang_rows, "SGLang:")
     for r in sglang_rows:
         for url, d in r["external"].items():
@@ -418,4 +629,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--vllm-only", action="store_true", help="refit only the vLLM engine")
+    sys.exit(main(vllm_only=parser.parse_args().vllm_only))

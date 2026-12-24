@@ -1,3 +1,164 @@
+# Calibrating the serving replay
+
+The default vLLM replay uses a frozen device profile where one is available. The profile
+uses formats, TP and prompt length to evaluate efficiencies. Client count enters the
+scheduling model. The ID still seeds the standard workload generator.
+The ordinary point calibration remains available for other consumers and as a fallback.
+
+Use a local 17 December 2026 InferenceX snapshot and a built checkout. For a
+default replay the two commands from the repository root are
+
+```sh
+python experiments/public_calibration/serving.py
+python experiments/hackathon/score.py ttft
+```
+
+For a vLLM refit in a disposable checkout, regenerate the point files first,
+then rebuild every serving profile. The flag leaves other engines' YAML files,
+index entries and summaries untouched. No SGLang corpus is required for this path.
+
+```sh
+python experiments/public_calibration/evaluate.py --vllm-only
+python experiments/public_calibration/fit_serving.py --jobs 2
+git diff --exit-code -- calibrations/public
+```
+
+Use a clean copy of the patch and the same numerical environment for the
+byte comparison. Without an index, the first command writes only vLLM point
+entries. In that case compare the six vLLM entries and their YAML files.
+The normal `evaluate.py` command still refits both engines. Floating-point
+differences on another platform can change the last digits of a refit.
+If the point estimates differ, refit the serving profiles on that machine
+and rerun the scorer. Keep the diffs for review.
+
+The point evaluation keeps a frozen profile only if its training digest,
+original point results and host delay still match. Without an existing index
+it writes a point-only index. Run the second command whenever the inputs or
+model change. The second command always refits, even on a matching snapshot.
+Use `--output PATH` to inspect a separate index before replacing the original.
+A partial refit drops profiles for devices absent from that file.
+
+The input option `--corpus` accepts a
+local, paired source file. Regeneration uses vLLM points dated before 13 December
+2026, mean TPOT at any load and median TTFT at 16 or fewer concurrent requests.
+It does not fit throughput. Some replay TPOT measurements enter training, so TPOT
+is in sample and throughput is related to one of the training targets. The index
+records a digest of each device's training points. To test transfer, remove all
+measurements from the held-out model or source, including its TPOT, before fitting
+the initial and replay calibrations. Restore the point calibrations on the same
+training split for any fallback.
+
+## From steps to estimates
+
+On a colocated, closed-loop server with no external arrivals, changing the duration
+of a feasible step leaves the next scheduling decision unchanged. Record the step
+order once with unit durations. Use the same request generator, measured suffix,
+cache, capacity probes and token budget as the replay. Each request contributes
+the sum of its step times up to the first token. The two central requests give the
+median. A decode interval contributes its duration divided by the request's number
+of intervals and by the request count. This gives the mean per-request TPOT.
+
+The accelerated fit is restricted to the supported single-node, HBM-only plans.
+Two Rust probes isolate the part of each layer that scales with inverse prefill
+efficiency. Each layer takes the larger of compute and read times. Collectives
+take the faster of ring and one-shot. The implementation keeps the switching
+points when computing derivatives. The fit also uses the ordinary sampled-output
+TPOT predictor where the analytical batch fits. A simulated-only TPOT still gets
+one observation's weight. The final replay always runs the actual simulator.
+
+## Sharing data across formats
+
+Hop latency, the fixed step cost and the host delay are shared within a device.
+Each combination of weight, expert, KV and expert-parallel formats can have its
+own bandwidth and prefill efficiency. A tensor-parallel shard changes the matrix
+width. For each efficiency, multiply its central value by
+`exp(slope * (log2(tp) / 3 - 0.5))` over TP 1, 2, 4 and 8. The nested fits try
+constant efficiencies, a prefill slope and an additional bandwidth slope. The
+prefill slope may differ between dense and expert kernels. All efficiencies
+must be positive and below one throughout the range.
+
+Start from both the point fit and a lower prefill efficiency. Estimate a common
+residual scale from a Huber fit before increasing the penalty for a format
+observed in one run. Apply a Cauchy loss to log errors, splitting weight equally
+between TTFT and TPOT. Shrink a single-run format toward the others on the log
+scale. Group uncertainty by source run. Retry disparate solutions on either side
+of the collective crossover. Require a full-rank Jacobian, interior estimates,
+bounded uncertainty, agreement of the two starts and improvement on TTFT with
+both TPOT checks passing. Select the lowest penalized cost including the
+small-sample correction for dimension.
+
+When every base design fails, repeat this selection with a constraint on
+restart ranking. A lower joint loss can worsen median decode error or land
+on a parameter bound, displacing a valid local minimum. In each start's own
+pool, prefer the lowest-cost solution that passes all the checks. Reject
+the design if either pool lacks a valid solution or the two predictions
+disagree. Use exactly the same starts, crossover probes, loss and thresholds.
+This fallback preserves existing accepted profiles. It applies before the
+optional shape and scheduling comparisons.
+
+A device needs both dense and expert
+observations. Unsupported devices, formats or TP widths use the point file.
+
+The [training launch evidence](serving_launches.json) identifies a documented
+alternate dense kernel. The fit can absorb its separate efficiency while sharing
+the ordinary dense prefill efficiency at deployment. The alternate flag never
+selects a prediction. Unknown kernels and changes in software remain a source of
+uncertainty. This calibration does not establish transfer to unseen architectures.
+
+## Queue discipline and interpolation
+
+vLLM can submit a batch before collecting previous outputs. See the batch queue
+in [v0.15.1](https://github.com/vllm-project/vllm/blob/1892993bc18e243e2c05841314c5e9c06a80c70d/vllm/v1/engine/core.py#L410-L496)
+and [v0.22.0](https://github.com/vllm-project/vllm/blob/0b3ba88f165976e77ca5e6a7a3f5bba4562b80af/vllm/v1/engine/core.py#L469-L557).
+With one pipeline stage, the v0.22.0 [multiprocess executor](https://github.com/vllm-project/vllm/blob/0b3ba88f165976e77ca5e6a7a3f5bba4562b80af/vllm/v1/executor/multiproc_executor.py#L475-L478)
+and [single-process executor](https://github.com/vllm-project/vllm/blob/0b3ba88f165976e77ca5e6a7a3f5bba4562b80af/vllm/v1/executor/uniproc_executor.py#L77-L78)
+allow two outstanding batches with asynchronous scheduling. Which runs used
+that path is unknown. The mixture probabilities below are model assumptions.
+
+After choosing the format model, try one centered prefill feature at a time.
+Candidates describe prompt length, the activation footprint per shard or
+curvature over log TP. Each new fit must pass the original checks and improve
+the corrected information criterion on the training data.
+
+When a client completes a request, a busy engine may have queued an
+additional batch before processing its replacement. The client's clock
+still starts at completion. On an idle engine the replacement can be
+scheduled immediately. Compare the ordinary queue with one-batch
+lookahead, an equal mixture and a competing-rates model with a lookahead
+probability of `(C - 1) / (C + 7)`. This last assumption gives equal rates
+at eight other clients. Eight is the geometric center of the usual
+4, 8 and 16 client training levels. These are whole-run hypotheses.
+Replay identical requests for each path, average latency statistics and
+divide the token count by expected elapsed time to estimate throughput.
+The analytic TPOT path is independent of the scheduling choice.
+
+A final optional fit allows efficiencies to vary smoothly over shard widths.
+It uses first derivatives of the two simulated metrics and analytical TPOT
+with respect to logit efficiency. A Matérn 3/2 covariance puts a one-octave
+scale on prompt length and TP. Prefill uses both coordinates. For bandwidth
+compare no adjustment, a device-wide TP adjustment, separate format curves
+over TP and separate format surfaces over TP and prompt length. Formats of
+the same architecture may share half of the variance. A Gaussian intercept
+for each source and measurement type accounts for correlated errors in
+training. Deployment discards the intercepts. Use a prior logit standard
+deviation of a quarter of the original log-scale prior. Require positive
+linearized log evidence relative to no correction, full column rank,
+bounded cluster uncertainty and lower penalized Cauchy loss on the
+nonlinear predictions. Check training median TTFT and both TPOT guards
+again before selecting the largest accepted evidence gain.
+
+The replay uses the profile for single-node TP 1, 2, 4 or 8 only. Neither
+the identity of the source nor any measured value selects a correction.
+The training coordinates in the index are defined by the physical inputs.
+They contain no measured response or run ID. A new model sharing a format
+can still have different kernels. A held-out-model check remains important.
+
+The index stores the original point overhead alongside the new profile. Only one
+host delay per device enters the TTFT comparison. The scorer adds it to raw
+calibrated TTFT. It does not enter simulated time, TPOT or throughput. An explicit
+`--prefill-from` keeps its separate point-file experiment, including the fallback
+for unmatched groups, with the same indexed host delay.
+
 # Does prefill transfer between sweeps?
 
 The [optional prefill profile](../../docs/design/public-calibration.md#replay-with-a-separate-prefill-calibration-sample)
@@ -234,3 +395,33 @@ python experiments/public_calibration/fetch_inferencemax.py
 python experiments/public_calibration/evaluate.py
 python experiments/hackathon/score.py transfer
 ```
+
+## B200 and MI355X KV precision for vLLM
+
+The InferenceX precision column describes weights. Check the cache separately.
+All five run attempts below set `kv-cache-dtype: fp8`. The three Llama runs
+share the same scripts. Their API image fields are empty. The two GPT-OSS
+runs also have the flag in the non-default vLLM arguments recorded by
+InferenceX.
+
+| InferenceX reproduction record | Pinned B200 launcher | Cache |
+|---|---|---|
+| Llama [39410](https://inferencex.semianalysis.com/api/v1/reproduce?id=39410), [40031](https://inferencex.semianalysis.com/api/v1/reproduce?id=40031), [39960](https://inferencex.semianalysis.com/api/v1/reproduce?id=39960) | [FP8](https://github.com/SemiAnalysisAI/InferenceX/blob/9596d23d74e9e1e4f4bcdb27572c87cafb746a02/benchmarks/70b_fp8_b200_docker.sh#L27) and [NVFP4](https://github.com/SemiAnalysisAI/InferenceX/blob/9596d23d74e9e1e4f4bcdb27572c87cafb746a02/benchmarks/70b_fp4_b200_docker.sh#L33) | FP8 |
+| GPT-OSS [95631](https://inferencex.semianalysis.com/api/v1/reproduce?id=95631) | [vLLM 0.15.1](https://github.com/SemiAnalysisAI/InferenceX/blob/d2c2acb19f0509f8ef0b72f3368f581d6ebe1079/benchmarks/single_node/gptoss_fp4_b200.sh#L33) | FP8 |
+| GPT-OSS [417466](https://inferencex.semianalysis.com/api/v1/reproduce?id=417466) | [vLLM 0.22.0](https://github.com/SemiAnalysisAI/InferenceX/blob/1786ed468864e5feef6a7218f3d3d57be6147688/benchmarks/single_node/gptoss_fp4_b200.sh#L38) | FP8 |
+
+The same three Llama attempts on MI355X request FP8 KV for MXFP4 in
+both [Docker](https://github.com/SemiAnalysisAI/InferenceX/blob/9596d23d74e9e1e4f4bcdb27572c87cafb746a02/benchmarks/70b_fp4_mi355x_docker.sh#L49)
+and [Slurm](https://github.com/SemiAnalysisAI/InferenceX/blob/9596d23d74e9e1e4f4bcdb27572c87cafb746a02/benchmarks/70b_fp4_mi355x_slurm.sh#L57).
+FP8 Llama already had FP8 KV there. The GPT-OSS override is B200 only.
+
+The published file includes FP8 KV for the two B200 GPT-OSS runs.
+For the default replay and both vLLM fits, `serving_data.normalize_formats`
+adds the documented Llama settings in memory. This updates only
+`kv_format` for 540 points (120 B200 and 60 MI355X configurations
+times three metrics). On the earlier download with BF16 in the two
+GPT-OSS runs it also restores those 168 points after checking each
+run URL, image, machine and format. The two paths produce identical
+inputs for the serving profiles. IDs, measurements, source groups and
+the downloaded file are unchanged. Other runs keep their original
+settings. Cache precision alone cannot identify the kernel.

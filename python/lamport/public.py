@@ -48,6 +48,7 @@ import numpy as np
 import yaml
 
 from lamport import _core, machine, tdist
+from lamport._gpt_oss_routing import ROUTING
 
 Metric = Literal["itl", "tpot", "throughput", "e2e", "ttft"]
 METRICS: tuple[str, ...] = ("itl", "tpot", "throughput", "e2e", "ttft")
@@ -342,6 +343,13 @@ def apply(m: dict[str, Any], sp: Space, x: np.ndarray) -> tuple[dict[str, Any], 
 # --- Predicting a published metric ---------------------------------------------------------------
 
 
+def _expert_popularity(root: Path, base: Mapping[str, Any], p: Point) -> tuple[float, ...] | None:
+    """Use the same native MoE workload assumption for calibration and replay."""
+    if not _has_native_expert_compute(base, p):
+        return None
+    return default_expert_popularity(root, p.model)
+
+
 @dataclass
 class Predictor:
     """Predicts points on one base machine, caching the cost model per parameter vector."""
@@ -366,11 +374,7 @@ class Predictor:
     def predict(self, p: Point, x: np.ndarray) -> float:
         cm = self._cm(p.model, x)
         plan = _plan(p, self.sp.tier)
-        pop = (
-            default_expert_popularity(self.root, p.model)
-            if _has_native_expert_compute(self.base, p)
-            else None
-        )
+        pop = _expert_popularity(self.root, self.base, p)
 
         sampled = _samples_last_position(p)
 
@@ -525,14 +529,57 @@ def _software_dequant(p: Point) -> float | None:
     return None
 
 
+def _marlin_moe(p: Point) -> bool:
+    """TP GPT-OSS on verified SM90 launchers. See public-calibration.md."""
+    return (
+        p.engine == "vllm"
+        and p.model == "gpt-oss-120b"
+        and p.expert_format == "mxfp4"
+        and p.weight_format == "bf16"
+        and not p.expert_parallel
+        and p.pp == p.dp == 1
+        and p.tp in (1, 2, 4, 8)
+        and (p.machine, p.engine_version)
+        in {
+            ("h200x8-nvlink", "vllm/vllm-openai:v0.18.0"),
+            ("h200x8-nvlink", "vllm/vllm-openai:v0.22.0"),
+            ("h100x8-nvlink", "vllm/vllm-openai:v0.18.0"),
+            ("h100x8-nvlink", "vllm/vllm-openai:v0.21.0"),
+        }
+    )
+
+
+def _triton_moe(p: Point) -> bool:
+    """Assume the pinned gfx942 Triton path for these tags. See public-calibration.md."""
+    return (
+        p.engine == "vllm"
+        and p.model == "gpt-oss-120b"
+        and p.weight_format == "bf16"
+        and p.expert_format == "mxfp4"
+        and not p.expert_parallel
+        and p.pp == p.dp == 1
+        and p.tp in (1, 2, 4, 8)
+        and (p.machine, p.engine_version)
+        in {
+            ("mi300x8-xgmi", "vllm/vllm-openai-rocm:v0.17.0"),
+            ("mi325x8-xgmi", "vllm/vllm-openai-rocm:v0.17.0"),
+            ("mi325x8-xgmi", "vllm/vllm-openai-rocm:v0.22.0"),
+        }
+    )
+
+
 def _plan(p: Point, tier: str) -> str:
     align = _expert_alignment(p)
     dequant = _software_dequant(p)
+    marlin = _marlin_moe(p)
     return json.dumps({
         "tp": p.tp, "pp": p.pp, "dp": p.dp, "expert_parallel": p.expert_parallel,
         "weight_format": p.weight_format, "kv_format": p.kv_format,
         **({"expert_format": p.expert_format} if p.expert_format else {}),
         **({"expert_alignment": align} if align is not None else {}),
+        **({"marlin_moe": True} if marlin else {}),
+        **({"phase_routing": ROUTING} if marlin and p.machine == "h100x8-nvlink" else {}),
+        **({"triton_moe": True} if _triton_moe(p) else {}),
         **({"software_dequant": dequant} if dequant is not None else {}),
         "act_format": "bf16", "default_placement": {tier: 1.0},
         "placement": {"kv": {tier: 1.0}},
@@ -562,6 +609,7 @@ class Fit:
     predicted: tuple[float, ...]  # at the fit
     uncalibrated: tuple[float, ...]
     sources: int
+    prefill_from_tpot: bool = False
 
     def errors(self) -> np.ndarray:
         return np.array([p / q.value - 1 for p, q in zip(self.predicted, self.points, strict=True)])
@@ -575,9 +623,34 @@ def _from_z(sp: Space, z: np.ndarray) -> np.ndarray:
     return x
 
 
-def _residuals(pr: Predictor, pts: Sequence[Point], z: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _fit_residuals(
+    pts: Sequence[Point], predicted: Sequence[float], within_source: bool
+) -> np.ndarray:
+    """For within-run contrasts, remove an additive shift from relative errors.
+
+    A second of fixed overhead moves the residual for point i by 1 / observed_i.
+    Project away that direction separately for each source. This leaves the
+    variation with workload and TP, without storing a per-run parameter.
+    """
+    if not within_source:
+        return np.array([math.log(q / p.value) for q, p in zip(predicted, pts, strict=True)])
+    groups: dict[str, list[int]] = {}
+    for i, p in enumerate(pts):
+        groups.setdefault(p.source.url, []).append(i)
+    y = np.array([p.value for p in pts], dtype=float)
+    diff: np.ndarray = np.asarray(predicted) - y
+    for indices in groups.values():
+        v = 1 / y[indices]
+        r = diff[indices] * v
+        diff[indices] = r - v * ((r @ v) / (v @ v))
+    return diff
+
+
+def _residuals(
+    pr: Predictor, pts: Sequence[Point], z: np.ndarray, within_source: bool
+) -> tuple[np.ndarray, np.ndarray]:
     x = _from_z(pr.sp, z)
-    r = np.array([math.log(pr.predict(p, x) / p.value) for p in pts])
+    r = _fit_residuals(pts, [pr.predict(p, x) for p in pts], within_source)
     prior = z / math.log(PRIOR_FACTOR)
     return r, prior
 
@@ -635,12 +708,14 @@ def fit_points(
     iterations: int = 40,
     fixed: Mapping[str, float] | None = None,
     robust: bool = False,
+    within_source: bool = False,
 ) -> Fit:
     """Fit ``names`` for one machine to ``pts`` (all on that machine), holding ``fixed``.
 
     ``robust``: Huber loss by iteratively reweighted least squares, on a MAD residual scale, so
     a few wild points (a TTFT dominated by queueing the model leaves out) pull the fit less;
-    intervals use the same weights."""
+    intervals use the same weights. With ``within_source``, fit relative contrasts
+    within each source. A common additive overhead cancels in these contrasts."""
     root = Path(root)
     if any(p.machine != machine_name for p in pts):
         raise ValueError("every point must be on the machine being fitted")
@@ -649,16 +724,70 @@ def fit_points(
     base = machine.load(root / "machines" / f"{machine_name}.yaml").data
     sp = space(base, names, fixed)
     pr = Predictor(root, base, sp)
+    if within_source and "c0" in names:
+        raise ValueError("within-source contrasts cannot identify c0")
     k = len(sp.names)
     z = np.zeros(k)
     x0 = sp.start.copy()
     uncal = tuple(pr.predict(p, x0) for p in pts)
 
+    r0 = _fit_residuals(pts, uncal, within_source)
+    z, s, w, flat = _solve_points(
+        pr, pts, z, r0, iterations=iterations, robust=robust, within_source=within_source
+    )
+    if robust and flat and not within_source and all(prefill_point(p) for p in pts):
+        # With memory-bound prompts the first Jacobian can hide the compute term.
+        # Try one prior standard deviation lower, keeping the original prior centre.
+        seed = np.array([-math.log(PRIOR_FACTOR), 0.0])
+        initial, _ = _residuals(pr, pts, seed, False)
+        alt, scale, weights, _ = _solve_points(
+            pr, pts, seed, initial, iterations=iterations, robust=True, within_source=False
+        )
+        if _prefer_restart(pr, pts, z, alt):
+            z, s, w = alt, scale, weights
+    est, pred = _estimates(pr, pts, z, s, w, within_source=within_source)
+    return Fit(machine_name, est, tuple(pts), pred, uncal,
+               len({p.source.url for p in pts}))  # fmt: skip
+
+
+def _prefer_restart(
+    pr: Predictor, pts: Sequence[Point], original: np.ndarray, alternate: np.ndarray
+) -> bool:
+    """Compare both solutions at the original scale, weights and prior."""
+    r, prior = _residuals(pr, pts, original, False)
+    other, penalty = _residuals(pr, pts, alternate, False)
+    scale = _mad_scale(r)
+    weights = _huber_weights(r, scale)
+
+    def scores(err: np.ndarray, regularizer: np.ndarray) -> tuple[float, float]:
+        u = np.abs(err) / scale
+        cost = float(regularizer @ regularizer)
+        huber = np.where(u <= HUBER_C, u**2, HUBER_C * (2 * u - HUBER_C))
+        return float(weights @ (u**2)) + cost, float(np.sum(huber)) + cost
+
+    least, robust = scores(r, prior)
+    new_least, new_robust = scores(other, penalty)
+    return new_least < least and new_robust < robust
+
+
+def _solve_points(
+    pr: Predictor,
+    pts: Sequence[Point],
+    z: np.ndarray,
+    r0: np.ndarray,
+    *,
+    iterations: int,
+    robust: bool,
+    within_source: bool,
+) -> tuple[np.ndarray, float, np.ndarray | None, bool]:
+    """Run the fit and report whether the initial prefill sensitivity vanished."""
+    sp = pr.sp
+    k = len(sp.names)
+
     def stacked(zz: np.ndarray, s: float, sw: np.ndarray | None = None) -> np.ndarray:
-        r, prior = _residuals(pr, pts, zz)
+        r, prior = _residuals(pr, pts, zz, within_source)
         return np.concatenate([r / s if sw is None else sw * r / s, prior])
 
-    r0 = np.array([math.log(u / p.value) for u, p in zip(uncal, pts, strict=True)])
     # Robust: weights held within an LM step, refreshed (with the scale) after each.
     w: np.ndarray | None = None
     if robust:
@@ -667,10 +796,14 @@ def fit_points(
     else:
         s = _sigma(r0, 0)
     lam = 1e-2
-    for _ in range(iterations):
+    flat = False
+    for step in range(iterations):
         sw = None if w is None else np.sqrt(w)
         f0 = stacked(z, s, sw)
         jac = _jacobian(functools.partial(stacked, s=s, sw=sw), z, f0, sp)
+        if step == 0 and sp.names == PREFILL_PARAMS:
+            # Exclude the prior rows, whose diagonal is always nonzero.
+            flat = not np.any(jac[: len(pts), 0])
         g = jac.T @ f0
         h = jac.T @ jac
         while True:
@@ -682,7 +815,7 @@ def fit_points(
             lam *= 4
             if lam > 1e8:
                 break
-        r, _ = _residuals(pr, pts, z)
+        r, _ = _residuals(pr, pts, z, within_source)
         if robust:
             s_new = _mad_scale(r)
             w = _huber_weights(r, s_new)
@@ -692,13 +825,17 @@ def fit_points(
             s = s_new
             break
         s = s_new
-    est, pred = _estimates(pr, pts, z, s, w)
-    return Fit(machine_name, est, tuple(pts), pred, uncal,
-               len({p.source.url for p in pts}))  # fmt: skip
+    return z, s, w, flat
 
 
 def _estimates(
-    pr: Predictor, pts: Sequence[Point], z: np.ndarray, s: float, w: np.ndarray | None = None
+    pr: Predictor,
+    pts: Sequence[Point],
+    z: np.ndarray,
+    s: float,
+    w: np.ndarray | None = None,
+    *,
+    within_source: bool = False,
 ) -> tuple[tuple[Estimate, ...], tuple[float, ...]]:
     """Estimates and intervals at ``z``; ``w`` are per-point IRLS weights (a robust fit), which
     weight the information (bread) and each point's score (meat) alike."""
@@ -706,10 +843,10 @@ def _estimates(
     k = len(sp.names)
     x = _from_z(sp, z)
     pred = tuple(pr.predict(p, x) for p in pts)
-    r = np.array([math.log(q / p.value) for q, p in zip(pred, pts, strict=True)])
+    r = _fit_residuals(pts, pred, within_source)
 
     def res(zz: np.ndarray) -> np.ndarray:
-        return _residuals(pr, pts, zz)[0]
+        return _residuals(pr, pts, zz, within_source)[0]
 
     jr = _jacobian(res, z, r, sp)
     jw = jr if w is None else jr * w[:, None]
@@ -822,7 +959,7 @@ def _environment(pts: Sequence[Point]) -> str:
 
 
 def to_calibration(f: Fit, base: dict[str, Any], prefill: Fit | None = None) -> dict[str, Any]:
-    """The ``calib-v1`` document for a fit (and a stage-2 ``prefill`` fit from TTFT, whose
+    """The ``calib-v1`` document for a fit (and an optional stage-2 ``prefill`` fit, whose
     prefill efficiency it adds; the serving overhead ``t0`` is reported, not written, as no
     planner adds it). Parameters not fitted are left out (they stay at the machine file's or the
     model's defaults); ``n`` is the number of points behind each value."""
@@ -852,7 +989,11 @@ def to_calibration(f: Fit, base: dict[str, Any], prefill: Fit | None = None) -> 
         )
     for k in ("decode", "prefill"):
         if k in e:
-            nk = len(prefill.points) if k == "prefill" and prefill is not None else n
+            # The mixed-step estimator learns prefill from TPOT. Its TTFT
+            # rows determine only the serving overhead, outside the planner.
+            nk = n
+            if k == "prefill" and prefill is not None and not prefill.prefill_from_tpot:
+                nk = len(prefill.points)
             doc["efficiency"][k] = _fitted(e[k].value, e[k].lo, e[k].hi, nk)
     if "layer" in e:
         doc["overhead_layer_s"] = _fitted(e["layer"].value, e["layer"].lo, e["layer"].hi, n)
@@ -1007,6 +1148,14 @@ def public_dir() -> Path:
     return Path(__file__).resolve().parents[2] / PUBLIC_DIR
 
 
+def point_overhead_s(entry: Mapping[str, Any]) -> float:
+    """Host delay paired with the point calibration, even after a replay fit."""
+    profile = entry.get("serving_profile")
+    if profile:
+        return float(profile["point_overhead_s"])
+    return float(entry["ttft"]["serving_overhead_s"])
+
+
 @dataclass(frozen=True)
 class Resolved:
     """A shipped public calibration and its measured accuracy (``index.json``)."""
@@ -1034,7 +1183,7 @@ class Resolved:
             if t.get("held_out_model") is not None:
                 tp.append(f"{100 * t['held_out_model']:.0f}% on a held-out model")
             text += (f"\n  TTFT (prefill calibrated): median error {', '.join(tp)}, "
-                     f"with about {1e3 * t['serving_overhead_s']:.0f} ms of serving overhead "
+                     f"with about {1e3 * point_overhead_s(a):.0f} ms of serving overhead "
                      "per request that Lamport's TTFT leaves out")  # fmt: skip
         elif t:
             text += ("\n  TTFT: prefill left at the model's default (a fitted value didn't beat it "

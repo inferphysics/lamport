@@ -171,6 +171,54 @@ def test_decode_admission_waits_for_kv_room() -> None:
     assert r.completed == 1 and mixed[0].first_token is None and mixed[1].finish is not None
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_cached_admission_checks_exact_final_lengths(reverse: bool) -> None:
+    """Only 128 tokens fit. Both queries map to the same rounded decode context."""
+
+    def cost(plan: str, state: str) -> float | None:
+        return 1.0 if sum(json.loads(state)["contexts"]) <= 128 else None
+
+    reqs = [sim.Req(0.0, 127, 1), sim.Req(0.0, 128, 1)]
+    if reverse:
+        reqs.reverse()
+    inst = sim.Instance("colocated", "{}", 1, 512)
+    result = sim.simulate(sim.cached(cost), [inst], reqs, concurrency=1)
+    assert result.completed == result.rejected == 1
+    assert [q.prompt for q in reqs if q.rejected] == [128]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_cached_prompt_admission_uses_the_instance_limit(reverse: bool) -> None:
+    """The prefill pool holds 128 tokens, even though decode has more room."""
+
+    def prefill(plan: str, state: str) -> float | None:
+        st = json.loads(state)
+        return 1.0 if st.get("prefill_context", 0) + st.get("prefill_tokens", 0) <= 128 else None
+
+    reqs = [sim.Req(0.0, 128, 1), sim.Req(0.0, 129, 1)]
+    if reverse:
+        reqs.reverse()
+    front = sim.Instance("prefill", "{}", 1, 512, step_time=sim.cached(prefill))
+    back = sim.Instance("decode", "{}", 1, 0)
+    result = sim.simulate(lambda *_: 1.0, [front, back], reqs, concurrency=1)
+    assert result.completed == result.rejected == 1
+    assert [q.prompt for q in reqs if q.rejected] == [129]
+
+
+def test_admission_does_not_prime_the_decode_cache() -> None:
+    """The reservation covers 128 tokens. The first decode sees only 127."""
+
+    def cost(plan: str, state: str) -> float:
+        st = json.loads(state)
+        return 1.0 if "prefill_tokens" in st else float(sum(st["contexts"]))
+
+    step = sim.cached(sim.cached(cost))
+    inst = sim.Instance("colocated", "{}", 1, 512)
+    req = sim.Req(0.0, 126, 2)
+    result = sim.simulate(step, [inst], [req])
+    assert result.tpot["mean"] == 127.0
+
+
 def test_admission_changes_nothing_below_the_kv_limit(
     setup: tuple[Any, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

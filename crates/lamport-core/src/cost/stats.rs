@@ -12,6 +12,152 @@ pub fn touched_probability(p: f64, tokens: f64, rho: f64) -> f64 {
     1.0 - (1.0 - p.clamp(0.0, 1.0)).powf(rho * tokens)
 }
 
+/// Expected unused rows in one expert's last block for X ~ Binomial(n, p).
+/// Starting at the mode avoids underflow of P(X=0) in a long prefill. Adjacent
+/// PMF ratios cancel the common normalizer. Stop when the tail is below roundoff.
+fn unused_rows(n: f64, p: f64, block: f64) -> f64 {
+    let pad = |x: f64| (block - x % block) % block;
+    if p <= 0.0 || n == 0.0 {
+        return 0.0;
+    }
+    if p >= 1.0 {
+        return pad(n);
+    }
+    // The nonconstant Fourier modes of X mod b are bounded by exp(-8 Var(X)/b²).
+    // For very large batches the expected padding is uniform to machine precision.
+    if 8.0 * n * p * (1.0 - p) > (block / f64::EPSILON).ln() * block * block {
+        return (block - 1.0) / 2.0;
+    }
+    // Count failures in the upper tail, keeping the iteration near zero even
+    // when a very large token count cannot be incremented exactly in f64.
+    let flip = p > 0.5;
+    let p = if flip { 1.0 - p } else { p };
+    let pad = |x: f64| {
+        if flip {
+            (x - n % block).rem_euclid(block)
+        } else {
+            pad(x)
+        }
+    };
+    let mode = ((n + 1.0) * p).floor().min(n);
+    let odds = p / (1.0 - p);
+    let (mut weight, mut unused) = (1.0, pad(mode));
+    for up in [false, true] {
+        let (mut x, mut mass) = (mode, 1.0);
+        while if up { x < n } else { x > 0.0 } {
+            mass *= if up {
+                (n - x) * odds / (x + 1.0)
+            } else {
+                x / ((n - x + 1.0) * odds)
+            };
+            if mass < f64::EPSILON {
+                break;
+            }
+            x += if up { 1.0 } else { -1.0 };
+            weight += mass;
+            unused += mass * pad(x);
+        }
+    }
+    unused / weight
+}
+
+/// vLLM fused_marlin_moe (BF16): choose the tile on the mean load, then
+/// align each expert separately. Only independence across tokens is assumed.
+pub(super) fn marlin_padding(n: f64, top_k: u32, experts: u32, pop: Option<&[f64]>) -> f64 {
+    let e = f64::from(experts);
+    let k = f64::from(top_k);
+    let block = [8., 16., 32., 48.]
+        .into_iter()
+        .find(|&b| n * k / e / b < 0.9)
+        .unwrap_or(64.);
+    tile_padding(n, k / e, e, block, pop)
+}
+
+fn tile_padding(n: f64, p: f64, experts: f64, block: f64, pop: Option<&[f64]>) -> f64 {
+    match pop {
+        Some(probs) => nonuniform_padding(n, block, probs),
+        None => experts * unused_rows(n, p, block),
+    }
+}
+
+/// One binomial tail per expert is expensive. Successive steps often
+/// differ only in KV context, which has no effect on this expectation.
+/// Match all inputs exactly, including the full ordered distribution.
+/// Bound retained probability data to 32 KiB per thread.
+fn nonuniform_padding(n: f64, block: f64, probs: &[f64]) -> f64 {
+    struct Entry {
+        shape: (u64, u64),
+        probabilities: Box<[f64]>,
+        padding: f64,
+    }
+    thread_local! {
+        static RECENT: std::cell::RefCell<std::collections::VecDeque<Entry>> =
+            const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+    }
+    let compute = || probs.iter().map(|&p| unused_rows(n, p, block)).sum();
+    if probs.len() > 256 {
+        return compute();
+    }
+    let shape = (n.to_bits(), block.to_bits());
+    RECENT.with_borrow_mut(|recent| {
+        if let Some(entry) = recent
+            .iter()
+            .rev()
+            .find(|e| e.shape == shape && e.probabilities.as_ref() == probs)
+        {
+            return entry.padding;
+        }
+        let padding = compute();
+        if recent.len() == 16 {
+            recent.pop_front();
+        }
+        recent.push_back(Entry {
+            shape,
+            probabilities: probs.into(),
+            padding,
+        });
+        padding
+    })
+}
+
+/// Extra work in equivalent logical rows relative to the gfx942 benchmark.
+/// The published effective rate already includes its own partially filled tiles.
+/// A step with better tile utilization can therefore have a negative correction.
+pub(super) fn triton_row_delta(
+    n: f64,
+    top_k: u32,
+    experts: u32,
+    pop: Option<&[f64]>,
+    alignment: u16,
+    dequant: f64,
+) -> f64 {
+    // ROCm/aiter#8454, padded layout, 8192 tokens, top-6 of 384, block M=128.
+    static REFERENCE: std::sync::LazyLock<f64> =
+        std::sync::LazyLock::new(|| 1.0 + unused_rows(8192.0, 6.0 / 384.0, 128.0) / 128.0);
+    let e = f64::from(experts);
+    let k = f64::from(top_k);
+    let rows = n * k;
+    let mean = (rows / e).floor();
+    // At 512+ rows the tile also depends on the projection width.
+    // Keep the original estimate outside the verified common-tile path.
+    if mean >= 512.0 {
+        return 0.0;
+    }
+    let block = if alignment == 128 {
+        [16.0, 32.0, 64.0]
+            .into_iter()
+            .find(|&b| mean <= b)
+            .unwrap_or(128.0)
+    } else if mean <= 32.0 {
+        32.0
+    } else {
+        64.0
+    };
+    let padding = tile_padding(n, k / e, e, block, pop);
+    // Converting the logical rate to executed rows cannot exceed the BF16 peak.
+    (rows + padding) / REFERENCE.min(dequant.recip()) - rows
+}
+
 /// Grid points of the expected-maximum integral (matches the reference).
 const GRID: usize = 4097;
 
@@ -244,6 +390,59 @@ pub(crate) fn expected_max_normal_from_groups(groups: &[(f64, f64, i32)]) -> f64
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marlin_tile_boundaries() {
+        // Deterministic routes make the last block a known size.
+        for (n, b) in [
+            (7.0_f64, 8.0_f64),
+            (8., 16.),
+            (14., 16.),
+            (15., 32.),
+            (28., 32.),
+            (29., 48.),
+            (43., 48.),
+            (44., 64.),
+            (64., 64.),
+        ] {
+            let want = ((n / b).ceil() * b - n) * 4.;
+            assert!((marlin_padding(n, 4, 4, None) - want).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn marlin_binomial_limits() {
+        // Two tokens, two top-1 experts. Equal choices use one tile, different choices two.
+        assert!((marlin_padding(2., 1, 2, None) - 10.).abs() < 1e-12);
+        assert!((marlin_padding(2., 1, 3, Some(&[0., 0.75, 0.25])) - 9.).abs() < 1e-12);
+        assert!(unused_rows(0., 0.5, 8.).abs() < 1e-12);
+        assert!((unused_rows(1e12, 0.5, 64.) - 31.5).abs() < 1e-12);
+        for p in [1e-18, 1.0 - f64::EPSILON, 1.] {
+            assert!((0.0..=63.0).contains(&unused_rows(1e19, p, 64.)));
+        }
+    }
+
+    #[test]
+    fn padding_reuse_is_exact_across_inputs_and_eviction() {
+        let long = vec![1.0 / 300.0; 300];
+        for n in (1..=24).chain([1, 24, 24, 1]).map(f64::from) {
+            for block in [8., 32., 8.] {
+                for probs in [
+                    &[0.25, 0.75][..],
+                    &[0.5, 0.5],
+                    &[1., 0.],
+                    &long,
+                    &[0.25, 0.75],
+                ] {
+                    let expected = probs.iter().map(|&p| unused_rows(n, p, block)).sum::<f64>();
+                    assert_eq!(
+                        nonuniform_padding(n, block, probs).to_bits(),
+                        expected.to_bits()
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn ndtr_values() {

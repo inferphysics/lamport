@@ -360,9 +360,11 @@ def test_qwen3_2xh100_guide_commands(capsys: pytest.CaptureFixture[str], tmp_pat
     )
     assert rc == 0
     out = capsys.readouterr().out
-    assert "4% on held-out benchmark runs, 9% on a held-out model" in out
+    assert "5% on held-out benchmark runs, 8% on a held-out model" in out
     assert "split: tp=2 dp=1 pp=1 ep=False groups=1" in out
-    assert "16.405 ms/token" in out
+    assert "15.896 ms/token" in out
+    assert "TTFT (prefill calibrated): median error 12% on held-out runs" in out
+    assert "tp=2 dp=1 pp=1 ep=True groups=1: 1.085x" in out
     assert "tp=1 dp=2 pp=1 ep=True groups=1: 1.039x" in out
     launch_path = tmp_path / "qwen3-2xh100.vllm.json"
     launch = serve.load(launch_path)

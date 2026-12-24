@@ -22,7 +22,7 @@ import statistics
 from pathlib import Path
 from typing import Any
 
-from lamport import _core, bench
+from lamport import _core, bench, public
 from lamport import simulate as sim
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -77,7 +77,7 @@ def measured() -> dict[tuple[str, str], list[dict[str, Any]]]:
 def serving_overhead_s() -> float:
     """The per-request serving overhead fitted with the H100 public calibration (``t0``)."""
     index = json.loads((CALIB.parent / "index.json").read_text(encoding="utf-8"))
-    return float(index["h100x8-nvlink.vllm"]["ttft"]["serving_overhead_s"])
+    return public.point_overhead_s(index["h100x8-nvlink.vllm"])
 
 
 def replay(model: str, tp: int, pp: int, dp: int, stages: list[int] | None) -> dict[str, float]:

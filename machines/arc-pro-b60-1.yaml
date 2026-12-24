@@ -1,0 +1,62 @@
+# Resident weights and KV on one Intel Arc Pro B60 (24 GB). No host path.
+# Decimal 24 GB from Intel's specification page. As in rtx4060-1.yaml, only bulk
+# streaming is modelled.
+#
+# https://www.intel.com/content/www/us/en/products/sku/243916/intel-arc-pro-b60-graphics/specifications.html
+# https://www.intel.com/content/dam/www/central-libraries/us/en/documents/2026-03/datasheet-b60-gpu.pdf
+#
+# Intel publishes one matrix figure: 197 TOPS, "peak throughput when running XMX workloads
+# with INT8 datatype and dense models". FP16/BF16 are derived as half of it, on the
+# assumption that Xe2's XMX engines run 16-bit formats at half the INT8 rate; Intel's pages
+# give no FP16 matrix figure. Replace with measured rates when someone has the card.
+#
+# Multi-card B60 systems (Intel's Project Battlematrix, up to 8 GPUs, and dual-GPU 48 GB
+# boards) run each GPU on PCIe 5.0 x8 with P2P on Intel's Linux stack; they need their own
+# file with the host and P2P figures.
+schema: machine-v1
+name: arc-pro-b60-1
+description: "One Intel Arc Pro B60 24GB, resident inference"
+cost_kind: layerwise
+device_count: 1
+device:
+  paths:
+    - id: gddr
+      read_bytes_per_s: 456GB/s
+      source:
+        ref: "Intel Arc Pro B60 specifications: 192-bit, 19 Gbps, 456 GB/s memory bandwidth."
+        confidence: vendor_doc
+  tiers:
+    - name: gddr
+      kind: gddr
+      path: gddr
+      capacity_bytes: 24GB
+      kv_formats: [fp16, bf16]
+      uses: [weights, kv, scratch]
+      source:
+        ref: "Intel Arc Pro B60 specifications: Memory 24 GB GDDR6."
+        confidence: vendor_doc
+  compute:
+    peak_flops_per_s: {int8: 197e12, fp16: 98.5e12, bf16: 98.5e12}
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+    source:
+      ref: "INT8: Intel Arc Pro B60 data sheet (2026-03), 197 TOPS XMX dense. FP16/BF16 derived as INT8 / 2, not published. Efficiencies as rtx4090x4.yaml."
+      confidence: assumed
+topology:
+  - level: node
+    devices: 1
+    bytes_per_s: 0
+    hop_ns: 0
+    source:
+      ref: "One card, hence no inter-device link or hop. The card is PCIe 5.0 x16 with x8 electrical (Intel data sheet)."
+      confidence: vendor_doc
+power:
+  device_idle_w: 30.0
+  device_max_w: 200
+  host_w: 0
+  source: {ref: "Intel Arc Pro B60 specifications: TBP 200 W (boards range 120-200 W); host not counted; device idle not published, assumed 15% of device_max_w", confidence: assumed}
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+source:
+  ref: "Intel Arc Pro B60 specifications, https://www.intel.com/content/www/us/en/products/sku/243916/intel-arc-pro-b60-graphics/specifications.html"
+  confidence: vendor_doc

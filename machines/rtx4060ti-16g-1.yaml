@@ -1,0 +1,60 @@
+# Resident weights and KV on one desktop GeForce RTX 4060 Ti 16GB. No host path.
+# Decimal 16 GB from the product table; display use and engine workspace lower the
+# available budget further. As in rtx4060-1.yaml, only bulk streaming is modelled.
+#
+# https://www.nvidia.com/en-us/geforce/graphics-cards/40-series/rtx-4060-4060ti/
+# https://www.pny.com/file%20library/company/support/product%20brochures/geforce%20graphics/english/pny-geforce-rtx-4060-ti-16gb-df-e.pdf
+#
+# Compute is derived, not published: NVIDIA gives this card only "353 AI TOPS", and the
+# Ada whitepaper has no 4060 Ti row. On the RTX 4090 the same AI TOPS figure (1,321) is
+# 8x the whitepaper's dense FP16/BF16 FP32-accumulate rate (165.2 TFLOPS) and 4x its dense
+# FP8 FP32-accumulate rate (330.3), so 353 / 8 = 44.1 and 353 / 4 = 88.3 here, on the
+# assumption that both cards' tensor cores keep the same ratios. Replace with measured
+# rates (experiments/rtx4060/probe.json's method) when someone has the card.
+schema: machine-v1
+name: rtx4060ti-16g-1
+description: "One desktop NVIDIA GeForce RTX 4060 Ti 16GB, resident inference"
+cost_kind: layerwise
+device_count: 1
+device:
+  paths:
+    - id: gddr
+      read_bytes_per_s: 288GB/s
+      source:
+        ref: "PNY GeForce RTX 4060 Ti 16GB brochure: 128-bit, 18 Gbps, 288 GB/s memory bandwidth."
+        confidence: vendor_doc
+  tiers:
+    - name: gddr
+      kind: gddr
+      path: gddr
+      capacity_bytes: 16GB
+      kv_formats: [fp16, bf16]
+      uses: [weights, kv, scratch]
+      source:
+        ref: "NVIDIA GeForce RTX 4060 Ti specifications, Standard Memory Config, 16 GB GDDR6."
+        confidence: vendor_doc
+  compute:
+    peak_flops_per_s: {fp16: 44.1e12, bf16: 44.1e12, fp8: 88.3e12}
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+    source:
+      ref: "Derived: NVIDIA's 353 AI TOPS scaled by the RTX 4090's ratios (1,321 AI TOPS to 165.2 and 330.3 TFLOPS dense FP32-accumulate, Ada whitepaper v2.1 App. A). Efficiencies as rtx4090x4.yaml."
+      confidence: assumed
+topology:
+  - level: node
+    devices: 1
+    bytes_per_s: 0
+    hop_ns: 0
+    source:
+      ref: "One card, hence no inter-device link or hop. The card is PCIe 4.0 x8 (PNY brochure)."
+      confidence: vendor_doc
+power:
+  device_idle_w: 24.75
+  device_max_w: 165
+  host_w: 0
+  source: {ref: "PNY brochure: TDP 165 W (NVIDIA lists 165 or 160 W by board); host not counted; device idle not published, assumed 15% of device_max_w", confidence: assumed}
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+source:
+  ref: "NVIDIA GeForce RTX 4060 Ti desktop product table, https://www.nvidia.com/en-us/geforce/graphics-cards/40-series/rtx-4060-4060ti/"
+  confidence: vendor_doc

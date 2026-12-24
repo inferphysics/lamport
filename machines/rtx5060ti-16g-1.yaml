@@ -1,0 +1,61 @@
+# Resident weights and KV on one desktop GeForce RTX 5060 Ti 16GB. No host path.
+# Decimal 16 GB from the product table; display use and engine workspace lower the
+# available budget further. As in rtx4060-1.yaml, only bulk streaming is modelled.
+#
+# https://www.nvidia.com/en-us/geforce/graphics-cards/50-series/rtx-5060-family/
+# https://www.pny.com/file%20library/company/support/product%20brochures/geforce%20graphics/english/rtx-5060-ti-16gb-dual-fan-brochure.pdf
+#
+# Compute is derived, not published: NVIDIA gives this card only "759 AI TOPS", and the
+# RTX Blackwell whitepaper has no 5060 Ti row. On the RTX 5090 the same AI TOPS figure
+# (3,352) is 16x the whitepaper's dense FP16/BF16 FP32-accumulate rate (209.5 TFLOPS), 8x
+# its dense FP8 rate (419) and 2x its dense FP4 rate (1,676), so 759 gives 47.4, 94.9 and
+# 379.5 here, on the assumption that both cards' tensor cores keep the same ratios.
+# Replace with measured rates (experiments/rtx4060/probe.json's method) when someone has
+# the card.
+schema: machine-v1
+name: rtx5060ti-16g-1
+description: "One desktop NVIDIA GeForce RTX 5060 Ti 16GB, resident inference"
+cost_kind: layerwise
+device_count: 1
+device:
+  paths:
+    - id: gddr
+      read_bytes_per_s: 448GB/s
+      source:
+        ref: "PNY GeForce RTX 5060 Ti 16GB brochure: 128-bit, 28 Gbps, 448 GB/s memory bandwidth."
+        confidence: vendor_doc
+  tiers:
+    - name: gddr
+      kind: gddr
+      path: gddr
+      capacity_bytes: 16GB
+      kv_formats: [fp16, bf16]
+      uses: [weights, kv, scratch]
+      source:
+        ref: "NVIDIA GeForce RTX 5060 family specifications, 16 GB GDDR7."
+        confidence: vendor_doc
+  compute:
+    peak_flops_per_s: {fp16: 47.4e12, bf16: 47.4e12, fp8: 94.9e12, fp4: 379.5e12}
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+    source:
+      ref: "Derived: NVIDIA's 759 AI TOPS scaled by the RTX 5090's ratios (3,352 AI TOPS to 209.5, 419 and 1,676 TFLOPS dense FP32-accumulate, RTX Blackwell whitepaper Table 3). Efficiencies as rtx4090x4.yaml."
+      confidence: assumed
+topology:
+  - level: node
+    devices: 1
+    bytes_per_s: 0
+    hop_ns: 0
+    source:
+      ref: "One card, hence no inter-device link or hop. The card is PCIe 5.0 x8 (PNY brochure)."
+      confidence: vendor_doc
+power:
+  device_idle_w: 27.0
+  device_max_w: 180
+  host_w: 0
+  source: {ref: "NVIDIA RTX 5060 family specifications: Total Graphics Power 180 W; host not counted; device idle not published, assumed 15% of device_max_w", confidence: assumed}
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+source:
+  ref: "NVIDIA GeForce RTX 5060 family product page, https://www.nvidia.com/en-us/geforce/graphics-cards/50-series/rtx-5060-family/"
+  confidence: vendor_doc

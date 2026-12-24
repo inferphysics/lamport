@@ -238,7 +238,7 @@ Full options: [CLI reference](https://zenedgex.in/lamport/docs/reference/cli/).
 
 **Under the hood:** a Rust core with a Python CLI and API, checked against an independent NumPy reference to 1e-9 on every change. Planning Kimi-K2 (1T parameters) on 1,024 GPUs takes about 3 s on a laptop. Lamport never compiles kernels and never changes model math. More: [architecture](docs/architecture.md) · [cost model](docs/design/cost-model.md) · [machine files](docs/design/machine-file.md).
 
-**Hardware:** 8× H100, H200, B200, A100, MI300X, MI325X, MI355X · L40S, H100 PCIe · Gaudi 3 · TPU v6e · d-Matrix Corsair · SambaNova SN40L · Tenstorrent Blackhole · FuriosaAI RNGD · Rebellions Rebel100. `lamport detect` writes a file for any NVIDIA or AMD host. [All machines](https://zenedgex.in/lamport/docs/hardware/).
+**Hardware:** 8× H100, H200, B200, A100, MI300X, MI325X, MI355X · L40S, H100 PCIe · Gaudi 3 · TPU v6e · d-Matrix Corsair · SambaNova SN40L · Tenstorrent Blackhole · FuriosaAI RNGD · Rebellions Rebel100 · desktop cards: RTX 4060, 4060 Ti 16GB, 5060 Ti 16GB, 4090, Intel Arc Pro B60. `lamport detect` writes a file for any NVIDIA or AMD host. [All machines](https://zenedgex.in/lamport/docs/hardware/).
 
 **Models:** any Hugging Face config in the Llama, Mistral, Qwen 2/3/3.5/Next, Mixtral, Gemma 2/3, gpt-oss, DeepSeek V2/V3 and Kimi-K2 families, including MoE, MLA, sliding-window and linear attention.
 

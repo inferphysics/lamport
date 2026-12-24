@@ -58,7 +58,9 @@ def _check(args: argparse.Namespace) -> int:
 
 def _plan(args: argparse.Namespace) -> int:
     try:
-        if len(set(args.engine or [])) > 1:
+        if len(set(args.engine or [])) > 1 and (
+            args.calibration == "public" or args.engine_calibration
+        ):
             return _plan_engine_comparison(args)
         return _plan_checked(args)
     except ValueError as e:
@@ -181,10 +183,14 @@ def _plan_mix(args: argparse.Namespace) -> None:
     print(f"wrote {path}")
 
 
-def _plan_options(args: argparse.Namespace, *, calibration: str | None = None,
-                  engines: Sequence[str] | None = None,
-                  include_engine_groups: bool = False,
-                  spec: speculative.Speculative | None = None) -> dict[str, Any]:
+def _plan_options(
+    args: argparse.Namespace,
+    *,
+    calibration: str | None = None,
+    engines: Sequence[str] | None = None,
+    include_engine_groups: bool = False,
+    spec: speculative.Speculative | None = None,
+) -> dict[str, Any]:
     return {
         "concurrency": args.concurrency,
         "context": args.context,
@@ -302,8 +308,31 @@ def _unplanned_engine(engine: str, status: str, reason: str) -> dict[str, Any]:
     }
 
 
+def _engine_groups(result: Mapping[str, Any], engine: str) -> dict[str, int]:
+    groups = result["engine_groups"]
+    if isinstance(groups, dict):
+        selected = groups.get(engine)
+        if isinstance(selected, dict):
+            return dict(selected)
+        return dict(groups)
+    if isinstance(groups, list):
+        for entry in groups:
+            if isinstance(entry, list) and len(entry) == 2:
+                name, selected = entry
+                if name == engine and isinstance(selected, dict):
+                    return dict(selected)
+        if len(groups) == 1 and isinstance(groups[0], list) and len(groups[0]) == 2:
+            selected = groups[0][1]
+            if isinstance(selected, dict):
+                return dict(selected)
+    return {}
+
+
 def _engine_plan_entry(
-    args: argparse.Namespace, engine: str, calibration: str | None, machine_name: str,
+    args: argparse.Namespace,
+    engine: str,
+    calibration: str | None,
+    machine_name: str,
     spec: speculative.Speculative | None,
 ) -> dict[str, Any]:
     if calibration is None:
@@ -335,7 +364,7 @@ def _engine_plan_entry(
         "ties": result["ties"],
         "export": result["export"],
         "load": result.get("load"),
-        "engine_groups": dict(result["engine_groups"]),
+        "engine_groups": _engine_groups(result, engine),
     }
 
 
@@ -357,7 +386,8 @@ def _compare_engine_entries(
         return comparison, planned
     best_tpot = planned[0]["plan"]["prediction"]["tpot_s"]
     tied = [
-        entry for entry in planned
+        entry
+        for entry in planned
         if entry["plan"]["prediction"]["tpot_s"] <= best_tpot * (1.0 + tie_band)
     ]
     if len(tied) > 1:
@@ -373,9 +403,7 @@ def _compare_engine_entries(
     return comparison, planned
 
 
-def _write_engine_outputs(
-    args: argparse.Namespace, planned: Sequence[dict[str, Any]]
-) -> int:
+def _write_engine_outputs(args: argparse.Namespace, planned: Sequence[dict[str, Any]]) -> int:
     for entry in planned:
         engine, ir, launch = entry["engine"], entry["plan"], entry["launch"]
         if args.export:
@@ -460,11 +488,14 @@ def _plan_engine_comparison(args: argparse.Namespace) -> int:
                 f"{prediction['tpot_s'] * 1e3:.3f} ms/token (calibrated)"
             )
     comparison, planned = _compare_engine_entries(entries)
-    _write_json(args.output, {
-        "schema": "plan-comparison-v1",
-        "comparison": comparison,
-        "engines": entries,
-    })
+    _write_json(
+        args.output,
+        {
+            "schema": "plan-comparison-v1",
+            "comparison": comparison,
+            "engines": entries,
+        },
+    )
     code = _write_engine_outputs(args, planned)
     if code:
         return code
@@ -564,8 +595,9 @@ def _plan_checked(args: argparse.Namespace) -> int:
     return _write_single_engine_outputs(args, ir, result)
 
 
-def _write_single_engine_outputs(args: argparse.Namespace, ir: dict[str, Any],
-                                 result: dict[str, Any]) -> int:
+def _write_single_engine_outputs(
+    args: argparse.Namespace, ir: dict[str, Any], result: dict[str, Any]
+) -> int:
     code = _export_frameworks(args, ir)
     if code:
         return code
@@ -2656,9 +2688,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         args = parser.parse_args(argv)
     if extra:
         args.extra = extra
-    engine_comparison = args.command == "plan" and len(
-        set(getattr(args, "engine", None) or [])
-    ) > 1
+    engine_comparison = (
+        args.command == "plan"
+        and len(set(getattr(args, "engine", None) or [])) > 1
+        and (
+            getattr(args, "calibration", None) == "public"
+            or getattr(args, "engine_calibration", None)
+        )
+    )
     if public.is_public(getattr(args, "calibration", None)) and not engine_comparison:
         _resolve_public(args)
     _resolve_role_calibrations(args)

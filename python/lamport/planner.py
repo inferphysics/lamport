@@ -19,9 +19,7 @@ def _config_path(model: str | Path) -> Path:
     return p / "config.json" if p.is_dir() else p
 
 
-def _include_engine_groups(
-    result: dict[str, Any] | None, include: bool
-) -> dict[str, Any] | None:
+def _include_engine_groups(result: dict[str, Any] | None, include: bool) -> dict[str, Any] | None:
     if result is not None and not include:
         result.pop("engine_groups", None)
     return result

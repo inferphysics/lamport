@@ -68,6 +68,62 @@
         }
       ]
     },
+    "PrefixCache": {
+      "additionalProperties": false,
+      "description": "Prefix reuse (decision 0019). Either a fixed `hit_rate`, or a curve measured on a trace: per\nprompt-length bin, the share of its prompt tokens an LRU block cache serves at each cache\nsize. Bins hold equal numbers of prompts in order of length (a prompt at quantile `u` of the\nworkload's lengths is in bin `floor(u · bins)`), so the curve follows a prompt's rank, not\nits length, and survives a fitted length distribution. Sizes are in seconds of the trace's\nprompt-token traffic (tokens held over tokens arriving per second), so a curve applies at\nany planned rate, assuming more traffic comes from more sessions of the same kind.",
+      "properties": {
+        "block_tokens": {
+          "description": "The curve's cache block, tokens (512 in the Mooncake traces).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cache_s": {
+          "description": "Cache sizes, seconds of the trace's prompt-token traffic (increasing, > 0).",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "hit": {
+          "description": "`hit[i][j]`: the share of bin `j`'s prompt tokens served at `cache_s[i]` (in `[0, 1)`,\nnon-decreasing in `i`); every row has one entry per bin, shortest prompts first.",
+          "items": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "hit_rate": {
+          "description": "A share of every prompt's tokens served from the cache, whatever its size (`[0, 1)`).\nInstead of the curve.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "source": {
+          "description": "Where the numbers come from (trace name and revision, or \"assumed\").",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "WorkloadSchema": {
       "description": "Schema tag.",
       "oneOf": [
@@ -122,6 +178,17 @@
         }
       ],
       "description": "Output lengths."
+    },
+    "prefix_cache": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PrefixCache"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Prefix reuse: the share of each prompt an engine's prefix cache serves (decision 0019).\nAbsent = no reuse."
     },
     "prompt_tokens": {
       "anyOf": [

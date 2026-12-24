@@ -44,6 +44,15 @@ preempts on overflow, which this simulator doesn't model, so admission here can 
 same or later. A request that can't fit even alone is rejected and never completes; so is one
 whose prompt a prefill instance can't hold.
 
+Prefix cache (decision 0019): a colocated or prefill instance with ``prefix`` serves that
+many tokens of each prompt it is given from its cache, so only the rest is prefilled (the
+sizers give the share the workload's curve predicts at the instance's cache). For a trace
+replay, requests carry their prefix blocks (``Req.blocks``) and an instance with a ``cache``
+(:class:`BlockCache`, LRU) serves the leading blocks it holds; such requests go to the
+instance with the least work after taking them, its outstanding tokens plus the prompt's
+uncached ones (as NVIDIA Dynamo's KV router weighs overlap against load); a prompt's blocks
+enter the cache when its prefill finishes.
+
 Approximations: when a step prefills pieces of several prompts, the cost model sees one prefill
 of their total tokens at their token-weighted mean context; a prompt is prefilled before its
 decode starts (no preemption).
@@ -55,7 +64,7 @@ import heapq
 import json
 import math
 import random
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, NamedTuple
@@ -80,6 +89,8 @@ class Req:
     prefill_done: float | None = None  # prefill-and-decode only: when the prompt finished
     kv_arrival: float | None = None  # and when its KV reached the decode instance
     rejected: bool = False  # too long for the instance it was routed to; never served
+    blocks: tuple[int, ...] | None = None  # trace replay: the prompt's prefix-block hashes
+    cached: int = 0  # prompt tokens the instance's prefix cache served
 
 
 class Wire(NamedTuple):
@@ -122,6 +133,40 @@ class Link:
             raise ValueError("a link's bandwidth must be positive")
 
 
+class BlockCache:
+    """An LRU cache of prefix blocks: ``capacity`` blocks of ``block_tokens`` tokens."""
+
+    def __init__(self, capacity: int, block_tokens: int) -> None:
+        self.capacity, self.block_tokens = capacity, block_tokens
+        self.blocks: OrderedDict[int, None] = OrderedDict()
+
+    def match(self, blocks: Sequence[int]) -> int:
+        """How many of ``blocks``' leading blocks are cached."""
+        k = 0
+        for b in blocks:
+            if b not in self.blocks:
+                break
+            k += 1
+        return k
+
+    def lookup(self, blocks: Sequence[int]) -> int:
+        """:meth:`match`, marking the matched blocks used."""
+        k = self.match(blocks)
+        for b in blocks[:k]:
+            self.blocks.move_to_end(b)
+        return k
+
+    def insert(self, blocks: Sequence[int]) -> None:
+        """Mark every block used, adding the missing ones and evicting the least recent."""
+        for b in blocks:
+            if b in self.blocks:
+                self.blocks.move_to_end(b)
+            else:
+                self.blocks[b] = None
+        while len(self.blocks) > self.capacity:
+            self.blocks.popitem(last=False)
+
+
 @dataclass
 class Instance:
     """One engine instance: a plan (cost-model JSON) and its limits."""
@@ -143,6 +188,10 @@ class Instance:
     # Work per second, in the tokens ``load`` counts: routing picks the instance that would
     # drain its load soonest. Equal speeds route by load alone.
     speed: float = 1.0
+    # Prefix cache: the tokens of a prompt it serves (the analytic share), or, for requests
+    # with blocks, an LRU block cache.
+    prefix: Callable[[int], int] | None = None
+    cache: BlockCache | None = None
     queue: deque[Req] = field(default_factory=deque)
     incoming: list[Req] = field(default_factory=list)  # decode: KV on its way here
     running: list[Req] = field(default_factory=list)
@@ -403,21 +452,46 @@ class _Run:
         return i.load() / i.speed, self.given[id(i)], self.order_of[id(i)]
 
     def route(self, pool: list[Instance], r: Req, now: float, *, start: bool = True) -> Instance:
-        inst = min(pool, key=self._rank)
+        if r.blocks is not None and any(i.cache is not None for i in pool):
+            blocks = r.blocks
+
+            def after(i: Instance) -> tuple[float, int, int]:
+                hit = i.cache.match(blocks) * i.cache.block_tokens if i.cache else 0
+                return ((i.load() + max(1, r.prompt - hit)) / i.speed, self.given[id(i)],
+                        self.order_of[id(i)])  # fmt: skip
+
+            inst = min(pool, key=after)
+        else:
+            inst = min(pool, key=self._rank)
         self.given[id(inst)] += 1
         if inst.kind == "prefill" and not _prompt_fits(inst.step_time or self.step_time, inst, r):
             self._reject(r, now)  # the prompt's KV doesn't fit this instance at all
             return inst
+        if inst.kind in ("colocated", "prefill"):
+            self._serve_cached(inst, r)
         inst.queue.append(r)
         if start:
             self.start(inst, now)
         return inst
+
+    @staticmethod
+    def _serve_cached(inst: Instance, r: Req) -> None:
+        """Start ``r``'s prefill after the prefix the instance's cache holds (at least one
+        token is always computed)."""
+        got = 0
+        if r.blocks is not None and inst.cache is not None:
+            got = inst.cache.lookup(r.blocks) * inst.cache.block_tokens
+        elif inst.prefix is not None:
+            got = inst.prefix(r.prompt)
+        r.cached = r.prefilled = max(0, min(r.prompt - 1, got))
 
     def step_end(self, inst: Instance, pieces: list[tuple[Req, int]], decoding: list[Req],
                  now: float) -> None:  # fmt: skip
         inst.busy_until = None
         for r, n in pieces:
             r.prefilled += n
+            if r.prefilled >= r.prompt and inst.cache is not None and r.blocks is not None:
+                inst.cache.insert(r.blocks)
         for r in decoding:
             r.generated += 1
             if r.first_token is None:

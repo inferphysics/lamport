@@ -17,6 +17,7 @@ fn w(prompt: Lengths, output: Lengths, b: u32) -> Workload {
         tpot_target_ms: None,
         ttft_target_ms: None,
         images_per_request: None,
+        prefix_cache: None,
     }
 }
 
@@ -104,6 +105,40 @@ fn parsing_is_strict() {
     }
     let zero = "schema: workload-v1\nconcurrency: 4\nrequests: [[10, 0]]\n";
     assert!(Workload::from_yaml_str(zero).unwrap().contexts().is_err());
+}
+
+#[test]
+fn prefix_caches_are_checked() {
+    let base = "schema: workload-v1\nconcurrency: 8\nprompt_tokens: {fixed: 1000}\noutput_tokens: {fixed: 10}\n";
+    for ok in [
+        "prefix_cache: {hit_rate: 0.5}",
+        "prefix_cache: {hit_rate: 0}",
+        "prefix_cache: {source: x, block_tokens: 512, cache_s: [1, 2], hit: [[0.1, 0.2], [0.3, 0.2]]}",
+    ] {
+        let w = Workload::from_yaml_str(&format!("{base}{ok}\n"));
+        assert!(w.is_ok(), "rejected: {ok}: {w:?}");
+    }
+    for bad in [
+        // a share of 1: some token is always computed
+        "prefix_cache: {hit_rate: 1}",
+        // both forms
+        "prefix_cache: {hit_rate: 0.5, block_tokens: 512, cache_s: [1], hit: [[0.1]]}",
+        // a curve missing its sizes
+        "prefix_cache: {block_tokens: 512, hit: [[0.1]]}",
+        // sizes not increasing
+        "prefix_cache: {block_tokens: 512, cache_s: [2, 1], hit: [[0.1], [0.2]]}",
+        // the share falls as the cache grows
+        "prefix_cache: {block_tokens: 512, cache_s: [1, 2], hit: [[0.3], [0.2]]}",
+        // rows of different bins
+        "prefix_cache: {block_tokens: 512, cache_s: [1, 2], hit: [[0.1, 0.1], [0.2]]}",
+        // unknown field
+        "prefix_cache: {hit_rate: 0.5, prompt_edges: [1000]}",
+    ] {
+        assert!(
+            Workload::from_yaml_str(&format!("{base}{bad}\n")).is_err(),
+            "accepted: {bad}"
+        );
+    }
 }
 
 #[test]

@@ -781,8 +781,9 @@ class GraphSizer:
                 pl = o.detail.pools["colocated"]
                 assert pl.batch is not None
                 plan = json.dumps(_plan(s.decode_plan(pl.devices, pl.batch)))
+                fn = s.prefix_fn(("colocated", pl.devices, pl.batch), o.rate)
                 out += [simulate.Instance("colocated", plan, pl.batch, s.budget, step_time=step,
-                                          devices=o.devices, speed=o.rate * (pm + om))
+                                          devices=o.devices, speed=o.rate * (pm + om), prefix=fn)
                         for _ in range(ch["instances"])]  # fmt: skip
             elif o.kind == "disaggregated":
                 out += self._in_machine(o, ch["machines"], step)
@@ -792,7 +793,8 @@ class GraphSizer:
                 out += [simulate.Instance("prefill", json.dumps(_plan(s.prefill_plan(o.devices))),
                                           1, s.chunk, step_time=step, devices=o.devices,
                                           link=self._sim_link(o, t, fabrics.get((o.pool, t.pool))),
-                                          targets=decode[o.to], speed=o.rate * pm)
+                                          targets=decode[o.to], speed=o.rate * pm,
+                                          prefix=s.prefix_fn(("prefill", o.devices, 0), o.rate))
                         for _ in range(ch["instances"])]  # fmt: skip
         return out
 
@@ -805,6 +807,7 @@ class GraphSizer:
         pp = json.dumps(_plan(s.prefill_plan(pre.devices)))
         dp = json.dumps(_plan(s.decode_plan(dec.devices, dec.batch)))
         out: list[simulate.Instance] = []
+        per = lay.requests_per_s / lay.instances["prefill"]  # requests/s per prefill instance
         for _ in range(machines):
             ds = [simulate.Instance("decode", dp, dec.batch, 0, step_time=step,
                                     devices=dec.devices, speed=dec.rate * s.len.output_mean)
@@ -813,7 +816,8 @@ class GraphSizer:
                                       devices=pre.devices, targets=ds,
                                       transfer_s=functools.partial(s.transfer_s, p=pre.devices,
                                                                    d=dec.devices),
-                                      speed=pre.rate * s.len.prompt_mean)
+                                      speed=pre.rate * s.len.prompt_mean,
+                                      prefix=s.prefix_fn(("prefill", pre.devices, 0), per))
                     for _ in range(lay.instances["prefill"])]  # fmt: skip
             out += ds
         return out
@@ -1038,6 +1042,7 @@ def run(gs: GraphSizer, rates: list[float] | None = None, *, exact: bool = False
             "queueing": "M/G/1 per prefill instance",
             "machines": "not shared between configurations",
             "same_pool_handoff": "needs a link from the pool to itself",
+            **s.prefix_assumptions(),
         },
         "highest": gs.solve(exact=exact),
     }

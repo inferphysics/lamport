@@ -8,8 +8,9 @@
 //! deterministically (equal-mass bins with exact conditional moments, no random sampling) and
 //! returns `B` stratified quantiles; their mean is exact.
 //!
-//! Arrivals, sessions, prefix reuse, priorities and route classes were runtime inputs and were
-//! dropped with the runtime layer (decision 0009).
+//! Arrivals, sessions, priorities and route classes were runtime inputs and were dropped with the
+//! runtime layer (decision 0009). Prefix reuse came back as a planning input
+//! ([`PrefixCache`], decision 0019): the Python sizers read it, the planner here does not.
 
 use std::fs;
 use std::path::Path;
@@ -112,6 +113,81 @@ pub struct Workload {
     /// request's first prefill chunk. Prompt lengths count the image tokens, as engines do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub images_per_request: Option<f64>,
+    /// Prefix reuse: the share of each prompt an engine's prefix cache serves (decision 0019).
+    /// Absent = no reuse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix_cache: Option<PrefixCache>,
+}
+
+/// Prefix reuse (decision 0019). Either a fixed `hit_rate`, or a curve measured on a trace: per
+/// prompt-length bin, the share of its prompt tokens an LRU block cache serves at each cache
+/// size. Bins hold equal numbers of prompts in order of length (a prompt at quantile `u` of the
+/// workload's lengths is in bin `floor(u · bins)`), so the curve follows a prompt's rank, not
+/// its length, and survives a fitted length distribution. Sizes are in seconds of the trace's
+/// prompt-token traffic (tokens held over tokens arriving per second), so a curve applies at
+/// any planned rate, assuming more traffic comes from more sessions of the same kind.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PrefixCache {
+    /// Where the numbers come from (trace name and revision, or "assumed").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// A share of every prompt's tokens served from the cache, whatever its size (`[0, 1)`).
+    /// Instead of the curve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hit_rate: Option<f64>,
+    /// The curve's cache block, tokens (512 in the Mooncake traces).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_tokens: Option<u32>,
+    /// Cache sizes, seconds of the trace's prompt-token traffic (increasing, > 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_s: Option<Vec<f64>>,
+    /// `hit[i][j]`: the share of bin `j`'s prompt tokens served at `cache_s[i]` (in `[0, 1)`,
+    /// non-decreasing in `i`); every row has one entry per bin, shortest prompts first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hit: Option<Vec<Vec<f64>>>,
+}
+
+impl PrefixCache {
+    fn validate(&self) -> Result<(), WorkloadError> {
+        let bad = |m: &str| Err(WorkloadError::Invalid(format!("prefix_cache: {m}")));
+        let share = |x: f64| x.is_finite() && (0.0..1.0).contains(&x);
+        match (self.hit_rate, &self.block_tokens, &self.cache_s, &self.hit) {
+            (Some(h), None, None, None) => {
+                if !share(h) {
+                    return bad("hit_rate must be in [0, 1)");
+                }
+            }
+            (None, Some(b), Some(sizes), Some(hit)) => {
+                if *b == 0 {
+                    return bad("block_tokens must be >= 1");
+                }
+                if sizes.is_empty()
+                    || !sizes.iter().all(|s| s.is_finite() && *s > 0.0)
+                    || !sizes.windows(2).all(|w| w[0] < w[1])
+                {
+                    return bad("cache_s must be positive and increasing");
+                }
+                let bins = hit.first().map_or(0, Vec::len);
+                if hit.len() != sizes.len() || bins == 0 || hit.iter().any(|r| r.len() != bins) {
+                    return bad("hit must have one row per cache_s, each with the same bins");
+                }
+                if !hit.iter().flatten().all(|&x| share(x)) {
+                    return bad("hit entries must be in [0, 1)");
+                }
+                if !hit
+                    .windows(2)
+                    .all(|w| w[0].iter().zip(&w[1]).all(|(a, b)| a <= b))
+                {
+                    return bad("hit must not decrease as the cache grows");
+                }
+            }
+            _ => {
+                return bad("give either hit_rate, or block_tokens, cache_s and hit");
+            }
+        }
+        Ok(())
+    }
 }
 
 /// A loaded workload and the SHA-256 of its file.
@@ -319,6 +395,9 @@ impl Workload {
             && !(i.is_finite() && i >= 0.0)
         {
             return bad("images_per_request must be >= 0");
+        }
+        if let Some(p) = &self.prefix_cache {
+            p.validate()?;
         }
         Ok(())
     }

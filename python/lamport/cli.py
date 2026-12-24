@@ -1519,6 +1519,7 @@ def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
             tpot_target_s=args.tpot_target_ms / 1e3 if args.tpot_target_ms else None,
             formats=formats, chunk=args.chunk, budget=args.budget,
             max_model_len=args.max_model_len, speculative=args.speculative,
+            prefix_cache=not args.no_prefix_cache,
         )  # fmt: skip
         result = tail.HeteroTailPlanner(hs, **_tail_options(args)).run() if args.tail else hs.run()
     except (ValueError, bench.BenchError, OSError) as e:
@@ -1678,6 +1679,7 @@ def _pd_graph(args: argparse.Namespace, formats: dict[str, Any]) -> int:
             tpot_target_s=args.tpot_target_ms / 1e3 if args.tpot_target_ms else None,
             chunk=args.chunk, budget=args.budget, max_model_len=args.max_model_len,
             speculative=args.speculative, engines=tuple(args.engine or ()),
+            prefix_cache=not args.no_prefix_cache,
         )  # fmt: skip
         for p in gs.pools:
             if p.calibration_note:
@@ -1749,7 +1751,7 @@ def _pd(args: argparse.Namespace) -> int:
             formats=formats, chunk=args.chunk, budget=args.budget,
             max_model_len=args.max_model_len, engines=args.engine or (),
             simulate_requests=args.simulate, calibration=args.calibration,
-            speculative=args.speculative,
+            speculative=args.speculative, prefix_cache=not args.no_prefix_cache,
         )  # fmt: skip
         if args.tail and args.deployment:
             raise ValueError("--deployment records the mean-target layout; drop --tail")
@@ -1858,6 +1860,16 @@ def _add_afd_parser(sub: Any) -> None:
         "roles, each half's plan, the activations links), when the verdict is to disaggregate",
     )
     p.set_defaults(func=_afd)
+
+
+def _add_request_args(p: argparse.ArgumentParser) -> None:
+    """``pd``'s options on the workload's requests: their length cap and prefix reuse."""
+    p.add_argument("--max-model-len", type=int, help="drop requests longer than this")
+    p.add_argument(
+        "--no-prefix-cache",
+        action="store_true",
+        help="ignore the workload's prefix_cache (engines run with prefix caching off)",
+    )
 
 
 def _add_mix_args(p: argparse.ArgumentParser, *, sizes: bool) -> None:
@@ -2014,7 +2026,7 @@ def _add_pd_parser(sub: Any) -> None:
         default=2048,
         help="colocated token budget per step (vLLM max-num-batched-tokens)",
     )
-    p.add_argument("--max-model-len", type=int, help="drop requests longer than this")
+    _add_request_args(p)
     _add_mix_args(p, sizes=True)
     p.add_argument(
         "--simulate",

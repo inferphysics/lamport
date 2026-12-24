@@ -42,22 +42,22 @@ def _sessions(n: int, seed: int = 0) -> list[dict[str, Any]]:
 
 
 def _brute_lru(reqs: list[dict[str, Any]], capacity: int) -> float:
-    """Share of prompt tokens a plain LRU of ``capacity`` blocks serves, every request's blocks
-    touched in order on arrival (the semantics stack distances describe)."""
+    """Share of prompt tokens a plain LRU of ``capacity`` blocks serves: each request looks its
+    blocks up, then uses them tail first (the head ends most recent, as engines evict)."""
     lru: OrderedDict[int, None] = OrderedDict()
     hit = total = 0
     for r in reqs:
         blocks, n = r["hash_ids"], int(r["input_length"])
-        k, matching = 0, True
+        k = 0
         for b in blocks:
-            if matching and b in lru:
-                k += 1
-            else:
-                matching = False
+            if b not in lru:
+                break
+            k += 1
+        for b in reversed(blocks):
+            lru.pop(b, None)
             lru[b] = None
-            lru.move_to_end(b)
-            while len(lru) > capacity:
-                lru.popitem(last=False)
+        while len(lru) > capacity:
+            lru.popitem(last=False)
         hit += min(n - 1, 512 * k)
         total += n
     return hit / total
@@ -210,9 +210,11 @@ def test_the_simulator_starts_after_the_cached_prefix() -> None:
 
 
 def test_a_block_cache_replay_matches_the_curve() -> None:
-    """One instance replaying a session trace with an LRU block cache serves the share the
-    curve predicts at its size (the replay inserts a prompt's blocks when its prefill ends,
-    not on arrival, so the two differ slightly)."""
+    """One instance replaying a session trace with an LRU block cache serves exactly what the
+    stack distances say, and about what the curve predicts at its size. Requests are spaced so
+    each finishes before the next arrives: the replay inserts a prompt's blocks when its
+    prefill ends, so under load a session's next turn can arrive before its last turn is
+    cached, and it misses as it would on an engine."""
     reqs = _sessions(500, seed=3)
     c = prefix.curve_from_trace(reqs)
     pc = prefix.PrefixCache.from_workload({"prefix_cache": c})
@@ -223,9 +225,8 @@ def test_a_block_cache_replay_matches_the_curve() -> None:
     span = (reqs[-1]["timestamp"] - reqs[0]["timestamp"]) / 1e3
     rate = sum(int(r["input_length"]) for r in reqs) / span
     for blocks in (30, 300):
-        sim = [simulate.Req(float(r["timestamp"]) / 1e3, int(r["input_length"]), 4,
-                            blocks=tuple(r["hash_ids"]))
-               for r in reqs]  # fmt: skip
+        sim = [simulate.Req(5.0 * i, int(r["input_length"]), 4, blocks=tuple(r["hash_ids"]))
+               for i, r in enumerate(reqs)]  # fmt: skip
         inst = simulate.Instance("colocated", json.dumps(got[1]), 8, 2048,
                                  cache=simulate.BlockCache(blocks, 512))  # fmt: skip
         simulate.simulate(simulate.cached(s.cm.step_time), [inst], sim)
@@ -235,7 +236,7 @@ def test_a_block_cache_replay_matches_the_curve() -> None:
         served = sum(prefix.hit_tokens(d, int(r["input_length"]), 512, blocks)
                      for d, r in zip(dist, reqs, strict=True))  # fmt: skip
         exact = served / sum(r.prompt for r in sim)
-        assert replay == pytest.approx(exact, abs=0.03)
+        assert replay == pytest.approx(exact, abs=1e-12)
         # And the curve, read at that size (interpolated between measured sizes) by each
         # prompt's rank in length, predicts it.
         ranked = sorted(range(len(sim)), key=lambda i: sim[i].prompt)

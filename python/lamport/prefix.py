@@ -170,7 +170,10 @@ def stack_distances(blocks: Iterable[Sequence[int]]) -> list[list[float]]:
     """LRU stack distance of every block of every request, in arrival order (Mattson's one
     pass): the number of distinct blocks touched since the block was last touched, itself
     included; ``inf`` the first time. A block is in an LRU cache of ``c`` blocks exactly when
-    its distance is at most ``c``. O(accesses · log accesses)."""
+    its distance is at most ``c``. A request looks its blocks up against the cache as it was
+    before it, then uses them tail first, so its prefix's head is the most recent: engines
+    evict a prefix's tail first (vLLM frees a request's blocks in reverse order).
+    O(accesses · log accesses)."""
     reqs = [list(b) for b in blocks]
     n = sum(len(b) for b in reqs)
     tree, t, out = _Fenwick(n), 0, []
@@ -179,10 +182,10 @@ def stack_distances(blocks: Iterable[Sequence[int]]) -> list[list[float]]:
         d: list[float] = []
         for h in b:
             p = last.get(h)
-            if p is None:
-                d.append(math.inf)
-            else:
-                d.append(float(tree.prefix(t) - tree.prefix(p + 1) + 1))
+            d.append(math.inf if p is None else float(tree.prefix(t) - tree.prefix(p + 1) + 1))
+        for h in reversed(b):
+            p = last.get(h)
+            if p is not None:
                 tree.add(p, -1)
             last[h] = t
             tree.add(t, 1)

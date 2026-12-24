@@ -51,7 +51,9 @@ replay, requests carry their prefix blocks (``Req.blocks``) and an instance with
 (:class:`BlockCache`, LRU) serves the leading blocks it holds; such requests go to the
 instance with the least work after taking them, its outstanding tokens plus the prompt's
 uncached ones (as NVIDIA Dynamo's KV router weighs overlap against load); a prompt's blocks
-enter the cache when its prefill finishes.
+enter the cache when its prefill finishes. With a lower tier (``restore`` for the analytic
+share, or a ``BlockCache`` with a ``fast`` part for a replay), a request whose cached prefix
+reaches into the lower tier joins the instance's queue only once that KV has been read back.
 
 Approximations: when a step prefills pieces of several prompts, the cost model sees one prefill
 of their total tokens at their token-weighted mean context; a prompt is prefilled before its
@@ -134,37 +136,54 @@ class Link:
 
 
 class BlockCache:
-    """An LRU cache of prefix blocks: ``capacity`` blocks of ``block_tokens`` tokens."""
+    """An LRU cache of prefix blocks: ``capacity`` blocks of ``block_tokens`` tokens. With
+    ``fast`` blocks of it in the KV tier, the most recent ``fast`` blocks are there and the rest
+    in the lower tier (one LRU split by recency: what a cache of ``fast`` blocks alone would
+    hold is exactly the fast part)."""
 
-    def __init__(self, capacity: int, block_tokens: int) -> None:
+    def __init__(self, capacity: int, block_tokens: int, fast: int | None = None) -> None:
         self.capacity, self.block_tokens = capacity, block_tokens
-        self.blocks: OrderedDict[int, None] = OrderedDict()
+        self.fast_capacity = capacity if fast is None else min(fast, capacity)
+        self.fast: OrderedDict[int, None] = OrderedDict()  # most recent last
+        self.slow: OrderedDict[int, None] = OrderedDict()
+
+    @property
+    def blocks(self) -> list[int]:
+        """Every cached block, least recent first."""
+        return [*self.slow, *self.fast]
 
     def match(self, blocks: Sequence[int]) -> int:
         """How many of ``blocks``' leading blocks are cached."""
         k = 0
         for b in blocks:
-            if b not in self.blocks:
+            if b not in self.fast and b not in self.slow:
                 break
             k += 1
         return k
 
-    def lookup(self, blocks: Sequence[int]) -> int:
-        """:meth:`match`, marking the matched blocks used."""
+    def lookup(self, blocks: Sequence[int]) -> tuple[int, int]:
+        """:meth:`match`, and how many of those come from the lower tier; the matched blocks
+        become the most recent (those from the lower tier move up into the KV tier)."""
         k = self.match(blocks)
-        for b in blocks[:k]:
-            self.blocks.move_to_end(b)
-        return k
+        slow = sum(1 for b in blocks[:k] if b in self.slow)
+        self._touch(blocks[:k])
+        return k, slow
 
     def insert(self, blocks: Sequence[int]) -> None:
         """Mark every block used, adding the missing ones and evicting the least recent."""
-        for b in blocks:
-            if b in self.blocks:
-                self.blocks.move_to_end(b)
-            else:
-                self.blocks[b] = None
-        while len(self.blocks) > self.capacity:
-            self.blocks.popitem(last=False)
+        self._touch(blocks)
+
+    def _touch(self, blocks: Sequence[int]) -> None:
+        # Tail first, so the prefix's head is the most recent (engines evict the tail first).
+        for b in reversed(blocks):
+            self.slow.pop(b, None)
+            self.fast.pop(b, None)
+            self.fast[b] = None
+        while len(self.fast) > self.fast_capacity:
+            b, _ = self.fast.popitem(last=False)
+            self.slow[b] = None
+        while len(self.fast) + len(self.slow) > self.capacity:
+            self.slow.popitem(last=False)
 
 
 @dataclass
@@ -193,6 +212,10 @@ class Instance:
     prefix: Callable[[int], int] | None = None
     cache: BlockCache | None = None
     expert_popularity: tuple[float, ...] | None = None
+    # Seconds a request's cached KV takes to come back from the lower tier: for ``prefix``,
+    # a function of the prompt; for a ``cache``, seconds per block read from its lower tier.
+    restore: Callable[[int], float] | None = None
+    restore_per_block_s: float = 0.0
     queue: deque[Req] = field(default_factory=deque)
     incoming: list[Req] = field(default_factory=list)  # decode: KV on its way here
     running: list[Req] = field(default_factory=list)
@@ -402,7 +425,8 @@ def _pct(xs: Sequence[float], q: float) -> float:
 class _Run:
     """Event loop state: a heap of (time, order, type, payload); type 0 = arrival, 1 = step
     end, 2 = KV arrives at a decode instance, 3 = the next transfer on the links finishes
-    (stale unless its payload is the current ``net_version``)."""
+    (stale unless its payload is the current ``net_version``), 4 = a request's cached KV is
+    back from the lower tier and it joins its instance's queue."""
 
     def __init__(self, step_time: StepTime, instances: list[Instance],
                  transfer_s: Callable[[int], float]) -> None:  # fmt: skip
@@ -477,22 +501,31 @@ class _Run:
             self._reject(r, now)  # the prompt's KV doesn't fit this instance at all
             return inst
         if inst.kind in ("colocated", "prefill"):
-            self._serve_cached(inst, r)
+            delay = self._serve_cached(inst, r)
+            if delay > 0:  # it joins the queue once its KV is back from the lower tier
+                self.push(now + delay, 4, (inst, r))
+                return inst
         inst.queue.append(r)
         if start:
             self.start(inst, now)
         return inst
 
     @staticmethod
-    def _serve_cached(inst: Instance, r: Req) -> None:
+    def _serve_cached(inst: Instance, r: Req) -> float:
         """Start ``r``'s prefill after the prefix the instance's cache holds (at least one
-        token is always computed)."""
-        got = 0
+        token is always computed); returns the seconds its KV takes to come back from the
+        lower tier."""
+        got, delay = 0, 0.0
         if r.blocks is not None and inst.cache is not None:
-            got = inst.cache.lookup(r.blocks) * inst.cache.block_tokens
+            k, slow = inst.cache.lookup(r.blocks)
+            got = k * inst.cache.block_tokens
+            delay = slow * inst.restore_per_block_s
         elif inst.prefix is not None:
             got = inst.prefix(r.prompt)
+            if inst.restore is not None:
+                delay = inst.restore(r.prompt)
         r.cached = r.prefilled = max(0, min(r.prompt - 1, got))
+        return delay
 
     def step_end(self, inst: Instance, pieces: list[tuple[Req, int]], decoding: list[Req],
                  now: float) -> None:  # fmt: skip
@@ -639,6 +672,10 @@ class _Run:
             elif typ == 3:
                 if payload == self.net_version:
                     self.transfers_end(now)
+            elif typ == 4:  # a request's cached KV is back from the lower tier
+                inst, r = payload
+                inst.queue.append(r)
+                self.start(inst, now)
             else:
                 inst, pieces, decoding = payload
                 self.step_end(inst, pieces, decoding, now)

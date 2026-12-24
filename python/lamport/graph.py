@@ -201,6 +201,7 @@ class PoolSpec:
     formats: Mapping[str, str] | None = None  # overrides of the command's formats
     limited: bool = True  # ``count`` is what can be had (a record's ``available``)
     engines: tuple[str, ...] = ()  # engines its machines run (launch settings in records)
+    prefix_cache_tier: str | None = None  # a lower tier extending the prefix cache (#337)
 
 
 @dataclass(frozen=True)
@@ -248,7 +249,8 @@ ENGINES = ("vllm", "sglang")  # engines Lamport writes launch settings for
 def _pool_spec(i: int, raw: Any, base: Path) -> PoolSpec:
     where = f"pools[{i}]"
     raw = _fields(raw, where, ("id", "machine", "count"),
-                  ("serves", "prices", "calibration", "formats", "engines"))  # fmt: skip
+                  ("serves", "prices", "calibration", "formats", "engines",
+                   "prefix_cache_tier"))  # fmt: skip
     pid, count = raw["id"], raw["count"]
     if not isinstance(pid, str) or not pid:
         raise ValueError(f"{where}.id must be a name")
@@ -278,9 +280,12 @@ def _pool_spec(i: int, raw: Any, base: Path) -> PoolSpec:
     if not (isinstance(engines, list) and set(engines) <= set(ENGINES)
             and len(set(engines)) == len(engines)):  # fmt: skip
         raise ValueError(f"{where}.engines must list some of {', '.join(ENGINES)}, each once")
+    tier = raw.get("prefix_cache_tier")
+    if tier is not None and (not isinstance(tier, str) or not tier):
+        raise ValueError(f"{where}.prefix_cache_tier must name a tier of the pool's machine")
     return PoolSpec(pid, path, count, tuple(k for k in KINDS if k in serves), prices, cal,
                     note, {_FORMATS[k]: str(v) for k, v in formats.items()},
-                    engines=tuple(engines))  # fmt: skip
+                    engines=tuple(engines), prefix_cache_tier=tier)  # fmt: skip
 
 
 def _link_spec(i: int, raw: Any, ids: list[str]) -> LinkSpec:
@@ -374,9 +379,13 @@ class GraphSizer:
         self.workers = workers or os.cpu_count() or 1
         self.pools, self.links = load(path)
         base = formats or {"weight_format": "bf16", "kv_format": "bf16"}
+        if "prefix_cache_tier" in kwargs:
+            raise ValueError("a deployment graph names its cache tiers per pool "
+                             "(prefix_cache_tier in the graph file)")  # fmt: skip
         self.sizers = {
             p.id: disagg.Sizer(model, p.machine, workload, calibration=p.calibration,
-                               formats={**base, **(p.formats or {})}, **kwargs)
+                               formats={**base, **(p.formats or {})},
+                               prefix_cache_tier=p.prefix_cache_tier, **kwargs)
             for p in self.pools
         }  # fmt: skip
         self._options: list[Option] | None = None
@@ -781,9 +790,11 @@ class GraphSizer:
                 pl = o.detail.pools["colocated"]
                 assert pl.batch is not None
                 plan = json.dumps(_plan(s.decode_plan(pl.devices, pl.batch)))
-                fn = s.prefix_fn(("colocated", pl.devices, pl.batch), o.rate)
+                key = ("colocated", pl.devices, pl.batch)
+                fn, rs = s.prefix_fn(key, o.rate), s.restore_fn(key, o.rate)
                 out += [simulate.Instance("colocated", plan, pl.batch, s.budget, step_time=step,
-                                          devices=o.devices, speed=o.rate * (pm + om), prefix=fn)
+                                          devices=o.devices, speed=o.rate * (pm + om), prefix=fn,
+                                          restore=rs)
                         for _ in range(ch["instances"])]  # fmt: skip
             elif o.kind == "disaggregated":
                 out += self._in_machine(o, ch["machines"], step)
@@ -794,7 +805,8 @@ class GraphSizer:
                                           1, s.chunk, step_time=step, devices=o.devices,
                                           link=self._sim_link(o, t, fabrics.get((o.pool, t.pool))),
                                           targets=decode[o.to], speed=o.rate * pm,
-                                          prefix=s.prefix_fn(("prefill", o.devices, 0), o.rate))
+                                          prefix=s.prefix_fn(("prefill", o.devices, 0), o.rate),
+                                          restore=s.restore_fn(("prefill", o.devices, 0), o.rate))
                         for _ in range(ch["instances"])]  # fmt: skip
         return out
 
@@ -817,7 +829,8 @@ class GraphSizer:
                                       transfer_s=functools.partial(s.transfer_s, p=pre.devices,
                                                                    d=dec.devices),
                                       speed=pre.rate * s.len.prompt_mean,
-                                      prefix=s.prefix_fn(("prefill", pre.devices, 0), per))
+                                      prefix=s.prefix_fn(("prefill", pre.devices, 0), per),
+                                      restore=s.restore_fn(("prefill", pre.devices, 0), per))
                     for _ in range(lay.instances["prefill"])]  # fmt: skip
             out += ds
         return out

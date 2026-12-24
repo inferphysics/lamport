@@ -1519,7 +1519,8 @@ def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
             tpot_target_s=args.tpot_target_ms / 1e3 if args.tpot_target_ms else None,
             formats=formats, chunk=args.chunk, budget=args.budget,
             max_model_len=args.max_model_len, speculative=args.speculative,
-            prefix_cache=not args.no_prefix_cache,
+            prefix_cache=not args.no_prefix_cache, prefix_cache_tier=args.prefix_cache_tier,
+            decode_prefix_cache_tier=args.decode_prefix_cache_tier,
         )  # fmt: skip
         result = tail.HeteroTailPlanner(hs, **_tail_options(args)).run() if args.tail else hs.run()
     except (ValueError, bench.BenchError, OSError) as e:
@@ -1641,7 +1642,8 @@ _GRAPH_REFUSED = ("machine", "decode_machine", "mix",
                   "calibration", "decode_calibration", "prices", "decode_prices", "available",
                   "decode_available", "link_bytes_per_s", "link_capacity_bytes_per_s",
                   "link_overhead_us", "kv_relayout", "kv_layerwise", "decode_engine",
-                  "decode_weights", "decode_kv", "decode_experts")  # fmt: skip
+                  "decode_weights", "decode_kv", "decode_experts", "prefix_cache_tier",
+                  "decode_prefix_cache_tier")  # fmt: skip
 
 
 def _graph_refusal(args: argparse.Namespace) -> str | None:
@@ -1738,7 +1740,7 @@ def _pd(args: argparse.Namespace) -> int:
     for flag in ("decode_calibration", "link_bytes_per_s", "link_capacity_bytes_per_s",
                  "target_rps", "decode_prices", "decode_weights", "decode_kv", "decode_experts",
                  "link_overhead_us", "kv_relayout", "kv_layerwise", "decode_engine",
-                 "available", "decode_available"):  # fmt: skip
+                 "available", "decode_available", "decode_prefix_cache_tier"):  # fmt: skip
         if getattr(args, flag):
             print(f"lamport pd: --{flag.replace('_', '-')} needs --decode-machine",
                   file=sys.stderr)  # fmt: skip
@@ -1752,6 +1754,7 @@ def _pd(args: argparse.Namespace) -> int:
             max_model_len=args.max_model_len, engines=args.engine or (),
             simulate_requests=args.simulate, calibration=args.calibration,
             speculative=args.speculative, prefix_cache=not args.no_prefix_cache,
+            prefix_cache_tier=args.prefix_cache_tier,
         )  # fmt: skip
         if args.tail and args.deployment:
             raise ValueError("--deployment records the mean-target layout; drop --tail")
@@ -1869,6 +1872,17 @@ def _add_request_args(p: argparse.ArgumentParser) -> None:
         "--no-prefix-cache",
         action="store_true",
         help="ignore the workload's prefix_cache (engines run with prefix caching off)",
+    )
+    p.add_argument(
+        "--prefix-cache-tier",
+        metavar="TIER",
+        help="extend the prefix cache into this lower tier of --machine (e.g. host), as KV "
+        "offloading does; hits from it wait for their KV to be read back",
+    )
+    p.add_argument(
+        "--decode-prefix-cache-tier",
+        metavar="TIER",
+        help="the same for --decode-machine (e.g. ddr on SN40L)",
     )
 
 

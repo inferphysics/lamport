@@ -1,6 +1,6 @@
 # 0019: Prefix reuse is a planning input
 
-- **Status:** proposed, 2026-12-24. Issue #93.
+- **Status:** accepted, 2026-12-24 (#347). Issue #93.
 - **Context:**
   - Engines keep recent prompts' KV in free KV memory and serve a new prompt's longest cached prefix from it. vLLM and SGLang do this by default, so on agent and multi-turn traffic much of each prompt is never prefilled. Lamport priced every prompt in full, which overstated prefill cost on that traffic.
   - [Decision 0009](0009-narrow-to-planner.md) dropped prefix reuse along with the other *runtime* inputs (arrivals, sessions, priorities), because Lamport stopped running traffic. Reuse still changes what a plan needs, so it comes back as a *planning* input. That doesn't reopen 0009: Lamport still doesn't route or cache anything.

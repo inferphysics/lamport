@@ -85,6 +85,19 @@ pub enum Attention {
         /// Causal convolution kernel width (`linear_conv_kernel_dim`).
         conv_kernel: u32,
     },
+    /// Kimi Delta Attention (Kimi Linear): channel-wise gated delta-rule linear attention. No KV
+    /// cache; each request keeps a `heads × head_dim × head_dim` recurrent state and a
+    /// short-convolution state over q, k and v. Per-head `A_log` and per-channel `dt_bias` are
+    /// FP32; q, k, v, the decay gate (low-rank `f_a`/`f_b`) and output gate (`g_a`/`g_b`) are
+    /// projected separately.
+    KimiDeltaNet {
+        /// Linear-attention heads (`linear_attn_config.num_heads`).
+        heads: u32,
+        /// Key/value head dimension (`linear_attn_config.head_dim`).
+        head_dim: u32,
+        /// Causal short-convolution width (`linear_attn_config.short_conv_kernel_size`).
+        conv_kernel: u32,
+    },
     /// Mamba-2 selective state-space mixer (Nemotron-H): no KV cache; each request keeps a
     /// fixed-size SSM state (`heads × head_dim × state`) and a short-convolution state over
     /// `x`, `B` and `C`, read and written every step whatever the context.
@@ -443,6 +456,15 @@ impl Attention {
                 );
                 add(out, TensorClass::AttnOut, vh * vd * hidden);
             }
+            Attention::KimiDeltaNet {
+                heads,
+                head_dim,
+                conv_kernel,
+            } => {
+                let (nh, d) = (u64::from(heads), u64::from(head_dim));
+                let (proj, k) = (nh * d, u64::from(conv_kernel));
+                kda_params(hidden, proj, d, nh, k, out);
+            }
             Attention::Mamba2 { .. } => self.mamba2_params(hidden, out),
             Attention::None => {}
         }
@@ -494,6 +516,9 @@ impl Attention {
                 2 * u64::from(key_heads) * u64::from(key_head_dim)
                     + u64::from(value_heads) * u64::from(value_head_dim)
             }
+            Attention::KimiDeltaNet {
+                heads, head_dim, ..
+            } => 3 * u64::from(heads) * u64::from(head_dim),
             Attention::Mamba2 {
                 heads,
                 head_dim,
@@ -520,6 +545,14 @@ impl Attention {
                 u64::from(value_heads) * u64::from(key_head_dim) * u64::from(value_head_dim),
                 self.conv_channels() * u64::from(conv_kernel.saturating_sub(1)),
             ),
+            Attention::KimiDeltaNet {
+                heads,
+                head_dim,
+                conv_kernel,
+            } => (
+                u64::from(heads) * u64::from(head_dim) * u64::from(head_dim),
+                self.conv_channels() * u64::from(conv_kernel.saturating_sub(1)),
+            ),
             Attention::Mamba2 {
                 heads,
                 head_dim,
@@ -540,7 +573,10 @@ impl Attention {
     /// (the chunked parallel form's intra-chunk terms are not modelled). 0 for attention.
     pub fn state_flops_per_token(&self) -> u64 {
         match *self {
-            Attention::GatedDeltaNet { conv_kernel, .. } => {
+            // KDA keeps a channel-wise decay but performs the same single decay multiply, delta
+            // rule read-out/rank-1 update and output read-out per state element as Gated DeltaNet.
+            Attention::GatedDeltaNet { conv_kernel, .. }
+            | Attention::KimiDeltaNet { conv_kernel, .. } => {
                 7 * self.state_elements().0 + 2 * self.conv_channels() * u64::from(conv_kernel)
             }
             // Mamba-2 recurrent step: per state element, decay (1), the `dt·B·x` update (2) and
@@ -569,7 +605,10 @@ impl Attention {
                     + u64::from(qk_rope_head_dim)
                     + indexer.map_or(0, |ix| u64::from(ix.head_dim))
             }
-            Attention::GatedDeltaNet { .. } | Attention::Mamba2 { .. } | Attention::None => 0,
+            Attention::GatedDeltaNet { .. }
+            | Attention::KimiDeltaNet { .. }
+            | Attention::Mamba2 { .. }
+            | Attention::None => 0,
         }
     }
 
@@ -603,7 +642,10 @@ impl Attention {
                     }
                 }
             }
-            Attention::GatedDeltaNet { .. } | Attention::Mamba2 { .. } | Attention::None => 0,
+            Attention::GatedDeltaNet { .. }
+            | Attention::KimiDeltaNet { .. }
+            | Attention::Mamba2 { .. }
+            | Attention::None => 0,
         }
     }
 }
@@ -616,6 +658,19 @@ pub enum AttnMode {
     Decode,
     /// Prompt processing.
     Prefill,
+}
+
+/// KDA weights: q, k, v and the beta projection; the decay gate's low-rank `f_a`/`f_b` and the
+/// output gate's `g_a`/`g_b`; the three short convolutions, `A_log`, `dt_bias` and the gated output
+/// norm over one head.
+fn kda_params(hidden: u64, proj: u64, d: u64, nh: u64, k: u64, out: &mut ParamCounts) {
+    add(
+        out,
+        TensorClass::AttnQkv,
+        hidden * (3 * proj + 2 * d + nh) + 2 * d * proj,
+    );
+    add(out, TensorClass::Norm, 3 * proj * k + nh + proj + d);
+    add(out, TensorClass::AttnOut, proj * hidden);
 }
 
 impl Ffn {

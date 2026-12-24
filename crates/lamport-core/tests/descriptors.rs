@@ -29,6 +29,9 @@ fn units(ds: &[Descriptor]) -> Vec<(&'static str, u32, bool, bool)> {
                 out.push(("query heads", d.heads.q, false, false));
                 out.push(("KV heads", d.heads.kv, true, false));
             }
+            Primitive::Column if d.heads.kv > 0 => {
+                out.push(("output groups", d.heads.kv, false, false));
+            }
             Primitive::Column if d.heads.q > 0 => {
                 out.push(("query heads", d.heads.q, false, false));
             }
@@ -38,7 +41,7 @@ fn units(ds: &[Descriptor]) -> Vec<(&'static str, u32, bool, bool)> {
             Primitive::Column if d.module.contains(".mlp.") => {
                 out.push(("MLP intermediate", width, false, false));
             }
-            Primitive::Gdn => {
+            Primitive::Gdn | Primitive::Kda => {
                 out.push(("linear-attention key heads", d.heads.q, false, false));
                 out.push(("linear-attention value heads", d.heads.kv, false, false));
             }

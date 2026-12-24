@@ -26,6 +26,7 @@ def solve_graph(
     graph_json: str,
     target_requests_per_s: float | None = ...,
     exact_pools: int | None = ...,
+    exact_targets: int | None = ...,
 ) -> str | None: ...
 
 class CostModel:

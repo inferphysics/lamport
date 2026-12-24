@@ -52,16 +52,6 @@ ENGINES = {"vllm": "vllm", "sglang": "sglang", "trt": "trtllm"}
 # Verified via /api/v1/reproduce?id=<row id> (see README.md). The API's precision field
 # describes the checkpoint, not the KV cache. Do not extrapolate to new images or FP4 variants.
 RUN = "https://github.com/SemiAnalysisAI/InferenceX/actions/runs/"
-# The Llama launchers set FP8 KV on B200 and MI355X. Only B200 has
-# verified GPT-OSS overrides. Match both the run attempt and the image
-# field (absent in the 2025 records). See README.md for the launchers.
-VLLM_FP8_KV = {
-    RUN + "18924448230/attempts/2": ("llama70b", "", {"fp8", "fp4"}),
-    RUN + "18924487526/attempts/3": ("llama70b", "", {"fp8", "fp4"}),
-    RUN + "18924543242/attempts/2": ("llama70b", "", {"fp8", "fp4"}),
-    RUN + "22411520603/attempts/2": ("gptoss120b", "vllm/vllm-openai:v0.15.1", {"fp4"}),
-    RUN + "26696226421/attempts/1": ("gptoss120b", "vllm/vllm-openai:v0.22.0", {"fp4"}),
-}
 # Producing run/attempt -> (record model, weight format, KV format).
 MI325X_SGLANG = {
     RUN + "22469096331/attempts/1": ("dsr1", "fp8", "fp8"),
@@ -84,6 +74,11 @@ MI355X_SGLANG = {
     RUN + "39166423424/attempts/1": ("dsr1", "fp8", "fp8"),
 }
 VERIFIED_SGLANG = {"mi325x8-xgmi": MI325X_SGLANG, "mi355x8-xgmi": MI355X_SGLANG}
+# Both B200 vLLM gpt-oss-120b launches pass --kv-cache-dtype fp8; reproduce ids 95631 and 417466.
+B200_VLLM_GPT_OSS_FP8_KV = {
+    RUN + "22411520603/attempts/2",  # id 95631, vllm-openai:v0.15.1
+    RUN + "26696226421/attempts/1",  # id 417466, vllm-openai:v0.22.0
+}
 
 
 def fetch(name: str) -> list[dict[str, Any]]:
@@ -105,16 +100,6 @@ def formats(model: str, precision: str, machine: str) -> dict[str, Any]:
     # AMD's Llama FP8 checkpoint is the -FP8-KV one: FP8 KV cache too.
     kv = "fp8" if amd and model == "llama-3.1-70b" else "bf16"
     return {"weight_format": "fp8", "kv_format": kv}
-
-
-def verified_fp8_kv(machine: str, model: str, run_url: str, image: str) -> set[str]:
-    """Checkpoint precisions with a verified FP8 KV cache for this vLLM launch."""
-    known = VLLM_FP8_KV.get(run_url)
-    if not known or image != known[1] or (known[0], model) not in MODELS.values():
-        return set()
-    if machine == "b200x8-nvlink" or (machine == "mi355x8-xgmi" and known[0] == "llama70b"):
-        return known[2]
-    return set()
 
 
 def select(name: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -165,10 +150,13 @@ def select(name: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             notes += f"; https://inferencex.semianalysis.com/api/v1/reproduce?id={r['id']}"
         else:
             fmt = formats(model, r["precision"], machine)
-            if engine == "vllm":
-                verified = verified_fp8_kv(machine, model, r["run_url"], r["image"] or "")
-                if r["precision"] in verified:
-                    fmt["kv_format"] = "fp8"
+            if (
+                model == "gpt-oss-120b"
+                and machine == "b200x8-nvlink"
+                and engine == "vllm"
+                and r["run_url"] in B200_VLLM_GPT_OSS_FP8_KV
+            ):
+                fmt["kv_format"] = "fp8"
         common = {
             "source": {"url": r["run_url"], "kind": "open-benchmark", "date": r["date"],
                        "evidence": "raw-file"},

@@ -1,0 +1,13 @@
+# Three machine types for one model: which pools run prefill, which decode, and which serve
+# whole requests on their own (`lamport pd --deployment-graph`).
+# Link figures are illustrative: replace them with your fabric's (decision 0015: links come
+# from the user, never from the machine files). Add `prices:` to every pool for --target-rps.
+schema: deployment-graph-v1
+pools:
+  - {id: h100, machine: ../machines/h100x8-nvlink.yaml, count: 2}
+  - {id: a100, machine: ../machines/a100x8-nvlink.yaml, count: 2}
+  - {id: sn40l, machine: ../machines/sn40l-8.yaml, count: 2}
+links:
+  - {between: [h100, sn40l], bytes_per_s: 400GB/s, device_bytes_per_s: 50GB/s, latency_us: 10}
+  - {between: [h100, a100], bytes_per_s: 400GB/s, device_bytes_per_s: 50GB/s, latency_us: 10}
+  - {between: [a100, sn40l], bytes_per_s: 400GB/s, device_bytes_per_s: 50GB/s, latency_us: 10}

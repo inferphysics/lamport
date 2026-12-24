@@ -24,6 +24,7 @@ import numpy as np
 
 from lamport.reference.model import (
     GEMMA,
+    KIMI_LINEAR,
     MODEL_TYPE_ALIASES,
     NEMOTRON_H,
     QWEN3_HYBRID,
@@ -31,6 +32,7 @@ from lamport.reference.model import (
     _is_moe,
     gdn_state,
     is_linear,
+    kda_state,
     layer_config,
     mamba2_state,
     mtp_layers,
@@ -211,11 +213,18 @@ def tp_units(
             out.append(("MLP intermediate", c["intermediate_size"], False, False))
         return out
     if linear:
-        out += [
-            ("linear-attention key heads", a["linear_num_key_heads"], False, False),
-            ("linear-attention value heads", a["linear_num_value_heads"], False, False),
-        ]
-    elif mt.startswith("deepseek") or mt == "glm4_moe_lite":
+        if mt == KIMI_LINEAR:
+            nh = a["linear_attn_config"]["num_heads"]
+            out += [
+                ("linear-attention key heads", nh, False, False),
+                ("linear-attention value heads", nh, False, False),
+            ]
+        else:
+            out += [
+                ("linear-attention key heads", a["linear_num_key_heads"], False, False),
+                ("linear-attention value heads", a["linear_num_value_heads"], False, False),
+            ]
+    elif mt.startswith("deepseek") or mt in ("glm4_moe_lite", KIMI_LINEAR):
         out.append(("query heads", a["num_attention_heads"], False, False))
     else:
         nh = a["num_attention_heads"]
@@ -258,6 +267,20 @@ def _attention(
 ) -> tuple[list[Tensor], int, int, int, int]:
     h = c["hidden_size"]
     nh = c["num_attention_heads"]
+    if linear and mt == KIMI_LINEAR:  # KDA: q/k/v/b/f/g by heads; low-rank a_proj replicated
+        cfg = c["linear_attn_config"]
+        heads, d, k = cfg["num_heads"], cfg["head_dim"], cfg["short_conv_kernel_size"]
+        proj = heads * d
+        kda = [
+            Tensor("attn_qkv", h * 3 * proj, "heads"),
+            Tensor("attn_qkv", 2 * h * d, "replicate"),
+            Tensor("attn_qkv", 2 * d * proj, "heads"),
+            Tensor("attn_qkv", h * heads, "heads"),
+            Tensor("norm", 3 * proj * k + heads + proj, "heads"),
+            Tensor("norm", d, "replicate"),
+            Tensor("attn_out", proj * h, "heads"),
+        ]
+        return kda, 0, heads, 0, 0
     if linear:  # Gated DeltaNet: per-head tensors split across TP; the state shards by v-heads
         kh, vh = c["linear_num_key_heads"], c["linear_num_value_heads"]
         kd, vd = c["linear_key_head_dim"], c["linear_value_head_dim"]
@@ -269,7 +292,7 @@ def _attention(
             Tensor("attn_out", vh * vd * h, "heads"),
         ]
         return gdn, 0, vh, 0, 0
-    if mt.startswith("deepseek") or mt == "glm4_moe_lite":
+    if mt.startswith("deepseek") or mt in ("glm4_moe_lite", KIMI_LINEAR):
         nope, rope, v = c["qk_nope_head_dim"], c["qk_rope_head_dim"], c["v_head_dim"]
         kvl = c["kv_lora_rank"]
         t: list[Tensor] = []
@@ -341,14 +364,19 @@ def _mamba2(c: dict[str, Any]) -> tuple[list[Tensor], int, int]:
     return t, nh, 5 * ssm + 2 * conv_ch * k
 
 
-def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[list[Tensor], Moe | None]:
+def _ffn(  # noqa: PLR0912
+    c: dict[str, Any], mt: str, moe: bool
+) -> tuple[list[Tensor], Moe | None]:
     h = c["hidden_size"]
     if not moe:
         i = c["intermediate_size_mlp"] if mt == "llama4" else c["intermediate_size"]
         mats = 2 if mt == NEMOTRON_H else 3  # Nemotron-H relu²: up and down only
         p = mats * h * i + (((mats - 1) * i + h) if c.get("mlp_bias") else 0)
         return [Tensor("mlp", p, "intermediate")], None
-    if mt in ("mixtral", "gpt_oss"):
+    if mt == KIMI_LINEAR:
+        e, ie = c["num_experts"], c["moe_intermediate_size"]
+        shared = (c.get("num_shared_experts") or 0) * ie
+    elif mt in ("mixtral", "gpt_oss"):
         e, ie, shared = c["num_local_experts"], c["intermediate_size"], 0
     elif mt == "llama4":
         e, ie = c["num_local_experts"], c["intermediate_size"]
@@ -370,7 +398,8 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[list[Tensor], Moe | Non
     t = [Tensor("expert", per, "expert", count=e), Tensor("router", h * e, "replicate")]
     # Nemotron-H's router bias is a buffer, not a parameter: left out, as in the Rust adapter.
     if mt != NEMOTRON_H and (
-        c.get("topk_method") == "noaux_tc" or mt in ("gpt_oss", "glm4_moe", "glm4_moe_lite")
+        c.get("topk_method") == "noaux_tc"
+        or mt in ("gpt_oss", "glm4_moe", "glm4_moe_lite", KIMI_LINEAR)
     ):
         # Per-expert score bias: a vector, not a matmul (counted with norms for compute).
         t.append(Tensor("norm", e, "replicate"))
@@ -380,7 +409,10 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[list[Tensor], Moe | Non
         t.append(Tensor("norm", 4 * h + e, "replicate"))
     if shared:
         t.append(Tensor("shared_expert", mats * h * shared, "intermediate"))
-    k = c["top_k_experts"] if mt == "gemma4_text" else c["num_experts_per_tok"]
+    if mt == KIMI_LINEAR:
+        k = c["num_experts_per_token"]
+    else:
+        k = c["top_k_experts"] if mt == "gemma4_text" else c["num_experts_per_tok"]
     return t, Moe(e, k, per, mats * h * shared, ie)
 
 
@@ -484,12 +516,19 @@ def _layer(
     if ix is None:
         if not linear:
             return Layer(i, tuple(at + ft + extra), kv, kvh, dec, pre, m, mtp, window, chunk=chunk)
-        ssm, conv = gdn_state(c)
-        channels = 2 * c["linear_num_key_heads"] * c["linear_key_head_dim"] + (
-            c["linear_num_value_heads"] * c["linear_value_head_dim"]
-        )
+        if mt == KIMI_LINEAR:
+            ssm, conv = kda_state(c)
+            cfg = c["linear_attn_config"]
+            channels = 3 * cfg["num_heads"] * cfg["head_dim"]
+            kernel = cfg["short_conv_kernel_size"]
+        else:
+            ssm, conv = gdn_state(c)
+            channels = 2 * c["linear_num_key_heads"] * c["linear_key_head_dim"] + (
+                c["linear_num_value_heads"] * c["linear_value_head_dim"]
+            )
+            kernel = c["linear_conv_kernel_dim"]
         # Per state element: decay, delta-rule read-out and rank-1 update, output read-out.
-        flops = 7 * ssm + 2 * channels * c["linear_conv_kernel_dim"]
+        flops = 7 * ssm + 2 * channels * kernel
         return Layer(i, tuple(at + ft + extra), kv, kvh, dec, pre, m, mtp, window, chunk=chunk,
                      ssm_state=ssm, conv_state=conv, state_flops=flops)  # fmt: skip
     ih, idim, topk = ix
@@ -515,7 +554,7 @@ def lora_targets(
             return ((h, nh * d, "col"), (h, nkv * d, "kv"), (h, nkv * d, "kv"), (nh * d, h, "row"))
         i = c["intermediate_size"]
         return ((h, i, "col"), (i, h, "row")) if mlp else ()
-    if mt.startswith("deepseek") or mt == "glm4_moe_lite":
+    if mt.startswith("deepseek") or mt in ("glm4_moe_lite", KIMI_LINEAR):
         nope, rope, v = c["qk_nope_head_dim"], c["qk_rope_head_dim"], c["v_head_dim"]
         kvl = c["kv_lora_rank"]
         if c.get("q_lora_rank"):

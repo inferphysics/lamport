@@ -44,10 +44,28 @@ Requests with no prompt are dropped. Prompts are capped at `--max-model-len`. La
 With `--decode-machine`, `lamport pd --tail` certifies paired layouts: prefill instances on `--machine`, decode instances on the other machine, the KV crossing the link.
 - **Screen.** Every paired layout (prefill pool size by decode pool size) is ranked by its analytic rate. The best `--candidates` go on.
 - **Simulation.** Each instance runs on its own machine's cost model. Each request waits for its KV hand-off on the link, including any connector overhead, re-blocking and layer-wise overlap ([cost model](cost-model.md)).
+- **Queued link** (#310). The link is a shared resource, not a fixed delay. Each hand-off crosses the prefill instance's lanes and the decode instance's lanes (its devices times the link's bandwidth per device), and transfers in flight together share them max-min fairly. A hand-off alone takes exactly the delay it took before, so the link only matters when it is busy. The decode instance is chosen when the prompt finishes, as engines' routers do. Layer-wise hand-offs keep their overlap as a credit on the transfer's time, but all their bytes cross after the prompt finishes, which overstates contention slightly, never understates it.
 - **Each machine alone.** Each machine is tail-planned on its own, as above, and its best certified rate (colocated or disaggregated) is kept.
 - **Verdict.** Pair the machines when the best certified paired rate beats the sum of the two machines' certified rates by more than the tie band (10%); otherwise run each separately. This compares the same devices, so it needs no prices.
 
 `--tail` doesn't yet combine with `--simulate`, `--deployment` or `--target-rps`, and says so.
+
+## Deployment graphs
+
+`lamport pd --deployment-graph FILE --tail` certifies the outer solve's highest-rate deployment (#310). Every instance it runs is simulated on its own pool's cost model. Each prefill instance hands its KV to its configuration's decode instances over its pool pair's queued link, and the graph link's `bytes_per_s` is shared by every hand-off crossing it. Requests go to the instance that would drain its outstanding work soonest at its rated speed. The solve ranks by mean targets, so a deployment it ranks lower can certify higher (#322). Beside its answer, `--tail` certifies up to `--candidates` re-solves, each leaving out something that can make a tail worse than its mean, in this order:
+- the busiest link the answer hands KV over;
+- every link (each pool alone);
+- the prefill configurations the answer hands off from (other sizes, or larger decode instances whose hand-offs spread over more lanes);
+- each pool the answer uses (a pool whose own latency misses the tail);
+- colocated instances (prefill chunks interfering with decode).
+
+Re-solves that find nothing, or a deployment already listed, are skipped. Each candidate is reported with its certified rate, and the pick is the highest, the solve's answer on ties.
+
+Measured (`llama-3.1-8b`, `azure-code-2023`, P99 TTFT 300 ms, TPOT 20 ms, 4 replications of 80 requests): since the solve counts the link's queue (#319), its answer has certified highest on every case we ran.
+- #318's 10 GB/s case (H100 prefill, SN40L decode, one machine each): the answer, handing off to one 8-device decode instance, certifies at 156.4 req/s; before #317 and #319 the solve's answer certified at no rate.
+- H100 and SN40L each also serving whole requests (50 GB/s): the answer certifies at 91.5 req/s; H100 alone at 30.7; SN40L alone at no rate (its 1-device prefill misses the P99 TTFT).
+
+The candidates are a guard for deployments the mean-target solve still ranks wrongly, and they show which re-solves fail. With 2 replications the Student t bound has one degree of freedom and is wide enough to reject deployments that pass with 4; use at least 4 near a target. `--tail` with `--target-rps` or `--deployment` is refused.
 
 ## What the confidence covers
 

@@ -65,7 +65,10 @@ def test_records_match_the_schema_and_their_layouts(
     for rec in (*single.values(), paired):
         jsonschema.validate(rec, SCHEMA)
         cap = {r["name"]: r["instances"] * r["requests_per_s_per_instance"] for r in rec["roles"]}
-        assert rec["prediction"]["requests_per_s"] == pytest.approx(min(cap.values()))
+        # The roles' capacities bound the rate; below them the KV link binds (#317).
+        rate, least = rec["prediction"]["requests_per_s"], min(cap.values())
+        assert rate <= least * (1 + 1e-9)
+        assert rec["prediction"].get("binding_link") == "kv" or rate == pytest.approx(least)
         assert rec["prediction"]["binding_role"] == min(cap, key=lambda k: cap[k])
         for r in rec["roles"]:
             s = r["plan"]["split"]

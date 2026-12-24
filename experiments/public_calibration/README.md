@@ -177,7 +177,7 @@ request lengths and serving overhead. The existing shipped calibration stays fix
 so only the **additional** fit is held out. Each fold discards its temporary fits.
 This command never writes the high-load replay or calls its scorer.
 
-On the 2026-12-17 snapshot (file SHA-256 `5558c8a165f71cc6652a86bd6cbdbe5a359244f417bca10690eb597ce473bb8c`),
+On the 2026-12-17 snapshot (file SHA-256 `e296636cd2171584c300657095823d318ff25d063f8d5219a6d891199730d8e1`),
 four of twelve sweeps had a usable fit from another sweep. Values are the median of
 absolute relative errors over the **profiled rows** of each held-out run.
 
@@ -363,6 +363,39 @@ and length convention documented for [MI355X](#mi355x-sglang). The nominal lengt
 do not recover individual request draws. These two models offer limited evidence
 about transfer to other architectures, especially for TTFT.
 
+## gpt-oss KV
+
+Regenerate the 2026-12-17 file even if you have the earlier 3,552-point download.
+The file SHA-256 is now
+`e296636cd2171584c300657095823d318ff25d063f8d5219a6d891199730d8e1`. Point counts and
+keys are unchanged; the 168 B200 vLLM gpt-oss-120b rows now record
+`kv_format: fp8` instead of `bf16`.
+
+The two B200 vLLM gpt-oss-120b runs in the snapshot pass `--kv-cache-dtype fp8` in
+their stored reproduce logs (`logs.engine.engine_args.args.kv_cache_dtype`), so the
+fetcher keys the FP8 KV format on those run URLs:
+
+| 2026 | Engine image | Nominal ISL/OSL | Example launch | Run source |
+|---|---|---|---|---|
+| 02-25 | `vllm/vllm-openai:v0.15.1` | 1k/8k | [95631](https://inferencex.semianalysis.com/api/v1/reproduce?id=95631) | [22411520603](https://github.com/SemiAnalysisAI/InferenceX/actions/runs/22411520603/attempts/2) |
+| 05-31 | `vllm/vllm-openai:v0.22.0` | 1k/1k and 8k/1k | [417466](https://inferencex.semianalysis.com/api/v1/reproduce?id=417466) | [26696226421](https://github.com/SemiAnalysisAI/InferenceX/actions/runs/26696226421/attempts/1) |
+
+The 10 other vLLM gpt-oss-120b runs in the snapshot (H100, H200, MI300X, MI325X and
+MI355X) log their non-default arguments and omit `--kv-cache-dtype`, so they keep
+the BF16 default. The 4 TensorRT-LLM runs (B200 and H200) have no logged
+`engine_args`, so they stay out of scope under the per-run logged `engine_args`
+rule; the B200 TensorRT-LLM launchers configure `kv_cache_config: dtype: fp8`, and
+the H200 TensorRT-LLM launchers use `dtype: auto`. This change does not alter
+those runs. The snapshot has no SGLang gpt-oss-120b rows. A new B200 vLLM run
+gets FP8 only if its URL is added to `B200_VLLM_GPT_OSS_FP8_KV` after checking
+its reproduce log.
+
+```sh
+python experiments/public_calibration/fetch_inferencemax.py
+python experiments/public_calibration/evaluate.py
+python experiments/hackathon/score.py transfer
+```
+
 ## B200 and MI355X KV precision for vLLM
 
 The InferenceX precision column describes weights. Check the cache separately.
@@ -382,11 +415,13 @@ both [Docker](https://github.com/SemiAnalysisAI/InferenceX/blob/9596d23d74e9e1e4
 and [Slurm](https://github.com/SemiAnalysisAI/InferenceX/blob/9596d23d74e9e1e4f4bcdb27572c87cafb746a02/benchmarks/70b_fp4_mi355x_slurm.sh#L57).
 FP8 Llama already had FP8 KV there. The GPT-OSS override is B200 only.
 
-For older downloads the default replay and both fitting commands apply the
-same documented KV rules in memory. The snapshot file stays unchanged.
-The conversion checks the hardware, engine, run URL including its attempt,
-model, image and precision. It changes only `kv_format` on 708 points
-(176 B200 and 60 MI355X configurations × three metrics). The IDs, timings, selection, source
-groups and snapshot stay fixed. Unverified launches retain their previous
-defaults. The cache format alone does not establish which attention or
-expert kernel ran.
+The published file includes FP8 KV for the two B200 GPT-OSS runs.
+For the default replay and both vLLM fits, `serving_data.normalize_formats`
+adds the documented Llama settings in memory. This updates only
+`kv_format` for 540 points (120 B200 and 60 MI355X configurations
+times three metrics). On the earlier download with BF16 in the two
+GPT-OSS runs it also restores those 168 points after checking each
+run URL, image, machine and format. The two paths produce identical
+inputs for the serving profiles. IDs, measurements, source groups and
+the downloaded file are unchanged. Other runs keep their original
+settings. Cache precision alone cannot identify the kernel.

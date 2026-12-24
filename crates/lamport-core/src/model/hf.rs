@@ -15,6 +15,7 @@
 //! | Mamba-2 / GQA / relu² MLP or relu² MoE hybrid, one mixer per layer | `nemotron_h` |
 //! | GQA + optional QK norm + dense prefix + MoE + MTP | `glm4_moe` |
 //! | MLA + MoE + MTP | `deepseek_v2`, `deepseek_v3`, `deepseek_v32`, `kimi_k2` (DeepseekV3ForCausalLM), `glm4_moe_lite` |
+//! | KDA linear attention (3:1) + NoPE MLA + MoE + shared expert | `kimi_linear` |
 
 use std::path::Path;
 
@@ -55,7 +56,7 @@ pub enum SpecError {
     },
 }
 
-const SUPPORTED: &str = "llama, mistral, qwen2, qwen3, gemma2, gemma3, gemma3_text, gemma4, gemma4_unified, gemma4_text, gemma4_unified_text, qwen3_moe, mixtral, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_oss, glm4_moe, glm4_moe_lite, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2, nemotron_h";
+const SUPPORTED: &str = "llama, mistral, qwen2, qwen3, gemma2, gemma3, gemma3_text, gemma4, gemma4_unified, gemma4_text, gemma4_unified_text, qwen3_moe, mixtral, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_oss, glm4_moe, glm4_moe_lite, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2, kimi_linear, nemotron_h";
 
 /// The subset of HF config fields the adapters read.
 #[derive(Debug, Default, Deserialize)]
@@ -78,6 +79,7 @@ struct HfConfig {
     num_experts: Option<u32>,
     num_local_experts: Option<u32>,
     num_experts_per_tok: Option<u32>,
+    num_experts_per_token: Option<u32>,
     moe_intermediate_size: Option<u32>,
     shared_expert_intermediate_size: Option<u32>,
     decoder_sparse_step: Option<u32>,
@@ -85,6 +87,7 @@ struct HfConfig {
     // DeepSeek
     n_routed_experts: Option<u32>,
     n_shared_experts: Option<u32>,
+    num_shared_experts: Option<u32>,
     first_k_dense_replace: Option<u32>,
     moe_layer_freq: Option<u32>,
     q_lora_rank: Option<u32>,
@@ -92,6 +95,7 @@ struct HfConfig {
     qk_nope_head_dim: Option<u32>,
     qk_rope_head_dim: Option<u32>,
     v_head_dim: Option<u32>,
+    mla_use_nope: Option<bool>,
     topk_method: Option<String>,
     num_nextn_predict_layers: Option<u32>,
     // DeepSeek Sparse Attention (V3.2)
@@ -147,6 +151,19 @@ struct HfConfig {
     moe_shared_expert_intermediate_size: Option<u32>,
     n_group: Option<u32>,
     topk_group: Option<u32>,
+    // Kimi Linear (KDA + MLA hybrid)
+    linear_attn_config: Option<LinearAttnConfig>,
+}
+
+/// Kimi Linear's layer schedule and KDA widths (`linear_attn_config`).
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct LinearAttnConfig {
+    kda_layers: Option<Vec<u32>>,
+    full_attn_layers: Option<Vec<u32>>,
+    head_dim: Option<u32>,
+    num_heads: Option<u32>,
+    short_conv_kernel_size: Option<u32>,
 }
 
 /// The vision tower fields of a Gemma 3 config (`vision_config`, a SigLIP model).
@@ -916,6 +933,126 @@ fn qwen3_hybrid(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, 
     Ok((groups, false))
 }
 
+/// Kimi Linear (`kimi_linear`): a 3:1 hybrid of Kimi Delta Attention (KDA) linear layers and
+/// NoPE MLA full-attention layers, on a one-dense + MoE backbone with one shared expert and a
+/// per-expert router bias. `linear_attn_config.kda_layers` and `full_attn_layers` partition the
+/// layers (1-indexed), as Hugging Face's `KimiLinearConfig.is_kda_layer` does.
+#[allow(clippy::too_many_lines)]
+fn kimi_linear(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
+    let field = |field: &'static str, message: String| SpecError::Field { field, message };
+    if c.q_lora_rank.is_some() {
+        return Err(field(
+            "q_lora_rank",
+            "not modelled for kimi_linear (the pinned checkpoint has a full query projection)"
+                .into(),
+        ));
+    }
+    if c.attention_bias.unwrap_or(false) {
+        return Err(field(
+            "attention_bias",
+            "attention biases are not modelled for MLA/KDA".into(),
+        ));
+    }
+    let la = c.linear_attn_config.as_ref().ok_or_else(|| {
+        field(
+            "linear_attn_config",
+            "missing (Kimi Linear lists its KDA and full-attention layers here)".into(),
+        )
+    })?;
+    let kda_layers = la
+        .kda_layers
+        .as_ref()
+        .ok_or_else(|| field("linear_attn_config.kda_layers", "missing".into()))?;
+    let full_layers = la
+        .full_attn_layers
+        .as_ref()
+        .ok_or_else(|| field("linear_attn_config.full_attn_layers", "missing".into()))?;
+    // Mark each layer's kind; both lists are 1-indexed and must partition 1..=n_layers.
+    let mut is_kda = vec![None; k.n_layers as usize];
+    for (name, list, kda) in [
+        ("linear_attn_config.kda_layers", kda_layers, true),
+        ("linear_attn_config.full_attn_layers", full_layers, false),
+    ] {
+        for &layer in list {
+            let idx = layer
+                .checked_sub(1)
+                .filter(|&i| i < k.n_layers)
+                .ok_or_else(|| {
+                    field(
+                        name,
+                        format!("layer {layer} out of range for {} layers", k.n_layers),
+                    )
+                })?;
+            if is_kda[idx as usize].replace(kda).is_some() {
+                return Err(field(name, format!("layer {layer} listed twice")));
+            }
+        }
+    }
+    if let Some(i) = is_kda.iter().position(Option::is_none) {
+        return Err(field(
+            "linear_attn_config",
+            format!(
+                "layer {} is neither KDA nor full attention (the two lists must partition \
+                 1..={})",
+                i + 1,
+                k.n_layers
+            ),
+        ));
+    }
+    let kda = Attention::KimiDeltaNet {
+        heads: req(la.num_heads, "linear_attn_config.num_heads")?,
+        head_dim: req(la.head_dim, "linear_attn_config.head_dim")?,
+        conv_kernel: req(
+            la.short_conv_kernel_size,
+            "linear_attn_config.short_conv_kernel_size",
+        )?,
+    };
+    let full = Attention::Mla {
+        heads: k.heads,
+        q_lora_rank: None,
+        kv_lora_rank: req(c.kv_lora_rank, "kv_lora_rank")?,
+        qk_nope_head_dim: req(c.qk_nope_head_dim, "qk_nope_head_dim")?,
+        qk_rope_head_dim: req(c.qk_rope_head_dim, "qk_rope_head_dim")?,
+        v_head_dim: req(c.v_head_dim, "v_head_dim")?,
+        indexer: None,
+    };
+    let experts = req(c.num_experts, "num_experts")?;
+    let top_k = req(
+        c.num_experts_per_token.or(c.num_experts_per_tok),
+        "num_experts_per_token",
+    )?;
+    if top_k > experts {
+        return Err(field(
+            "num_experts_per_token",
+            format!("{top_k} > {experts} experts"),
+        ));
+    }
+    let expert_intermediate = req(c.moe_intermediate_size, "moe_intermediate_size")?;
+    let shared_experts = c.num_shared_experts.or(c.n_shared_experts).unwrap_or(0);
+    let moe = Ffn::Moe {
+        experts,
+        top_k,
+        expert_intermediate,
+        shared_intermediate: shared_experts * expert_intermediate,
+        // `e_score_correction_bias` is an nn.Parameter (BF16) in the checkpoint.
+        router_bias: true,
+        expert_bias: false,
+        shared_gate: false,
+        scaled_router: false,
+        gated: true,
+    };
+    let first_dense = c.first_k_dense_replace.unwrap_or(0);
+    let freq = c.moe_layer_freq.unwrap_or(1).max(1);
+    let dense = dense_ffn(c, false)?;
+    let mut layers = Vec::with_capacity(k.n_layers as usize);
+    for (i, kind) in (0..k.n_layers).zip(is_kda.iter()) {
+        let attention = if kind == &Some(true) { kda } else { full };
+        let is_moe = i >= first_dense && i.is_multiple_of(freq);
+        layers.push((attention, if is_moe { moe } else { dense }));
+    }
+    Ok((group_layers(layers, LayerRole::Decoder, 0), false))
+}
+
 /// GLM-4 MoE (`glm4_moe`: GLM-4.5, GLM-4.5-Air, GLM-4.6, GLM-4.7): GQA with Q/K/V biases
 /// (no `o_proj` bias) when `attention_bias` is set and optional per-head QK RMSNorm
 /// (`use_qk_norm`), `first_k_dense_replace` dense layers followed by MoE layers with shared
@@ -1112,6 +1249,7 @@ impl ModelSpec {
             "llama4" => llama4,
             "qwen3_next" | "qwen3_5_text" | "qwen3_5_moe_text" => qwen3_hybrid,
             "gpt_oss" => gpt_oss,
+            "kimi_linear" => kimi_linear,
             "glm4_moe" => glm4_moe,
             "deepseek_v2" | "deepseek_v3" | "deepseek_v32" | "kimi_k2" | "glm4_moe_lite" => mla_moe,
             "nemotron_h" => nemotron_h,

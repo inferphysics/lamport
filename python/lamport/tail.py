@@ -234,10 +234,11 @@ class TailPlanner:
                 if r.output > 1] + misses  # fmt: skip
         return _p99(ttft), _p99(tpot) if tpot else 0.0
 
-    def _instances(self, lay: disagg.Layout) -> tuple[list[Any], Any]:
+    def _instances(self, lay: disagg.Layout | _Solved) -> tuple[list[Any], Any]:
+        assert isinstance(lay, disagg.Layout)
         return disagg._instances(self.sizer, lay)
 
-    def check(self, lay: disagg.Layout, rate: float) -> Check:
+    def check(self, lay: disagg.Layout | _Solved, rate: float) -> Check:
         """Simulate every replication at ``rate`` and apply the acceptance rule."""
         s = self.sizer
         ttfts, tpots, stable, rejected = [], [], True, 0
@@ -257,7 +258,7 @@ class TailPlanner:
               and (s.tpot is None or (p_ucb is not None and p_ucb <= s.tpot)))  # fmt: skip
         return Check(rate, stable, ttfts, tpots, t_ucb, p_ucb, ok, rejected)
 
-    def certify(self, lay: disagg.Layout) -> tuple[float, Check | None, float]:
+    def certify(self, lay: disagg.Layout | _Solved) -> tuple[float, Check | None, float]:
         """The highest accepted rate, the check there, and the lowest rate tried.
 
         The search starts at 1.5 times the analytic rate (a P99 target is at least as hard as
@@ -405,7 +406,8 @@ class HeteroTailPlanner(TailPlanner):
         super().__init__(hs.prefill, **kw)
         self.hs, self.kw = hs, kw
 
-    def _instances(self, lay: disagg.Layout) -> tuple[list[Any], Any]:
+    def _instances(self, lay: disagg.Layout | _Solved) -> tuple[list[Any], Any]:
+        assert isinstance(lay, disagg.Layout)
         return disagg.paired_instances(self.hs, lay)
 
     def run(self) -> dict[str, Any]:
@@ -472,6 +474,155 @@ def hetero_report(r: dict[str, Any]) -> str:
     lines.append(f"verdict: {r['verdict']}"
                  + ("" if r["ratio"] is None else f" (certified paired / separate = "
                     f"{r['ratio']:.2f}x)"))  # fmt: skip
+    lines.append("  covers sampling noise in the simulated P99s under Lamport's model, not the "
+                 "model's error against hardware")  # fmt: skip
+    return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class _Solved:
+    """A deployment graph's raw solution, as :meth:`TailPlanner.certify` takes a layout."""
+
+    requests_per_s: float
+    sol: dict[str, Any]
+
+
+class GraphTailPlanner(TailPlanner):
+    """P99 acceptance for a deployment graph (decision 0018, step 7; #322).
+
+    Each candidate is certified as a single machine's layouts are: replicated simulations of
+    every instance it runs, each on its own pool's cost model, each prefill instance's KV on
+    its pool pair's queued link (:meth:`graph.GraphSizer.instances`), bisected on the rate.
+
+    The candidates are the outer solve's highest-rate deployment, then up to ``candidates``
+    re-solves that leave out what can make its tail worse than its mean, in this order: the
+    busiest link it hands KV over, every link (each pool alone), the prefill configurations
+    it hands off from (larger instances hand off over more lanes), each pool it uses (one
+    whose own latency misses the tail), and colocated configurations (prefill interfering
+    with decode). Re-solves that find nothing, or a deployment already listed, are skipped.
+    The pick is the highest certified rate, the solve's answer on ties."""
+
+    def __init__(self, gs: Any, *, exact: bool = False, **kw: Any) -> None:
+        super().__init__(next(iter(gs.sizers.values())), **kw)
+        self.gs, self.exact = gs, exact
+
+    def _instances(self, lay: disagg.Layout | _Solved) -> tuple[list[Any], Any]:
+        assert isinstance(lay, _Solved)
+        return self.gs.instances(lay.sol), lambda _: 0.0
+
+    def alternatives(self, sol: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+        """The re-solves to certify beside ``sol``, in order, without repeats (at most
+        ``candidates``)."""
+        gs, opts = self.gs, self.gs.options()
+        load: dict[tuple[str, str], float] = {}
+        for c in sol["chosen"]:
+            o = opts[c["config"]]
+            if (way := gs.hand_off(o)) is not None:
+                sent = c["instances"] * o.rate * (o.kv_bytes_per_request or 0.0)
+                load[way] = load.get(way, 0.0) + sent
+        tries: list[tuple[str, Any]] = []
+        used = [opts[c["config"]] for c in sol["chosen"]]
+        if load:
+            way = max(load, key=lambda w: (load[w], w))
+            tries.append((f"without the {way[0]} -> {way[1]} link",
+                          lambda o, way=way: gs.hand_off(o) == way))  # fmt: skip
+            tries.append(("every pool alone (no links)", lambda o: o.to is not None))
+            sent = {id(o) for o in used if o.to is not None}
+            tries.append(("without the prefill configurations it hands off from",
+                          lambda o, sent=sent: id(o) in sent))  # fmt: skip
+        pools = sorted({o.pool for o in used})
+        if len(pools) > 1:
+            tries += [(f"without the {p} pool", lambda o, p=p: o.pool == p) for p in pools]
+        if any(o.kind == "colocated" for o in used):
+            tries.append(("without colocated instances", lambda o: o.kind == "colocated"))
+        seen = [_key(sol)]
+        out: list[tuple[str, dict[str, Any]]] = []
+        for why, drop in tries:
+            if len(out) >= self.candidates:
+                break
+            alt = gs.raw(exact=self.exact, drop=drop)
+            if alt is None or alt["requests_per_s"] <= 0 or _key(alt) in seen:
+                continue
+            seen.append(_key(alt))
+            out.append((why, alt))
+        return out
+
+    def run(self) -> dict[str, Any]:
+        gs, s = self.gs, self.sizer
+        sol = gs.raw(exact=self.exact)
+        rows: list[dict[str, Any]] = []
+        if sol is not None and sol["requests_per_s"] > 0:
+            for why, x in [("the solve's answer", sol), *self.alternatives(sol)]:
+                rate, at, lowest = self.certify(_Solved(x["requests_per_s"], x))
+                rows.append({"candidate": why, "analytic": gs.read(x),
+                             "certified_requests_per_s": rate,
+                             "check": None if at is None else asdict(at),
+                             "lowest_requests_per_s_tried": lowest})  # fmt: skip
+        pick = max(range(len(rows)), key=lambda i: (rows[i]["certified_requests_per_s"], -i),
+                   default=None)  # fmt: skip
+        best = None if pick is None or rows[pick]["check"] is None else rows[pick]
+        return {
+            "schema": "pd-graph-tail-v1",
+            "graph": str(gs.path),
+            "targets": {"p99_ttft_s": s.ttft, "p99_tpot_s": s.tpot},
+            "confidence": self.confidence,
+            "per_metric_level": self.level,
+            "method": {
+                "replications": self.replications, "requests": self.requests,
+                "warmup": self.warmup, "iterations": self.iterations,
+                "arrivals": ("trace" if self.trace is not None
+                             else f"workload, gamma cv {self.cv:g}"),
+                "seed": self.seed, "simulations": self.simulations,
+                "links": "queued: per-device lanes at each end, the graph link as a fabric",
+                "covers": "simulated P99 sampling noise under Lamport's model, not the model's "
+                          "error against hardware",
+                "certifies": "the solve's highest-rate deployment, and re-solves without its "
+                             "busiest link, links, its prefill configurations, a pool it uses, "
+                             "or colocated instances",
+            },
+            "candidates": rows,
+            "picked": None if best is None else best["candidate"],
+            "analytic": None if best is None else best["analytic"],
+            "certified_requests_per_s": 0.0 if best is None else best["certified_requests_per_s"],
+            "check": None if best is None else best["check"],
+        }  # fmt: skip
+
+
+def _key(sol: dict[str, Any]) -> list[tuple[int, int]]:
+    """What a raw solution runs: (configuration, instances) in order."""
+    return [(c["config"], c["instances"]) for c in sol["chosen"]]
+
+
+def graph_report(r: dict[str, Any]) -> str:
+    """Plain-text summary of :meth:`GraphTailPlanner.run`."""
+    from lamport import graph  # noqa: PLC0415
+
+    t, m = r["targets"], r["method"]
+    tpot = "" if t["p99_tpot_s"] is None else f", P99 TPOT <= {t['p99_tpot_s'] * 1e3:.1f} ms"
+    lines = [f"P99 targets: TTFT <= {t['p99_ttft_s'] * 1e3:.0f} ms{tpot} at {r['confidence']:.0%} "
+             f"confidence ({m['replications']} replications x {m['requests']} requests, "
+             f"{m['simulations']} simulations; KV links queued)"]  # fmt: skip
+    if not r["candidates"]:
+        lines.append("no deployment meets the targets")
+        return "\n".join(lines)
+    for row in r["candidates"]:
+        a, ch = row["analytic"], row["check"]
+        lines.append(f"{row['candidate']} (analytic {a['requests_per_s']:.2f} req/s, mean "
+                     "targets):")  # fmt: skip
+        lines += ["  " + x for x in graph._solution_lines(a)]
+        if ch is None:
+            lines.append(f"  certified: not accepted down to "
+                         f"{row['lowest_requests_per_s_tried']:.3g} req/s")  # fmt: skip
+        else:
+            p = "" if ch["tpot_ucb_s"] is None else f", P99 TPOT <= {ch['tpot_ucb_s'] * 1e3:.2f} ms"
+            got = row["certified_requests_per_s"]
+            ttft = ch["ttft_ucb_s"] * 1e3
+            lines.append(f"  certified: {got:.2f} req/s (P99 TTFT <= {ttft:.0f} ms{p})"
+                         f"{_rejected_words(ch, m)}")  # fmt: skip
+    if r["picked"] is None:
+        lines.append("pick: none certified")
+    else:
+        lines.append(f"pick: {r['picked']}, {r['certified_requests_per_s']:.2f} req/s certified")
     lines.append("  covers sampling noise in the simulated P99s under Lamport's model, not the "
                  "model's error against hardware")  # fmt: skip
     return "\n".join(lines)

@@ -70,6 +70,10 @@ RULES: dict[str, tuple[str, str]] = {
         "unit",
         "qwen_gdn_linear_attn.py floor-divides num_k_heads by tp (unchecked; refused by Lamport)",
     ),
+    "kda_heads": (
+        "unit",
+        "layers/mamba/gdn/kimi_gdn_linear_attn.py: assert num_heads % tp_size == 0",
+    ),
     "mamba_heads": (
         "unit",
         "layers/mamba/mamba_mixer2.py: num_heads % tp == 0",
@@ -113,7 +117,7 @@ def _nemotron_moe(tc: dict[str, Any]) -> tuple[list[int], list[int], int, int]:
     return [], [shared] if shared else [], tc["moe_intermediate_size"], tc["n_routed_experts"]
 
 
-def _ffn_facts(tc: dict[str, Any]) -> tuple[list[int], list[int], int, int]:
+def _ffn_facts(tc: dict[str, Any]) -> tuple[list[int], list[int], int, int]:  # noqa: PLR0912
     """Dense MLPs, shared experts, MoE intermediate width, and routed expert count."""
     mt = tc["model_type"]
     dense: list[int] = []
@@ -121,7 +125,14 @@ def _ffn_facts(tc: dict[str, Any]) -> tuple[list[int], list[int], int, int]:
     moe_inter, experts = 0, 0
     if mt == "nemotron_h":
         return _nemotron_moe(tc)
-    if tc.get("n_routed_experts"):
+    if mt == "kimi_linear":
+        experts, moe_inter = tc["num_experts"], tc["moe_intermediate_size"]
+        if tc.get("first_k_dense_replace", 0) > 0:
+            dense = [tc["intermediate_size"]]
+        n_shared = tc.get("num_shared_experts") or 0
+        if n_shared:
+            shared = [moe_inter * n_shared]
+    elif tc.get("n_routed_experts"):
         experts, moe_inter = tc["n_routed_experts"], tc["moe_intermediate_size"]
         if tc.get("first_k_dense_replace", 0) > 0:
             dense = [tc["intermediate_size"]]
@@ -161,6 +172,10 @@ def facts(c: dict[str, Any]) -> dict[str, Any]:
     f["gdn"] = None
     if tc.get("linear_num_value_heads"):
         f["gdn"] = (tc["linear_num_key_heads"], tc["linear_num_value_heads"])
+    f["kda"] = None
+    if mt == "kimi_linear":
+        la = tc.get("linear_attn_config") or {}
+        f["kda"] = la["num_heads"]
     f["mamba"] = (tc["mamba_num_heads"], tc["n_groups"]) if mt == "nemotron_h" else None
     vc = c.get("vision_config")
     # vLLM TP-shards SigLIP (Gemma 3), the Qwen3 ViT (Qwen3.5) and Llama 4's ViT by default;
@@ -197,6 +212,8 @@ def _layer_refusals(f: dict[str, Any], tp: int, ep: bool) -> list[str]:
     if f["gdn"]:
         k, v = f["gdn"]
         r += ["gdn_v_heads"] * bool(v % tp) + ["gdn_k_heads"] * bool(k % tp)
+    if f.get("kda") is not None:
+        r += ["kda_heads"] * bool(f["kda"] % tp)
     if f["mamba"]:
         heads, groups = f["mamba"]
         r += ["mamba_heads"] * bool(heads % tp) + ["mamba_groups"] * bool(
@@ -260,6 +277,10 @@ SGLANG_RULES: dict[str, tuple[str, str]] = {
         "engine",
         "models/qwen3_next.py: num_k_heads // attn_tp_size (unchecked; refused by Lamport)",
     ),
+    "kda_heads": (
+        "engine",
+        "models/kimi_linear.py _get_kda_local_num_heads: num_heads % tp_size == 0",
+    ),
     "mamba_heads": ("engine", "layers/attention/mamba/mamba.py: num_heads % tp == 0"),
     "mamba_groups": ("engine", "mamba.py: n_groups % tp == 0 or n_groups == 1"),
     "vision_heads": ("engine", "layers/attention/vision.py VisionAttention: divide(heads, tp)"),
@@ -288,6 +309,10 @@ def sglang_facts(c: dict[str, Any]) -> dict[str, Any]:
     f["gdn"] = None
     if tc.get("linear_num_value_heads"):
         f["gdn"] = (tc["linear_num_key_heads"], tc["linear_num_value_heads"])
+    f["kda"] = None
+    if mt == "kimi_linear":
+        la = tc.get("linear_attn_config") or {}
+        f["kda"] = la["num_heads"]
     f["mamba"] = (tc["mamba_num_heads"], tc["n_groups"]) if mt == "nemotron_h" else None
     vc = c.get("vision_config")
     f["vision"] = None
@@ -383,6 +408,8 @@ def _sglang_state_refusals(f: dict[str, Any], a: int) -> list[str]:
     if f["gdn"]:
         k, v = f["gdn"]
         r += ["gdn_v_heads"] * bool(v % a) + ["gdn_k_heads"] * bool(k % a)
+    if f.get("kda") is not None:
+        r += ["kda_heads"] * bool(f["kda"] % a)
     if f["mamba"]:
         heads, groups = f["mamba"]
         r += ["mamba_heads"] * bool(heads % a) + ["mamba_groups"] * bool(groups != 1 and groups % a)

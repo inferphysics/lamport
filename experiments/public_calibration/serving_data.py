@@ -45,8 +45,21 @@ def documented(p: public.Point, evidence: set) -> bool:
     )
 
 
+# The official snapshot already includes the two logged B200 GPT-OSS launches.
+# For older downloads require the same run, hardware, image and checkpoint.
+_LLAMA_LAUNCHES = {
+    snapshot.RUN + "18924448230/attempts/2",
+    snapshot.RUN + "18924487526/attempts/3",
+    snapshot.RUN + "18924543242/attempts/2",
+}
+_LEGACY_GPT_IMAGES = {
+    snapshot.RUN + "22411520603/attempts/2": "vllm/vllm-openai:v0.15.1",
+    snapshot.RUN + "26696226421/attempts/1": "vllm/vllm-openai:v0.22.0",
+}
+
+
 def _verified_point(p: public.Point) -> public.Point:
-    """Apply the fetcher's documented KV evidence to older InferenceX downloads."""
+    """Restore cache metadata for documented launches before fitting or replay."""
     if (
         p.engine != "vllm"
         or p.kv_format != "bf16"
@@ -54,11 +67,26 @@ def _verified_point(p: public.Point) -> public.Point:
         or p.source.evidence != "raw-file"
     ):
         return p
-    valid = snapshot.verified_fp8_kv(p.machine, p.model, p.source.url, p.engine_version)
-    for precision in valid:
-        fmt = snapshot.formats(p.model, precision, p.machine)
-        if (p.weight_format, p.expert_format) == (fmt["weight_format"], fmt.get("expert_format")):
-            return replace(p, kv_format="fp8")
+    if (
+        p.model == "gpt-oss-120b"
+        and p.machine == "b200x8-nvlink"
+        and p.source.url in snapshot.B200_VLLM_GPT_OSS_FP8_KV
+        and p.source.url in _LEGACY_GPT_IMAGES
+        and p.engine_version == _LEGACY_GPT_IMAGES[p.source.url]
+        and (p.weight_format, p.expert_format) == ("bf16", "mxfp4")
+    ):
+        return replace(p, kv_format="fp8")
+    if (
+        p.model == "llama-3.1-70b"
+        and p.source.url in _LLAMA_LAUNCHES
+        and p.engine_version == ""
+        and not p.expert_format
+        and (
+            (p.machine == "b200x8-nvlink" and p.weight_format in {"fp8", "nvfp4"})
+            or (p.machine == "mi355x8-xgmi" and p.weight_format == "mxfp4")
+        )
+    ):
+        return replace(p, kv_format="fp8")
     return p
 
 

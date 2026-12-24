@@ -65,6 +65,13 @@ rules:
     reason: "vLLM floor-divides num_k_heads by tp without a check, giving wrong shapes"
     source: {file: vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py,
              symbol: QwenGatedDeltaNetAttention.forward, cond: "self.num_k_heads // self.tp_size"}
+  - id: kda_heads
+    on: {primitive: kda}
+    group: attn
+    check: "heads.q % group == 0"
+    source: {file: vllm/model_executor/layers/mamba/gdn/kimi_gdn_linear_attn.py,
+             symbol: KimiGatedDeltaNetAttention.__init__,
+             cond: "assert self.num_heads % self.tp_size == 0"}
   - id: mamba_heads
     on: {primitive: mamba}
     group: attn

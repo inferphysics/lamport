@@ -235,6 +235,11 @@
           "const": "afd",
           "description": "Attention and FFN instances, on one machine or two (`lamport afd`).",
           "type": "string"
+        },
+        {
+          "const": "graph",
+          "description": "Colocated, prefill and decode roles on any pools, each prefill role handing its KV to\na decode role (`lamport pd --deployment-graph`, decision 0018).",
+          "type": "string"
         }
       ]
     },
@@ -587,6 +592,13 @@
         "carries": {
           "$ref": "#/$defs/Carries",
           "description": "What crosses it."
+        },
+        "fabric": {
+          "description": "The physical link it runs over, when several role-to-role links share one: their\ntraffic together fits its `capacity_bytes_per_s`, which they all give.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "from": {
           "description": "Sending role (its id).",

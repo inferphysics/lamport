@@ -98,6 +98,12 @@ rules:
     reason: "SGLang floor-divides num_k_heads by the attention TP size without a check, giving wrong shapes"
     source: {file: models/qwen3_next.py, symbol: Qwen3GatedDeltaNet.__init__,
              cond: "num_k_heads=self.num_k_heads // self.attn_tp_size"}
+  - id: kda_heads
+    on: {primitive: kda}
+    group: attn
+    check: "heads.q % group == 0"
+    source: {file: models/kimi_linear.py, symbol: KimiDeltaAttention.__init__,
+             cond: "_get_kda_local_num_heads(num_heads, shard_tp_size): num_heads % tp_size == 0"}
   - id: mamba_heads
     on: {primitive: mamba}
     group: attn

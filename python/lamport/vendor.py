@@ -94,6 +94,10 @@ def init(
 ) -> list[Path]:
     """Create a private workspace for vendor ``name`` in ``directory``; returns the files written.
 
+    The machine file is a renamed copy of ``machine_template`` when one is given, and otherwise a
+    draft generated from the machine schema, with every field and no figures
+    (``machine_draft.draft``). Files that already exist are left as they are.
+
     Refuses a directory inside the public Lamport repository, and a directory that exists and
     isn't empty (unless it is already this kind of workspace, which is left as it is)."""
     if not _NAME.match(name):
@@ -133,7 +137,12 @@ def init(
             target.write_text(text, encoding="utf-8")
             written.append(target)
     else:
-        (root / "machines").mkdir(parents=True, exist_ok=True)
+        # Imported here: machine_draft loads the Rust core for the schema, which the rest of
+        # this module (leak warnings, the pre-commit hook's checks) doesn't need.
+        from lamport import machine_draft  # noqa: PLC0415
+
+        text = machine_draft.draft(name, f"machines/{name}.yaml", by="lamport vendor init")
+        write(f"machines/{name}.yaml", text)
     return written
 
 

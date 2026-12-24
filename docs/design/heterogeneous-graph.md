@@ -1,6 +1,6 @@
-# Heterogeneous deployments as a graph (proposed)
+# Heterogeneous deployments as a graph
 
-**Status: reviewed 2026-12-21; recorded in [decision 0018](../decisions/0018-heterogeneous-graph.md). Steps 1–5 are implemented; step 6's Rust solve is in `crates/lamport-core/src/graph.rs`, with its binding in `python/lamport/graph.py`.** Line references are to `main` at `0ec6a79`.
+**Status: reviewed 2026-12-21; recorded in [decision 0018](../decisions/0018-heterogeneous-graph.md). All seven steps are implemented: the outer solve is in `crates/lamport-core/src/graph.rs`, graph files (`pd --deployment-graph`) and the binding in `python/lamport/graph.py`, queued links in `python/lamport/simulate.py`, and P99 certification of the solve's answer in `python/lamport/tail.py` (#310, #318). Follow-ups are #317, #319–#323.** Line references are to `main` at `0ec6a79`.
 
 Lamport already plans deployments that mix machines. It can put prefill on one machine and decode on another (`pd --decode-machine`), and attention and the FFN on two machines (`afd --ffn-machine`). It can also keep several models resident on one machine (`pd --mix`). [Decision 0015](../decisions/0015-heterogeneous-deployments.md) set the rules for these:
 - roles name their machine;
@@ -122,7 +122,51 @@ If the speed test fails, the fallback is to enumerate the best few pools per uni
   - Near capacity (90%) it can find no answer, even though one exists. The output says so, and an exact solve over every pool remains available.
 - **Identical answers on every solver path:** checked on four paths (presolve on/off, two seeds) for every case above.
   - Getting there needed the hold on each earlier stage taken at its rounded integer value, not the solver's figure: a solution within the solver's tolerance of integral can report slightly less than any integral one reaches. Placement's canonical solve had the same latent issue and now uses the same rule; no placement result changes.
-- **The same best layout as `HeteroSizer`** on all five shipped two-machine cases (H100 with SN40L; the same with a binding link, an FP8-to-BF16 KV conversion, and a re-blocking hand-off; H100 with A100): the same (prefill size, decode size) pair, rate, instances, devices and link-bound flag, through the Python binding (`lamport.graph`, `tests/python/test_graph.py`). `HeteroSizer` scores one pair at a time, and its prefill rate depends on the decode size, so each pair is its own two-pool graph. The solve takes whole machines; the instances in use are the ones its rate needs, as `HeteroSizer.paired` counts them.
+- **The same best layout as `HeteroSizer`** on all five shipped two-machine cases (H100 with SN40L; the same with a binding link, an FP8-to-BF16 KV conversion, and a re-blocking hand-off; H100 with A100): the same (prefill size, decode size) pair, rate, instances, devices and link-bound flag, through the Python binding (`lamport.graph`, `tests/python/test_graph.py`). The solve takes whole machines; the instances in use are the ones its rate needs, as `HeteroSizer.paired` counts them.
+
+**Pinned hand-offs (22 Dec 2026).** A prefill instance's rate depends on the decode instance it hands off to: the KV crosses over `min(p, d)` devices, and the decode side may convert or re-block it. Traffic between pools can't say that, so a configuration can **pin** an edge's traffic to one configuration of the receiving unit (`to`).
+- A pinned configuration, and every configuration traffic is pinned to, has a served rate of its own. Pinned traffic goes to its target over the link between their pools, and the target serves at least all that is pinned to it.
+- Dominance pruning compares only configurations with the same pins, and keeps every target. Graphs without pins build the same model as before: the gates above give the same answers to the digit.
+- `HeteroSizer`'s pairs fit in one graph, a prefill configuration per (prefill size, decode size) pinned to that decode size. On the five cases its rate is `HeteroSizer`'s best, and it picks a pair that reaches it.
+- **Speed.** Pins multiply the near-equal choices, since every prefill machine can serve any decode configuration. On synthetic graphs with every prefill size on every pool pinned to every decode configuration (5 pools, 600-650 configurations, 20-25 targets), the exact lowest cost took up to 47 s. So a second limit applies, like the pool limit: above 6 targets, only those the LP relaxation serves most (then configuration order) are kept, and the configurations pinned to the others are left unused. The record names the targets kept (`targets_limited_to`).
+  - At 5 pools this took 0.1-2.2 s. Against the exact solve it reached the same highest rate on two graphs of three and 99.95% on the third, and cost 0-0.8% more at 50% and 90% of capacity.
+  - At 10 pools (2,250-2,450 configurations), with both limits, it took 0.1-2.8 s.
+  - Identical answers on the four solver paths in every case.
+  - Ranking the spare targets by the cheapest pair through them did no better, and was slower. Keeping 8 targets didn't help either: the exact optimum sometimes uses a target the relaxation leaves empty, for integrality.
+
+**Colocated units and the sender's bytes (22 Dec 2026).** Two more inputs, so a graph file can describe what `pd` compares today.
+- A configuration can run other units in the same instances (`colocated`). It serves whole requests (colocated prefill and decode, or both inside one machine), and the traffic between its units stays inside it. So a pool running on its own can join a mix: one pool serving whole requests while two others pair. Every edge touching one of its units must join two of them, and it neither pins nor is pinned to.
+- A pin can carry its own bytes per request, in place of the edge's. The KV crosses in the prefill pool's format, so the bytes depend on the sender.
+- Graphs without either build the same model: the gates above give the same answers.
+
+**Graph files (`pd --deployment-graph`).** A `deployment-graph-v1` file is the solve's input in the user's terms. Paths in it are relative to the file.
+
+```yaml
+schema: deployment-graph-v1
+pools:
+  - {id: h100, machine: ../machines/h100x8-nvlink.yaml, count: 2, prices: ../prices/h100.yaml}
+  - {id: sn40l, machine: ../machines/sn40l-8.yaml, count: 2, serves: [decode],
+     formats: {kv: bf16}, calibration: public}
+links:
+  - {between: [h100, sn40l], bytes_per_s: 400GB/s, device_bytes_per_s: 50GB/s, latency_us: 10,
+     overhead_us: 0, relayout: false, layerwise: false}
+```
+
+- A pool may run `prefill`, `decode`, `colocated` and `disaggregated` (prefill and decode inside one machine, `pd`'s layout on one machine); all four by default.
+- A link joins two pools in both directions, each with `bytes_per_s`. `device_bytes_per_s` is each device's share during a hand-off, which crosses over `min(p, d)` devices. Both come from the user (decision 0015).
+- Machines aren't shared between configurations, so prefill and decode on two machines of one pool need a link from the pool to itself (`between: [a, a]`).
+- Each pool's machine is sized once (`Sizer`), and every pair of pools a link joins reuses those sizers (`HeteroSizer.from_sizers`).
+- The plan searches behind the sizing (98% of its time) are independent and release the GIL, so they run on a thread pool, one per CPU by default (`GraphSizer(workers=...)`). The configurations are then read from the sizers' caches in order, so the answer doesn't depend on the worker count. On the three-pool example below, on 8 cores: 198 s in turn, 71 s with 4 workers, 51 s with 8, the same 119 configurations and solution each time.
+- On a three-pool example (H100, A100 and SN40L, two machines each; Llama 3.1 8B, code workload), the solve took 0.06 s over 119 configurations, the same answer as the exact solve. Each pool ran best on its own there; restricting H100 and A100 to prefill and SN40L to decode, both GPU pools fed SN40L decode over their own links.
+- **Records** (`pd --deployment-graph --deployment FILE`): a `deployment-v2` record of kind `graph`. Its roles are any mix of colocated, prefill and decode, one per configuration chosen (prefill and decode inside one machine is two roles sharing its machines), each filling whole machines of its pool in configuration order. Each pool's `count` is the machines in use and `available` the file's count. Every prefill role needs a KV link to a decode role. Links over one graph link carry the same `fabric` and capacity: their traffic together fits it. The record is plan only, and `lamport export` refuses it until the exporters write more than one prefill and one decode role.
+- A two-pool file gives `HeteroSizer`'s best paired rate on all five shipped cases. Splitting a pool into two identical pools, each with its own link, gives the same rate and devices while no link is full.
+
+**`size_mix` and `HeteroSizer.run` (#309).**
+- `size_mix` (`pd --decode-machine --target-rps`) also solves the two machines as a graph at each rate (`disagg.mix_graph`): prefill per (prefill size, decode size) pinned, decode per size, and each machine's own best layouts as whole-request configurations. The result is the `mixed` option. It replaces the one-pair options (all paired at one pair of sizes, or one machine type alone) only when cheaper beyond rounding, so every answer they gave stays where it was optimal.
+- Without a given capacity, the link is the machines' own lanes, as `size_mix` already assumed: a graph link's optional `lane_bytes_per_s` adds a row per end, so its traffic fits the rate per device times the devices of the machines that send over it (prefill pinned to the far pool) or receive from it. Machines serving whole requests add none.
+- Unbounded counts are capped by what the cheapest one-pair option's cost could buy of each machine, so the solve never searches dearer fleets.
+- **Measured** on three shipped cases (H100 with SN40L, the FP8-to-BF16 hand-off, H100 with A100), at 5, 40, 150 and 400 req/s and three price settings: the same cost as the one-pair options in 31 of 36, and 5.6-20% cheaper in 5, all at 400 req/s, by splitting the fleet (for example two H100 machines colocated and one SN40L machine on its own, 6,800 against 7,200 for three H100 machines).
+- `HeteroSizer.run` (one machine of each type) keeps its enumeration. The solve gives the same rate there (checked on every shipped case), but it can't express `run`'s tie-break, the fewest devices *in use*: it counts whole machines. So routing `run` through it could only change ties, never improve the rate.
 
 **Certification stays as it is.** The analytic model screens the candidates. The simulator and the P99 tail planner (`python/lamport/tail.py:396`) then certify the best ones, with links as queued resources once step 7 lands.
 
@@ -197,6 +241,20 @@ Each step merges and ships on its own. Every step keeps today's commands and rec
 - **Touches.** `simulate.py`, `tail.py`, `disagg.paired_instances`.
 - **Compatibility.** A link with unlimited capacity reproduces today's delays exactly. A test pins that.
 - **Done when.** A P99 run shows a link becoming the bottleneck as load rises.
+
+**Built (#310, first part).**
+- `simulate.Link`: a link's bandwidth per device at each end, an optional shared fabric, and `wire(prompt)` for one hand-off (`simulate.Wire`: bytes, time off the wire, layer-wise credit and floor). A prefill instance with a link sends each finished prompt's KV as a flow; its rate is max-min fair over the sender's lanes, the receiver's lanes and the fabric, and is recomputed whenever a flow starts or ends. This is the same per-end lane count the solve's lane rows use (#309).
+- The decode instance is chosen when the prompt finishes, so its lanes are known when the flow starts. A flow that runs alone takes `Sizer.transfer_s` exactly; a test pins it request by request.
+- `disagg.paired_instances` gives the paired layout's prefill instances a queued link by default (`queued=False` keeps the delay), so `pd --decode-machine --tail` and `--simulate` queue.
+- **Finding.** `HeteroSizer.paired`'s analytic rate doesn't bound the link. On llama-3.1-8b with azure-code-2023, over 2 GB/s per device, the best 2×2 layout's analytic 65 req/s would put four times their bandwidth on the decode machine's lanes. The delay model never saw it; queued, P99 TTFT passes 3 s at a quarter of that rate. The P99 planner now certifies such layouts lower. The analytic screen should get the lane bound too.
+- **Fixed (#317).** Two causes. The analytic sizer counted every device's lanes but put instances on only some devices; a hand-off lands on its own instances' devices. And the simulator sent routing ties to the first idle prefill instance, so its lanes carried nearly all the KV. `HeteroSizer.instances_for` now adds instances until the link's M/G/1 queueing (sending lanes, receiving lanes, any given capacity) fits the mean TTFT target, lowering the rate only when whole machines can't; routing ties go to the instance given the fewest requests. Over 2 GB/s the analytic 64.5 req/s now certifies at P99 at 54–60 req/s, and the analytic mean TTFT is within 40% of the simulated one up to 95% lane use. The outer solve's lane rows still count whole machines' devices and don't queue; its configurations fill whole machines, so their lanes match, but its rate can sit above what the queue allows.
+- **In the outer solve (#319).** The link's waits depend on how many instances share the load, which the count-based MILP chooses, so they enter through configurations at a load. For each pair of pools and decode size, `HeteroSizer.paired` at given machine counts fixes the load on each decode instance and over the link; the decode configuration is capped at it, and each prefill size is rated at it (`HeteroSizer.prefill_rate`: its pool's rate less the sending, receiving and capacity queues). A prefill configuration rated at a given link's load carries `link_load`, and the solve holds that link to it with one binary per link and load (`graph.rs`). The first loads are at every machine of both pools; each solve adds the loads at the machine counts it used and re-solves, up to `REFINE` times, until none is new. Two pools whose solution uses every machine are exact on the first solve: a two-pool graph equals `pd --decode-machine` on every shipped case, including 2 GB/s.
+**Built (#310, second part).**
+- `GraphSizer.instances(solution)`: every instance a solution runs, each on its own pool's cost model. A prefill instance hands off to its configuration's decode instances (`Instance.targets`) over its pool pair's queued link; a graph link's `bytes_per_s` becomes a `simulate.Fabric` shared by every prefill configuration crossing it that way. Prefill and decode inside one machine hand off within that machine by delay (`Instance.transfer_s`), as `pd --simulate` does for one machine.
+- Routing picks the instance that would drain its outstanding work soonest at its rated speed (`Instance.speed`, its configuration's requests/s times the tokens its load counts), so colocated, prefill and decode instances of different machines compare fairly; equal speeds route by load as before. Ties go to the instance listed first, not to its memory address, so runs repeat exactly.
+- `tail.GraphTailPlanner` and `pd --deployment-graph --tail`: the solve's highest-rate deployment, certified at P99 as a single machine's layouts are. Re-solves without the answer's busiest link, its links, its prefill configurations, a pool or colocated instances are certified beside it, and the highest certified rate is picked (#322; [tail](tail.md#deployment-graphs)). `--tail` with `--target-rps` or `--deployment` is refused.
+- **Compatibility.** A two-pool graph's solution and `paired_instances` give every request the same KV arrival and finish (test).
+- **Evidence.** H100 prefill and SN40L decode, one machine each (llama-3.1-8b, azure-code-2023, P99 TTFT 300 ms, TPOT 20 ms). Over a 400 GB/s link the solve's 170.9 req/s certifies at 160.2. Over 10 GB/s the solve's 40.8 req/s certifies at no rate: alone, a request's 1-device prefill plus its P99 hand-off of about 90 ms already reaches 0.22–0.31 s, so the solve's mean-target answer can't meet a 300 ms P99.
 
 ### Order
 

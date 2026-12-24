@@ -24,6 +24,9 @@ GEMMA = ("gemma2", "gemma3_text", "gemma4_text")
 QWEN3_HYBRID = ("qwen3_next", "qwen3_5_text", "qwen3_5_moe_text")
 """Gated DeltaNet + gated full-attention hybrid architectures (Qwen3-Next and Qwen3.5)."""
 
+KIMI_LINEAR = "kimi_linear"
+"""Kimi Linear: a 3:1 hybrid of KDA linear attention and NoPE MLA full attention."""
+
 TIED_BY_DEFAULT = ("qwen2", "qwen3", *GEMMA)
 
 NEMOTRON_H = "nemotron_h"
@@ -106,7 +109,23 @@ def layer_config(c: dict[str, Any], mt: str, i: int) -> dict[str, Any]:
 
 
 def is_linear(c: dict[str, Any], mt: str, i: int) -> bool:
-    """Qwen3-Next / Qwen3.5: decoder layer ``i`` is Gated DeltaNet (linear attention), not full."""
+    """Linear-attention decoder layer ``i``: Gated DeltaNet (Qwen3-Next/3.5) or KDA
+    (Kimi Linear)."""
+    if mt == KIMI_LINEAR:
+        cfg = c.get("linear_attn_config") or {}
+        kda = cfg.get("kda_layers")
+        full = cfg.get("full_attn_layers")
+        if kda is None or full is None:
+            raise ValueError("linear_attn_config: missing kda_layers or full_attn_layers")
+        n = c["num_hidden_layers"]
+        k, f = set(kda), set(full)
+        if k & f:
+            raise ValueError("linear_attn_config: a layer is listed as both KDA and full attention")
+        if k | f != set(range(1, n + 1)):
+            raise ValueError(
+                f"linear_attn_config: kda_layers and full_attn_layers must partition 1..{n}"
+            )
+        return (i + 1) in k
     if mt not in QWEN3_HYBRID:
         return False
     if c.get("layer_types") is not None:
@@ -121,6 +140,15 @@ def gdn_state(c: dict[str, Any]) -> tuple[int, int]:
     )
     ssm = c["linear_num_value_heads"] * c["linear_key_head_dim"] * c["linear_value_head_dim"]
     return ssm, conv * (c["linear_conv_kernel_dim"] - 1)
+
+
+def kda_state(c: dict[str, Any]) -> tuple[int, int]:
+    """Kimi Delta Attention state per request per layer, elements: (SSM, convolution)."""
+    cfg = c["linear_attn_config"]
+    heads, d = cfg["num_heads"], cfg["head_dim"]
+    conv = 3 * heads * d
+    ssm = heads * d * d
+    return ssm, conv * (cfg["short_conv_kernel_size"] - 1)
 
 
 def nemotron_h_pattern(c: dict[str, Any]) -> str:
@@ -182,10 +210,22 @@ def _mamba2(c: dict[str, Any]) -> tuple[Counter[str], int, int]:
     return p, 0, p["attn_qkv"] + p["attn_out"]
 
 
-def _attention(c: dict[str, Any], mt: str, linear: bool = False) -> tuple[Counter[str], int, int]:
+def _attention(  # noqa: PLR0915
+    c: dict[str, Any], mt: str, linear: bool = False
+) -> tuple[Counter[str], int, int]:
     """(params per layer by class, KV elements per token, attention matmul params) for one layer."""
     h = c["hidden_size"]
     p: Counter[str] = Counter()
+    if linear and mt == KIMI_LINEAR:
+        cfg = c["linear_attn_config"]
+        nh, d, k = cfg["num_heads"], cfg["head_dim"], cfg["short_conv_kernel_size"]
+        proj = nh * d
+        # q, k, v; the low-rank decay gate (f_a, f_b) and output gate (g_a, g_b); beta.
+        p["attn_qkv"] += h * (3 * proj + 2 * d + nh) + 2 * d * proj
+        # q/k/v short convolutions, A_log (per head), dt_bias (per channel), output norm.
+        p["norm"] += 3 * proj * k + nh + proj + d
+        p["attn_out"] += proj * h
+        return p, 0, p["attn_qkv"] + p["attn_out"]
     if linear:  # Gated DeltaNet: in_proj_qkvz, in_proj_ba, conv1d, A_log, dt_bias, norm, out_proj
         kh, vh = c["linear_num_key_heads"], c["linear_num_value_heads"]
         kd, vd = c["linear_key_head_dim"], c["linear_value_head_dim"]
@@ -193,7 +233,7 @@ def _attention(c: dict[str, Any], mt: str, linear: bool = False) -> tuple[Counte
         p["norm"] += (2 * kh * kd + vh * vd) * c["linear_conv_kernel_dim"] + 2 * vh + vd
         p["attn_out"] += vh * vd * h
         return p, 0, p["attn_qkv"] + p["attn_out"]
-    if mt.startswith("deepseek") or mt == "glm4_moe_lite":
+    if mt.startswith("deepseek") or mt in ("glm4_moe_lite", KIMI_LINEAR):
         nh = c["num_attention_heads"]
         nope, rope, v = c["qk_nope_head_dim"], c["qk_rope_head_dim"], c["v_head_dim"]
         kvl = c["kv_lora_rank"]
@@ -236,7 +276,7 @@ def _attention(c: dict[str, Any], mt: str, linear: bool = False) -> tuple[Counte
     return p, kv, mm
 
 
-def _is_moe(c: dict[str, Any], mt: str, i: int) -> bool:
+def _is_moe(c: dict[str, Any], mt: str, i: int) -> bool:  # noqa: PLR0911
     if mt in ("mixtral", "gpt_oss", "gemma4_text"):  # Gemma 4: per checkpoint, every layer
         return mt != "gemma4_text" or bool(c.get("enable_moe_block"))
     if mt == "llama4":
@@ -246,6 +286,9 @@ def _is_moe(c: dict[str, Any], mt: str, i: int) -> bool:
     if mt in ("qwen3_moe", "qwen3_next", "qwen3_5_moe_text"):
         step = c.get("decoder_sparse_step") or 1
         return i not in (c.get("mlp_only_layers") or []) and (i + 1) % step == 0
+    if mt == KIMI_LINEAR:
+        first_dense = c.get("first_k_dense_replace") or 0
+        return i >= first_dense and i % (c.get("moe_layer_freq") or 1) == 0
     if mt.startswith("deepseek") or mt in ("glm4_moe", "glm4_moe_lite"):
         first_dense = c.get("first_k_dense_replace") or 0
         return i >= first_dense and i % (c.get("moe_layer_freq") or 1) == 0
@@ -263,7 +306,10 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[Counter[str], int]:
         if c.get("mlp_bias"):
             p["mlp"] += (mats - 1) * i + h
         return p, p["mlp"]
-    if mt in ("mixtral", "gpt_oss"):
+    if mt == KIMI_LINEAR:
+        e, ie = c["num_experts"], c["moe_intermediate_size"]
+        shared = (c.get("num_shared_experts") or 0) * ie
+    elif mt in ("mixtral", "gpt_oss"):
         e, ie, shared = c["num_local_experts"], c["intermediate_size"], 0
     elif mt == "llama4":  # one shared expert, as wide as a routed one
         e, ie = c["num_local_experts"], c["intermediate_size"]
@@ -280,7 +326,10 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[Counter[str], int]:
     else:
         e, ie = c["n_routed_experts"], c["moe_intermediate_size"]
         shared = (c.get("n_shared_experts") or 0) * ie
-    k = c["top_k_experts"] if mt == "gemma4_text" else c["num_experts_per_tok"]
+    if mt == KIMI_LINEAR:
+        k = c["num_experts_per_token"]
+    else:
+        k = c["top_k_experts"] if mt == "gemma4_text" else c["num_experts_per_tok"]
     if mt == "gemma4_text":  # router input and per-expert scales, three branch norms
         p["norm"] += 4 * h + e
     shared_gate = h if mt in ("qwen3_next", "qwen3_5_moe_text") and shared else 0
@@ -290,7 +339,9 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[Counter[str], int]:
     p["shared_expert"] += mats * h * shared
     # Nemotron-H keeps its router bias as a buffer, not a parameter: not counted.
     router_bias = mt != NEMOTRON_H and (
-        c.get("topk_method") == "noaux_tc" or mt in ("gpt_oss", "glm4_moe", "glm4_moe_lite")
+        c.get("topk_method") == "noaux_tc"
+        or mt in ("gpt_oss", "glm4_moe", "glm4_moe_lite")
+        or mt == KIMI_LINEAR
     )
     p["router"] += h * e + (e if router_bias else 0) + shared_gate
     active = k * (mats * h * ie + expert_bias) + mats * h * shared + h * e + shared_gate
@@ -340,7 +391,7 @@ def summary(c: dict[str, Any]) -> dict[str, Any]:
         active += amm + fa
         kv += kvl
         if linear:
-            s, cv = gdn_state(c)
+            s, cv = kda_state(c) if mt == KIMI_LINEAR else gdn_state(c)
             ssm, conv = ssm + s, conv + cv
     mtp = 0
     mtp_moe = mt != "qwen3_5_text"

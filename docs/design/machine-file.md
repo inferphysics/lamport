@@ -196,6 +196,23 @@ A list of measurements a vendor runs on their own hardware, privately, to fill `
 - **Private files** (vendor specs, customer calibrations): `~/.lamport/machines/` or a path given by the user. Lamport never uploads them; there is no telemetry (A11).
 - **Precedence:** a private file with the same name overrides the public one, and the CLI prints which file was used.
 
+### Starting a new file
+A draft generated from this schema (`python/lamport/machine_draft.py`) lists every field once, in the order of section 2, with no figures:
+- **Required fields** are empty keys. **Optional fields** are commented out; uncommenting a block uncomments all of it at the right indentation.
+- **Sources:** every block that carries figures (paths, tiers, compute, topology levels, shared nodes and stores, vendor totals, power) has an empty `source: {ref, confidence}`, present whenever its block is, with the allowed confidence values. The machine's own top-level `source`, a default for unsourced figures, stays optional.
+- **Lists** show one example item. **Maps** (`additionalProperties`: `peak_flops_per_s`, `vendor_totals.tiers`) show one commented example entry under the key `<name>`.
+- **Comments** give the first sentence of the schema's description, then the allowed values, unit or kind, and the default. A device set reads `all or list of integers`. Comments are ASCII.
+
+It is built from `machine.schema()` when it is written, so it follows the schema without edits. Tests check that:
+- every schema field is in it;
+- it still parses, with no duplicate keys, when every optional field is uncommented;
+- every key of every shipped machine file appears in it at the same nesting;
+- every block with figures has its source.
+
+A draft fails `lamport check` until it is filled in.
+- `lamport schema --draft [--name NAME]` prints it to stdout.
+- `lamport vendor init DIR --name NAME` (no `--from`) writes it to the private workspace's `machines/NAME.yaml`.
+
 ## 7. Safety
 - Files are loaded with a safe parser (no YAML tags), size-limited and schema-validated before use (`security.md`).
 

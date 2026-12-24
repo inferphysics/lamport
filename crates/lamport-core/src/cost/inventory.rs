@@ -97,6 +97,10 @@ fn tp_units(a: &Attention, f: &Ffn, out: &mut Vec<TpUnit>) {
             add("linear-attention key heads", key_heads, false, false);
             add("linear-attention value heads", value_heads, false, false);
         }
+        Attention::KimiDeltaNet { heads, .. } => {
+            add("linear-attention key heads", heads, false, false);
+            add("linear-attention value heads", heads, false, false);
+        }
         Attention::Mamba2 { heads, groups, .. } => {
             // vLLM MambaMixer2: num_heads % tp == 0; n_groups % tp == 0 unless n_groups == 1
             // (then the single group is replicated per shard).
@@ -202,7 +206,10 @@ fn lora_target_names(spec: &ModelSpec, mlp: bool) -> Vec<&'static str> {
                 }
                 add(&["kv_a_proj_with_mqa", "kv_b_proj", "o_proj"]);
             }
-            Attention::GatedDeltaNet { .. } | Attention::Mamba2 { .. } | Attention::None => {}
+            Attention::GatedDeltaNet { .. }
+            | Attention::KimiDeltaNet { .. }
+            | Attention::Mamba2 { .. }
+            | Attention::None => {}
         }
         if mlp && let Ffn::Dense { gated, .. } = g.ffn {
             if gated {
@@ -255,7 +262,9 @@ fn lora_dims(a: &Attention, ffn: &Ffn, h: u64, mlp: bool) -> LoraDims {
             d.split += nh * u64::from(v_head_dim); // o's input
             d.full += h; // o's output
         }
-        Attention::GatedDeltaNet { .. } | Attention::Mamba2 { .. } => return d,
+        Attention::GatedDeltaNet { .. }
+        | Attention::KimiDeltaNet { .. }
+        | Attention::Mamba2 { .. } => return d,
         Attention::None => {}
     }
     if mlp
@@ -562,9 +571,45 @@ fn attention_tensors(a: &Attention, h: u64, out: &mut Vec<Tensor>) -> (u64, u32,
             )
         }
         Attention::GatedDeltaNet { .. } => gdn_tensors(a, h, out),
+        Attention::KimiDeltaNet { .. } => kda_tensors(a, h, out),
         Attention::Mamba2 { .. } => mamba2_tensors(a, h, out),
         Attention::None => (0, 0, 0, 0),
     }
+}
+
+/// Kimi Delta Attention weights, sharded as vLLM and SGLang shard them: q/k/v, the f/g up
+/// projections and beta split by heads; the low-rank f_a/g_a down projections are replicated;
+/// the three short convolutions, A_log and dt_bias split by heads, and the gated output norm
+/// over one head is replicated. No KV; the recurrent state shards by heads.
+fn kda_tensors(a: &Attention, h: u64, out: &mut Vec<Tensor>) -> (u64, u32, u64, u64) {
+    let Attention::KimiDeltaNet {
+        heads,
+        head_dim,
+        conv_kernel,
+    } = *a
+    else {
+        return (0, 0, 0, 0);
+    };
+    let t = |class, params, shard| Tensor {
+        class,
+        params,
+        shard,
+        count: 1,
+    };
+    let (nh, d) = (u64::from(heads), u64::from(head_dim));
+    let proj = nh * d;
+    out.push(t(TensorClass::AttnQkv, h * 3 * proj, Shard::Heads));
+    out.push(t(TensorClass::AttnQkv, 2 * h * d, Shard::Replicate));
+    out.push(t(TensorClass::AttnQkv, 2 * d * proj, Shard::Heads));
+    out.push(t(TensorClass::AttnQkv, h * nh, Shard::Heads));
+    out.push(t(
+        TensorClass::Norm,
+        3 * proj * u64::from(conv_kernel) + nh + proj,
+        Shard::Heads,
+    ));
+    out.push(t(TensorClass::Norm, d, Shard::Replicate));
+    out.push(t(TensorClass::AttnOut, proj * h, Shard::Heads));
+    (0, heads, 0, 0)
 }
 
 /// Gated DeltaNet weights. Everything per head splits across TP (vLLM shards the projections,
@@ -826,6 +871,7 @@ impl Inventory {
                     Attention::Mla { indexer, .. } => indexer,
                     Attention::Gqa { .. }
                     | Attention::GatedDeltaNet { .. }
+                    | Attention::KimiDeltaNet { .. }
                     | Attention::Mamba2 { .. }
                     | Attention::None => None,
                 };

@@ -26,7 +26,7 @@ lamport vendor init ~/acme-lamport --name acme-x1 --from machines/fractile-like.
 acme-lamport/                 # private repository or directory
 ├── .lamport-private          # marks the workspace
 ├── README.md
-├── machines/acme-x1.yaml     # your machine file (here, a renamed copy of the template)
+├── machines/acme-x1.yaml     # your machine file (a renamed copy of --from, or a blank draft)
 ├── prices/acme-x1.yaml       # your price file (placeholders to replace)
 ├── calibration/              # kits, measurements, fitted calibrations
 └── results/                  # plans, sizing runs, exports
@@ -47,7 +47,17 @@ A machine file gives, per device:
 - peak compute per number format, and the efficiency reached;
 - the topology levels (chiplet, card, node), with link bandwidth and hop latency.
 
-Every figure carries a source and a confidence level (`assumed`, `vendor_claim`, `paper`, `vendor_doc`, `measured`). The format is in [machine-file.md](design/machine-file.md), and `machines/` has examples for Corsair, SN40L and a stacked-DRAM design (`fractile-like.yaml`, all figures assumed). Start from the closest one, rename it (`name:`) and replace the figures.
+Every figure carries a source and a confidence level (`assumed`, `vendor_claim`, `paper`, `vendor_doc`, `measured`). The format is in [machine-file.md](design/machine-file.md). There are two ways to start:
+- **From the closest example** (`--from`). `machines/` has examples for Corsair, SN40L and a stacked-DRAM design (`fractile-like.yaml`, all figures assumed). `vendor init --from` copies one and renames it; replace every figure, and remove the tiers and blocks your chip doesn't have.
+- **From a blank draft** (no `--from`). `vendor init` then writes a draft generated from the machine schema:
+  - every field once, with required ones empty and optional ones commented out;
+  - an empty `source` (`ref`, `confidence`) on every block that carries figures;
+  - each field's allowed values, unit and default;
+  - no figures.
+
+  It fails `lamport check` until you fill it in, so nothing from another chip can stay in it unnoticed. Use this when no example is close.
+
+`lamport schema --draft --name acme-x1` prints the same draft to stdout, for example for a machine file with public, sourced figures to contribute to this repository's `machines/`.
 
 ```sh
 lamport check machines/acme-x1.yaml

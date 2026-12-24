@@ -290,6 +290,7 @@ fn primitive(name: &str) -> Result<Primitive, String> {
         "qkv" => Primitive::Qkv,
         "fused_moe" => Primitive::FusedMoe,
         "gdn" => Primitive::Gdn,
+        "kda" => Primitive::Kda,
         "mamba" => Primitive::Mamba,
         "vocab" => Primitive::Vocab,
         "vision_attn" => Primitive::VisionAttn,

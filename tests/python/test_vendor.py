@@ -36,6 +36,23 @@ def test_init_creates_the_layout(tmp_path: Path) -> None:
     assert vendor.init(ws, "acme-x1", TEMPLATE) == []  # idempotent: nothing overwritten
 
 
+def test_init_without_template_writes_a_schema_draft(tmp_path: Path) -> None:
+    ws = tmp_path / "acme"
+    written = vendor.init(ws, "acme-x1")
+    rel = {f.relative_to(ws).as_posix() for f in written}
+    assert rel == {".lamport-private", "README.md", "prices/acme-x1.yaml", "machines/acme-x1.yaml"}
+    draft = ws / "machines" / "acme-x1.yaml"
+    text = draft.read_text(encoding="utf-8")
+    assert text.startswith("# Draft machine file 'acme-x1'")
+    assert "by 'lamport vendor init'" in text.splitlines()[0]
+    assert "name: acme-x1" in text and "lamport check machines/acme-x1.yaml" in text
+    # No figures: the draft fails the check until it is filled in.
+    assert main(["check", str(draft)]) == 1
+    draft.write_text("edited\n", encoding="utf-8")
+    assert vendor.init(ws, "acme-x1") == []  # idempotent: the vendor's edits are kept
+    assert draft.read_text(encoding="utf-8") == "edited\n"
+
+
 def test_init_refuses_unsafe_places(tmp_path: Path) -> None:
     clone = _fake_public_clone(tmp_path / "lamport")
     with pytest.raises(ValueError, match="public Lamport repository"):

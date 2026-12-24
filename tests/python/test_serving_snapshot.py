@@ -221,3 +221,55 @@ def test_vllm_only_isolated_refit(data: ModuleType, tmp_path: Path, existing_ind
     assert json.loads((results / "summary.json").read_bytes()) == [row]
     assert summary.read_bytes() == b"[]\n"
     assert sglang.read_bytes() == b"keep\n"
+
+
+@pytest.mark.parametrize(
+    "attempt",
+    ["18924448230/attempts/2", "18924487526/attempts/3", "18924543242/attempts/2"],
+)
+@pytest.mark.parametrize(
+    ("machine", "weight"),
+    [(DEVICE, "nvfp4"), (DEVICE, "fp8"), ("mi355x8-xgmi", "mxfp4")],
+)
+def test_verified_llama_cache(data: ModuleType, attempt: str, machine: str, weight: str) -> None:
+    base = sample()
+    url = base.source.url.rsplit("/runs/", 1)[0] + "/runs/" + attempt
+    p = replace(base, machine=machine, weight_format=weight, source=replace(base.source, url=url))
+    other = [
+        replace(p, source=replace(p.source, url=url + "0")),
+        replace(p, engine_version="unknown"),
+        replace(p, machine="h100x8-nvlink"),
+        replace(p, engine="trtllm"),
+        replace(p, expert_format="mxfp4"),
+    ]
+    assert data.normalize_formats([p, *other]) == [replace(p, kv_format="fp8"), *other]
+
+
+@pytest.mark.parametrize(
+    ("attempt", "image"),
+    [
+        ("22411520603/attempts/2", "vllm/vllm-openai:v0.15.1"),
+        ("26696226421/attempts/1", "vllm/vllm-openai:v0.22.0"),
+    ],
+)
+def test_gpt_oss_snapshot_equivalence(data: ModuleType, attempt: str, image: str) -> None:
+    base = sample()
+    url = base.source.url.rsplit("/runs/", 1)[0] + "/runs/" + attempt
+    old = replace(
+        base,
+        source=replace(base.source, url=url),
+        model="gpt-oss-120b",
+        weight_format="bf16",
+        expert_format="mxfp4",
+        engine_version=image,
+    )
+    current = replace(old, kv_format="fp8")
+    assert data.normalize_formats([old, current]) == [current, current]
+    other = [
+        replace(old, engine_version="unknown"),
+        replace(old, source=replace(old.source, url=url + "0")),
+        replace(old, machine="mi355x8-xgmi"),
+        replace(old, engine="trtllm"),
+        replace(old, expert_format=None),
+    ]
+    assert data.normalize_formats(other) == other

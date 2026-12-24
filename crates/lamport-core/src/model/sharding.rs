@@ -23,6 +23,8 @@ pub enum Primitive {
     FusedMoe,
     /// Gated DeltaNet linear attention: key and value heads split.
     Gdn,
+    /// Kimi Delta Attention: heads split (vLLM and SGLang `num_heads % tp == 0`).
+    Kda,
     /// Mamba-2: heads split; groups split unless there is one.
     Mamba,
     /// Vocabulary-parallel embedding or LM head.
@@ -148,7 +150,7 @@ impl Builder<'_> {
 #[must_use]
 #[allow(clippy::too_many_lines)]
 pub fn descriptors(spec: &ModelSpec, facts: &CheckpointFacts) -> Vec<Descriptor> {
-    use Primitive::{Column, FusedMoe, Gdn, Mamba, Qkv, Replicated, Row, Vocab};
+    use Primitive::{Column, FusedMoe, Gdn, Kda, Mamba, Qkv, Replicated, Row, Vocab};
     let h = u64::from(spec.hidden);
     let mut b = Builder {
         facts,
@@ -270,6 +272,81 @@ pub fn descriptors(spec: &ModelSpec, facts: &CheckpointFacts) -> Vec<Descriptor>
                     role,
                 );
                 b.push(gi, &at("linear_attn.out_proj"), Row, &[h], v, none, 0, role);
+            }
+            Attention::KimiDeltaNet {
+                heads, head_dim, ..
+            } => {
+                let proj = u64::from(heads) * u64::from(head_dim);
+                let d = u64::from(head_dim);
+                let hd = Heads {
+                    q: heads,
+                    kv: heads,
+                };
+                // q, k and v split by linear-attention heads (KDA reuses the GDN head rule:
+                // num_heads must be divisible by the attention TP size).
+                b.push(
+                    gi,
+                    &at("self_attn.qkv_proj"),
+                    Kda,
+                    &[proj, proj, proj],
+                    h,
+                    hd,
+                    0,
+                    role,
+                );
+                // The low-rank decay/output-gate down projections are replicated; their up
+                // projections and beta split by heads.
+                b.push(
+                    gi,
+                    &at("self_attn.f_a_proj"),
+                    Replicated,
+                    &[d],
+                    h,
+                    none,
+                    0,
+                    role,
+                );
+                b.push(
+                    gi,
+                    &at("self_attn.g_a_proj"),
+                    Replicated,
+                    &[d],
+                    h,
+                    none,
+                    0,
+                    role,
+                );
+                b.push(
+                    gi,
+                    &at("self_attn.f_b_proj"),
+                    Column,
+                    &[proj],
+                    d,
+                    none,
+                    0,
+                    role,
+                );
+                b.push(
+                    gi,
+                    &at("self_attn.g_b_proj"),
+                    Column,
+                    &[proj],
+                    d,
+                    none,
+                    0,
+                    role,
+                );
+                b.push(
+                    gi,
+                    &at("self_attn.b_proj"),
+                    Column,
+                    &[u64::from(heads)],
+                    h,
+                    none,
+                    0,
+                    role,
+                );
+                b.push(gi, &at("self_attn.o_proj"), Row, &[h], proj, none, 0, role);
             }
             Attention::Mamba2 {
                 heads,

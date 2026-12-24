@@ -11,6 +11,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from lamport import (
     __version__,
     _core,
@@ -19,6 +21,7 @@ from lamport import (
     detect,
     disagg,
     energy,
+    graph,
     machine,
     measure,
     model,
@@ -1023,6 +1026,7 @@ def _vendor_init(args: argparse.Namespace) -> int:
 # Arguments that name files a command reads, and files it writes (leak warnings).
 _INPUT_ARGS = (
     "machine",
+    "deployment_graph",
     "prices",
     "decode_prices",
     "calibration",
@@ -1089,6 +1093,18 @@ def _warn_leaks(args: argparse.Namespace) -> None:
 
 
 def _schema(args: argparse.Namespace) -> int:
+    if args.name is not None and not args.draft:
+        print("lamport schema: --name goes with --draft", file=sys.stderr)
+        return 2
+    if args.draft:
+        from lamport import machine_draft  # noqa: PLC0415 - only --draft needs it
+
+        try:
+            print(machine_draft.draft(args.name), end="")
+        except ValueError as e:
+            print(f"lamport schema: {e}", file=sys.stderr)
+            return 2
+        return 0
     print(json.dumps(machine.schema(), indent=2))
     return 0
 
@@ -1427,19 +1443,26 @@ def _pd_mix(args: argparse.Namespace, hs: disagg.HeteroSizer) -> dict[str, Any]:
         raise ValueError("--available and --decode-available must be at least 1")
     rows = disagg.size_mix(hs, rates, prefill_cost=cost_p, decode_cost=cost_d,
                            available=available)  # fmt: skip
-    out = {"currency": books[0].currency, "machine_cost": {"prefill": cost_p, "decode": cost_d},
+    out: dict[str, Any] = {"currency": books[0].currency,
+                           "machine_cost": {"prefill": cost_p, "decode": cost_d},
            "prices_sha256": {"prefill": books[0].sha256, "decode": books[1].sha256},
            "rows": rows}  # fmt: skip
     if args.deployment:
         if len(rates) != 1:
             raise ValueError("--deployment records one layout: give one --target-rps rate")
+        cur = books[0].currency
+        prices = {"prefill": disagg.Priced(args.prices, cost_p, cur),
+                  "decode": disagg.Priced(args.decode_prices, cost_d, cur)}  # fmt: skip
+        if rows[0]["cheapest"] == "mixed":
+            rec = disagg.mixed_deployment(hs, rows[0], prices, available)
+            if rec is None:
+                raise ValueError("no deployment record: the outer solve lost its mix")
+            out["record"] = rec
+            return out
         opt = disagg.cheapest_mix(hs, rates[0], prefill_cost=cost_p, decode_cost=cost_d,
                                   available=available)  # fmt: skip
         if opt is None:
             raise ValueError("no deployment record: no mix meets the targets at that rate")
-        cur = books[0].currency
-        prices = {"prefill": disagg.Priced(args.prices, cost_p, cur),
-                  "decode": disagg.Priced(args.decode_prices, cost_d, cur)}  # fmt: skip
         out["record"] = disagg.mix_deployment(hs, opt, prices, available)
     return out
 
@@ -1611,14 +1634,105 @@ def _pd_speculative(args: argparse.Namespace) -> int | None:
     return None
 
 
-def _pd(args: argparse.Namespace) -> int:
-    formats = _pd_formats(args)
-    if (code := _pd_speculative(args)) is not None:
-        return code
+# Flags a graph file replaces (machines, calibration, prices, links per pool) or that need one
+# model's layout (launches, records, the simulator), refused with --deployment-graph.
+_GRAPH_REFUSED = ("machine", "decode_machine", "mix",
+                  "calibration", "decode_calibration", "prices", "decode_prices", "available",
+                  "decode_available", "link_bytes_per_s", "link_capacity_bytes_per_s",
+                  "link_overhead_us", "kv_relayout", "kv_layerwise", "decode_engine",
+                  "decode_weights", "decode_kv", "decode_experts")  # fmt: skip
+
+
+def _graph_refusal(args: argparse.Namespace) -> str | None:
+    """Why ``pd --deployment-graph`` can't run with these flags, or None."""
+    for flag in _GRAPH_REFUSED:
+        if getattr(args, flag):
+            later = flag == "mix"
+            what = "not for graphs yet" if later else "the graph file sets it per pool or link"
+            return f"--{flag.replace('_', '-')} with --deployment-graph: {what}"
+    if args.tail and (args.target_rps or args.deployment):
+        return (
+            "--tail with --deployment-graph certifies the highest rate: drop --target-rps "
+            "and --deployment"
+        )
+    if args.tail and args.simulate:
+        return "--tail simulates already; drop --simulate"
+    if args.engine and not args.deployment:
+        return ("with --deployment-graph, launch settings go into the deployment record: add "
+                "--deployment FILE")  # fmt: skip
+    return None
+
+
+def _pd_graph(args: argparse.Namespace, formats: dict[str, Any]) -> int:
+    """``lamport pd --deployment-graph``: the outer solve over a graph file's pools."""
+    if why := _graph_refusal(args):
+        print(f"lamport pd: {why}", file=sys.stderr)
+        return 2
+    try:
+        rates = [float(x) for x in args.target_rps.split(",")] if args.target_rps else None
+        if args.deployment and rates is not None and len(rates) != 1:
+            raise ValueError("--deployment records one layout: give one --target-rps rate")
+        gs = graph.GraphSizer(
+            args.deployment_graph, args.model, args.workload, formats=formats,
+            ttft_target_s=args.ttft_target_ms / 1e3 if args.ttft_target_ms else None,
+            tpot_target_s=args.tpot_target_ms / 1e3 if args.tpot_target_ms else None,
+            chunk=args.chunk, budget=args.budget, max_model_len=args.max_model_len,
+            speculative=args.speculative, engines=tuple(args.engine or ()),
+        )  # fmt: skip
+        for p in gs.pools:
+            if p.calibration_note:
+                print(f"{p.id}: {p.calibration_note}")
+        files = [f for p in gs.pools for f in (p.machine, p.prices, p.calibration)]
+        for w in vendor.leak_warnings(files, [args.output]):
+            print(f"lamport: warning: {w}", file=sys.stderr)
+        if args.tail:
+            result = tail.GraphTailPlanner(gs, exact=args.exact, **_tail_options(args)).run()
+        else:
+            result = graph.run(gs, rates, exact=args.exact)
+            if args.simulate and (sol := gs.raw(exact=args.exact)) is not None:
+                result["simulation"] = graph.simulate_solution(gs, sol, requests=args.simulate)
+        record = (gs.deployment(rates[0] if rates else None, exact=args.exact)
+                  if args.deployment else None)  # fmt: skip
+    except (ValueError, OSError, yaml.YAMLError) as e:
+        print(f"lamport pd: {e}", file=sys.stderr)
+        return 2
+    print(tail.graph_report(result) if args.tail else graph.report(result))
+    if args.output:
+        _write_json(args.output, result)
+        print(f"wrote {args.output}")
+    if args.deployment:
+        if record is None:
+            print("lamport pd: no deployment record written: no deployment meets the targets",
+                  file=sys.stderr)  # fmt: skip
+            return 0
+        _write_json(args.deployment, record)
+        launched = sum(bool(r.get("launch")) for r in record["roles"])
+        what = f"{launched} with launch settings" if launched else "plan only"
+        print(f"wrote {args.deployment} (deployment-v2, kind graph: {len(record['roles'])} "
+              f"roles on {len(record['pools'])} pools; {what})")  # fmt: skip
+    return 0
+
+
+def _pd_other(args: argparse.Namespace, formats: dict[str, Any]) -> int | None:
+    """``pd`` on a graph file, a mix or two machines; None for one model on one machine."""
+    if args.deployment_graph:
+        return _pd_graph(args, formats)
+    if not args.machine:
+        print("lamport pd: give --machine (or --deployment-graph)", file=sys.stderr)
+        return 2
     if args.mix:
         return _pd_shared(args, formats)
     if args.decode_machine:
         return _pd_hetero(args, formats)
+    return None
+
+
+def _pd(args: argparse.Namespace) -> int:
+    formats = _pd_formats(args)
+    if (code := _pd_speculative(args)) is not None:
+        return code
+    if (code := _pd_other(args, formats)) is not None:
+        return code
     for flag in ("decode_calibration", "link_bytes_per_s", "link_capacity_bytes_per_s",
                  "target_rps", "decode_prices", "decode_weights", "decode_kv", "decode_experts",
                  "link_overhead_us", "kv_relayout", "kv_layerwise", "decode_engine",
@@ -1766,13 +1880,30 @@ def _add_mix_args(p: argparse.ArgumentParser, *, sizes: bool) -> None:
                    "has none or to test another value (reported as assumed)")  # fmt: skip
 
 
+def _add_graph_args(p: Any) -> None:
+    p.add_argument("--machine", help="machine file (prefill, or both pools)")
+    p.add_argument(
+        "--deployment-graph",
+        metavar="FILE",
+        help="a deployment-graph-v1 file instead of --machine: machine pools (each a count of "
+        "one machine file), the links between them and what each may run; the outer solve "
+        "picks how many machines run prefill, decode or whole requests, and where the KV goes",
+    )
+    p.add_argument(
+        "--exact",
+        action="store_true",
+        help="with --deployment-graph: solve over every pool and decode target exactly, not "
+        "only those the LP relaxation uses most (slower above 5 pools or 6 decode targets)",
+    )
+
+
 def _add_pd_parser(sub: Any) -> None:
     p = sub.add_parser(
         "pd", help="size prefill and decode pools: disaggregate or colocate, and how many devices"
     )
     speculative.add_args(p)
     p.add_argument("--model", required=True, help="HF config.json or its directory")
-    p.add_argument("--machine", required=True, help="machine file (prefill, or both pools)")
+    _add_graph_args(p)
     p.add_argument(
         "--decode-machine",
         help="machine file for the decode instances, if different: pair the two machines or "
@@ -1790,7 +1921,8 @@ def _add_pd_parser(sub: Any) -> None:
         "--deployment",
         metavar="FILE",
         help="write the recommended layout as a deployment-v2 record (each role's machine, "
-        "plan and instances, and the link between them)",
+        "plan and instances, and the link between them); with --deployment-graph, the "
+        "highest-rate deployment, or the cheapest at one --target-rps rate",
     )
     p.add_argument(
         "--target-rps",
@@ -1909,7 +2041,8 @@ def _add_pd_parser(sub: Any) -> None:
     t.add_argument("--warmup", type=float, default=0.1, help="share of each run dropped")
     t.add_argument("--iterations", type=int, default=6, help="bisection steps on the rate")
     t.add_argument("--candidates", type=int, default=2,
-                   help="best analytic layouts of each kind to check")  # fmt: skip
+                   help="best analytic layouts of each kind to check; with "
+                        "--deployment-graph, re-solves to certify beside the answer")  # fmt: skip
     t.add_argument(
         "--cv",
         type=float,
@@ -2253,12 +2386,24 @@ def _add_vendor_parser(sub: Any) -> None:
     )
     v.add_argument("directory", help="where to create it (not inside the public repository)")
     v.add_argument("--name", required=True, help="vendor or machine name, e.g. acme-x1")
-    v.add_argument("--from", dest="template", help="machine file to start from (copied, renamed)")
+    v.add_argument("--from", dest="template",
+                   help="machine file to start from (copied, renamed); without it, the "
+                   "'lamport schema --draft' draft is written")  # fmt: skip
     v.set_defaults(func=_vendor_init)
 
 
 def _add_schema_parser(sub: Any) -> None:
-    p = sub.add_parser("schema", help="print the machine file JSON Schema")
+    p = sub.add_parser(
+        "schema",
+        help="print the machine file JSON Schema, or with --draft a draft machine file",
+    )
+    p.add_argument(
+        "--draft",
+        action="store_true",
+        help="print a draft machine file instead: every schema field, required ones empty, "
+        "optional ones commented out, a source on every block with figures, and no figures",
+    )
+    p.add_argument("--name", help="with --draft: the machine name to fill in, e.g. acme-x1")
     p.set_defaults(func=_schema)
 
 

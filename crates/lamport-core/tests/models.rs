@@ -1089,3 +1089,138 @@ fn llama_3_2_drafts_match_their_checkpoints() {
         6_425_499_648 / 2
     );
 }
+
+/// Kimi Linear (`kimi_linear`): a 3:1 hybrid of 20 Kimi Delta Attention (KDA) linear layers and
+/// 7 NoPE MLA full-attention layers, on one dense layer followed by 26 MoE layers (256 routed
+/// experts top-8 and one shared expert each). The layer lists are `linear_attn_config`:
+/// `kda_layers` (20, 1-indexed), `full_attn_layers` (7: 4,8,12,16,20,24,27), with
+/// `head_dim=128`, `num_heads=32`, `short_conv_kernel_size=4`; the 7 MLA layers use
+/// `kv_lora_rank=512` + `qk_rope_head_dim=64` without Q projection LoRA (`q_lora_rank=null`,
+/// `mla_use_nope=true`). MoE routing is per the checkpoint's `KimiMoEGate` (adapted from
+/// DeepSeek-V3): `num_experts=256`, `num_experts_per_token=8`, `moe_router_activation_func=sigmoid`,
+/// `moe_renormalize=true`, `routed_scaling_factor=2.446`, `num_shared_experts=1`,
+/// `first_k_dense_replace=1`, `moe_layer_freq=1`, with 26 per-layer router biases. The index's
+/// `total_parameters` is 49,122,681,728; each KDA layer stores A_log (32) and dt_bias (4,096)
+/// in FP32, which accounts for the 165,120-byte gap between 2 × parameters and the index's
+/// `total_size` (98,245,528,576 bytes).
+#[test]
+fn kimi_linear_matches_checkpoint_bytes() {
+    use lamport_core::model::{Attention, Ffn};
+    let m = spec("kimi-linear-48b-a3b-instruct");
+    let s = m.summary();
+    assert_eq!(s.total_params, 49_122_681_728);
+    assert_eq!(2 * s.total_params + 2 * 20 * (32 + 4096), 98_245_528_576);
+    assert_eq!(s.layers, 27);
+    assert_eq!(m.groups.len(), 15);
+    let (mut kda, mut mla, mut dense, mut moe) = (0, 0, 0, 0);
+    for g in &m.groups {
+        let n = g.len();
+        match g.attention {
+            Attention::KimiDeltaNet {
+                heads: 32,
+                head_dim: 128,
+                conv_kernel: 4,
+            } => kda += n,
+            Attention::Mla {
+                heads: 32,
+                q_lora_rank: None,
+                kv_lora_rank: 512,
+                qk_nope_head_dim: 128,
+                qk_rope_head_dim: 64,
+                v_head_dim: 128,
+                indexer: None,
+            } => mla += n,
+            other => panic!("unexpected attention {other:?}"),
+        }
+        match g.ffn {
+            Ffn::Dense {
+                intermediate: 9216,
+                gated: true,
+                ..
+            } => dense += n,
+            Ffn::Moe {
+                experts: 256,
+                top_k: 8,
+                expert_intermediate: 1024,
+                shared_intermediate: 1024,
+                router_bias: true,
+                shared_gate: false,
+                gated: true,
+                ..
+            } => moe += n,
+            other => panic!("unexpected ffn {other:?}"),
+        }
+    }
+    assert_eq!((kda, mla, dense, moe), (20, 7, 1, 26));
+    // Only the 7 MLA layers cache KV: kv_lora_rank + qk_rope_head_dim per token
+    // (config: kv_lora_rank=512, qk_rope_head_dim=64).
+    assert_eq!(s.kv_elements_per_token, 7 * (512 + 64));
+    assert_eq!(s.kv_elements_per_token, 4_032);
+    // KDA has no KV cache: each of the 20 KDA layers keeps 32 × 128 × 128 temporal state and
+    // 3 × 32 × 128 × (short_conv_kernel_size - 1 = 3) convolution state per request.
+    assert_eq!(s.ssm_state_elements, 20 * 32 * 128 * 128);
+    assert_eq!(s.ssm_state_elements, 10_485_760);
+    assert_eq!(s.conv_state_elements, 20 * 3 * 32 * 128 * 3);
+    assert_eq!(s.conv_state_elements, 737_280);
+    // MoE routing: 26 MoE layers, 256 routed experts top-8 plus one shared expert (width 1024)
+    // and a per-layer router weight (2304 × 256) + router bias (256); parameters in classes.
+    assert_eq!(
+        s.params_by_class
+            .get(&lamport_core::model::TensorClass::Router),
+        Some(&(26 * (2304 * 256 + 256)))
+    );
+    assert_eq!(
+        s.params_by_class
+            .get(&lamport_core::model::TensorClass::Expert),
+        Some(&(26 * 256 * 3 * 2304 * 1024))
+    );
+    assert_eq!(
+        s.params_by_class
+            .get(&lamport_core::model::TensorClass::SharedExpert),
+        Some(&(26 * 3 * 2304 * 1024))
+    );
+    // Model card: 3B activated parameters (matmul parameters, LM head included, embedding excluded).
+    let active = s.active_matmul_params;
+    assert!(
+        (active as f64 - 3.0e9).abs() / 3.0e9 < 0.05,
+        "active {active}"
+    );
+}
+
+/// Kimi Linear's layer schedule and unmodelled options.
+#[test]
+fn kimi_linear_options_and_rejections() {
+    let base = |extra: &str| {
+        format!(
+            r#"{{"model_type": "kimi_linear", "hidden_size": 256, "vocab_size": 1000,
+            "num_hidden_layers": 4, "num_attention_heads": 4, "num_key_value_heads": 4,
+            "head_dim": 64, "intermediate_size": 512, "num_experts": 8,
+            "num_experts_per_token": 2, "moe_intermediate_size": 64,
+            "num_shared_experts": 1, "first_k_dense_replace": 1, "moe_layer_freq": 1,
+            "q_lora_rank": null, "kv_lora_rank": 64, "qk_nope_head_dim": 16,
+            "qk_rope_head_dim": 8, "v_head_dim": 16, "mla_use_nope": true,
+            "num_expert_group": 1, "topk_group": 1, "tie_word_embeddings": false,
+            "linear_attn_config": {{"kda_layers": [1, 2, 4],
+            "full_attn_layers": [3], "head_dim": 32, "num_heads": 4,
+            "short_conv_kernel_size": 4}}{extra}}}"#
+        )
+    };
+    let ok = ModelSpec::from_hf_config_str("k", &base("")).unwrap();
+    assert_eq!(ok.groups.len(), 4); // KDA dense, KDA MoE, MLA MoE, KDA MoE
+    let err = |cfg: &str| {
+        ModelSpec::from_hf_config_str("k", cfg)
+            .unwrap_err()
+            .to_string()
+    };
+    assert!(
+        err(&base("").replace(r#""kda_layers": [1, 2, 4]"#, r#""kda_layers": [1, 2]"#))
+            .contains("partition")
+    );
+    assert!(
+        err(&base("").replace(
+            r#""full_attn_layers": [3]"#,
+            r#""full_attn_layers": [3, 3]"#
+        ))
+        .contains("listed twice")
+    );
+}

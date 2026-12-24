@@ -86,6 +86,9 @@ pub enum DeploymentKind {
     Paired,
     /// Attention and FFN instances, on one machine or two (`lamport afd`).
     Afd,
+    /// Colocated, prefill and decode roles on any pools, each prefill role handing its KV to
+    /// a decode role (`lamport pd --deployment-graph`, decision 0018).
+    Graph,
 }
 
 /// What a role does (decision 0018: a role is an id and a kind).
@@ -223,6 +226,10 @@ pub struct Link {
     /// KV format change on arrival, when the roles keep their KV in different formats.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kv_conversion: Option<KvConversion>,
+    /// The physical link it runs over, when several role-to-role links share one: their
+    /// traffic together fits its `capacity_bytes_per_s`, which they all give.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fabric: Option<String>,
 }
 
 /// The KV crosses in the sender's format and is converted by the receiver.
@@ -314,14 +321,17 @@ pub enum DeploymentError {
 }
 
 impl Role {
-    /// Each launch runs this role: keyed by its engine, the same P/D role, the same first
-    /// device, and replicas covering exactly the role's devices.
     /// The role's kind: as given, or read from its name.
     #[must_use]
     pub fn kind(&self) -> Option<RoleKind> {
         self.kind.or_else(|| RoleKind::from_name(&self.name))
     }
 
+    /// Each launch runs this role: keyed by its engine, the same P/D role, the same first
+    /// device, and replicas covering exactly the role's devices on one machine. A role on
+    /// several machines (`instances` above `per_machine`) runs the same launch on each, so it
+    /// fills them: `instances` is a whole number of machines' `per_machine`, and the launch
+    /// has `per_machine` replicas.
     fn validate_launch(&self) -> Result<(), String> {
         let want = match self.kind() {
             Some(RoleKind::Prefill) => Some(PdRole::Prefill),
@@ -348,13 +358,24 @@ impl Role {
                     l.first_device, self.first_device
                 ));
             }
+            let per = self.per_machine.filter(|&m| self.instances > m);
+            if let Some(m) = per
+                && !self.instances.is_multiple_of(m)
+            {
+                return Err(format!(
+                    "{at}: the role spans machines with {} instances, not a whole number \
+                     of {m} per machine; one launch per machine needs them filled",
+                    self.instances
+                ));
+            }
             let (got, devices) = (
                 u64::from(l.replicas) * u64::from(l.devices_per_replica),
-                u64::from(self.instances) * u64::from(self.devices_per_instance),
+                u64::from(per.unwrap_or(self.instances)) * u64::from(self.devices_per_instance),
             );
             if got != devices {
+                let on = if per.is_some() { " per machine" } else { "" };
                 return Err(format!(
-                    "{at}: {} replicas x {} devices, but the role has {devices} devices",
+                    "{at}: {} replicas x {} devices, but the role has {devices} devices{on}",
                     l.replicas, l.devices_per_replica
                 ));
             }
@@ -480,6 +501,14 @@ impl Deployment {
                 vec![RoleKind::Prefill, RoleKind::Decode]
             }
             DeploymentKind::Afd => vec![RoleKind::Attention, RoleKind::Ffn],
+            DeploymentKind::Graph => {
+                let allowed = [RoleKind::Colocated, RoleKind::Prefill, RoleKind::Decode];
+                kinds
+                    .iter()
+                    .copied()
+                    .filter(|k| allowed.contains(k))
+                    .collect()
+            }
         };
         if kinds != want {
             return bad(format!(
@@ -748,6 +777,20 @@ impl Deployment {
         if has(RoleKind::Prefill) && !joins(RoleKind::Prefill, RoleKind::Decode, Carries::Kv) {
             return bad("prefill and decode roles need a KV link from prefill to decode".into());
         }
+        let sends_kv = |n: &str| {
+            self.links.iter().any(|l| {
+                l.from == n && l.carries == Carries::Kv && kind_of(&l.to) == Some(RoleKind::Decode)
+            })
+        };
+        if let Some(r) =
+            (self.roles.iter()).find(|r| r.kind() == Some(RoleKind::Prefill) && !sends_kv(&r.name))
+        {
+            return bad(format!(
+                "prefill role {:?} needs a KV link to a decode role",
+                r.name
+            ));
+        }
+        self.validate_fabrics()?;
         if has(RoleKind::Attention)
             && !(joins(RoleKind::Attention, RoleKind::Ffn, Carries::Activations)
                 && joins(RoleKind::Ffn, RoleKind::Attention, Carries::Activations))
@@ -755,6 +798,28 @@ impl Deployment {
             return bad(
                 "attention and FFN roles need an activations link each way between them".into(),
             );
+        }
+        Ok(())
+    }
+
+    /// Links sharing a fabric all give its capacity, the same one.
+    fn validate_fabrics(&self) -> Result<(), DeploymentError> {
+        let mut cap: BTreeMap<&str, Option<f64>> = BTreeMap::new();
+        for l in &self.links {
+            let Some(f) = l.fabric.as_deref() else {
+                continue;
+            };
+            if f.is_empty() || l.capacity_bytes_per_s.is_none() {
+                return Err(DeploymentError::Invalid(format!(
+                    "link {:?}: a fabric needs a name and the link's capacity",
+                    l.id
+                )));
+            }
+            if *cap.entry(f).or_insert(l.capacity_bytes_per_s) != l.capacity_bytes_per_s {
+                return Err(DeploymentError::Invalid(format!(
+                    "the links over fabric {f:?} give different capacities"
+                )));
+            }
         }
         Ok(())
     }

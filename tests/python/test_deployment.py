@@ -18,7 +18,8 @@ ROOT = Path(__file__).resolve().parents[2]
 H100X8 = ROOT / "machines" / "h100x8-nvlink.yaml"
 SN40L8 = ROOT / "machines" / "sn40l-8.yaml"
 LLAMA8 = ROOT / "models" / "llama-3.1-8b"
-WORKLOAD = ROOT / "workloads" / "azure-code-2023.yaml"
+# Pre-0.5.0 lognormal azure-code: its tight-TPOT verdict is "disaggregate" (test fixture).
+WORKLOAD = ROOT / "tests" / "python" / "fixtures" / "azure-code-lognormal.yaml"
 SCHEMA = json.loads((ROOT / "schemas" / "deployment-v2.json").read_text(encoding="utf-8"))
 
 

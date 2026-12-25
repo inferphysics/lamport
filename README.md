@@ -165,8 +165,8 @@ uv run lamport plan --model models/qwen3-30b-a3b --machine machines/h100x8-nvlin
 ```
 ```text
 split: tp=4 dp=2 pp=1 ep=True groups=1
-predicted: 4.213 ms/token, 15189 tok/s, 1.01x its split's lower bound (uncalibrated model)
-stage 0 time: memory 65%, sync 9%, overhead 6%, head 1%, host 19%
+predicted: 4.201 ms/token, 15233 tok/s, 1.01x its split's lower bound (uncalibrated model)
+stage 0 time: memory 65%, sync 9%, overhead 6%, head 1%, host 20%
 vllm (realisable; verified against vLLM v0.34.0 (62d4bc3c)), 1 x 8 devices:
   vllm serve models/qwen3-30b-a3b --tensor-parallel-size 4 --data-parallel-size 2 --enable-expert-parallel ...
 ```

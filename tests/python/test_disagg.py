@@ -17,15 +17,21 @@ H100X8 = ROOT / "machines" / "h100x8-nvlink.yaml"
 LLAMA8 = ROOT / "models" / "llama-3.1-8b"
 
 
+# The pre-0.5.0 lognormal azure-code workload: its tight-TPOT verdict is "disaggregate", which
+# shipped trace lengths no longer give for Llama-3.1-8B on 8x H100 (ratio within the tie band).
+CODE_FIXTURE = ROOT / "tests" / "python" / "fixtures" / "azure-code-lognormal.yaml"
+
+
 def _sizer(workload: str, ttft: float, tpot: float) -> disagg.Sizer:
-    return disagg.Sizer(LLAMA8, H100X8, ROOT / "workloads" / f"{workload}.yaml",
+    path = CODE_FIXTURE if workload == "fixture" else ROOT / "workloads" / f"{workload}.yaml"
+    return disagg.Sizer(LLAMA8, H100X8, path,
                         ttft_target_s=ttft, tpot_target_s=tpot)  # fmt: skip
 
 
 def test_loose_targets_colocate_tight_tpot_disaggregates() -> None:
     loose = _sizer("azure-conv-2023", 0.5, 0.05).run()
     assert loose["verdict"] == "colocate" and loose["ratio"] < 1
-    tight = _sizer("azure-code-2023", 0.3, 0.008).run()
+    tight = _sizer("fixture", 0.3, 0.008).run()
     assert tight["verdict"] == "disaggregate" and tight["ratio"] > 1 + disagg.TIE_BAND
     lay = tight["disaggregated"]
     used = sum(lay["instances"][k] * lay["pools"][k]["devices"] for k in ("prefill", "decode"))
@@ -81,7 +87,7 @@ def test_pool_launch_files_share_the_machine(
 
     out = tmp_path / "pd.json"
     code = main(["pd", "--model", str(LLAMA8), "--machine", str(H100X8),
-                 "--workload", str(ROOT / "workloads" / "azure-code-2023.yaml"),
+                 "--workload", str(CODE_FIXTURE),
                  "--ttft-target-ms", "300", "--tpot-target-ms", "8",
                  "--engine", "vllm", "--engine", "sglang", "-o", str(out)])  # fmt: skip
     assert code == 0

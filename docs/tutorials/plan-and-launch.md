@@ -22,16 +22,16 @@ the engine-launch file:
 
 ```text
 split: tp=4 dp=2 pp=1 ep=True groups=1
-predicted: 4.213 ms/token, 15189 tok/s, 1.01x its split's lower bound (uncalibrated model)
-stage 0 time: memory 65%, sync 9%, overhead 6%, head 1%, host 19%; layers limited by read:hbm 48
-unloaded TTFT (1357-token prompt): 0.006 s; goodput at target 15189 tok/s
-energy: 1489 tok/s per kW, 0.672 J per output token at 10.20 kW (devices at full rate, the rest idle; power figures: assumed)
+predicted: 4.201 ms/token, 15233 tok/s, 1.01x its split's lower bound (uncalibrated model)
+stage 0 time: memory 65%, sync 9%, overhead 6%, head 1%, host 20%; layers limited by read:hbm 48
+unloaded TTFT (1324-token prompt): 0.006 s; goodput at target 15233 tok/s
+energy: 1493 tok/s per kW, 0.670 J per output token at 10.20 kW (devices at full rate, the rest idle; power figures: assumed)
 memory per device (hbm, stage 0): weights 7.49, room for KV 59.57 of 67.06 GiB
-under load (simulated, Poisson): keeps up to 67.68 req/s (decode alone: 94.16); at 80% of that, TTFT p50 9 ms, p99 27 ms, TPOT 4.6 ms
-streaming from pcie at 20.00 ms/token: 955.5 MB/step overlapped, 789.3 MB/step serial
-search: 19 splits, 4 placed, 15 pruned
+under load (simulated, Poisson): keeps up to 50.13 req/s (decode alone: 72.92); at 80% of that, TTFT p50 8 ms, p99 33 ms, TPOT 4.4 ms
+streaming from pcie at 20.00 ms/token: 955.5 MB/step overlapped, 789.9 MB/step serial
+search: 19 splits, 5 placed, 14 pruned
 ties (within the 10% paired-error band, count as no difference):
-  tp=2 dp=4 pp=1 ep=True groups=1: 1.041x
+  tp=2 dp=4 pp=1 ep=True groups=1: 1.040x
   tp=8 dp=1 pp=1 ep=False groups=1: 1.078x
   tp=8 dp=1 pp=1 ep=True groups=1: 1.089x
 wrote plan.vllm.json

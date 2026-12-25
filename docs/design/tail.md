@@ -61,7 +61,7 @@ With `--decode-machine`, `lamport pd --tail` certifies paired layouts: prefill i
 
 Re-solves that find nothing, or a deployment already listed, are skipped. Each candidate is reported with its certified rate, and the pick is the highest, the solve's answer on ties.
 
-Measured (`llama-3.1-8b`, `azure-code-2023`, P99 TTFT 300 ms, TPOT 20 ms, 4 replications of 80 requests): since the solve counts the link's queue (#319), its answer has certified highest on every case we ran.
+Measured (`llama-3.1-8b`, `azure-code-2023`, P99 TTFT 300 ms, TPOT 20 ms, 4 replications of 80 requests, on the lognormal workload shipped before 0.5.0): since the solve counts the link's queue (#319), its answer has certified highest on every case we ran.
 - #318's 10 GB/s case (H100 prefill, SN40L decode, one machine each): the answer, handing off to one 8-device decode instance, certifies at 156.4 req/s; before #317 and #319 the solve's answer certified at no rate.
 - H100 and SN40L each also serving whole requests (50 GB/s): the answer certifies at 91.5 req/s; H100 alone at 30.7; SN40L alone at no rate (its 1-device prefill misses the P99 TTFT).
 
@@ -79,7 +79,7 @@ Bisection assumes that a layout meeting its targets at one rate meets them at ev
 ## Example: Poisson against a real trace
 
 Setup:
-- Llama-3.1-8B on 8× H100 (`machines/h100x8-nvlink.yaml`), lengths from `workloads/azure-code-2023.yaml`, prompts capped at 8,192 tokens.
+- Llama-3.1-8B on 8× H100 (`machines/h100x8-nvlink.yaml`), lengths from `workloads/azure-code-2023.yaml` (its lognormal fit, shipped before 0.5.0), prompts capped at 8,192 tokens.
 - Targets: P99 TTFT ≤ 300 ms, P99 TPOT ≤ 8 ms.
 - Search: 8 replications × 1,000 requests, 95% confidence, two candidates of each kind.
 

@@ -22,18 +22,18 @@ lamport pd \
 ```text
 uncalibrated model (add --calibration public, or a calibrate-fit file)
 targets: TTFT 1000 ms (mean), TPOT 100 ms
-colocated: 9.67 req/s on 8 devices (2 colocated)
-  colocated: 4 devices (tp=4 dp=1 pp=1), 4.84 req/s each; TTFT 1000 ms, TPOT 12.3 ms; batch 32, prefill utilisation 0.68, mixed step 22.4 ms, decode step 6.2 ms, prefix cache 1.66M tokens, hit 6%
-  energy: 0.95 req/s per kW, 2.66 J per output token at 10.20 kW (power figures: assumed)
-disaggregated: 6.60 req/s on 8 devices (3 prefill, 1 decode)
-  prefill: 2 devices (tp=2 dp=1 pp=1), 2.20 req/s each; TTFT 1000 ms; utilisation 0.50, mean prefill 229.4 ms, KV transfer 1.8 ms, prefix cache 0.96M tokens, hit 7%
-  decode: 2 devices (tp=2 dp=1 pp=1), 8.68 req/s each; TPOT 18.6 ms; batch 64
-  energy: 0.65 req/s per kW, 3.90 J per output token at 10.20 kW (power figures: assumed)
-verdict: colocate (disaggregated / colocated = 0.68x)
+colocated: 11.19 req/s on 8 devices (2 colocated)
+  colocated: 4 devices (tp=4 dp=1 pp=1), 5.59 req/s each; TTFT 1000 ms, TPOT 13.1 ms; batch 32, prefill utilisation 0.74, mixed step 21.6 ms, decode step 6.2 ms, prefix cache 1.66M tokens, hit 6%
+  energy: 1.10 req/s per kW, 2.71 J per output token at 10.20 kW (power figures: assumed)
+disaggregated: 8.17 req/s on 8 devices (3 prefill, 1 decode)
+  prefill: 2 devices (tp=2 dp=1 pp=1), 2.72 req/s each; TTFT 1000 ms; utilisation 0.58, mean prefill 214.2 ms, KV transfer 1.7 ms, prefix cache 0.96M tokens, hit 6%
+  decode: 2 devices (tp=2 dp=1 pp=1), 10.28 req/s each; TPOT 18.5 ms; batch 64
+  energy: 0.80 req/s per kW, 3.71 J per output token at 10.20 kW (power figures: assumed)
+verdict: colocate (disaggregated / colocated = 0.73x)
 wrote pd.json
 ```
 
-The Mooncake workloads carry a prefix-cache curve measured on their trace, so each instance prefills only the part of each prompt its free KV doesn't already hold. Here that is 6–7% of prompt tokens. `--no-prefix-cache` turns it off ([decision 0019](../decisions/0019-prefix-reuse-planning-input.md)).
+The Mooncake workloads carry a prefix-cache curve measured on their trace, so each instance prefills only the part of each prompt its free KV doesn't already hold. Here that is 6% of prompt tokens. `--no-prefix-cache` turns it off ([decision 0019](../decisions/0019-prefix-reuse-planning-input.md)).
 
 The verdict compares sustainable request rates and device counts. It is not a claim that
 disaggregation is always better. Tighten or loosen the targets and rerun to see the split change.

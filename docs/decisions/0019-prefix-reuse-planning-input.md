@@ -42,14 +42,16 @@
   | conversation | 8 | 0.102 | 0.115 | 0.114 |
 
   Splitting the cache across instances costs up to 0.013 of the hit share at 8 instances, so the curve is slightly optimistic there.
-- **Effect on plans** (8x H100, TTFT 2 s, TPOT 50 ms, best colocated layout, analytic):
+- **Effect on plans** (8x H100, TTFT 2 s, TPOT 50 ms, best colocated layout, analytic; rerun for 0.5.0 with the trace's own lengths, which replaced lognormal fits):
 
   | model, trace | without | with | hit |
   |---|---|---|---|
-  | Llama-3.1-8B, tool and agent | 18.73 req/s | 24.20 req/s (+29%) | 34% |
-  | Llama-3.1-70B, tool and agent | 1.55 req/s | 2.35 req/s (+52%) | 41% |
-  | Llama-3.1-8B, conversation | 11.25 req/s | 11.54 req/s (+3%) | 5% |
-  | Llama-3.1-70B, conversation | 0.93 req/s | 1.11 req/s (+19%) | 17% |
+  | Llama-3.1-8B, tool and agent | 23.08 req/s | 30.42 req/s (+32%) | 35% |
+  | Llama-3.1-70B, tool and agent | 1.96 req/s | 2.94 req/s (+50%) | 41% |
+  | Llama-3.1-8B, conversation | 13.12 req/s | 13.45 req/s (+3%) | 5% |
+  | Llama-3.1-70B, conversation | 1.09 req/s | 1.28 req/s (+18%) | 15% |
+
+  On the lognormal workloads first used here the gains were +29%, +52%, +3% and +19%.
 
 - **Without `prefix_cache`, results are bit-for-bit those of main**, simulation included, on three cases.
 

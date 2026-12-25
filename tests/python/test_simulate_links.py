@@ -71,7 +71,7 @@ def test_a_transfer_alone_takes_the_delay(setup: tuple[Any, str]) -> None:
     cm, _ = setup
     runs = []
     for link in (sim.Link(LANE, _wire), None):
-        reqs = sim.arrivals(str(CODE), 0.05, 30, seed=1)
+        reqs = sim.arrivals(str(CODE), 0.01, 30, seed=1)
         sim.simulate(cm.step_time, _pd(setup, link), reqs, transfer_s=_delay)
         runs.append(reqs)
     queued, delay = runs

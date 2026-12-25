@@ -22,7 +22,8 @@ H100X8 = ROOT / "machines" / "h100x8-nvlink.yaml"
 A100X8 = ROOT / "machines" / "a100x8-nvlink.yaml"
 SN40L8 = ROOT / "machines" / "sn40l-8.yaml"
 LLAMA8 = ROOT / "models" / "llama-3.1-8b"
-CODE = ROOT / "workloads" / "azure-code-2023.yaml"
+# Pre-0.5.0 lognormal azure-code (test fixture): the costs below were set on it.
+CODE = ROOT / "tests" / "python" / "fixtures" / "azure-code-lognormal.yaml"
 LINK = (10e-6, 50e9)
 FP8 = {"weight_format": "fp8", "kv_format": "fp8"}
 BF16 = {"weight_format": "bf16", "kv_format": "bf16"}

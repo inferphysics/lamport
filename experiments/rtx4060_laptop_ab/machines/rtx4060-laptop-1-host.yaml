@@ -1,0 +1,63 @@
+# NVIDIA GeForce RTX 4060 Laptop GPU (8 GB GDDR6) + 16 GB host memory over
+# PCIe Gen4 x8 (weights offload only, matching vLLM --cpu-offload-gb).
+#
+# Used for Challenge 1 (measured A/B of Lamport weight-to-host offload vs
+# vendor-default resident serving on Qwen3-0.6B-Base at C=28, ctx=2048).
+#
+# Dense peaks are attained rates on this laptop GPU from probe.json (FP16
+# 27.489 TFLOP/s, BF16 27.506 TFLOP/s, rounded to 3 s.f. = 27.5e12).
+schema: machine-v1
+name: rtx4060-laptop-1-host
+description: "One NVIDIA GeForce RTX 4060 Laptop GPU (8 GB GDDR6) with 16 GB host RAM over PCIe Gen4 x8"
+cost_kind: layerwise
+device_count: 1
+device:
+  paths:
+    - id: gddr
+      read_bytes_per_s: 256GB/s
+      source:
+        ref: "NVIDIA GeForce RTX 4060 Laptop GPU specification (128-bit GDDR6) and host nvidia-smi clocks.max.memory = 8001 MHz (16 Gbit/s per pin x 128 bits / 8 = 256 GB/s)."
+        confidence: vendor_doc
+    - id: pcie
+      read_bytes_per_s: 15.75GB/s
+      source:
+        ref: "PCIe Gen4 x8 unidirectional theoretical payload bandwidth (16 GT/s x 128/130 x 8 / 8 = 15.75 GB/s); host nvidia-smi reports pcie.link.gen.max=4, pcie.link.width.max=8."
+        confidence: vendor_doc
+  tiers:
+    - name: gddr
+      kind: gddr
+      path: gddr
+      capacity_bytes: 8GB
+      kv_formats: [fp16, bf16]
+      uses: [weights, kv, scratch]
+      source:
+        ref: "NVIDIA GeForce RTX 4060 Laptop GPU specification, 8 GB GDDR6 (8,188 MiB visible via nvidia-smi on this host)."
+        confidence: vendor_doc
+    - name: host
+      kind: host
+      path: pcie
+      capacity_bytes: 16GB
+      uses: [weights]
+      source:
+        ref: "Host system RAM on ASUS TUF Gaming F15 FX507VV (Win32_ComputerSystem TotalPhysicalMemory = 16,788,541,440 bytes); weights-only offload matching vLLM --cpu-offload-gb."
+        confidence: measured
+  compute:
+    peak_flops_per_s: {fp16: 27.5e12, bf16: 27.5e12}
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+    source:
+      ref: "Measured dense MMA rates with FP32 accumulation in probe.json (FP16 27.489 TFLOP/s, BF16 27.506 TFLOP/s, rounded to 3 s.f.). Efficiencies are unchanged assumptions from rtx4090x4.yaml."
+      confidence: assumed
+topology:
+  - level: node
+    devices: 1
+    bytes_per_s: 0
+    hop_ns: 0
+    source:
+      ref: "One GPU in the measured allocation, hence no inter-device link or hop."
+      confidence: measured
+capabilities:
+  hal_level: 0
+  decode_from_host: true
+source:
+  ref: "NVIDIA GeForce RTX 4060 Laptop GPU product specifications and ASUS TUF Gaming F15 FX507VV host inspection"
+  confidence: vendor_doc

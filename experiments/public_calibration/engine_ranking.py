@@ -177,8 +177,10 @@ def evaluate(points: Sequence[Any], matched: set[tuple[Any, ...]]) -> dict[str, 
         "comparisons": comparisons,
         "note": None
         if n
-        else "No exactly matched workload produced two held-out predictions; a cross-engine hit rate "
-        "cannot be estimated.",
+        else (
+            "No exactly matched workload produced two held-out predictions; "
+            "a cross-engine hit rate cannot be estimated."
+        ),
     }
 
 

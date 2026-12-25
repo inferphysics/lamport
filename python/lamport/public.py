@@ -1040,8 +1040,9 @@ class Resolved:
                      f"with about {1e3 * t['serving_overhead_s']:.0f} ms of serving overhead "
                      "per request that Lamport's TTFT leaves out")  # fmt: skip
         elif t:
-            text += ("\n  TTFT: prefill left at the model's default (a fitted value didn't beat it "
-                     "on held-out data)")  # fmt: skip
+            text += ("\n  TTFT: not calibrated (the prefill fitted to TTFT didn't beat the "
+                     "default on held-out TTFT; it is kept because the decode fit was made "
+                     "with it)")  # fmt: skip
         return text
 
 

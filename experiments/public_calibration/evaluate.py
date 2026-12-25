@@ -142,6 +142,30 @@ def _ttft_scores(
     return f2, loso, lomo
 
 
+def _coupled(
+    name: str, tpot: list[public.Point], ttft: list[public.Point]
+) -> tuple[public.Fit, public.Fit | None]:
+    """Stage 1 with prefill efficiency held at the value the TTFT points identify.
+
+    A mean TPOT carries the prefill of the other requests (``public.Predictor.predict``), so the
+    decode fit depends on the prefill efficiency. Left at the machine file's default (0.75), it
+    makes prefill 3-4x too fast where TTFT says 0.16-0.30 on B200 and the AMD GPUs, and the
+    decode parameters absorb the missing time in a way that depends on each model's prefill
+    share: what transfers badly across models. So: fit decode, fit prefill and the serving
+    overhead to TTFT with decode held, refit decode with that prefill held. No parameter is
+    added; prefill is identified by a different metric. Returns (stage 1, stage 2 or None)."""
+    f = public.fit_points(ROOT, name, tpot, PARAMS)
+    if len({p.source.url for p in ttft}) < 2:
+        return f, None
+    g = public.fit_points(ROOT, name, ttft, public.PREFILL_PARAMS, fixed=_fixed(f))
+    pf = {"prefill": _fixed(g)["prefill"]}
+    return public.fit_points(ROOT, name, tpot, PARAMS, fixed=pf), g
+
+
+def _prefill_of(g: public.Fit | None) -> dict[str, float]:
+    return {} if g is None else {"prefill": _fixed(g)["prefill"]}
+
+
 def _med(e: list[float]) -> float:
     return float(np.median(np.abs(e))) if e else math.inf
 
@@ -240,9 +264,19 @@ def evaluate(
         _require_models(name, pts, "sglang", "SGLang")
     if ship and engine == "trtllm":
         _require_models(name, pts, "trtllm", "TensorRT-LLM")
-    f = public.fit_points(ROOT, name, pts, PARAMS)
-    loso = public.leave_one_source_out(ROOT, name, pts, PARAMS)
+    ttft_pts, _ = _usable([p for p in mine if _prefill(p)], pr, sp)
+    f, g1 = _coupled(name, pts, ttft_pts)
+
+    def fixed_for(url: str) -> dict[str, float]:
+        rest1 = [p for p in pts if p.source.url != url]
+        rest2 = [p for p in ttft_pts if p.source.url != url]
+        return _prefill_of(_coupled(name, rest1, rest2)[1]) if rest1 else {}
+
+    loso = public.leave_one_source_out(ROOT, name, pts, PARAMS, fixed_for=fixed_for)
     f2, ttft = _stage2(name, base, mine, pts, f, ext, _med([h.error for h in loso]))
+    # The decode parameters hold only with the prefill efficiency they were fitted at, so the
+    # shipped file carries it even when stage 2's own gate (``_stage2``) doesn't ship it.
+    shipped_prefill = f2 if f2 is not None else g1
     guard = ttft.get("tpot_guard")
     if guard is None:
         print(f"{name} ({engine}): stage 2 not fitted ({ttft['points']} TTFT points, < 2 sources)")
@@ -253,21 +287,24 @@ def evaluate(
               f"tpot_held_out_run={100 * guard['tpot_held_out_run']:.1f}% "
               f"prefill_ships={ttft['shipped']}")  # fmt: skip
     if ship:
-        doc = public.to_calibration(f, base, f2)
+        doc = public.to_calibration(f, base, shipped_prefill)
         public.write_calibration(
             doc, ROOT / "calibrations" / "public" / f"{name}.{engine}.calib.yaml"
         )
-    uncal = [u / p.value - 1 for u, p in zip(f.uncalibrated, pts, strict=True)]
+    # Uncalibrated: every default, prefill included (f.uncalibrated holds the coupled prefill).
+    uncal = [pr.predict(p, sp.start) / p.value - 1 for p in pts]
     lomo: list[float] = []
     for model in sorted({p.model for p in pts}):
         rest = [p for p in pts if p.model != model]
         if not rest:
             continue
-        g = public.fit_points(ROOT, name, rest, PARAMS)
-        lomo += [pr.predict(p, _x(g)) / p.value - 1 for p in pts if p.model == model]
-    # The shipped file: decode from stage 1, prefill efficiency from stage 2. Mean TPOT mixes in
-    # prefill steps, so in-sample and external decode accuracy are scored on the file as shipped.
-    fpr = _shipped_predictor(base, f2)
+        g, gp = _coupled(name, rest, [p for p in ttft_pts if p.model != model])
+        prm = public.Predictor(ROOT, base, public.space(base, PARAMS, _prefill_of(gp)))
+        lomo += [prm.predict(p, _x(g)) / p.value - 1 for p in pts if p.model == model]
+    # The shipped file: decode from stage 1, prefill efficiency from stage 2 (or the coupled
+    # fit's). Mean TPOT mixes in prefill steps, so in-sample and external decode accuracy are
+    # scored on the file as shipped.
+    fpr = _shipped_predictor(base, shipped_prefill)
     ext_pts, ext_dropped = _usable([p for p in ext if p.machine == name and _decode(p)], pr, sp)
     by_source: dict[str, dict[str, Any]] = {}
     for p in ext_pts:

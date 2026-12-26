@@ -37,6 +37,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CORPUS = ROOT / "calibrations" / "public" / "corpus"
 RESULTS = ROOT / "results" / "public_calibration"
 PARAMS = ("bw", "hop", "c0")
+JOINT_OVERHEAD_PARAMS = ("bw", "hop", "c0", "t0")
 MACHINES = (
     "h100x8-nvlink", "h200x8-nvlink", "b200x8-nvlink",
     "mi300x8-xgmi", "mi325x8-xgmi", "mi355x8-xgmi",
@@ -236,6 +237,177 @@ def _require_models(name: str, points: Sequence[public.Point], engine: str, labe
         )
 
 
+def _joint_scores(
+    name: str,
+    base: dict[str, Any],
+    tpot: list[public.Point],
+    ttft: list[public.Point],
+    names: tuple[str, ...],
+    engine: str = ENGINE,
+) -> tuple[public.Fit, list[float], list[float], list[float], list[float]]:
+    """Heteroscedastic Huber joint MAP fit on TPOT + low-concurrency TTFT, with strict
+    held-out-run and held-out-model scoring (both metrics of the held-out fold are excluded)."""
+    all_pts = tpot + ttft
+    f = public.fit_points(ROOT, name, all_pts, names, robust=True, engine=engine)
+    sp = public.space(base, names, engine=engine)
+    pr = public.Predictor(ROOT, base, sp)
+    loso_tpot: list[float] = []
+    loso_ttft: list[float] = []
+    for url in sorted({p.source.url for p in all_pts}):
+        rest = [p for p in all_pts if p.source.url != url]
+        if not rest:
+            continue
+        g = public.fit_points(ROOT, name, rest, names, robust=True, engine=engine)
+        xg = _x(g)
+        loso_tpot += [pr.predict(p, xg) / p.value - 1 for p in tpot if p.source.url == url]
+        loso_ttft += [pr.predict(p, xg) / p.value - 1 for p in ttft if p.source.url == url]
+    lomo_tpot: list[float] = []
+    lomo_ttft: list[float] = []
+    for model in sorted({p.model for p in all_pts}):
+        rest = [p for p in all_pts if p.model != model]
+        if not rest:
+            continue
+        g = public.fit_points(ROOT, name, rest, names, robust=True, engine=engine)
+        xg = _x(g)
+        lomo_tpot += [pr.predict(p, xg) / p.value - 1 for p in tpot if p.model == model]
+        lomo_ttft += [pr.predict(p, xg) / p.value - 1 for p in ttft if p.model == model]
+    return f, loso_tpot, lomo_tpot, loso_ttft, lomo_ttft
+
+
+def _evaluate_joint(
+    name: str,
+    base: dict[str, Any],
+    sp: public.Space,
+    pr: public.Predictor,
+    mine: list[public.Point],
+    pts: list[public.Point],
+    dropped: int,
+    ext: list[public.Point],
+    engine: str,
+    ship: bool,
+) -> dict[str, Any]:
+    """Heteroscedastic Huber joint MAP evaluation of (bw, hop, c0|layer, prefill, t0)."""
+    sp_j = public.space(base, public.JOINT_PARAMS, engine=engine)
+    pr_j = public.Predictor(ROOT, base, sp_j)
+    ttft_pts, ttft_dropped = _usable([p for p in mine if _prefill(p)], pr_j, sp_j)
+    f, loso_tpot, lomo_tpot, loso_ttft, lomo_ttft = _joint_scores(
+        name, base, pts, ttft_pts, public.JOINT_PARAMS, engine
+    )
+    _, _, _, b_loso_ttft, b_lomo_ttft = _joint_scores(
+        name, base, pts, ttft_pts, JOINT_OVERHEAD_PARAMS, engine
+    )
+    beats = _med(loso_ttft) < _med(b_loso_ttft)
+    identified = next(e.identified for e in f.estimates if e.name == "prefill")
+    xf = _x(f)
+    in_sample_tpot = [pr_j.predict(p, xf) / p.value - 1 for p in pts]
+    in_sample_ttft = [pr_j.predict(p, xf) / p.value - 1 for p in ttft_pts]
+    tpot_in_sample = _med(in_sample_tpot)
+    tpot_loso = _med(loso_tpot)
+    stage1_loso = _med(
+        [h.error for h in public.leave_one_source_out(ROOT, name, pts, PARAMS, engine=engine)]
+    )
+    ship_prefill = beats and identified and tpot_in_sample <= tpot_loso and tpot_loso <= stage1_loso
+    if not ship_prefill:
+        row = _evaluate_two_stage(name, base, sp, pr, mine, pts, dropped, ext, engine, ship)
+        if not row["ttft"].get("shipped") and "estimates" in row["ttft"]:
+            # Keep serving_overhead_s consistent with the shipped file's default prefill (0.75).
+            f1_est = {k: v["value"] for k, v in row["estimates"].items()}
+            f_oh_t0 = public.fit_points(
+                ROOT, name, ttft_pts, ("t0",), fixed=f1_est, robust=True, engine=engine
+            )
+            t0_e = f_oh_t0.estimates[0]
+            row["ttft"]["estimates"]["t0"] = {
+                "value": t0_e.value,
+                "lo": t0_e.lo,
+                "hi": t0_e.hi,
+                "identified": t0_e.identified,
+            }
+        return row
+    print(
+        f"{name} ({engine}): joint prefill identified={identified} "
+        f"tpot_in_sample={100 * tpot_in_sample:.1f}% "
+        f"tpot_held_out_run={100 * tpot_loso:.1f}% "
+        f"prefill_ships={ship_prefill}"
+    )
+    if ship:
+        doc = public.to_calibration(f, base)
+        public.write_calibration(
+            doc, ROOT / "calibrations" / "public" / f"{name}.{engine}.calib.yaml"
+        )
+    unc_sp = public.space(base, (), engine=engine)
+    unc_pr = public.Predictor(ROOT, base, unc_sp)
+    uncal_tpot = [unc_pr.predict(p, unc_sp.start) / p.value - 1 for p in pts]
+    uncal_ttft = [unc_pr.predict(p, unc_sp.start) / p.value - 1 for p in ttft_pts]
+    ext_tpot, ext_dropped = _usable(
+        [p for p in ext if p.machine == name and _decode(p)], pr_j, sp_j
+    )
+    ext_by_src: dict[str, dict[str, list[float]]] = {}
+    for p in ext_tpot:
+        d = ext_by_src.setdefault(p.source.url, {"cal": [], "uncal": []})
+        d["cal"].append(pr_j.predict(p, xf) / p.value - 1)
+        d["uncal"].append(unc_pr.predict(p, unc_sp.start) / p.value - 1)
+    ext_ttft, _ = _usable([p for p in ext if p.machine == name and _prefill(p)], pr_j, sp_j)
+    ext_ttft_by_src: dict[str, dict[str, list[float]]] = {}
+    for p in ext_ttft:
+        d = ext_ttft_by_src.setdefault(p.source.url, {"cal": [], "uncal": []})
+        d["cal"].append(pr_j.predict(p, xf) / p.value - 1)
+        d["uncal"].append(unc_pr.predict(p, unc_sp.start) / p.value - 1)
+    ttft_estimates = {
+        e.name: {"value": e.value, "lo": e.lo, "hi": e.hi, "identified": e.identified}
+        for e in f.estimates
+        if e.name in public.PREFILL_PARAMS
+    }
+    ttft_info = {
+        "points": len(ttft_pts),
+        "dropped_infeasible": ttft_dropped,
+        "shipped": True,
+        "tpot_guard": {
+            "beats_overhead_only": beats,
+            "prefill_identified": identified,
+            "tpot_in_sample": tpot_in_sample,
+            "tpot_as_shipped_with_prefill": tpot_in_sample,
+            "tpot_held_out_run": tpot_loso,
+        },
+        "estimates": ttft_estimates,
+        "uncalibrated": _stats(uncal_ttft),
+        "in_sample": _stats(in_sample_ttft),
+        "leave_one_source_out": _stats(loso_ttft),
+        "leave_one_model_out": _stats(lomo_ttft),
+        "overhead_only": {
+            "leave_one_source_out": _stats(b_loso_ttft),
+            "leave_one_model_out": _stats(b_lomo_ttft),
+        },
+        "external": {
+            url: {"calibrated": _stats(d["cal"]), "uncalibrated": _stats(d["uncal"])}
+            for url, d in ext_ttft_by_src.items()
+        },
+    }
+    return {
+        "machine": name,
+        "engine": engine,
+        "points": len(pts),
+        "dropped_infeasible": dropped,
+        "sources": len({p.source.url for p in pts}),
+        "models": sorted({p.model for p in pts}),
+        "estimates": {
+            e.name: {"value": e.value, "lo": e.lo, "hi": e.hi, "identified": e.identified}
+            for e in f.estimates
+            if e.name != "t0"
+        },
+        "uncalibrated": _stats(uncal_tpot),
+        "in_sample": _stats(in_sample_tpot),
+        "in_sample_as_shipped": _stats(in_sample_tpot),
+        "leave_one_source_out": _stats(loso_tpot),
+        "leave_one_model_out": _stats(lomo_tpot),
+        "external": {
+            url: {"calibrated": _stats(d["cal"]), "uncalibrated": _stats(d["uncal"])}
+            for url, d in ext_by_src.items()
+        },
+        "external_dropped_infeasible": ext_dropped,
+        "ttft": ttft_info,
+    }
+
+
 def evaluate(
     name: str,
     fit_pts: list[public.Point],
@@ -246,6 +418,23 @@ def evaluate(
     base, sp, pr = _predictor(name, engine)
     mine = [p for p in fit_pts if p.machine == name and p.engine == engine]
     pts, dropped = _usable([p for p in mine if _decode(p)], pr, sp)
+    if engine == "vllm" and len({p.source.url for p in mine if _prefill(p)}) >= 2:
+        return _evaluate_joint(name, base, sp, pr, mine, pts, dropped, ext, engine, ship)
+    return _evaluate_two_stage(name, base, sp, pr, mine, pts, dropped, ext, engine, ship)
+
+
+def _evaluate_two_stage(
+    name: str,
+    base: dict[str, Any],
+    sp: public.Space,
+    pr: public.Predictor,
+    mine: list[public.Point],
+    pts: list[public.Point],
+    dropped: int,
+    ext: list[public.Point],
+    engine: str,
+    ship: bool,
+) -> dict[str, Any]:
     if ship and engine == "sglang":
         _require_models(name, pts, "sglang", "SGLang")
     if ship and engine == "trtllm":

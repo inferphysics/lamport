@@ -922,3 +922,92 @@ def test_native_fp4_machine_gate_is_engine_specific(mach: str) -> None:
         "hop",
         "layer",
     )
+
+
+def test_metric_scales_separates_decode_and_ttft_noise() -> None:
+    src = public.Source("https://example.test/r1", "open-benchmark", "2026-12-17", "raw-file")
+
+    def _pt(i: int, metric: public.Metric) -> public.Point:
+        return public.Point(
+            id=f"{metric}-{i}", source=src, engine="vllm", model="llama-3.1-70b",
+            machine="h100x8-nvlink", tp=4, metric=metric, statistic="mean",
+            value=0.05 if metric == "tpot" else 0.5, concurrency=8, isl=1024, osl=1024,
+        )  # fmt: skip
+
+    tpot_pts = [_pt(i, "tpot") for i in range(6)]
+    ttft_pts = [_pt(i, "ttft") for i in range(6)]
+    r_tpot = np.array([-0.04, -0.02, -0.01, 0.01, 0.02, 0.04])
+    r_ttft = np.array([-0.40, -0.25, -0.10, 0.10, 0.25, 0.40])
+    # Single-metric group matches scalar MAD / sigma.
+    s_only, w_only = public._metric_scales(tpot_pts, r_tpot, 3, robust=True)
+    assert np.allclose(s_only, public._mad_scale(r_tpot))
+    assert w_only is not None and np.allclose(w_only, public._huber_weights(r_tpot, s_only[0]))
+    # Joint decode + TTFT scales each group independently so noisy TTFT does not inflate TPOT scale.
+    s_joint, w_joint = public._metric_scales(
+        tpot_pts + ttft_pts, np.concatenate([r_tpot, r_ttft]), 5, robust=True
+    )
+    assert np.allclose(s_joint[:6], public._mad_scale(r_tpot))
+    assert np.allclose(s_joint[6:], public._mad_scale(r_ttft))
+    assert float(s_joint[6]) > 4.0 * float(s_joint[0])
+    assert w_joint is not None and w_joint.shape == (12,)
+
+
+def test_joint_fit_recovers_decode_and_prefill_under_noisy_ttft() -> None:
+    base = machine.load(ROOT / "machines" / "h100x8-nvlink.yaml").data
+    sp = public.space(base, public.JOINT_PARAMS, engine="vllm")
+    pr = public.Predictor(ROOT, base, sp)
+    truth = np.array([0.78, 22e-6, 1.1e-3, 0.45, 0.025])
+    pts: list[public.Point] = []
+    # Synthetic multi-source TPOT (tight) + TTFT (with 20% alternating noise) points.
+    configs = [
+        ("s1", "llama-3.1-70b", 4, "fp8", 1, 1024, 1024),
+        ("s1", "llama-3.1-70b", 4, "fp8", 4, 1024, 1024),
+        ("s1", "llama-3.1-70b", 4, "fp8", 8, 1024, 1024),
+        ("s1", "llama-3.1-70b", 4, "fp8", 16, 8192, 1024),
+        ("s1", "llama-3.1-70b", 4, "fp8", 32, 1024, 1024),
+        ("s1", "llama-3.1-70b", 4, "fp8", 64, 1024, 1024),
+        ("s2", "llama-3.1-70b", 8, "fp8", 1, 1024, 1024),
+        ("s2", "llama-3.1-70b", 8, "fp8", 4, 1024, 1024),
+        ("s2", "llama-3.1-70b", 8, "fp8", 8, 8192, 1024),
+        ("s2", "llama-3.1-70b", 8, "fp8", 16, 8192, 1024),
+        ("s2", "llama-3.1-70b", 8, "fp8", 32, 1024, 1024),
+        ("s2", "llama-3.1-70b", 8, "fp8", 64, 1024, 1024),
+        ("s3", "llama-3.1-8b", 1, "fp8", 1, 1024, 1024),
+        ("s3", "llama-3.1-8b", 1, "fp8", 4, 1024, 1024),
+        ("s3", "llama-3.1-8b", 1, "fp8", 8, 1024, 1024),
+        ("s3", "llama-3.1-8b", 1, "fp8", 16, 8192, 1024),
+        ("s3", "llama-3.1-8b", 1, "fp8", 32, 1024, 1024),
+        ("s3", "llama-3.1-8b", 1, "fp8", 64, 1024, 1024),
+    ]
+    for i, (src_id, model, tp, fmt, conc, isl, osl) in enumerate(configs):
+        src = public.Source(
+            f"https://example.test/{src_id}", "open-benchmark", "2026-12-17", "raw-file"
+        )
+        p_tpot = public.Point(
+            id=f"tpot-{i}",
+            source=src,
+            engine="vllm",
+            model=model,
+            machine="h100x8-nvlink",
+            tp=tp,
+            weight_format=fmt,
+            kv_format=fmt,
+            metric="tpot",
+            statistic="mean",
+            value=1.0,
+            concurrency=conc,
+            isl=isl,
+            osl=osl,
+        )
+        pts.append(replace(p_tpot, value=pr.predict(p_tpot, truth)))
+        if conc <= public.TTFT_MAX_CONCURRENCY:
+            p_ttft = replace(p_tpot, id=f"ttft-{i}", metric="ttft")
+            noise = 1.20 if i % 2 == 0 else 1.0 / 1.20
+            pts.append(replace(p_ttft, value=pr.predict(p_ttft, truth) * noise))
+    fit = public.fit_points(
+        ROOT, "h100x8-nvlink", pts, public.JOINT_PARAMS, robust=True, engine="vllm"
+    )
+    est = {e.name: e.value for e in fit.estimates}
+    assert est["bw"] == pytest.approx(0.78, rel=0.05)
+    assert est["hop"] == pytest.approx(22e-6, rel=0.10)
+    assert est["prefill"] == pytest.approx(0.45, rel=0.10)

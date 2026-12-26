@@ -241,6 +241,82 @@ pub(crate) fn expected_max_normal_from_groups(groups: &[(f64, f64, i32)]) -> f64
     })
 }
 
+/// Tile size `block_size_m` selected by vLLM's Marlin MoE kernel
+/// (`vllm/model_executor/layers/fused_moe/experts/marlin_moe.py`), floored at 16.
+#[must_use]
+pub fn marlin_block_m(tokens: f64, top_k: u32, experts: u32) -> u32 {
+    if experts == 0 || tokens <= 0.0 || top_k == 0 {
+        return 16;
+    }
+    let avg = tokens * f64::from(top_k) / f64::from(experts);
+    let mut block = 64u32;
+    for b in [8u32, 16, 32, 48, 64] {
+        block = b;
+        if avg / f64::from(b) < 0.9 {
+            break;
+        }
+    }
+    block.max(16)
+}
+
+/// Expected padded row count `E[ceil(N / block_m) * block_m]` for `N ~ Poisson(lam)`.
+#[must_use]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+pub fn expected_padded_rows(lam: f64, block_m: u32) -> f64 {
+    if lam <= 0.0 {
+        return 0.0;
+    }
+    if block_m <= 1 {
+        return lam;
+    }
+    let b = f64::from(block_m);
+    if lam > 4.0 * b {
+        return lam + 0.5 * (b - 1.0);
+    }
+    let k_max = (lam + 6.0 * lam.max(1.0).sqrt() + 2.0 * b) as u32;
+    let mut pk = (-lam).exp();
+    let mut e_pad = 0.0;
+    for k in 1..=k_max {
+        pk *= lam / f64::from(k);
+        if pk < 1e-14 && f64::from(k) > lam {
+            break;
+        }
+        let padded = k.div_ceil(block_m) * block_m;
+        e_pad += pk * f64::from(padded);
+    }
+    e_pad
+}
+
+/// Expected padded-to-unpadded routed row ratio across all experts for `tokens` routed tokens
+/// with per-expert popularity `pop` (or uniform `top_k / experts` when `None`).
+#[must_use]
+pub fn expected_padded_row_ratio(
+    tokens: f64,
+    pop: Option<&[f64]>,
+    experts: u32,
+    top_k: u32,
+    block_m: u32,
+) -> f64 {
+    if tokens <= 0.0 || experts == 0 || top_k == 0 || block_m <= 1 {
+        return 1.0;
+    }
+    let denom = tokens * f64::from(top_k);
+    if let Some(p) = pop {
+        let padded: f64 = p
+            .iter()
+            .map(|&pe| expected_padded_rows(tokens * pe, block_m))
+            .sum();
+        (padded / denom).max(1.0)
+    } else {
+        let lam = denom / f64::from(experts);
+        (expected_padded_rows(lam, block_m) / lam).max(1.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

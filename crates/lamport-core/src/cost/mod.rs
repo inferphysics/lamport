@@ -98,6 +98,10 @@ pub struct Plan {
     /// e.g. vLLM Marlin on SM90 or Triton W4A16 on gfx942). In `(0, 1]`; `None` means 1.0.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub software_dequant: Option<f64>,
+    /// Per-expert M-dimension row padding for grouped MoE GEMMs (`marlin` for vLLM SM90 Marlin
+    /// MoE `block_size_m` rounding); `None` bills unpadded routed tokens.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expert_row_padding: Option<ExpertRowPadding>,
     /// KV format.
     pub kv_format: NumFormat,
     /// Recurrent SSM-state format of linear-attention layers (Gated DeltaNet); BF16 when absent,
@@ -124,6 +128,16 @@ pub struct Plan {
     /// LoRA adapter slots kept loaded (vLLM `--max-loras`) and their rank; `None` without LoRA.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lora: Option<Lora>,
+}
+
+/// Routed-expert GEMM M-dimension row padding for grouped MoE kernels that round each expert's
+/// routed token count up to a tile size `block_size_m`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExpertRowPadding {
+    /// vLLM Marlin MoE (`marlin_moe.py`): selects `block_size_m` from `{8, 16, 32, 48, 64}`
+    /// (floored at 16) and pads each expert's routed tokens up to `block_size_m`.
+    Marlin,
 }
 
 /// LoRA serving (C1): `adapters` slots of rank `rank`, preallocated in every targeted layer
@@ -161,6 +175,7 @@ impl Default for Plan {
             expert_format: None,
             expert_alignment: None,
             software_dequant: None,
+            expert_row_padding: None,
             kv_format: NumFormat::Bf16,
             state_format: None,
             act_format: NumFormat::Bf16,

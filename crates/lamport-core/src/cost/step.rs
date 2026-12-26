@@ -12,8 +12,13 @@ use crate::model::TensorClass;
 
 use super::experts;
 use super::inventory::{Inventory, Layer, MoeShape, Shard};
-use super::stats::{expected_max_normal, expected_max_normal_from_groups, touched_probability};
-use super::{Calib, CostError, Fractions, LayerCost, MachineView, Plan, State, StepResult};
+use super::stats::{
+    expected_max_normal, expected_max_normal_from_groups, expected_padded_row_ratio,
+    marlin_block_m, touched_probability,
+};
+use super::{
+    Calib, CostError, ExpertRowPadding, Fractions, LayerCost, MachineView, Plan, State, StepResult,
+};
 
 pub(crate) type UniformEmaxCache = std::collections::HashMap<[(u64, u64, i32); 2], f64>;
 
@@ -1176,13 +1181,21 @@ impl<'a> CostModel<'a> {
             .sum();
         let mut expert_flops = 0.0;
         if let Some(moe) = layer.moe {
-            if Self::ep_size(plan) > 1 {
+            let moe_tokens = if Self::ep_size(plan) > 1 {
                 let busiest = Self::busiest_load(layer, plan, state)?;
                 expert_flops = 2.0 * load.ep_tokens * busiest * self.expert_elements(moe, plan);
+                load.ep_tokens
             } else {
                 expert_flops =
                     2.0 * load.tokens * f64::from(moe.top_k) * self.expert_elements(moe, plan)
                         / f64::from(plan.tp);
+                load.tokens
+            };
+            if let Some(ExpertRowPadding::Marlin) = plan.expert_row_padding {
+                let pop = Self::validate_popularity(layer, state)?;
+                let block_m = marlin_block_m(moe_tokens, moe.top_k, moe.experts);
+                expert_flops *=
+                    expected_padded_row_ratio(moe_tokens, pop, moe.experts, moe.top_k, block_m);
             }
         }
         let per = f64::from(1 + state.spec_k);

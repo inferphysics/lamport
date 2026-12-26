@@ -276,3 +276,66 @@ def test_software_dequant_decode_prefill_consistency_and_bounds() -> None:
     assert step_b.throughput <= bounds.throughput_bound(
         dense_ref.model, m, 1024, fmts=fmts
     ).tokens_per_s * (1.0 + 1e-6)
+
+
+@pytest.mark.parametrize("ep", [False, True])
+@pytest.mark.parametrize("skewed", [False, True])
+def test_expert_row_padding_marlin_rust_reference_parity(ep: bool, skewed: bool) -> None:
+    """Marlin M-dimension row padding matches between Rust and Python reference within 1e-9."""
+    m = machine.load(H100)
+    plan_with = Plan(
+        tp=4,
+        expert_parallel=ep,
+        weight_format="bf16",
+        expert_format="mxfp4",
+        kv_format="bf16",
+        act_format="bf16",
+        software_dequant=0.48,
+        expert_row_padding="marlin",
+    )
+    plan_without = replace(plan_with, expert_row_padding=None)
+    pop = public.default_expert_popularity(ROOT, "gpt-oss-120b") if skewed else None
+    state = State(
+        contexts=np.full(4, 1024.0),
+        prefill_tokens=1024,
+        prefill_context=0,
+        expert_popularity=None if pop is None else np.array(pop, dtype=np.float64),
+    )
+
+    ref = _ref(GPTOSS, m)
+    rs = _core.CostModel.from_machine_json(str(GPTOSS), json.dumps(m), "{}")
+
+    py_w = ref.step(plan_with, state)
+    py_wo = ref.step(plan_without, state)
+    nat_w = json.loads(rs.step(plan_with.to_json(), state.to_json()))
+    nat_wo = json.loads(rs.step(plan_without.to_json(), state.to_json()))
+
+    assert py_w.layers[0].t_comp > py_wo.layers[0].t_comp
+    assert nat_w["cycle"] == pytest.approx(py_w.cycle, rel=1e-9)
+    assert nat_wo["cycle"] == pytest.approx(py_wo.cycle, rel=1e-9)
+    assert nat_w["layers"][0]["t_comp"] == pytest.approx(py_w.layers[0].t_comp, rel=1e-9)
+
+
+def test_invalid_expert_row_padding_rejected() -> None:
+    with pytest.raises(ValueError, match="expert_row_padding"):
+        Plan(expert_row_padding="bogus")
+    rs = _core.CostModel(str(LLAMA8), str(H100), "{}")
+    st = State(contexts=np.zeros(1)).to_json()
+    with pytest.raises(ValueError):
+        rs.step(json.dumps({"expert_row_padding": "bogus"}), st)
+
+
+def test_public_plan_marlin_padding() -> None:
+    """Marlin M-dimension row padding is scoped strictly to Hopper SM90 vLLM MXFP4."""
+    for mach in ("h100x8-nvlink", "h200x8-nvlink"):
+        p = _point(machine_name=mach, engine="vllm", engine_version="vllm/vllm-openai:v0.22.0")
+        assert json.loads(public._plan(p, "hbm"))["expert_row_padding"] == "marlin"
+
+    # CDNA3, native FP4 GPUs, newer Humming vLLM, and other engines omit expert_row_padding.
+    for p in (
+        _point(machine_name="mi300x8-xgmi", engine_version="vllm/vllm-openai-rocm:v0.22.0"),
+        _point(machine_name="b200x8-nvlink", engine_version="vllm/vllm-openai:v0.22.0"),
+        _point(machine_name="h200x8-nvlink", engine_version="vllm/vllm-openai:v0.32.0"),
+        _point(machine_name="h200x8-nvlink", engine="sglang", engine_version="1.0.0"),
+    ):
+        assert "expert_row_padding" not in json.loads(public._plan(p, "hbm"))

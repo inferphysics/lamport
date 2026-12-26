@@ -582,15 +582,31 @@ def _software_dequant(p: Point) -> float | None:
     return None
 
 
+def _expert_row_padding(p: Point) -> str | None:
+    """Per-expert M-dimension row padding for vLLM SM90 Marlin MXFP4 MoE kernels."""
+    if p.engine != "vllm" or (p.expert_format or p.weight_format) != "mxfp4":
+        return None
+    image, _, tag = p.engine_version.rpartition(":")
+    if (
+        p.machine in ("h100x8-nvlink", "h100x8-pcie", "h200x8-nvlink")
+        and image == "vllm/vllm-openai"
+        and tag in _VLLM_SM90_MARLIN_TAGS
+    ):
+        return "marlin"
+    return None
+
+
 def _plan(p: Point, tier: str) -> str:
     align = _expert_alignment(p)
     dequant = _software_dequant(p)
+    padding = _expert_row_padding(p)
     return json.dumps({
         "tp": p.tp, "pp": p.pp, "dp": p.dp, "expert_parallel": p.expert_parallel,
         "weight_format": p.weight_format, "kv_format": p.kv_format,
         **({"expert_format": p.expert_format} if p.expert_format else {}),
         **({"expert_alignment": align} if align is not None else {}),
         **({"software_dequant": dequant} if dequant is not None else {}),
+        **({"expert_row_padding": padding} if padding is not None else {}),
         "act_format": "bf16", "default_placement": {tier: 1.0},
         "placement": {"kv": {tier: 1.0}},
     })  # fmt: skip

@@ -537,3 +537,16 @@ def test_lane_links_grow_with_the_machines_in_use(tmp_path: Path) -> None:
     machines = {p["id"]: p["machines_used"] for p in sol["pools"]}
     assert used["capacity_bytes_per_s"] == 1e9 * 8 * min(machines["pre"], machines["dec"])
     assert used["bytes_per_s"] <= used["capacity_bytes_per_s"] * (1 + 1e-9)
+
+
+def test_a_singular_basis_retries_instead_of_panicking() -> None:
+    """The outer problem of a two-pool H100/H200 graph (Llama-3.1-70B, TPOT 33.07 ms) whose
+    near-parallel configurations drove HiGHS's dual simplex into a singular basis: the solver
+    returned an error and the binding panicked (#384). It now retries on another solver path."""
+    g = json.loads((ROOT / "tests" / "python" / "fixtures" / "graph-singular-basis.json")
+                   .read_text(encoding="utf-8"))  # fmt: skip
+    sol = graph.solve(g)
+    assert sol is not None
+    assert sol["devices"] == 32
+    assert sol["requests_per_s"] == pytest.approx(61.0958, rel=1e-4)
+    assert sol == graph.solve(g)  # deterministic on the retry path too

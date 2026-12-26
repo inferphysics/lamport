@@ -254,6 +254,8 @@ packaging:
         (https://people.iiis.tsinghua.edu.cn/~gaomy/pubs/gemini.hpca24.pdf#page=8).
 power:
   static_w:
+    # The grid holds this 15.47 W proxy fixed at the selected 112.5 mm² footprint.
+    # Recompute it for each die area before comparing energy across grid points.
     value: 15.47
     source:
       confidence: estimate

@@ -1,0 +1,43 @@
+# Single resident GPU. The nominal pool also belongs to macOS and the CPU.
+schema: machine-v1
+name: m4-pro-20
+description: "Apple M4 Pro, 20 GPU cores, 48 GB unified memory, BF16"
+cost_kind: layerwise
+device_count: 1
+device:
+  paths:
+    - id: unified_bus
+      read_bytes_per_s: 273GB/s
+      source:
+        ref: "Apple M4 Pro memory bandwidth, https://support.apple.com/en-us/121553"
+        confidence: vendor_doc
+  tiers:
+    - name: unified
+      kind: lpddr
+      path: unified_bus
+      capacity_bytes: 51539607552
+      kv_formats: [bf16]
+      uses: [weights, kv, scratch]
+      source:
+        ref: "mlx.core.device_info()['memory_size'], LPDDR5 in system_profiler SPMemoryDataType. See README.md."
+        confidence: measured
+  compute:
+    peak_flops_per_s: {bf16: 7.17e12}
+    efficiency: {decode: 0.7, prefill: 0.8, attention: 0.6}
+    source:
+      ref: "Achieved dense BF16 proxy from gemm.py and gemm.json. Efficiency assumptions from the example in docs/design/machine-file.md. No published chip peak assumed."
+      confidence: assumed
+topology:
+  - level: package
+    devices: 1
+    bytes_per_s: 0
+    hop_ns: 0
+    source:
+      ref: "One Metal GPU. No inter-device link."
+      confidence: measured
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+source:
+  ref: "Apple M4 Pro 20-core GPU and unified memory options, https://support.apple.com/en-us/121553"
+  confidence: vendor_doc

@@ -1,0 +1,19 @@
+# Public calibration (lamport calibrate public): fitted to published measurements,
+# not to this deployment. See docs/design/public-calibration.md.
+{
+  "schema": "calib-v1",
+  "machine": "m4-pro-20",
+  "data_sha256": "152c907ef8220bb44056452574e634cfb8153106509fd3e4426163cce69582da",
+  "environment": "public calibration: vllm (0.35.0+cpu with vllm-metal 0.35.0 (MLX GPU)); 18 points from 3 sources",
+  "tier_read_bytes_per_s": {
+    "unified": {
+      "value": 243554097658.68872,
+      "lo": 173833582134.59445,
+      "hi": 273000000000.0,
+      "n": 18
+    }
+  },
+  "efficiency": {},
+  "alpha_s": {},
+  "beta_bytes_per_s": {}
+}

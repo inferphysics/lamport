@@ -1,0 +1,100 @@
+[
+  {
+    "block": 7,
+    "excluded_attempt": 1,
+    "arm": "baseline",
+    "completed_conditions": [
+      "B",
+      "C",
+      "A"
+    ],
+    "failure_condition": "D",
+    "http_200_including_warmup": 324,
+    "client_summary_at_abort": {
+      "requests": 72,
+      "errors": 1,
+      "ended_short": 0,
+      "duration_s": 78.68551729200408,
+      "output_tok_s": 115.49774739707419,
+      "requests_per_s": 0.9023261515396421,
+      "ttft_s": {
+        "p50": 2.9455303750000894,
+        "p90": 4.3127058329992,
+        "p99": 4.8219270838191735
+      },
+      "tpot_s": {
+        "mean": 0.07522780323703512,
+        "p50": 0.0777565984249731,
+        "p90": 0.08716756791448382,
+        "p99": 0.09155174645569586
+      }
+    }
+  },
+  {
+    "block": 7,
+    "excluded_attempt": 2,
+    "arm": "baseline",
+    "completed_conditions": [
+      "B",
+      "C",
+      "A"
+    ],
+    "failure_condition": "D",
+    "http_200_including_warmup": 324,
+    "client_summary_at_abort": {
+      "requests": 72,
+      "errors": 1,
+      "ended_short": 0,
+      "duration_s": 69.50533279194497,
+      "output_tok_s": 130.75255717721296,
+      "requests_per_s": 1.0215043529469763,
+      "ttft_s": {
+        "p50": 2.6986199577804655,
+        "p90": 3.7829381660558283,
+        "p99": 4.062953100004233
+      },
+      "tpot_s": {
+        "mean": 0.06645844061673038,
+        "p50": 0.0677083297229306,
+        "p90": 0.07665001574764395,
+        "p99": 0.07993262247475758
+      }
+    }
+  },
+  {
+    "block": 7,
+    "excluded_attempt": 3,
+    "arm": "baseline",
+    "completed_conditions": [
+      "B",
+      "C",
+      "A"
+    ],
+    "failure_condition": "D",
+    "http_200_including_warmup": 324,
+    "client_summary_at_abort": {
+      "requests": 72,
+      "errors": 1,
+      "ended_short": 0,
+      "duration_s": 70.55648170807399,
+      "output_tok_s": 128.80460844974408,
+      "requests_per_s": 1.0062860035136256,
+      "ttft_s": {
+        "p50": 2.6496914580930024,
+        "p90": 3.8602526660542935,
+        "p99": 4.173311045742594
+      },
+      "tpot_s": {
+        "mean": 0.06729904769742576,
+        "p50": 0.06917790124398165,
+        "p90": 0.07791761023645091,
+        "p99": 0.07968609678709336
+      }
+    },
+    "detail": {
+      "timed_index_zero_based": 58,
+      "error": "no tokens returned",
+      "generated": 128
+    }
+  }
+]

@@ -1,0 +1,169 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 564" width="1180" height="564">
+<title>Plan over default across seven matched restarts per workload</title>
+<rect x="0" y="0" width="1180" height="564" fill="#f9fbfd"/>
+<g font-family="Arial, Helvetica, sans-serif" fill="#14263e">
+<text x="30" y="44" font-weight="700" fill="#14263e" font-size="27" text-anchor="start">Plan / default across seven matched restarts</text>
+<circle cx="809.00" cy="36" r="5" fill="#006e72"/>
+<text x="821" y="42" font-weight="700" fill="#006e72" font-size="16" text-anchor="start">Default first</text>
+<circle cx="997.00" cy="36" r="5" fill="#ac4a14"/>
+<text x="1009" y="42" font-weight="700" fill="#ac4a14" font-size="16" text-anchor="start">Plan first</text>
+<text x="30" y="98" font-weight="700" fill="#14263e" font-size="18" text-anchor="start">Workload</text>
+<text x="30" y="123" font-weight="400" fill="#51677e" font-size="15" text-anchor="start">clients × input tokens</text>
+<path d="M30.00 142 L1150.00 142" stroke="#dbe3ea" stroke-width="1"/>
+<text x="30" y="188" font-weight="700" fill="#14263e" font-size="17" text-anchor="start">A</text>
+<text x="64" y="188" font-weight="400" fill="#14263e" font-size="18" text-anchor="start">6 × 96</text>
+<path d="M30.00 222 L1150.00 222" stroke="#dbe3ea" stroke-width="1"/>
+<text x="30" y="268" font-weight="700" fill="#14263e" font-size="17" text-anchor="start">B</text>
+<text x="64" y="268" font-weight="400" fill="#14263e" font-size="18" text-anchor="start">6 × 1,152</text>
+<path d="M30.00 302 L1150.00 302" stroke="#dbe3ea" stroke-width="1"/>
+<text x="30" y="348" font-weight="700" fill="#14263e" font-size="17" text-anchor="start">C</text>
+<text x="64" y="348" font-weight="400" fill="#14263e" font-size="18" text-anchor="start">12 × 96</text>
+<path d="M30.00 382 L1150.00 382" stroke="#dbe3ea" stroke-width="1"/>
+<text x="30" y="428" font-weight="700" fill="#14263e" font-size="17" text-anchor="start">D</text>
+<text x="64" y="428" font-weight="400" fill="#14263e" font-size="18" text-anchor="start">12 × 1,152</text>
+<text x="232" y="98" font-weight="700" fill="#14263e" font-size="18" text-anchor="start">Output rate</text>
+<text x="232" y="123" font-weight="400" fill="#51677e" font-size="15" text-anchor="start">higher is better</text>
+<path d="M232.00 142 L232.00 462" stroke="#dbe3ea" stroke-width="1"/>
+<text x="232" y="486" font-weight="400" fill="#51677e" font-size="15" text-anchor="middle">0.5×</text>
+<path d="M385.56 142 L385.56 462" stroke="#7a8b9e" stroke-width="1"/>
+<text x="386" y="486" font-weight="400" fill="#51677e" font-size="15" text-anchor="middle">1×</text>
+<path d="M435.00 142 L435.00 462" stroke="#dbe3ea" stroke-width="1"/>
+<text x="435" y="486" font-weight="400" fill="#51677e" font-size="15" text-anchor="middle">1.25×</text>
+<circle cx="365.58" cy="152" r="3.5" fill="#006e72"/>
+<circle cx="375.52" cy="160" r="3.5" fill="#ac4a14"/>
+<circle cx="388.09" cy="168" r="3.5" fill="#ac4a14"/>
+<circle cx="388.27" cy="176" r="3.5" fill="#006e72"/>
+<circle cx="394.83" cy="184" r="3.5" fill="#006e72"/>
+<circle cx="387.19" cy="192" r="3.5" fill="#ac4a14"/>
+<circle cx="384.45" cy="200" r="3.5" fill="#ac4a14"/>
+<path d="M376.17 211 L389.52 211" stroke="#14263e" stroke-width="4"/>
+<circle cx="383.42" cy="211" r="5" fill="#14263e"/>
+<text x="448" y="187" font-weight="700" fill="#14263e" font-size="16" text-anchor="start">0.990×</text>
+<circle cx="353.48" cy="232" r="3.5" fill="#006e72"/>
+<circle cx="383.03" cy="240" r="3.5" fill="#ac4a14"/>
+<circle cx="390.15" cy="248" r="3.5" fill="#ac4a14"/>
+<circle cx="382.97" cy="256" r="3.5" fill="#006e72"/>
+<circle cx="391.78" cy="264" r="3.5" fill="#006e72"/>
+<circle cx="385.23" cy="272" r="3.5" fill="#ac4a14"/>
+<circle cx="385.57" cy="280" r="3.5" fill="#ac4a14"/>
+<path d="M371.73 291 L388.42 291" stroke="#14263e" stroke-width="4"/>
+<circle cx="381.74" cy="291" r="5" fill="#14263e"/>
+<text x="448" y="267" font-weight="700" fill="#14263e" font-size="16" text-anchor="start">0.983×</text>
+<circle cx="286.01" cy="312" r="3.5" fill="#006e72"/>
+<circle cx="271.16" cy="320" r="3.5" fill="#ac4a14"/>
+<circle cx="275.68" cy="328" r="3.5" fill="#ac4a14"/>
+<circle cx="283.00" cy="336" r="3.5" fill="#006e72"/>
+<circle cx="279.38" cy="344" r="3.5" fill="#006e72"/>
+<circle cx="276.90" cy="352" r="3.5" fill="#ac4a14"/>
+<circle cx="282.07" cy="360" r="3.5" fill="#ac4a14"/>
+<path d="M275.65 371 L282.51 371" stroke="#14263e" stroke-width="4"/>
+<circle cx="279.17" cy="371" r="5" fill="#14263e"/>
+<text x="448" y="347" font-weight="700" fill="#14263e" font-size="16" text-anchor="start">0.619×</text>
+<circle cx="304.78" cy="392" r="3.5" fill="#006e72"/>
+<circle cx="305.76" cy="400" r="3.5" fill="#ac4a14"/>
+<circle cx="323.41" cy="408" r="3.5" fill="#ac4a14"/>
+<circle cx="326.57" cy="416" r="3.5" fill="#006e72"/>
+<circle cx="325.80" cy="424" r="3.5" fill="#006e72"/>
+<circle cx="326.69" cy="432" r="3.5" fill="#ac4a14"/>
+<circle cx="326.34" cy="440" r="3.5" fill="#ac4a14"/>
+<path d="M313.37 451 L326.06 451" stroke="#14263e" stroke-width="4"/>
+<circle cx="319.91" cy="451" r="5" fill="#14263e"/>
+<text x="448" y="427" font-weight="700" fill="#14263e" font-size="16" text-anchor="start">0.744×</text>
+<text x="551" y="98" font-weight="700" fill="#14263e" font-size="18" text-anchor="start">Median time to first text</text>
+<text x="551" y="123" font-weight="400" fill="#51677e" font-size="15" text-anchor="start">lower is better</text>
+<path d="M551.00 142 L551.00 462" stroke="#dbe3ea" stroke-width="1"/>
+<text x="551" y="486" font-weight="400" fill="#51677e" font-size="15" text-anchor="middle">0.5×</text>
+<path d="M607.63 142 L607.63 462" stroke="#7a8b9e" stroke-width="1"/>
+<text x="608" y="486" font-weight="400" fill="#51677e" font-size="15" text-anchor="middle">1×</text>
+<path d="M754.00 142 L754.00 462" stroke="#dbe3ea" stroke-width="1"/>
+<text x="754" y="486" font-weight="400" fill="#51677e" font-size="15" text-anchor="middle">6×</text>
+<circle cx="632.87" cy="152" r="3.5" fill="#006e72"/>
+<circle cx="610.01" cy="160" r="3.5" fill="#ac4a14"/>
+<circle cx="603.36" cy="168" r="3.5" fill="#ac4a14"/>
+<circle cx="605.06" cy="176" r="3.5" fill="#006e72"/>
+<circle cx="598.46" cy="184" r="3.5" fill="#006e72"/>
+<circle cx="605.52" cy="192" r="3.5" fill="#ac4a14"/>
+<circle cx="609.16" cy="200" r="3.5" fill="#ac4a14"/>
+<path d="M603.04 211 L617.79 211" stroke="#14263e" stroke-width="4"/>
+<circle cx="609.21" cy="211" r="5" fill="#14263e"/>
+<text x="767" y="187" font-weight="700" fill="#14263e" font-size="16" text-anchor="start">1.020×</text>
+<circle cx="627.60" cy="232" r="3.5" fill="#006e72"/>
+<circle cx="608.08" cy="240" r="3.5" fill="#ac4a14"/>
+<circle cx="606.34" cy="248" r="3.5" fill="#ac4a14"/>
+<circle cx="607.30" cy="256" r="3.5" fill="#006e72"/>
+<circle cx="603.94" cy="264" r="3.5" fill="#006e72"/>
+<circle cx="606.49" cy="272" r="3.5" fill="#ac4a14"/>
+<circle cx="607.45" cy="280" r="3.5" fill="#ac4a14"/>
+<path d="M605.81 291 L615.88 291" stroke="#14263e" stroke-width="4"/>
+<circle cx="609.60" cy="291" r="5" fill="#14263e"/>
+<text x="767" y="267" font-weight="700" fill="#14263e" font-size="16" text-anchor="start">1.024×</text>
+<circle cx="721.18" cy="312" r="3.5" fill="#006e72"/>
+<circle cx="727.57" cy="320" r="3.5" fill="#ac4a14"/>
+<circle cx="725.35" cy="328" r="3.5" fill="#ac4a14"/>
+<circle cx="718.48" cy="336" r="3.5" fill="#006e72"/>
+<circle cx="720.73" cy="344" r="3.5" fill="#006e72"/>
+<circle cx="723.07" cy="352" r="3.5" fill="#ac4a14"/>
+<circle cx="723.38" cy="360" r="3.5" fill="#ac4a14"/>
+<path d="M720.82 371 L724.99 371" stroke="#14263e" stroke-width="4"/>
+<circle cx="722.82" cy="371" r="5" fill="#14263e"/>
+<text x="767" y="347" font-weight="700" fill="#14263e" font-size="16" text-anchor="start">4.096×</text>
+<circle cx="707.71" cy="392" r="3.5" fill="#006e72"/>
+<circle cx="710.46" cy="400" r="3.5" fill="#ac4a14"/>
+<circle cx="701.62" cy="408" r="3.5" fill="#ac4a14"/>
+<circle cx="700.91" cy="416" r="3.5" fill="#006e72"/>
+<circle cx="700.06" cy="424" r="3.5" fill="#006e72"/>
+<circle cx="701.22" cy="432" r="3.5" fill="#ac4a14"/>
+<circle cx="699.78" cy="440" r="3.5" fill="#ac4a14"/>
+<path d="M700.55 451 L706.12 451" stroke="#14263e" stroke-width="4"/>
+<circle cx="703.11" cy="451" r="5" fill="#14263e"/>
+<text x="767" y="427" font-weight="700" fill="#14263e" font-size="16" text-anchor="start">3.218×</text>
+<text x="870" y="98" font-weight="700" fill="#14263e" font-size="18" text-anchor="start">Mean time per token</text>
+<text x="870" y="123" font-weight="400" fill="#51677e" font-size="15" text-anchor="start">lower is better</text>
+<path d="M870.00 142 L870.00 462" stroke="#dbe3ea" stroke-width="1"/>
+<text x="870" y="486" font-weight="400" fill="#51677e" font-size="15" text-anchor="middle">0.5×</text>
+<path d="M1023.56 142 L1023.56 462" stroke="#7a8b9e" stroke-width="1"/>
+<text x="1024" y="486" font-weight="400" fill="#51677e" font-size="15" text-anchor="middle">1×</text>
+<path d="M1073.00 142 L1073.00 462" stroke="#dbe3ea" stroke-width="1"/>
+<text x="1073" y="486" font-weight="400" fill="#51677e" font-size="15" text-anchor="middle">1.25×</text>
+<circle cx="1035.52" cy="152" r="3.5" fill="#006e72"/>
+<circle cx="1032.62" cy="160" r="3.5" fill="#ac4a14"/>
+<circle cx="1022.16" cy="168" r="3.5" fill="#ac4a14"/>
+<circle cx="1021.39" cy="176" r="3.5" fill="#006e72"/>
+<circle cx="1017.12" cy="184" r="3.5" fill="#006e72"/>
+<circle cx="1022.58" cy="192" r="3.5" fill="#ac4a14"/>
+<circle cx="1024.26" cy="200" r="3.5" fill="#ac4a14"/>
+<path d="M1020.86 211 L1029.68 211" stroke="#14263e" stroke-width="4"/>
+<circle cx="1025.09" cy="211" r="5" fill="#14263e"/>
+<text x="1086" y="187" font-weight="700" fill="#14263e" font-size="16" text-anchor="start">1.007×</text>
+<circle cx="1044.65" cy="232" r="3.5" fill="#006e72"/>
+<circle cx="1025.17" cy="240" r="3.5" fill="#ac4a14"/>
+<circle cx="1019.37" cy="248" r="3.5" fill="#ac4a14"/>
+<circle cx="1025.57" cy="256" r="3.5" fill="#006e72"/>
+<circle cx="1019.98" cy="264" r="3.5" fill="#006e72"/>
+<circle cx="1023.16" cy="272" r="3.5" fill="#ac4a14"/>
+<circle cx="1025.48" cy="280" r="3.5" fill="#ac4a14"/>
+<path d="M1021.70 291 L1032.84 291" stroke="#14263e" stroke-width="4"/>
+<circle cx="1026.20" cy="291" r="5" fill="#14263e"/>
+<text x="1086" y="267" font-weight="700" fill="#14263e" font-size="16" text-anchor="start">1.012×</text>
+<circle cx="972.99" cy="312" r="3.5" fill="#006e72"/>
+<circle cx="986.40" cy="320" r="3.5" fill="#ac4a14"/>
+<circle cx="985.72" cy="328" r="3.5" fill="#ac4a14"/>
+<circle cx="980.55" cy="336" r="3.5" fill="#006e72"/>
+<circle cx="980.94" cy="344" r="3.5" fill="#006e72"/>
+<circle cx="985.28" cy="352" r="3.5" fill="#ac4a14"/>
+<circle cx="977.77" cy="360" r="3.5" fill="#ac4a14"/>
+<path d="M977.86 371 L984.53 371" stroke="#14263e" stroke-width="4"/>
+<circle cx="981.38" cy="371" r="5" fill="#14263e"/>
+<text x="1086" y="347" font-weight="700" fill="#14263e" font-size="16" text-anchor="start">0.827×</text>
+<circle cx="950.34" cy="392" r="3.5" fill="#006e72"/>
+<circle cx="950.99" cy="400" r="3.5" fill="#ac4a14"/>
+<circle cx="934.97" cy="408" r="3.5" fill="#ac4a14"/>
+<circle cx="932.17" cy="416" r="3.5" fill="#006e72"/>
+<circle cx="932.44" cy="424" r="3.5" fill="#006e72"/>
+<circle cx="932.06" cy="432" r="3.5" fill="#ac4a14"/>
+<circle cx="932.66" cy="440" r="3.5" fill="#ac4a14"/>
+<path d="M932.62 451 L943.58 451" stroke="#14263e" stroke-width="4"/>
+<circle cx="937.95" cy="451" r="5" fill="#14263e"/>
+<text x="1086" y="427" font-weight="700" fill="#14263e" font-size="16" text-anchor="start">0.679×</text>
+<text x="30" y="529" font-weight="400" fill="#51677e" font-size="16" text-anchor="start">Dots run from pair 1 to 7, top to bottom. Dark marks show the geometric mean and 95% paired interval. Log scales.</text>
+</g></svg>

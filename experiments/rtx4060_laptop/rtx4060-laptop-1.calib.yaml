@@ -1,0 +1,24 @@
+schema: calib-v1
+machine: rtx4060-laptop-1
+data_sha256: 244dede3fb071e6e0f22388269248269e26d424baa37ab3b1c06f1f6a061e194
+environment: Windows x64, NVIDIA 610.88, llama.cpp b13708 CUDA 12.4, F16 GGUF, f16 KV, FA on
+tier_read_bytes_per_s:
+  gddr:
+    value: 230737336432.03607
+    lo: 225540845846.35278
+    hi: 235933827017.71936
+    "n": 33
+efficiency: {}
+overhead_layer_s: null
+c0_s:
+  value: 0.0006600618356948701
+  lo: 0.0001007840790089086
+  hi: 0.0012193395923808315
+  "n": 9
+c1_s:
+  value: 0.0003108947906959874
+  lo: 0.00027853287891501456
+  hi: 0.00034325670247696024
+  "n": 9
+alpha_s: {}
+beta_bytes_per_s: {}

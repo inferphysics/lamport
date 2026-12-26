@@ -62,6 +62,11 @@ class Calib:
     reserve_fraction: Mapping[str, float] = field(
         default_factory=lambda: {"hbm": 0.10, "gddr": 0.10, "sram": 0.05, "stacked_dram": 0.05}
     )
+    # Expert dispatch per MoE layer (#358): per routed-expert slot on the device, for kernels that
+    # visit every slot (tt-metal's dynamic-count sparse_matmul), and per active expert on the
+    # busiest device. Zero by default: indexed kernels skip idle slots.
+    expert_slot_s: float = 0.0
+    expert_active_s: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -888,6 +893,19 @@ class CostModel:
             total += 2 * (alpha + recv / beta)
         return total
 
+    def _expert_dispatch_time(self, layer: Layer, plan: Plan, state: State, t_ep: float) -> float:
+        """Expert dispatch of one MoE layer (#358): ``expert_slot_s`` per routed-expert slot on
+        the device plus ``expert_active_s`` per active expert on the busiest device."""
+        if layer.moe is None:
+            return 0.0
+        t = self.calib.expert_slot_s * self._expert_slots(layer, plan)
+        if self.calib.expert_active_s > 0:
+            p = self._popularity(layer, state)
+            groups = self._expert_devices(layer, plan, p)
+            mu, var = device_expert_moments(groups, p, t_ep, self.calib.rho, 1.0)
+            t += self.calib.expert_active_s * expected_max_normal(mu, var)
+        return t
+
     def _layer_cost(
         self, layer: Layer, plan: Plan, state: State, hal: bool
     ) -> tuple[LayerCost, bool]:
@@ -904,7 +922,8 @@ class CostModel:
             bottleneck = "compute"
         t_sync = self._sync_time(layer, plan, state, t_dev, t_ep)
         overhead = 0.0 if self.mv.cost_kind == "dataflow" else self.calib.overhead_layer_s
-        t_layer = max(t_read, t_comp) + overhead + t_cold + t_sync
+        t_layer = (max(t_read, t_comp) + overhead + t_cold + t_sync
+                   + self._expert_dispatch_time(layer, plan, state, t_ep))  # fmt: skip
         if t_cold > max(t_read, t_comp):
             bottleneck = "cold_expert"
         cost = LayerCost(layer.index, t_read, t_comp, t_sync, t_cold, t_layer, bottleneck)

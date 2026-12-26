@@ -211,6 +211,7 @@ Every bound is stated at a defined state and recorded in the plan IR's provenanc
 |---|---|
 | `eff_decode`, `eff_prefill`, `eff_attention(shape)` | microbenchmark grids |
 | `overhead_layer`, `c0`, `c1` | small-batch decode traces |
+| `expert_slot`, `expert_active` (per MoE layer: per routed-expert slot the device holds, per active expert; zero by default and for indexed kernels, #358) | MoE decode traces on engines whose expert kernel visits every slot (tt-metal's dynamic-count `sparse_matmul`) |
 | α/β per level, EP skew, `ρ` (routing correlation) | collective sweeps, routed-token traces |
 | path and shared-node bandwidths, contention | concurrent copy + compute runs |
 | restore overlap, `conv_rate` | engine restore traces |

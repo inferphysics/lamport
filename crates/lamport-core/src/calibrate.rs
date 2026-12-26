@@ -127,6 +127,12 @@ pub struct Calibration {
     pub alpha_s: BTreeMap<String, Fitted>,
     /// Bandwidth per topology level, bytes/s.
     pub beta_bytes_per_s: BTreeMap<String, Fitted>,
+    /// Expert dispatch per MoE layer and routed-expert slot, seconds (#358; `Calib::expert_slot_s`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expert_slot_s: Option<Fitted>,
+    /// Expert dispatch per MoE layer and active routed expert, seconds (`Calib::expert_active_s`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expert_active_s: Option<Fitted>,
 }
 
 /// Errors from fitting.
@@ -319,6 +325,8 @@ pub fn fit(m: &Measurements) -> Result<Calibration, CalibError> {
         c1_s,
         alpha_s,
         beta_bytes_per_s: beta,
+        expert_slot_s: None,
+        expert_active_s: None,
     })
 }
 
@@ -444,6 +452,12 @@ pub fn apply(
     if let (Some(a), Some(b)) = (c.c0_s, c.c1_s) {
         calib.c0_s = a.value.max(0.0);
         calib.c1_s = b.value.max(0.0);
+    }
+    if let Some(s) = c.expert_slot_s {
+        calib.expert_slot_s = s.value.max(0.0);
+    }
+    if let Some(a) = c.expert_active_s {
+        calib.expert_active_s = a.value.max(0.0);
     }
     Ok((m, calib))
 }

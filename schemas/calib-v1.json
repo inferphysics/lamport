@@ -88,6 +88,28 @@
       "description": "Engine and driver versions.",
       "type": "string"
     },
+    "expert_active_s": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Fitted"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Expert dispatch per MoE layer and active routed expert, seconds (`Calib::expert_active_s`)."
+    },
+    "expert_slot_s": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Fitted"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Expert dispatch per MoE layer and routed-expert slot, seconds (#358; `Calib::expert_slot_s`)."
+    },
     "machine": {
       "description": "Machine file name.",
       "type": "string"

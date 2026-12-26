@@ -894,7 +894,9 @@ impl<'a> CostModel<'a> {
         } else {
             self.calib.overhead_layer_s
         };
-        let t_const = self.sync_time(layer, plan, state, load)? + overhead;
+        let t_const = self.sync_time(layer, plan, state, load)?
+            + overhead
+            + self.expert_dispatch_time(layer, plan, state, load.ep_tokens)?;
         #[allow(clippy::cast_precision_loss)]
         let requests = load.slow_len() as f64 + if load.prefill { 1.0 } else { 0.0 };
         let lora_read = Self::lora_read_bytes(layer, plan, requests);
@@ -905,6 +907,27 @@ impl<'a> CostModel<'a> {
             t_comp,
             t_const,
         })
+    }
+
+    /// Expert dispatch time of one MoE layer (#358): `expert_slot_s` per routed-expert slot on
+    /// the device, for kernels that visit every slot, plus `expert_active_s` per active expert on
+    /// the busiest device. Both are calibrated per engine and zero by default.
+    fn expert_dispatch_time(
+        &self,
+        layer: &Layer,
+        plan: &Plan,
+        state: &State,
+        ep_tokens: f64,
+    ) -> Result<f64, CostError> {
+        let Some(moe) = layer.moe else {
+            return Ok(0.0);
+        };
+        let (slot, active) = (self.calib.expert_slot_s, self.calib.expert_active_s);
+        let mut t = slot * f64::from(Self::expert_slots(moe, plan));
+        if active > 0.0 {
+            t += active * self.expert_emax_unmasked(layer, plan, state, ep_tokens, 1.0)?;
+        }
+        Ok(t)
     }
 
     fn expert_emax_unmasked(
@@ -1274,7 +1297,11 @@ impl<'a> CostModel<'a> {
         } else {
             self.calib.overhead_layer_s
         };
-        let t_layer = t_read.max(t_comp) + overhead + t_cold + t_sync;
+        let t_layer = t_read.max(t_comp)
+            + overhead
+            + t_cold
+            + t_sync
+            + self.expert_dispatch_time(layer, plan, state, load.ep_tokens)?;
         if t_cold > t_read.max(t_comp) {
             bottleneck = "cold_expert".into();
         }
@@ -1593,7 +1620,9 @@ impl<'a> CostModel<'a> {
         } else {
             self.calib.overhead_layer_s
         };
-        let t_const = self.sync_time(layer, plan, state, load)? + overhead;
+        let t_const = self.sync_time(layer, plan, state, load)?
+            + overhead
+            + self.expert_dispatch_time(layer, plan, state, load.ep_tokens)?;
         let requests = load.slow_len() as f64 + if load.prefill { 1.0 } else { 0.0 };
         let lora_read = Self::lora_read_bytes(layer, plan, requests);
         let lora_stored = Self::lora_stored_bytes(layer, plan);

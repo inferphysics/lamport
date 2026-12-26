@@ -42,14 +42,14 @@
   | conversation | 8 | 0.102 | 0.115 | 0.114 |
 
   Splitting the cache across instances costs up to 0.013 of the hit share at 8 instances, so the curve is slightly optimistic there.
-- **Effect on plans** (8x H100, TTFT 2 s, TPOT 50 ms, best colocated layout, analytic; rerun for 0.5.0 with the trace's own lengths, which replaced lognormal fits):
+- **Effect on plans** (8x H100, TTFT 2 s, TPOT 50 ms, best colocated layout, analytic; rerun for 0.5.0 with the trace's own lengths, which replaced lognormal fits, and with colocated sizing at the occupied batch, [decision 0021](0021-colocated-occupancy.md)):
 
   | model, trace | without | with | hit |
   |---|---|---|---|
-  | Llama-3.1-8B, tool and agent | 23.08 req/s | 30.42 req/s (+32%) | 35% |
-  | Llama-3.1-70B, tool and agent | 1.96 req/s | 2.94 req/s (+50%) | 41% |
-  | Llama-3.1-8B, conversation | 13.12 req/s | 13.45 req/s (+3%) | 5% |
-  | Llama-3.1-70B, conversation | 1.09 req/s | 1.28 req/s (+18%) | 15% |
+  | Llama-3.1-8B, tool and agent | 23.92 req/s | 31.55 req/s (+32%) | 35% |
+  | Llama-3.1-70B, tool and agent | 1.99 req/s | 2.99 req/s (+50%) | 41% |
+  | Llama-3.1-8B, conversation | 13.44 req/s | 13.80 req/s (+3%) | 5% |
+  | Llama-3.1-70B, conversation | 1.09 req/s | 1.27 req/s (+16%) | 14% |
 
   On the lognormal workloads first used here the gains were +29%, +52%, +3% and +19%.
 
@@ -57,7 +57,7 @@
 
 ## Limits and next steps
 
-- **The colocated batch check runs slots full.** It holds the batch to `λ · E[output] · TPOT ≤ b`, which allows decode slots to be full on average and leaves out the time a request holds its slot while it prefills. On Llama-3.1-8B with the tool-and-agent curve, the colocated answer uses 7.88 of 8 slots on average. The simulator then sustains 0.88x the analytic rate, against about 0.97x without the cache. This predates the cache, which exposes it. It needs its own fix, because the fix changes results without a cache too.
+- **The colocated batch check runs slots full.** It holds the batch to `λ · E[output] · TPOT ≤ b`, which allows decode slots to be full on average and leaves out the time a request holds its slot while it prefills. On Llama-3.1-8B with the tool-and-agent curve, the colocated answer uses 7.88 of 8 slots on average. The simulator then sustains 0.88x the analytic rate, against about 0.97x without the cache. This predates the cache, which exposes it. It needs its own fix, because the fix changes results without a cache too. Fixed by [decision 0021](0021-colocated-occupancy.md) (#357).
 - **The hand-off sends the whole prompt.** The KV handed to a decode instance is the whole prompt's, even when the decode side could hold the prefix. A decode-side cache tier, possibly on another machine, is #337.
 - **Random routing isn't modelled.** Without prefix-aware routing, each instance sees every session, and its hit share is about `1/k` of the affinity figure, less for prefixes shared across users. Lamport's Dynamo export doesn't yet set Dynamo's KV router; until it does, the assumption holds for llm-d exports and hand-configured routers.
 - **The curve extends a trace to other rates.** It assumes more traffic comes from more sessions with the trace's reuse pattern. Faster sessions, or a different user mix, need their own trace.

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from lamport import model
 from lamport.reference import model as ref_model
+from lamport.reference.layers import spans
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIGS = sorted((ROOT / "models").glob("*/config.json"))
@@ -19,6 +20,36 @@ def test_rust_and_reference_agree(path: Path) -> None:
     ref = ref_model.summary(json.loads(path.read_text(encoding="utf-8")))
     assert rust.summary == ref
     assert rust.name == path.parent.name
+
+
+def test_smollm3_nope_and_explicit_spans() -> None:
+
+    c = {"num_hidden_layers": 4, "use_sliding_window": True, "sliding_window": 512}
+    full, local = (None, None), (512, None)
+    assert spans(c, "smollm3") == [full, full, full, local]
+    assert spans({**c, "no_rope_layer_interval": 2}, "smollm3") == [full, local] * 2
+    assert spans({**c, "use_sliding_window": False}, "smollm3") == [full] * 4
+    flags = {**c, "no_rope_layers": [0, 1, 0, 1]}
+    assert spans(flags, "smollm3") == [local, full, local, full]
+    assert spans({**flags, "layer_types": ["full_attention"] * 4}, "smollm3") == [full] * 4
+    with pytest.raises(ValueError, match="no_rope_layers"):
+        spans({**c, "no_rope_layers": [1]}, "smollm3")
+
+
+def test_smollm3_published_latency_trust_check() -> None:
+    """BF16 single-client scale check. See models/README.md and experiments/smollm3/check.py.
+
+    Run 4a7bec85, A10G, vLLM. The result's metrics.latency.median is in ms.
+    https://github.com/varad-more/inference-engine-benchmark-system/blob/c86ed614677c06d1e6ace2b5cc842ada83340e8b/results/smollm3-3b/single_request_latency_vllm_1775022166.json
+    Assume one token per nonempty streamed text chunk. At the median of 128 chunks,
+    127 post-first steps streaming the active matrices at peak bandwidth must fit in
+    the observed end-to-end time. This is a necessary plausibility test under those
+    assumptions, not a fitted estimate of overhead or of tokenization.
+    """
+    spec = model.from_hf_config(ROOT / "models" / "smollm3-3b" / "config.json")
+    observed_ms = 1881.6656439994404
+    stream_ms = 2 * spec.summary["active_matmul_params"] / 600e9 * 1e3
+    assert 0 < 127 * stream_ms < observed_ms
 
 
 def test_unsupported_model_type(tmp_path: Path) -> None:

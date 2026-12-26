@@ -31,6 +31,7 @@ fn dense_and_moe_totals_are_exact() {
         // Hermes-3 fine-tune: identical architecture to Llama-3.1-405B (Meta's repo is gated).
         ("llama-3.1-405b", 811_706_777_600),
         ("mistral-7b-v0.1", 14_483_464_192),
+        ("smollm3-3b", 6_150_197_248),
     ] {
         let s = spec(name).summary();
         assert_eq!(s.total_params, total_size_bytes / 2, "{name}");
@@ -135,6 +136,41 @@ fn rejects_unsupported_and_incomplete_configs() {
 
 /// Sliding windows follow HF's own rules (`layer_types`; Mistral's `sliding_window`; Qwen's
 /// `use_sliding_window` + `max_window_layers`) and split layer groups where they change.
+#[test]
+fn smollm3_tied_head_and_nope_windows() {
+    let model = spec("smollm3-3b");
+    assert!(model.tied_embeddings);
+    // All 36 layers attend to the full context, including the nine without RoPE.
+    assert!(
+        model
+            .groups
+            .iter()
+            .all(|g| g.window.is_none() && g.chunk.is_none())
+    );
+    assert_eq!(model.summary().kv_elements_per_token, 36 * 2 * 4 * 128);
+    let with = |extra: &str| {
+        let text = format!(
+            r#"{{"model_type":"smollm3","hidden_size":64,"vocab_size":10,
+            "num_hidden_layers":4,"num_attention_heads":4,"num_key_value_heads":2,
+            "intermediate_size":128,"use_sliding_window":true,"sliding_window":512{extra}}}"#
+        );
+        ModelSpec::from_hf_config_str("test", &text)
+    };
+    let spans = |m: ModelSpec| {
+        m.groups
+            .into_iter()
+            .map(|g| (g.start, g.end, g.window))
+            .collect::<Vec<_>>()
+    };
+    let default = with("").unwrap();
+    assert!(default.tied_embeddings);
+    assert_eq!(spans(default), [(0, 3, None), (3, 4, Some(512))]);
+    let flags = with(r#", "no_rope_layers":[0,0,1,1], "tie_word_embeddings":false"#).unwrap();
+    assert!(!flags.tied_embeddings);
+    assert_eq!(spans(flags), [(0, 2, Some(512)), (2, 4, None)]);
+    assert!(with(r#", "no_rope_layers":[1]"#).is_err());
+}
+
 #[test]
 fn sliding_windows() {
     let m = spec("mistral-7b-v0.1");

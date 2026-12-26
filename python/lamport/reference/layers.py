@@ -596,6 +596,19 @@ def _typed_spans(
     return out
 
 
+def _uses_rope(c: dict[str, Any]) -> list[bool]:
+    """A one in no_rope_layers means that rotary embeddings are applied."""
+    n = c["num_hidden_layers"]
+    flags = c.get("no_rope_layers")
+    if flags is None:
+        interval = c.get("no_rope_layer_interval")
+        period = 4 if interval is None else max(1, interval)
+        return [(i + 1) % period != 0 for i in range(n)]
+    if len(flags) != n:
+        raise ValueError(f"no_rope_layers: {len(flags)} entries for {n} layers")
+    return [bool(flag) for flag in flags]
+
+
 def _windowed(c: dict[str, Any], mt: str) -> list[bool]:
     """Which layers are windowed by ``sliding_window`` when the config has no ``layer_types``."""
     n = c["num_hidden_layers"]
@@ -604,6 +617,9 @@ def _windowed(c: dict[str, Any], mt: str) -> list[bool]:
     if mt in ("qwen2", "qwen3", "qwen3_moe") and c.get("use_sliding_window"):
         first = c.get("max_window_layers") or 0
         return [i >= first for i in range(n)]
+    if mt == "smollm3" and c.get("use_sliding_window") and c.get("sliding_window") is not None:
+        # Transformers windows only the layers without rotary embeddings (flag zero).
+        return [not rope for rope in _uses_rope(c)]
     if mt == "gemma2":
         return [i % 2 == 0 for i in range(n)]
     if mt == "gemma3_text":
@@ -617,17 +633,13 @@ def spans(c: dict[str, Any], mt: str) -> list[tuple[int | None, int | None]]:
     ``layer_types`` when present; else Mistral/Mixtral window every layer by ``sliding_window``,
     Qwen2/Qwen3 window layers ``>= max_window_layers`` only with ``use_sliding_window``, Gemma 2
     windows the even layers and Gemma 3 all but every ``sliding_window_pattern``-th, and Llama 4
-    chunks its RoPE layers by ``attention_chunk_size`` when that is set."""
-    n = c["num_hidden_layers"]
+    chunks its RoPE layers by ``attention_chunk_size`` when that is set. SmolLM3 windows its
+    NoPE layers only when sliding-window attention is enabled."""
     types = c.get("layer_types")
     if types is not None:
         return _typed_spans(c, mt, types)
     if mt == "llama4" and c.get("attention_chunk_size"):
-        every = c.get("no_rope_layer_interval") or 4
-        rope = c.get("no_rope_layers") or [int((i + 1) % every != 0) for i in range(n)]
-        if len(rope) != n:
-            raise ValueError(f"no_rope_layers: {len(rope)} entries for {n} layers")
-        return [(None, int(c["attention_chunk_size"]) if r else None) for r in rope]
+        return [(None, int(c["attention_chunk_size"]) if r else None) for r in _uses_rope(c)]
     return [(int(c["sliding_window"]) if w else None, None) for w in _windowed(c, mt)]
 
 

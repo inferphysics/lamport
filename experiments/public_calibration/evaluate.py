@@ -54,8 +54,8 @@ SGLANG_MACHINES = (
 SGLANG_SHIPPED = frozenset(
     {"b200x8-nvlink", "h200x8-nvlink", "mi300x8-xgmi", "mi325x8-xgmi", "mi355x8-xgmi"}
 )
-# A100 has one SGLang model (Llama-3.1-70B, one source), so no held-out test: reproducible only. Its
-# external check is NVIDIA NIM's A100 rows (engine not stated), never fitted.
+# A100 has six Llama points and three GPUStack bursts. The external NIM
+# check gets worse with all nine. Keep A100 evaluation-only.
 SGLANG_EXTERNAL = frozenset({"a100x8-nvlink"})
 # B200: DeepSeek-R1, gpt-oss-120b and Llama-3.1-70B, 201 TPOT points from 7 runs (11% run,
 # 14% model). H200: gpt-oss-120b and Llama-3.1-70B, 84 TPOT points from 5 runs (10% run, 18%

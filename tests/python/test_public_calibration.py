@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import itertools
 import json
 from dataclasses import replace
@@ -10,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import yaml
-from lamport import _core, bench, machine, public, serve
+from lamport import _core, bench, cli, machine, public, serve
 from lamport.cli import main
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -922,3 +923,76 @@ def test_native_fp4_machine_gate_is_engine_specific(mach: str) -> None:
         "hop",
         "layer",
     )
+
+
+def test_stage1_prefill_recovers_low_prefill_efficiency_on_mixed_tpot() -> None:
+    """Fitting prefill alongside (bw, hop, c0) on mixed-prefill mean TPOT recovers low prefill
+    efficiency cleanly instead of distorting bw/hop/c0 to absorb prefill latency."""
+    base = machine.load(ROOT / "machines" / f"{H100}.yaml").data
+    names = ("bw", "hop", "c0", "prefill")
+    truth = np.array([0.65, 1.5e-5, 1.8e-3, 0.25])
+    sp = public.space(base, names)
+    pr = public.Predictor(ROOT, base, sp)
+    pts: list[public.Point] = []
+    i = 0
+    for model in ("llama-3.1-8b", "llama-3.1-70b"):
+        for tp in (4, 8):
+            for isl, osl in ((900, 900), (7200, 900)):
+                for c in (4, 16, 32):
+                    src = public.Source(
+                        f"https://example.org/mix{i % 4}", "open-benchmark", "", "raw-file"
+                    )
+                    p = _point(i, model=model, tp=tp, concurrency=c, isl=isl, osl=osl,
+                               source=src, weight_format="fp8")  # fmt: skip
+                    pts.append(replace(p, value=pr.predict(p, truth)))
+                    i += 1
+    f4 = public.fit_points(ROOT, H100, pts, names)
+    f3 = public.fit_points(ROOT, H100, pts, ("bw", "hop", "c0"))
+    got = {e.name: e for e in f4.estimates}
+    assert got["prefill"].identified
+    assert got["prefill"].value == pytest.approx(0.25, rel=0.10)
+    assert got["bw"].value == pytest.approx(0.65, rel=0.05)
+    assert float(np.median(np.abs(f4.errors()))) < 0.01
+    assert float(np.median(np.abs(f4.errors()))) < float(np.median(np.abs(f3.errors())))
+
+
+def test_stage2_fit_prefill_refines_unidentified_stage1_prefill() -> None:
+    """When stage-1 TPOT points include prefill but do not identify it (pure median decode),
+    stage-2 ``_fit_prefill`` frees and refines prefill from low-concurrency TTFT."""
+    base = machine.load(ROOT / "machines" / f"{H100}.yaml").data
+    names = ("bw", "hop", "c0", "prefill")
+    truth = np.array([0.65, 1.5e-5, 1.8e-3, 0.35])
+    sp = public.space(base, names)
+    pr = public.Predictor(ROOT, base, sp)
+    tpot_pts: list[public.Point] = []
+    ttft_pts: list[public.Point] = []
+    i = 0
+    for tp in (4, 8):
+        for c in (4, 16):
+            src = public.Source(f"https://example.org/s2-{i % 2}", "open-benchmark", "", "raw-file")
+            p_dec = _point(
+                i,
+                model="llama-3.1-70b",
+                tp=tp,
+                concurrency=c,
+                isl=900,
+                osl=900,
+                statistic="median",
+                source=src,
+                weight_format="fp8",
+            )
+            tpot_pts.append(replace(p_dec, value=pr.predict(p_dec, truth)))
+            p_ttft = replace(p_dec, id=f"ttft-{i}", metric="ttft", isl=7200)
+            ttft_pts.append(replace(p_ttft, value=pr.predict(p_ttft, truth) + 0.04))
+            i += 1
+    f1 = public.fit_points(ROOT, H100, tpot_pts, names)
+    s1 = {e.name: e for e in f1.estimates}
+    assert not s1["prefill"].identified
+    args = argparse.Namespace(machine=H100, engine="vllm")
+    f2 = cli._fit_prefill(args, ROOT, base, tpot_pts + ttft_pts, f1)
+    s2 = {e.name: e for e in f2.estimates}
+    assert s2["prefill"].identified
+    assert s2["prefill"].value == pytest.approx(0.35, rel=0.10)
+    doc = public.to_calibration(f1, base, f2)
+    assert doc["efficiency"]["prefill"]["value"] == pytest.approx(s2["prefill"].value)
+    assert doc["efficiency"]["prefill"]["n"] == len(ttft_pts)

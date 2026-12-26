@@ -216,16 +216,27 @@ class Instance:
     # a function of the prompt; for a ``cache``, seconds per block read from its lower tier.
     restore: Callable[[int], float] | None = None
     restore_per_block_s: float = 0.0
+    # Batches scheduled ahead on the CPU while the GPU runs: 0 is synchronous scheduling; 1 is
+    # vLLM v1 ``--async-scheduling`` (``batch_queue`` depth 2), where an arrival while busy waits
+    # through the in-flight step plus one pre-scheduled batch before admission.
+    async_batches: int = 0
     queue: deque[Req] = field(default_factory=deque)
+    deferred: deque[tuple[Req, int]] = field(default_factory=deque)
     incoming: list[Req] = field(default_factory=list)  # decode: KV on its way here
     running: list[Req] = field(default_factory=list)
     busy_until: float | None = None
     steps: int = 0
 
+    def __post_init__(self) -> None:
+        if self.async_batches < 0:
+            raise ValueError("async_batches must be >= 0")
+
     def load(self) -> int:
         """Outstanding tokens: prompts to prefill here, plus outputs still to generate."""
         q = sum(r.prompt - r.prefilled + (0 if self.kind == "prefill" else r.output)
                 for r in self.queue)  # fmt: skip
+        q += sum(r.prompt - r.prefilled + (0 if self.kind == "prefill" else r.output)
+                 for r, _ in self.deferred)  # fmt: skip
         if self.kind != "prefill":
             q += sum(r.output - r.generated for r in self.running)
             q += sum(r.output for r in self.incoming)
@@ -452,6 +463,16 @@ class _Run:
         heapq.heappush(self.events, (t, self.order, typ, payload))
         self.order += 1
 
+    def _enqueue(self, inst: Instance, r: Req) -> None:
+        if inst.async_batches > 0 and inst.busy_until is not None:
+            inst.deferred.append((r, inst.steps + inst.async_batches))
+        else:
+            inst.queue.append(r)
+
+    def _promote_deferred(self, inst: Instance, *, force: bool = False) -> None:
+        while inst.deferred and (force or inst.deferred[0][1] <= inst.steps):
+            inst.queue.append(inst.deferred.popleft()[0])
+
     def start(self, inst: Instance, now: float) -> None:
         if inst.busy_until is not None:
             return
@@ -462,7 +483,16 @@ class _Run:
         state, pieces = _batch(inst, now)
         decoding = [r for r in inst.running if r.prefilled >= r.prompt]
         if not pieces and not decoding:
-            return
+            if not inst.deferred:
+                return
+            self._promote_deferred(inst, force=True)
+            if inst.kind != "prefill":
+                for r in _admit(inst, now, step_time):
+                    self._reject(r, now)
+            state, pieces = _batch(inst, now)
+            decoding = [r for r in inst.running if r.prefilled >= r.prompt]
+            if not pieces and not decoding:
+                return
         t = step_time(inst.plan_json, json.dumps(state))
         # Engines schedule only the prefill tokens they have KV room for: halve the step's
         # prefill until it fits. Without any prefill it must fit, or the plan can't run.
@@ -505,7 +535,7 @@ class _Run:
             if delay > 0:  # it joins the queue once its KV is back from the lower tier
                 self.push(now + delay, 4, (inst, r))
                 return inst
-        inst.queue.append(r)
+        self._enqueue(inst, r)
         if start:
             self.start(inst, now)
         return inst
@@ -558,6 +588,7 @@ class _Run:
                 else:
                     self.send(inst, inst.link, r, now)
         inst.running = [r for r in inst.running if r.finish is None]
+        self._promote_deferred(inst)
         self.start(inst, now)
 
     def _port(self, inst: Instance, link: Link) -> _Port:
@@ -636,7 +667,7 @@ class _Run:
             self.route(dst, r, now)
             return
         dst.incoming.remove(r)
-        dst.queue.append(r)
+        self._enqueue(dst, r)
         self.start(dst, now)
 
     def _reject(self, r: Req, now: float) -> None:
@@ -674,7 +705,7 @@ class _Run:
                     self.transfers_end(now)
             elif typ == 4:  # a request's cached KV is back from the lower tier
                 inst, r = payload
-                inst.queue.append(r)
+                self._enqueue(inst, r)
                 self.start(inst, now)
             else:
                 inst, pieces, decoding = payload

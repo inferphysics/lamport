@@ -80,6 +80,27 @@ B200_VLLM_GPT_OSS_FP8_KV = {
     RUN + "22411520603/attempts/2",  # id 95631, vllm-openai:v0.15.1
     RUN + "26696226421/attempts/1",  # id 417466, vllm-openai:v0.22.0
 }
+# Verified against the October 2025 InferenceX Llama-3.3-70B launchers at commit
+# 9596d23d74e9e1e4f4bcdb27572c87cafb746a02: all six GPU launchers explicitly pass
+# --async-scheduling (vLLM v1 batch_queue depth 2).
+VLLM_ASYNC_SCHEDULING_RUNS = {
+    RUN + "18924448230/attempts/2",
+    RUN + "18924487526/attempts/3",
+    RUN + "18924543242/attempts/2",
+}
+
+
+def _vllm_default_async_scheduling(image: str) -> bool:
+    """Upstream vLLM >= v0.14.0 enables async_scheduling by default (vllm/config/vllm.py)."""
+    repo, _, tag = image.rpartition(":")
+    if repo not in ("vllm/vllm-openai", "vllm/vllm-openai-rocm"):
+        return False
+    parts = tag.removeprefix("v").split(".")
+    if len(parts) < 2 or not all(part.isdigit() for part in parts[:2]):
+        return False
+    return (int(parts[0]), int(parts[1])) >= (0, 14)
+
+
 # Verified against the InferenceX launcher at each run's head commit (see README.md). The API's
 # precision field describes the checkpoint, not the KV cache. Do not extrapolate to new runs.
 TRTLLM = {  # (producing run/attempt, precision) -> (record model, weights, experts, KV)
@@ -186,6 +207,10 @@ def select(name: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 and r["run_url"] in B200_VLLM_GPT_OSS_FP8_KV
             ):
                 fmt["kv_format"] = "fp8"
+        async_sched = engine == "vllm" and (
+            r["run_url"] in VLLM_ASYNC_SCHEDULING_RUNS
+            or _vllm_default_async_scheduling(r["image"] or "")
+        )
         common = {
             "source": {"url": r["run_url"], "kind": "open-benchmark", "date": r["date"],
                        "evidence": "raw-file"},
@@ -193,6 +218,7 @@ def select(name: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "machine": machine, "tp": int(r["decode_tp"]),
             "expert_parallel": int(r["decode_ep"]) > 1,
             **fmt,
+            **({"async_scheduling": True} if async_sched else {}),
             "concurrency": int(r["conc"]),
             "isl": round(0.9 * int(r["isl"])), "osl": round(0.9 * int(r["osl"])),
             "notes": notes,

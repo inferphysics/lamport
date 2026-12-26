@@ -75,6 +75,7 @@ def replay(p: public.Point, calibration: Path | None) -> dict[str, float]:
         p.concurrency,
         BUDGET,
         expert_popularity=public.expert_popularity(ROOT, base, p),
+        async_batches=1 if (p.async_scheduling and not p.single_batch) else 0,
     )
     c = p.concurrency
     reqs = requests(p.isl, p.osl, 12 * c, seed=run_seed(p.id))

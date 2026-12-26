@@ -162,22 +162,22 @@
   "mi300x8-xgmi.vllm": {
     "external": [
       {
-        "median_abs": 0.057021798578422045,
+        "median_abs": 0.10485831032059711,
         "points": 32,
         "source": "AMD ROCm blog"
       }
     ],
-    "held_out_model": 0.16468803658115788,
-    "held_out_run": 0.13477013496285128,
+    "held_out_model": 0.0878489149258111,
+    "held_out_run": 0.0966293236201311,
     "points": 112,
     "sources": 5,
     "ttft": {
       "external": [],
-      "held_out_model": 0.18470130419434977,
-      "held_out_run": 0.11645359329271104,
+      "held_out_model": 0.19716812884167212,
+      "held_out_run": 0.12051212899391872,
       "points": 70,
       "prefill_shipped": true,
-      "serving_overhead_s": 0.027150133670117947,
+      "serving_overhead_s": 0.02702715480021495,
       "uncalibrated": 0.7128467202562369
     },
     "uncalibrated": 0.5431927534594074
@@ -201,17 +201,17 @@
   },
   "mi325x8-xgmi.vllm": {
     "external": [],
-    "held_out_model": 0.2471573808469043,
-    "held_out_run": 0.2604568788382314,
+    "held_out_model": 0.18964429862302296,
+    "held_out_run": 0.1350651268309413,
     "points": 104,
     "sources": 5,
     "ttft": {
       "external": [],
-      "held_out_model": 0.171046275472372,
-      "held_out_run": 0.1971523000668004,
+      "held_out_model": 0.1710254414172766,
+      "held_out_run": 0.19291602454477835,
       "points": 64,
-      "prefill_shipped": true,
-      "serving_overhead_s": 0.018567757182083703,
+      "prefill_shipped": false,
+      "serving_overhead_s": 0.01890422281559542,
       "uncalibrated": 0.6860464574700178
     },
     "uncalibrated": 0.5772806900222638

@@ -632,7 +632,7 @@ def _fit_prefill(args: argparse.Namespace, root: Path, base: dict[str, Any],
                  pts: list[public.Point], f: public.Fit) -> public.Fit:  # fmt: skip
     """Stage 2 of ``calibrate public --prefill``: prefill efficiency and serving overhead from
     low-concurrency TTFT, decode held at the stage-1 fit ``f``."""
-    fx = {e.name: e.value for e in f.estimates}
+    fx = {e.name: e.value for e in f.estimates if e.name not in public.PREFILL_PARAMS}
     sp = public.space(base, public.PREFILL_PARAMS, fx, engine=args.engine)
     pr = public.Predictor(root, base, sp)
     ttft = []

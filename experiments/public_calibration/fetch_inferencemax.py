@@ -16,8 +16,12 @@ Metrics: mean TPOT (decode fit), median TTFT (prefill fit) and output throughput
 (validation only, ``serving.py``), one point each per run.
 
 Every model uses the same 2026-12-17 API snapshot for serving, transfer and SGLang calibration.
-For MI325X and MI355X SGLang and for TensorRT-LLM, retain only launches with verified checkpoint
-and KV formats.
+For MI325X and MI355X SGLang, Qwen3.5 SGLang on B200 and MI300X, and TensorRT-LLM, retain only
+launches with verified checkpoint and KV formats; the B200, MI300X and mixed-format MI355X
+points also record the launch's ``kv_cache_dtype``. The two MI355X Qwen3.5 MXFP4 sweeps encode
+mixed formats physically; the AttnFP8-V2 tuple (``weight_format=fp8``, ``expert_format=mxfp4``,
+``kv_format=fp8``) models non-expert weights as FP8 while the checkpoint's attention projections
+are FP8 and its other linear layers are MXFP4.
 """
 
 from __future__ import annotations
@@ -53,26 +57,30 @@ ENGINES = {"vllm": "vllm", "sglang": "sglang", "trt": "trtllm"}
 # Verified via /api/v1/reproduce?id=<row id> (see README.md). The API's precision field
 # describes the checkpoint, not the KV cache. Do not extrapolate to new images or FP4 variants.
 RUN = "https://github.com/SemiAnalysisAI/InferenceX/actions/runs/"
-# Producing run/attempt -> (record model, weight format, KV format).
-MI325X_SGLANG = {
-    RUN + "22469096331/attempts/1": ("dsr1", "fp8", "fp8"),
-    RUN + "22562609881/attempts/1": ("qwen3.5", "bf16", "bf16"),
-    RUN + "22569388301/attempts/1": ("qwen3.5", "fp8", "bf16"),
-    RUN + "25980025185/attempts/2": ("qwen3.5", "fp8", "bf16"),
-    RUN + "25984518223/attempts/1": ("qwen3.5", "bf16", "bf16"),
-    RUN + "26008679544/attempts/1": ("dsr1", "fp8", "fp8"),
-    RUN + "39261842343/attempts/1": ("qwen3.5", "fp8", "bf16"),
-    RUN + "41761449318/attempts/2": ("dsr1", "fp8", "fp8"),
+Launch = tuple[str, str, str, str | None, str, str | None]
+# Producing run/attempt -> (record model, precision, weight format, expert format, KV format,
+# kv_cache_dtype).
+MI325X_SGLANG: dict[str, Launch] = {
+    RUN + "22469096331/attempts/1": ("dsr1", "fp8", "fp8", None, "fp8", None),
+    RUN + "22562609881/attempts/1": ("qwen3.5", "bf16", "bf16", None, "bf16", None),
+    RUN + "22569388301/attempts/1": ("qwen3.5", "fp8", "fp8", None, "bf16", None),
+    RUN + "25980025185/attempts/2": ("qwen3.5", "fp8", "fp8", None, "bf16", None),
+    RUN + "25984518223/attempts/1": ("qwen3.5", "bf16", "bf16", None, "bf16", None),
+    RUN + "26008679544/attempts/1": ("dsr1", "fp8", "fp8", None, "fp8", None),
+    RUN + "39261842343/attempts/1": ("qwen3.5", "fp8", "fp8", None, "bf16", None),
+    RUN + "41761449318/attempts/2": ("dsr1", "fp8", "fp8", None, "fp8", None),
 }
-MI355X_SGLANG = {
-    RUN + "22086577882/attempts/3": ("qwen3.5", "bf16", "bf16"),
-    RUN + "22208540106/attempts/2": ("qwen3.5", "fp8", "bf16"),
-    RUN + "22725876766/attempts/2": ("dsr1", "fp8", "fp8"),
-    RUN + "26046398694/attempts/1": ("qwen3.5", "bf16", "bf16"),
-    RUN + "26486957776/attempts/1": ("dsr1", "fp8", "fp8"),
-    RUN + "28720003759/attempts/1": ("qwen3.5", "fp8", "bf16"),
-    RUN + "36086631310/attempts/1": ("qwen3.5", "fp8", "bf16"),
-    RUN + "39166423424/attempts/1": ("dsr1", "fp8", "fp8"),
+MI355X_SGLANG: dict[str, Launch] = {
+    RUN + "22086577882/attempts/3": ("qwen3.5", "bf16", "bf16", None, "bf16", None),
+    RUN + "22208540106/attempts/2": ("qwen3.5", "fp8", "fp8", None, "bf16", None),
+    RUN + "22725876766/attempts/2": ("dsr1", "fp8", "fp8", None, "fp8", None),
+    RUN + "26046398694/attempts/1": ("qwen3.5", "bf16", "bf16", None, "bf16", None),
+    RUN + "26486957776/attempts/1": ("dsr1", "fp8", "fp8", None, "fp8", None),
+    RUN + "28720003759/attempts/1": ("qwen3.5", "fp8", "fp8", None, "bf16", None),
+    RUN + "36086631310/attempts/1": ("qwen3.5", "fp8", "fp8", None, "bf16", None),
+    RUN + "39166423424/attempts/1": ("dsr1", "fp8", "fp8", None, "fp8", None),
+    RUN + "29333759620/attempts/1": ("qwen3.5", "fp4", "mxfp4", None, "bf16", "auto"),
+    RUN + "36507377618/attempts/1": ("qwen3.5", "fp4", "fp8", "mxfp4", "fp8", "fp8_e4m3"),
 }
 VERIFIED_SGLANG = {"mi325x8-xgmi": MI325X_SGLANG, "mi355x8-xgmi": MI355X_SGLANG}
 # Both B200 vLLM gpt-oss-120b launches pass --kv-cache-dtype fp8; reproduce ids 95631 and 417466.
@@ -95,6 +103,24 @@ TRTLLM = {  # (producing run/attempt, precision) -> (record model, weights, expe
     (RUN + "26016885799/attempts/1", "fp4"): ("gptoss120b", "bf16", "mxfp4", "fp8"),
     (RUN + "20216754736/attempts/2", "fp4"): ("gptoss120b", "bf16", "mxfp4", "bf16"),
     (RUN + "26016892349/attempts/3", "fp4"): ("gptoss120b", "bf16", "mxfp4", "bf16"),
+}
+B200_SGLANG: dict[str, Launch] = {
+    RUN + "22212686855/attempts/1": ("qwen3.5", "bf16", "bf16", None, "bf16", "auto"),
+    RUN + "28719974515/attempts/1": ("qwen3.5", "bf16", "bf16", None, "bf16", "auto"),
+    RUN + "28719983892/attempts/1": ("qwen3.5", "fp8", "fp8", None, "fp8", "fp8_e4m3"),
+    RUN + "35317697106/attempts/1": ("qwen3.5", "fp8", "fp8", None, "fp8", "fp8_e4m3"),
+}
+MI300X_SGLANG: dict[str, Launch] = {
+    RUN + "22563547257/attempts/1": ("qwen3.5", "bf16", "bf16", None, "bf16", "auto"),
+    RUN + "22589203044/attempts/1": ("qwen3.5", "fp8", "fp8", None, "bf16", "auto"),
+    RUN + "25984517560/attempts/4": ("qwen3.5", "fp8", "fp8", None, "bf16", "auto"),
+    RUN + "26008642156/attempts/1": ("qwen3.5", "bf16", "bf16", None, "bf16", "auto"),
+}
+VERIFIED_QWEN_SGLANG = {
+    "b200x8-nvlink": B200_SGLANG,
+    "mi300x8-xgmi": MI300X_SGLANG,
+    "mi325x8-xgmi": MI325X_SGLANG,
+    "mi355x8-xgmi": MI355X_SGLANG,
 }
 
 
@@ -127,8 +153,10 @@ def select(name: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if machine is None or engine is None or r["model"] != record_model:
             continue
         launches = VERIFIED_SGLANG.get(machine) if engine == "sglang" else None
-        if model == QWEN and launches is None:
-            continue
+        if model == QWEN:
+            launches = VERIFIED_QWEN_SGLANG.get(machine) if engine == "sglang" else None
+            if launches is None:
+                continue
         if launches is not None:
             launch = launches.get(r["run_url"])
             if launch is None or launch[:2] != (record_model, r["precision"]):
@@ -164,12 +192,19 @@ def select(name: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             f"{r['isl']}/{r['osl']} drawn in [0.8x, 1x]"
         )
         launches = VERIFIED_SGLANG.get(machine) if engine == "sglang" else None
+        if model == QWEN and engine == "sglang":
+            launches = VERIFIED_QWEN_SGLANG.get(machine)
         trtllm = TRTLLM.get((r["run_url"], r["precision"])) if engine == "trtllm" else None
         if launches is not None:
-            _, weights, kv = launches[r["run_url"]]
-            fmt = {"weight_format": weights, "kv_format": kv}
+            _, _, weights, experts, kv, kv_cache_dtype = launches[r["run_url"]]
+            fmt = {"weight_format": weights}
+            if experts is not None:
+                fmt["expert_format"] = experts
+            fmt["kv_format"] = kv
             # Keep source.url at run granularity for leave-one-source-out.
             notes += f"; https://inferencex.semianalysis.com/api/v1/reproduce?id={r['id']}"
+            if kv_cache_dtype is not None:
+                notes += f"; kv_cache_dtype={kv_cache_dtype}"
         elif trtllm is not None:
             _, weights, expert, kv = trtllm
             fmt = {"weight_format": weights, "kv_format": kv}

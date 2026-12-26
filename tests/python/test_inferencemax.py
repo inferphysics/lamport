@@ -254,3 +254,103 @@ def test_trtllm_requires_two_models(tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="two TensorRT-LLM models"):
             evaluate.evaluate("b200x8-nvlink", loaded, [], "trtllm")
         write.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("hardware", "machine", "run", "weights", "kv", "kv_cache_dtype"),
+    [
+        ("b200", "b200x8-nvlink", "22212686855/attempts/1", "bf16", "bf16", "auto"),
+        ("b200", "b200x8-nvlink", "28719974515/attempts/1", "bf16", "bf16", "auto"),
+        ("b200", "b200x8-nvlink", "28719983892/attempts/1", "fp8", "fp8", "fp8_e4m3"),
+        ("b200", "b200x8-nvlink", "35317697106/attempts/1", "fp8", "fp8", "fp8_e4m3"),
+        ("mi300x", "mi300x8-xgmi", "22563547257/attempts/1", "bf16", "bf16", "auto"),
+        ("mi300x", "mi300x8-xgmi", "22589203044/attempts/1", "fp8", "bf16", "auto"),
+        ("mi300x", "mi300x8-xgmi", "25984517560/attempts/4", "fp8", "bf16", "auto"),
+        ("mi300x", "mi300x8-xgmi", "26008642156/attempts/1", "bf16", "bf16", "auto"),
+    ],
+)
+def test_b200_and_mi300x_qwen_launches_record_provenance(
+    hardware: str, machine: str, run: str, weights: str, kv: str, kv_cache_dtype: str
+) -> None:
+    row = _row(hardware=hardware, model="qwen3.5", precision=weights,
+               run_url=fetcher.RUN + run, image="lmsysorg/sglang:test",
+               date="2026-09-18")  # fmt: skip
+    points = fetcher.select(QWEN, [row, dict(row, id="2", isl=8192)])
+    assert len(points) == 6
+    assert {p["machine"] for p in points} == {machine}
+    assert {p["source"]["url"] for p in points} == {row["run_url"]}
+    assert {p["engine_version"] for p in points} == {"lmsysorg/sglang:test"}
+    assert {p["tp"] for p in points} == {8}
+    assert {(p["weight_format"], p["kv_format"]) for p in points} == {(weights, kv)}
+    for point in points:
+        assert point["notes"].endswith(
+            f"/reproduce?id={point['id'].split('-')[1]}; kv_cache_dtype={kv_cache_dtype}"
+        )
+
+
+def test_b200_mi300x_qwen_needs_verified_launch_and_precision() -> None:
+    row = _row(hardware="b200", model="qwen3.5", precision="fp8",
+               run_url=fetcher.RUN + "35317697106/attempts/1")  # fmt: skip
+    assert len(fetcher.select(QWEN, [row])) == 3
+    assert fetcher.select(QWEN, [dict(row, precision="bf16")]) == []
+    assert fetcher.select(QWEN, [dict(row, run_url=fetcher.RUN + "35317727048/attempts/1")]) == []
+    assert fetcher.select(QWEN, [dict(row, spec_method="mtp")]) == []
+    assert fetcher.select(QWEN, [dict(row, decode_ep=4, num_decode_gpu=16)]) == []
+
+
+def test_b200_mi300x_non_qwen_sglang_keeps_generic_selection() -> None:
+    row = _row(hardware="b200", model="dsr1", precision="fp8",
+               run_url=fetcher.RUN + "99999999999/attempts/1")  # fmt: skip
+    points = fetcher.select(R1, [row])
+    assert len(points) == 3
+    assert {(p["weight_format"], p["kv_format"]) for p in points} == {("fp8", "bf16")}
+    assert all("kv_cache_dtype" not in p["notes"] for p in points)
+    qwen = _row(hardware="b200", model="qwen3.5", precision="bf16",
+                run_url=fetcher.RUN + "22212686855/attempts/1")  # fmt: skip
+    assert len(fetcher.select(QWEN, [qwen])) == 3
+
+
+@pytest.mark.parametrize(
+    ("run", "weights", "experts", "kv", "kv_cache_dtype"),
+    [
+        ("29333759620/attempts/1", "mxfp4", None, "bf16", "auto"),
+        ("36507377618/attempts/1", "fp8", "mxfp4", "fp8", "fp8_e4m3"),
+    ],
+)
+def test_mi355x_mxfp4_qwen_launches_record_physical_formats(
+    tmp_path: Path,
+    run: str,
+    weights: str,
+    experts: str | None,
+    kv: str,
+    kv_cache_dtype: str,
+) -> None:
+    row = _row(precision="fp4", decode_tp=4, num_decode_gpu=4,
+               run_url=fetcher.RUN + run, image="lmsysorg/sglang-rocm:test",
+               date="2026-09-29")  # fmt: skip
+    rows = [row, dict(row, id="2", decode_tp=2, num_decode_gpu=2)]
+    points = fetcher.select(QWEN, rows)
+    assert len(points) == 6
+    assert {p["machine"] for p in points} == {MACHINE}
+    assert {p["source"]["url"] for p in points} == {row["run_url"]}
+    assert {p["tp"] for p in points} == {2, 4}
+    assert {(p["weight_format"], p.get("expert_format"), p["kv_format"]) for p in points} == {
+        (weights, experts, kv)
+    }
+    for point in points:
+        assert point["notes"].endswith(
+            f"/reproduce?id={point['id'].split('-')[1]}; kv_cache_dtype={kv_cache_dtype}"
+        )
+    corpus = tmp_path / "points.yaml"
+    corpus.write_text(json.dumps({"points": points}), encoding="utf-8")
+    assert len(public.load_corpus(corpus)) == 6
+
+
+def test_mi355x_fp4_qwen_needs_verified_launch_and_precision() -> None:
+    row = _row(precision="fp4", decode_tp=4, num_decode_gpu=4,
+               run_url=fetcher.RUN + "29333759620/attempts/1")  # fmt: skip
+    assert len(fetcher.select(QWEN, [row])) == 3
+    assert fetcher.select(QWEN, [dict(row, run_url=fetcher.RUN + "99999999999/attempts/1")]) == []
+    assert fetcher.select(QWEN, [dict(row, precision="fp8")]) == []
+    assert fetcher.select(QWEN, [dict(row, spec_method="mtp")]) == []
+    assert fetcher.select(QWEN, [dict(row, decode_ep=4, num_decode_gpu=16)]) == []

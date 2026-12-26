@@ -218,20 +218,20 @@
   },
   "mi355x8-xgmi.sglang": {
     "external": [],
-    "held_out_model": 0.13325158550015737,
-    "held_out_run": 0.2105792383414229,
-    "points": 55,
-    "sources": 8,
+    "held_out_model": 0.09333194735679917,
+    "held_out_run": 0.1485820562199971,
+    "points": 75,
+    "sources": 10,
     "ttft": {
       "external": [],
-      "held_out_model": 0.557552847387558,
-      "held_out_run": 0.43674959707632244,
-      "points": 27,
-      "prefill_shipped": true,
-      "serving_overhead_s": 0.12588724944094337,
-      "uncalibrated": 0.8420086297477299
+      "held_out_model": 0.3632844213334614,
+      "held_out_run": 0.43920699787832107,
+      "points": 39,
+      "prefill_shipped": false,
+      "serving_overhead_s": 0.12222975450751773,
+      "uncalibrated": 0.8392017346416893
     },
-    "uncalibrated": 0.644490449820577
+    "uncalibrated": 0.6291165973806578
   },
   "mi355x8-xgmi.vllm": {
     "external": [],

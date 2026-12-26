@@ -3,29 +3,22 @@
 {
   "schema": "calib-v1",
   "machine": "mi355x8-xgmi",
-  "data_sha256": "4fb7497d9c053f6d60469c01f44102f9813997358058724d1e1ae237389e56c6",
-  "environment": "public calibration: sglang (lmsysorg/sglang-rocm:v0.5.12-rocm720-mi35x-20260517, lmsysorg/sglang-rocm:v0.5.20-rocm720-mi35x-20260924, lmsysorg/sglang:v0.5.12-rocm700-mi35x, lmsysorg/sglang:v0.5.14-rocm720-mi35x, lmsysorg/sglang:v0.5.22-rocm720-mi35x@sha256:c4b61360b251d62bb17da63f175d571ab22479eb46a144548d79f3ed3998ea11, lmsysorg/sglang:v0.5.9-rocm700-mi35x, rocm/sgl-dev:v0.5.8.post1-rocm720-mi35x-20260215, rocm/sgl-dev:v0.5.8.post1-rocm720-mi35x-20260218); 82 points from 8 sources",
+  "data_sha256": "0650b4bc24bc8563d93472edb135e159a51c148e3935fa38a6dfc79cf49d5b4a",
+  "environment": "public calibration: sglang (lmsysorg/sglang-rocm:v0.5.12-rocm720-mi35x-20260517, lmsysorg/sglang-rocm:v0.5.15-rocm720-mi35x-20260713, lmsysorg/sglang-rocm:v0.5.20-rocm720-mi35x-20260924, lmsysorg/sglang-rocm:v0.5.20-rocm720-mi35x-20260927, lmsysorg/sglang:v0.5.12-rocm700-mi35x, lmsysorg/sglang:v0.5.14-rocm720-mi35x, lmsysorg/sglang:v0.5.22-rocm720-mi35x@sha256:c4b61360b251d62bb17da63f175d571ab22479eb46a144548d79f3ed3998ea11, lmsysorg/sglang:v0.5.9-rocm700-mi35x, rocm/sgl-dev:v0.5.8.post1-rocm720-mi35x-20260215, rocm/sgl-dev:v0.5.8.post1-rocm720-mi35x-20260218); 75 points from 10 sources",
   "tier_read_bytes_per_s": {
     "hbm": {
-      "value": 4259423996499.393,
-      "lo": 2665497014300.6934,
-      "hi": 6806495255713.01,
-      "n": 55
+      "value": 3637969950313.247,
+      "lo": 2695371463118.2837,
+      "hi": 4910204600916.402,
+      "n": 75
     }
   },
-  "efficiency": {
-    "prefill": {
-      "value": 0.10886285991870343,
-      "lo": 0.02974819568471715,
-      "hi": 0.3983812126046908,
-      "n": 27
-    }
-  },
+  "efficiency": {},
   "c0_s": {
-    "value": 0.009146352342684435,
-    "lo": 0.004658696113931431,
-    "hi": 0.01795690449230283,
-    "n": 55
+    "value": 0.007438561963640634,
+    "lo": 0.004144504224926216,
+    "hi": 0.01335074138762792,
+    "n": 75
   },
   "c1_s": {
     "value": 5e-06,
@@ -35,10 +28,10 @@
   },
   "alpha_s": {
     "xgmi": {
-      "value": 2.2427758869953725e-06,
-      "lo": 1.7202385455910062e-07,
-      "hi": 2.9240384667463404e-05,
-      "n": 55
+      "value": 2.0500010736686125e-06,
+      "lo": 1.7623003490391476e-07,
+      "hi": 2.3846697893090582e-05,
+      "n": 75
     }
   },
   "beta_bytes_per_s": {}

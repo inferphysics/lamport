@@ -1,0 +1,119 @@
+{
+  "all_logs_contain": [
+    "MLX device set to: Device(gpu, 0)",
+    "MLX-LM model loaded",
+    "Paged-attention Metal kernel warm-up complete",
+    "max_num_batched_tokens=2048",
+    "kv-cache-memory-bytes=2147483648",
+    "dtype=torch.bfloat16",
+    "KV cache size: 18,720 tokens",
+    "Shared attention cache: 1170 blocks, 2.00 GiB across 28 Metal regions"
+  ],
+  "options_excluding_port": {
+    "baseline": {
+      "model_tag": "models/qwen3-1.7b-base",
+      "host": "127.0.0.1",
+      "model": "models/qwen3-1.7b-base",
+      "dtype": "bfloat16",
+      "max_model_len": 2048,
+      "kv_cache_memory_bytes": 2147483648,
+      "kv_cache_dtype": "bfloat16"
+    },
+    "plan": {
+      "model_tag": "models/qwen3-1.7b-base",
+      "host": "127.0.0.1",
+      "model": "models/qwen3-1.7b-base",
+      "dtype": "bfloat16",
+      "max_model_len": 2048,
+      "kv_cache_memory_bytes": 2147483648,
+      "kv_cache_dtype": "bfloat16",
+      "max_num_seqs": 6
+    }
+  },
+  "logs": {
+    "train-0": {
+      "arm": "baseline",
+      "http_200": 168
+    },
+    "train-1": {
+      "arm": "baseline",
+      "http_200": 168
+    },
+    "train-2": {
+      "arm": "baseline",
+      "http_200": 168
+    },
+    "ab.baseline.0": {
+      "arm": "baseline",
+      "http_200": 126
+    },
+    "ab.plan.0": {
+      "arm": "plan",
+      "http_200": 126
+    },
+    "reverse.baseline.0": {
+      "arm": "plan",
+      "http_200": 126
+    },
+    "reverse.plan.0": {
+      "arm": "baseline",
+      "http_200": 126
+    },
+    "block-0-baseline": {
+      "arm": "baseline",
+      "http_200": 324
+    },
+    "block-0-plan": {
+      "arm": "plan",
+      "http_200": 324
+    },
+    "block-1-plan": {
+      "arm": "plan",
+      "http_200": 324
+    },
+    "block-1-baseline": {
+      "arm": "baseline",
+      "http_200": 324
+    },
+    "block-2-plan": {
+      "arm": "plan",
+      "http_200": 324
+    },
+    "block-2-baseline": {
+      "arm": "baseline",
+      "http_200": 324
+    },
+    "block-3-baseline": {
+      "arm": "baseline",
+      "http_200": 324
+    },
+    "block-3-plan": {
+      "arm": "plan",
+      "http_200": 324
+    },
+    "block-4-baseline": {
+      "arm": "baseline",
+      "http_200": 324
+    },
+    "block-4-plan": {
+      "arm": "plan",
+      "http_200": 324
+    },
+    "block-5-plan": {
+      "arm": "plan",
+      "http_200": 324
+    },
+    "block-5-baseline": {
+      "arm": "baseline",
+      "http_200": 324
+    },
+    "block-6-plan": {
+      "arm": "plan",
+      "http_200": 324
+    },
+    "block-6-baseline": {
+      "arm": "baseline",
+      "http_200": 324
+    }
+  }
+}

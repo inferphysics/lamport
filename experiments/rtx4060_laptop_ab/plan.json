@@ -1,0 +1,802 @@
+{
+  "export": null,
+  "ir": {
+    "analysis": {
+      "breakdown": {
+        "bottlenecks": {
+          "read:gddr": 9,
+          "read:pcie": 19
+        },
+        "cold_expert_s": 0.0,
+        "compute_bound_s": 0.0,
+        "critical_stage": 0,
+        "draft_s": 0.0,
+        "encoder_s": 0.0,
+        "head_s": 0.0012154880000000007,
+        "host_s": 0.00064,
+        "memory_bound_s": 0.0473176416190476,
+        "overhead_s": 0.00013999999999999625,
+        "sync_s": 0.0
+      },
+      "kv_room": {
+        "kv_room_bytes": 6605678080.0,
+        "limit_bytes": 7200000000.0,
+        "lora_bytes": 0.0,
+        "stage": 0,
+        "tier": "gddr",
+        "weights_bytes": 594321920.0
+      },
+      "streaming": [
+        {
+          "overlap_bytes": 750136709.9999996,
+          "path": "pcie",
+          "serial_bytes": 286435573.49999934
+        }
+      ],
+      "streaming_at_tpot_s": 0.049313129619047595,
+      "ttft_prompt_tokens": 2048,
+      "ttft_unloaded_s": 0.1504265194264935
+    },
+    "embedding": {
+      "gddr": 1.0
+    },
+    "formats": {
+      "activations": "bf16",
+      "compute": null,
+      "kv": "bf16",
+      "weights": "bf16"
+    },
+    "lm_head": {
+      "gddr": 1.0
+    },
+    "placement": [
+      {
+        "classes": {
+          "attn_out": {
+            "gddr": 1.0
+          },
+          "attn_qkv": {
+            "gddr": 1.0
+          },
+          "kv": {
+            "gddr": 1.0
+          },
+          "mlp": {
+            "gddr": 1.0
+          },
+          "norm": {
+            "gddr": 1.0
+          }
+        },
+        "layers": {
+          "end": 9,
+          "start": 0
+        }
+      },
+      {
+        "classes": {
+          "attn_out": {
+            "host": 1.0
+          },
+          "attn_qkv": {
+            "host": 1.0
+          },
+          "kv": {
+            "gddr": 1.0
+          },
+          "mlp": {
+            "host": 1.0
+          },
+          "norm": {
+            "host": 1.0
+          }
+        },
+        "layers": {
+          "end": 28,
+          "start": 9
+        }
+      }
+    ],
+    "prediction": {
+      "cycle_s": 0.049313129619047595,
+      "feasible": true,
+      "stage_times_s": [
+        0.04867312961904759
+      ],
+      "throughput_tok_s": 567.8001014396128,
+      "tpot_s": 0.049313129619047595
+    },
+    "provenance": {
+      "bound": {
+        "gap": 1.3124021514104496,
+        "tpot_bound_s": 0.037574709524858946
+      },
+      "calibration": "uncalibrated",
+      "config_sha256": "504a6b58c4271583724e66584b6b7698aea18450209df6b2f7582df0e89cee59",
+      "lamport_version": "0.4.0",
+      "machine": "rtx4060-laptop-1-host",
+      "machine_sha256": "ab5a3cf3c6c35defa3254604233ded961b3e782bcc8f4e22dc71c52a6ae4fbcd",
+      "model": "qwen3-0.6b-base",
+      "split_space": "tp x dp x pp over 1 devices, EP allowed for MoE, G in [1], mode engine, even stages, rebalanced",
+      "workload": {
+        "concurrency": 28,
+        "mean_context": 2048.0
+      }
+    },
+    "realisable": {
+      "hal_l1": "exact",
+      "lower_to": "advisory",
+      "sglang": "layer",
+      "vllm": "layer"
+    },
+    "schema": "plan-v1",
+    "split": {
+      "dp": 1,
+      "expert_parallel": false,
+      "groups_in_flight": 1,
+      "pp": 1,
+      "stages": [
+        {
+          "devices": {
+            "end": 1,
+            "start": 0
+          },
+          "layers": {
+            "end": 28,
+            "start": 0
+          }
+        }
+      ],
+      "tp": 1
+    },
+    "targets": {
+      "vllm": {
+        "legal": true,
+        "profile_id": "vllm@0.34.0",
+        "profile_sha256": "389614040a4b5e8dc203e18c80ad64119b47e9d46f9c4c53c3dba452ebd800ca"
+      }
+    }
+  },
+  "launch": {
+    "vllm": {
+      "approximations": [
+        "weight placement realised as 0.56 GiB per device offloaded to host memory; the engine chooses which parameters, not the planned per-class fractions"
+      ],
+      "args": [
+        "--tensor-parallel-size",
+        "1",
+        "--max-num-seqs",
+        "28",
+        "--max-model-len",
+        "2048",
+        "--dtype",
+        "bfloat16",
+        "--kv-cache-dtype",
+        "bfloat16",
+        "--cpu-offload-gb",
+        "0.56"
+      ],
+      "devices_per_replica": 1,
+      "engine": "vllm",
+      "env": {},
+      "provenance": {
+        "bound": {
+          "gap": 1.3124021514104496,
+          "tpot_bound_s": 0.037574709524858946
+        },
+        "calibration": "uncalibrated",
+        "config_sha256": "504a6b58c4271583724e66584b6b7698aea18450209df6b2f7582df0e89cee59",
+        "lamport_version": "0.4.0",
+        "machine": "rtx4060-laptop-1-host",
+        "machine_sha256": "ab5a3cf3c6c35defa3254604233ded961b3e782bcc8f4e22dc71c52a6ae4fbcd",
+        "model": "qwen3-0.6b-base",
+        "split_space": "tp x dp x pp over 1 devices, EP allowed for MoE, G in [1], mode engine, even stages, rebalanced",
+        "workload": {
+          "concurrency": 28,
+          "mean_context": 2048.0
+        }
+      },
+      "realisable": true,
+      "replicas": 1,
+      "schema": "engine-launch-v1",
+      "unrealised": [],
+      "verified_against": "vLLM v0.34.0 (62d4bc3c)"
+    }
+  },
+  "plan": {
+    "act_format": "bf16",
+    "compute_format": null,
+    "default_placement": {
+      "gddr": 1.0
+    },
+    "dp": 1,
+    "expert_parallel": false,
+    "expert_tiers": null,
+    "groups_in_flight": 1,
+    "kv_format": "bf16",
+    "layer_placement": {
+      "0": {
+        "attn_out": {
+          "gddr": 1.0
+        },
+        "attn_qkv": {
+          "gddr": 1.0
+        },
+        "expert": {
+          "gddr": 1.0
+        },
+        "kv": {
+          "gddr": 1.0
+        },
+        "mlp": {
+          "gddr": 1.0
+        },
+        "norm": {
+          "gddr": 1.0
+        }
+      },
+      "1": {
+        "attn_out": {
+          "gddr": 1.0
+        },
+        "attn_qkv": {
+          "gddr": 1.0
+        },
+        "expert": {
+          "gddr": 1.0
+        },
+        "kv": {
+          "gddr": 1.0
+        },
+        "mlp": {
+          "gddr": 1.0
+        },
+        "norm": {
+          "gddr": 1.0
+        }
+      },
+      "10": {
+        "attn_out": {
+          "host": 1.0
+        },
+        "attn_qkv": {
+          "host": 1.0
+        },
+        "expert": {
+          "gddr": 1.0
+        },
+        "kv": {
+          "gddr": 1.0
+        },
+        "mlp": {
+          "host": 1.0
+        },
+        "norm": {
+          "host": 1.0
+        }
+      },
+      "11": {
+        "attn_out": {
+          "host": 1.0
+        },
+        "attn_qkv": {
+          "host": 1.0
+        },
+        "expert": {
+          "gddr": 1.0
+        },
+        "kv": {
+          "gddr": 1.0
+        },
+        "mlp": {
+          "host": 1.0
+        },
+        "norm": {
+          "host": 1.0
+        }
+      },
+      "12": {
+        "attn_out": {
+          "host": 1.0
+        },
+        "attn_qkv": {
+          "host": 1.0
+        },
+        "expert": {
+          "gddr": 1.0
+        },
+        "kv": {
+          "gddr": 1.0
+        },
+        "mlp": {
+          "host": 1.0
+        },
+        "norm": {
+          "host": 1.0
+        }
+      },
+      "13": {
+        "attn_out": {
+          "host": 1.0
+        },
+        "attn_qkv": {
+          "host": 1.0
+        },
+        "expert": {
+          "gddr": 1.0
+        },
+        "kv": {
+          "gddr": 1.0
+        },
+        "mlp": {
+          "host": 1.0
+        },
+        "norm": {
+          "host": 1.0
+        }
+      },
+      "14": {
+        "attn_out": {
+          "host": 1.0
+        },
+        "attn_qkv": {
+          "host": 1.0
+        },
+        "expert": {
+          "gddr": 1.0
+        },
+        "kv": {
+          "gddr": 1.0
+        },
+        "mlp": {
+          "host": 1.0
+        },
+        "norm": {
+          "host": 1.0
+        }
+      },
+      "15": {
+        "attn_out": {
+          "host": 1.0
+        },
+        "attn_qkv": {
+          "host": 1.0
+        },
+        "expert": {
+          "gddr": 1.0
+        },
+        "kv": {
+          "gddr": 1.0
+        },
+        "mlp": {
+          "host": 1.0
+        },
+        "norm": {
+          "host": 1.0
+        }
+      },
+      "16": {
+        "attn_out": {
+          "host": 1.0
+        },
+        "attn_qkv": {
+          "host": 1.0
+        },
+        "expert": {
+          "gddr": 1.0
+        },
+        "kv": {
+          "gddr": 1.0
+        },
+        "mlp": {
+          "host": 1.0
+        },
+        "norm": {
+          "host": 1.0
+        }
+      },
+      "17": {
+        "attn_out": {
+          "host": 1.0
+        },
+        "attn_qkv": {
+          "host": 1.0
+        },
+        "expert": {
+          "gddr": 1.0
+        },
+        "kv": {
+          "gddr": 1.0
+        },
+        "mlp": {
+          "host": 1.0
+        },
+        "norm": {
+          "host": 1.0
+        }
+      },
+      "18": {
+        "attn_out": {
+          "host": 1.0
+        },
+        "attn_qkv": {
+          "host": 1.0
+        },
+        "expert": {
+          "gddr": 1.0
+        },
+        "kv": {
+          "gddr": 1.0
+        },
+        "mlp": {
+          "host": 1.0
+        },
+        "norm": {
+          "host": 1.0
+        }
+      },
+      "19": {
+        "attn_out": {
+          "host": 1.0
+        },
+        "attn_qkv": {
+          "host": 1.0
+        },
+        "expert": {
+          "gddr": 1.0
+        },
+        "kv": {
+          "gddr": 1.0
+        },
+        "mlp": {
+          "host": 1.0
+        },
+        "norm": {
+          "host": 1.0
+        }
+      },
+      "2": {
+        "attn_out": {
+          "gddr": 1.0
+        },
+        "attn_qkv": {
+          "gddr": 1.0
+        },
+        "expert": {
+          "gddr": 1.0
+        },
+        "kv": {
+          "gddr": 1.0
+        },
+        "mlp": {
+          "gddr": 1.0
+        },
+        "norm": {
+          "gddr": 1.0
+        }
+      },
+      "20": {
+        "attn_out": {
+          "host": 1.0
+        },
+        "attn_qkv": {
+          "host": 1.0
+        },
+        "expert": {
+          "gddr": 1.0
+        },
+        "kv": {
+          "gddr": 1.0
+        },
+        "mlp": {
+          "host": 1.0
+        },
+        "norm": {
+          "host": 1.0
+        }
+      },
+      "21": {
+        "attn_out": {
+          "host": 1.0
+        },
+        "attn_qkv": {
+          "host": 1.0
+        },
+        "expert": {
+          "gddr": 1.0
+        },
+        "kv": {
+          "gddr": 1.0
+        },
+        "mlp": {
+          "host": 1.0
+        },
+        "norm": {
+          "host": 1.0
+        }
+      },
+      "22": {
+        "attn_out": {
+          "host": 1.0
+        },
+        "attn_qkv": {
+          "host": 1.0
+        },
+        "expert": {
+          "gddr": 1.0
+        },
+        "kv": {
+          "gddr": 1.0
+        },
+        "mlp": {
+          "host": 1.0
+        },
+        "norm": {
+          "host": 1.0
+        }
+      },
+      "23": {
+        "attn_out": {
+          "host": 1.0
+        },
+        "attn_qkv": {
+          "host": 1.0
+        },
+        "expert": {
+          "gddr": 1.0
+        },
+        "kv": {
+          "gddr": 1.0
+        },
+        "mlp": {
+          "host": 1.0
+        },
+        "norm": {
+          "host": 1.0
+        }
+      },
+      "24": {
+        "attn_out": {
+          "host": 1.0
+        },
+        "attn_qkv": {
+          "host": 1.0
+        },
+        "expert": {
+          "gddr": 1.0
+        },
+        "kv": {
+          "gddr": 1.0
+        },
+        "mlp": {
+          "host": 1.0
+        },
+        "norm": {
+          "host": 1.0
+        }
+      },
+      "25": {
+        "attn_out": {
+          "host": 1.0
+        },
+        "attn_qkv": {
+          "host": 1.0
+        },
+        "expert": {
+          "gddr": 1.0
+        },
+        "kv": {
+          "gddr": 1.0
+        },
+        "mlp": {
+          "host": 1.0
+        },
+        "norm": {
+          "host": 1.0
+        }
+      },
+      "26": {
+        "attn_out": {
+          "host": 1.0
+        },
+        "attn_qkv": {
+          "host": 1.0
+        },
+        "expert": {
+          "gddr": 1.0
+        },
+        "kv": {
+          "gddr": 1.0
+        },
+        "mlp": {
+          "host": 1.0
+        },
+        "norm": {
+          "host": 1.0
+        }
+      },
+      "27": {
+        "attn_out": {
+          "host": 1.0
+        },
+        "attn_qkv": {
+          "host": 1.0
+        },
+        "expert": {
+          "gddr": 1.0
+        },
+        "kv": {
+          "gddr": 1.0
+        },
+        "mlp": {
+          "host": 1.0
+        },
+        "norm": {
+          "host": 1.0
+        }
+      },
+      "3": {
+        "attn_out": {
+          "gddr": 1.0
+        },
+        "attn_qkv": {
+          "gddr": 1.0
+        },
+        "expert": {
+          "gddr": 1.0
+        },
+        "kv": {
+          "gddr": 1.0
+        },
+        "mlp": {
+          "gddr": 1.0
+        },
+        "norm": {
+          "gddr": 1.0
+        }
+      },
+      "4": {
+        "attn_out": {
+          "gddr": 1.0
+        },
+        "attn_qkv": {
+          "gddr": 1.0
+        },
+        "expert": {
+          "gddr": 1.0
+        },
+        "kv": {
+          "gddr": 1.0
+        },
+        "mlp": {
+          "gddr": 1.0
+        },
+        "norm": {
+          "gddr": 1.0
+        }
+      },
+      "5": {
+        "attn_out": {
+          "gddr": 1.0
+        },
+        "attn_qkv": {
+          "gddr": 1.0
+        },
+        "expert": {
+          "gddr": 1.0
+        },
+        "kv": {
+          "gddr": 1.0
+        },
+        "mlp": {
+          "gddr": 1.0
+        },
+        "norm": {
+          "gddr": 1.0
+        }
+      },
+      "6": {
+        "attn_out": {
+          "gddr": 1.0
+        },
+        "attn_qkv": {
+          "gddr": 1.0
+        },
+        "expert": {
+          "gddr": 1.0
+        },
+        "kv": {
+          "gddr": 1.0
+        },
+        "mlp": {
+          "gddr": 1.0
+        },
+        "norm": {
+          "gddr": 1.0
+        }
+      },
+      "7": {
+        "attn_out": {
+          "gddr": 1.0
+        },
+        "attn_qkv": {
+          "gddr": 1.0
+        },
+        "expert": {
+          "gddr": 1.0
+        },
+        "kv": {
+          "gddr": 1.0
+        },
+        "mlp": {
+          "gddr": 1.0
+        },
+        "norm": {
+          "gddr": 1.0
+        }
+      },
+      "8": {
+        "attn_out": {
+          "gddr": 1.0
+        },
+        "attn_qkv": {
+          "gddr": 1.0
+        },
+        "expert": {
+          "gddr": 1.0
+        },
+        "kv": {
+          "gddr": 1.0
+        },
+        "mlp": {
+          "gddr": 1.0
+        },
+        "norm": {
+          "gddr": 1.0
+        }
+      },
+      "9": {
+        "attn_out": {
+          "host": 1.0
+        },
+        "attn_qkv": {
+          "host": 1.0
+        },
+        "expert": {
+          "gddr": 1.0
+        },
+        "kv": {
+          "gddr": 1.0
+        },
+        "mlp": {
+          "host": 1.0
+        },
+        "norm": {
+          "host": 1.0
+        }
+      }
+    },
+    "placement": {
+      "embedding": {
+        "gddr": 1.0
+      },
+      "lm_head": {
+        "gddr": 1.0
+      }
+    },
+    "pp": 1,
+    "redundant_experts": 0,
+    "stage_layers": null,
+    "tp": 1,
+    "weight_format": "bf16"
+  },
+  "search": {
+    "candidates": 1,
+    "placed": 1,
+    "pruned": 0
+  },
+  "ties": {
+    "band": 0.1,
+    "plans": []
+  }
+}

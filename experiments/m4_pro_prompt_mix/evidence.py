@@ -76,6 +76,7 @@ def corpus(directory: Path, revision: str) -> dict[str, Any]:
                     "kv_format": "bf16",
                     "statistic": "mean",
                     "metric": "tpot",
+                    "unit": "s",
                     "value": s["tpot_s"]["mean"],
                 }
             )

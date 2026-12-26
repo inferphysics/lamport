@@ -3,22 +3,29 @@
 {
   "schema": "calib-v1",
   "machine": "h200x8-nvlink",
-  "data_sha256": "b3d99c538d4f04766f32772f8845a12d1d87e11bd314ed3ea7f0afc1778ef848",
-  "environment": "public calibration: vllm (vllm/vllm-openai:v0.18.0, vllm/vllm-openai:v0.22.0); 108 points from 5 sources",
+  "data_sha256": "e693c676fe6502532bcabaab9a81c8d8a005c3084d155a7933ef7a4cff0543b5",
+  "environment": "public calibration: vllm (vllm/vllm-openai:v0.18.0, vllm/vllm-openai:v0.22.0); 176 points from 5 sources",
   "tier_read_bytes_per_s": {
     "hbm": {
-      "value": 3476199269124.35,
-      "lo": 3095384595648.4663,
-      "hi": 3903864280919.5547,
-      "n": 108
+      "value": 3770242609550.6216,
+      "lo": 3521128302910.6353,
+      "hi": 4036981362798.0835,
+      "n": 176
     }
   },
-  "efficiency": {},
+  "efficiency": {
+    "prefill": {
+      "value": 0.4591055336076906,
+      "lo": 0.3694920907472438,
+      "hi": 0.5704530523588063,
+      "n": 176
+    }
+  },
   "c0_s": {
-    "value": 0.0022341519286888105,
-    "lo": 0.001811374058640638,
-    "hi": 0.0027556068922670782,
-    "n": 108
+    "value": 0.0023153902969594575,
+    "lo": 0.0020493809790017056,
+    "hi": 0.002615927581149636,
+    "n": 176
   },
   "c1_s": {
     "value": 5e-06,
@@ -28,10 +35,10 @@
   },
   "alpha_s": {
     "nvlink": {
-      "value": 1.1960728128311804e-05,
-      "lo": 7.66559557669511e-06,
-      "hi": 1.8662479115688826e-05,
-      "n": 108
+      "value": 1.1215518083424452e-05,
+      "lo": 8.884830050219745e-06,
+      "hi": 1.4157597294335394e-05,
+      "n": 176
     }
   },
   "beta_bytes_per_s": {}

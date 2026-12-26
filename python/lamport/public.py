@@ -58,6 +58,7 @@ PARAMS: tuple[str, ...] = ("bw", "hop", "c0", "layer", "decode", "prefill", "t0"
 EXPERT_DISPATCH_START_S = 1e-6
 DECODE_PARAMS: tuple[str, ...] = ("bw", "hop", "c0")  # stage 1: from TPOT
 PREFILL_PARAMS: tuple[str, ...] = ("prefill", "t0")  # stage 2: from TTFT, decode held
+JOINT_PARAMS: tuple[str, ...] = ("bw", "hop", "c0", "prefill", "t0")  # joint TPOT + TTFT fit
 # Assumed canonical Zipf's law (alpha = 1.0, confidence: assumed) for MoE expert activation skew
 # in public benchmarks on native-precision MoE kernels. Serving studies document skewed/Zipfian
 # expert loads (MoE-Infinity, arXiv:2401.14361; Pre-gated MoE, arXiv:2308.12066; Lina, USENIX ATC
@@ -683,6 +684,47 @@ def _huber_weights(r: np.ndarray, s: float) -> np.ndarray:
     return w
 
 
+def _metric_scales(
+    pts: Sequence[Point], r: np.ndarray, k: int, *, robust: bool
+) -> tuple[np.ndarray, np.ndarray | None]:
+    """Per-metric residual scales (decode vs TTFT) and optional Huber weights.
+
+    When all points are in one metric group, every point shares a single scalar scale (identical to
+    homoscedastic fitting). When decode and TTFT points are fitted jointly, each group uses its
+    own dispersion so noisier TTFT residuals do not downweight tighter TPOT points, and points
+    within each metric group are inverse-cluster-weighted by source URL so larger benchmark runs
+    do not outweigh smaller runs."""
+    is_ttft = np.array([p.metric == "ttft" for p in pts], dtype=bool)
+    mixed = bool(np.any(is_ttft) and np.any(~is_ttft))
+    if robust:
+        s = np.empty_like(r)
+        w = np.empty_like(r)
+        for mask in (~is_ttft, is_ttft):
+            if np.any(mask):
+                sm = _mad_scale(r[mask])
+                s[mask] = sm
+                w[mask] = _huber_weights(r[mask], sm)
+    else:
+        s = np.empty_like(r)
+        w = None
+        for mask in (~is_ttft, is_ttft):
+            if np.any(mask):
+                s[mask] = _sigma(r[mask], k)
+    if mixed:
+        if w is None:
+            w = np.ones_like(r)
+        for mask in (~is_ttft, is_ttft):
+            idx = np.where(mask)[0]
+            counts: dict[str, int] = {}
+            for i in idx:
+                u = pts[i].source.url
+                counts[u] = counts.get(u, 0) + 1
+            mean_c = len(idx) / len(counts)
+            for i in idx:
+                w[i] *= mean_c / counts[pts[i].source.url]
+    return s, w
+
+
 def fit_points(
     root: str | Path,
     machine_name: str,
@@ -696,9 +738,9 @@ def fit_points(
 ) -> Fit:
     """Fit ``names`` for one machine to ``pts`` (all on that machine), holding ``fixed``.
 
-    ``robust``: Huber loss by iteratively reweighted least squares, on a MAD residual scale, so
-    a few wild points (a TTFT dominated by queueing the model leaves out) pull the fit less;
-    intervals use the same weights."""
+    ``robust``: Huber loss by iteratively reweighted least squares, on a MAD residual scale (per
+    metric group when decode and TTFT are fitted jointly), so a few wild points (a TTFT dominated
+    by queueing the model leaves out) pull the fit less; intervals use the same weights."""
     root = Path(root)
     if any(p.machine != machine_name for p in pts):
         raise ValueError("every point must be on the machine being fitted")
@@ -712,18 +754,13 @@ def fit_points(
     x0 = sp.start.copy()
     uncal = tuple(pr.predict(p, x0) for p in pts)
 
-    def stacked(zz: np.ndarray, s: float, sw: np.ndarray | None = None) -> np.ndarray:
+    def stacked(zz: np.ndarray, s: np.ndarray, sw: np.ndarray | None = None) -> np.ndarray:
         r, prior = _residuals(pr, pts, zz)
         return np.concatenate([r / s if sw is None else sw * r / s, prior])
 
     r0 = np.array([math.log(u / p.value) for u, p in zip(uncal, pts, strict=True)])
     # Robust: weights held within an LM step, refreshed (with the scale) after each.
-    w: np.ndarray | None = None
-    if robust:
-        s = _mad_scale(r0)
-        w = _huber_weights(r0, s)
-    else:
-        s = _sigma(r0, 0)
+    s, w = _metric_scales(pts, r0, 0, robust=robust)
     lam = 1e-2
     for _ in range(iterations):
         sw = None if w is None else np.sqrt(w)
@@ -741,12 +778,8 @@ def fit_points(
             if lam > 1e8:
                 break
         r, _ = _residuals(pr, pts, z)
-        if robust:
-            s_new = _mad_scale(r)
-            w = _huber_weights(r, s_new)
-        else:
-            s_new = _sigma(r, k)
-        if lam > 1e8 or (np.max(np.abs(dz)) < 1e-5 and abs(s_new - s) < 1e-4):
+        s_new, w = _metric_scales(pts, r, k, robust=robust)
+        if lam > 1e8 or (np.max(np.abs(dz)) < 1e-5 and float(np.max(np.abs(s_new - s))) < 1e-4):
             s = s_new
             break
         s = s_new
@@ -756,10 +789,14 @@ def fit_points(
 
 
 def _estimates(
-    pr: Predictor, pts: Sequence[Point], z: np.ndarray, s: float, w: np.ndarray | None = None
+    pr: Predictor,
+    pts: Sequence[Point],
+    z: np.ndarray,
+    s: np.ndarray,
+    w: np.ndarray | None = None,
 ) -> tuple[tuple[Estimate, ...], tuple[float, ...]]:
-    """Estimates and intervals at ``z``; ``w`` are per-point IRLS weights (a robust fit), which
-    weight the information (bread) and each point's score (meat) alike."""
+    """Estimates and intervals at ``z``; ``s`` are per-point residual scales and ``w`` are
+    per-point IRLS weights (a robust fit), which weight information and score alike."""
     sp = pr.sp
     k = len(sp.names)
     x = _from_z(sp, z)
@@ -770,13 +807,14 @@ def _estimates(
         return _residuals(pr, pts, zz)[0]
 
     jr = _jacobian(res, z, r, sp)
-    jw = jr if w is None else jr * w[:, None]
+    inv_var = (1.0 if w is None else w) / (s**2)
+    jw = jr * inv_var[:, None]
     prior_prec = np.eye(k) / math.log(PRIOR_FACTOR) ** 2
-    bread = np.linalg.inv(jw.T @ jr / s**2 + prior_prec)
+    bread = np.linalg.inv(jw.T @ jr + prior_prec)
     # Cluster-robust meat: score contributions summed within each source.
     clusters: dict[str, np.ndarray] = {}
     for i, p in enumerate(pts):
-        g = jw[i] * r[i] / s**2
+        g = jw[i] * r[i]
         clusters[p.source.url] = clusters.get(p.source.url, np.zeros(k)) + g
     n_c = len(clusters)
     meat = sum((np.outer(g, g) for g in clusters.values()), np.zeros((k, k)))

@@ -45,7 +45,7 @@
       "held_out_run": 0.19754358646167963,
       "points": 104,
       "prefill_shipped": false,
-      "serving_overhead_s": 0.028096343681836417,
+      "serving_overhead_s": 0.04907306105490573,
       "uncalibrated": 0.7788837013860889
     },
     "uncalibrated": 0.469905961379557
@@ -74,7 +74,7 @@
       "held_out_run": 0.21450600211172194,
       "points": 54,
       "prefill_shipped": false,
-      "serving_overhead_s": 0.02527219564229735,
+      "serving_overhead_s": 0.035206047066600764,
       "uncalibrated": 0.6012674897538763
     },
     "uncalibrated": 0.4032707638932619
@@ -116,28 +116,28 @@
   "h200x8-nvlink.vllm": {
     "external": [
       {
-        "median_abs": 0.14672335333311703,
+        "median_abs": 0.15718090589665024,
         "points": 81,
         "source": "NVIDIA NIM"
       }
     ],
-    "held_out_model": 0.07258306448259111,
-    "held_out_run": 0.063482285120665,
+    "held_out_model": 0.1374520779748163,
+    "held_out_run": 0.05088988109511472,
     "points": 108,
     "sources": 5,
     "ttft": {
       "external": [
         {
-          "median_abs": 0.48542289863937516,
+          "median_abs": 0.4521085045601919,
           "points": 24,
           "source": "NVIDIA NIM"
         }
       ],
-      "held_out_model": 0.31493835231906525,
-      "held_out_run": 0.17556642773040004,
+      "held_out_model": 0.09987424706572956,
+      "held_out_run": 0.1385416760738052,
       "points": 68,
-      "prefill_shipped": false,
-      "serving_overhead_s": 0.025105531127475263,
+      "prefill_shipped": true,
+      "serving_overhead_s": 0.026902805933534366,
       "uncalibrated": 0.6188885295978243
     },
     "uncalibrated": 0.4477642075006287
@@ -162,22 +162,22 @@
   "mi300x8-xgmi.vllm": {
     "external": [
       {
-        "median_abs": 0.057021798578422045,
+        "median_abs": 0.10300332967884818,
         "points": 32,
         "source": "AMD ROCm blog"
       }
     ],
-    "held_out_model": 0.16468803658115788,
-    "held_out_run": 0.13477013496285128,
+    "held_out_model": 0.08532273814461228,
+    "held_out_run": 0.08281264928773491,
     "points": 112,
     "sources": 5,
     "ttft": {
       "external": [],
-      "held_out_model": 0.18470130419434977,
-      "held_out_run": 0.11645359329271104,
+      "held_out_model": 0.2143999823707643,
+      "held_out_run": 0.13784016710149172,
       "points": 70,
       "prefill_shipped": true,
-      "serving_overhead_s": 0.027150133670117947,
+      "serving_overhead_s": 0.028747408813086243,
       "uncalibrated": 0.7128467202562369
     },
     "uncalibrated": 0.5431927534594074
@@ -201,17 +201,17 @@
   },
   "mi325x8-xgmi.vllm": {
     "external": [],
-    "held_out_model": 0.2471573808469043,
-    "held_out_run": 0.2604568788382314,
+    "held_out_model": 0.14667401303893574,
+    "held_out_run": 0.1473827188325475,
     "points": 104,
     "sources": 5,
     "ttft": {
       "external": [],
-      "held_out_model": 0.171046275472372,
-      "held_out_run": 0.1971523000668004,
+      "held_out_model": 0.1980240402003547,
+      "held_out_run": 0.12357773943487377,
       "points": 64,
       "prefill_shipped": true,
-      "serving_overhead_s": 0.018567757182083703,
+      "serving_overhead_s": 0.012969551091342204,
       "uncalibrated": 0.6860464574700178
     },
     "uncalibrated": 0.5772806900222638
@@ -235,17 +235,17 @@
   },
   "mi355x8-xgmi.vllm": {
     "external": [],
-    "held_out_model": 0.08094323615839816,
-    "held_out_run": 0.10367143585398042,
+    "held_out_model": 0.08139794002404888,
+    "held_out_run": 0.09264134908678079,
     "points": 151,
     "sources": 5,
     "ttft": {
       "external": [],
-      "held_out_model": 0.4582638405370488,
-      "held_out_run": 0.3926621101615463,
+      "held_out_model": 0.44768712820615786,
+      "held_out_run": 0.28795241189274423,
       "points": 94,
-      "prefill_shipped": false,
-      "serving_overhead_s": 0.032919124184214166,
+      "prefill_shipped": true,
+      "serving_overhead_s": 0.035798818641282835,
       "uncalibrated": 0.7810181551085196
     },
     "uncalibrated": 0.5433609812027527

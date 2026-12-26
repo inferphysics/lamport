@@ -44,7 +44,7 @@ from typing import Any
 
 import yaml
 
-from lamport import _core, disagg, machine, public, simulate, sizing
+from lamport import _core, disagg, machine, public, robust, simulate, sizing
 
 # Rates within this relative band are equal when choosing between graphs (the LP's rate
 # carries the solver's rounding).
@@ -874,9 +874,11 @@ class GraphSizer:
                 lay = o.detail
                 r["layout"] = {"instances": dict(lay.instances),
                                "devices": {k: v.devices for k, v in lay.pools.items()}}  # fmt: skip
+                r["tpot_s"] = lay.pools["decode"].tpot_s
             else:
                 pool = o.detail.pools["colocated"] if o.kind == "colocated" else o.detail
                 r["split"], r["detail"] = pool.split, pool.detail
+                r["tpot_s"] = pool.tpot_s  # None for prefill
             if o.to is not None:
                 r["hands_off_to"] = {"pool": opts[o.to].pool, "devices": opts[o.to].devices}
             runs.append(r)
@@ -1010,6 +1012,11 @@ def report(r: dict[str, Any]) -> str:
         else:
             first, *rest = _solution_lines(sol, r.get("currency"))
             out += [f"cheapest at {row['requests_per_s']:g} req/s: {first}", *rest]
+    if (rb := r.get("robust")) is not None:
+        out += robust.report_lines(rb["highest"], _solution_lines)
+        for row in rb.get("rows", []):
+            out.append(f"at {row['requests_per_s']:g} req/s:")
+            out += robust.report_lines(row, lambda sol: _solution_lines(sol, r.get("currency")))
     if (sim := r.get("simulation")) is not None:
         at = sim["at_analytic_rate"]
         out.append(f"simulated ({sim['requests']} requests, KV links queued): "
@@ -1020,9 +1027,13 @@ def report(r: dict[str, Any]) -> str:
     return "\n".join(out)
 
 
-def run(gs: GraphSizer, rates: list[float] | None = None, *, exact: bool = False) -> dict[str, Any]:
+def run(gs: GraphSizer, rates: list[float] | None = None, *, exact: bool = False,
+        robust_pick: tuple[robust.Scenarios, Callable[[float], GraphSizer]] | None = None,
+        ) -> dict[str, Any]:  # fmt: skip
     """``pd --deployment-graph``'s result: the highest rate, and the cheapest deployment at each
-    of ``rates`` (needs prices on every pool)."""
+    of ``rates`` (needs prices on every pool). ``robust_pick``: the scenarios and a builder of
+    this graph's sizer at a TPOT target; adds a ``robust`` block per solve (``robust.solve``),
+    whose ``sizers`` the caller pops (they are not JSON)."""
     s = next(iter(gs.sizers.values()))
     out: dict[str, Any] = {
         "schema": "pd-graph-v1",
@@ -1069,6 +1080,20 @@ def run(gs: GraphSizer, rates: list[float] | None = None, *, exact: bool = False
                 out["currency"] = sol.pop("currency")
             rows.append({"requests_per_s": rate, "solution": sol})
         out["rows"] = rows
+    if robust_pick is not None:
+        if s.tpot is None:
+            raise ValueError(
+                "--robust-pick needs a TPOT target (--tpot-target-ms or the workload's)"
+            )
+        sc, make = robust_pick
+        out["robust"] = {"highest": robust.solve(make, s.tpot, None, sc, (gs, out["highest"]),
+                                                 exact=exact)}  # fmt: skip
+        if rates:
+            out["robust"]["rows"] = [
+                robust.solve(make, s.tpot, row["requests_per_s"], sc, (gs, row["solution"]),
+                             exact=exact)
+                for row in out["rows"]
+            ]  # fmt: skip
     return out
 
 

@@ -168,6 +168,8 @@ links:
 - **Measured** on three shipped cases (H100 with SN40L, the FP8-to-BF16 hand-off, H100 with A100), at 5, 40, 150 and 400 req/s and three price settings: the same cost as the one-pair options in 31 of 36, and 5.6-20% cheaper in 5, all at 400 req/s, by splitting the fleet (for example two H100 machines colocated and one SN40L machine on its own, 6,800 against 7,200 for three H100 machines).
 - `HeteroSizer.run` (one machine of each type) keeps its enumeration. The solve gives the same rate there (checked on every shipped case), but it can't express `run`'s tie-break, the fewest devices *in use*: it counts whole machines. So routing `run` through it could only change ties, never improve the rate.
 
+**Robust pick (opt-in, `--robust-pick`; [decision 0022](../decisions/0022-robust-pick.md)).** The solve also runs at `target ÷ k` for five TPOT slow-down scenarios (held-out-model error on the public corpus, ×0.76 to ×1.61), then keeps the plan with the smallest worst-case shortfall: a plan meets scenario `k` when `k` is at most its headroom (`target ÷ its nominal TPOT`). On 484 held-out decisions it cut missed TPOT targets from 14% to 1% at no clear throughput cost. It was proposed to cut regret and doesn't, so missed targets are the only claim.
+
 **Certification stays as it is.** The analytic model screens the candidates. The simulator and the P99 tail planner (`python/lamport/tail.py:396`) then certify the best ones, with links as queued resources once step 7 lands.
 
 ## Migration: seven steps

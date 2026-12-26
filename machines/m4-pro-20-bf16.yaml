@@ -1,0 +1,43 @@
+# Single-device BF16 resident profile. Recompute via experiments/m4_pro_bf16/replay.py.
+schema: machine-v1
+name: m4-pro-20-bf16
+description: "Apple M4 Pro, 20 GPU cores, 48 GiB unified memory. MLX BF16 resident working set."
+cost_kind: layerwise
+device_count: 1
+device:
+  paths:
+    - id: unified_bus
+      read_bytes_per_s: 217100000000.0
+      source:
+        ref: "experiments/m4_pro_bf16/raw-{0,1,2}.json, read-512. Logical input bytes of a 512 MiB FP32 reduction per synchronized wall second, median of three process medians."
+        confidence: measured
+  tiers:
+    - name: unified
+      kind: lpddr
+      path: unified_bus
+      capacity_bytes: 40200896512
+      kv_formats: [bf16]
+      uses: [weights, kv, scratch]
+      source:
+        ref: "experiments/m4_pro_bf16/raw-{0,1,2}.json, host.recommended from mlx.core.device_info. The Metal working set budget is shared by weights, KV and scratch. host.memory_size and host.hw_memsize both report 51539607552 physical bytes."
+        confidence: measured
+  compute:
+    peak_flops_per_s: {bf16: 7104600000000.0}
+    efficiency: {decode: 0.68475, prefill: 0.97037, attention: 0.80508}
+    source:
+      ref: "experiments/m4_pro_bf16/raw-{0,1,2}.json and replay.py. Best achieved dense BF16 rate (gemm-3072). Efficiencies are aggregate useful FLOP/s divided by that rate for decode-*, prefill-* and attention-* respectively."
+      confidence: measured
+topology:
+  - level: package
+    devices: 1
+    bytes_per_s: 0
+    hop_ns: 0
+    source:
+      ref: "experiments/m4_pro_bf16/raw-{0,1,2}.json, host.gpu_count from mx.device_count(mx.gpu). One visible GPU, no inter-device traffic or hops."
+      confidence: measured
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+source:
+  ref: "experiments/m4_pro_bf16/README.md, capture.py and raw-{0,1,2}.json. MLX 0.32.5 on macOS 27.2.1 (26B131). Measured 2026-12-26. One GPU and one resident tier, no distinct host tier or offload."
+  confidence: measured

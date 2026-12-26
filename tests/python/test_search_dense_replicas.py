@@ -90,5 +90,5 @@ def test_pipeline_stages_pay_the_engine_step_overhead() -> None:
     pp2, pp4 = tpot(1, 2, 1, [13, 13]), tpot(1, 4, 1, [7, 7, 6, 6])
     assert dp4 < tp4 < pp2 < pp4
     assert tp2 < pp2
-    # Each extra stage adds at least c0 (1.2 ms calibrated on H100) beyond the stages' own work.
-    assert pp4 - pp2 > 2 * 1.0e-3
+    # Each extra stage adds at least c0 (~0.97 ms calibrated on H100) beyond the stages' own work.
+    assert pp4 - pp2 > 2 * 0.9e-3

@@ -104,6 +104,7 @@ class Plan:
 
     expert_alignment: int | None = None  # physical matrix granularity per routed-expert shard
     software_dequant: float | None = None  # non-native narrow-weight GEMM rate in (0, 1]
+    expert_row_padding: str | None = None  # per-expert M-tile padding ("marlin" or None)
 
     def __post_init__(self) -> None:
         a = self.expert_alignment
@@ -117,6 +118,9 @@ class Plan:
             or not (0.0 < float(sd) <= 1.0)
         ):
             raise ValueError("software_dequant must be a finite number in (0, 1]")
+        erp = self.expert_row_padding
+        if erp is not None and erp != "marlin":
+            raise ValueError("expert_row_padding must be 'marlin' or None")
 
     @property
     def devices(self) -> int:
@@ -137,6 +141,11 @@ class Plan:
             **(
                 {"software_dequant": float(self.software_dequant)}
                 if self.software_dequant is not None
+                else {}
+            ),
+            **(
+                {"expert_row_padding": self.expert_row_padding}
+                if self.expert_row_padding is not None
                 else {}
             ),
             **({"state_format": self.state_format} if self.state_format else {}),
@@ -227,6 +236,53 @@ def _outranks(t: float, best: float) -> bool:
 
 def _unscaled(fmt: str) -> str:
     return _UNSCALED_FORMAT.get(fmt, fmt)
+
+
+def _marlin_block_m(tokens: float, top_k: int, experts: int) -> int:
+    """Tile size ``block_size_m`` selected by vLLM's Marlin MoE kernel, floored at 16."""
+    if experts <= 0 or tokens <= 0.0 or top_k <= 0:
+        return 16
+    avg = tokens * top_k / experts
+    block = 64
+    for b in (8, 16, 32, 48, 64):
+        block = b
+        if avg / b < 0.9:
+            break
+    return max(block, 16)
+
+
+def _expected_padded_rows(lam: float, block_m: int) -> float:
+    """Expected padded row count ``E[ceil(N / block_m) * block_m]`` for ``N ~ Poisson(lam)``."""
+    if lam <= 0.0:
+        return 0.0
+    if block_m <= 1:
+        return lam
+    if lam > 4.0 * block_m:
+        return lam + 0.5 * (block_m - 1)
+    k_max = int(lam + 6.0 * math.sqrt(max(lam, 1.0)) + 2 * block_m)
+    pk = math.exp(-lam)
+    e_pad = 0.0
+    for k in range(1, k_max + 1):
+        pk *= lam / k
+        if pk < 1e-14 and k > lam:
+            break
+        padded = ((k + block_m - 1) // block_m) * block_m
+        e_pad += pk * padded
+    return e_pad
+
+
+def _expected_padded_row_ratio(
+    tokens: float, pop: FloatArray | None, experts: int, top_k: int, block_m: int
+) -> float:
+    """Expected padded-to-unpadded routed row ratio across all experts."""
+    if tokens <= 0.0 or experts <= 0 or top_k <= 0 or block_m <= 1:
+        return 1.0
+    denom = tokens * top_k
+    if pop is not None:
+        padded = sum(_expected_padded_rows(tokens * float(pe), block_m) for pe in pop)
+        return max(padded / denom, 1.0)
+    lam = denom / experts
+    return max(_expected_padded_rows(lam, block_m) / lam, 1.0)
 
 
 class MachineView:
@@ -800,6 +856,26 @@ class CostModel:
             return self.mv.peak(plan.compute_format)
         return self._weight_peak(plan.weight_format, None, plan.software_dequant)
 
+    def _expert_flops(
+        self, layer: Layer, plan: Plan, state: State, t_dev: float, t_ep: float
+    ) -> float:
+        if layer.moe is None:
+            return 0.0
+        moe = layer.moe
+        if self._ep_size(plan) > 1:
+            p = self._popularity(layer, state)
+            busiest = max(sum(p[e] * s for e, s in g) for g in self._expert_devices(layer, plan, p))
+            flops = 2.0 * t_ep * busiest * self._expert_elements(layer, plan)
+            moe_tokens = t_ep
+        else:
+            flops = 2.0 * t_dev * moe.top_k * self._expert_elements(layer, plan) / plan.tp
+            moe_tokens = t_dev
+        if plan.expert_row_padding == "marlin":
+            pop = None if state.expert_popularity is None else self._popularity(layer, state)
+            block_m = _marlin_block_m(moe_tokens, moe.top_k, moe.experts)
+            flops *= _expected_padded_row_ratio(moe_tokens, pop, moe.experts, moe.top_k, block_m)
+        return float(flops)
+
     def _compute_time(self, layer: Layer, plan: Plan, state: State, load: RankLoad) -> float:
         """§3: active-parameter GEMMs plus attention, per kind and efficiency."""
         ctx, t_dev, t_ep = load
@@ -828,19 +904,7 @@ class CostModel:
             for t in layer.tensors
             if t.shard != "expert" and t.cls not in ("norm", "hash_table")
         )
-        expert_flops = 0.0
-        if layer.moe is not None:
-            moe = layer.moe
-            if self._ep_size(plan) > 1:
-                p = self._popularity(layer, state)
-                busiest = max(
-                    sum(p[e] * s for e, s in g) for g in self._expert_devices(layer, plan, p)
-                )
-                expert_flops = 2.0 * t_ep * busiest * self._expert_elements(layer, plan)
-            else:
-                expert_flops = (
-                    2.0 * t_dev * moe.top_k * self._expert_elements(layer, plan) / plan.tp
-                )
+        expert_flops = self._expert_flops(layer, plan, state, t_dev, t_ep)
         n_decode = len(ctx) * (1 + state.spec_k)
         prefill = state.prefill_tokens if t_dev > n_decode else 0
         index_q = _index_read_tokens(layer, ctx)

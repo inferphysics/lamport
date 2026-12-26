@@ -59,7 +59,7 @@ cargo test --workspace --locked
 uv run ruff check python tests experiments
 uv run ruff format --check python tests experiments
 uv run mypy
-uv run pytest -q
+uv run pytest -q -n auto   # parallel; drop -n auto to debug one test
 uv run lamport check machines/*.yaml
 ```
 

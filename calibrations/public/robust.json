@@ -1,0 +1,36 @@
+{
+ "schema": "robust-scenarios-v1",
+ "source": "experiments/robust_fleet/regret.py: measured/predicted mean TPOT on held-out models (leave-one-model-out), every machine and engine of the public corpus",
+ "units": 12,
+ "clusters": 32,
+ "points": 1159,
+ "quantiles": [
+  0.05,
+  0.275,
+  0.5,
+  0.725,
+  0.95
+ ],
+ "tpot_factors": [
+  0.7601400658417014,
+  0.9095132746550936,
+  1.0061039021359701,
+  1.1192924329994378,
+  1.605287326879349
+ ],
+ "evidence": {
+  "decisions": 484,
+  "missed_nominal": 0.1446280991735537,
+  "missed_robust": 0.012396694214876033,
+  "missed_cut_90ci": [
+   0.0891222865235758,
+   0.18143459915611812
+  ],
+  "mean_regret_nominal": 0.17238860819122498,
+  "mean_regret_robust": 0.17737286269468894,
+  "mean_regret_change_90ci": [
+   -0.044360806388998406,
+   0.052932892747386204
+  ]
+ }
+}

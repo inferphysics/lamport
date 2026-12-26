@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import functools
 import json
 import os
 import sys
@@ -30,6 +31,7 @@ from lamport import (
     public,
     report,
     residency,
+    robust,
     serve,
     silicon,
     sizing,
@@ -1978,6 +1980,8 @@ def _graph_refusal(args: argparse.Namespace) -> str | None:
     if args.engine and not args.deployment:
         return ("with --deployment-graph, launch settings go into the deployment record: add "
                 "--deployment FILE")  # fmt: skip
+    if args.robust_pick and (args.tail or args.simulate):
+        return "--robust-pick with --tail or --simulate: not yet; certify the pick separately"
     return None
 
 
@@ -1990,14 +1994,17 @@ def _pd_graph(args: argparse.Namespace, formats: dict[str, Any]) -> int:
         rates = [float(x) for x in args.target_rps.split(",")] if args.target_rps else None
         if args.deployment and rates is not None and len(rates) != 1:
             raise ValueError("--deployment records one layout: give one --target-rps rate")
-        gs = graph.GraphSizer(
-            args.deployment_graph, args.model, args.workload, formats=formats,
-            ttft_target_s=args.ttft_target_ms / 1e3 if args.ttft_target_ms else None,
-            tpot_target_s=args.tpot_target_ms / 1e3 if args.tpot_target_ms else None,
-            chunk=args.chunk, budget=args.budget, max_model_len=args.max_model_len,
-            speculative=args.speculative, engines=tuple(args.engine or ()),
-            prefix_cache=not args.no_prefix_cache,
-        )  # fmt: skip
+
+        def make(tpot_s: float | None) -> graph.GraphSizer:
+            return graph.GraphSizer(
+                args.deployment_graph, args.model, args.workload, formats=formats,
+                ttft_target_s=args.ttft_target_ms / 1e3 if args.ttft_target_ms else None,
+                tpot_target_s=tpot_s, chunk=args.chunk, budget=args.budget,
+                max_model_len=args.max_model_len, speculative=args.speculative,
+                engines=tuple(args.engine or ()), prefix_cache=not args.no_prefix_cache,
+            )  # fmt: skip
+
+        gs = make(args.tpot_target_ms / 1e3 if args.tpot_target_ms else None)
         for p in gs.pools:
             if p.calibration_note:
                 print(f"{p.id}: {p.calibration_note}")
@@ -2007,10 +2014,13 @@ def _pd_graph(args: argparse.Namespace, formats: dict[str, Any]) -> int:
         if args.tail:
             result = tail.GraphTailPlanner(gs, exact=args.exact, **_tail_options(args)).run()
         else:
-            result = graph.run(gs, rates, exact=args.exact)
+            rp = (robust.load(), functools.cache(make)) if args.robust_pick else None
+            result = graph.run(gs, rates, exact=args.exact, robust_pick=rp)
             if args.simulate and (sol := gs.raw(exact=args.exact)) is not None:
                 result["simulation"] = graph.simulate_solution(gs, sol, requests=args.simulate)
-        record = (gs.deployment(rates[0] if rates else None, exact=args.exact)
+        # With --robust-pick the record is the pick's, solved at its scenario's target.
+        record_gs = robust.record_sizer(result, gs, bool(rates))
+        record = (record_gs.deployment(rates[0] if rates else None, exact=args.exact)
                   if args.deployment else None)  # fmt: skip
     except (ValueError, OSError, yaml.YAMLError) as e:
         print(f"lamport pd: {e}", file=sys.stderr)
@@ -2235,6 +2245,14 @@ def _add_graph_args(p: Any) -> None:
         action="store_true",
         help="with --deployment-graph: solve over every pool and decode target exactly, not "
         "only those the LP relaxation uses most (slower above 5 pools or 6 decode targets)",
+    )
+    p.add_argument(
+        "--robust-pick",
+        action="store_true",
+        help="with --deployment-graph: also solve at slower and faster TPOT scenarios (held-out "
+        "model error on the public corpus) and report the plan with the smallest worst-case "
+        "shortfall; it cut missed TPOT targets from 14%% to 1%% on held-out models, about 4x the "
+        "solve time (#361)",
     )
 
 

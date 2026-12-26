@@ -148,13 +148,15 @@ def _free_port() -> int:
 
 def test_ab_starts_each_arm_and_compares(tmp_path: Path) -> None:
     """Baseline and plan run as real processes (the mock engine); the plan's flags make the
-    mock decode faster, so the plan must come out better on TPOT and throughput."""
+    mock decode faster, so the plan must come out better on TPOT and throughput. The gap (2 ms
+    against 20 ms a token) is wide so process and client overhead under a loaded parallel run
+    can't hide it: at 2 against 8 ms the plan once measured only 1.12x faster."""
     started: list[list[str]] = []
 
     def start(cmd: serve.Command, log: IO[bytes]) -> subprocess.Popen[bytes]:
         started.append(cmd.argv)
         fast = "--max-num-seqs" in cmd.argv
-        env = {**os.environ, **cmd.env, "MOCK_TPOT_MS": "2" if fast else "8"}
+        env = {**os.environ, **cmd.env, "MOCK_TPOT_MS": "2" if fast else "20"}
         return subprocess.Popen([sys.executable, str(MOCK), *cmd.argv[1:]], env=env,
                                 stdout=log, stderr=log)  # fmt: skip
 

@@ -1,0 +1,445 @@
+{
+  "schema": "calib-public-v1",
+  "machine": "m4-pro-20",
+  "engine": "vllm",
+  "points": 18,
+  "dropped_infeasible": 0,
+  "sources": 3,
+  "estimates": {
+    "bw": {
+      "value": 0.8921395518633286,
+      "lo": 0.6367530481120676,
+      "hi": 1.0,
+      "start": 1.0,
+      "identified": true
+    }
+  },
+  "errors": {
+    "in_sample": {
+      "median_abs": 0.18268957604734892,
+      "p90_abs": 0.36529239668295205,
+      "max_abs": 0.43810742284115056,
+      "bias": 0.055118507499061165
+    },
+    "uncalibrated": {
+      "median_abs": 0.149597666014313,
+      "p90_abs": 0.3210490866042979,
+      "max_abs": 0.3910832019827093,
+      "bias": -0.015195545316517844
+    },
+    "points": [
+      {
+        "id": "train-0-0",
+        "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-0.json",
+        "model": "qwen3-1.7b-base",
+        "metric": "tpot",
+        "published": 0.019491502761987873,
+        "predicted": 0.016581486582641306,
+        "uncalibrated": 0.015042854929423312,
+        "error": -0.14929665582387264,
+        "error_uncalibrated": -0.22823524111441362
+      },
+      {
+        "id": "train-0-1",
+        "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-0.json",
+        "model": "qwen3-1.7b-base",
+        "metric": "tpot",
+        "published": 0.023395752895035243,
+        "predicted": 0.03116495683196374,
+        "uncalibrated": 0.029528032784285087,
+        "error": 0.33207753440485277,
+        "error_uncalibrated": 0.26211081629910526
+      },
+      {
+        "id": "train-0-2",
+        "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-0.json",
+        "model": "qwen3-1.7b-base",
+        "metric": "tpot",
+        "published": 0.022330383355913093,
+        "predicted": 0.02681263716053569,
+        "uncalibrated": 0.025285295058744724,
+        "error": 0.20072444494938302,
+        "error_uncalibrated": 0.13232695810612527
+      },
+      {
+        "id": "train-0-3",
+        "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-0.json",
+        "model": "qwen3-1.7b-base",
+        "metric": "tpot",
+        "published": 0.020718939781287,
+        "predicted": 0.020486552114528534,
+        "uncalibrated": 0.01889645248554084,
+        "error": -0.011216194902422205,
+        "error_uncalibrated": -0.08796238200335893
+      },
+      {
+        "id": "train-0-4",
+        "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-0.json",
+        "model": "qwen3-1.7b-base",
+        "metric": "tpot",
+        "published": 0.021143949583761,
+        "predicted": 0.019945317401819047,
+        "uncalibrated": 0.018409162233015825,
+        "error": -0.056689133560104965,
+        "error_uncalibrated": -0.12934136736901558
+      },
+      {
+        "id": "train-0-5",
+        "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-0.json",
+        "model": "qwen3-1.7b-base",
+        "metric": "tpot",
+        "published": 0.036581394385338126,
+        "predicted": 0.05260797480343435,
+        "uncalibrated": 0.050887763234548467,
+        "error": 0.43810742284115056,
+        "error_uncalibrated": 0.3910832019827093
+      },
+      {
+        "id": "train-1-2",
+        "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-1.json",
+        "model": "qwen3-1.7b-base",
+        "metric": "tpot",
+        "published": 0.022364063739997185,
+        "predicted": 0.02681263716053569,
+        "uncalibrated": 0.025285295058744724,
+        "error": 0.1989161483466182,
+        "error_uncalibrated": 0.13062166843689682
+      },
+      {
+        "id": "train-1-3",
+        "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-1.json",
+        "model": "qwen3-1.7b-base",
+        "metric": "tpot",
+        "published": 0.020955887806209685,
+        "predicted": 0.020486552114528534,
+        "uncalibrated": 0.01889645248554084,
+        "error": -0.022396364020524917,
+        "error_uncalibrated": -0.0982747827108803
+      },
+      {
+        "id": "train-1-4",
+        "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-1.json",
+        "model": "qwen3-1.7b-base",
+        "metric": "tpot",
+        "published": 0.022579746950956943,
+        "predicted": 0.019945317401819047,
+        "uncalibrated": 0.018409162233015825,
+        "error": -0.11667223529386128,
+        "error_uncalibrated": -0.18470467038446448
+      },
+      {
+        "id": "train-1-5",
+        "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-1.json",
+        "model": "qwen3-1.7b-base",
+        "metric": "tpot",
+        "published": 0.0384496644624558,
+        "predicted": 0.05260797480343435,
+        "uncalibrated": 0.050887763234548467,
+        "error": 0.36822975021806603,
+        "error_uncalibrated": 0.3234904373284677
+      },
+      {
+        "id": "train-1-0",
+        "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-1.json",
+        "model": "qwen3-1.7b-base",
+        "metric": "tpot",
+        "published": 0.0221219363612564,
+        "predicted": 0.016581486582641306,
+        "uncalibrated": 0.015042854929423312,
+        "error": -0.2504504889688792,
+        "error_uncalibrated": -0.3200027934367965
+      },
+      {
+        "id": "train-1-1",
+        "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-1.json",
+        "model": "qwen3-1.7b-base",
+        "metric": "tpot",
+        "published": 0.026717484165228116,
+        "predicted": 0.03116495683196374,
+        "uncalibrated": 0.029528032784285087,
+        "error": 0.16646300374807965,
+        "error_uncalibrated": 0.10519510750622252
+      },
+      {
+        "id": "train-2-4",
+        "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-2.json",
+        "model": "qwen3-1.7b-base",
+        "metric": "tpot",
+        "published": 0.0211741581578788,
+        "predicted": 0.019945317401819047,
+        "uncalibrated": 0.018409162233015825,
+        "error": -0.05803492856231951,
+        "error_uncalibrated": -0.13058351147878489
+      },
+      {
+        "id": "train-2-5",
+        "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-2.json",
+        "model": "qwen3-1.7b-base",
+        "metric": "tpot",
+        "published": 0.038567948376906934,
+        "predicted": 0.05260797480343435,
+        "uncalibrated": 0.050887763234548467,
+        "error": 0.3640335308821889,
+        "error_uncalibrated": 0.3194314288446358
+      },
+      {
+        "id": "train-2-0",
+        "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-2.json",
+        "model": "qwen3-1.7b-base",
+        "metric": "tpot",
+        "published": 0.021217890657043378,
+        "predicted": 0.016581486582641306,
+        "uncalibrated": 0.015042854929423312,
+        "error": -0.21851390175125607,
+        "error_uncalibrated": -0.2910296705469275
+      },
+      {
+        "id": "train-2-1",
+        "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-2.json",
+        "model": "qwen3-1.7b-base",
+        "metric": "tpot",
+        "published": 0.025864184847787807,
+        "predicted": 0.03116495683196374,
+        "uncalibrated": 0.029528032784285087,
+        "error": 0.20494641587860896,
+        "error_uncalibrated": 0.14165719731973891
+      },
+      {
+        "id": "train-2-2",
+        "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-2.json",
+        "model": "qwen3-1.7b-base",
+        "metric": "tpot",
+        "published": 0.023908832685862618,
+        "predicted": 0.02681263716053569,
+        "uncalibrated": 0.025285295058744724,
+        "error": 0.12145320990054453,
+        "error_uncalibrated": 0.05757129137032324
+      },
+      {
+        "id": "train-2-3",
+        "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-2.json",
+        "model": "qwen3-1.7b-base",
+        "metric": "tpot",
+        "published": 0.022430038989374512,
+        "predicted": 0.020486552114528534,
+        "uncalibrated": 0.01889645248554084,
+        "error": -0.08664661152691888,
+        "error_uncalibrated": -0.1575381347088871
+      }
+    ],
+    "held_out": {
+      "median_abs": 0.17229575587586254,
+      "p90_abs": 0.3588338933078823,
+      "max_abs": 0.4520116876731872,
+      "bias": 0.06206052930523753,
+      "uncalibrated": {
+        "median_abs": 0.149597666014313,
+        "p90_abs": 0.3210490866042979,
+        "max_abs": 0.3910832019827093,
+        "bias": -0.015195545316517844
+      },
+      "points": [
+        {
+          "id": "train-0-0",
+          "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-0.json",
+          "model": "qwen3-1.7b-base",
+          "metric": "tpot",
+          "published": 0.019491502761987873,
+          "predicted": 0.01703643387564802,
+          "uncalibrated": 0.015042854929423312,
+          "error": -0.12595585452383407,
+          "error_uncalibrated": -0.22823524111441362
+        },
+        {
+          "id": "train-0-1",
+          "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-0.json",
+          "model": "qwen3-1.7b-base",
+          "metric": "tpot",
+          "published": 0.023395752895035243,
+          "predicted": 0.031648967519506445,
+          "uncalibrated": 0.029528032784285087,
+          "error": 0.35276550669256723,
+          "error_uncalibrated": 0.26211081629910526
+        },
+        {
+          "id": "train-0-2",
+          "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-0.json",
+          "model": "qwen3-1.7b-base",
+          "metric": "tpot",
+          "published": 0.022330383355913093,
+          "predicted": 0.027264246324595016,
+          "uncalibrated": 0.025285295058744724,
+          "error": 0.22094842215843258,
+          "error_uncalibrated": 0.13232695810612527
+        },
+        {
+          "id": "train-0-3",
+          "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-0.json",
+          "model": "qwen3-1.7b-base",
+          "metric": "tpot",
+          "published": 0.020718939781287,
+          "predicted": 0.020956717615352546,
+          "uncalibrated": 0.01889645248554084,
+          "error": 0.01147635142413539,
+          "error_uncalibrated": -0.08796238200335893
+        },
+        {
+          "id": "train-0-4",
+          "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-0.json",
+          "model": "qwen3-1.7b-base",
+          "metric": "tpot",
+          "published": 0.021143949583761,
+          "predicted": 0.020399532440372056,
+          "uncalibrated": 0.018409162233015825,
+          "error": -0.03520709981075021,
+          "error_uncalibrated": -0.12934136736901558
+        },
+        {
+          "id": "train-0-5",
+          "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-0.json",
+          "model": "qwen3-1.7b-base",
+          "metric": "tpot",
+          "published": 0.036581394385338126,
+          "predicted": 0.05311661219889327,
+          "uncalibrated": 0.050887763234548467,
+          "error": 0.4520116876731872,
+          "error_uncalibrated": 0.3910832019827093
+        },
+        {
+          "id": "train-1-2",
+          "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-1.json",
+          "model": "qwen3-1.7b-base",
+          "metric": "tpot",
+          "published": 0.022364063739997185,
+          "predicted": 0.02656758269923462,
+          "uncalibrated": 0.025285295058744724,
+          "error": 0.18795863793392886,
+          "error_uncalibrated": 0.13062166843689682
+        },
+        {
+          "id": "train-1-3",
+          "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-1.json",
+          "model": "qwen3-1.7b-base",
+          "metric": "tpot",
+          "published": 0.020955887806209685,
+          "predicted": 0.020231428519402274,
+          "uncalibrated": 0.01889645248554084,
+          "error": -0.03457067977777295,
+          "error_uncalibrated": -0.0982747827108803
+        },
+        {
+          "id": "train-1-4",
+          "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-1.json",
+          "model": "qwen3-1.7b-base",
+          "metric": "tpot",
+          "published": 0.022579746950956943,
+          "predicted": 0.0196988489276478,
+          "uncalibrated": 0.018409162233015825,
+          "error": -0.12758770191563407,
+          "error_uncalibrated": -0.18470467038446448
+        },
+        {
+          "id": "train-1-5",
+          "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-1.json",
+          "model": "qwen3-1.7b-base",
+          "metric": "tpot",
+          "published": 0.0384496644624558,
+          "predicted": 0.052331975393189,
+          "uncalibrated": 0.050887763234548467,
+          "error": 0.3610515494690101,
+          "error_uncalibrated": 0.3234904373284677
+        },
+        {
+          "id": "train-1-0",
+          "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-1.json",
+          "model": "qwen3-1.7b-base",
+          "metric": "tpot",
+          "published": 0.0221219363612564,
+          "predicted": 0.01633462076883446,
+          "uncalibrated": 0.015042854929423312,
+          "error": -0.26160981109039116,
+          "error_uncalibrated": -0.3200027934367965
+        },
+        {
+          "id": "train-1-1",
+          "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-1.json",
+          "model": "qwen3-1.7b-base",
+          "metric": "tpot",
+          "published": 0.026717484165228116,
+          "predicted": 0.030902320491209258,
+          "uncalibrated": 0.029528032784285087,
+          "error": 0.15663287381779623,
+          "error_uncalibrated": 0.10519510750622252
+        },
+        {
+          "id": "train-2-4",
+          "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-2.json",
+          "model": "qwen3-1.7b-base",
+          "metric": "tpot",
+          "published": 0.0211741581578788,
+          "predicted": 0.019733501174549008,
+          "uncalibrated": 0.018409162233015825,
+          "error": -0.06803845388269802,
+          "error_uncalibrated": -0.13058351147878489
+        },
+        {
+          "id": "train-2-5",
+          "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-2.json",
+          "model": "qwen3-1.7b-base",
+          "metric": "tpot",
+          "published": 0.038567948376906934,
+          "predicted": 0.052370779543458396,
+          "uncalibrated": 0.050887763234548467,
+          "error": 0.3578834692388275,
+          "error_uncalibrated": 0.3194314288446358
+        },
+        {
+          "id": "train-2-0",
+          "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-2.json",
+          "model": "qwen3-1.7b-base",
+          "metric": "tpot",
+          "published": 0.021217890657043378,
+          "predicted": 0.01636932887972071,
+          "uncalibrated": 0.015042854929423312,
+          "error": -0.2285129024224265,
+          "error_uncalibrated": -0.2910296705469275
+        },
+        {
+          "id": "train-2-1",
+          "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-2.json",
+          "model": "qwen3-1.7b-base",
+          "metric": "tpot",
+          "published": 0.025864184847787807,
+          "predicted": 0.030939245860085167,
+          "uncalibrated": 0.029528032784285087,
+          "error": 0.19621963893949812,
+          "error_uncalibrated": 0.14165719731973891
+        },
+        {
+          "id": "train-2-2",
+          "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-2.json",
+          "model": "qwen3-1.7b-base",
+          "metric": "tpot",
+          "published": 0.023908832685862618,
+          "predicted": 0.0266020361429288,
+          "uncalibrated": 0.025285295058744724,
+          "error": 0.11264470718633968,
+          "error_uncalibrated": 0.05757129137032324
+        },
+        {
+          "id": "train-2-3",
+          "source": "https://github.com/Neutize/lamport/blob/31fab03a41aaa271886905e960880ba3f4353625/experiments/m4_pro_prompt_mix/train-2.json",
+          "model": "qwen3-1.7b-base",
+          "metric": "tpot",
+          "published": 0.022430038989374512,
+          "predicted": 0.02026729763344767,
+          "uncalibrated": 0.01889645248554084,
+          "error": -0.09642164942073306,
+          "error_uncalibrated": -0.1575381347088871
+        }
+      ]
+    }
+  },
+  "output": "calibrations/public/m4-pro-20.vllm.calib.yaml",
+  "data_sha256": "152c907ef8220bb44056452574e634cfb8153106509fd3e4426163cce69582da"
+}

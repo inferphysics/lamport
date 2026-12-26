@@ -26,7 +26,7 @@ reference = ["scipy>=1.14"]
 lamport = "lamport.cli:main"
 
 [dependency-groups]
-dev = ["lamport[reference]", "pytest>=8", "ruff>=0.8", "mypy>=1.13", "maturin>=1.16,<2", "jsonschema>=4.23", "types-pyyaml", "types-jsonschema"]
+dev = ["lamport[reference]", "pytest>=8", "pytest-xdist>=3.6", "ruff>=0.8", "mypy>=1.13", "maturin>=1.16,<2", "jsonschema>=4.23", "types-pyyaml", "types-jsonschema"]
 
 [tool.maturin]
 python-source = "python"

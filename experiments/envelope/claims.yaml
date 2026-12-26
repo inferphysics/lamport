@@ -1,0 +1,23 @@
+# Published per-user decode speeds to audit (issue #359). Each says what the source states and
+# what it leaves out; the audit never fits these as plain decode speeds.
+- id: sn40l-deepseek-r1
+  model: deepseek-v3            # DeepSeek-R1 has DeepSeek-V3's architecture
+  machine: sn40l-16
+  concurrency: 1
+  context: 4096
+  tok_s_per_user: 198
+  source: "https://www.businesswire.com/news/home/20250213759244/en/SambaNova-Launches-the-Fastest-DeepSeek-R1-671B-with-the-Highest-Efficiency"
+  states: "198 tokens/s per user, full 671B model, one rack of 16 SN40L"
+  unstated: [weight precision, speculative decoding, batch, context]
+# Control: a measured, plain-decode GPU point with its precision and split stated. The audit must
+# not call it unreachable (#359's validity check).
+- id: h100-llama70b-nim-control
+  model: llama-3.1-70b
+  machine: h100x8-nvlink
+  concurrency: 1
+  context: 1500                 # 1,000 prompt + 1,000 output tokens, mid-decode
+  tok_s_per_user: 97.56         # 10.25 ms inter-token latency
+  calibration: public
+  source: "https://docs.nvidia.com/nim/benchmarking/llm/1.0.0/performance.html"
+  states: "NIM 1.8.0, 8x H100, BF16, TP8, concurrency 1, 1000/1000 tokens, ITL 10.25 ms"
+  unstated: [engine inside NIM]

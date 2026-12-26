@@ -171,3 +171,67 @@ def test_stage2_refuses_unidentified_prefill(monkeypatch: pytest.MonkeyPatch) ->
     default = float(public.space(_base(), ("prefill",)).start[0])
     info = _gate(monkeypatch, default, identified=False)
     assert not info["shipped"]
+
+
+def test_joint_fit_falls_back_when_held_out_model_tpot_regresses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Joint fit must fall back to two-stage when held-out-model TPOT regresses past stage 1,
+    even if held-out-run TPOT and TTFT both pass."""
+    ev = _evaluate()
+    base = _base()
+    sp = public.space(base, ev.PARAMS)
+    pr = public.Predictor(ROOT, base, sp)
+    tpot = [
+        _point(5000, model="llama-3.1-8b", source=_src(0), concurrency=8),
+        _point(5001, model="llama-3.1-70b", source=_src(1), concurrency=8, tp=4),
+    ]
+    tpot = [replace(p, value=pr.predict(p, sp.start)) for p in tpot]
+    ttft = [
+        replace(p, id=f"ttft-{i}", metric="ttft", statistic="median", concurrency=1)
+        for i, p in enumerate(tpot)
+    ]
+    sp_j = public.space(base, public.JOINT_PARAMS)
+    est_j = tuple(
+        public.Estimate(n, float(v), float(v), float(v), float(v), True)
+        for n, v in zip(sp_j.names, sp_j.start, strict=True)
+    )
+    fake_fit = public.Fit(H100, est_j, tuple(tpot + ttft), (), (), 2)
+
+    def fake_joint_scores(
+        name: str,
+        base_: Any,
+        tpot_: Any,
+        ttft_: Any,
+        names: tuple[str, ...],
+        engine: str = "vllm",
+    ) -> tuple[public.Fit, list[float], list[float], list[float], list[float]]:
+        if names == public.JOINT_PARAMS:
+            # LOSO passes (0.04 <= 0.05) and TTFT beats overhead-only (0.10 < 0.30),
+            # but LOMO regresses (0.14 > stage1 0.00).
+            return fake_fit, [0.04, 0.04], [0.14, 0.14], [0.10, 0.10], [0.10, 0.10]
+        return fake_fit, [0.05, 0.05], [0.05, 0.05], [0.30, 0.30], [0.30, 0.30]
+
+    def fake_loso(*_a: Any, **_kw: Any) -> list[Any]:
+        return [type("H", (), {"error": 0.05})() for _ in tpot]
+
+    def fake_stage1_fit(*_a: Any, **_kw: Any) -> public.Fit:
+        est1 = tuple(
+            public.Estimate(n, float(v), float(v), float(v), float(v), True)
+            for n, v in zip(sp.names, sp.start, strict=True)
+        )
+        return public.Fit(H100, est1, tuple(tpot), (), (), 2)
+
+    called: list[str] = []
+
+    def fake_two_stage(*_a: Any, **_kw: Any) -> dict[str, Any]:
+        called.append("two_stage")
+        return {"ttft": {"shipped": False}, "estimates": {}}
+
+    monkeypatch.setattr(ev, "_joint_scores", fake_joint_scores)
+    monkeypatch.setattr(public, "leave_one_source_out", fake_loso)
+    monkeypatch.setattr(public, "fit_points", fake_stage1_fit)
+    monkeypatch.setattr(ev, "_evaluate_two_stage", fake_two_stage)
+
+    ev._evaluate_joint(H100, base, sp, pr, tpot + ttft, tpot, 0, [], "vllm", False)
+    assert called == ["two_stage"]

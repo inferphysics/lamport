@@ -41,7 +41,8 @@ jobs:
     needs: changes
     if: always() && (github.event_name != 'pull_request' || needs.changes.outputs.code == 'true')
     runs-on: ${{ matrix.os }}
-    # pytest takes about 11 min on Linux and 40 min on Windows (2026-12-19).
+    # pytest runs in parallel (pytest-xdist, one worker per core, #379); serially it took 33-60 min
+    # on Linux by 2026-12-26, against this timeout.
     timeout-minutes: ${{ matrix.os == 'windows-2022' && 75 || 60 }}
     strategy:
       fail-fast: false
@@ -58,7 +59,7 @@ jobs:
       - run: uv run --no-sync ruff check python tests experiments tools
       - run: uv run --no-sync ruff format --check python tests experiments tools
       - run: uv run --no-sync mypy
-      - run: uv run --no-sync pytest -q
+      - run: uv run --no-sync pytest -q -n auto
       - run: uv run --no-sync lamport check machines/*.yaml
         shell: bash
       - run: uv run --no-sync python experiments/headroom/checks.py

@@ -68,6 +68,7 @@ _UNSCALED_FORMATS: dict[str, str] = {
     "mxint8": "int8",
     "mxint4": "int4",
 }
+_LAYER_ENGINES: frozenset[str] = frozenset({"vllm", "trtllm"})
 
 
 @functools.lru_cache(maxsize=64)
@@ -290,14 +291,61 @@ def _nominal_bw(m: dict[str, Any], tier: dict[str, Any]) -> float:
     return bw if cap is None else min(bw, float(cap))
 
 
+def _native_fp4_machine(m: Mapping[str, Any], engine: str | None = None) -> bool:
+    """True when the machine declares a native FP4 compute peak and charges per-layer overhead.
+
+    B200 (Blackwell) and MI355X (CDNA4) list an ``fp4`` peak (or its block-scaled key); dataflow
+    machines force per-layer overhead to zero, so they keep ``c0``. Blackwell's native FP4 Tensor
+    Cores are documented at
+    https://www.nvidia.com/en-us/data-center/technologies/blackwell-architecture/, while CDNA3
+    (MI300X/MI325X) has no FP4 matrix core (AMD ROCm precision support, matrix core support:
+    https://rocm.docs.amd.com/en/docs-7.0.0/reference/precision-support.html) and vLLM's AITER
+    CK MXFP4 MoE kernels require gfx950
+    (https://github.com/vllm-project/vllm/blob/v0.22.0/vllm/model_executor/layers/fused_moe/experts/rocm_aiter_moe.py#L420-L426),
+    so MXFP4 experts dequantise in software there (see ``_software_dequant``). Native FP4 kernels
+    are short, so a per-layer launch/synchronisation residual dominates and transfers with layer
+    count; on software-dequantised machines the per-layer dequantisation time confounds it. Only
+    vLLM and TensorRT-LLM fit it: the SGLang B200/MI355X decode corpora do not pin a per-layer
+    slope, because only two models have more than two points (B200: 61 and 94 layers, which fit a
+    layer near the 5 us prior) while two shallow two-point cookbook entries (36 and 48 layers)
+    move it to 79 us.
+    """
+    if m.get("cost_kind") == "dataflow":
+        return False
+    if engine is not None and engine not in _LAYER_ENGINES:
+        return False
+    peaks = m.get("device", {}).get("compute", {}).get("peak_flops_per_s", {})
+    return any(_UNSCALED_FORMATS.get(k, k) == "fp4" for k in peaks)
+
+
 def space(
-    m: dict[str, Any], names: Sequence[str], fixed: Mapping[str, float] | None = None
+    m: dict[str, Any],
+    names: Sequence[str],
+    fixed: Mapping[str, float] | None = None,
+    *,
+    engine: str | None = None,
 ) -> Space:
-    """Fit ``names``; hold ``fixed`` at the given values."""
+    """Fit ``names``; hold ``fixed`` at the given values.
+
+    On a native-FP4 machine, fitting the step-level host overhead ``c0`` fits the per-layer
+    kernel/synchronisation overhead ``layer`` instead so overhead transfers with model depth;
+    machines without native FP4 keep ``c0`` (see ``_native_fp4_machine``).
+    """
     fixed = dict(fixed or {})
-    unknown = (set(names) | set(fixed)) - set(PARAMS)
+    requested = tuple(names)
+    unknown = (set(requested) | set(fixed)) - set(PARAMS)
     if unknown:
         raise ValueError(f"unknown parameters {sorted(unknown)}")
+    if set(requested) & set(fixed):
+        raise ValueError("a parameter can't be both fitted and fixed")
+    names = requested
+    if (
+        "c0" in names
+        and "layer" not in names
+        and "layer" not in fixed
+        and _native_fp4_machine(m, engine)
+    ):
+        names = tuple("layer" if n == "c0" else n for n in names)
     tier = _fast_tier(m)
     level = m["topology"][-1]["level"] if m.get("topology") else None
     eff = m["device"]["compute"]["efficiency"]
@@ -310,8 +358,6 @@ def space(
         "prefill": float(eff["prefill"]),
         "t0": DEFAULT_T0_S,
     }
-    if set(names) & set(fixed):
-        raise ValueError("a parameter can't be both fitted and fixed")
     ordered = tuple(n for n in PARAMS if n in names)
     if "hop" in ordered and level is None:
         raise ValueError(f"{m['name']}: no topology level, so 'hop' can't be fitted")
@@ -638,6 +684,7 @@ def fit_points(
     iterations: int = 40,
     fixed: Mapping[str, float] | None = None,
     robust: bool = False,
+    engine: str | None = None,
 ) -> Fit:
     """Fit ``names`` for one machine to ``pts`` (all on that machine), holding ``fixed``.
 
@@ -650,7 +697,7 @@ def fit_points(
     if not pts:
         raise ValueError(f"no points for {machine_name}")
     base = machine.load(root / "machines" / f"{machine_name}.yaml").data
-    sp = space(base, names, fixed)
+    sp = space(base, names, fixed, engine=engine)
     pr = Predictor(root, base, sp)
     k = len(sp.names)
     z = np.zeros(k)
@@ -768,6 +815,7 @@ def leave_one_source_out(
     fixed: Mapping[str, float] | None = None,
     fixed_for: Callable[[str], Mapping[str, float]] | None = None,
     robust: bool = False,
+    engine: str | None = None,
 ) -> list[HeldOut]:
     """Predict each source's points from a fit to all other sources on the machine. Held
     parameters are ``fixed``, or ``fixed_for(url)`` (e.g. stage-1 values fitted without that
@@ -775,16 +823,16 @@ def leave_one_source_out(
     ``robust`` is passed to each fit (see ``fit_points``)."""
     root = Path(root)
     base = machine.load(root / "machines" / f"{machine_name}.yaml").data
-    sp_unc = space(base, [n for n in names if n != "t0"])
+    sp_unc = space(base, [n for n in names if n != "t0"], engine=engine)
     pr0 = Predictor(root, base, sp_unc)
     out = []
     for url in sorted({p.source.url for p in pts}):
         held = [p for p in pts if p.source.url == url]
         rest = [p for p in pts if p.source.url != url]
         fx = fixed_for(url) if fixed_for is not None else fixed
-        sp = space(base, names, fx)
+        sp = space(base, names, fx, engine=engine)
         if rest:
-            f = fit_points(root, machine_name, rest, names, fixed=fx, robust=robust)
+            f = fit_points(root, machine_name, rest, names, fixed=fx, robust=robust, engine=engine)
             x = np.array([e.value for e in f.estimates])
         else:
             x = sp.start

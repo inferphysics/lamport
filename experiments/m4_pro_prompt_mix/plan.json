@@ -1,0 +1,127 @@
+{
+  "analysis": {
+    "breakdown": {
+      "bottlenecks": {
+        "read:unified_bus": 28
+      },
+      "cold_expert_s": 0.0,
+      "compute_bound_s": 0.0,
+      "critical_stage": 0,
+      "draft_s": 0.0,
+      "encoder_s": 0.0,
+      "head_s": 0.0025552017477124093,
+      "host_s": 0.00053,
+      "memory_bound_s": 0.012025732714645255,
+      "overhead_s": 0.00014000000000000037,
+      "sync_s": 0.0
+    },
+    "kv_room": {
+      "kv_room_bytes": 48098461696.0,
+      "limit_bytes": 51539607552.0,
+      "lora_bytes": 0.0,
+      "stage": 0,
+      "tier": "unified",
+      "weights_bytes": 3441145856.0
+    },
+    "streaming": [],
+    "streaming_at_tpot_s": 0.015250934462357667,
+    "ttft_prompt_tokens": 160,
+    "ttft_unloaded_s": 0.10047353462761503
+  },
+  "embedding": {
+    "unified": 1.0
+  },
+  "formats": {
+    "activations": "bf16",
+    "compute": null,
+    "kv": "bf16",
+    "weights": "bf16"
+  },
+  "lm_head": {
+    "unified": 1.0
+  },
+  "placement": [
+    {
+      "classes": {
+        "attn_out": {
+          "unified": 1.0
+        },
+        "attn_qkv": {
+          "unified": 1.0
+        },
+        "kv": {
+          "unified": 1.0
+        },
+        "mlp": {
+          "unified": 1.0
+        },
+        "norm": {
+          "unified": 1.0
+        }
+      },
+      "layers": {
+        "end": 28,
+        "start": 0
+      }
+    }
+  ],
+  "prediction": {
+    "cycle_s": 0.015250934462357667,
+    "feasible": true,
+    "stage_times_s": [
+      0.014720934462357668
+    ],
+    "throughput_tok_s": 393.41851575122763,
+    "tpot_s": 0.015250934462357667
+  },
+  "provenance": {
+    "bound": {
+      "gap": 1.0000000000000002,
+      "tpot_bound_s": 0.015250934462357665
+    },
+    "calibration": "69afb23b94f56b06b69dd818d155af8f9b747ebe7140f9943b2d9df13ebbe644",
+    "config_sha256": "1bb33a92c3548fbc68b889b490e810440435253598835bd71dff0396060c12db",
+    "lamport_version": "0.4.0",
+    "machine": "m4-pro-20",
+    "machine_sha256": "777709c826b1722c71a0637e79106dada7953ccd435bc8033abfd45901cef5d1",
+    "model": "qwen3-1.7b-base",
+    "split_space": "tp x dp x pp over 1 devices, EP allowed for MoE, G in [1], mode engine, even stages, rebalanced",
+    "workload": {
+      "concurrency": 6,
+      "mean_context": 160.0
+    }
+  },
+  "realisable": {
+    "hal_l1": "exact",
+    "lower_to": "advisory",
+    "sglang": "layer",
+    "vllm": "layer"
+  },
+  "schema": "plan-v1",
+  "split": {
+    "dp": 1,
+    "expert_parallel": false,
+    "groups_in_flight": 1,
+    "pp": 1,
+    "stages": [
+      {
+        "devices": {
+          "end": 1,
+          "start": 0
+        },
+        "layers": {
+          "end": 28,
+          "start": 0
+        }
+      }
+    ],
+    "tp": 1
+  },
+  "targets": {
+    "vllm": {
+      "legal": true,
+      "profile_id": "vllm@0.34.0",
+      "profile_sha256": "389614040a4b5e8dc203e18c80ad64119b47e9d46f9c4c53c3dba452ebd800ca"
+    }
+  }
+}

@@ -633,7 +633,7 @@ def _fit_prefill(args: argparse.Namespace, root: Path, base: dict[str, Any],
     """Stage 2 of ``calibrate public --prefill``: prefill efficiency and serving overhead from
     low-concurrency TTFT, decode held at the stage-1 fit ``f``."""
     fx = {e.name: e.value for e in f.estimates}
-    sp = public.space(base, public.PREFILL_PARAMS, fx)
+    sp = public.space(base, public.PREFILL_PARAMS, fx, engine=args.engine)
     pr = public.Predictor(root, base, sp)
     ttft = []
     for p in pts:
@@ -647,7 +647,9 @@ def _fit_prefill(args: argparse.Namespace, root: Path, base: dict[str, Any],
         limit = public.TTFT_MAX_CONCURRENCY
         raise SystemExit(f"calibrate public: --prefill needs TTFT points at concurrency <= "
                          f"{limit} for this machine and engine")  # fmt: skip
-    return public.fit_points(root, args.machine, ttft, public.PREFILL_PARAMS, fixed=fx)
+    return public.fit_points(
+        root, args.machine, ttft, public.PREFILL_PARAMS, fixed=fx, engine=args.engine
+    )
 
 
 def _print_public_fit(
@@ -710,7 +712,7 @@ def _calibrate_public(args: argparse.Namespace) -> int:
     sel = [p for p in pts if p.machine == args.machine and p.engine == args.engine
            and p.metric in ("tpot", "itl", "e2e")]  # fmt: skip
     base = machine.load(root / "machines" / f"{args.machine}.yaml").data
-    sp = public.space(base, names)
+    sp = public.space(base, names, engine=args.engine)
     pr = public.Predictor(root, base, sp)
     usable = []
     for p in sel:
@@ -721,9 +723,13 @@ def _calibrate_public(args: argparse.Namespace) -> int:
         usable.append(p)
     if not usable:
         raise SystemExit(f"calibrate public: no usable {args.engine} points for {args.machine}")
-    f = public.fit_points(root, args.machine, usable, names)
+    f = public.fit_points(root, args.machine, usable, names, engine=args.engine)
     dropped = len(sel) - len(usable)
-    loso = public.leave_one_source_out(root, args.machine, usable, names) if args.held_out else None
+    loso = (
+        public.leave_one_source_out(root, args.machine, usable, names, engine=args.engine)
+        if args.held_out
+        else None
+    )
     f2 = _fit_prefill(args, root, base, pts, f) if args.prefill else None
     doc = public.to_calibration(f, base, f2)
     out = args.output or f"{args.machine}.{args.engine}.calib.yaml"

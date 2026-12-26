@@ -1,0 +1,124 @@
+[
+  {
+    "claim": {
+      "id": "sn40l-deepseek-r1",
+      "model": "deepseek-v3",
+      "machine": "sn40l-16",
+      "concurrency": 1,
+      "context": 4096,
+      "tok_s_per_user": 198,
+      "source": "https://www.businesswire.com/news/home/20250213759244/en/SambaNova-Launches-the-Fastest-DeepSeek-R1-671B-with-the-Highest-Efficiency",
+      "states": "198 tokens/s per user, full 671B model, one rack of 16 SN40L",
+      "unstated": [
+        "weight precision",
+        "speculative decoding",
+        "batch",
+        "context"
+      ]
+    },
+    "rows": [
+      {
+        "scenario": "as published machine file",
+        "s_per_token": 0.005575,
+        "tok_s_per_user": 179.37219730941703,
+        "reaches_claim": false
+      },
+      {
+        "scenario": "host",
+        "s_per_token": 0.00507,
+        "tok_s_per_user": 197.23865877712032,
+        "reaches_claim": false
+      },
+      {
+        "scenario": "links",
+        "s_per_token": 0.004928,
+        "tok_s_per_user": 202.92207792207793,
+        "reaches_claim": true
+      },
+      {
+        "scenario": "compute",
+        "s_per_token": 0.005575,
+        "tok_s_per_user": 179.37219730941703,
+        "reaches_claim": false
+      },
+      {
+        "scenario": "fp8",
+        "s_per_token": 0.0026579999999999998,
+        "tok_s_per_user": 376.22272385252074,
+        "reaches_claim": true
+      },
+      {
+        "scenario": "mtp",
+        "s_per_token": 0.005866,
+        "tok_s_per_user": 170.47391749062393,
+        "reaches_claim": false
+      },
+      {
+        "scenario": "envelope (host + links + compute, BF16)",
+        "s_per_token": 0.004423,
+        "tok_s_per_user": 226.09088853719197,
+        "reaches_claim": true
+      }
+    ]
+  },
+  {
+    "claim": {
+      "id": "h100-llama70b-nim-control",
+      "model": "llama-3.1-70b",
+      "machine": "h100x8-nvlink",
+      "concurrency": 1,
+      "context": 1500,
+      "tok_s_per_user": 97.56,
+      "calibration": "public",
+      "source": "https://docs.nvidia.com/nim/benchmarking/llm/1.0.0/performance.html",
+      "states": "NIM 1.8.0, 8x H100, BF16, TP8, concurrency 1, 1000/1000 tokens, ITL 10.25 ms",
+      "unstated": [
+        "engine inside NIM"
+      ]
+    },
+    "rows": [
+      {
+        "scenario": "as published machine file",
+        "s_per_token": 0.006445,
+        "tok_s_per_user": 155.1590380139643,
+        "reaches_claim": true
+      },
+      {
+        "scenario": "publicly calibrated",
+        "s_per_token": 0.011885999999999999,
+        "tok_s_per_user": 84.13259296651523,
+        "reaches_claim": false
+      },
+      {
+        "scenario": "host",
+        "s_per_token": 0.00554,
+        "tok_s_per_user": 180.50541516245488,
+        "reaches_claim": true
+      },
+      {
+        "scenario": "links",
+        "s_per_token": 0.006086,
+        "tok_s_per_user": 164.31153466973382,
+        "reaches_claim": true
+      },
+      {
+        "scenario": "compute",
+        "s_per_token": 0.006445,
+        "tok_s_per_user": 155.1590380139643,
+        "reaches_claim": true
+      },
+      {
+        "scenario": "fp8",
+        "s_per_token": 0.003879,
+        "tok_s_per_user": 257.79840164990975,
+        "reaches_claim": true
+      },
+      {
+        "scenario": "envelope (host + links + compute, BF16)",
+        "s_per_token": 0.005181,
+        "tok_s_per_user": 193.01293186643505,
+        "reaches_claim": true
+      }
+    ]
+  }
+]

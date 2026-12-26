@@ -105,6 +105,33 @@ def test_only_prefill_is_changed_and_only_if_identified(tmp_path: Path, identifi
     assert got == base
 
 
+@pytest.mark.parametrize("machine", ("b200x8-nvlink", "mi355x8-xgmi"))
+def test_native_fp4_calibration_keeps_shipped_layer(tmp_path: Path, machine: str) -> None:
+    samples = [
+        replace(_point(2), machine=machine, concurrency=4),
+        replace(_point(3), machine=machine, concurrency=4),
+    ]
+    target = replace(_point(1), machine=machine, tp=8, metric="tpot", concurrency=32, osl=922)
+    estimate = public.Estimate("prefill", 0.3, 0.2, 0.4, 0.75, True)
+    original = ROOT / f"calibrations/public/{machine}.vllm.calib.yaml"
+    before = original.read_bytes()
+    base = json.loads(_core.load_calibration(str(original))[0])
+    assert base.get("c0_s") is None
+    with patch.object(public, "fit_points") as fit:
+        fit.return_value.estimates = (estimate,)
+        profiles = serving.fit_profiles(samples, [target], INDEX, tmp_path)
+    fixed = fit.call_args.kwargs["fixed"]
+    assert fixed["layer"] == base["overhead_layer_s"]["value"]
+    assert "c0" not in fixed
+    assert original.read_bytes() == before
+    path = profiles[serving.profile_key(target)]
+    got = json.loads(_core.load_calibration(str(path))[0])
+    assert got["efficiency"].pop("prefill")["value"] == 0.3
+    for field in ("data_sha256", "environment"):
+        assert got.pop(field) != base.pop(field)
+    assert got == base
+
+
 def test_no_matching_sources_keep_the_shipped_calibration(tmp_path: Path) -> None:
     with patch.object(public, "fit_points") as fit:
         assert not serving.fit_profiles([_point(2)], [_point(1)], INDEX, tmp_path)

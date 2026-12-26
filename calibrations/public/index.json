@@ -18,34 +18,34 @@
   },
   "b200x8-nvlink.trtllm": {
     "external": [],
-    "held_out_model": 0.14393334569428384,
-    "held_out_run": 0.11384043469142346,
+    "held_out_model": 0.10313201575313669,
+    "held_out_run": 0.11262245442951535,
     "points": 201,
     "sources": 7,
     "ttft": {
       "external": [],
-      "held_out_model": 0.36903796371417563,
-      "held_out_run": 0.5129360205959902,
+      "held_out_model": 0.3803865767753549,
+      "held_out_run": 0.5215376918294459,
       "points": 102,
       "prefill_shipped": false,
-      "serving_overhead_s": 0.04023306380208403,
+      "serving_overhead_s": 0.04105469861501833,
       "uncalibrated": 0.7221962806993415
     },
     "uncalibrated": 0.4761709161737647
   },
   "b200x8-nvlink.vllm": {
     "external": [],
-    "held_out_model": 0.1739000123560765,
-    "held_out_run": 0.0914356955655572,
+    "held_out_model": 0.08577899142214418,
+    "held_out_run": 0.0719575615832665,
     "points": 174,
     "sources": 5,
     "ttft": {
       "external": [],
-      "held_out_model": 0.24212523102090577,
-      "held_out_run": 0.1916272937304973,
+      "held_out_model": 0.226709330149434,
+      "held_out_run": 0.19754358646167963,
       "points": 104,
       "prefill_shipped": false,
-      "serving_overhead_s": 0.029368731569020014,
+      "serving_overhead_s": 0.028096343681836417,
       "uncalibrated": 0.7788837013860889
     },
     "uncalibrated": 0.469905961379557
@@ -235,17 +235,17 @@
   },
   "mi355x8-xgmi.vllm": {
     "external": [],
-    "held_out_model": 0.28833269287842067,
-    "held_out_run": 0.12131402981933681,
+    "held_out_model": 0.08094323615839816,
+    "held_out_run": 0.10367143585398042,
     "points": 151,
     "sources": 5,
     "ttft": {
       "external": [],
-      "held_out_model": 0.5090823596173752,
-      "held_out_run": 0.3489581286551492,
+      "held_out_model": 0.4582638405370488,
+      "held_out_run": 0.3926621101615463,
       "points": 94,
       "prefill_shipped": false,
-      "serving_overhead_s": 0.02937609847352891,
+      "serving_overhead_s": 0.032919124184214166,
       "uncalibrated": 0.7810181551085196
     },
     "uncalibrated": 0.5433609812027527

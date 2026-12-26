@@ -1,0 +1,56 @@
+# Resident weights and KV on one laptop NVIDIA GeForce RTX 4060 Laptop GPU.
+# No host path. Conservative decimal 8 GB from NVIDIA's RTX 4060 Laptop GPU
+# specification; Windows display use and engine workspace reduce available VRAM.
+#
+# https://www.nvidia.com/en-us/geforce/laptops/compare/
+# NVIDIA specifies 8 GB GDDR6 on a 128-bit bus; on this ASUS TUF Gaming F15
+# FX507VV host, nvidia-smi reports clocks.max.memory = 8001 MHz (16 Gbit/s per
+# pin x 128 bits / 8 = 256 GB/s nominal streaming bandwidth, vs 272 GB/s on the
+# 17 Gbit/s desktop RTX 4060).
+#
+# Dense peaks are attained rates on this laptop GPU, each rounded to three
+# significant figures. In experiments/rtx4060_laptop/probe.json divide
+# dense_flops by the fastest dense_ms sample for each format (27.459 TFLOP/s
+# FP16 and 27.447 TFLOP/s BF16). The timed region includes checksum and stores.
+schema: machine-v1
+name: rtx4060-laptop-1
+description: "One laptop NVIDIA GeForce RTX 4060 Laptop GPU (8 GB GDDR6), resident inference"
+cost_kind: layerwise
+device_count: 1
+device:
+  paths:
+    - id: gddr
+      read_bytes_per_s: 256GB/s
+      source:
+        ref: "NVIDIA GeForce RTX 4060 Laptop GPU specification (128-bit GDDR6) and host nvidia-smi clocks.max.memory = 8001 MHz (16 Gbit/s per pin x 128 bits / 8 = 256 GB/s)."
+        confidence: vendor_doc
+  tiers:
+    - name: gddr
+      kind: gddr
+      path: gddr
+      capacity_bytes: 8GB
+      kv_formats: [fp16, bf16]
+      uses: [weights, kv, scratch]
+      source:
+        ref: "NVIDIA GeForce RTX 4060 Laptop GPU specification, 8 GB GDDR6 (8,188 MiB visible via nvidia-smi on this host)."
+        confidence: vendor_doc
+  compute:
+    peak_flops_per_s: {fp16: 27.5e12, bf16: 27.5e12}
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+    source:
+      ref: "Measured dense MMA rates with FP32 accumulation in experiments/rtx4060_laptop/probe.json (FP16 27.459 TFLOP/s, BF16 27.447 TFLOP/s, rounded to 3 s.f.). Efficiencies are unchanged assumptions from rtx4090x4.yaml."
+      confidence: assumed
+topology:
+  - level: node
+    devices: 1
+    bytes_per_s: 0
+    hop_ns: 0
+    source:
+      ref: "One GPU in the measured allocation, hence no inter-device link or hop."
+      confidence: measured
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+source:
+  ref: "NVIDIA GeForce RTX 4060 Laptop GPU product specifications, https://www.nvidia.com/en-us/geforce/laptops/compare/"
+  confidence: vendor_doc

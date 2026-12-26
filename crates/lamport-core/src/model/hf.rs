@@ -268,12 +268,28 @@ fn group_layers(
     groups
 }
 
+/// SmolLM3 and Llama 4 both use 1 for RoPE and 0 for NoPE, despite the field name.
+fn rope_flags(c: &HfConfig, n: u32) -> Result<Vec<bool>, SpecError> {
+    Ok(if let Some(r) = &c.no_rope_layers {
+        if r.len() != n as usize {
+            return Err(SpecError::Field {
+                field: "no_rope_layers",
+                message: format!("{} entries for {n} layers", r.len()),
+            });
+        }
+        r.iter().map(|&x| x != 0).collect()
+    } else {
+        let every = c.no_rope_layer_interval.unwrap_or(4).max(1);
+        (0..n).map(|i| (i + 1) % every != 0).collect()
+    })
+}
+
 /// Each decoder layer's attention span. `layer_types` (current HF configs) decides when present;
 /// otherwise Mistral/Mixtral window every layer by `sliding_window`, Qwen2/Qwen3 window layers
 /// `>= max_window_layers` only when `use_sliding_window` is set, and Llama 4 chunks the RoPE
 /// layers (`no_rope_layers[i] == 1`; by default all but every `no_rope_layer_interval`-th) by
 /// `attention_chunk_size` when it is set, Gemma 2 windows the even layers, and Gemma 3 windows
-/// all but every `sliding_window_pattern`-th layer (HF's and vLLM's own rules).
+/// all but every `sliding_window_pattern`-th layer. SmolLM3 optionally windows its NoPE layers.
 fn spans(c: &HfConfig, mt: &str, n: u32) -> Result<Vec<Span>, SpecError> {
     let width = || req(c.sliding_window, "sliding_window");
     let chunk = || req(c.attention_chunk_size, "attention_chunk_size");
@@ -318,6 +334,12 @@ fn spans(c: &HfConfig, mt: &str, n: u32) -> Result<Vec<Span>, SpecError> {
             let (w, from) = (width()?, c.max_window_layers.unwrap_or(0));
             (0..n).map(|i| win((i >= from).then_some(w))).collect()
         }
+        "smollm3" if c.use_sliding_window == Some(true) && c.sliding_window.is_some() => {
+            rope_flags(c, n)?
+                .into_iter()
+                .map(|rope| win(if rope { None } else { c.sliding_window }))
+                .collect()
+        }
         "gemma2" => {
             let w = width()?;
             (0..n).map(|i| win((i % 2 == 0).then_some(w))).collect()
@@ -333,19 +355,8 @@ fn spans(c: &HfConfig, mt: &str, n: u32) -> Result<Vec<Span>, SpecError> {
             let Some(size) = c.attention_chunk_size.filter(|&k| k > 0) else {
                 return Ok(all(None));
             };
-            let rope: Vec<bool> = if let Some(r) = &c.no_rope_layers {
-                if r.len() != n as usize {
-                    return Err(SpecError::Field {
-                        field: "no_rope_layers",
-                        message: format!("{} entries for {n} layers", r.len()),
-                    });
-                }
-                r.iter().map(|&x| x != 0).collect()
-            } else {
-                let every = c.no_rope_layer_interval.unwrap_or(4).max(1);
-                (0..n).map(|i| (i + 1) % every != 0).collect()
-            };
-            rope.into_iter()
+            rope_flags(c, n)?
+                .into_iter()
                 .map(|r| Span {
                     window: None,
                     chunk: r.then_some(size),
@@ -550,7 +561,7 @@ fn dense_gqa(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, boo
     let layers = (0..k.n_layers).map(|_| (attention, ffn));
     Ok((
         group_layers(layers, LayerRole::Decoder, 0),
-        mt == "qwen2" || mt == "qwen3",
+        matches!(mt, "qwen2" | "qwen3" | "smollm3"),
     ))
 }
 
@@ -1500,7 +1511,7 @@ impl ModelSpec {
             other => other,
         };
         let adapter: Adapter = match mt {
-            "llama" | "mistral" | "qwen2" | "qwen3" => dense_gqa,
+            "llama" | "mistral" | "qwen2" | "qwen3" | "smollm3" => dense_gqa,
             "qwen3_moe" | "mixtral" => moe_gqa,
             "gemma2" | "gemma3_text" => gemma,
             "gemma4_text" => gemma4,

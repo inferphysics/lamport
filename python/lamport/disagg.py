@@ -20,14 +20,15 @@ Everything is costed with Lamport's own model; the queueing is analytic, not sim
 * **KV transfer**: the prompt's KV (and a linear-attention model's recurrent state) crosses
   from the prefill to the decode instance over the slowest link that spans the machine, in
   parallel over ``min(p, d)`` devices; not overlapped with prefill (conservative).
-* **Colocated** (``d`` devices, ``N/d`` instances, batch ``b`` as above), queued the same way:
-  chunked prefill is a server whose service time ``S_c(L)`` is the sum of the mixed steps that
-  carry the prompt in chunks of the engine's token budget beside the ``b`` decodes. At prefill
-  utilisation ``rho`` a share ``rho`` of time runs mixed steps (``T_mix``, mean over chunks) and the
-  rest pure decode steps (``T_dec``), so TPOT ``= 1 / (rho/T_mix + (1 - rho)/T_dec)``; TTFT
-  has the M/G/1 wait above; and the batch must hold ``lambda·E[output]·TPOT`` requests (Little's
-  law). All three tighten as ``rho`` grows; the largest feasible ``rho`` (bisection) gives
-  ``lambda = rho / E[S_c]``.
+* **Colocated** (``d`` devices, ``N/d`` instances, ``b`` batch slots as above; decision 0021):
+  chunked prefill beside the decodes. At arrival rate ``lambda``, ``n = lambda·E[output]·TPOT``
+  requests decode on average (Little's law), and every step is priced at that batch, not at
+  ``b`` (``n`` is solved as a fixed point). Prompts pack into each step's token budget: a prompt
+  costs its own prefill work plus its tokens' share of the step's fixed cost, and TPOT is the
+  pure decode step stretched by the share of time prefill work takes. A request holds its slot
+  while it prefills and decodes; with ``b`` slots it may wait for one (M/G/c, Erlang C), and
+  TTFT adds the larger of that wait and the prefill queue's M/G/1 wait to its own prefill. The
+  largest ``lambda`` meeting both targets (bisection) is the instance's rate.
 
 * **Prefix cache** (a workload's ``prefix_cache``, decision 0019): a prompt's cached prefix is
   not prefilled; its suffix is, attending to the cached context. The share cached comes from the
@@ -78,11 +79,13 @@ class Handoff:
 
 @dataclass(frozen=True)
 class Lengths:
-    """Prompt lengths at equal-mass quantiles, and mean prompt and output lengths."""
+    """Prompt lengths at equal-mass quantiles, mean prompt and output lengths, and the mean
+    square of output lengths (for the spread of slot holding times)."""
 
     prompts: list[float]
     prompt_mean: float
     output_mean: float
+    output_m2: float = 0.0
 
 
 def lengths(workload: str | Path, max_model_len: int | None, seed: int = 0) -> Lengths:
@@ -91,7 +94,9 @@ def lengths(workload: str | Path, max_model_len: int | None, seed: int = 0) -> L
     ps = sorted(float(r.prompt_tokens) for r in reqs)
     k = len(ps) // QUANTILES
     grid = [sum(ps[i * k : (i + 1) * k]) / k for i in range(QUANTILES)]
-    return Lengths(grid, sum(ps) / len(ps), sum(r.output_tokens for r in reqs) / len(reqs))
+    outs = [float(r.output_tokens) for r in reqs]
+    return Lengths(grid, sum(ps) / len(ps), sum(outs) / len(outs),
+                   sum(x * x for x in outs) / len(outs))  # fmt: skip
 
 
 def _wall(cm: Any, plan: dict[str, Any], state: dict[str, Any]) -> tuple[float, float]:
@@ -140,6 +145,21 @@ def _mean(xs: Sequence[float]) -> float:
 def mg1_wait(rho: float, es: float, es2: float) -> float:
     """Mean wait in an M/G/1 queue (Pollaczek-Khinchine) at utilisation ``rho``."""
     return math.inf if rho >= 1 else rho * es2 / (2 * es * (1 - rho))
+
+
+def slot_wait(slots: int, load: float, hold: float, cs2: float) -> float:
+    """Mean wait for one of ``slots`` batch slots: M/G/c by Allen-Cunneen, Erlang C at offered
+    ``load`` (slots busy on average) times ``(1 + cs2) / 2``, with Poisson arrivals, mean holding
+    time ``hold`` seconds and holding times' squared coefficient of variation ``cs2``."""
+    if load <= 0:
+        return 0.0
+    if load >= slots:
+        return math.inf
+    blocked = 1.0  # Erlang B, by its recursion over the slots
+    for k in range(1, slots + 1):
+        blocked = load * blocked / (k + load * blocked)
+    waits = slots * blocked / (slots - load * (1 - blocked))  # Erlang C
+    return waits * hold / (slots - load) * (1 + cs2) / 2
 
 
 @dataclass(frozen=True)
@@ -255,7 +275,8 @@ class Sizer:
         # from the target, which is reported as given.
         self.ttft_charge: float = 0.0
         self._pre_times: dict[int, list[float]] = {}
-        self._coloc_runs: dict[tuple[int, int], list[tuple[float, int]]] = {}
+        self._coloc_runs: dict[tuple[int, int, int], list[tuple[float, int, float]]] = {}
+        self._coloc_dec: dict[tuple[int, int, int], tuple[float, float]] = {}
         self.tpot: float | None = tpot_target_s or ws["tpot_target_s"]
         self.base = formats or {"weight_format": "bf16", "kv_format": "bf16"}
         self.chunk, self.budget, self.mode = chunk, budget, mode
@@ -674,18 +695,21 @@ class Sizer:
             if got is None:
                 continue
             r, plan = got
-            st_b = self.batch_state(b)
-            t_dec, tps = _wall(self.cm, plan, st_b)
-            t_dec /= tps  # per output token
-            room = max(1, self.budget - b)
             if self.prefix is None:
-                if (d, b) not in self._coloc_runs:
-                    self._coloc_runs[(d, b)] = [
-                        prefill_time(self.cm, plan, x, room, st_b, images=self.images)
-                        for x in self.len.prompts]  # fmt: skip
-                pool = self._coloc_pool(d, b, r, self._coloc_runs[(d, b)], t_dec=t_dec, tps=tps)
+
+                def runs(k: int, plan: dict[str, Any] = plan,
+                         b: int = b) -> list[tuple[float, int, float]]:  # fmt: skip
+                    if (d, b, k) not in self._coloc_runs:
+                        self._coloc_runs[(d, b, k)] = [
+                            (*prefill_time(self.cm, plan, x, max(1, self.budget - k),
+                                           self.batch_state(k), images=self.images),
+                             float(max(1, round(x))))
+                            for x in self.len.prompts]  # fmt: skip
+                    return self._coloc_runs[(d, b, k)]
+
+                pool = self._coloc_pool(d, b, r, runs, self._coloc_step(d, b, plan))
             else:
-                pool = self._coloc_cached(d, b, got, st_b, (t_dec, tps))
+                pool = self._coloc_cached(d, b, got)
             if pool is not None and (best is None or pool.rate > best.rate):
                 best = pool
         if best is None:
@@ -693,20 +717,43 @@ class Sizer:
         k = self.n // d
         return Layout("colocated", k * best.rate, k * d, {"colocated": k}, {"colocated": best})
 
-    def _coloc_cached(self, d: int, b: int, got: tuple[dict[str, Any], dict[str, Any]],
-                      st_b: dict[str, Any], step: tuple[float, float]) -> Pool | None:  # fmt: skip
+    def _coloc_step(self, d: int, b: int,
+                    plan: dict[str, Any]) -> Callable[[int], tuple[float, float]]:  # fmt: skip
+        """A colocated instance's pure decode step with ``k`` requests decoding, on its plan for
+        batch ``b``: seconds per output token, and the tokens each decode accepts per step."""
+
+        def step(k: int) -> tuple[float, float]:
+            if (d, b, k) not in self._coloc_dec:
+                t, tps = _wall(self.cm, plan, self.batch_state(k))
+                self._coloc_dec[(d, b, k)] = (t / tps, tps)
+            return self._coloc_dec[(d, b, k)]
+
+        return step
+
+    def _coloc_cached(self, d: int, b: int,
+                      got: tuple[dict[str, Any], dict[str, Any]]) -> Pool | None:  # fmt: skip
         """:meth:`_coloc_pool` with the workload's prefix cache: the instance's rate and its
-        cache solved together (``prefix.solve_rate``)."""
+        cache solved together (``prefix.solve_rate``). The cache is the free KV beside the full
+        batch ``b``, a lower bound when fewer requests decode."""
         assert self.prefix is not None
-        (r, plan), (t_dec, tps) = got, step
-        key, room = ("colocated", d, b), max(1, self.budget - b)
-        tiers = self.cache_capacity(plan, st_b)
+        r, plan = got
+        key = ("colocated", d, b)
+        tiers = self.cache_capacity(plan, self.batch_state(b))
         cap = tiers.fast + tiers.slow
+        step = self._coloc_step(d, b, plan)
 
         def at(sec: float) -> Pool | None:
-            runs = self.cached_runs(key, plan, room, st_b, sec)
-            return self._coloc_pool(d, b, r, runs, t_dec=t_dec, tps=tps,
-                                    restore=_mean(self.restore_s(tiers, sec)))  # fmt: skip
+            assert self.prefix is not None
+            xs = self.len.prompts
+            todo = [float(max(1, round(x)) - min(prefix.cached_tokens(x, h), max(1, round(x)) - 1))
+                    for x, h in zip(xs, self.prefix.shares(len(xs), sec), strict=True)]  # fmt: skip
+
+            def runs(k: int) -> list[tuple[float, float, float]]:
+                got = self.cached_runs((*key, k), plan, max(1, self.budget - k),
+                                       self.batch_state(k), sec)  # fmt: skip
+                return [(t, n, x) for (t, n), x in zip(got, todo, strict=True)]
+
+            return self._coloc_pool(d, b, r, runs, step, restore=_mean(self.restore_s(tiers, sec)))
 
         got_pool, sec = prefix.solve_rate(cap, self.len.prompt_mean, at, self.prefix)
         self.cache[key], self.tiers[key] = (cap, sec), tiers
@@ -715,45 +762,112 @@ class Sizer:
             return None
         return dataclasses.replace(pool, detail=pool.detail + self._cache_detail(key))
 
-    def _coloc_pool(self, d: int, b: int, r: dict[str, Any], runs: Sequence[tuple[float, float]],
-                    *, t_dec: float, tps: float, restore: float = 0.0) -> Pool | None:  # fmt: skip
-        """One colocated instance at batch ``b`` whose prompts take ``runs`` (seconds and
-        steps each) beside the decodes, at its largest prefill load meeting both targets; each
-        request first waits ``restore`` seconds for its KV from the lower tier."""
-        s_c = [t for t, _ in runs]
-        es, es2 = sum(s_c) / len(s_c), sum(x * x for x in s_c) / len(s_c)
-        # A mixed step's wall time; each decode beside it gains ``tps`` tokens (#327).
-        t_mix = sum(s_c) / sum(n for _, n in runs) / tps
-        if not (math.isfinite(es) and math.isfinite(t_dec)):
+    def _coloc_pool(self, d: int, b: int, r: dict[str, Any],
+                    runs: Callable[[int], Sequence[tuple[float, float, float]]],
+                    step: Callable[[int], tuple[float, float]], *,
+                    restore: float = 0.0) -> Pool | None:  # fmt: skip
+        """One colocated instance with ``b`` batch slots at the largest arrival rate meeting both
+        targets (#357). ``runs(k)`` gives each prompt's prefill seconds and steps beside ``k``
+        decodes, ``step(k)`` the pure decode step's seconds per output token and tokens per step;
+        each request first waits ``restore`` seconds for its KV from the lower tier.
+
+        At arrival rate ``lam``, ``n`` requests decode on average (Little's law: ``n = lam ·
+        E[output] · TPOT``), and every step is priced at that batch, not at ``b``: TPOT and the
+        prefill service time ``S_c`` follow ``n``, which follows TPOT, so ``n`` is the least fixed
+        point in ``[0, b]`` (steps interpolated linearly between powers of two up to ``b``).
+        Prompts pack into each step's token budget, so a prompt's ``S_c`` is its own prefill work
+        plus its tokens' share of the step's fixed cost (weights and decodes), and TPOT is the
+        pure decode step stretched by the share of time prefill work takes. A request holds its
+        slot while it prefills and decodes, ``E[S_c] + E[output] · TPOT`` seconds; with ``b``
+        slots it waits for one as in an M/G/c queue (:func:`slot_wait`). It then queues for the
+        prefill server only among the admitted, so TTFT takes the larger of the two waits."""
+        ks = sorted({b, *(1 << i for i in range(b.bit_length()) if 1 << i < b)})
+        out, out_m2 = self.len.output_mean, self.len.output_m2
+        memo: dict[int, tuple[float, ...]] = {}
+
+        def grid(k: int) -> tuple[float, ...]:
+            # With ``k`` decoding: mean and mean square of the prefill service time, prefill's
+            # own work per request, the pure decode step (seconds per output token), tokens per
+            # step, and a prompt's mean prefill time alone.
+            if k not in memo:
+                rs = runs(k)
+                t_dec, tps = step(k)
+                room = max(1, self.budget - k)
+                fixed = t_dec * tps  # the step's cost with no prefill: weights and the decodes
+                # Under load the scheduler packs prompts into each step's token budget, so a
+                # prompt is charged its own prefill work plus its tokens' share of the step's
+                # fixed cost, not a whole step per chunk.
+                work = [t - n * fixed for t, n, _ in rs]  # prefill's own share of its steps
+                s_c = [w + x / room * fixed for w, (_, _, x) in zip(work, rs, strict=True)]
+                memo[k] = (sum(s_c) / len(s_c), sum(x * x for x in s_c) / len(s_c),
+                           max(0.0, sum(work) / len(work)), t_dec, tps,
+                           sum(t for t, _, _ in rs) / len(rs))  # fmt: skip
+            return memo[k]
+
+        def at(n: float) -> tuple[float, ...]:
+            if n <= ks[0]:
+                return grid(ks[0])
+            i = bisect.bisect_left(ks, n)
+            lo, hi = ks[i - 1], ks[i]
+            f = (n - lo) / (hi - lo)
+            g0, g1 = grid(lo), grid(hi)
+            return tuple(x + (y - x) * f for x, y in zip(g0, g1, strict=True))
+
+        def tpot(lam: float, n: float) -> float:
+            # Each step gives every decode a token; prefill work takes ``lam · E[work]`` of the
+            # time, so decodes see the pure decode step stretched by the rest.
+            _, _, work, t_dec, _, _ = at(n)
+            busy = lam * work
+            return math.inf if busy >= 1 else t_dec / (1 - busy)
+
+        def decoding(lam: float) -> float | None:
+            """The least ``n`` in ``[0, b]`` with ``n = lam · E[output] · TPOT(n)``; None if
+            the decodes alone would need more than ``b`` slots."""
+            if lam * out * tpot(lam, b) > b:
+                return None
+            lo, hi = 0.0, float(b)
+            for _ in range(40):
+                mid = (lo + hi) / 2
+                lo, hi = (mid, hi) if lam * out * tpot(lam, mid) > mid else (lo, mid)
+            return hi
+
+        def judge(lam: float) -> tuple[bool, float, float, float, float, float]:
+            n = decoding(lam)
+            if n is None:
+                return False, b, math.inf, math.inf, 1.0, math.inf
+            es, es2, _, _, _, alone = at(n)
+            rho, t = lam * es, tpot(lam, n)
+            hold = es + out * t
+            spread = es2 - es * es + max(0.0, out_m2 - out * out) * t * t
+            wait = slot_wait(b, lam * hold, hold, max(0.0, spread) / (hold * hold))
+            # A request waits for a slot, then for the prefill server among the admitted; when
+            # slots bind, few prompts queue behind them, so the larger wait governs.
+            queue = mg1_wait(rho, es, es2)
+            ttft = alone + max(queue, wait) + restore
+            good = ttft <= self.ttft_budget and (self.tpot is None or t <= self.tpot)
+            return good, n, ttft, t, rho, wait
+
+        fast = min(grid(k)[0] for k in ks)
+        if not (math.isfinite(fast) and all(math.isfinite(x) for x in grid(b))):
             return None
-
-        def tpot(rho: float) -> float:
-            return 1.0 / (rho / t_mix + (1 - rho) / t_dec)
-
-        def ok(rho: float) -> bool:
-            t = tpot(rho)
-            return (
-                es + mg1_wait(rho, es, es2) + restore <= self.ttft_budget
-                and (self.tpot is None or t <= self.tpot)
-                and rho / es * self.len.output_mean * t <= b
-            )
-
-        if not ok(1e-9):
+        lo, hi = 1e-9 / fast, (1.0 - 1e-9) / fast
+        if not judge(lo)[0]:
             return None
-        lo, hi = 1e-9, 1.0 - 1e-9
         for _ in range(60):
             mid = (lo + hi) / 2
-            lo, hi = (mid, hi) if ok(mid) else (lo, mid)
-        rho = lo
+            lo, hi = (mid, hi) if judge(mid)[0] else (lo, mid)
+        _, n, ttft, t, rho, wait = judge(lo)
+        _, _, work, t_dec, tps, _ = at(n)
         return Pool(
             d,
             _split(r),
-            rho / es,
+            lo,
             batch=b,
-            ttft_s=es + mg1_wait(rho, es, es2) + restore,
-            tpot_s=tpot(rho),
-            detail=f"batch {b}, prefill utilisation {rho:.2f}, mixed step "
-            f"{t_mix * tps * 1e3:.1f} ms, decode step {t_dec * tps * 1e3:.1f} ms",
+            ttft_s=ttft,
+            tpot_s=t,
+            detail=f"batch {b} ({n:.1f} decoding on average), prefill utilisation {rho:.2f}, "
+            f"prefill work {lo * work:.0%} of the time, decode step {t_dec * tps * 1e3:.1f} ms"
+            + (f", slot wait {wait * 1e3:.0f} ms" if wait >= 5e-4 else ""),
         )
 
     def disaggregated(self, p: int, d: int) -> Layout | None:

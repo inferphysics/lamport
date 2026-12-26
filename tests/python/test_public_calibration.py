@@ -872,3 +872,53 @@ def test_projection_preserves_prompt_count(monkeypatch: pytest.MonkeyPatch) -> N
     calls.clear()
     pr.predict(replace(p, metric="e2e", osl=1), sp.start)
     assert calls == [(0, 3072, 6)]
+
+
+@pytest.mark.parametrize("mach", ("b200x8-nvlink", "mi355x8-xgmi"))
+def test_native_fp4_machine_fits_layer(mach: str) -> None:
+    base = machine.load(ROOT / "machines" / f"{mach}.yaml").data
+    assert public.space(base, ("bw", "hop", "c0")).names == ("bw", "hop", "layer")
+    assert public.space(base, ("bw", "hop", "layer")).names == ("bw", "hop", "layer")
+    assert public.space(base, ("bw", "hop", "c0"), {"layer": 1e-4}).names == ("bw", "hop", "c0")
+
+
+@pytest.mark.parametrize("mach", ("h100x8-nvlink", "h200x8-nvlink", "mi300x8-xgmi", "mi325x8-xgmi"))
+def test_software_dequant_machine_keeps_c0(mach: str) -> None:
+    base = machine.load(ROOT / "machines" / f"{mach}.yaml").data
+    assert public.space(base, ("bw", "hop", "c0")).names == ("bw", "hop", "c0")
+
+
+@pytest.mark.parametrize(("mach", "param"), [("b200x8-nvlink", "layer"), ("mi300x8-xgmi", "c0")])
+def test_fit_uses_gated_overhead_parameter(mach: str, param: str) -> None:
+    base = machine.load(ROOT / "machines" / f"{mach}.yaml").data
+    sp = public.space(base, ("bw", "hop", "c0"))
+    assert sp.names == ("bw", "hop", param)
+    pr = public.Predictor(ROOT, base, sp)
+    pts = [replace(p, machine=mach, value=pr.predict(p, sp.start)) for p in _grid()]
+    f = public.fit_points(ROOT, mach, pts, ("bw", "hop", "c0"))
+    assert [e.name for e in f.estimates] == ["bw", "hop", param]
+
+
+@pytest.mark.parametrize("key", ("nvfp4", "mxfp4"))
+def test_block_scaled_fp4_peak_fits_layer(key: str) -> None:
+    base = machine.load(ROOT / "machines" / "b200x8-nvlink.yaml").data
+    base["device"]["compute"]["peak_flops_per_s"] = {key: 1.0}
+    assert public.space(base, ("bw", "hop", "c0")).names == ("bw", "hop", "layer")
+
+
+def test_dataflow_machine_keeps_c0() -> None:
+    base = machine.load(ROOT / "machines" / "b200x8-nvlink.yaml").data
+    base["cost_kind"] = "dataflow"
+    assert public.space(base, ("bw", "hop", "c0")).names == ("bw", "hop", "c0")
+
+
+@pytest.mark.parametrize("mach", ("b200x8-nvlink", "mi355x8-xgmi"))
+def test_native_fp4_machine_gate_is_engine_specific(mach: str) -> None:
+    base = machine.load(ROOT / "machines" / f"{mach}.yaml").data
+    assert public.space(base, ("bw", "hop", "c0"), engine="sglang").names == ("bw", "hop", "c0")
+    assert public.space(base, ("bw", "hop", "c0"), engine="vllm").names == ("bw", "hop", "layer")
+    assert public.space(base, ("bw", "hop", "c0"), engine="trtllm").names == (
+        "bw",
+        "hop",
+        "layer",
+    )

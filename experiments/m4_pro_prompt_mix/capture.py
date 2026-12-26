@@ -56,6 +56,11 @@ def observe(port: int, t: Trial) -> dict[str, Any]:
     result = bench.measure([f"http://127.0.0.1:{port}"], MODEL, reqs, t.clients, seed=t.seed)
     s = result["summary"]
     if s["errors"] or s["ended_short"] or s["requests"] != t.count:
+        # Post-run diagnostic, added after two failures in pair 8. Never log text.
+        for i, r in enumerate(result["records"]):
+            if r["error"] is not None:
+                reason = "no tokens returned" if r["error"] == "no tokens returned" else "other"
+                print(t.label, "timed index", i, reason, "generated", r["generated"], flush=True)
         raise RuntimeError(s)
     for _ in range(30):
         after = scrape(port)

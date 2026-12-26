@@ -40,6 +40,8 @@ def summary(row: dict[str, Any], trial: Trial) -> dict[str, Any]:
     ):
         assert m[f"{metric}_seconds_count"] == total
         assert m[f"{metric}_seconds_sum"] >= 0
+    for k in ("prefix_cache_hits_total", "num_preemptions_total"):
+        assert m[k] >= 0 and m[k] == int(m[k])
     return measured
 
 

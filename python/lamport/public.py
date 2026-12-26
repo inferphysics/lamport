@@ -51,7 +51,11 @@ from lamport import _core, machine, tdist
 
 Metric = Literal["itl", "tpot", "throughput", "e2e", "ttft"]
 METRICS: tuple[str, ...] = ("itl", "tpot", "throughput", "e2e", "ttft")
-PARAMS: tuple[str, ...] = ("bw", "hop", "c0", "layer", "decode", "prefill", "t0")
+PARAMS: tuple[str, ...] = ("bw", "hop", "c0", "layer", "decode", "prefill", "t0", "slot", "active")
+# Expert dispatch per MoE layer (#358), zero unless fitted or fixed: per routed-expert slot on the
+# device ("slot") and per active expert ("active"). Their fit starts from 1 us, the order of the
+# per-slot cost tt-metal reports for its dynamic-count sparse_matmul (tt-metal#55553).
+EXPERT_DISPATCH_START_S = 1e-6
 DECODE_PARAMS: tuple[str, ...] = ("bw", "hop", "c0")  # stage 1: from TPOT
 PREFILL_PARAMS: tuple[str, ...] = ("prefill", "t0")  # stage 2: from TTFT, decode held
 # Assumed canonical Zipf's law (alpha = 1.0, confidence: assumed) for MoE expert activation skew
@@ -357,6 +361,8 @@ def space(
         "decode": float(eff["decode"]),
         "prefill": float(eff["prefill"]),
         "t0": DEFAULT_T0_S,
+        "slot": EXPERT_DISPATCH_START_S,
+        "active": EXPERT_DISPATCH_START_S,
     }
     ordered = tuple(n for n in PARAMS if n in names)
     if "hop" in ordered and level is None:
@@ -388,6 +394,8 @@ def apply(m: dict[str, Any], sp: Space, x: np.ndarray) -> tuple[dict[str, Any], 
         "overhead_layer_s": v.get("layer", DEFAULT_LAYER_S),
         "c0_s": v.get("c0", DEFAULT_C0_S),
         "c1_s": DEFAULT_C1_S,
+        "expert_slot_s": v.get("slot", 0.0),
+        "expert_active_s": v.get("active", 0.0),
     }
     return out, calib
 
@@ -912,6 +920,9 @@ def to_calibration(f: Fit, base: dict[str, Any], prefill: Fit | None = None) -> 
         doc["c1_s"] = _fitted(DEFAULT_C1_S, DEFAULT_C1_S, DEFAULT_C1_S, 0)
     if "hop" in e and sp.level is not None:
         doc["alpha_s"][sp.level] = _fitted(e["hop"].value, e["hop"].lo, e["hop"].hi, n)
+    for k, field_ in (("slot", "expert_slot_s"), ("active", "expert_active_s")):
+        if k in e:
+            doc[field_] = _fitted(e[k].value, e[k].lo, e[k].hi, n)
     return doc
 
 

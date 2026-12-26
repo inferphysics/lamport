@@ -39,6 +39,12 @@ pub struct Calib {
     pub rho: f64,
     /// Capacity reserve by tier kind (e.g. `hbm` → 0.10).
     pub reserve_fraction: BTreeMap<String, f64>,
+    /// Expert dispatch per MoE layer (#358): seconds per routed-expert slot the device holds, for
+    /// kernels that visit every slot whether or not a token routes to it (tt-metal's
+    /// dynamic-count `sparse_matmul`). Zero for indexed kernels, which skip idle slots.
+    pub expert_slot_s: f64,
+    /// Expert dispatch per MoE layer: seconds per active routed expert on the busiest device.
+    pub expert_active_s: f64,
 }
 
 impl Default for Calib {
@@ -57,6 +63,8 @@ impl Default for Calib {
             .into_iter()
             .map(|(k, v)| (k.to_owned(), v))
             .collect(),
+            expert_slot_s: 0.0,
+            expert_active_s: 0.0,
         }
     }
 }

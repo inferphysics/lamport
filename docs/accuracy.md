@@ -176,7 +176,17 @@ The same file, at a later commit, has measured p300x2 results for five more mode
 | Qwen3.6-35B-A3B | MoE | 1 | 0.17 | 0.11 | 0.17 |
 
 - **Dense decode fits BF16 weights.** Three of the four dense models are within 8% at BF16; with BLOCKFP8 they would be 1.4–2.3× faster than measured. Lamport assumes BF16 for these runs until Tenstorrent says otherwise.
-- **MoE decode is 3–6× slower than Lamport predicts.** Lamport reads only the routed experts' weights each step. At batch 1, Qwen3.6-35B-A3B measures 23 ms per token, against about 3 ms for the routed experts and about 35 ms for every expert. Why isn't known yet: we've asked Tenstorrent in [discussion #424](https://github.com/tenstorrent/vllm-tt-plugin/discussions/424#discussioncomment-20440136).
+- **MoE decode is 3–6× slower than Lamport predicts, and the expert kernel explains most of it** (#358). Lamport reads only the routed experts' weights each step. At batch 1, Qwen3.6-35B-A3B measures 23 ms per token, against about 3 ms for the routed experts. Tenstorrent explains the cause in [tt-metal#55553](https://github.com/tenstorrent/tt-metal/issues/55553). In the dynamic-count `sparse_matmul`, every worker core loops over all of the device's expert slots, with a grid-wide round trip per slot, whether or not a token routes to it. Indexed mode avoids this.
+
+  Lamport now has two calibrated terms per MoE layer: `expert_slot_s` per slot the device holds, and `expert_active_s` per active expert. Both are zero by default. Fitted on one model and predicting the other ([`experiments/tenstorrent/expert_slots.py`](../experiments/tenstorrent/expert_slots.py)):
+
+  | Fit on | Slot, per layer | Held out | Held-out error |
+  |---|---|---|---|
+  | Gemma-4-26B-A4B, 5 points | 2.64 µs | Qwen3.6-35B-A3B | +35% |
+  | Gemma-4-26B-A4B, the 4 points up to 8k tokens | 2.10 µs | Qwen3.6-35B-A3B | +15% |
+  | Qwen3.6-35B-A3B, 1 point (active held) | 1.84 µs | Gemma-4-26B-A4B | 15.6% median |
+
+  Uncalibrated, the error is −83% on Qwen and −65% on Gemma. The slot cost agrees across the two models to within 1.43×, though they differ in expert count (128 against 256) and depth (30 against 40). Both of #358's kill criteria pass: held-out error under 40%, and a slot ratio under 3×. One residual is not expert dispatch: Gemma's 32k-token point stays 41% fast, and its excess grows with context, so attention is underpriced there. Six points on two models are thin evidence, so no Tenstorrent calibration ships these terms yet.
 - **TTFT is 3–10× optimistic** for every model, for the reasons above: BF16 prefill priced at the BLOCKFP8 peak, and no serving overhead.
 
 Until the MoE path is understood, MoE points are kept out of any Tenstorrent calibration: a fit would absorb the gap into the bandwidth and overhead it shares with dense models. Fitting bandwidth, hop latency and overhead to the TPOT points at BF16 doesn't help yet, even in-sample. All 22 points give a median error of 27.6%, against 22.5% uncalibrated. The 16 dense points give 15.5%, against 14.7%. So no Tenstorrent calibration ships yet.

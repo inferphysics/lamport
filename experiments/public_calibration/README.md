@@ -73,9 +73,22 @@ the same V1 gather in
 This calibration assumes no prompt logprobs and the V1 path. The fetcher excludes speculative
 decoding. Engine tags identify source behavior, without proving which kernels actually ran.
 The [sampled step](../../docs/design/cost-model.md#14-interpretations-fixed-by-the-reference-implementation-v01)
-keeps the existing decode efficiency, ignores gather overhead and uses the usual aggregate
-prefill approximation inside layers. Other checkpoints, launchers and the planner keep the
-full projection. Recheck the source before adding a new launch.
+keeps the existing decode efficiency and uses the usual aggregate prefill approximation
+inside layers. Other checkpoints, launchers and the planner keep the full projection.
+Recheck the source before adding a new launch.
+
+With TP, vLLM also communicates **outside** the transformer stack. The sharded
+[embedding](https://github.com/vllm-project/vllm/blob/v0.22.0/vllm/model_executor/layers/vocab_parallel_embedding.py#L478-L490)
+sums hidden vectors across ranks for *all* input tokens. After position selection the
+[logits processor](https://github.com/vllm-project/vllm/blob/v0.22.0/vllm/model_executor/layers/logits_processor.py#L75-L100)
+[all-gathers](https://github.com/vllm-project/vllm/blob/v0.22.0/vllm/platforms/interface.py#L830-L834)
+vocabulary shards for just the selected rows. See also the V1 paths in
+[0.10.2](https://github.com/vllm-project/vllm/blob/v0.10.2/vllm/platforms/interface.py#L478-L488)
+and [ROCm](https://github.com/ROCm/vllm/blob/bd781f529cf8bb31c1bc843f59aeb0ed222467a2/vllm/platforms/interface.py#L479-L489).
+For the example above, model one all-reduce of 1,027 hidden vectors, then one all-gather
+of five rows of logits per step. Assume a ring for the gather, full vocabulary logits in
+activation precision, no vocabulary padding and no overlap. This models the communication
+dependencies, without claiming a measured collective algorithm or charging sampler kernels.
 
 ## What changed on MI355X?
 

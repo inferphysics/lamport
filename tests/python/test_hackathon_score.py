@@ -62,7 +62,7 @@ def test_calibration_score_matches_the_published_external_check(
     assert rc == 0
     out = capsys.readouterr().out
     assert "h100x8-nvlink: 236 held-out points" in out
-    assert "10.5% calibrated" in out  # 10.3% after #177, 10.5% with sampled vocabulary rows
+    assert "10.8% calibrated" in out  # 10.5% before vocabulary collectives
 
 
 def test_machine_file_score(capsys: pytest.CaptureFixture[str]) -> None:

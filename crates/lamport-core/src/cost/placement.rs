@@ -937,7 +937,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             pb.add_row(..=CAP_RHS, &row);
             rec.add_row(f64::NEG_INFINITY, CAP_RHS, rec_row);
         }
-        let Some((dual_rows, raw_obj)) = solve_lp_with_duals(pb)? else {
+        let Some((dual_rows, raw_obj)) = solve_lp_with_duals(&pb)? else {
             return Ok(None);
         };
         let certified = rec.certify_dual_lower_bound(&dual_rows);
@@ -2222,34 +2222,92 @@ pub(crate) struct Solved {
     col_dual: Vec<f64>,
 }
 
+/// Solver settings tried in turn when HiGHS fails numerically (#384): its default path, then
+/// presolve off, then the primal simplex, then the interior-point solver with crossover. The
+/// outer graph solve has near-parallel columns (configurations whose rates differ in the seventh
+/// digit), and the dual simplex can hit a singular basis on them and stop with an error. Every
+/// caller makes its answer independent of the solver path (no MIP gap; canonical vertices
+/// recomputed exactly), so a retry changes nothing but whether there is an answer.
+const SOLVER_PATHS: [&[(&str, SolverOption)]; 4] = [
+    &[],
+    &[("presolve", SolverOption::Str("off"))],
+    &[("simplex_strategy", SolverOption::Int(4))],
+    &[("solver", SolverOption::Str("ipm"))],
+];
+
+#[derive(Clone, Copy)]
+enum SolverOption {
+    Str(&'static str),
+    Int(i32),
+}
+
+/// Run `pb` on each of [`SOLVER_PATHS`] until one ends in a status other than a solver error;
+/// `configure` sets the caller's options on each attempt. Never panics: a problem every path
+/// fails on is an error.
+fn run_highs(
+    pb: &RowProblem,
+    configure: impl Fn(&mut highs::Model),
+) -> Result<highs::SolvedModel, CostError> {
+    let mut last = String::new();
+    for path in SOLVER_PATHS {
+        let mut model = pb.clone().optimise(Sense::Minimise);
+        model.make_quiet();
+        model.set_option("threads", 1);
+        configure(&mut model);
+        for &(k, v) in path {
+            match v {
+                SolverOption::Str(x) => model.set_option(k, x),
+                SolverOption::Int(x) => model.set_option(k, x),
+            }
+        }
+        match model.try_solve() {
+            Ok(solved)
+                if !matches!(
+                    solved.status(),
+                    HighsModelStatus::NotSet
+                        | HighsModelStatus::SolveError
+                        | HighsModelStatus::PresolveError
+                        | HighsModelStatus::PostsolveError
+                        | HighsModelStatus::Unknown
+                ) =>
+            {
+                return Ok(solved);
+            }
+            Ok(solved) => last = format!("{:?}", solved.status()),
+            Err(e) => last = format!("{e:?}"),
+        }
+    }
+    Err(CostError::Plan(format!(
+        "placement solver failed on every solver path (last: {last})"
+    )))
+}
+
 /// Solve to optimality (no MIP gap), optionally starting from a known feasible `start`.
 fn solve_exact(
-    pb: RowProblem,
+    pb: &RowProblem,
     mip: bool,
     start: Option<&[f64]>,
 ) -> Result<Option<Solved>, CostError> {
-    let mut model = pb.optimise(Sense::Minimise);
-    model.make_quiet();
-    model.set_option("threads", 1);
-    if mip {
-        // No gap: a gap would let the solver path choose among near-optimal integer choices.
-        model.set_option("mip_rel_gap", 0.0);
-        model.set_option("mip_abs_gap", 0.0);
-        model.set_option("time_limit", 60.0);
-    }
-    if let Some(x) = start {
-        // Only a hint: a rejected start leaves the search as it was.
-        let _ = model.try_set_solution(Some(x), None, None, None);
-    }
-    #[cfg(test)]
-    TEST_SOLVER_PATH.with(|p| {
-        let (presolve_off, seed) = p.get();
-        if presolve_off {
-            model.set_option("presolve", "off");
+    let solved = run_highs(pb, |model| {
+        if mip {
+            // No gap: a gap would let the solver path choose among near-optimal integer choices.
+            model.set_option("mip_rel_gap", 0.0);
+            model.set_option("mip_abs_gap", 0.0);
+            model.set_option("time_limit", 60.0);
         }
-        model.set_option("random_seed", seed);
-    });
-    let solved = model.solve();
+        if let Some(x) = start {
+            // Only a hint: a rejected start leaves the search as it was.
+            let _ = model.try_set_solution(Some(x), None, None, None);
+        }
+        #[cfg(test)]
+        TEST_SOLVER_PATH.with(|p| {
+            let (presolve_off, seed) = p.get();
+            if presolve_off {
+                model.set_option("presolve", "off");
+            }
+            model.set_option("random_seed", seed);
+        });
+    })?;
     match solved.status() {
         HighsModelStatus::Optimal => {
             let sol = solved.get_solution();
@@ -2275,11 +2333,11 @@ pub(crate) fn solve_mip(
     start: Option<&[f64]>,
 ) -> Result<Option<Solved>, CostError> {
     if !m.int.iter().any(|&i| i) {
-        return solve_exact(m.problem(canonical), false, None);
+        return solve_exact(&m.problem(canonical), false, None);
     }
     let mut relaxed = m.clone();
     relaxed.int.fill(false);
-    let Some(lp) = solve_exact(relaxed.problem(canonical), false, None)? else {
+    let Some(lp) = solve_exact(&relaxed.problem(canonical), false, None)? else {
         return Ok(None);
     };
     let integral = m
@@ -2290,7 +2348,7 @@ pub(crate) fn solve_mip(
     if integral {
         return Ok(Some(lp));
     }
-    solve_exact(m.problem(canonical), true, start)
+    solve_exact(&m.problem(canonical), true, start)
 }
 
 /// Lexicographic placement of one stage (decision 0017): the time optimum, then the canonical
@@ -2338,10 +2396,10 @@ pub(crate) fn solve_canonical(
         let ints = canon_sol.x;
         fixed.fix_integers(&ints);
     }
-    let timed = solve_exact(fixed.problem(false), false, None)?
+    let timed = solve_exact(&fixed.problem(false), false, None)?
         .ok_or_else(|| fail("the integer choice has no placement"))?;
     let face = fixed.optimal_face(&timed);
-    let canon = solve_exact(face.problem(true), false, None)?
+    let canon = solve_exact(&face.problem(true), false, None)?
         .ok_or_else(|| fail("no placement on the time-optimal face"))?;
     let xs = exact_vertex(&face, &canon.x).unwrap_or_else(|| {
         #[cfg(test)]
@@ -2361,11 +2419,8 @@ thread_local! {
     static INEXACT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn solve_lp_with_duals(pb: RowProblem) -> Result<Option<(Vec<f64>, f64)>, CostError> {
-    let mut model = pb.optimise(Sense::Minimise);
-    model.make_quiet();
-    model.set_option("threads", 1);
-    let solved = model.solve();
+fn solve_lp_with_duals(pb: &RowProblem) -> Result<Option<(Vec<f64>, f64)>, CostError> {
+    let solved = run_highs(pb, |_| {})?;
     match solved.status() {
         HighsModelStatus::Optimal => Ok(Some((
             solved.get_solution().dual_rows().to_vec(),

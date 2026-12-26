@@ -3,21 +3,28 @@
 {
   "schema": "calib-v1",
   "machine": "h200x8-nvlink",
-  "data_sha256": "324497e35570d9151e0a8d35e4e4d2c0dc847b15dd7469a810ba3694cfbabd5d",
-  "environment": "public calibration: trtllm (nvcr.io/nvidia/tensorrt-llm/release:1.3.0rc14, nvcr.io/nvidia/tensorrt-llm/release:gpt-oss-dev); 84 points from 5 sources",
+  "data_sha256": "4988bb936ed358fd504ca501fd93ef7311a698b2707fe880297ff0d81be5279f",
+  "environment": "public calibration: trtllm (nvcr.io/nvidia/tensorrt-llm/release:1.3.0rc14, nvcr.io/nvidia/tensorrt-llm/release:gpt-oss-dev); 129 points from 5 sources",
   "tier_read_bytes_per_s": {
     "hbm": {
-      "value": 4039555656728.616,
-      "lo": 3564240204334.345,
-      "hi": 4578257628081.41,
+      "value": 4786158322991.753,
+      "lo": 3670515370664.4536,
+      "hi": 4800000000000.0,
       "n": 84
     }
   },
-  "efficiency": {},
+  "efficiency": {
+    "prefill": {
+      "value": 0.31202291488651196,
+      "lo": 0.07520971605116669,
+      "hi": 1.0,
+      "n": 45
+    }
+  },
   "c0_s": {
-    "value": 0.003969411596583769,
-    "lo": 0.0023540187179461143,
-    "hi": 0.006693331834183989,
+    "value": 0.004004643161204085,
+    "lo": 0.0023727193505525012,
+    "hi": 0.0067589817754233365,
     "n": 84
   },
   "c1_s": {
@@ -28,9 +35,9 @@
   },
   "alpha_s": {
     "nvlink": {
-      "value": 1.8820432852236027e-06,
-      "lo": 1.4892817040560582e-08,
-      "hi": 0.00023783861158089688,
+      "value": 1.8820572470893717e-06,
+      "lo": 1.7914406058098206e-08,
+      "hi": 0.00019772575601078316,
       "n": 84
     }
   },

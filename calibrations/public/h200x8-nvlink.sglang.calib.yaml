@@ -3,21 +3,28 @@
 {
   "schema": "calib-v1",
   "machine": "h200x8-nvlink",
-  "data_sha256": "6bbe55bc7ad0d9374b359081012172a6f473f6a9fe49724c2c4796f6778e8734",
-  "environment": "public calibration: sglang (gemma4 branch, lmsysorg/sglang:v0.5.12-cu130, lmsysorg/sglang:v0.5.22-cu130@sha256:e3a4f06001a29542fc4a8638536d9ffc5eb9c9942b08603c09b19a56eae4a1ae, lmsysorg/sglang:v0.5.9-cu130); 21 points from 4 sources",
+  "data_sha256": "6cc6b2270629c7d06c0eb02dfab30d53d06f69efd1ce3a63489c6715a2e5e6d7",
+  "environment": "public calibration: sglang (gemma4 branch, lmsysorg/sglang:v0.5.12-cu130, lmsysorg/sglang:v0.5.22-cu130@sha256:e3a4f06001a29542fc4a8638536d9ffc5eb9c9942b08603c09b19a56eae4a1ae, lmsysorg/sglang:v0.5.9-cu130); 33 points from 4 sources",
   "tier_read_bytes_per_s": {
     "hbm": {
-      "value": 2896655371750.3022,
-      "lo": 2382527886495.916,
-      "hi": 3521726813880.155,
+      "value": 3001083814809.5938,
+      "lo": 2505583154050.2314,
+      "hi": 3594574001247.2734,
       "n": 21
     }
   },
-  "efficiency": {},
+  "efficiency": {
+    "prefill": {
+      "value": 0.5070522107959665,
+      "lo": 0.06518893691619743,
+      "hi": 1.0,
+      "n": 12
+    }
+  },
   "c0_s": {
-    "value": 0.0024223131527971536,
-    "lo": 0.0012322587091272764,
-    "hi": 0.004761663250381651,
+    "value": 0.0025267056811294902,
+    "lo": 0.0014120518136514263,
+    "hi": 0.0045212516547413545,
     "n": 21
   },
   "c1_s": {
@@ -28,9 +35,9 @@
   },
   "alpha_s": {
     "nvlink": {
-      "value": 2.1717801568212906e-05,
-      "lo": 1.1054345903251278e-05,
-      "hi": 4.266764484161352e-05,
+      "value": 2.2277339219935806e-05,
+      "lo": 1.233963549815838e-05,
+      "hi": 4.0218355136515736e-05,
       "n": 21
     }
   },

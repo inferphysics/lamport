@@ -326,7 +326,7 @@ def test_describe_reports_ttft() -> None:
             doc = json.loads(_core.load_calibration(str(r.path))[0])
             assert "prefill" in doc["efficiency"]
         else:
-            assert "TTFT: prefill left at the model's default" in text
+            assert "TTFT: not calibrated" in text
 
 
 def test_qwen3_2xh100_guide_commands(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
@@ -360,10 +360,10 @@ def test_qwen3_2xh100_guide_commands(capsys: pytest.CaptureFixture[str], tmp_pat
     )
     assert rc == 0
     out = capsys.readouterr().out
-    assert "4% on held-out benchmark runs, 9% on a held-out model" in out
+    assert "4% on held-out benchmark runs, 20% on a held-out model" in out
     assert "split: tp=2 dp=1 pp=1 ep=False groups=1" in out
-    assert "16.369 ms/token" in out
-    assert "tp=1 dp=2 pp=1 ep=True groups=1: 1.038x" in out
+    assert "15.497 ms/token" in out
+    assert "tp=1 dp=2 pp=1 ep=True groups=1: 1.037x" in out
     launch_path = tmp_path / "qwen3-2xh100.vllm.json"
     launch = serve.load(launch_path)
     assert launch["realisable"] is True

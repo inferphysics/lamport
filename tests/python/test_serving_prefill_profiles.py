@@ -100,6 +100,7 @@ def test_only_prefill_is_changed_and_only_if_identified(tmp_path: Path, identifi
     got = json.loads(_core.load_calibration(str(path))[0])
     base = json.loads(_core.load_calibration(str(original))[0])
     assert got["efficiency"].pop("prefill")["value"] == 0.3
+    base["efficiency"].pop("prefill", None)  # the profile replaces the shipped prefill
     for field in ("data_sha256", "environment"):
         assert got.pop(field) != base.pop(field)
     assert got == base

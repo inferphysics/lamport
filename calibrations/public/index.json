@@ -41,12 +41,12 @@
     "sources": 5,
     "ttft": {
       "external": [],
-      "held_out_model": 0.226709330149434,
-      "held_out_run": 0.19754358646167963,
+      "held_out_model": 0.1868500609658572,
+      "held_out_run": 0.1621263908383785,
       "points": 104,
       "prefill_shipped": false,
-      "serving_overhead_s": 0.028096343681836417,
-      "uncalibrated": 0.7788837013860889
+      "serving_overhead_s": 0.018260967523183593,
+      "uncalibrated": 0.6660744844254929
     },
     "uncalibrated": 0.469905961379557
   },
@@ -65,17 +65,17 @@
     "ttft": {
       "external": [
         {
-          "median_abs": 0.47354720563733826,
+          "median_abs": 0.4218123179931284,
           "points": 78,
           "source": "NVIDIA NIM"
         }
       ],
-      "held_out_model": 0.3786947488424675,
-      "held_out_run": 0.21450600211172194,
+      "held_out_model": 0.4386693310456555,
+      "held_out_run": 0.257743291150665,
       "points": 54,
       "prefill_shipped": false,
-      "serving_overhead_s": 0.02527219564229735,
-      "uncalibrated": 0.6012674897538763
+      "serving_overhead_s": 0.015843365353475053,
+      "uncalibrated": 0.522030594820106
     },
     "uncalibrated": 0.4032707638932619
   },
@@ -128,17 +128,17 @@
     "ttft": {
       "external": [
         {
-          "median_abs": 0.48542289863937516,
+          "median_abs": 0.38115913390138806,
           "points": 24,
           "source": "NVIDIA NIM"
         }
       ],
-      "held_out_model": 0.31493835231906525,
-      "held_out_run": 0.17556642773040004,
+      "held_out_model": 0.4150820029941938,
+      "held_out_run": 0.21545680930629896,
       "points": 68,
       "prefill_shipped": false,
-      "serving_overhead_s": 0.025105531127475263,
-      "uncalibrated": 0.6188885295978243
+      "serving_overhead_s": 0.015858651122331372,
+      "uncalibrated": 0.518717188955568
     },
     "uncalibrated": 0.4477642075006287
   },
@@ -173,12 +173,12 @@
     "sources": 5,
     "ttft": {
       "external": [],
-      "held_out_model": 0.18470130419434977,
-      "held_out_run": 0.11645359329271104,
+      "held_out_model": 0.11217128691030104,
+      "held_out_run": 0.1286747546746983,
       "points": 70,
       "prefill_shipped": true,
-      "serving_overhead_s": 0.027150133670117947,
-      "uncalibrated": 0.7128467202562369
+      "serving_overhead_s": 0.017219730945253708,
+      "uncalibrated": 0.6424931361468229
     },
     "uncalibrated": 0.5431927534594074
   },
@@ -207,12 +207,12 @@
     "sources": 5,
     "ttft": {
       "external": [],
-      "held_out_model": 0.171046275472372,
-      "held_out_run": 0.1971523000668004,
+      "held_out_model": 0.19098258582349792,
+      "held_out_run": 0.1760436642201187,
       "points": 64,
       "prefill_shipped": true,
-      "serving_overhead_s": 0.018567757182083703,
-      "uncalibrated": 0.6860464574700178
+      "serving_overhead_s": 0.004031838990224861,
+      "uncalibrated": 0.6082837106848684
     },
     "uncalibrated": 0.5772806900222638
   },
@@ -241,12 +241,12 @@
     "sources": 5,
     "ttft": {
       "external": [],
-      "held_out_model": 0.4582638405370488,
-      "held_out_run": 0.3926621101615463,
+      "held_out_model": 0.42149653714109764,
+      "held_out_run": 0.4072043135416262,
       "points": 94,
       "prefill_shipped": false,
-      "serving_overhead_s": 0.032919124184214166,
-      "uncalibrated": 0.7810181551085196
+      "serving_overhead_s": 0.02148200387366765,
+      "uncalibrated": 0.7096986435254471
     },
     "uncalibrated": 0.5433609812027527
   }

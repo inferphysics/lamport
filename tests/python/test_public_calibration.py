@@ -922,3 +922,43 @@ def test_native_fp4_machine_gate_is_engine_specific(mach: str) -> None:
         "hop",
         "layer",
     )
+
+
+def test_async_scheduling_corpus_field_and_ttft_wait(tmp_path: Path) -> None:
+    """``async_scheduling`` defaults to False and adds 2 * step(others) to closed-loop TTFT."""
+    (p_yes,) = public.load_corpus(_corpus(tmp_path, async_scheduling=True))
+    assert p_yes.async_scheduling
+    (p_no,) = public.load_corpus(_corpus(tmp_path))
+    assert not p_no.async_scheduling
+
+    base = machine.load(ROOT / "machines" / f"{H100}.yaml").data
+    sp = public.space(base, ("t0",))
+    pr = public.Predictor(ROOT, base, sp)
+    x = np.array([0.02])
+    base_pt = _point(
+        0,
+        metric="ttft",
+        statistic="median",
+        concurrency=4,
+        isl=1024,
+        osl=512,
+        tp=8,
+        weight_format="fp8",
+    )
+    sync_t = pr.predict(base_pt, x)
+    async_t = pr.predict(replace(base_pt, async_scheduling=True), x)
+    cm = pr._cm(base_pt.model, x)
+    plan = public._plan(base_pt, sp.tier)
+    dec_step = float(
+        json.loads(cm.step(plan, json.dumps({"contexts": [1024.0 + 256.0] * 3})))["cycle"]
+    )
+    assert async_t - sync_t == pytest.approx(2.0 * dec_step, rel=1e-12)
+    # Concurrency 1 and single-batch runs have no in-flight decode steps ahead of the prompt.
+    c1 = replace(base_pt, concurrency=1)
+    assert pr.predict(replace(c1, async_scheduling=True), x) == pytest.approx(
+        pr.predict(c1, x), rel=1e-12
+    )
+    sb = replace(base_pt, single_batch=True)
+    assert pr.predict(replace(sb, async_scheduling=True), x) == pytest.approx(
+        pr.predict(sb, x), rel=1e-12
+    )

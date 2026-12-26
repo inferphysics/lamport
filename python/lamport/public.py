@@ -187,6 +187,9 @@ class Point:
     # All requests start together and none follows (a benchmark whose prompt count is at most
     # its concurrency): no prompt arrives while the batch decodes.
     single_batch: bool = False
+    # Engine schedules one batch ahead on the CPU while the GPU runs (e.g. vLLM v1
+    # --async-scheduling, batch_queue depth 2), sourced from the benchmark launcher.
+    async_scheduling: bool = False
     notes: str = ""
 
 
@@ -199,7 +202,7 @@ def _req(d: Mapping[str, Any], key: str, where: str) -> Any:
 _POINT_KEYS = {
     "id", "source", "engine", "engine_version", "model", "machine", "tp", "pp", "dp",
     "expert_parallel", "weight_format", "kv_format", "expert_format", "metric", "statistic",
-    "value", "unit", "concurrency", "isl", "osl", "single_batch", "notes",
+    "value", "unit", "concurrency", "isl", "osl", "single_batch", "async_scheduling", "notes",
 }  # fmt: skip
 _UNITS = {"ms": 1e-3, "s": 1.0, "tok/s": 1.0}
 
@@ -253,7 +256,9 @@ def load_corpus(path: str | Path) -> list[Point]:
             metric=metric,  # type: ignore[arg-type]
             statistic=statistic, value=value, concurrency=int(_req(d, "concurrency", where)),
             isl=int(_req(d, "isl", where)), osl=int(_req(d, "osl", where)),
-            single_batch=bool(d.get("single_batch", False)), notes=str(d.get("notes", "")),
+            single_batch=bool(d.get("single_batch", False)),
+            async_scheduling=bool(d.get("async_scheduling", False)),
+            notes=str(d.get("notes", "")),
         )  # fmt: skip
         if min(p.tp, p.pp, p.dp, p.concurrency, p.isl, p.osl) < 1:
             raise ValueError(f"{where}: tp, dp, concurrency, isl and osl must be >= 1")
@@ -465,6 +470,12 @@ class Predictor:
             # waiting for the step in flight), which is no part of prefill compute.
             others = [float(p.isl) + p.osl / 2] * (c - 1)
             t = 0.0
+            if others and p.async_scheduling:
+                # Closed-loop replacements are triggered at step completion (phase-locked, not
+                # uniform within a step): step k+1 starts immediately (+1.0 step) and under
+                # 1-step-ahead async scheduling (batch_queue depth 2) step k+2 is already
+                # pre-scheduled (+1.0 step), giving 2 full steps before prefill begins.
+                t += 2.0 * step(others)
             for start in range(0, p.isl, PREFILL_CHUNK):
                 t += step(others, min(PREFILL_CHUNK, p.isl - start), start)
             return t + _values(self.sp, x).get("t0", 0.0)

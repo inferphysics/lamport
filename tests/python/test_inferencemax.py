@@ -254,3 +254,34 @@ def test_trtllm_requires_two_models(tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="two TensorRT-LLM models"):
             evaluate.evaluate("b200x8-nvlink", loaded, [], "trtllm")
         write.assert_not_called()
+
+
+def test_async_scheduling_recorded_on_verified_vllm_launches() -> None:
+    """Verified Oct-2025 Llama launches and vLLM >= v0.14.0 images record async_scheduling."""
+    llama_oct = _row(
+        framework="vllm",
+        model="llama70b",
+        hardware="h100",
+        precision="fp8",
+        image="",
+        run_url=fetcher.RUN + "18924448230/attempts/2",
+    )
+    pts_oct = fetcher.select("Llama-3.3-70B-Instruct-FP8", [llama_oct])
+    assert len(pts_oct) == 3 and all(p.get("async_scheduling") is True for p in pts_oct)
+
+    gptoss_v22 = _row(
+        framework="vllm",
+        model="gptoss120b",
+        hardware="h200",
+        precision="fp4",
+        image="vllm/vllm-openai:v0.22.0",
+        run_url="https://example.org/other",
+    )
+    pts_v22 = fetcher.select("gpt-oss-120b", [gptoss_v22])
+    assert len(pts_v22) == 3 and all(p.get("async_scheduling") is True for p in pts_v22)
+
+    # Older vLLM (< v0.14) and non-vLLM engines omit async_scheduling.
+    pts_old = fetcher.select("gpt-oss-120b", [dict(gptoss_v22, image="vllm/vllm-openai:v0.13.0")])
+    assert len(pts_old) == 3 and all("async_scheduling" not in p for p in pts_old)
+    pts_sg = fetcher.select(QWEN, [_row()])
+    assert len(pts_sg) == 3 and all("async_scheduling" not in p for p in pts_sg)

@@ -127,6 +127,7 @@ def test_native_fp4_calibration_keeps_shipped_layer(tmp_path: Path, machine: str
     path = profiles[serving.profile_key(target)]
     got = json.loads(_core.load_calibration(str(path))[0])
     assert got["efficiency"].pop("prefill")["value"] == 0.3
+    base["efficiency"].pop("prefill", None)
     for field in ("data_sha256", "environment"):
         assert got.pop(field) != base.pop(field)
     assert got == base

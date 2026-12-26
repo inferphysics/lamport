@@ -267,7 +267,7 @@ Predictions are uncalibrated by default; calibrations fitted to published result
 
 | Check | Result |
 |---|---|
-| TPOT error on held-out published runs, calibrated | **4–13%** median (24% on MI325X), against 40–57% uncalibrated |
+| TPOT error on held-out published runs, calibrated | **4–10%** median (15% on MI325X), against 40–57% uncalibrated |
 | Ordering two configurations predicted > 10% apart | **98.9%** correct over 1,237 pairs |
 | Own runs on 4× H100: Gemma-3-1B | Lamport's plan **1.70× faster** per token than vLLM's default |
 | Own runs on 4× H100: Llama-3.1-8B | Lamport kept the default, which measured best |

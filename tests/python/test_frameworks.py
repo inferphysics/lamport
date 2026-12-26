@@ -130,6 +130,14 @@ def test_glm4_moe_and_lite_exports() -> None:
     assert one(flash, "kv_a_proj_with_mqa.weight")["placements"] == ["Replicate()", "Replicate()"]
 
 
+def test_smollm3_replicates_four_kv_heads_on_eight_ranks() -> None:
+    doc = export(ir(8, layers=36), "smollm3-3b", "torch-dtensor")
+    assert not any(p["name"] == "lm_head.weight" for p in doc["params"])
+    for proj in ("k_proj", "v_proj"):
+        assert one(doc, f"self_attn.{proj}.weight")["placements"] == ["Replicate()", "Replicate()"]
+    assert one(doc, "self_attn.q_proj.weight")["placements"] == ["Replicate()", "Shard(0)"]
+
+
 def test_tied_gemma_has_no_lm_head() -> None:
     doc = export(ir(4, layers=62), "gemma-3-27b", "jax-shardy")
     assert not any(p["name"] == "lm_head.weight" for p in doc["params"])

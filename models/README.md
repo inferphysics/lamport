@@ -9,6 +9,7 @@ without network access. Each directory name is the model name used by Lamport.
 | `llama-3.2-1b` | `unsloth/Llama-3.2-1B-Instruct` (mirror of `meta-llama/Llama-3.2-1B-Instruct`, gated; tied embeddings; a speculative-decoding draft for Llama 3.1/3.3) | `5a8abab4a5d6f164389b1079fb721cfab8d7126c` | — (one `model.safetensors`, no index; 1,235,814,400 elements in its header) |
 | `llama-3.2-3b` | `unsloth/Llama-3.2-3B-Instruct` (mirror of `meta-llama/Llama-3.2-3B-Instruct`, gated; tied embeddings; as 1B) | `006f5dcd1393c3add266de40994ba96225e9689d` | 6,425,499,648 |
 | `llama-3.1-70b` | `unsloth/Meta-Llama-3.1-70B-Instruct` (mirror of `meta-llama/Llama-3.1-70B-Instruct`) | `1fdd0a465a29664d155aee8a9f77c55a65cc8d5f` | 141,107,412,992 |
+| `smollm3-3b` | `HuggingFaceTB/SmolLM3-3B` (tied embeddings, 36 full-attention layers including nine NoPE layers) | `fcdab600285a1a9288ed2b08a38e2499bb9cca79` | 6,150,197,248 |
 | `qwen3-0.6b-base` | `Qwen/Qwen3-0.6B-Base` (tied embeddings) | `da87bfb608c14b7cf20ba1ce41287e8de496c0cd` | 1,192,099,840 |
 | `qwen3-30b-a3b` | `Qwen/Qwen3-30B-A3B` | `ad44e777bcd18fa416d9da3bd8f70d33ebb85d39` | 61,064,245,248 |
 | `qwen3-32b` | `Qwen/Qwen3-32B` | `9216db5781bf21249d130ec9da846c4624c16137` | 65,524,246,528 |
@@ -80,3 +81,35 @@ DeepSeek-V4 also has a published-latency check (`tests/python/test_model.py::tes
 
 The config files are model metadata only (no weights). The models themselves are under their own
 licences (Llama 3.1 and Llama 4 Community Licenses, the Gemma Terms of Use, Apache-2.0 for Qwen3, Mistral and gpt-oss, the DeepSeek model licence, a modified MIT licence for Kimi-K2, the NVIDIA Open Model License for Nemotron Nano v2, MIT for GLM-4.5/4.7).
+
+## SmolLM3
+
+[SmolLM3-3B](https://huggingface.co/HuggingFaceTB/SmolLM3-3B/blob/fcdab600285a1a9288ed2b08a38e2499bb9cca79/config.json)
+has 16 query heads, four KV heads and a tied output projection. Its
+[index](https://huggingface.co/HuggingFaceTB/SmolLM3-3B/blob/fcdab600285a1a9288ed2b08a38e2499bb9cca79/model.safetensors.index.json)
+lists 326 tensors, 3,075,098,624 BF16 elements. Every fourth layer omits
+rotary embeddings. All 36 layers still attend to the full context.
+[Transformers](https://github.com/huggingface/transformers/blob/v4.57.1/src/transformers/models/smollm3/configuration_smollm3.py)
+uses the zero flags in `no_rope_layers` for sliding attention only when
+windowing is enabled and the config supplies no explicit `layer_types`.
+Rotary operations have no learned weights.
+
+**Latency check.** On [one A10G, BF16, vLLM 0.18.0](https://github.com/varad-more/inference-engine-benchmark-system/tree/c86ed614677c06d1e6ace2b5cc842ada83340e8b),
+the [published median wall time](https://github.com/varad-more/inference-engine-benchmark-system/blob/c86ed614677c06d1e6ace2b5cc842ada83340e8b/results/smollm3-3b/single_request_latency_vllm_1775022166.json)
+for 50 sequential requests is 1,881.665644 ms. With one token per chunk
+the 127 steps after the first output at the median length would spend
+1,301.728461 ms just streaming weights at peak bandwidth.
+The median within-request gap after first text was 14.630345 ms. The client [counts nonempty streamed chunks](https://github.com/varad-more/inference-engine-benchmark-system/blob/c86ed614677c06d1e6ace2b5cc842ada83340e8b/engines/base_client.py).
+If each carries one token, streaming the model's 6,149,898,240 active
+matrix bytes once per token would require 420.35 GB/s, 70.06% of
+[the 600 GB/s peak AWS reports](https://aws.amazon.com/blogs/machine-learning/accelerate-generative-ai-inference-on-amazon-sagemaker-ai-with-g7e-instances/).
+The ideal 10.249830 ms covers weights alone. This checks scale only.
+KV traffic, compute, scheduling and transport all contribute to the observed
+gap, and the result file doesn't identify exact token boundaries.
+
+Reproduce from the repository root with the Lamport environment active.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/varad-more/inference-engine-benchmark-system/c86ed614677c06d1e6ace2b5cc842ada83340e8b/results/smollm3-3b/single_request_latency_vllm_1775022166.json -o /tmp/smollm3-a10g.json
+python experiments/smollm3/check.py /tmp/smollm3-a10g.json
+```

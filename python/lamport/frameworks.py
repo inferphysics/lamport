@@ -54,7 +54,7 @@ _EXPERT_LAYOUT = {
     "gpt_oss": ("in_out", True), "llama4": ("in_out", False),
 }  # fmt: skip
 _SUPPORTED = (
-    "llama", "mistral", "qwen2", "qwen3", "gemma2", "gemma3_text", "gemma3",
+    "llama", "mistral", "qwen2", "qwen3", "smollm3", "gemma2", "gemma3_text", "gemma3",
     *_EXPERT_LAYOUT, "llama4_text",
 )  # fmt: skip
 

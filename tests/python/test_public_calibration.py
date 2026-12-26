@@ -360,9 +360,9 @@ def test_qwen3_2xh100_guide_commands(capsys: pytest.CaptureFixture[str], tmp_pat
     )
     assert rc == 0
     out = capsys.readouterr().out
-    assert "4% on held-out benchmark runs, 9% on a held-out model" in out
+    assert "4% on held-out benchmark runs, 8% on a held-out model" in out
     assert "split: tp=2 dp=1 pp=1 ep=False groups=1" in out
-    assert "16.369 ms/token" in out
+    assert "16.343 ms/token" in out
     assert "tp=1 dp=2 pp=1 ep=True groups=1: 1.038x" in out
     launch_path = tmp_path / "qwen3-2xh100.vllm.json"
     launch = serve.load(launch_path)
@@ -791,6 +791,32 @@ def test_sampled_vocabulary_bytes_and_time() -> None:
     for tokens, count in [(0, 1), (1, 0), (1, 2)]:
         with pytest.raises(ValueError, match="prefill request count"):
             cm.sampled_step(plan, json.dumps({"contexts": [42], "prefill_tokens": tokens}), count)
+
+
+@pytest.mark.parametrize(
+    ("tp", "decodes", "prefill", "prompts"),
+    [(1, 3, 0, 0), (2, 5, 0, 0), (4, 0, 32, 2), (8, 3, 64, 4)],
+)
+def test_sampled_vocabulary_collectives(tp: int, decodes: int, prefill: int, prompts: int) -> None:
+    # Both paths read the same BF16 tables. Even the full projection is read bound
+    # at these token counts, so the entire difference is the two collectives.
+    p = _point(0, machine="b200x8-nvlink", model="llama-3.1-70b", tp=tp)
+    base = machine.load(ROOT / "machines" / f"{p.machine}.yaml").data
+    sp = public.space(base, ("bw",))
+    cm = public.Predictor(ROOT, base, sp)._cm(p.model, sp.start)
+    plan = public._plan(p, sp.tier)
+    state = json.dumps({"contexts": [42] * decodes, "prefill_tokens": prefill})
+    orig = json.loads(cm.step(plan, state))
+    sampled = json.loads(cm.sampled_step(plan, state, prompts))
+
+    link = base["topology"][0]
+    hop, bw = link["hop_ns"] * 1e-9, link["bytes_per_s"]
+    embedding = (decodes + prefill) * 8192 * 2
+    reduce = min(2 * (tp - 1) * (hop + embedding / tp / bw), hop + (tp - 1) * embedding / bw)
+    logits = (decodes + prompts) * 128256 * 2
+    gather = (tp - 1) * (hop + logits / tp / bw)
+    assert sampled["cycle"] - orig["cycle"] == pytest.approx(reduce + gather, abs=1e-12)
+    assert sampled["capacity_used"] == orig["capacity_used"]
 
 
 def test_sampling_is_scoped_to_verified_generation() -> None:

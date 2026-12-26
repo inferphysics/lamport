@@ -1476,6 +1476,28 @@ impl<'a> CostModel<'a> {
         emb + self.vision_bytes(plan)
     }
 
+    /// vLLM's vocab-parallel embedding reduces every input position. After the
+    /// projection each TP rank needs all vocabulary shards for the selected rows.
+    fn vocab_sync(&self, plan: &Plan, tokens: f64, rows: f64) -> Result<f64, CostError> {
+        if plan.tp == 1 || rows == 0.0 {
+            return Ok(0.0);
+        }
+        let (alpha, beta) = self.mv.level_for(plan.tp)?;
+        let ab = fmt_bytes(plan.act_format);
+        #[allow(clippy::cast_precision_loss)]
+        let (h, v) = (self.model.hidden as f64, self.model.vocab as f64);
+        let mut t = 0.0;
+        if self.model.holds_embedding {
+            t += allreduce(tokens * h * ab, plan.tp, alpha, beta);
+        }
+        if self.model.holds_head {
+            // Ring all-gather: one local shard per hop, no reduction pass.
+            let n = f64::from(plan.tp);
+            t += (n - 1.0) * (alpha + rows * v * ab / n / beta);
+        }
+        Ok(t)
+    }
+
     fn head_time_with_load(&self, plan: &Plan, load: &StepLoad) -> Result<f64, CostError> {
         self.projection_time(
             plan,
@@ -1924,6 +1946,7 @@ impl<'a> CostModel<'a> {
             if s == last_stage {
                 total += if let Some(rows) = sampled_rows {
                     self.projection_time(plan, vocab_format, self.mv.peak(vocab_format), rows)?
+                        + self.vocab_sync(plan, load.tokens, rows)?
                 } else {
                     self.head_time_with_load(plan, &load)?
                 };

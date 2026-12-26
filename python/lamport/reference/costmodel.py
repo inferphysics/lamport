@@ -1034,6 +1034,17 @@ class CostModel:
 
     # ---- step -----------------------------------------------------------------------------
 
+    def _vocab_sync(self, plan: Plan, state: State, rows: int) -> float:
+        """TP embedding reduction on all inputs, ring gather on the selected logits."""
+        if plan.tp == 1 or not rows:
+            return 0.0
+        alpha, beta = self.mv.level_for(plan.tp)
+        width = fmt_bytes(plan.act_format)
+        inputs = len(state.contexts) + state.prefill_tokens
+        reduce = _allreduce(inputs * self.model.hidden * width, plan.tp, alpha, beta)
+        logits = rows * self.model.vocab * width
+        return reduce + (plan.tp - 1) * alpha + (1 - 1 / plan.tp) * logits / beta
+
     def _head_time(self, plan: Plan, state: State, sampled_rows: int | None = None) -> float:
         """LM head on the last stage: read the (vocab-parallel) matrix, then the GEMM."""
         mv = self.mv
@@ -1150,6 +1161,8 @@ class CostModel:
                 total += c.t_layer
             if s == len(by_stage) - 1:
                 total += self._head_time(plan, state, sampled_rows)
+                if sampled_rows is not None:
+                    total += self._vocab_sync(plan, state, sampled_rows)
             stage_times.append(total)
 
         # Speculative drafts (§5): k_s sequential passes of the drafter.

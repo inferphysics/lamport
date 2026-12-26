@@ -114,6 +114,103 @@ and workload length, TP and concurrency also vary. A causal test would repeat
 the same configuration on the same image with only the kernel choice changed.
 This experiment leaves the default replay unchanged.
 
+## A100 SGLang
+
+Can a fit to six Llama-3.1-70B points predict GPUStack's three ShareGPT bursts?
+It predicts 105 ms per output token for Qwen and 88 and 97 ms for the two GLM
+runs. The measured means were 235, 328 and 309 ms. It also predicts the wrong
+direction for the change from EP1 to EP4. Keep A100 evaluation-only.
+
+### Reproduce the holdouts
+
+From the repository root, with the Python extension built, use the committed files.
+
+```sh
+out=$(mktemp -d "${TMPDIR:-/tmp}/lamport-a100.XXXXXXXX")
+uv run --no-sync lamport calibrate public calibrations/public/corpus/sglang.yaml \
+  --machine a100x8-nvlink --engine sglang --held-out -o "$out/check.yaml"
+```
+
+Each model has its own page. Leaving out a URL and leaving out a model therefore
+give the same three folds. The two GLM runs always stay together. GPUStack published
+two of the three pages. The last row tests a stricter split by publisher.
+
+| Held out | Train / test | Default error | Fitted error |
+| --- | ---: | ---: | ---: |
+| Llama | 3 / 6 | 46.0% | 34.5% |
+| GLM | 7 / 2 | 80.6% | 67.4% |
+| Qwen | 8 / 1 | 75.7% | 40.7% |
+| Model folds pooled | 9 tested | 47.1% | 40.7% |
+| Both GPUStack pages together | 6 / 3 | 75.7% | 68.8% |
+
+Errors are medians of absolute relative errors on TPOT. Combining the last split
+with its reverse gives 55.2% across nine points. The 32 external NIM measurements
+never enter a fit. Their median error rises from 11.0% with Llama alone to 39.8%
+with all nine points (40.5% uncalibrated). Architecture, load and serving setup
+change together. These results cannot isolate an effect of the model alone.
+
+```sh
+uv run --no-sync python - <<'PY'
+from dataclasses import replace
+from statistics import median
+from experiments.public_calibration import evaluate as ev
+from lamport import public
+
+machine = "a100x8-nvlink"
+sg = public.load_corpus(ev.CORPUS / "sglang.yaml")
+pts = [p for p in sg if p.machine == machine and p.metric == "tpot"]
+def publisher(p):
+    return "GPUStack" if p.id.startswith("gpustack-a100-") else "Cookbook"
+
+# Group by publisher only in the second in-memory copy.
+for by_publisher in (False, True):
+    rows = [replace(p, source=replace(p.source, url=publisher(p))) for p in pts] if by_publisher else pts
+    held = public.leave_one_source_out(ev.ROOT, machine, rows, ev.PARAMS, engine="sglang")
+    print("pooled", len(held), median(abs(h.error) for h in held))
+    def group(h):
+        return publisher(h.point) if by_publisher else h.point.model
+    for key in sorted({group(h) for h in held}):
+        test = [h for h in held if group(h) == key]
+        print(key, len(test), median(abs(h.error_uncalibrated) for h in test),
+              median(abs(h.error) for h in test))
+        for h in test:
+            print(h.point.id, h.point.value, h.uncalibrated, h.predicted)
+nim = public.load_corpus(ev.CORPUS / "nim.yaml")
+for data in ([p for p in sg if publisher(p) != "GPUStack"], sg):
+    report = ev.evaluate(machine, data, nim, engine="sglang", ship=False)
+    print(report["leave_one_model_out"], report["external"])
+PY
+```
+
+### From the sources to nine rows
+
+* [Qwen3-235B-A22B-Instruct-2507](https://github.com/gpustack/gpustack/blob/38cba5a24d8c946ec3ccc2ff5622add6d6821fa5/docs/performance-lab/qwen3-235b-a22b/a100.md#L38-L72)
+  runs SGLang 0.5.5.post1 on eight A100 SXM 80 GB GPUs.
+  The [TP8 run](https://github.com/gpustack/gpustack/blob/38cba5a24d8c946ec3ccc2ff5622add6d6821fa5/docs/performance-lab/qwen3-235b-a22b/a100.md#L115-L145)
+  reports 217,393 input and 196,763 generated tokens, giving rounded means of 217 and 197.
+* [GLM-4.5-Air](https://github.com/gpustack/gpustack/blob/38cba5a24d8c946ec3ccc2ff5622add6d6821fa5/docs/performance-lab/glm-4.5-air/a100.md#L38-L75)
+  runs SGLang 0.5.4.post2 on four A100 SXM 80 GB GPUs. Compare the
+  [default TP4 run](https://github.com/gpustack/gpustack/blob/38cba5a24d8c946ec3ccc2ff5622add6d6821fa5/docs/performance-lab/glm-4.5-air/a100.md#L115-L146) with
+  [TP4 plus EP4](https://github.com/gpustack/gpustack/blob/38cba5a24d8c946ec3ccc2ff5622add6d6821fa5/docs/performance-lab/glm-4.5-air/a100.md#L176-L206). Both have 214,465 input tokens,
+  with 199,873 and 199,904 generated (214 and 200 per request after rounding).
+  The [default EP size](https://github.com/sgl-project/sglang/blob/41c10e67fcae6ac50dfe283655bdf545d224cba9/python/sglang/srt/server_args.py#L382-L385) is one.
+  The machine file represents the local A100 link and memory rates. TP4 uses four
+  devices. Setting both the machine and NVLink group counts to four leaves all
+  six default predictions identical. The corpus omits the backend and graph tuning
+  sweeps because the predictor cannot distinguish those settings.
+* BF16 is inferred from the [Qwen](https://huggingface.co/Qwen/Qwen3-235B-A22B-Instruct-2507/blob/ac9c66cc9b46af7306746a9250f23d47083d689e/config.json#L33)
+  and [GLM](https://huggingface.co/zai-org/GLM-4.5-Air/blob/a24ceef6ce4f3536971efe9b778bdaa1bab18daa/config.json#L38)
+  checkpoints and SGLang defaults for [Qwen weights](https://github.com/sgl-project/sglang/blob/303cc957e62384044dfa8e52d7d8af8abe12f0ac/python/sglang/srt/configs/model_config.py#L834-L866),
+  [Qwen KV](https://github.com/sgl-project/sglang/blob/303cc957e62384044dfa8e52d7d8af8abe12f0ac/python/sglang/srt/model_executor/model_runner.py#L1520-L1532),
+  [GLM weights](https://github.com/sgl-project/sglang/blob/41c10e67fcae6ac50dfe283655bdf545d224cba9/python/sglang/srt/configs/model_config.py#L825-L858)
+  and [GLM KV](https://github.com/sgl-project/sglang/blob/41c10e67fcae6ac50dfe283655bdf545d224cba9/python/sglang/srt/model_executor/model_runner.py#L1487-L1499).
+  The date records the [hardware clarification](https://github.com/gpustack/gpustack/commit/1f37f1b8bd79c6b424a0cb55c7abd08a5c2132dc).
+* The vLLM benchmark client completed all 1,000 requests in each run. Peak
+  concurrency equals the prompt count, so `single_batch` disables replacement
+  arrivals. Peak outstanding requests include queueing. How many sequences
+  actually decoded at once is unknown. Only mean TPOT enters the decode fit.
+  Median TTFT at this load is outside the prefill fit. Throughput counts output tokens only.
+
 ## MI355X SGLang
 
 Reproduce the 8× MI355X decode fit without writing any other calibration.

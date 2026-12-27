@@ -1,0 +1,55 @@
+# Single-device measurements for resident weights, KV and scratch. See the replay and limits below.
+schema: machine-v1
+name: rtx5060-laptop-bf16
+description: "GeForce RTX 5060 Laptop GPU, one 8 GB GDDR7 device. Measured resident BF16 profile."
+cost_kind: layerwise
+device_count: 1
+device:
+  paths:
+    - id: local
+      read_bytes_per_s: 357620000000
+      source:
+        ref: >-
+          experiments/rtx5060_laptop_bf16/raw/run-*.json, read-512. Logical input bytes of a
+          512 MiB FP32 sum per CUDA-event second. Median of five process medians.
+        confidence: measured
+  tiers:
+    - name: vram
+      kind: gddr
+      path: local
+      capacity_bytes: 8518369280
+      kv_formats: [bf16]
+      uses: [weights, kv, scratch]
+      source:
+        ref: >-
+          experiments/rtx5060_laptop_bf16/raw/run-*.json, host.property_bytes and
+          host.cuda_total_bytes. Total CUDA-visible bytes before display and runtime use.
+        confidence: measured
+  compute:
+    peak_flops_per_s: {bf16: 32151800000000}
+    efficiency: {decode: 0.76354, prefill: 0.94316, attention: 0.76335}
+    source:
+      ref: >-
+        experiments/rtx5060_laptop_bf16/replay.py and raw/run-*.json. Median of each process's
+        fastest sustained dense BF16 square GEMM. Separate 128- and 1024-row projection sweeps
+        and useful causal GQA FLOPs per second divided by that rate.
+      confidence: measured
+topology:
+  - level: node
+    devices: 1
+    bytes_per_s: 0
+    hop_ns: 0
+    source:
+      ref: >-
+        experiments/rtx5060_laptop_bf16/raw/run-*.json, host.count. One visible CUDA device,
+        no inter-device traffic or hops in this allocation.
+      confidence: measured
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+source:
+  ref: >-
+    experiments/rtx5060_laptop_bf16/capture.py, protocol.py and raw/run-*.json.
+    Windows, driver 621.24, PyTorch 2.15.0+cu132, 2026-12-27. One laptop, unlocked clocks.
+    Resident BF16 only. No offload, host tier, peer link or serving-engine calibration.
+  confidence: measured

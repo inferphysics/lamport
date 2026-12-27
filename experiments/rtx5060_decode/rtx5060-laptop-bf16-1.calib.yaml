@@ -1,0 +1,21 @@
+schema: calib-v1
+machine: rtx5060-laptop-bf16-1
+data_sha256: 0244459d446beab37db797cbb4e38c4e7b58f6c3cb7feab2716e5de87e2adc12
+environment: >-
+  Windows x64, NVIDIA 621.24, PyTorch 2.15.0+cu132, Transformers 5.27.0, BF16,
+  CUDA graph
+tier_read_bytes_per_s: {}
+efficiency: {}
+overhead_layer_s: null
+c0_s:
+  value: 0.0039292693889560765
+  lo: -0.0012515171574904865
+  hi: 0.00911005593540264
+  "n": 9
+c1_s:
+  value: 0.00046784590191826635
+  lo: 0.00016806613208505077
+  hi: 0.000767625671751482
+  "n": 9
+alpha_s: {}
+beta_bytes_per_s: {}

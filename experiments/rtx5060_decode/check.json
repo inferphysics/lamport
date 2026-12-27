@@ -1,0 +1,34 @@
+{
+  "cuda": "13.2",
+  "gpu": "NVIDIA GeForce RTX 5060 Laptop GPU",
+  "machine": "rtx5060-laptop-bf16",
+  "measurements": [
+    {
+      "batch": 3,
+      "first_agree": 3,
+      "greedy_sha256": "e9ee8c23f97400c921fa77b63f72bfd5e70307f62938920e12c6c7f903b24d79",
+      "prompt": 77
+    },
+    {
+      "batch": 6,
+      "first_agree": 6,
+      "greedy_sha256": "d97cf3415701f76d1505a6f7b6c0c647825fc27f062ff997249a4f786f814c66",
+      "prompt": 193
+    }
+  ],
+  "model": "qwen3-0.6b-base",
+  "parameters": 596049920,
+  "process": 0,
+  "python": "3.13.14",
+  "revision": "da87bfb608c14b7cf20ba1ce41287e8de496c0cd",
+  "scripts": {
+    "capture.py": "c5c162835e681be1222ff3ea138f2be5525681c8efcf084b01b5af43bee1d6e3",
+    "plan.py": "d1fe04889e078c2a1d2deabb465f1c413059e9a5e4862a2fc1f03aba03c3c6be"
+  },
+  "seal": null,
+  "split": "check",
+  "started": "2026-12-27T05:35:22.809646+00:00",
+  "torch": "2.15.0+cu132",
+  "transformers": "5.27.0",
+  "weights": "cd2a512003e2f9f3cd3c32a9c3573f820bb28c940f73c57b1ddaa983d9223eba"
+}

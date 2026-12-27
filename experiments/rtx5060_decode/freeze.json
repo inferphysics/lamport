@@ -1,0 +1,15 @@
+{
+  "files": {
+    "capture.py": "c5c162835e681be1222ff3ea138f2be5525681c8efcf084b01b5af43bee1d6e3",
+    "check.json": "a83553c12c16faade3970819f956f7a7dc016cf8de8b2ea996fd022e1792e999",
+    "fit.json": "8cbaba724a6f408e927db55c0453b95d986a1ddcfd72d3a27ca555f06aa0489c",
+    "machine": "9614b82c0dc98130e534c48e98429e08022c759534b074d81bf0d72e1385d825",
+    "measurements.yaml": "7bfd234b90deadf89f8293ef295c7e84df4aae5530bb435352ceb3603ab0f483",
+    "model_config": "504a6b58c4271583724e66584b6b7698aea18450209df6b2f7582df0e89cee59",
+    "plan.py": "d1fe04889e078c2a1d2deabb465f1c413059e9a5e4862a2fc1f03aba03c3c6be",
+    "protocol.md": "2a1e3463e12f1c6a140364eb3fa52d7814071dd2dbd2921c4b39e99dcc579c9d",
+    "replay.py": "ba696b54c4d438d401bde35fd5953742abc0e386bc013c50ca13c72895848cab",
+    "rtx5060-laptop-bf16.calib.yaml": "5ff90004bc85ab5b6314761c8573b1914943ca567465b5aea1caa2172718b78e"
+  },
+  "utc": "2026-12-27T06:39:11.637625+00:00"
+}

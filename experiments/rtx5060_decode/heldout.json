@@ -1,0 +1,3813 @@
+{
+  "blocks": [
+    {
+      "cuda": "13.2",
+      "gpu": "NVIDIA GeForce RTX 5060 Laptop GPU",
+      "machine": "rtx5060-laptop-bf16",
+      "measurements": [
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2625.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 56.44,
+            "temperature.gpu": 66.06
+          },
+          "batch": 20,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2122.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 10.73,
+            "temperature.gpu": 54.78
+          },
+          "cuda_ms": 1757.556396484375,
+          "elapsed_ns": 1757676100,
+          "end": "2026-12-27T07:06:13.944432+00:00",
+          "free_bytes": 6156189696,
+          "greedy_sha256": "be827b7357708aaf0b421a49faf3de710f79a166c8917f3ff244442bdb76958f",
+          "input_sha256": "3adfb89b8c7a194b27034862e9ffcf400d380047dad6a9d1e149624df837a70f",
+          "kv_bytes": 2495610880,
+          "peak_bytes": 3923047424,
+          "prompt": 1024,
+          "seed": 50685496
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2452.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 50.05,
+            "temperature.gpu": 67.03
+          },
+          "batch": 10,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2595.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 43.85,
+            "temperature.gpu": 60.78
+          },
+          "cuda_ms": 1205.57177734375,
+          "elapsed_ns": 1205726800,
+          "end": "2026-12-27T07:06:18.762127+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "39bef77e87799ef923c88d1899188175057ebf0215391d47e695a9e45100c8a6",
+          "input_sha256": "18dcf822563e3d6674721e99a660fd366d22123ae08aee1a0585e2f3e45987b0",
+          "kv_bytes": 1247805440,
+          "peak_bytes": 2543606784,
+          "prompt": 1024,
+          "seed": 50644566
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2347.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 45.2,
+            "temperature.gpu": 67.53
+          },
+          "batch": 14,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2002.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 32.99,
+            "temperature.gpu": 61.97
+          },
+          "cuda_ms": 1092.7960205078125,
+          "elapsed_ns": 1092909300,
+          "end": "2026-12-27T07:06:22.951709+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "fa06f1256b2b72ec92c7f4375be0428fe3ffd395056d2c8a33c65a30377481f6",
+          "input_sha256": "c789d5ab0af1c0e8f64457516e61b71f661dda263ce4b489d8e63745cee20213",
+          "kv_bytes": 1130364928,
+          "peak_bytes": 2422160896,
+          "prompt": 640,
+          "seed": 50660554
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2520.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 57.16,
+            "temperature.gpu": 70.03
+          },
+          "batch": 20,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2497.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 12.17,
+            "temperature.gpu": 63.41
+          },
+          "cuda_ms": 1392.918212890625,
+          "elapsed_ns": 1393070000,
+          "end": "2026-12-27T07:06:27.813497+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "802bca93586154d904f360800c21e648ee7c07f0e39a4ed4aa56e2cc4e0614e7",
+          "input_sha256": "94a71c9ea1db02aa145baa3bb0475e7412526f1a9047f96ca279b32e40ddf510",
+          "kv_bytes": 1614807040,
+          "peak_bytes": 2979715072,
+          "prompt": 640,
+          "seed": 50685112
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2512.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 59.03,
+            "temperature.gpu": 71.56
+          },
+          "batch": 18,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2197.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 12.98,
+            "temperature.gpu": 66.75
+          },
+          "cuda_ms": 1436.926513671875,
+          "elapsed_ns": 1437039400,
+          "end": "2026-12-27T07:06:33.362971+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "afa28d5cf17dc3ad16231e498f9d51d168c7c56711b365190754f54796c1ca09",
+          "input_sha256": "94b07846d9960db9900e43b687820d295ad52c877046b292bc358117eef2163f",
+          "kv_bytes": 1981808640,
+          "peak_bytes": 3354919936,
+          "prompt": 896,
+          "seed": 50677182
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2737.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 52.05,
+            "temperature.gpu": 71.0
+          },
+          "batch": 10,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2272.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 11.52,
+            "temperature.gpu": 65.44
+          },
+          "cuda_ms": 1069.7030029296875,
+          "elapsed_ns": 1069807900,
+          "end": "2026-12-27T07:06:37.306939+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "b0e11f74db1ad910e436813e6b6fc9459ca78cc5fdad4b80cfe964eaef42146e",
+          "input_sha256": "1817272b30c3bc24bc7a177fe728625faaf15ea9dacf06b43e7fad3d0327efe1",
+          "kv_bytes": 1101004800,
+          "peak_bytes": 2399867904,
+          "prompt": 896,
+          "seed": 50644438
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2745.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 63.65,
+            "temperature.gpu": 73.53
+          },
+          "batch": 20,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1365.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 9.29,
+            "temperature.gpu": 65.28
+          },
+          "cuda_ms": 1506.05712890625,
+          "elapsed_ns": 1506173100,
+          "end": "2026-12-27T07:06:43.068903+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "d686af476f4defbfd0acab503b88e7be9fc3ab69bf105e923facd4c84c3acdf4",
+          "input_sha256": "51a24bada07a3f6c8f51fc527fac54732184530bc86896c0147accc9542ac86f",
+          "kv_bytes": 2202009600,
+          "peak_bytes": 3609477120,
+          "prompt": 896,
+          "seed": 50685368
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2430.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 49.38,
+            "temperature.gpu": 71.91
+          },
+          "batch": 22,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1087.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 10.69,
+            "temperature.gpu": 65.72
+          },
+          "cuda_ms": 1444.7677001953125,
+          "elapsed_ns": 1444898200,
+          "end": "2026-12-27T07:06:49.076841+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "651f001d89dd1a1183ea4678dd261837babe7901e37421db7ea3e322a315ef6b",
+          "input_sha256": "8ac044aa1418bbc013a4cd0a50f14540d412775f2021958f5f877b9d21aa42b7",
+          "kv_bytes": 1776287744,
+          "peak_bytes": 3122464256,
+          "prompt": 640,
+          "seed": 50693298
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2242.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 42.64,
+            "temperature.gpu": 70.97
+          },
+          "batch": 12,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2047.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 26.65,
+            "temperature.gpu": 67.16
+          },
+          "cuda_ms": 1004.265869140625,
+          "elapsed_ns": 1004399100,
+          "end": "2026-12-27T07:06:53.426491+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "2ffb0fcd51398493a079b8c529030306b1dc0992d593921716579ac0be6ab5d2",
+          "input_sha256": "81c45c4c995408ba6354cd3598ac0f0eac5219e3f585fda74ae0969482806e2c",
+          "kv_bytes": 968884224,
+          "peak_bytes": 2275598336,
+          "prompt": 640,
+          "seed": 50652368
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2745.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 61.66,
+            "temperature.gpu": 74.19
+          },
+          "batch": 14,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1927.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 13.37,
+            "temperature.gpu": 67.69
+          },
+          "cuda_ms": 1300.2509765625,
+          "elapsed_ns": 1300349400,
+          "end": "2026-12-27T07:06:58.547826+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "ff335ef93a5ff88c2f07d9d0d0751bfc242fd342b043f14d54b696fddf3b76bc",
+          "input_sha256": "1e519f8f551817821cc28500981343fa7fa51a979a42c36ddff0b5303edb673b",
+          "kv_bytes": 1541406720,
+          "peak_bytes": 2862178304,
+          "prompt": 896,
+          "seed": 50660810
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2752.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 65.15,
+            "temperature.gpu": 73.47
+          },
+          "batch": 12,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 735.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 10.43,
+            "temperature.gpu": 64.88
+          },
+          "cuda_ms": 1130.7025146484375,
+          "elapsed_ns": 1130809300,
+          "end": "2026-12-27T07:07:07.195575+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "8b61d9ceb31649d2a685db729d592d3cd88d4f039008c00c1c32dfde0b3c0ff3",
+          "input_sha256": "afbfda47a08a7d1f4978aa6c61a70b13fb1fde6be5969dcf1464f8d2a24d5aba",
+          "kv_bytes": 1497366528,
+          "peak_bytes": 2842944512,
+          "prompt": 1024,
+          "seed": 50652752
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2745.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 65.81,
+            "temperature.gpu": 74.0
+          },
+          "batch": 14,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 457.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 9.72,
+            "temperature.gpu": 67.31
+          },
+          "cuda_ms": 1231.1544189453125,
+          "elapsed_ns": 1231253800,
+          "end": "2026-12-27T07:07:12.018397+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "efb14372151105518c1eec07945525f90ac65e4687be8500361f1d2cf918f6a1",
+          "input_sha256": "be899288c11312608329ee2c2339acc61a22177f020cdbfe041fbc795a6346c4",
+          "kv_bytes": 1746927616,
+          "peak_bytes": 3098170368,
+          "prompt": 1024,
+          "seed": 50660938
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2490.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 58.17,
+            "temperature.gpu": 72.0
+          },
+          "batch": 22,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 585.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 9.32,
+            "temperature.gpu": 63.44
+          },
+          "cuda_ms": 1605.7862548828125,
+          "elapsed_ns": 1605900300,
+          "end": "2026-12-27T07:07:22.305108+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "a74f67e4be3e62b2a4b4bca8f32c29258a12f0f5ac14d56069a04bfc9f526d4c",
+          "input_sha256": "03ed301e21e5bb153ee7b941cdf7cc480cd2ed8668b6b1cc7af500152f959eeb",
+          "kv_bytes": 2422210560,
+          "peak_bytes": 3816193536,
+          "prompt": 896,
+          "seed": 50693554
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2677.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 64.93,
+            "temperature.gpu": 74.38
+          },
+          "batch": 18,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1260.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 10.48,
+            "temperature.gpu": 66.88
+          },
+          "cuda_ms": 1530.5411376953125,
+          "elapsed_ns": 1530646700,
+          "end": "2026-12-27T07:07:28.005057+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "473a31224df8e38e70a2850e8ded6070e6180485ab455748cf8dbf5aaf36d254",
+          "input_sha256": "72be06c82ba8cece42bc682726074f38306be8301c7c225fe734b59abcd27ec6",
+          "kv_bytes": 2246049792,
+          "peak_bytes": 3622350848,
+          "prompt": 1024,
+          "seed": 50677310
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2595.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 59.81,
+            "temperature.gpu": 73.25
+          },
+          "batch": 22,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 630.0,
+            "clocks.current.memory": 810.0,
+            "driver": "621.24",
+            "power.draw": 6.87,
+            "temperature.gpu": 64.0
+          },
+          "cuda_ms": 1823.862060546875,
+          "elapsed_ns": 1823986100,
+          "end": "2026-12-27T07:07:39.554948+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "f632eb48547f23ffafedce7f4c9b00a11703f7352334b2d3309f4f214c752db3",
+          "input_sha256": "b9bb32d8e1919eb985534d878e264ecffdc54e940f2fd3c03b323bc304ad15f7",
+          "kv_bytes": 2745171968,
+          "peak_bytes": 4175903232,
+          "prompt": 1024,
+          "seed": 50693682
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2722.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 62.8,
+            "temperature.gpu": 72.19
+          },
+          "batch": 12,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 795.0,
+            "clocks.current.memory": 810.0,
+            "driver": "621.24",
+            "power.draw": 10.44,
+            "temperature.gpu": 64.22
+          },
+          "cuda_ms": 1078.1209716796875,
+          "elapsed_ns": 1078227000,
+          "end": "2026-12-27T07:07:47.859722+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "b495c4d8c863d4c466ce4fdb2495c012b9a22a4d742364b9f728bc4b9eeb86ce",
+          "input_sha256": "9bce767073c4c88c43d72be87453186f308727870dda754b0b210e947ad6b2e9",
+          "kv_bytes": 1321205760,
+          "peak_bytes": 2653114368,
+          "prompt": 896,
+          "seed": 50652624
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2632.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 58.71,
+            "temperature.gpu": 73.19
+          },
+          "batch": 18,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1972.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 11.39,
+            "temperature.gpu": 67.5
+          },
+          "cuda_ms": 1225.563720703125,
+          "elapsed_ns": 1225683600,
+          "end": "2026-12-27T07:07:52.302058+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "2a85bda23d8b383341f30753c50a263be13c878396587c5dd2e8ffa886a006e3",
+          "input_sha256": "5f8e6bebbc2bfbbaf8707102a99627351dbb87923d35dc0f5284ceb858de8783",
+          "kv_bytes": 1453326336,
+          "peak_bytes": 2788600832,
+          "prompt": 640,
+          "seed": 50676926
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2730.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 51.53,
+            "temperature.gpu": 71.84
+          },
+          "batch": 10,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 967.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 12.2,
+            "temperature.gpu": 64.66
+          },
+          "cuda_ms": 853.4057006835938,
+          "elapsed_ns": 853625500,
+          "end": "2026-12-27T07:07:59.469301+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "ae6aa7ef89dfefa080baf0bf610f9e30e356ab9087d0355062002f53a8af8086",
+          "input_sha256": "712f02cb1c11725c371580c1540fcc59e92fdce66ca346047f2d372afeccc23a",
+          "kv_bytes": 807403520,
+          "peak_bytes": 2085378560,
+          "prompt": 640,
+          "seed": 50644182
+        }
+      ],
+      "model": "qwen3-0.6b-base",
+      "parameters": 596049920,
+      "process": 0,
+      "python": "3.13.14",
+      "revision": "da87bfb608c14b7cf20ba1ce41287e8de496c0cd",
+      "scripts": {
+        "capture.py": "c5c162835e681be1222ff3ea138f2be5525681c8efcf084b01b5af43bee1d6e3",
+        "plan.py": "d1fe04889e078c2a1d2deabb465f1c413059e9a5e4862a2fc1f03aba03c3c6be"
+      },
+      "seal": "a85ece3f2b41072b7aa353691ee783e2523595ff310c1416b5d40911627872b0",
+      "split": "heldout",
+      "started": "2026-12-27T07:06:01.797872+00:00",
+      "torch": "2.15.0+cu132",
+      "transformers": "5.27.0",
+      "weights": "cd2a512003e2f9f3cd3c32a9c3573f820bb28c940f73c57b1ddaa983d9223eba"
+    },
+    {
+      "cuda": "13.2",
+      "gpu": "NVIDIA GeForce RTX 5060 Laptop GPU",
+      "machine": "rtx5060-laptop-bf16",
+      "measurements": [
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2520.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 54.48,
+            "temperature.gpu": 68.84
+          },
+          "batch": 14,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1875.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 12.1,
+            "temperature.gpu": 60.62
+          },
+          "cuda_ms": 1383.8958740234375,
+          "elapsed_ns": 1384000000,
+          "end": "2026-12-27T07:08:34.298200+00:00",
+          "free_bytes": 6156189696,
+          "greedy_sha256": "8ce4fbf6268145f4bc18f9de52cda4b42a15fc416c297bd42e3da47b16f28f9b",
+          "input_sha256": "a9ea265ff4610fc8fa660bdc89f3a7ed0571fb921a0b6c0f92733885d97c05d7",
+          "kv_bytes": 1746927616,
+          "peak_bytes": 3098170368,
+          "prompt": 1024,
+          "seed": 51660941
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2587.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 58.4,
+            "temperature.gpu": 71.75
+          },
+          "batch": 22,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1680.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 18.38,
+            "temperature.gpu": 64.66
+          },
+          "cuda_ms": 1602.731689453125,
+          "elapsed_ns": 1602837900,
+          "end": "2026-12-27T07:08:40.508277+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "472027ac76f4831720e59750170ddd3f347aca4f67009982e874669c14ad8aa9",
+          "input_sha256": "56ffc061816af6f51ec5d798609cf2b3f6637e889e7da4eb2dfee452e084203a",
+          "kv_bytes": 2422210560,
+          "peak_bytes": 3816193536,
+          "prompt": 896,
+          "seed": 51693557
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2340.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 12.71,
+            "temperature.gpu": 70.31
+          },
+          "batch": 18,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1200.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 28.34,
+            "temperature.gpu": 65.75
+          },
+          "cuda_ms": 1132.596435546875,
+          "elapsed_ns": 1132704700,
+          "end": "2026-12-27T07:08:44.726324+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "e019bdfc6268c93991d1cd2b0c991a19fd5857a85378d7c5175b9ce79a233c9f",
+          "input_sha256": "b2fcb5252614758bdd4dca265495831676a6bbd89b78c3903b42686b9cceafca",
+          "kv_bytes": 1453326336,
+          "peak_bytes": 2788600832,
+          "prompt": 640,
+          "seed": 51676929
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2610.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 60.08,
+            "temperature.gpu": 74.09
+          },
+          "batch": 20,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1882.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 12.38,
+            "temperature.gpu": 66.75
+          },
+          "cuda_ms": 1680.5831298828125,
+          "elapsed_ns": 1680693200,
+          "end": "2026-12-27T07:08:51.326258+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "4a0a149a2d8ff8dc0aaeaadc050387a27055f7be4433ecc8edece3673b7373e9",
+          "input_sha256": "03970d587f24337959e40cea2efaeac0306a383daa92866527dea20263329658",
+          "kv_bytes": 2495610880,
+          "peak_bytes": 3923047424,
+          "prompt": 1024,
+          "seed": 51685499
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2310.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 51.6,
+            "temperature.gpu": 70.75
+          },
+          "batch": 14,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 817.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 9.54,
+            "temperature.gpu": 65.16
+          },
+          "cuda_ms": 1092.532958984375,
+          "elapsed_ns": 1092672100,
+          "end": "2026-12-27T07:08:59.378746+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "1cfd663932090c814479c3c4795b8017d4b360e8046ad9daf569e740072e3509",
+          "input_sha256": "51a8374529cf6cc624bc77ea4fb6e947ddb5c638288445e7e500eafa63bbbb80",
+          "kv_bytes": 1130364928,
+          "peak_bytes": 2422160896,
+          "prompt": 640,
+          "seed": 51660557
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2302.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 49.94,
+            "temperature.gpu": 73.41
+          },
+          "batch": 18,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 412.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 9.68,
+            "temperature.gpu": 66.56
+          },
+          "cuda_ms": 1617.825927734375,
+          "elapsed_ns": 1617940200,
+          "end": "2026-12-27T07:09:05.841639+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "73ecf53c30517a11771f21815a14e8061a0b99c0d5939c7d0d298343eaea5dec",
+          "input_sha256": "187b2139fcf7dc13f14e63cb9b86eedcefa7595b322f7fe91068b3d5019f006d",
+          "kv_bytes": 2246049792,
+          "peak_bytes": 3622350848,
+          "prompt": 1024,
+          "seed": 51677313
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2542.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 48.71,
+            "temperature.gpu": 73.97
+          },
+          "batch": 12,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 682.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 13.18,
+            "temperature.gpu": 67.69
+          },
+          "cuda_ms": 1208.980712890625,
+          "elapsed_ns": 1209081600,
+          "end": "2026-12-27T07:09:10.793665+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "6e6fb67e97bedf163f163bf20a4fdf7039ab56370552ec3e6cd379bd7dcbac74",
+          "input_sha256": "ad046bd023d6d2df949af46f757f291fc6b0ca49fc797fe62e0f8140b35f3eb4",
+          "kv_bytes": 1497366528,
+          "peak_bytes": 2842944512,
+          "prompt": 1024,
+          "seed": 51652755
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2407.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 50.07,
+            "temperature.gpu": 72.5
+          },
+          "batch": 10,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 772.0,
+            "clocks.current.memory": 810.0,
+            "driver": "621.24",
+            "power.draw": 9.45,
+            "temperature.gpu": 66.12
+          },
+          "cuda_ms": 1065.8958740234375,
+          "elapsed_ns": 1066031300,
+          "end": "2026-12-27T07:09:19.273810+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "a78cf93c55639819c81293819c6339dec185d21d7585bace82d19efce64073cf",
+          "input_sha256": "ed945cf70a7c9107c814d734ed73e4f73bfd2901d7b39cef3cb7f41462842b94",
+          "kv_bytes": 1101004800,
+          "peak_bytes": 2399867904,
+          "prompt": 896,
+          "seed": 51644441
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2422.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 55.82,
+            "temperature.gpu": 72.44
+          },
+          "batch": 14,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 262.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 7.32,
+            "temperature.gpu": 64.69
+          },
+          "cuda_ms": 1244.90966796875,
+          "elapsed_ns": 1245019700,
+          "end": "2026-12-27T07:09:27.901065+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "df56026c98489da62b9914e86c1570e3833072ae43c8322b4149ffb927e3c682",
+          "input_sha256": "1ec68f4770aef741ac02d79d4c3102915c127dc3edff03a99157debdbc2800a9",
+          "kv_bytes": 1541406720,
+          "peak_bytes": 2862178304,
+          "prompt": 896,
+          "seed": 51660813
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2572.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 54.95,
+            "temperature.gpu": 71.94
+          },
+          "batch": 10,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 480.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 8.28,
+            "temperature.gpu": 64.25
+          },
+          "cuda_ms": 1115.55078125,
+          "elapsed_ns": 1115648200,
+          "end": "2026-12-27T07:09:36.357308+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "82864fe8891998697ec78ceb1fb887749c48d8f9e59716d23521532803ee7e10",
+          "input_sha256": "d24f6439ce118b6f24be5e652def0fc7f4db31f91a82dc93b73b3b22e605db29",
+          "kv_bytes": 1247805440,
+          "peak_bytes": 2543606784,
+          "prompt": 1024,
+          "seed": 51644569
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2722.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 59.48,
+            "temperature.gpu": 73.22
+          },
+          "batch": 10,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1867.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 9.93,
+            "temperature.gpu": 67.84
+          },
+          "cuda_ms": 931.6361083984375,
+          "elapsed_ns": 931728700,
+          "end": "2026-12-27T07:09:39.578959+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "dc47dfc10e69ac2496475fabff58bff22cb047286e939de038ef2d45fb5d52f8",
+          "input_sha256": "2992440e3678ff548518148158592d408e6276227bda6586775cbae4e52a4633",
+          "kv_bytes": 807403520,
+          "peak_bytes": 2085378560,
+          "prompt": 640,
+          "seed": 51644185
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2430.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 57.1,
+            "temperature.gpu": 74.62
+          },
+          "batch": 22,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1642.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 46.77,
+            "temperature.gpu": 67.75
+          },
+          "cuda_ms": 1749.624755859375,
+          "elapsed_ns": 1749752300,
+          "end": "2026-12-27T07:09:46.403486+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "9dc1fb6b81ae69cf6b8ca8f58d9cffbd2d94a4aab83d982fe686177e88a12a06",
+          "input_sha256": "038acdefa4c85caedb57eda3c12650b8a340e356e86fb5234be815b0a7a570f7",
+          "kv_bytes": 2745171968,
+          "peak_bytes": 4175903232,
+          "prompt": 1024,
+          "seed": 51693685
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2512.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 58.0,
+            "temperature.gpu": 73.88
+          },
+          "batch": 20,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 607.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 9.37,
+            "temperature.gpu": 65.44
+          },
+          "cuda_ms": 1567.4765625,
+          "elapsed_ns": 1567611100,
+          "end": "2026-12-27T07:09:56.398001+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "2568ee7e6bca1e4fb659309d1bf209b7fcca078fd94a04ae474783c809ca07a1",
+          "input_sha256": "35ab019227064b0b56df0cf92f46d74f32e656ad1d72ca65444ad2016836cf0b",
+          "kv_bytes": 2202009600,
+          "peak_bytes": 3609477120,
+          "prompt": 896,
+          "seed": 51685371
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2520.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 61.45,
+            "temperature.gpu": 73.09
+          },
+          "batch": 22,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 757.0,
+            "clocks.current.memory": 810.0,
+            "driver": "621.24",
+            "power.draw": 9.5,
+            "temperature.gpu": 64.19
+          },
+          "cuda_ms": 1344.1881103515625,
+          "elapsed_ns": 1344296900,
+          "end": "2026-12-27T07:10:05.409706+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "11b8fd011b97a49fc99df1c974b045852e07ea68d5a990816b0bed0dd79fa0fb",
+          "input_sha256": "4c284d56729913099f548df52d141d41a448edfb44606652513f74be0e3ce799",
+          "kv_bytes": 1776287744,
+          "peak_bytes": 3122464256,
+          "prompt": 640,
+          "seed": 51693301
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2505.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 50.32,
+            "temperature.gpu": 72.53
+          },
+          "batch": 18,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 555.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 10.48,
+            "temperature.gpu": 66.84
+          },
+          "cuda_ms": 1498.463623046875,
+          "elapsed_ns": 1498564900,
+          "end": "2026-12-27T07:10:11.157983+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "f09bfff082dc33deba8a43701faa577c222302150256fa33f243233faa40cefe",
+          "input_sha256": "b518e6b442a5c75db44464d30380921ae863bde3e257967dada61270c7f5f52a",
+          "kv_bytes": 1981808640,
+          "peak_bytes": 3354919936,
+          "prompt": 896,
+          "seed": 51677185
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2460.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 48.66,
+            "temperature.gpu": 72.06
+          },
+          "batch": 12,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 532.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 9.12,
+            "temperature.gpu": 65.56
+          },
+          "cuda_ms": 1074.281982421875,
+          "elapsed_ns": 1074373300,
+          "end": "2026-12-27T07:10:19.414937+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "38092f2fccbc5c3f9c64997e1d750819b79d1b94dfcebe1a0d3fd0e3424a5d44",
+          "input_sha256": "ef658d593c3f36c98354621f55c6163ea9a7143f9f9aba3419d6edaffe326719",
+          "kv_bytes": 1321205760,
+          "peak_bytes": 2653114368,
+          "prompt": 896,
+          "seed": 51652627
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2602.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 50.83,
+            "temperature.gpu": 71.0
+          },
+          "batch": 12,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 217.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 6.93,
+            "temperature.gpu": 64.09
+          },
+          "cuda_ms": 919.6348876953125,
+          "elapsed_ns": 919797600,
+          "end": "2026-12-27T07:10:26.794357+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "72c5ef3fb8bb45d2cae41e2295ea0f7c49789cbf04e5582ffc3ae4650c02af78",
+          "input_sha256": "0e98c211f39980e44232222086d1c660bb2d3e267bd9cccb6fb3b066795d7666",
+          "kv_bytes": 968884224,
+          "peak_bytes": 2275598336,
+          "prompt": 640,
+          "seed": 51652371
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2460.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 53.42,
+            "temperature.gpu": 73.53
+          },
+          "batch": 20,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 810.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 41.42,
+            "temperature.gpu": 66.19
+          },
+          "cuda_ms": 1280.6053466796875,
+          "elapsed_ns": 1280758000,
+          "end": "2026-12-27T07:10:31.517627+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "04af50ff485963a42d2fcda8d8c02405c387b9d38b89aac914554b34a3c21b79",
+          "input_sha256": "79d16edea91b153a57b2a77865539ae19a557125a497c34f8da79644b46d0640",
+          "kv_bytes": 1614807040,
+          "peak_bytes": 2979715072,
+          "prompt": 640,
+          "seed": 51685115
+        }
+      ],
+      "model": "qwen3-0.6b-base",
+      "parameters": 596049920,
+      "process": 1,
+      "python": "3.13.14",
+      "revision": "da87bfb608c14b7cf20ba1ce41287e8de496c0cd",
+      "scripts": {
+        "capture.py": "c5c162835e681be1222ff3ea138f2be5525681c8efcf084b01b5af43bee1d6e3",
+        "plan.py": "d1fe04889e078c2a1d2deabb465f1c413059e9a5e4862a2fc1f03aba03c3c6be"
+      },
+      "seal": "a85ece3f2b41072b7aa353691ee783e2523595ff310c1416b5d40911627872b0",
+      "split": "heldout",
+      "started": "2026-12-27T07:08:24.702784+00:00",
+      "torch": "2.15.0+cu132",
+      "transformers": "5.27.0",
+      "weights": "cd2a512003e2f9f3cd3c32a9c3573f820bb28c940f73c57b1ddaa983d9223eba"
+    },
+    {
+      "cuda": "13.2",
+      "gpu": "NVIDIA GeForce RTX 5060 Laptop GPU",
+      "machine": "rtx5060-laptop-bf16",
+      "measurements": [
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2535.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 58.02,
+            "temperature.gpu": 68.66
+          },
+          "batch": 14,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2025.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 14.12,
+            "temperature.gpu": 60.78
+          },
+          "cuda_ms": 1217.09814453125,
+          "elapsed_ns": 1217203700,
+          "end": "2026-12-27T07:11:05.239709+00:00",
+          "free_bytes": 6156189696,
+          "greedy_sha256": "f93cceaab0b60e8ccae27b9abca773c8b5c8bf26ae4b32a05b4907526642cd6e",
+          "input_sha256": "229731706c9b06720693e71fcc763ebe21b24f6afffdf4c891d02ddd5b58a4ff",
+          "kv_bytes": 1746927616,
+          "peak_bytes": 3098170368,
+          "prompt": 1024,
+          "seed": 52660944
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2700.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 44.34,
+            "temperature.gpu": 69.69
+          },
+          "batch": 12,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2535.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 57.4,
+            "temperature.gpu": 66.41
+          },
+          "cuda_ms": 923.9141235351562,
+          "elapsed_ns": 926887300,
+          "end": "2026-12-27T07:11:08.575253+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "227f944b9dc683e8939dd992a72157d173e6d12c197c24e4a57346e268046045",
+          "input_sha256": "22e5144e14104a9fa0eb63a8c172415f00d1cf9e40e5e151e82b2789fbeb932e",
+          "kv_bytes": 968884224,
+          "peak_bytes": 2275598336,
+          "prompt": 640,
+          "seed": 52652374
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2302.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 50.06,
+            "temperature.gpu": 70.69
+          },
+          "batch": 12,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1500.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 9.02,
+            "temperature.gpu": 64.91
+          },
+          "cuda_ms": 1147.3741455078125,
+          "elapsed_ns": 1147529500,
+          "end": "2026-12-27T07:11:13.205092+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "1f13469096e2003a699e72ec3484bac681f7578d6bd3133a2d5fc4b82aafeba4",
+          "input_sha256": "e39910a4aed827767a535a4719f72dc5b0aba3d7665bbdb6f8bebd663c390583",
+          "kv_bytes": 1497366528,
+          "peak_bytes": 2842944512,
+          "prompt": 1024,
+          "seed": 52652758
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2527.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 54.64,
+            "temperature.gpu": 71.59
+          },
+          "batch": 18,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 607.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 8.22,
+            "temperature.gpu": 62.72
+          },
+          "cuda_ms": 1499.787109375,
+          "elapsed_ns": 1499897900,
+          "end": "2026-12-27T07:11:23.298077+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "b8f4a73a6c77091b5bba00f6ebb389e319092fa8d9a2ed2f0fcf505f60c211d7",
+          "input_sha256": "30379665deda38994bf21c130e759ceb96618d5fd3c5500fcf096e27a1778b6e",
+          "kv_bytes": 2246049792,
+          "peak_bytes": 3622350848,
+          "prompt": 1024,
+          "seed": 52677316
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2617.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 64.63,
+            "temperature.gpu": 73.97
+          },
+          "batch": 22,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1117.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 31.25,
+            "temperature.gpu": 65.62
+          },
+          "cuda_ms": 1520.412841796875,
+          "elapsed_ns": 1520904500,
+          "end": "2026-12-27T07:11:29.234179+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "8dffde4a5577b9bc78158f14f1d30490ad1512d4a0fbaed720d2332c83748a75",
+          "input_sha256": "647327882e830edf47bd8960d90915c50d795cfef408787971efa69a2551ffaa",
+          "kv_bytes": 2422210560,
+          "peak_bytes": 3816193536,
+          "prompt": 896,
+          "seed": 52693560
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2422.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 51.13,
+            "temperature.gpu": 72.09
+          },
+          "batch": 22,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 750.0,
+            "clocks.current.memory": 810.0,
+            "driver": "621.24",
+            "power.draw": 11.73,
+            "temperature.gpu": 64.56
+          },
+          "cuda_ms": 1676.52392578125,
+          "elapsed_ns": 1676639800,
+          "end": "2026-12-27T07:11:40.039088+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "e3d6c9fd1206f8e5a6f2343084fd5a175107673b7c2c1f1cf7307d27d530ec71",
+          "input_sha256": "7eae3cb2c052bad230a96e602623e2d4e4b54befc3f9815e41796b2fa7e1cb79",
+          "kv_bytes": 2745171968,
+          "peak_bytes": 4175903232,
+          "prompt": 1024,
+          "seed": 52693688
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2400.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 53.65,
+            "temperature.gpu": 72.56
+          },
+          "batch": 18,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2025.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 11.01,
+            "temperature.gpu": 67.0
+          },
+          "cuda_ms": 1178.9483642578125,
+          "elapsed_ns": 1179058300,
+          "end": "2026-12-27T07:11:44.333907+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "82bad6a5bbdd08ab73f67f86bdb673f74b5f1d4b73cceb70e0cb9cf68d22ecbb",
+          "input_sha256": "abf06d38d13cbe9c1647f8180d6efaca3d8975a580d34e0eea96fde326bde08c",
+          "kv_bytes": 1453326336,
+          "peak_bytes": 2788600832,
+          "prompt": 640,
+          "seed": 52676932
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2512.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 51.74,
+            "temperature.gpu": 73.59
+          },
+          "batch": 10,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1530.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 9.49,
+            "temperature.gpu": 67.97
+          },
+          "cuda_ms": 1149.860595703125,
+          "elapsed_ns": 1149959700,
+          "end": "2026-12-27T07:11:48.810669+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "55a879ba4aff67ba16e203395cb448b1425c34cb3968aac1100d83b8d6667e85",
+          "input_sha256": "e48aabbfd160197049facd7ac8161aad88b1e545138ebfc8f3781d6abbfcf3c8",
+          "kv_bytes": 1247805440,
+          "peak_bytes": 2543606784,
+          "prompt": 1024,
+          "seed": 52644572
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2715.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 53.71,
+            "temperature.gpu": 73.16
+          },
+          "batch": 20,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 412.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 8.62,
+            "temperature.gpu": 64.97
+          },
+          "cuda_ms": 1591.328125,
+          "elapsed_ns": 1591440500,
+          "end": "2026-12-27T07:11:58.482690+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "6139143d5c27fcc48900f062e6f7de26af85d3eef4cd2e9969491b528e841b95",
+          "input_sha256": "7c6cbd0a2048271de9187a70e8c98887ed21cc3de0eec710689a9dcc5aec9ce9",
+          "kv_bytes": 2202009600,
+          "peak_bytes": 3609477120,
+          "prompt": 896,
+          "seed": 52685374
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2707.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 67.14,
+            "temperature.gpu": 73.12
+          },
+          "batch": 14,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1732.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 9.82,
+            "temperature.gpu": 64.34
+          },
+          "cuda_ms": 935.3549194335938,
+          "elapsed_ns": 935462600,
+          "end": "2026-12-27T07:12:05.969913+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "8c7acda560b5c5abaabdf8ee3b44ca7f009215a41032c1918a536a6da6d95cbf",
+          "input_sha256": "8c28d84080a254eba29601a1e8aa053ea120c884cdaab13acdafec2a82262c1a",
+          "kv_bytes": 1130364928,
+          "peak_bytes": 2422160896,
+          "prompt": 640,
+          "seed": 52660560
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2625.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 60.73,
+            "temperature.gpu": 73.0
+          },
+          "batch": 18,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 292.0,
+            "clocks.current.memory": 810.0,
+            "driver": "621.24",
+            "power.draw": 6.72,
+            "temperature.gpu": 62.59
+          },
+          "cuda_ms": 1357.7109375,
+          "elapsed_ns": 1357811900,
+          "end": "2026-12-27T07:12:15.203980+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "695e0a139cd584d1412793175274ef071c3ce8ae33daba412b7413e23482ba22",
+          "input_sha256": "24b21696e0fcde865de1b06a657b77a66998dee48d62513e57b2b4b3338c329e",
+          "kv_bytes": 1981808640,
+          "peak_bytes": 3354919936,
+          "prompt": 896,
+          "seed": 52677188
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2610.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 63.48,
+            "temperature.gpu": 73.62
+          },
+          "batch": 22,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2610.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 9.58,
+            "temperature.gpu": 66.41
+          },
+          "cuda_ms": 1321.0048828125,
+          "elapsed_ns": 1321119300,
+          "end": "2026-12-27T07:12:19.940985+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "67b3dd42db17952bb63e0b46bb4222e8cdf319a44097aae0e9bf5437dd10cf28",
+          "input_sha256": "21217ec66863bbd546522e0bc2be82c8d6ab134ba875204e495f335d5a686f5e",
+          "kv_bytes": 1776287744,
+          "peak_bytes": 3122464256,
+          "prompt": 640,
+          "seed": 52693304
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2625.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 61.49,
+            "temperature.gpu": 73.12
+          },
+          "batch": 20,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 382.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 8.52,
+            "temperature.gpu": 63.69
+          },
+          "cuda_ms": 1308.3131103515625,
+          "elapsed_ns": 1308431700,
+          "end": "2026-12-27T07:12:28.733858+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "f51626c14b1b44609256c1f82bf53b3c8cdaaa23a9a2818326fc3bf2a088775e",
+          "input_sha256": "1265a840e20dcf444e8d93a4dd2885e5d51112f4396f5e8264cfb62fee7c09a5",
+          "kv_bytes": 1614807040,
+          "peak_bytes": 2979715072,
+          "prompt": 640,
+          "seed": 52685118
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2707.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 59.22,
+            "temperature.gpu": 73.09
+          },
+          "batch": 10,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2700.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 22.69,
+            "temperature.gpu": 67.44
+          },
+          "cuda_ms": 919.7213745117188,
+          "elapsed_ns": 919817300,
+          "end": "2026-12-27T07:12:32.241230+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "a8905b85f0936b92f4f876ea4fe5a9c14d111f68c5b9d584305985e48a0bca16",
+          "input_sha256": "c42df3da26064c284336453a94c33e9a8341db7b82d711480319041d4523dce0",
+          "kv_bytes": 807403520,
+          "peak_bytes": 2085378560,
+          "prompt": 640,
+          "seed": 52644188
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2610.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 53.19,
+            "temperature.gpu": 71.59
+          },
+          "batch": 12,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 607.0,
+            "clocks.current.memory": 810.0,
+            "driver": "621.24",
+            "power.draw": 10.34,
+            "temperature.gpu": 64.97
+          },
+          "cuda_ms": 1131.481201171875,
+          "elapsed_ns": 1131583200,
+          "end": "2026-12-27T07:12:40.876022+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "ad6d90afc5f49b209c5bd62164b944624eb6c005ccb0183af046c9cf16cbdecb",
+          "input_sha256": "3e3feb3676682c78b9e7811f0fe3a7234f24e5c847469fe2a220a5d105d6f3ee",
+          "kv_bytes": 1321205760,
+          "peak_bytes": 2653114368,
+          "prompt": 896,
+          "seed": 52652630
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2685.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 52.08,
+            "temperature.gpu": 72.38
+          },
+          "batch": 14,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1995.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 11.27,
+            "temperature.gpu": 66.72
+          },
+          "cuda_ms": 1238.084716796875,
+          "elapsed_ns": 1238192000,
+          "end": "2026-12-27T07:12:45.518087+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "ae9996081689f8a489b4551a1e9babec3b609c2d2a714b4c6091da6413853a9c",
+          "input_sha256": "71bcacf44c173dd22bc4a3628fc0bc36ff7fa15345e982cf1b437793f28efcc0",
+          "kv_bytes": 1541406720,
+          "peak_bytes": 2862178304,
+          "prompt": 896,
+          "seed": 52660816
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2730.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 59.44,
+            "temperature.gpu": 72.47
+          },
+          "batch": 10,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 615.0,
+            "clocks.current.memory": 810.0,
+            "driver": "621.24",
+            "power.draw": 12.08,
+            "temperature.gpu": 65.0
+          },
+          "cuda_ms": 1032.407958984375,
+          "elapsed_ns": 1032502100,
+          "end": "2026-12-27T07:12:53.495210+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "42e6fa7a6556a1a42dfd1316353d349aba69972910769473ba73de7ef9a99904",
+          "input_sha256": "30e556927d6d6e58a5d03a88dd2240e94f889fdcdfcf3b322ed54c709bf23a26",
+          "kv_bytes": 1101004800,
+          "peak_bytes": 2399867904,
+          "prompt": 896,
+          "seed": 52644444
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2572.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 59.83,
+            "temperature.gpu": 74.5
+          },
+          "batch": 20,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2745.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 15.44,
+            "temperature.gpu": 67.16
+          },
+          "cuda_ms": 1622.4405517578125,
+          "elapsed_ns": 1622552800,
+          "end": "2026-12-27T07:12:59.812334+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "1bd9df726c3be45ed3aa7d5c12697e889714ed4a0d9ee1f20725e5bdad7d1967",
+          "input_sha256": "d01fb62c33acaba68b83703925944b65d060bf673b02460875a141a600b12a76",
+          "kv_bytes": 2495610880,
+          "peak_bytes": 3923047424,
+          "prompt": 1024,
+          "seed": 52685502
+        }
+      ],
+      "model": "qwen3-0.6b-base",
+      "parameters": 596049920,
+      "process": 2,
+      "python": "3.13.14",
+      "revision": "da87bfb608c14b7cf20ba1ce41287e8de496c0cd",
+      "scripts": {
+        "capture.py": "c5c162835e681be1222ff3ea138f2be5525681c8efcf084b01b5af43bee1d6e3",
+        "plan.py": "d1fe04889e078c2a1d2deabb465f1c413059e9a5e4862a2fc1f03aba03c3c6be"
+      },
+      "seal": "a85ece3f2b41072b7aa353691ee783e2523595ff310c1416b5d40911627872b0",
+      "split": "heldout",
+      "started": "2026-12-27T07:10:56.049546+00:00",
+      "torch": "2.15.0+cu132",
+      "transformers": "5.27.0",
+      "weights": "cd2a512003e2f9f3cd3c32a9c3573f820bb28c940f73c57b1ddaa983d9223eba"
+    },
+    {
+      "cuda": "13.2",
+      "gpu": "NVIDIA GeForce RTX 5060 Laptop GPU",
+      "machine": "rtx5060-laptop-bf16",
+      "measurements": [
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2715.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 64.28,
+            "temperature.gpu": 64.78
+          },
+          "batch": 10,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1717.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 11.81,
+            "temperature.gpu": 56.47
+          },
+          "cuda_ms": 816.7461547851562,
+          "elapsed_ns": 816845300,
+          "end": "2026-12-27T07:13:27.079530+00:00",
+          "free_bytes": 6156189696,
+          "greedy_sha256": "0ab557824cfc8afd33aff857875d77f0e6bb9477ee6b7a67175cc4f5c29e3383",
+          "input_sha256": "d20a51a8e262308e7ebb4d25cf1f51a4bb6f3e2064732fb42f98a85ec57ab2dd",
+          "kv_bytes": 807403520,
+          "peak_bytes": 2085378560,
+          "prompt": 640,
+          "seed": 53644191
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2610.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 57.88,
+            "temperature.gpu": 67.31
+          },
+          "batch": 12,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2272.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 12.87,
+            "temperature.gpu": 60.47
+          },
+          "cuda_ms": 1108.44384765625,
+          "elapsed_ns": 1108543100,
+          "end": "2026-12-27T07:13:31.494793+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "2ffbdc0a344ff97e6485c5c3b270bb232fb59eeb78761925670b066d2d11c45e",
+          "input_sha256": "fe33310c559decfb95c2997e33fc95a178b860f0d95fff93fb8f4d282b23edf0",
+          "kv_bytes": 1497366528,
+          "peak_bytes": 2842944512,
+          "prompt": 1024,
+          "seed": 53652761
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2745.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 63.66,
+            "temperature.gpu": 69.06
+          },
+          "batch": 12,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 810.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 13.9,
+            "temperature.gpu": 61.84
+          },
+          "cuda_ms": 911.29931640625,
+          "elapsed_ns": 911399100,
+          "end": "2026-12-27T07:13:34.684382+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "6e26f3a4f7cfadadd08494931c74191603033c7ed4f026e0a8500cb401d1f682",
+          "input_sha256": "47df34fcff57571686042976d82f4a138a85e7a821c410eef7828668a5336aa5",
+          "kv_bytes": 968884224,
+          "peak_bytes": 2275598336,
+          "prompt": 640,
+          "seed": 53652377
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2685.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 68.54,
+            "temperature.gpu": 71.28
+          },
+          "batch": 18,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 322.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 7.99,
+            "temperature.gpu": 62.16
+          },
+          "cuda_ms": 1061.47509765625,
+          "elapsed_ns": 1061570300,
+          "end": "2026-12-27T07:13:38.553394+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "99efc983817d5f8f911531500e1fdc00e15f541ed95292e9c93644ca86250efd",
+          "input_sha256": "2d3da8fc2617d6de9c799bd53cb9977fb1900aeb522a8c5ab38de82e116f443e",
+          "kv_bytes": 1453326336,
+          "peak_bytes": 2788600832,
+          "prompt": 640,
+          "seed": 53676935
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2745.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 64.91,
+            "temperature.gpu": 72.41
+          },
+          "batch": 20,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1357.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 58.48,
+            "temperature.gpu": 65.03
+          },
+          "cuda_ms": 1671.9466552734375,
+          "elapsed_ns": 1672166700,
+          "end": "2026-12-27T07:13:44.788375+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "1857a1e3abb6fecd911dbacdd535afc9f59de5928d0a8d5823d21596a8bbbf7a",
+          "input_sha256": "74caac7635d80e49a043354d4efd3982d5be970a51359894474ccd61f00936af",
+          "kv_bytes": 2495610880,
+          "peak_bytes": 3923047424,
+          "prompt": 1024,
+          "seed": 53685505
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2745.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 66.11,
+            "temperature.gpu": 73.19
+          },
+          "batch": 14,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1200.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 12.69,
+            "temperature.gpu": 65.81
+          },
+          "cuda_ms": 1228.562744140625,
+          "elapsed_ns": 1228673400,
+          "end": "2026-12-27T07:13:49.643089+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "516bd30d830a91ef1927ceedd1268a913c47be85760eef4a76e23f7e78f4c329",
+          "input_sha256": "8feee8b14ba212f167acd61ce35297c43f9427cd1b50c97f73449e64a9dfd28c",
+          "kv_bytes": 1746927616,
+          "peak_bytes": 3098170368,
+          "prompt": 1024,
+          "seed": 53660947
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2692.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 61.99,
+            "temperature.gpu": 72.19
+          },
+          "batch": 22,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1762.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 12.6,
+            "temperature.gpu": 63.34
+          },
+          "cuda_ms": 1289.2783203125,
+          "elapsed_ns": 1289380900,
+          "end": "2026-12-27T07:13:58.244771+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "4dda86f15044a1beb3465105b70e7bdb55e6c6c8ce97cbe6e5ab9db363bc3946",
+          "input_sha256": "c369ef38bba27e7ad5849756c8a3eca0d18853b0e33fb4852853b5b1fe8980f2",
+          "kv_bytes": 1776287744,
+          "peak_bytes": 3122464256,
+          "prompt": 640,
+          "seed": 53693307
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2655.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 59.97,
+            "temperature.gpu": 73.12
+          },
+          "batch": 20,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 765.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 8.99,
+            "temperature.gpu": 65.81
+          },
+          "cuda_ms": 1306.62646484375,
+          "elapsed_ns": 1306725700,
+          "end": "2026-12-27T07:14:02.606250+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "9006d43c05b8943f4ee3bfbb2ee4c7a43d0713a143907b2ae4f9a035b11d47c1",
+          "input_sha256": "3ad42217c20d765cebde2a459dd8e75b6e95cfc412d9a90b918a56cd8b3b0e59",
+          "kv_bytes": 1614807040,
+          "peak_bytes": 2979715072,
+          "prompt": 640,
+          "seed": 53685121
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2655.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 64.53,
+            "temperature.gpu": 73.75
+          },
+          "batch": 18,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 360.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 7.58,
+            "temperature.gpu": 63.81
+          },
+          "cuda_ms": 1484.6568603515625,
+          "elapsed_ns": 1484757000,
+          "end": "2026-12-27T07:14:12.379614+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "0806981314a85e29fdbd371d3dc9cb64d7f3854ad3c5e97867baf72c9bc32b05",
+          "input_sha256": "cd87a5dbc4238fde155e909c65502418f6923a666ebcfb08ca8a6fe4215c068d",
+          "kv_bytes": 2246049792,
+          "peak_bytes": 3622350848,
+          "prompt": 1024,
+          "seed": 53677319
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2715.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 63.13,
+            "temperature.gpu": 72.62
+          },
+          "batch": 18,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 885.0,
+            "clocks.current.memory": 810.0,
+            "driver": "621.24",
+            "power.draw": 10.56,
+            "temperature.gpu": 63.19
+          },
+          "cuda_ms": 1380.341796875,
+          "elapsed_ns": 1380441100,
+          "end": "2026-12-27T07:14:21.528817+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "db601536ba05366c6a9751c48401cbd461734e74dd34a4b0d57fd839d37fb720",
+          "input_sha256": "e92180167e6c3131a2457384e9e2c66d4d0183b7c523df85c7d7bbf91686ce42",
+          "kv_bytes": 1981808640,
+          "peak_bytes": 3354919936,
+          "prompt": 896,
+          "seed": 53677191
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2655.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 67.58,
+            "temperature.gpu": 74.5
+          },
+          "batch": 22,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1200.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 10.76,
+            "temperature.gpu": 67.0
+          },
+          "cuda_ms": 1519.12841796875,
+          "elapsed_ns": 1519229400,
+          "end": "2026-12-27T07:14:27.197608+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "636c3881b3fdf73751d727b70ad25c8a793787f6a30e8e1f0b8160614909c84f",
+          "input_sha256": "db64465cedae386293172f64d56ec20b7eaa199b891f5feac11d1b2b1cbdbc62",
+          "kv_bytes": 2422210560,
+          "peak_bytes": 3816193536,
+          "prompt": 896,
+          "seed": 53693563
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2685.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 62.15,
+            "temperature.gpu": 73.81
+          },
+          "batch": 12,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 457.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 34.74,
+            "temperature.gpu": 67.06
+          },
+          "cuda_ms": 1073.29833984375,
+          "elapsed_ns": 1073403900,
+          "end": "2026-12-27T07:14:31.054243+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "3c7ca928d444d600459cb9523634ac2d19ed7bbc3f170604bf438b813e3907e1",
+          "input_sha256": "3b1d9f55072b0e1f929c9b44726f2e55c57222bb73ff5ba011be295c0cba1d9d",
+          "kv_bytes": 1321205760,
+          "peak_bytes": 2653114368,
+          "prompt": 896,
+          "seed": 53652633
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2685.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 61.08,
+            "temperature.gpu": 71.75
+          },
+          "batch": 10,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 352.0,
+            "clocks.current.memory": 810.0,
+            "driver": "621.24",
+            "power.draw": 7.51,
+            "temperature.gpu": 63.53
+          },
+          "cuda_ms": 1012.1614990234375,
+          "elapsed_ns": 1012259000,
+          "end": "2026-12-27T07:14:39.068107+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "d27de8c0e399226f2d8f6dde56c34dbb77d8c0c9ee6752f43a83948f1036bfc3",
+          "input_sha256": "4e5d8630a1f0f6184b3ea8ca2a7acbc0af278becbef98f4ddaa35f20da4c993f",
+          "kv_bytes": 1101004800,
+          "peak_bytes": 2399867904,
+          "prompt": 896,
+          "seed": 53644447
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2640.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 62.38,
+            "temperature.gpu": 72.88
+          },
+          "batch": 14,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1642.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 12.36,
+            "temperature.gpu": 67.12
+          },
+          "cuda_ms": 980.6063842773438,
+          "elapsed_ns": 980734200,
+          "end": "2026-12-27T07:14:42.589156+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "48fd70dd7e58ffe358c736db5c47c09c0b58014bb0b794b74a2b5d51680f9864",
+          "input_sha256": "37d88229fb7515bd00454c3eab9db41326e9d67a3f6c43cc038ada538d23e2a8",
+          "kv_bytes": 1130364928,
+          "peak_bytes": 2422160896,
+          "prompt": 640,
+          "seed": 53660563
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2655.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 68.45,
+            "temperature.gpu": 73.06
+          },
+          "batch": 20,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 607.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 9.54,
+            "temperature.gpu": 62.84
+          },
+          "cuda_ms": 1395.4488525390625,
+          "elapsed_ns": 1395554500,
+          "end": "2026-12-27T07:14:51.997739+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "a5f773a6d39406393bdb12efc281f7f1bda5944f38114f46a445e495b3a8c812",
+          "input_sha256": "af410f3cd3b82563d1704785ad00e5e594ca9c236f22a38a1026489f9ccf78d8",
+          "kv_bytes": 2202009600,
+          "peak_bytes": 3609477120,
+          "prompt": 896,
+          "seed": 53685377
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2737.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 66.62,
+            "temperature.gpu": 73.25
+          },
+          "batch": 14,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 720.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 57.05,
+            "temperature.gpu": 65.31
+          },
+          "cuda_ms": 1099.471923828125,
+          "elapsed_ns": 1099557000,
+          "end": "2026-12-27T07:14:56.170647+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "358f6c7082e793ca5bd4ed5faad2a9676e8d47db313305734d9455bc1f2ac9b4",
+          "input_sha256": "9b5c23a12ffc6661e42b362c2f72b5fe9e4a77e8102de7052e1a1e8f025404f2",
+          "kv_bytes": 1541406720,
+          "peak_bytes": 2862178304,
+          "prompt": 896,
+          "seed": 53660819
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2730.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 62.5,
+            "temperature.gpu": 72.91
+          },
+          "batch": 10,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2362.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 65.41,
+            "temperature.gpu": 67.59
+          },
+          "cuda_ms": 1013.6174926757812,
+          "elapsed_ns": 1013722800,
+          "end": "2026-12-27T07:15:00.051115+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "971c22397748bba1ec21a4b74fa0e7c814911b77f0fac777bbf149b6f0f32cee",
+          "input_sha256": "971afc0aa47b6b38a348891b78cc164fbccb7444d411962c305321b3ec9c2565",
+          "kv_bytes": 1247805440,
+          "peak_bytes": 2543606784,
+          "prompt": 1024,
+          "seed": 53644575
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2685.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 69.91,
+            "temperature.gpu": 75.5
+          },
+          "batch": 22,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1282.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 56.85,
+            "temperature.gpu": 66.44
+          },
+          "cuda_ms": 1592.944091796875,
+          "elapsed_ns": 1593053000,
+          "end": "2026-12-27T07:15:06.403203+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "3111599a0cb6163176af0edbe40ae30ab519aff6bd289c2324cc0522354fcd29",
+          "input_sha256": "0d357f5d25f57076528e4644b459b3f5bf11bdedd3c3f764177c5d7600e4e228",
+          "kv_bytes": 2745171968,
+          "peak_bytes": 4175903232,
+          "prompt": 1024,
+          "seed": 53693691
+        }
+      ],
+      "model": "qwen3-0.6b-base",
+      "parameters": 596049920,
+      "process": 3,
+      "python": "3.13.14",
+      "revision": "da87bfb608c14b7cf20ba1ce41287e8de496c0cd",
+      "scripts": {
+        "capture.py": "c5c162835e681be1222ff3ea138f2be5525681c8efcf084b01b5af43bee1d6e3",
+        "plan.py": "d1fe04889e078c2a1d2deabb465f1c413059e9a5e4862a2fc1f03aba03c3c6be"
+      },
+      "seal": "a85ece3f2b41072b7aa353691ee783e2523595ff310c1416b5d40911627872b0",
+      "split": "heldout",
+      "started": "2026-12-27T07:13:20.694867+00:00",
+      "torch": "2.15.0+cu132",
+      "transformers": "5.27.0",
+      "weights": "cd2a512003e2f9f3cd3c32a9c3573f820bb28c940f73c57b1ddaa983d9223eba"
+    },
+    {
+      "cuda": "13.2",
+      "gpu": "NVIDIA GeForce RTX 5060 Laptop GPU",
+      "machine": "rtx5060-laptop-bf16",
+      "measurements": [
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2602.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 69.64,
+            "temperature.gpu": 67.22
+          },
+          "batch": 18,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1882.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 12.61,
+            "temperature.gpu": 57.47
+          },
+          "cuda_ms": 1252.9937744140625,
+          "elapsed_ns": 1253103400,
+          "end": "2026-12-27T07:15:35.071137+00:00",
+          "free_bytes": 6156189696,
+          "greedy_sha256": "e183f55740c667dd5b4c0b97f7da441339d2e9898058fd0d2696668cb2126fae",
+          "input_sha256": "c25974d8386e3b35a5ba8e3286e16ff63d07ce874811a165cf323683e2b3debb",
+          "kv_bytes": 1981808640,
+          "peak_bytes": 3354919936,
+          "prompt": 896,
+          "seed": 54677194
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2722.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 67.19,
+            "temperature.gpu": 70.0
+          },
+          "batch": 20,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2265.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 59.12,
+            "temperature.gpu": 61.16
+          },
+          "cuda_ms": 1381.0318603515625,
+          "elapsed_ns": 1381147300,
+          "end": "2026-12-27T07:15:40.296919+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "35e145d2367ce82a991b3c5719e9e5faecb12e953bc12fb557e101d15515311c",
+          "input_sha256": "48777a5aa043bde9ada52c132122cc3e5c8d73285871087cae755d8220a331da",
+          "kv_bytes": 2202009600,
+          "peak_bytes": 3609477120,
+          "prompt": 896,
+          "seed": 54685380
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2692.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 69.01,
+            "temperature.gpu": 71.34
+          },
+          "batch": 18,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1230.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 50.86,
+            "temperature.gpu": 62.19
+          },
+          "cuda_ms": 1343.5718994140625,
+          "elapsed_ns": 1343676700,
+          "end": "2026-12-27T07:15:45.573373+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "9d345bcd05e5f7e133afcc8b54ec84ce42fbc5320403dc01f47d4485625de425",
+          "input_sha256": "1c1e08ae91fe64b8a181100c753b03bb8f74cd284980b2330c3df0a3f643c89f",
+          "kv_bytes": 2246049792,
+          "peak_bytes": 3622350848,
+          "prompt": 1024,
+          "seed": 54677322
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2662.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 68.57,
+            "temperature.gpu": 72.91
+          },
+          "batch": 22,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1447.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 57.4,
+            "temperature.gpu": 64.16
+          },
+          "cuda_ms": 1530.7314453125,
+          "elapsed_ns": 1530846300,
+          "end": "2026-12-27T07:15:51.608022+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "9f0ee3c5f68b80a7ff8e622950a0bee8a19099e851092f20bbcabc4a916297a4",
+          "input_sha256": "ddede43096b4d6cb409e43f9f0415320e013d07a2ac9d8641e1e8e80c1f58f15",
+          "kv_bytes": 2745171968,
+          "peak_bytes": 4175903232,
+          "prompt": 1024,
+          "seed": 54693694
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2737.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 62.54,
+            "temperature.gpu": 71.97
+          },
+          "batch": 14,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2017.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 58.88,
+            "temperature.gpu": 65.88
+          },
+          "cuda_ms": 962.8186645507812,
+          "elapsed_ns": 962925000,
+          "end": "2026-12-27T07:15:54.982576+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "4bae9c8a87930960652f170edb74aeb289f2c9247e7d61e4eecc7612afd5bb07",
+          "input_sha256": "5541b8b83ac7dffc0edb2251d51fcf9704b502e2777a1158ddd6c61b95f4ee56",
+          "kv_bytes": 1130364928,
+          "peak_bytes": 2422160896,
+          "prompt": 640,
+          "seed": 54660566
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2692.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 64.7,
+            "temperature.gpu": 73.31
+          },
+          "batch": 12,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2730.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 10.56,
+            "temperature.gpu": 67.16
+          },
+          "cuda_ms": 1133.43115234375,
+          "elapsed_ns": 1133523800,
+          "end": "2026-12-27T07:15:59.126855+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "ba798c4a5c734d7945b4b1e6a045c7c56f38d00784f74166a9537cd293415648",
+          "input_sha256": "c74750c815fa525c2f80f0cab3a0536b70d6489145c39dce6d4fa3a1267e2e86",
+          "kv_bytes": 1497366528,
+          "peak_bytes": 2842944512,
+          "prompt": 1024,
+          "seed": 54652764
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2670.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 64.67,
+            "temperature.gpu": 73.91
+          },
+          "batch": 14,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2130.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 11.55,
+            "temperature.gpu": 67.41
+          },
+          "cuda_ms": 1262.707763671875,
+          "elapsed_ns": 1262801500,
+          "end": "2026-12-27T07:16:03.834397+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "58b12f92cc841d5c5df4b59a9a371ef25445267cffc23106a7000c0589b7d426",
+          "input_sha256": "1200417339b23af1671783ffd6c1fe3895b40032f55ad7eab435a596a0bb3957",
+          "kv_bytes": 1746927616,
+          "peak_bytes": 3098170368,
+          "prompt": 1024,
+          "seed": 54660950
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2730.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 61.83,
+            "temperature.gpu": 72.97
+          },
+          "batch": 10,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1755.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 31.63,
+            "temperature.gpu": 67.12
+          },
+          "cuda_ms": 993.206298828125,
+          "elapsed_ns": 993292400,
+          "end": "2026-12-27T07:16:07.362661+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "153c9525b190079cbf08c6441623d8414597a399a40d7e0b30b7a649ccc3934b",
+          "input_sha256": "7a48fc02ef267c380dace42fe0774f59e806bcd32b112d68d5c0fe34710c26f0",
+          "kv_bytes": 1101004800,
+          "peak_bytes": 2399867904,
+          "prompt": 896,
+          "seed": 54644450
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2730.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 63.28,
+            "temperature.gpu": 73.91
+          },
+          "batch": 10,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1882.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 50.21,
+            "temperature.gpu": 67.25
+          },
+          "cuda_ms": 1039.8604736328125,
+          "elapsed_ns": 1039946000,
+          "end": "2026-12-27T07:16:11.170498+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "8d4aaa25cee7a743f903613ce473b465a6d5100ad74b894e26a22400b58c8dc0",
+          "input_sha256": "72eace0b8fc8c2d135152f7171390c075e9be2b8bb967365ca40dd82774733bb",
+          "kv_bytes": 1247805440,
+          "peak_bytes": 2543606784,
+          "prompt": 1024,
+          "seed": 54644578
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2752.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 67.31,
+            "temperature.gpu": 73.91
+          },
+          "batch": 22,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 382.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 7.94,
+            "temperature.gpu": 63.56
+          },
+          "cuda_ms": 1494.8802490234375,
+          "elapsed_ns": 1495005100,
+          "end": "2026-12-27T07:16:20.888576+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "e67ae7d2d5d97d49cbd09d8da3ac028d673176adbdf216900d29d80a601e0642",
+          "input_sha256": "89bcb0d5bd06ce0d9edcc20bc31617411e3c892fe1223c88dd1d09c7c29786d6",
+          "kv_bytes": 2422210560,
+          "peak_bytes": 3816193536,
+          "prompt": 896,
+          "seed": 54693566
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2602.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 61.48,
+            "temperature.gpu": 72.62
+          },
+          "batch": 10,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2017.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 53.71,
+            "temperature.gpu": 66.53
+          },
+          "cuda_ms": 841.1871337890625,
+          "elapsed_ns": 841257000,
+          "end": "2026-12-27T07:16:23.655142+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "f54fdf733f1c03f71a1b9e5e6704a8466376bf498199906a35820b2afed432ad",
+          "input_sha256": "7c54b182ef5346ef1096d55ed9b9fba1baccf1e16c8156c07e1df1b44ae48458",
+          "kv_bytes": 807403520,
+          "peak_bytes": 2085378560,
+          "prompt": 640,
+          "seed": 54644194
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2737.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 65.64,
+            "temperature.gpu": 73.69
+          },
+          "batch": 12,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2400.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 55.5,
+            "temperature.gpu": 67.56
+          },
+          "cuda_ms": 836.03662109375,
+          "elapsed_ns": 836116900,
+          "end": "2026-12-27T07:16:26.533577+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "108f7449abab427ac2f8499a319310d4cb8e5a5f76b3637043db5a87c4e2b15c",
+          "input_sha256": "6c4b08aa74ae2b79835b3f6219c418d1668dc8320867c6c7e79455260763c8f0",
+          "kv_bytes": 968884224,
+          "peak_bytes": 2275598336,
+          "prompt": 640,
+          "seed": 54652380
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2640.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 64.89,
+            "temperature.gpu": 72.59
+          },
+          "batch": 22,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 330.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 7.67,
+            "temperature.gpu": 62.75
+          },
+          "cuda_ms": 1268.4500732421875,
+          "elapsed_ns": 1268537500,
+          "end": "2026-12-27T07:16:34.854599+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "82482fc32765b34aa1794b0b91fc7038863bbbbaf951e8e95e016d3757f3d89f",
+          "input_sha256": "605c5c1ba5712ff378fbb9e4d0b5bafc6f6edeb1e3b21539dc5564d5322a650d",
+          "kv_bytes": 1776287744,
+          "peak_bytes": 3122464256,
+          "prompt": 640,
+          "seed": 54693310
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2662.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 65.36,
+            "temperature.gpu": 74.28
+          },
+          "batch": 20,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1972.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 9.93,
+            "temperature.gpu": 66.0
+          },
+          "cuda_ms": 1617.792236328125,
+          "elapsed_ns": 1617895500,
+          "end": "2026-12-27T07:16:40.909594+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "05702a43ad9ac52481df4b099a3cd8423a790aa98219ac43e9a16aff6324f0f1",
+          "input_sha256": "fcad1368fdff3da01dfbf7a8261960ad66c5a960264f2527491f2256740f1c35",
+          "kv_bytes": 2495610880,
+          "peak_bytes": 3923047424,
+          "prompt": 1024,
+          "seed": 54685508
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2730.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 68.86,
+            "temperature.gpu": 75.03
+          },
+          "batch": 18,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2542.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 9.93,
+            "temperature.gpu": 67.91
+          },
+          "cuda_ms": 1089.2774658203125,
+          "elapsed_ns": 1089365400,
+          "end": "2026-12-27T07:16:44.733300+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "31cc542fec71ccd8dc32a877bd2a04477f0a6e146f035efe72c4954e63d15b53",
+          "input_sha256": "2b5b7e863bdc12353c7e90fbf9edf3198cc7e37f95b7bc646781afc7dd5e8e0f",
+          "kv_bytes": 1453326336,
+          "peak_bytes": 2788600832,
+          "prompt": 640,
+          "seed": 54676938
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2745.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 65.4,
+            "temperature.gpu": 72.91
+          },
+          "batch": 14,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 487.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 8.44,
+            "temperature.gpu": 63.69
+          },
+          "cuda_ms": 1168.6209716796875,
+          "elapsed_ns": 1168706900,
+          "end": "2026-12-27T07:16:53.060367+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "dcc0de3d6d93ae2764ccd673f030c38e912ed4f71a5744d9e15d7a72f9e9a9a6",
+          "input_sha256": "3e05d3e85935719dfa6909b09d9172fb8b4c3cf6a2c5b3d7224ead27b886f512",
+          "kv_bytes": 1541406720,
+          "peak_bytes": 2862178304,
+          "prompt": 896,
+          "seed": 54660822
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2715.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 53.53,
+            "temperature.gpu": 70.5
+          },
+          "batch": 12,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 375.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 7.86,
+            "temperature.gpu": 62.25
+          },
+          "cuda_ms": 1025.7799072265625,
+          "elapsed_ns": 1025867500,
+          "end": "2026-12-27T07:17:00.872439+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "0726356cc943ad14262afc0bbaecb71aa884d692adf9323b5db4a30d57321036",
+          "input_sha256": "a1288377b13fac2ec6df95742fcdf00119d7c7a6dfa9ece8b1447a31158382bc",
+          "kv_bytes": 1321205760,
+          "peak_bytes": 2653114368,
+          "prompt": 896,
+          "seed": 54652636
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2572.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 66.03,
+            "temperature.gpu": 73.41
+          },
+          "batch": 20,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1927.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 9.6,
+            "temperature.gpu": 65.28
+          },
+          "cuda_ms": 1268.6593017578125,
+          "elapsed_ns": 1268751900,
+          "end": "2026-12-27T07:17:05.223708+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "5f815cb73e29acd99667ffbe555ac1c80b02383f6596bab04b751f009dfb8711",
+          "input_sha256": "0debb74c81610069b2d7792b831717c49eaedf19aa16fc2dcf0a4576b47f632f",
+          "kv_bytes": 1614807040,
+          "peak_bytes": 2979715072,
+          "prompt": 640,
+          "seed": 54685124
+        }
+      ],
+      "model": "qwen3-0.6b-base",
+      "parameters": 596049920,
+      "process": 4,
+      "python": "3.13.14",
+      "revision": "da87bfb608c14b7cf20ba1ce41287e8de496c0cd",
+      "scripts": {
+        "capture.py": "c5c162835e681be1222ff3ea138f2be5525681c8efcf084b01b5af43bee1d6e3",
+        "plan.py": "d1fe04889e078c2a1d2deabb465f1c413059e9a5e4862a2fc1f03aba03c3c6be"
+      },
+      "seal": "a85ece3f2b41072b7aa353691ee783e2523595ff310c1416b5d40911627872b0",
+      "split": "heldout",
+      "started": "2026-12-27T07:15:26.877123+00:00",
+      "torch": "2.15.0+cu132",
+      "transformers": "5.27.0",
+      "weights": "cd2a512003e2f9f3cd3c32a9c3573f820bb28c940f73c57b1ddaa983d9223eba"
+    },
+    {
+      "cuda": "13.2",
+      "gpu": "NVIDIA GeForce RTX 5060 Laptop GPU",
+      "machine": "rtx5060-laptop-bf16",
+      "measurements": [
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2730.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 68.75,
+            "temperature.gpu": 69.44
+          },
+          "batch": 14,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1275.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 12.86,
+            "temperature.gpu": 59.69
+          },
+          "cuda_ms": 1189.9937744140625,
+          "elapsed_ns": 1190092200,
+          "end": "2026-12-27T07:17:26.079558+00:00",
+          "free_bytes": 6156189696,
+          "greedy_sha256": "f7e270d2cc48b16c52c2f39818defe8d43c72eb0764c2342a5489c598b64e678",
+          "input_sha256": "9f9266b96c7c35e1f67d10bf10018c61ad1b80a3809c694ea7c54c845371654f",
+          "kv_bytes": 1746927616,
+          "peak_bytes": 3098170368,
+          "prompt": 1024,
+          "seed": 55660953
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2640.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 62.11,
+            "temperature.gpu": 69.22
+          },
+          "batch": 12,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 405.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 7.57,
+            "temperature.gpu": 59.22
+          },
+          "cuda_ms": 1103.973388671875,
+          "elapsed_ns": 1104062800,
+          "end": "2026-12-27T07:17:34.350363+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "30a1334d5933d666cb6e7c954005e2e29de501a099fd1a2cc643341b9eb09b41",
+          "input_sha256": "04cb482939352f27b6849ff01850d87012a8dd7f4200bbd6dfc9e6fc181531bb",
+          "kv_bytes": 1497366528,
+          "peak_bytes": 2842944512,
+          "prompt": 1024,
+          "seed": 55652767
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2752.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 55.77,
+            "temperature.gpu": 71.31
+          },
+          "batch": 22,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2752.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 57.99,
+            "temperature.gpu": 67.75
+          },
+          "cuda_ms": 1535.502197265625,
+          "elapsed_ns": 1535605300,
+          "end": "2026-12-27T07:17:40.053510+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "0634f85ee383a284a6de33384941fe58477ccc09021a7bd6b4347a672b5c12b9",
+          "input_sha256": "1bcfc46144db8ad179188441189e219dcacf506926378aed34c5718703ccb5fc",
+          "kv_bytes": 2422210560,
+          "peak_bytes": 3816193536,
+          "prompt": 896,
+          "seed": 55693569
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2737.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 68.47,
+            "temperature.gpu": 70.75
+          },
+          "batch": 18,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 457.0,
+            "clocks.current.memory": 405.0,
+            "driver": "621.24",
+            "power.draw": 3.82,
+            "temperature.gpu": 61.12
+          },
+          "cuda_ms": 1366.8387451171875,
+          "elapsed_ns": 1366946600,
+          "end": "2026-12-27T07:17:49.626062+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "e751716e156d716ef0eb87e03f047327488b03f91a38c91d3e704003cb778c13",
+          "input_sha256": "bef132926255095faa5759e8f5195f2c1fc566ddc1241f65986da651f972020d",
+          "kv_bytes": 2246049792,
+          "peak_bytes": 3622350848,
+          "prompt": 1024,
+          "seed": 55677325
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2610.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 68.59,
+            "temperature.gpu": 73.22
+          },
+          "batch": 18,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2077.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 53.29,
+            "temperature.gpu": 64.47
+          },
+          "cuda_ms": 1271.5673828125,
+          "elapsed_ns": 1271677500,
+          "end": "2026-12-27T07:17:54.485788+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "f7c2a5ddbb491d5d993f02021fae9f2105623ac5bc037cf4fe70aaf3d3b191b7",
+          "input_sha256": "de278dccd7636eacaaf1a6522f53129985c99b04cfcf3e4932bdaa213ed4a6c3",
+          "kv_bytes": 1981808640,
+          "peak_bytes": 3354919936,
+          "prompt": 896,
+          "seed": 55677197
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2610.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 63.62,
+            "temperature.gpu": 72.28
+          },
+          "batch": 10,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2737.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 62.52,
+            "temperature.gpu": 65.97
+          },
+          "cuda_ms": 826.0415649414062,
+          "elapsed_ns": 826132300,
+          "end": "2026-12-27T07:17:57.419638+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "09634a1afab869ecfe5ebcd768e21416fa9aa5ec7bf5e9bdb6e4e8ad71a06a26",
+          "input_sha256": "5bc45318f9d50f0e86dc521a29d4346fbd5d850b1b9c67ea975703268b949d85",
+          "kv_bytes": 807403520,
+          "peak_bytes": 2085378560,
+          "prompt": 640,
+          "seed": 55644197
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2617.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 70.4,
+            "temperature.gpu": 74.84
+          },
+          "batch": 22,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2227.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 38.17,
+            "temperature.gpu": 65.66
+          },
+          "cuda_ms": 1604.3446044921875,
+          "elapsed_ns": 1604466700,
+          "end": "2026-12-27T07:18:03.622702+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "b57f6bfab7c2e4d7595ef578bc251635aac5000a2713a45c9e4631cd4c5c04f6",
+          "input_sha256": "c376028c30c4898e65fe8e7dfbc9891f15f562f10b8f45afd031171967254107",
+          "kv_bytes": 2745171968,
+          "peak_bytes": 4175903232,
+          "prompt": 1024,
+          "seed": 55693697
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2707.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 68.57,
+            "temperature.gpu": 74.72
+          },
+          "batch": 22,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1875.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 46.81,
+            "temperature.gpu": 67.06
+          },
+          "cuda_ms": 1202.3011474609375,
+          "elapsed_ns": 1202406500,
+          "end": "2026-12-27T07:18:07.997819+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "2eb4c63c5d0c7eac8850d127d69206d7a8d60b0028f5c4afdbc4f12529e02f7d",
+          "input_sha256": "60cf2a0cc2e4fc60f48ac6f9b95a205a844ba8ce871c4f0f055da7c41bd1d271",
+          "kv_bytes": 1776287744,
+          "peak_bytes": 3122464256,
+          "prompt": 640,
+          "seed": 55693313
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2737.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 67.04,
+            "temperature.gpu": 74.22
+          },
+          "batch": 12,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2647.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 56.69,
+            "temperature.gpu": 67.69
+          },
+          "cuda_ms": 812.0936889648438,
+          "elapsed_ns": 812180900,
+          "end": "2026-12-27T07:18:11.003414+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "71affa74e97c2c346c5761c864c58215e47785eadd7f070b2a3088b34ac28690",
+          "input_sha256": "6f55283e9250a917e5d544e8dc4b0a15cc335840dc9fae8c989f334f7e9e96ec",
+          "kv_bytes": 968884224,
+          "peak_bytes": 2275598336,
+          "prompt": 640,
+          "seed": 55652383
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2632.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 64.43,
+            "temperature.gpu": 74.47
+          },
+          "batch": 18,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2715.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 57.34,
+            "temperature.gpu": 67.75
+          },
+          "cuda_ms": 1123.2137451171875,
+          "elapsed_ns": 1123324800,
+          "end": "2026-12-27T07:18:14.847313+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "caea78e08b7cfbe308ca4205243aacbafa149c9bfb65bf1d0660ae91d01364fd",
+          "input_sha256": "8ba38aa043d3c99292049cb334ee39b48e3935285d73f4013c4905da2d47efcc",
+          "kv_bytes": 1453326336,
+          "peak_bytes": 2788600832,
+          "prompt": 640,
+          "seed": 55676941
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2737.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 67.46,
+            "temperature.gpu": 72.84
+          },
+          "batch": 14,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 547.0,
+            "clocks.current.memory": 405.0,
+            "driver": "621.24",
+            "power.draw": 8.24,
+            "temperature.gpu": 63.78
+          },
+          "cuda_ms": 1069.533203125,
+          "elapsed_ns": 1069631300,
+          "end": "2026-12-27T07:18:23.201712+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "86fe8ebdcac8619d21f844bf3131b5ecd64c64da86d75ab13f7f0df2bf486c99",
+          "input_sha256": "543fa7dff267544e2954724ff74dd703fa525d9c82e4997bd93109f6bdbf4ae6",
+          "kv_bytes": 1541406720,
+          "peak_bytes": 2862178304,
+          "prompt": 896,
+          "seed": 55660825
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2730.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 62.06,
+            "temperature.gpu": 70.47
+          },
+          "batch": 10,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 187.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 55.63,
+            "temperature.gpu": 65.97
+          },
+          "cuda_ms": 940.022216796875,
+          "elapsed_ns": 940116300,
+          "end": "2026-12-27T07:18:26.670368+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "3459ff4f02f0190ed7a6460fc95e057ddde11f081518262222bf64901dfdbc31",
+          "input_sha256": "12c9ffae1e40709cea03649e00a6d8a094075b77f7856a5b99e2ada6c20eda4d",
+          "kv_bytes": 1101004800,
+          "peak_bytes": 2399867904,
+          "prompt": 896,
+          "seed": 55644453
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2587.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 65.12,
+            "temperature.gpu": 72.78
+          },
+          "batch": 14,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 202.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 51.12,
+            "temperature.gpu": 65.91
+          },
+          "cuda_ms": 944.765869140625,
+          "elapsed_ns": 944942200,
+          "end": "2026-12-27T07:18:30.007103+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "22b24851f4d70307557501caed7bf155cda40e17284f50a1ba6537874c2c7075",
+          "input_sha256": "15c5796bf857ada67a8dfad5be08d3a0384e39ff227dbc7322473e36e0c7ffd7",
+          "kv_bytes": 1130364928,
+          "peak_bytes": 2422160896,
+          "prompt": 640,
+          "seed": 55660569
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2565.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 64.26,
+            "temperature.gpu": 74.97
+          },
+          "batch": 20,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2587.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 55.9,
+            "temperature.gpu": 66.75
+          },
+          "cuda_ms": 1645.073486328125,
+          "elapsed_ns": 1645172100,
+          "end": "2026-12-27T07:18:36.201635+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "be123a86f5f0284f399d58687feb7d5b80f034da868f86bd7c707110cad221cd",
+          "input_sha256": "e92dddc7a51294e0ebbcc3a35c4157f5291b503f4f29ee703555bef54d2bcb76",
+          "kv_bytes": 2495610880,
+          "peak_bytes": 3923047424,
+          "prompt": 1024,
+          "seed": 55685511
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2737.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 65.93,
+            "temperature.gpu": 73.09
+          },
+          "batch": 12,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 352.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 8.22,
+            "temperature.gpu": 64.0
+          },
+          "cuda_ms": 982.7241821289062,
+          "elapsed_ns": 982809500,
+          "end": "2026-12-27T07:18:43.923628+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "14bd2a8f8feb5c8d02f094fe397d3836b17a2dfe42f839a0c5134ed4981f1731",
+          "input_sha256": "5e991066c3930b24481c58f9702652d47bf74674366f0fac7b6c40c8c7783d0c",
+          "kv_bytes": 1321205760,
+          "peak_bytes": 2653114368,
+          "prompt": 896,
+          "seed": 55652639
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2475.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 53.49,
+            "temperature.gpu": 73.22
+          },
+          "batch": 20,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 577.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 10.86,
+            "temperature.gpu": 66.22
+          },
+          "cuda_ms": 1591.6669921875,
+          "elapsed_ns": 1591773700,
+          "end": "2026-12-27T07:18:49.645389+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "ecf63154eae3119360264e06561e65fff9d39dad2cde6bc54c7f8210f278829f",
+          "input_sha256": "8f9325507da270080eaf74f0d5ad36bffe0b4b3817cc0b0794c2be9b699cc3b8",
+          "kv_bytes": 2202009600,
+          "peak_bytes": 3609477120,
+          "prompt": 896,
+          "seed": 55685383
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2722.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 64.76,
+            "temperature.gpu": 75.44
+          },
+          "batch": 20,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 390.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 38.1,
+            "temperature.gpu": 67.78
+          },
+          "cuda_ms": 1253.77099609375,
+          "elapsed_ns": 1253863200,
+          "end": "2026-12-27T07:18:53.975239+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "92ee19c9ce423540d9962ae63a473cf02b7f844e7c2a2174174359103025567e",
+          "input_sha256": "c22f52d975f9be76c244ffda9842beb4469b155307f3ee4cd412a8e3fb176be9",
+          "kv_bytes": 1614807040,
+          "peak_bytes": 2979715072,
+          "prompt": 640,
+          "seed": 55685127
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2730.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 61.23,
+            "temperature.gpu": 73.22
+          },
+          "batch": 10,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 457.0,
+            "clocks.current.memory": 810.0,
+            "driver": "621.24",
+            "power.draw": 9.58,
+            "temperature.gpu": 64.84
+          },
+          "cuda_ms": 1060.102294921875,
+          "elapsed_ns": 1060202000,
+          "end": "2026-12-27T07:19:02.157533+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "03fc22d13bc2d8a24a2c93fa59af1a4fd4f6d634c65ea6a638763f3d4c15ef25",
+          "input_sha256": "5d4a6a3c831201c0a663fe7b7f47af0ffead13f8dfadcbe79d7c2d1a1c6b5d68",
+          "kv_bytes": 1247805440,
+          "peak_bytes": 2543606784,
+          "prompt": 1024,
+          "seed": 55644581
+        }
+      ],
+      "model": "qwen3-0.6b-base",
+      "parameters": 596049920,
+      "process": 5,
+      "python": "3.13.14",
+      "revision": "da87bfb608c14b7cf20ba1ce41287e8de496c0cd",
+      "scripts": {
+        "capture.py": "c5c162835e681be1222ff3ea138f2be5525681c8efcf084b01b5af43bee1d6e3",
+        "plan.py": "d1fe04889e078c2a1d2deabb465f1c413059e9a5e4862a2fc1f03aba03c3c6be"
+      },
+      "seal": "a85ece3f2b41072b7aa353691ee783e2523595ff310c1416b5d40911627872b0",
+      "split": "heldout",
+      "started": "2026-12-27T07:17:19.085787+00:00",
+      "torch": "2.15.0+cu132",
+      "transformers": "5.27.0",
+      "weights": "cd2a512003e2f9f3cd3c32a9c3573f820bb28c940f73c57b1ddaa983d9223eba"
+    },
+    {
+      "cuda": "13.2",
+      "gpu": "NVIDIA GeForce RTX 5060 Laptop GPU",
+      "machine": "rtx5060-laptop-bf16",
+      "measurements": [
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2745.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 69.04,
+            "temperature.gpu": 69.25
+          },
+          "batch": 22,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1800.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 13.33,
+            "temperature.gpu": 57.62
+          },
+          "cuda_ms": 1540.54296875,
+          "elapsed_ns": 1540652300,
+          "end": "2026-12-27T07:19:32.019833+00:00",
+          "free_bytes": 6156189696,
+          "greedy_sha256": "44f746740ec67ee62735c23579663281e9802408334cac7b5e4ab7c77067cec4",
+          "input_sha256": "b341b120099f591c04ab1cee4a0ba585a7d6478589ad8e0602a692832a6501c1",
+          "kv_bytes": 2745171968,
+          "peak_bytes": 4175903232,
+          "prompt": 1024,
+          "seed": 56693700
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2632.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 66.1,
+            "temperature.gpu": 70.69
+          },
+          "batch": 18,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 982.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 57.54,
+            "temperature.gpu": 62.19
+          },
+          "cuda_ms": 1373.0606689453125,
+          "elapsed_ns": 1373173000,
+          "end": "2026-12-27T07:19:37.140989+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "3ec925d397b343f9a14497b5f8695989e45a46000c2f960d30d9b5c29acce7e4",
+          "input_sha256": "83e26fee799b2aa040c5703313d23c4df5a93dfcec3bf071253f93c62c7d0c7e",
+          "kv_bytes": 1981808640,
+          "peak_bytes": 3354919936,
+          "prompt": 896,
+          "seed": 56677200
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2737.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 68.27,
+            "temperature.gpu": 72.53
+          },
+          "batch": 20,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2085.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 54.01,
+            "temperature.gpu": 66.81
+          },
+          "cuda_ms": 1521.84619140625,
+          "elapsed_ns": 1521960100,
+          "end": "2026-12-27T07:19:43.257492+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "0271c193de9f2cd4f4dc623e44b1e0352dd383320ffb3170a6df9dfef2463fd6",
+          "input_sha256": "b44cb81ff66e12e94cc7a31e6b4ba586bf91bd28e5b032df851b46f738714e4e",
+          "kv_bytes": 2495610880,
+          "peak_bytes": 3923047424,
+          "prompt": 1024,
+          "seed": 56685514
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2677.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 66.1,
+            "temperature.gpu": 72.47
+          },
+          "batch": 12,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 855.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 54.71,
+            "temperature.gpu": 65.22
+          },
+          "cuda_ms": 981.231201171875,
+          "elapsed_ns": 981326000,
+          "end": "2026-12-27T07:19:47.117185+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "cc2c20b921bf388511a892acab9cfa067cb49cf9416eaf11677932d5914095b1",
+          "input_sha256": "876700a56557e701917fa20e85b83be842f51cfbc6e7162e1fd9339a9e6b59e8",
+          "kv_bytes": 1321205760,
+          "peak_bytes": 2653114368,
+          "prompt": 896,
+          "seed": 56652642
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2730.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 62.06,
+            "temperature.gpu": 71.72
+          },
+          "batch": 10,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1830.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 58.17,
+            "temperature.gpu": 67.91
+          },
+          "cuda_ms": 973.1964721679688,
+          "elapsed_ns": 973300000,
+          "end": "2026-12-27T07:19:50.639027+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "0daa5aa0017ebd7d2786e0c2dceafa272d4b9d85228c289af14e4528514507c2",
+          "input_sha256": "391b030703debb295c50fd1988fe5b16f8385f08bffc290d2bc053b46676961f",
+          "kv_bytes": 1101004800,
+          "peak_bytes": 2399867904,
+          "prompt": 896,
+          "seed": 56644456
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2670.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 64.18,
+            "temperature.gpu": 72.16
+          },
+          "batch": 22,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 345.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 7.48,
+            "temperature.gpu": 61.88
+          },
+          "cuda_ms": 1244.1263427734375,
+          "elapsed_ns": 1244234700,
+          "end": "2026-12-27T07:19:59.137804+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "41011118f514ba85a665ea941c97247b3b4692ff5691c7a26e9a600dcbf4f641",
+          "input_sha256": "588d86637e1d2b89e82ea4f0f814d55b44351f2503e43c1f32d50eff2fd2c571",
+          "kv_bytes": 1776287744,
+          "peak_bytes": 3122464256,
+          "prompt": 640,
+          "seed": 56693316
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2745.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 66.22,
+            "temperature.gpu": 73.44
+          },
+          "batch": 20,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1950.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 55.64,
+            "temperature.gpu": 65.53
+          },
+          "cuda_ms": 1462.4071044921875,
+          "elapsed_ns": 1462519400,
+          "end": "2026-12-27T07:20:04.712525+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "39e31557455d773a95b88544f957e4102d69f743119edca257ac78152546afa6",
+          "input_sha256": "5f1d9392d89cbc091d580bb7989a87e1aa5b259eacd8a1d09aee5dd9d872f252",
+          "kv_bytes": 2202009600,
+          "peak_bytes": 3609477120,
+          "prompt": 896,
+          "seed": 56685386
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2737.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 65.59,
+            "temperature.gpu": 73.25
+          },
+          "batch": 14,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 345.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 40.93,
+            "temperature.gpu": 65.88
+          },
+          "cuda_ms": 939.7510986328125,
+          "elapsed_ns": 939842800,
+          "end": "2026-12-27T07:20:08.121111+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "b832cfb91ff5709d3c54a789cad149c1857af5fdc0ca70140e8a18f06831fb78",
+          "input_sha256": "fdda93f57adc90ca584de13b3dff79b0dd41a1bd531dce9432f8ae4420239362",
+          "kv_bytes": 1130364928,
+          "peak_bytes": 2422160896,
+          "prompt": 640,
+          "seed": 56660572
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2730.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 62.95,
+            "temperature.gpu": 73.0
+          },
+          "batch": 10,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1927.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 56.68,
+            "temperature.gpu": 67.06
+          },
+          "cuda_ms": 833.7949829101562,
+          "elapsed_ns": 833932100,
+          "end": "2026-12-27T07:20:11.110017+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "8528eb763363c1adcbaa343dab18089f2414744b5de885c19199dfc533ef0e0e",
+          "input_sha256": "4e984d3d013df64c5139d3166434c27e2111d73936ab1738e00350e1028e68fe",
+          "kv_bytes": 807403520,
+          "peak_bytes": 2085378560,
+          "prompt": 640,
+          "seed": 56644200
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2737.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 67.7,
+            "temperature.gpu": 74.97
+          },
+          "batch": 18,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1612.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 9.13,
+            "temperature.gpu": 66.94
+          },
+          "cuda_ms": 1417.943115234375,
+          "elapsed_ns": 1418046700,
+          "end": "2026-12-27T07:20:16.624245+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "1657af9a0095076ee1cf0e6f8bdf729112614fbeb30bb1841a9670e0d616d0f8",
+          "input_sha256": "5d302615743adb4682f0051afeda3b1d1336f282f39b4b8105c24476a4960a70",
+          "kv_bytes": 2246049792,
+          "peak_bytes": 3622350848,
+          "prompt": 1024,
+          "seed": 56677328
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2745.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 69.38,
+            "temperature.gpu": 74.28
+          },
+          "batch": 22,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 510.0,
+            "clocks.current.memory": 810.0,
+            "driver": "621.24",
+            "power.draw": 7.8,
+            "temperature.gpu": 63.66
+          },
+          "cuda_ms": 1482.8768310546875,
+          "elapsed_ns": 1483000500,
+          "end": "2026-12-27T07:20:26.575974+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "c695ac109f8448d0e30e300800138bc0001995adab5dbfbeb6dcb27d9a465db7",
+          "input_sha256": "5cd360b8949f9db86a2f6e716a82da430a92516c1f64f4944a0f252efee40027",
+          "kv_bytes": 2422210560,
+          "peak_bytes": 3816193536,
+          "prompt": 896,
+          "seed": 56693572
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2745.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 65.26,
+            "temperature.gpu": 74.31
+          },
+          "batch": 12,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1507.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 37.22,
+            "temperature.gpu": 66.84
+          },
+          "cuda_ms": 1122.4951171875,
+          "elapsed_ns": 1122607100,
+          "end": "2026-12-27T07:20:30.921154+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "1342875f543ddad2f74dca642d6d413cdff939b86ea99170b99e1dac79ca3f07",
+          "input_sha256": "6ecc4d06777effdd9c574e31314c8f3d87c96119ab6690182458d2d56b174008",
+          "kv_bytes": 1497366528,
+          "peak_bytes": 2842944512,
+          "prompt": 1024,
+          "seed": 56652770
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2730.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 65.58,
+            "temperature.gpu": 70.97
+          },
+          "batch": 12,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 345.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 7.59,
+            "temperature.gpu": 63.22
+          },
+          "cuda_ms": 846.5355224609375,
+          "elapsed_ns": 846632300,
+          "end": "2026-12-27T07:20:38.074499+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "55099534b8322136c39936151147abb1168e24c792bb2b1c1aee03b57e6aa4f9",
+          "input_sha256": "47bf1ec9e629e46bcdb5dd9f3ffb744b68a0b920b4d1a37c46919f79f83be99c",
+          "kv_bytes": 968884224,
+          "peak_bytes": 2275598336,
+          "prompt": 640,
+          "seed": 56652386
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2722.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 68.94,
+            "temperature.gpu": 73.84
+          },
+          "batch": 18,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1312.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 52.84,
+            "temperature.gpu": 65.62
+          },
+          "cuda_ms": 1069.6572265625,
+          "elapsed_ns": 1069762400,
+          "end": "2026-12-27T07:20:42.105662+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "f60148f3762a8cc28ffedde9973364eab21c300670affa56cc8e7ced548d0dd8",
+          "input_sha256": "88eb886f96d847ca49c3dfeac3bdfe1deccc71fc9244594efe31cb9a866cc4b8",
+          "kv_bytes": 1453326336,
+          "peak_bytes": 2788600832,
+          "prompt": 640,
+          "seed": 56676944
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2730.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 64.03,
+            "temperature.gpu": 74.53
+          },
+          "batch": 20,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1642.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 10.15,
+            "temperature.gpu": 66.84
+          },
+          "cuda_ms": 1184.25390625,
+          "elapsed_ns": 1184390600,
+          "end": "2026-12-27T07:20:46.291224+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "6f49a73572e920f9c6ce1e78be908c8dcfcc8580fec077794948d1709b61f1b5",
+          "input_sha256": "ebb3ff7fa0e0856e0f807ac98399dfa2307c0a7ecd04b23b4a125742f5296e09",
+          "kv_bytes": 1614807040,
+          "peak_bytes": 2979715072,
+          "prompt": 640,
+          "seed": 56685130
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2700.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 63.36,
+            "temperature.gpu": 74.66
+          },
+          "batch": 14,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1125.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 9.43,
+            "temperature.gpu": 67.47
+          },
+          "cuda_ms": 1290.1318359375,
+          "elapsed_ns": 1290240300,
+          "end": "2026-12-27T07:20:51.158424+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "434ed3cc982854157e5c3a9c3e4483f6f8b3199e475e939b41f4e261c32739e3",
+          "input_sha256": "8c7ddff50deb48f8883143f607b9c507f7a3a7c404d5c7f30518768bc9ed504a",
+          "kv_bytes": 1746927616,
+          "peak_bytes": 3098170368,
+          "prompt": 1024,
+          "seed": 56660956
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2707.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 54.97,
+            "temperature.gpu": 72.38
+          },
+          "batch": 10,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 375.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 7.85,
+            "temperature.gpu": 63.53
+          },
+          "cuda_ms": 1098.362548828125,
+          "elapsed_ns": 1098519100,
+          "end": "2026-12-27T07:20:59.316226+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "d9e82335058324aa0fb6ba210695468145b758e8eb58bb1225dfdfe5adb4d033",
+          "input_sha256": "f41ba90021b2ea79f6c92f47bd45455a4c199fee0e55499e49b07e4a7fad2170",
+          "kv_bytes": 1247805440,
+          "peak_bytes": 2543606784,
+          "prompt": 1024,
+          "seed": 56644584
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2692.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 63.07,
+            "temperature.gpu": 73.84
+          },
+          "batch": 14,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1275.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 10.52,
+            "temperature.gpu": 66.62
+          },
+          "cuda_ms": 1220.8670654296875,
+          "elapsed_ns": 1221005300,
+          "end": "2026-12-27T07:21:03.863771+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "f01ae460b57ad9a84cef23b6956b8f47a98963982c524ab84e958273fa0c00ab",
+          "input_sha256": "15d468f8b438d0660bc6398193575d062f12489c23ebb5d5557e6994f05cc4fc",
+          "kv_bytes": 1541406720,
+          "peak_bytes": 2862178304,
+          "prompt": 896,
+          "seed": 56660828
+        }
+      ],
+      "model": "qwen3-0.6b-base",
+      "parameters": 596049920,
+      "process": 6,
+      "python": "3.13.14",
+      "revision": "da87bfb608c14b7cf20ba1ce41287e8de496c0cd",
+      "scripts": {
+        "capture.py": "c5c162835e681be1222ff3ea138f2be5525681c8efcf084b01b5af43bee1d6e3",
+        "plan.py": "d1fe04889e078c2a1d2deabb465f1c413059e9a5e4862a2fc1f03aba03c3c6be"
+      },
+      "seal": "a85ece3f2b41072b7aa353691ee783e2523595ff310c1416b5d40911627872b0",
+      "split": "heldout",
+      "started": "2026-12-27T07:19:22.344075+00:00",
+      "torch": "2.15.0+cu132",
+      "transformers": "5.27.0",
+      "weights": "cd2a512003e2f9f3cd3c32a9c3573f820bb28c940f73c57b1ddaa983d9223eba"
+    }
+  ],
+  "split": "heldout"
+}

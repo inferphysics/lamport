@@ -1,0 +1,971 @@
+{
+  "blocks": [
+    {
+      "cuda": "13.2",
+      "gpu": "NVIDIA GeForce RTX 5060 Laptop GPU",
+      "machine": "rtx5060-laptop-bf16",
+      "measurements": [
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2385.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 59.23,
+            "temperature.gpu": 65.94
+          },
+          "batch": 26,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1837.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 13.65,
+            "temperature.gpu": 57.41
+          },
+          "cuda_ms": 1077.9395751953125,
+          "elapsed_ns": 1078050400,
+          "end": "2026-12-27T07:21:32.087799+00:00",
+          "free_bytes": 6156189696,
+          "greedy_sha256": "743ac97258edccb273b9831584a20469d55604e334d48013a5e169527b26e5d3",
+          "input_sha256": "a10fa8d88fc03e5fe58bfee3a631a0bdf4381078ec7ec0dbf4c49d5857376ab0",
+          "kv_bytes": 1335885824,
+          "peak_bytes": 2670612992,
+          "prompt": 384,
+          "seed": 50709414
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2647.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 60.4,
+            "temperature.gpu": 71.22
+          },
+          "batch": 26,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2137.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 45.93,
+            "temperature.gpu": 60.72
+          },
+          "cuda_ms": 2142.78515625,
+          "elapsed_ns": 2142922800,
+          "end": "2026-12-27T07:21:41.137000+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "81035bb69d6bf5d6c3c435b408653d69219974cff989b0383bba13fcea375bc4",
+          "input_sha256": "2106b40d8b70717d2195b8bf648ec990a161aa4276b506c40e15b4faa400e703",
+          "kv_bytes": 4007657472,
+          "peak_bytes": 5518386688,
+          "prompt": 1280,
+          "seed": 50710310
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2722.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 59.25,
+            "temperature.gpu": 69.91
+          },
+          "batch": 4,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2317.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 11.84,
+            "temperature.gpu": 65.16
+          },
+          "cuda_ms": 819.4957275390625,
+          "elapsed_ns": 819617600,
+          "end": "2026-12-27T07:21:44.694169+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "526ee13f529e7ffa3e8c1fc8b3a47d23fba826121adcb1eb5e787d57647660e7",
+          "input_sha256": "8867ad5f9a31540fdbbbb1ee0f12212b5ba5d966a2aefce5c6da7cb5dacd6e16",
+          "kv_bytes": 616562688,
+          "peak_bytes": 1886799872,
+          "prompt": 1280,
+          "seed": 50620264
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2610.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 61.96,
+            "temperature.gpu": 70.06
+          },
+          "batch": 4,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2377.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 34.27,
+            "temperature.gpu": 66.06
+          },
+          "cuda_ms": 561.4071655273438,
+          "elapsed_ns": 561491200,
+          "end": "2026-12-27T07:21:46.709488+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "19049a4717f6911b7413406b1468546f894c39b718508c8033e74128f3fbb630",
+          "input_sha256": "f32b53b5af5b585ee07f525e9060d2491d26ad2860d5b9efb121234624c1be1c",
+          "kv_bytes": 205520896,
+          "peak_bytes": 1440888832,
+          "prompt": 384,
+          "seed": 50619368
+        }
+      ],
+      "model": "qwen3-0.6b-base",
+      "parameters": 596049920,
+      "process": 0,
+      "python": "3.13.14",
+      "revision": "da87bfb608c14b7cf20ba1ce41287e8de496c0cd",
+      "scripts": {
+        "capture.py": "c5c162835e681be1222ff3ea138f2be5525681c8efcf084b01b5af43bee1d6e3",
+        "plan.py": "d1fe04889e078c2a1d2deabb465f1c413059e9a5e4862a2fc1f03aba03c3c6be"
+      },
+      "seal": "a85ece3f2b41072b7aa353691ee783e2523595ff310c1416b5d40911627872b0",
+      "split": "boundary",
+      "started": "2026-12-27T07:21:25.097312+00:00",
+      "torch": "2.15.0+cu132",
+      "transformers": "5.27.0",
+      "weights": "cd2a512003e2f9f3cd3c32a9c3573f820bb28c940f73c57b1ddaa983d9223eba"
+    },
+    {
+      "cuda": "13.2",
+      "gpu": "NVIDIA GeForce RTX 5060 Laptop GPU",
+      "machine": "rtx5060-laptop-bf16",
+      "measurements": [
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2707.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 71.22,
+            "temperature.gpu": 66.44
+          },
+          "batch": 26,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1890.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 11.35,
+            "temperature.gpu": 56.69
+          },
+          "cuda_ms": 1050.575439453125,
+          "elapsed_ns": 1050676300,
+          "end": "2026-12-27T07:22:14.500533+00:00",
+          "free_bytes": 6156189696,
+          "greedy_sha256": "9b4218e18cf34cd7237d32c290964b491cf14b5e443d58221d5447fbeb1ea2bb",
+          "input_sha256": "78d4816a73dd96bcf6a8e7cc29ef1508535636e1447553c4e709480dd0d61754",
+          "kv_bytes": 1335885824,
+          "peak_bytes": 2670612992,
+          "prompt": 384,
+          "seed": 51709417
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2730.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 60.93,
+            "temperature.gpu": 64.81
+          },
+          "batch": 4,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2580.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 52.05,
+            "temperature.gpu": 60.94
+          },
+          "cuda_ms": 552.5772705078125,
+          "elapsed_ns": 552656500,
+          "end": "2026-12-27T07:22:16.417083+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "efed0039125ac2a2d7211d234a44a22f033bf0774bcf47671d7ad4f0adb41e14",
+          "input_sha256": "a263fe1c080c63252f7e6134f16bc2baaf5fc49b33611c7c249013680e235646",
+          "kv_bytes": 205520896,
+          "peak_bytes": 1440888832,
+          "prompt": 384,
+          "seed": 51619371
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2475.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 60.25,
+            "temperature.gpu": 70.66
+          },
+          "batch": 26,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2347.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 38.72,
+            "temperature.gpu": 59.97
+          },
+          "cuda_ms": 2184.894287109375,
+          "elapsed_ns": 2185051600,
+          "end": "2026-12-27T07:22:25.702968+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "d749544d56541eb26048a26e7a7d848f7ad1f0abedde503888821da69ba9aed1",
+          "input_sha256": "798215b61c4d7acde8a83c1c758ea79ed088b140e12df68955f85f77dfcc3391",
+          "kv_bytes": 4007657472,
+          "peak_bytes": 5518386688,
+          "prompt": 1280,
+          "seed": 51710313
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2685.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 54.51,
+            "temperature.gpu": 69.72
+          },
+          "batch": 4,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2340.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 46.5,
+            "temperature.gpu": 65.19
+          },
+          "cuda_ms": 827.6244506835938,
+          "elapsed_ns": 827721800,
+          "end": "2026-12-27T07:22:29.287274+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "baa6fb1bd1b0246413c8cf6b53a2ee08ee6567917a4a581111c52691ecd752b8",
+          "input_sha256": "a0c0608f7813d42dad51f5cc3037a851e416c1532c4ebecb02b96d7882cfebdd",
+          "kv_bytes": 616562688,
+          "peak_bytes": 1886799872,
+          "prompt": 1280,
+          "seed": 51620267
+        }
+      ],
+      "model": "qwen3-0.6b-base",
+      "parameters": 596049920,
+      "process": 1,
+      "python": "3.13.14",
+      "revision": "da87bfb608c14b7cf20ba1ce41287e8de496c0cd",
+      "scripts": {
+        "capture.py": "c5c162835e681be1222ff3ea138f2be5525681c8efcf084b01b5af43bee1d6e3",
+        "plan.py": "d1fe04889e078c2a1d2deabb465f1c413059e9a5e4862a2fc1f03aba03c3c6be"
+      },
+      "seal": "a85ece3f2b41072b7aa353691ee783e2523595ff310c1416b5d40911627872b0",
+      "split": "boundary",
+      "started": "2026-12-27T07:22:07.491931+00:00",
+      "torch": "2.15.0+cu132",
+      "transformers": "5.27.0",
+      "weights": "cd2a512003e2f9f3cd3c32a9c3573f820bb28c940f73c57b1ddaa983d9223eba"
+    },
+    {
+      "cuda": "13.2",
+      "gpu": "NVIDIA GeForce RTX 5060 Laptop GPU",
+      "machine": "rtx5060-laptop-bf16",
+      "measurements": [
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2550.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 58.34,
+            "temperature.gpu": 64.41
+          },
+          "batch": 4,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2032.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 12.7,
+            "temperature.gpu": 56.69
+          },
+          "cuda_ms": 841.3648071289062,
+          "elapsed_ns": 841464300,
+          "end": "2026-12-27T07:22:57.701956+00:00",
+          "free_bytes": 6156189696,
+          "greedy_sha256": "83219364460109e498f013b5e79e0c4a457a72e15d0dae91262d98dcacb3fce3",
+          "input_sha256": "f034313642f05f47354c597bb53dfa48a6efacdee4fcb485c76c335d2727f6b2",
+          "kv_bytes": 616562688,
+          "peak_bytes": 1886799872,
+          "prompt": 1280,
+          "seed": 52620270
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2482.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 63.05,
+            "temperature.gpu": 70.25
+          },
+          "batch": 26,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2602.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 15.86,
+            "temperature.gpu": 60.41
+          },
+          "cuda_ms": 2285.775390625,
+          "elapsed_ns": 2285924100,
+          "end": "2026-12-27T07:23:07.307646+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "69fb80d5442c3529e89cd899f3c7e212a3bef4b860fbb53b60940db27fe17494",
+          "input_sha256": "1c771c65c91307e5564d6e8de6a2cd24d2b16739f805923849acbdfe61e20cb0",
+          "kv_bytes": 4007657472,
+          "peak_bytes": 5518386688,
+          "prompt": 1280,
+          "seed": 52710316
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2512.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 58.2,
+            "temperature.gpu": 70.97
+          },
+          "batch": 26,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1380.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 10.52,
+            "temperature.gpu": 63.91
+          },
+          "cuda_ms": 1116.093017578125,
+          "elapsed_ns": 1116189300,
+          "end": "2026-12-27T07:23:11.045546+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "78111d3674239f9d323c414f2be71baf3334736d58651f80bc6b847130405929",
+          "input_sha256": "578d946138ac55ade95111b0fc305b7ca50a6bc584603088005da2f593ed8ca4",
+          "kv_bytes": 1335885824,
+          "peak_bytes": 2670612992,
+          "prompt": 384,
+          "seed": 52709420
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2707.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 57.28,
+            "temperature.gpu": 69.78
+          },
+          "batch": 4,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2565.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 10.45,
+            "temperature.gpu": 67.66
+          },
+          "cuda_ms": 533.8218383789062,
+          "elapsed_ns": 533901400,
+          "end": "2026-12-27T07:23:12.976335+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "cb70591e6cc010a5c8d2fc646701dc9e635f516e3c9b160bf1c2309279889757",
+          "input_sha256": "5a55cdb2523e603122e1ffe7295c4c9d4231125fbe1648e446445c9a09bd41fa",
+          "kv_bytes": 205520896,
+          "peak_bytes": 1440888832,
+          "prompt": 384,
+          "seed": 52619374
+        }
+      ],
+      "model": "qwen3-0.6b-base",
+      "parameters": 596049920,
+      "process": 2,
+      "python": "3.13.14",
+      "revision": "da87bfb608c14b7cf20ba1ce41287e8de496c0cd",
+      "scripts": {
+        "capture.py": "c5c162835e681be1222ff3ea138f2be5525681c8efcf084b01b5af43bee1d6e3",
+        "plan.py": "d1fe04889e078c2a1d2deabb465f1c413059e9a5e4862a2fc1f03aba03c3c6be"
+      },
+      "seal": "a85ece3f2b41072b7aa353691ee783e2523595ff310c1416b5d40911627872b0",
+      "split": "boundary",
+      "started": "2026-12-27T07:22:50.209976+00:00",
+      "torch": "2.15.0+cu132",
+      "transformers": "5.27.0",
+      "weights": "cd2a512003e2f9f3cd3c32a9c3573f820bb28c940f73c57b1ddaa983d9223eba"
+    },
+    {
+      "cuda": "13.2",
+      "gpu": "NVIDIA GeForce RTX 5060 Laptop GPU",
+      "machine": "rtx5060-laptop-bf16",
+      "measurements": [
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2610.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 50.62,
+            "temperature.gpu": 66.56
+          },
+          "batch": 26,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2100.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 15.56,
+            "temperature.gpu": 59.47
+          },
+          "cuda_ms": 1137.732177734375,
+          "elapsed_ns": 1137825400,
+          "end": "2026-12-27T07:23:35.360158+00:00",
+          "free_bytes": 6156189696,
+          "greedy_sha256": "774c1aa7de62556f469edb214fab29c0ac7d5e53694ab33dbb8b3a36c3f848a6",
+          "input_sha256": "dd3f7bbaf1b2a84fc67556b5b9a93b57d73a8231f87c5db19d504cb8102eda0d",
+          "kv_bytes": 1335885824,
+          "peak_bytes": 2670612992,
+          "prompt": 384,
+          "seed": 53709423
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2745.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 65.33,
+            "temperature.gpu": 72.31
+          },
+          "batch": 26,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2085.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 11.47,
+            "temperature.gpu": 61.91
+          },
+          "cuda_ms": 2077.769287109375,
+          "elapsed_ns": 2077897900,
+          "end": "2026-12-27T07:23:44.392810+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "ad49f0b2efc63d363e98cc4dfbd20caaaf2eba931c7d9b25e7145441e6564d78",
+          "input_sha256": "0f98fc104b26e72f1aa4ee8fb368ffb6fe459668f16fb4a3139b5b7e102e5d02",
+          "kv_bytes": 4007657472,
+          "peak_bytes": 5518386688,
+          "prompt": 1280,
+          "seed": 53710319
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2640.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 57.72,
+            "temperature.gpu": 70.91
+          },
+          "batch": 4,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2100.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 9.49,
+            "temperature.gpu": 65.28
+          },
+          "cuda_ms": 828.7670288085938,
+          "elapsed_ns": 828854500,
+          "end": "2026-12-27T07:23:47.783765+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "54a6ebd6c01a76bdbe737c5cf75dad0cb2f9a2c818ef9660273d504b9f39dcc6",
+          "input_sha256": "52858f55e534996b8b84f59bb754407052d6ed95875d81085faa94b2a507a42c",
+          "kv_bytes": 616562688,
+          "peak_bytes": 1886799872,
+          "prompt": 1280,
+          "seed": 53620273
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2730.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 59.06,
+            "temperature.gpu": 70.94
+          },
+          "batch": 4,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2737.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 32.22,
+            "temperature.gpu": 66.94
+          },
+          "cuda_ms": 561.3096923828125,
+          "elapsed_ns": 561488400,
+          "end": "2026-12-27T07:23:49.736310+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "ade04277c6eb4f4a3bcf8e17d70e02cc3991cf5c86de23721773da5df3990adf",
+          "input_sha256": "fdc4058263a417cb15ac51579217a30dffee2263feaacc71c543ffd069fdf5dd",
+          "kv_bytes": 205520896,
+          "peak_bytes": 1440888832,
+          "prompt": 384,
+          "seed": 53619377
+        }
+      ],
+      "model": "qwen3-0.6b-base",
+      "parameters": 596049920,
+      "process": 3,
+      "python": "3.13.14",
+      "revision": "da87bfb608c14b7cf20ba1ce41287e8de496c0cd",
+      "scripts": {
+        "capture.py": "c5c162835e681be1222ff3ea138f2be5525681c8efcf084b01b5af43bee1d6e3",
+        "plan.py": "d1fe04889e078c2a1d2deabb465f1c413059e9a5e4862a2fc1f03aba03c3c6be"
+      },
+      "seal": "a85ece3f2b41072b7aa353691ee783e2523595ff310c1416b5d40911627872b0",
+      "split": "boundary",
+      "started": "2026-12-27T07:23:29.085717+00:00",
+      "torch": "2.15.0+cu132",
+      "transformers": "5.27.0",
+      "weights": "cd2a512003e2f9f3cd3c32a9c3573f820bb28c940f73c57b1ddaa983d9223eba"
+    },
+    {
+      "cuda": "13.2",
+      "gpu": "NVIDIA GeForce RTX 5060 Laptop GPU",
+      "machine": "rtx5060-laptop-bf16",
+      "measurements": [
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2662.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 56.97,
+            "temperature.gpu": 67.69
+          },
+          "batch": 4,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2107.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 16.21,
+            "temperature.gpu": 60.47
+          },
+          "cuda_ms": 831.9331665039062,
+          "elapsed_ns": 832088600,
+          "end": "2026-12-27T07:24:13.114420+00:00",
+          "free_bytes": 6156189696,
+          "greedy_sha256": "37a877555494296607650a0282c34d7bcd167fe8404fb7a1d21854d8ab527857",
+          "input_sha256": "6d2dfcd9ee9f30b250de377ff688e8c5a5139f88df66450ec5ffd4575578896b",
+          "kv_bytes": 616562688,
+          "peak_bytes": 1886799872,
+          "prompt": 1280,
+          "seed": 54620276
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2610.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 53.29,
+            "temperature.gpu": 69.34
+          },
+          "batch": 26,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2287.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 12.03,
+            "temperature.gpu": 62.72
+          },
+          "cuda_ms": 1069.4114990234375,
+          "elapsed_ns": 1069515400,
+          "end": "2026-12-27T07:24:16.781806+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "2693ea4144624c00af60a1147b1f36e52370cd39844cfd800b4a8d5484180d18",
+          "input_sha256": "b05df5d866fe5db9ca7039dc2c8afea67818b2f76fa020e31fc3c6b5b4803692",
+          "kv_bytes": 1335885824,
+          "peak_bytes": 2670612992,
+          "prompt": 384,
+          "seed": 54709426
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2670.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 61.62,
+            "temperature.gpu": 71.88
+          },
+          "batch": 26,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 2317.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 8.31,
+            "temperature.gpu": 64.84
+          },
+          "cuda_ms": 2041.64794921875,
+          "elapsed_ns": 2041778300,
+          "end": "2026-12-27T07:24:25.629389+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "3bc61e4d4cece832798f273aab4048186e5b3e0f4866899c66485124f612e591",
+          "input_sha256": "0bab1d3a0f1a185d65fe4289e5ee8bc1bc9a0b9bec6fc1e15ecab9f475f27835",
+          "kv_bytes": 4007657472,
+          "peak_bytes": 5518386688,
+          "prompt": 1280,
+          "seed": 54710322
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2715.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 59.57,
+            "temperature.gpu": 71.41
+          },
+          "batch": 4,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1897.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 8.15,
+            "temperature.gpu": 65.97
+          },
+          "cuda_ms": 527.6859130859375,
+          "elapsed_ns": 527776900,
+          "end": "2026-12-27T07:24:27.755672+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "8634420fc2a7875029248a71fdefdddbd3d3c8a302fd8f658c431049c0f0464e",
+          "input_sha256": "c3891a96ab44741a5fc72eb9eadd3d9cf556314400ecf450f50918295c8c193f",
+          "kv_bytes": 205520896,
+          "peak_bytes": 1440888832,
+          "prompt": 384,
+          "seed": 54619380
+        }
+      ],
+      "model": "qwen3-0.6b-base",
+      "parameters": 596049920,
+      "process": 4,
+      "python": "3.13.14",
+      "revision": "da87bfb608c14b7cf20ba1ce41287e8de496c0cd",
+      "scripts": {
+        "capture.py": "c5c162835e681be1222ff3ea138f2be5525681c8efcf084b01b5af43bee1d6e3",
+        "plan.py": "d1fe04889e078c2a1d2deabb465f1c413059e9a5e4862a2fc1f03aba03c3c6be"
+      },
+      "seal": "a85ece3f2b41072b7aa353691ee783e2523595ff310c1416b5d40911627872b0",
+      "split": "boundary",
+      "started": "2026-12-27T07:24:06.847258+00:00",
+      "torch": "2.15.0+cu132",
+      "transformers": "5.27.0",
+      "weights": "cd2a512003e2f9f3cd3c32a9c3573f820bb28c940f73c57b1ddaa983d9223eba"
+    },
+    {
+      "cuda": "13.2",
+      "gpu": "NVIDIA GeForce RTX 5060 Laptop GPU",
+      "machine": "rtx5060-laptop-bf16",
+      "measurements": [
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2692.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 66.52,
+            "temperature.gpu": 67.62
+          },
+          "batch": 26,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1732.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 11.62,
+            "temperature.gpu": 57.0
+          },
+          "cuda_ms": 1010.6292724609375,
+          "elapsed_ns": 1010732900,
+          "end": "2026-12-27T07:24:52.191910+00:00",
+          "free_bytes": 6156189696,
+          "greedy_sha256": "cab550e054d2826dd08fd5b2bc505de6d0b63989ca1e444a4bb465283b4deec5",
+          "input_sha256": "65f510118bd82bd024c7b3160891e82522050c56cf4561cd01aca1c25a7c9fe0",
+          "kv_bytes": 1335885824,
+          "peak_bytes": 2670612992,
+          "prompt": 384,
+          "seed": 55709429
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2685.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 67.59,
+            "temperature.gpu": 71.06
+          },
+          "batch": 26,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1717.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 11.35,
+            "temperature.gpu": 60.19
+          },
+          "cuda_ms": 1999.3680419921875,
+          "elapsed_ns": 1999620500,
+          "end": "2026-12-27T07:25:01.118641+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "c511ce3fbbc517c8f7aaf33258b5436c126d053431fcdcf7b8c51bcf6ae1619a",
+          "input_sha256": "eaf3ef1b9dd4638a3beeaab86f051f6d33322853e056007f3eaa276556792308",
+          "kv_bytes": 4007657472,
+          "peak_bytes": 5518386688,
+          "prompt": 1280,
+          "seed": 55710325
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2715.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 60.4,
+            "temperature.gpu": 69.28
+          },
+          "batch": 4,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1695.0,
+            "clocks.current.memory": 9001.0,
+            "driver": "621.24",
+            "power.draw": 53.77,
+            "temperature.gpu": 65.81
+          },
+          "cuda_ms": 781.3381958007812,
+          "elapsed_ns": 781430900,
+          "end": "2026-12-27T07:25:04.350135+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "c790352a77aee8b68f52142d0c7f66a706e32e274aaf9bf479b63c222d5fb330",
+          "input_sha256": "296a6757a1e667a879cc281772fb07977b396dd5057cc8f579074e7bc192c09a",
+          "kv_bytes": 616562688,
+          "peak_bytes": 1886799872,
+          "prompt": 1280,
+          "seed": 55620279
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2722.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 61.96,
+            "temperature.gpu": 69.25
+          },
+          "batch": 4,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1590.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 10.94,
+            "temperature.gpu": 64.44
+          },
+          "cuda_ms": 541.6124877929688,
+          "elapsed_ns": 541698200,
+          "end": "2026-12-27T07:25:06.330126+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "47bb1e8417a752b5116768d81331ba19161ed3413c840f99118477db48fb3247",
+          "input_sha256": "1b073a64cc097a868d84c31bd76b0e664918ef79e3c64b6f3c33d6081eefe10e",
+          "kv_bytes": 205520896,
+          "peak_bytes": 1440888832,
+          "prompt": 384,
+          "seed": 55619383
+        }
+      ],
+      "model": "qwen3-0.6b-base",
+      "parameters": 596049920,
+      "process": 5,
+      "python": "3.13.14",
+      "revision": "da87bfb608c14b7cf20ba1ce41287e8de496c0cd",
+      "scripts": {
+        "capture.py": "c5c162835e681be1222ff3ea138f2be5525681c8efcf084b01b5af43bee1d6e3",
+        "plan.py": "d1fe04889e078c2a1d2deabb465f1c413059e9a5e4862a2fc1f03aba03c3c6be"
+      },
+      "seal": "a85ece3f2b41072b7aa353691ee783e2523595ff310c1416b5d40911627872b0",
+      "split": "boundary",
+      "started": "2026-12-27T07:24:45.530488+00:00",
+      "torch": "2.15.0+cu132",
+      "transformers": "5.27.0",
+      "weights": "cd2a512003e2f9f3cd3c32a9c3573f820bb28c940f73c57b1ddaa983d9223eba"
+    },
+    {
+      "cuda": "13.2",
+      "gpu": "NVIDIA GeForce RTX 5060 Laptop GPU",
+      "machine": "rtx5060-laptop-bf16",
+      "measurements": [
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2595.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 62.94,
+            "temperature.gpu": 61.34
+          },
+          "batch": 26,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1755.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 11.32,
+            "temperature.gpu": 55.03
+          },
+          "cuda_ms": 1020.6383666992188,
+          "elapsed_ns": 1020735700,
+          "end": "2026-12-27T07:25:32.483960+00:00",
+          "free_bytes": 6156189696,
+          "greedy_sha256": "6d7dd47b2d0cf69823778bbbc09c731dc806daf1c91abb357878edee5ea3f254",
+          "input_sha256": "dc06b59798be6e66589d6afcd4b6cf8107d1c90445cdb8117e6e31e0c154a9ec",
+          "kv_bytes": 1335885824,
+          "peak_bytes": 2670612992,
+          "prompt": 384,
+          "seed": 56709432
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2737.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 58.98,
+            "temperature.gpu": 64.12
+          },
+          "batch": 4,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 1755.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 45.93,
+            "temperature.gpu": 58.25
+          },
+          "cuda_ms": 777.3375854492188,
+          "elapsed_ns": 777467000,
+          "end": "2026-12-27T07:25:35.452445+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "4bd159e3fd1c5d0069fecd21a35519597b2d6813d15266f774e79ebb648eb85d",
+          "input_sha256": "01ce4a47c50880a36dd94b96de9eab285b0f80afdc9451ebd73f064362ac0061",
+          "kv_bytes": 616562688,
+          "peak_bytes": 1886799872,
+          "prompt": 1280,
+          "seed": 56620282
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2730.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 61.77,
+            "temperature.gpu": 64.56
+          },
+          "batch": 4,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 352.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 45.72,
+            "temperature.gpu": 58.56
+          },
+          "cuda_ms": 553.5286254882812,
+          "elapsed_ns": 553616100,
+          "end": "2026-12-27T07:25:37.466192+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "fb5d98d2c8bae73ccd88e4c0a2dd4494eb872647f920eb699d101b2829537a6a",
+          "input_sha256": "5df80294e379376a1f5a5e002b3a3f28a9772e900d24f747e59fc696c1c25e47",
+          "kv_bytes": 205520896,
+          "peak_bytes": 1440888832,
+          "prompt": 384,
+          "seed": 56619386
+        },
+        {
+          "after": {
+            "ac": "AC",
+            "clocks.current.graphics": 2677.0,
+            "clocks.current.memory": 11001.0,
+            "driver": "621.24",
+            "power.draw": 69.33,
+            "temperature.gpu": 71.44
+          },
+          "batch": 26,
+          "before": {
+            "ac": "AC",
+            "clocks.current.graphics": 420.0,
+            "clocks.current.memory": 12001.0,
+            "driver": "621.24",
+            "power.draw": 22.24,
+            "temperature.gpu": 59.44
+          },
+          "cuda_ms": 2052.3984375,
+          "elapsed_ns": 2052523900,
+          "end": "2026-12-27T07:25:46.258145+00:00",
+          "free_bytes": 6057623552,
+          "greedy_sha256": "7cfd6cf569a17bd4e3242d3bcd2cf8572620686c8009d1e76fa59cf6515c4199",
+          "input_sha256": "1e0fd2106ad271ae948cc97f6412f63f93c2775dd4e41d2909ccbe5763fd9703",
+          "kv_bytes": 4007657472,
+          "peak_bytes": 5518386688,
+          "prompt": 1280,
+          "seed": 56710328
+        }
+      ],
+      "model": "qwen3-0.6b-base",
+      "parameters": 596049920,
+      "process": 6,
+      "python": "3.13.14",
+      "revision": "da87bfb608c14b7cf20ba1ce41287e8de496c0cd",
+      "scripts": {
+        "capture.py": "c5c162835e681be1222ff3ea138f2be5525681c8efcf084b01b5af43bee1d6e3",
+        "plan.py": "d1fe04889e078c2a1d2deabb465f1c413059e9a5e4862a2fc1f03aba03c3c6be"
+      },
+      "seal": "a85ece3f2b41072b7aa353691ee783e2523595ff310c1416b5d40911627872b0",
+      "split": "boundary",
+      "started": "2026-12-27T07:25:25.622665+00:00",
+      "torch": "2.15.0+cu132",
+      "transformers": "5.27.0",
+      "weights": "cd2a512003e2f9f3cd3c32a9c3573f820bb28c940f73c57b1ddaa983d9223eba"
+    }
+  ],
+  "split": "boundary"
+}

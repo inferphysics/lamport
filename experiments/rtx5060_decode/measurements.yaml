@@ -1,0 +1,30 @@
+machine: rtx5060-laptop-bf16-1
+environment: Windows x64, NVIDIA 621.24, PyTorch 2.15.0+cu132, Transformers 5.27.0, BF16, CUDA graph
+steps:
+- batch: 8
+  seconds: 0.0117473078125
+  predicted_device_seconds: 0.004870380627481685
+- batch: 8
+  seconds: 0.013258765625
+  predicted_device_seconds: 0.005527170024047873
+- batch: 8
+  seconds: 0.0158362484375
+  predicted_device_seconds: 0.006512354118897154
+- batch: 16
+  seconds: 0.014922840625
+  predicted_device_seconds: 0.006267340886975001
+- batch: 16
+  seconds: 0.018278978125
+  predicted_device_seconds: 0.007580919680107376
+- batch: 16
+  seconds: 0.0226095265625
+  predicted_device_seconds: 0.00955128786980594
+- batch: 24
+  seconds: 0.0198182015625
+  predicted_device_seconds: 0.007664301146468317
+- batch: 24
+  seconds: 0.024273221875
+  predicted_device_seconds: 0.009634669336166883
+- batch: 24
+  seconds: 0.0321867890625
+  predicted_device_seconds: 0.01259022162071473

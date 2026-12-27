@@ -39,7 +39,7 @@ from lamport import simulate as sim
 ROOT = Path(__file__).resolve().parents[2]
 CORPUS = ROOT / "calibrations" / "public" / "corpus" / "inferencemax.yaml"
 RESULTS = ROOT / "results" / "public_calibration"
-BUDGET = 8192  # vLLM's default max-num-batched-tokens for online serving
+BUDGET = 2048  # vLLM V1's default max-num-batched-tokens for online serving
 MIN_CONCURRENCY = 32
 MAX_OSL = 1024
 

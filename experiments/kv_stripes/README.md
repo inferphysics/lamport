@@ -213,12 +213,17 @@ below uses the same array count throughout, including partial tiles.
   outputs over the assumed 6 TB/s. The shared path adds a write and read
   of every FP8 weight. Keep the engine layer and head times as floors.
 
-| Raw 64 GB/s per port | Slots per port | Gap in ns | Replay ms |
-| --- | ---: | ---: | ---: |
-| Dedicated ingress | 4 | 100 | 9.9132 |
-| Dedicated ingress | 2 | 100 | 10.0744 |
-| Shared SRAM bandwidth | 4 | 100 | 10.6955 |
-| Dedicated ingress | 4 | 125 | 10.0509 |
+| Path | GB/s per port | Slots | Added gap in ns | Replay ms |
+| --- | ---: | ---: | ---: | ---: |
+| Dedicated ingress | 64 | 4 | 100 | 9.9132 |
+| Dedicated ingress | 64 | 2 | 100 | 10.0744 |
+| Shared SRAM bandwidth | 64 | 4 | 100 | 10.6955 |
+| Dedicated ingress | 64 | 4 | 125 | 10.0509 |
+| Dedicated ingress | 57.6 | 4 | 0 | 9.9666 |
+| Dedicated ingress | 57.6 | 4 | 100 | 10.5151 |
+
+The last two use the machine's derated bandwidth. Adding another 100 ns
+after that reduction pushes the finite-queue replay over budget.
 
 The 8 MiB buffer has 7,969,177 usable whole bytes. Reserve 1,048,576
 for two residuals, 917,504 for two FP32 output tiles, 950,272 for queues
@@ -318,6 +323,12 @@ The 2% alternative also fits one extra vector/control pair at the same
 price, with just 0.006 mm² left. At 5% with the larger clearance, this
 design already costs more than an unchanged #437.
 
+To isolate the planar density choice, also use #437's
+[37.47 mm² Y52P](https://www.techinsights.com/blog/micron-d1b-lpddr5x-dram-transistor-characterization-report)
+for this design. A bank then occupies 81 × 63 pitches. Guards of one and
+four give sides of 3,660 and 3,692 pitches, costing **518.59 and 528.32
+USD** respectively. The latter leaves only 3.06 USD against #437.
+
 ## Reproduce
 
 After [building the extension](../../CONTRIBUTING.md#setup), run from the
@@ -334,6 +345,16 @@ uv run --no-sync python experiments/hackathon/score.py chip \
   experiments/kv_stripes/sizing.json silicon/n7-kv-stripes.yaml
 uv run --no-sync python experiments/kv_stripes/replay.py
 uv run --no-sync pytest -q tests/python/test_silicon_kv_stripes.py
+
+# Additional derated-queue and matched-density rows
+uv run --no-sync python - <<'PY'
+from experiments.kv_stripes.replay import layout, price, resident, stream_ms
+for gap in (0, 100):
+    print(gap, stream_ms(resident(), gap, 57.6, 126, slots=4))
+for guard in (1, 4):
+    side, w, h, strip = layout(1 - 36 / 37.47, guard)
+    print(guard, side, w, h, strip, price(side**2 * 9e-6))
+PY
 ~~~
 
 The search checks widths 80, 96, 112, 128 and 144 on two and four devices.

@@ -82,6 +82,21 @@ def test_stale_download_stops_before_the_first_refit(tmp_path: Path) -> None:
         refit.assert_not_called()
 
 
+def test_h100_stale_download_stops_even_with_two_committed_models() -> None:
+    # The committed sources support two models by themselves. The old snapshot is
+    # missing both Qwen3.5 sweeps and would silently report a different experiment.
+    committed = public.load_corpus(evaluate.CORPUS / "sglang.yaml")
+    with (
+        patch.object(public, "load_corpus", side_effect=[[], committed, []]),
+        patch.object(evaluate, "SGLANG_SHIPPED", set()),
+        patch.object(evaluate, "TRTLLM_SHIPPED", set()),
+        patch.object(evaluate, "evaluate") as refit,
+    ):
+        with pytest.raises(ValueError, match=r"H100 SGLang.*fetch_inferencemax\.py"):
+            evaluate.main()
+        refit.assert_not_called()
+
+
 def test_fp8_checkpoint_does_not_imply_fp8_kv() -> None:
     qwen = _row(precision="fp8", run_url=fetcher.RUN + "22208540106/attempts/2")
     r1 = _row(model="dsr1", precision="fp8", run_url=fetcher.RUN + "26486957776/attempts/1")
@@ -112,6 +127,66 @@ def test_fp8_checkpoint_does_not_imply_fp8_kv() -> None:
 )
 def test_qwen_requires_verified_launch(change: dict[str, Any]) -> None:
     assert fetcher.select(QWEN, [_row(**change)]) == []
+
+
+def _h100(**changes: Any) -> dict[str, Any]:
+    return (
+        _row(
+            hardware="h100",
+            precision="fp8",
+            run_url=fetcher.RUN + "28719988201/attempts/1",
+            image="lmsysorg/sglang:v0.5.14-cu130",
+            conc=16,
+            decode_ep=8,
+            num_decode_gpu=64,
+        )
+        | changes
+    )
+
+
+def test_h100_ep_shares_tp_ranks_and_the_run_fold(tmp_path: Path) -> None:
+    short = _h100()
+    long = _h100(id="3", run_url=fetcher.RUN + "34776525730/attempts/1", isl=8192)
+    rows = [short, _h100(id="2", conc=8, decode_ep=1, num_decode_gpu=8), long]
+    points = fetcher.select(QWEN, rows)
+    assert len(points) == 9
+    assert all(p["notes"].endswith("kv_cache_dtype=fp8_e4m3") for p in points)
+    assert short["num_decode_gpu"] == 64
+    path = tmp_path / "points.yaml"
+    path.write_text(json.dumps({"points": points}), encoding="utf-8")
+    pts = public.load_corpus(path)
+    assert {(p.tp, p.weight_format, p.kv_format) for p in pts} == {(8, "fp8", "fp8")}
+    assert {p.value for p in pts if p.metric == "throughput"} == {80}
+    assert {(p.source.url, p.expert_parallel, p.isl) for p in pts} == {
+        (short["run_url"], True, 922),
+        (short["run_url"], False, 922),
+        (long["run_url"], True, 7373),
+    }
+    assert fetcher.select(QWEN, [_h100(num_decode_gpu=8)]) == fetcher.select(QWEN, [short])
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"run_url": "https://example.org/different"},
+        {"image": "another-image"},
+        {"isl": 8192},
+        {"osl": 512},
+        {"decode_tp": 4},
+        {"decode_ep": 4},
+        {"decode_ep": 1, "conc": 8},
+        {"conc": 8},
+        {"num_decode_gpu": 16},
+        {"decode_pp": 2},
+        {"decode_pcp_size": 2},
+        {"decode_dp_attention": True},
+        {"is_multinode": True},
+        {"offload_mode": "cpu"},
+        {"spec_method": "mtp"},
+    ],
+)
+def test_h100_ep_does_not_relax_other_filters(change: dict[str, Any]) -> None:
+    assert fetcher.select(QWEN, [_h100(**change)]) == []
 
 
 @pytest.mark.parametrize("name", list(fetcher.MODELS))

@@ -226,10 +226,187 @@ low-concurrency TTFT points no longer ship a fitted prefill efficiency: by run i
 against 33.81% for overhead alone, and by model 36.33% against 32.30%, with 122 ms serving
 overhead.
 
+## H100 SGLang
+
+Keep H100 experimental. The 23 TPOT observations come from four source URLs and three
+models. Leaving out one source gives 18.9% median absolute relative error, down from
+26.2% uncalibrated. Leaving out one model gives **30.2%**. Qwen3.5 accounts for 18
+of 23 observations. Withholding one of its two sweeps still leaves the other in the
+training set. The fit also puts bandwidth at its upper bound without identifying it.
+
+Regenerate the 2026-12-17 snapshot even if you have a 3,819-point copy. The 3,873-point
+file has SHA-256 `ace30c8b1694a309af60d3eb4cd743c572a42176f98c13e1e27543ac3a898bbf`.
+The 54 additions are H100 SGLang measurements. Removing those rows reproduces
+the prior 3,819-point file byte for byte. The separate ServeRoofline test data
+remain outside all fits.
+
+```sh
+python experiments/public_calibration/fetch_inferencemax.py
+python experiments/public_calibration/evaluate.py
+```
+
+The second command refits every machine. See `h100x8-nvlink` in
+`results/public_calibration/summary_sglang.json`. No H100 SGLang file ships. Each
+of the 23 configurations below supplies TPOT, median TTFT and output tokens/s.
+Only TPOT enters the decode fit. The 14 TTFT points at concurrency ≤ 16 do not
+establish a prefill efficiency. Throughput is for validation only.
+
+### Two InferenceX sweeps on eight H100s
+
+Both run Qwen3.5-397B-A17B-FP8 in `lmsysorg/sglang:v0.5.14-cu130`. Check
+`logs.engine.engine_args.args` at the reproduce URL in each point's notes.
+These show FP8 KV (`fp8_e4m3`), TP8, PP1 and DP1, with no DP attention or
+speculation. The table links to concurrency 16. Keep all nine loads in each
+sweep together when holding out a source. The [length convention](#mi355x-sglang)
+gives a nominal mean of 0.9 times each length.
+
+| Run | Nominal ISL/OSL | Launch at producing commit | Stored arguments |
+|---|---|---|---|
+| [July 5](https://github.com/SemiAnalysisAI/InferenceX/actions/runs/28719988201/attempts/1) | 1024/1024 | [2eaf828](https://github.com/SemiAnalysisAI/InferenceX/blob/2eaf828b84ebe5cac3c68fabd8a18be99fc6d924/benchmarks/single_node/fixed_seq_len/qwen3.5_fp8_h100.sh#L33-L118) | [432592](https://inferencex.semianalysis.com/api/v1/reproduce?id=432592) |
+| [September 13](https://github.com/SemiAnalysisAI/InferenceX/actions/runs/34776525730/attempts/1) | 8192/1024 | [4594ba5](https://github.com/SemiAnalysisAI/InferenceX/blob/4594ba5950f695683ef3db9f271519c044deacf3/benchmarks/single_node/fixed_seq_len/qwen3.5_fp8_h100.sh#L33-L118) | [441883](https://inferencex.semianalysis.com/api/v1/reproduce?id=441883) |
+
+At concurrency 1, 2, 4 and 8 the launcher uses EP1. At 16, 32, 64, 128 and 256 it
+uses EP8. The snapshot reports 64 decode GPUs for the latter ten points. EP partitions
+the same eight ranks, as shown by [SGLang's expert TP calculation](https://github.com/sgl-project/sglang/blob/v0.5.14/python/sglang/srt/model_executor/model_runner.py#L1114-L1132)
+and [InferenceX's topology](https://github.com/SemiAnalysisAI/InferenceX/blob/4594ba5950f695683ef3db9f271519c044deacf3/infx/results/topology.py#L9-L24).
+Both the [July](https://github.com/SemiAnalysisAI/InferenceX/blob/2eaf828b84ebe5cac3c68fabd8a18be99fc6d924/utils/process_result.py#L108-L124) and
+[September](https://github.com/SemiAnalysisAI/InferenceX/blob/4594ba5950f695683ef3db9f271519c044deacf3/infx/results/fixed_sequence.py#L147-L167)
+scorers normalize output by eight GPUs here. Multiply per-GPU throughput by eight.
+The exception in the fetcher is restricted to these run attempts and layouts.
+
+### Two single-GPU sources
+
+- [GPUStack Qwen3-8B](https://github.com/gpustack/gpustack/blob/9b562a7eb8e89e1a45741100455248f5f8d478b4/docs/performance-lab/qwen3-8b/h100-latency.md#L70-L248)
+  has BF16 and FP8 launches at lines 114 and 219. Both use the configured
+  concurrency of four (the printed peaks are 12 and 11) and 100 ShareGPT requests.
+  Round each token total divided by completions. Keep the published mean TPOT
+  and group both precisions together.
+- [Winder.AI](https://github.com/winderai/llm-inference-benchmark/blob/6f181fd8a8833158c7c5322b4b6d9340c8bc8774/results/h100.json#L225-L290)
+  ran Llama-3.1-8B-Instruct at concurrency 1, 10 and 50. Use the
+  [published run](https://github.com/winderai/llm-inference-benchmark/blob/6f181fd8a8833158c7c5322b4b6d9340c8bc8774/README.md#L89) and group all three together.
+  The harness calls its [per-request decode time divided by output tokens after
+  the first](https://github.com/winderai/llm-inference-benchmark/blob/6f181fd8a8833158c7c5322b4b6d9340c8bc8774/measurement.py#L45-L49) inter-token latency. Its p50 is
+  median TPOT. Record the published mean lengths, rounded to whole tokens.
+  The results label the weights FP16. The [checkpoint](https://huggingface.co/api/models/unsloth/Llama-3.1-8B-Instruct/revision/4699cc75b550f9c6f3173fb80f4703b62d946aa5)
+  lists 8,030,261,248 BF16 elements. In [logs.tgz](https://github.com/winderai/llm-inference-benchmark/blob/6f181fd8a8833158c7c5322b4b6d9340c8bc8774/logs.tgz),
+  see `logs/h100/sglang-c{1,10,50}.log`, lines 6 and 20, for automatic weight
+  dtype, the single-rank launch and BF16 KV.
+
+### Check a different H100 source
+
+[ServeRoofline-Bench](../../docs/design/public-calibration.md#sglang-on-a-single-h100-sxm-external-check)
+reserves batch 5 for testing. The Qwen3-8B config lets the
+[raw-data check](verify_serveroofline.py) include server 113. Under the
+same overlap and KV screens as #399, six more runs qualify, covering
+840 requests. The 8k-input, 64-stream run needs 587,136 KV tokens at
+the longest observed length. The pool holds 374,602. Client overlap
+peaks at 45 streams. Leave it out.
+
+All 18 retained runs stay external. The H100 entry in
+`summary_sglang.json` reports the test source against the fit on the
+23 primary decode observations. This checks transfer to a new source.
+Two models also appear in the fit. As an additional check, withhold
+each test model's primary points too, refit the same parameters and
+pool the test errors. Count each test run once. The figures below
+are median absolute relative errors of median TPOT.
+
+| ServeRoofline test slice | Runs | Default | New source | New source and model |
+|---|---:|---:|---:|---:|
+| All | 18 | 24.29% | 10.55% | 12.58% |
+| One stream | 4 | 20.28% | 14.63% | 23.07% |
+| Gemma 4 26B-A4B | 3 | 41.78% | 5.57% | 5.57% |
+| Llama 3.1 8B | 6 | 22.55% | 14.43% | 30.08% |
+| Qwen3-32B | 3 | 22.22% | 12.22% | 12.22% |
+| Qwen3-8B | 6 | 25.01% | 10.02% | 21.63% |
+
+Gemma and Qwen3-32B are unseen either way. Withhold the three Winder
+observations for Llama and the two GPUStack observations for Qwen3-8B.
+The pooled result improves over default, but Llama and the single-stream
+controls get worse under the joint holdout. The single-stream comparison
+uses just one run per model. In the concurrent runs the scheduler batch
+is unknown. These checks add evidence against enabling a default.
+
+Reproduce from the root after refreshing the snapshot, with the release
+extension installed. The separate two-point LMSYS fit from #399 remains
+available in `serveroofline.py`.
+
+```sh
+uv run --no-sync python - <<'PY'
+from experiments.public_calibration import evaluate as ev
+from lamport import public
+from statistics import median
+
+gpu = "h100x8-nvlink"
+_, sp, pred = ev._predictor(gpu, "sglang")
+data = public.load_corpus(ev.CORPUS / "inferencemax.yaml")
+data += public.load_corpus(ev.CORPUS / "sglang.yaml")
+pts = [p for p in data if p.machine == gpu and p.engine == "sglang" and p.metric == "tpot"]
+test = public.load_corpus(ev.CORPUS / "serveroofline-test.yaml")
+assert len(pts) == 23 and len(test) == 18
+assert {p.source.url for p in test}.isdisjoint(p.source.url for p in pts)
+assert {p.id for p in test}.isdisjoint(p.id for p in pts)
+
+def train(rows):
+    fit = public.fit_points(ev.ROOT, gpu, rows, ev.PARAMS, engine="sglang")
+    return ev._x(fit)
+
+all_fit = train(pts)
+models = sorted({p.model for p in test})
+folds = {m: train([p for p in pts if p.model != m]) if any(p.model == m for p in pts)
+         else all_fit for m in models}
+
+def result(label, group):
+    def err(p, x):
+        return abs(pred.predict(p, x) / p.value - 1)
+    a = median(err(p, sp.start) for p in group)
+    b = median(err(p, all_fit) for p in group)
+    c = median(err(p, folds[p.model]) for p in group)
+    print(label, len(group), f"{a:.2%}", f"{b:.2%}", f"{c:.2%}")
+
+result("all", test)
+result("single", [p for p in test if p.concurrency == 1])
+for m in models:
+    result(m, [p for p in test if p.model == m])
+PY
+```
+
+### Independent stress test
+
+`gpustack-bursts.yaml` contains six launches, each with 1,000 outstanding requests
+at peak and 1,000 completions. A request can wait in a queue. Treat the peak as
+a single batch only for stress testing. Keep every metric from these pages out
+of the fit.
+
+The six launch commands omit `--max-running-requests`. SGLang computes a cap from
+the token budget and the request pool at runtime. See
+[0.5.4.post2](https://github.com/sgl-project/sglang/blob/v0.5.4.post2/python/sglang/srt/managers/tp_worker.py#L277-L288)
+and [0.5.5.post1](https://github.com/sgl-project/sglang/blob/v0.5.5.post1/python/sglang/srt/managers/tp_worker.py#L279-L290).
+The reports omit the actual running batch. `single_batch: true` models one wave
+of arrivals. It cannot establish how many sequences were decoding together.
+
+| GPUStack launch | TP | Configurations | TPOT error, uncalibrated → fitted |
+|---|---|---|---|
+| [gpt-oss-20b](https://github.com/gpustack/gpustack/blob/9b562a7eb8e89e1a45741100455248f5f8d478b4/docs/performance-lab/gpt-oss-20b/h100.md#L116) | 1 | MXFP4 experts | 95% → 94% |
+| [GLM-4.5-Air](https://github.com/gpustack/gpustack/blob/9b562a7eb8e89e1a45741100455248f5f8d478b4/docs/performance-lab/glm-4.5-air/h100.md#L119-L225) | 4 | BF16, FP8, BF16 with EP4 | 87% → 84% |
+| [Qwen3-14B](https://github.com/gpustack/gpustack/blob/9b562a7eb8e89e1a45741100455248f5f8d478b4/docs/performance-lab/qwen3-14b/h100.md#L187) | 1 | FP8 ShareGPT and [128-token input](https://github.com/gpustack/gpustack/blob/9b562a7eb8e89e1a45741100455248f5f8d478b4/docs/performance-lab/qwen3-14b/h100.md#L505) | 93% → 93% |
+
+The table gives median absolute relative error by page. Even after fitting, errors
+exceed 80% on every page. These errors alone cannot separate queueing from model error.
+The corpus excludes launches with ambiguous engine settings and runs the default
+planner cannot fit at reported peak concurrency, including the
+[984-request Qwen3-235B-A22B run](https://github.com/gpustack/gpustack/blob/9b562a7eb8e89e1a45741100455248f5f8d478b4/docs/performance-lab/qwen3-235b-a22b/h100.md#L116).
+It also excludes duplicate variants that change only the kernel or graph backend.
+
+For GPUStack, KV format is inferred. Without a KV override or separate KV
+quantization, SGLang takes the model dtype. See [0.5.3.post3](https://github.com/sgl-project/sglang/blob/v0.5.3.post3/python/sglang/srt/model_executor/model_runner.py#L1552-L1564),
+[0.5.4.post2](https://github.com/sgl-project/sglang/blob/v0.5.4.post2/python/sglang/srt/model_executor/model_runner.py#L1487-L1499) and [0.5.5.post1](https://github.com/sgl-project/sglang/blob/v0.5.5.post1/python/sglang/srt/model_executor/model_runner.py#L1520-L1532).
+For [gpt-oss](https://github.com/sgl-project/sglang/blob/v0.5.4.post2/python/sglang/srt/server_args.py#L970-L974)
+SGLang uses BF16 with MXFP4 experts.
+
 ## MI325X SGLang
 
 Regenerate the 2026-12-17 file even if you have the earlier 3,462-point download.
-The file now has 3,819 points. The vLLM rows include the [gpt-oss KV update](#gpt-oss-kv).
+The file now has 3,873 points. The vLLM rows include the [gpt-oss KV update](#gpt-oss-kv).
 
 ```sh
 python experiments/public_calibration/fetch_inferencemax.py
@@ -275,8 +452,8 @@ about transfer to other architectures, especially for TTFT.
 ## gpt-oss KV
 
 Regenerate the 2026-12-17 file even if you have the earlier 3,552-point download.
-The file now has 3,819 points and SHA-256
-`ca104b891578355449432008b0355724ed04761af682b1cb3fbe0b11a22d50a4`. The 168 B200 vLLM
+The file now has 3,873 points and SHA-256
+`ace30c8b1694a309af60d3eb4cd743c572a42176f98c13e1e27543ac3a898bbf`. The 168 B200 vLLM
 gpt-oss-120b rows record `kv_format: fp8` instead of `bf16`; the point keys are unchanged.
 
 The two B200 vLLM gpt-oss-120b runs in the snapshot pass `--kv-cache-dtype fp8` in
@@ -367,7 +544,7 @@ measurements; no chart interpolation or local GPU runs.
 
 ## B200 and MI300X SGLang
 
-Regenerate the 2026-12-17 file before fitting: it has 3,819 points. The B200 and MI300X
+Regenerate the 2026-12-17 file before fitting. It has 3,873 points. The B200 and MI300X
 Qwen3.5 additions are 207 measurements (69 TPOT, 69 TTFT and 69 throughput) from eight public
 InferenceX runs. They pass the same selection as the other InferenceX rows: single-node,
 aggregated serving (`decode_ep == 1`, GPUs used = TP, no DP attention), no speculative decoding

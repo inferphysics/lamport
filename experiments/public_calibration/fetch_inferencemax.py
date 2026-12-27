@@ -16,9 +16,9 @@ Metrics: mean TPOT (decode fit), median TTFT (prefill fit) and output throughput
 (validation only, ``serving.py``), one point each per run.
 
 Every model uses the same 2026-12-17 API snapshot for serving, transfer and SGLang calibration.
-For MI325X and MI355X SGLang, Qwen3.5 SGLang on B200 and MI300X, and TensorRT-LLM, retain only
-launches with verified checkpoint and KV formats; the B200, MI300X and mixed-format MI355X
-points also record the launch's ``kv_cache_dtype``. The two MI355X Qwen3.5 MXFP4 sweeps encode
+For H100, MI325X and MI355X SGLang, Qwen3.5 SGLang on B200 and MI300X, and TensorRT-LLM, retain
+only launches with verified checkpoint and KV formats. The H100, B200, MI300X and mixed-format
+MI355X points record the launch's ``kv_cache_dtype``. The two MI355X Qwen3.5 MXFP4 sweeps encode
 mixed formats physically; the AttnFP8-V2 tuple (``weight_format=fp8``, ``expert_format=mxfp4``,
 ``kv_format=fp8``) models non-expert weights as FP8 while the checkpoint's attention projections
 are FP8 and its other linear layers are MXFP4.
@@ -82,7 +82,11 @@ MI355X_SGLANG: dict[str, Launch] = {
     RUN + "29333759620/attempts/1": ("qwen3.5", "fp4", "mxfp4", None, "bf16", "auto"),
     RUN + "36507377618/attempts/1": ("qwen3.5", "fp4", "fp8", "mxfp4", "fp8", "fp8_e4m3"),
 }
-VERIFIED_SGLANG = {"mi325x8-xgmi": MI325X_SGLANG, "mi355x8-xgmi": MI355X_SGLANG}
+H100_ISL = {RUN + "28719988201/attempts/1": 1024, RUN + "34776525730/attempts/1": 8192}
+VERIFIED_SGLANG = {
+    "mi325x8-xgmi": MI325X_SGLANG,
+    "mi355x8-xgmi": MI355X_SGLANG,
+}
 # Both B200 vLLM gpt-oss-120b launches pass --kv-cache-dtype fp8; reproduce ids 95631 and 417466.
 B200_VLLM_GPT_OSS_FP8_KV = {
     RUN + "22411520603/attempts/2",  # id 95631, vllm-openai:v0.15.1
@@ -116,7 +120,11 @@ MI300X_SGLANG: dict[str, Launch] = {
     RUN + "25984517560/attempts/4": ("qwen3.5", "fp8", "fp8", None, "bf16", "auto"),
     RUN + "26008642156/attempts/1": ("qwen3.5", "bf16", "bf16", None, "bf16", "auto"),
 }
+H100_SGLANG: dict[str, Launch] = {
+    url: ("qwen3.5", "fp8", "fp8", None, "fp8", "fp8_e4m3") for url in H100_ISL
+}
 VERIFIED_QWEN_SGLANG = {
+    "h100x8-nvlink": H100_SGLANG,
     "b200x8-nvlink": B200_SGLANG,
     "mi300x8-xgmi": MI300X_SGLANG,
     "mi325x8-xgmi": MI325X_SGLANG,
@@ -145,6 +153,23 @@ def formats(model: str, precision: str, machine: str) -> dict[str, Any]:
     return {"weight_format": "fp8", "kv_format": kv}
 
 
+def _h100_layout(r: dict[str, Any]) -> bool:
+    """Only the two verified sweeps. EP partitions the same eight TP ranks."""
+    if r["image"] != "lmsysorg/sglang:v0.5.14-cu130" or int(r["decode_tp"]) != 8:
+        return False
+    if int(r["isl"]) != H100_ISL[r["run_url"]] or int(r["osl"]) != 1024:
+        return False
+    axes = ("dp", "pp", "decode_pp", "decode_dcp_size", "decode_pcp_size")
+    if any(r.get(k) not in (None, 1) for k in axes):
+        return False
+    ep, gpus, c = int(r["decode_ep"]), int(r["num_decode_gpu"]), int(r["conc"])
+    if ep == 1:
+        return gpus == 8 and c in (1, 2, 4, 8)
+    # The snapshot reports TP times EP. Both launchers and throughput denominators
+    # use eight GPUs. Accept a corrected count too. See README.md for the run commits.
+    return ep == 8 and gpus in (8, 64) and c in (16, 32, 64, 128, 256)
+
+
 def select(name: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     record_model, model = MODELS[name]
     latest: dict[tuple[Any, ...], dict[str, Any]] = {}
@@ -161,7 +186,7 @@ def select(name: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             launch = launches.get(r["run_url"])
             if launch is None or launch[:2] != (record_model, r["precision"]):
                 continue
-            if int(r["decode_ep"]) != 1 or r.get("decode_dp_attention") is not False:
+            if r.get("decode_dp_attention") is not False:
                 continue
         if engine == "trtllm":
             launch = TRTLLM.get((r["run_url"], r["precision"]))
@@ -174,7 +199,12 @@ def select(name: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if model == "deepseek-v3" and r["precision"] != "fp8":
             continue
         tp = int(r["decode_tp"])
-        if int(r["num_decode_gpu"]) != tp or tp > 8 or r.get("decode_dp_attention"):
+        if tp > 8 or r.get("decode_dp_attention"):
+            continue
+        if launches is not None and machine == "h100x8-nvlink":
+            if not _h100_layout(r):
+                continue
+        elif int(r["num_decode_gpu"]) != tp or (launches is not None and int(r["decode_ep"]) != 1):
             continue
         metrics = r.get("metrics") or {}
         tpot = metrics.get("mean_tpot")
@@ -201,6 +231,8 @@ def select(name: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if experts is not None:
                 fmt["expert_format"] = experts
             fmt["kv_format"] = kv
+            if machine == "h100x8-nvlink" and int(r["decode_ep"]) == 8:
+                notes += "; EP8 shares the eight TP ranks (see the run launcher)"
             # Keep source.url at run granularity for leave-one-source-out.
             notes += f"; https://inferencex.semianalysis.com/api/v1/reproduce?id={r['id']}"
             if kv_cache_dtype is not None:

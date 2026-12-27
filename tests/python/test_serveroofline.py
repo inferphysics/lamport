@@ -37,8 +37,9 @@ def test_serveroofline_is_a_separate_source_and_model_holdout() -> None:
         "gemma-4-26b-a4b": 3,
         "llama-3.1-8b": 6,
         "qwen3-32b": 3,
+        "qwen3-8b": 6,
     }
-    assert len({p.model for p in test if p.concurrency == 1}) == 3
+    assert len({p.model for p in test if p.concurrency == 1}) == 4
     # None of the oversubscribed long-prompt, 64-stream measurements should get in.
     assert all(p.concurrency != 64 or p.isl < 1024 for p in test)
     name = replay["H100"]
@@ -57,3 +58,9 @@ def test_serveroofline_is_a_separate_source_and_model_holdout() -> None:
         assert 0 < p.value < 0.1 and math.isfinite(pr.predict(p, sp.start))
     first = next(p for p in test if p.id == "srb-110-1k1k_conc1")
     assert first.value == pytest.approx(0.00521290324)
+    # The 64-stream short prompt fits. The 64-stream long prompt does not.
+    names = {p.id for p in test}
+    assert "srb-113-1k1k_conc64" in names
+    assert "srb-113-8k1k_conc64" not in names
+    qwen = next(p for p in test if p.id == "srb-113-1k1k_conc1")
+    assert qwen.value == pytest.approx(0.00674623459)

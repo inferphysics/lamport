@@ -1,0 +1,56 @@
+schema: machine-v1
+name: iris-xe-96-fp16-1
+description: Intel Iris Xe, 96 EUs on Core i7-1185G7. Resident FP16, shared DDR4.
+cost_kind: layerwise
+device_count: 1
+device:
+  paths:
+  - id: shared_bus
+    read_bytes_per_s: 31316200000.0
+    source:
+      ref: experiments/iris_xe_fp16/run-{572,913,3509}.json and replay.py. Logical input bytes of
+        stream-128 per OpenCL device second.
+      confidence: measured
+  tiers:
+  - name: shared
+    kind: ddr
+    path: shared_bus
+    capacity_bytes: 3288334336
+    kv_formats:
+    - fp16
+    uses:
+    - weights
+    - kv
+    - scratch
+    source:
+      ref: experiments/iris_xe_fp16/run-{572,913,3509}.json and replay.py. Single-arena ceiling. Minimum
+        of global_bytes, max_alloc_bytes and available physical memory before and after each capture.
+      confidence: measured
+  compute:
+    peak_flops_per_s:
+      fp16: 617597000000.0
+    efficiency:
+      decode: 0.808282
+      prefill: 0.893759
+      attention: 0.631715
+    source:
+      ref: experiments/iris_xe_fp16/run-{572,913,3509}.json and replay.py. Highest measured FP16 rate
+        (square-768). Group work over summed device times relative to the unrounded peak. Attention
+        includes softmax time.
+      confidence: measured
+topology:
+- level: package
+  devices: 1
+  bytes_per_s: 0
+  hop_ns: 0
+  source:
+    ref: experiments/iris_xe_fp16/run-{572,913,3509}.json and replay.py. OpenCL reports one GPU. No
+      inter-device traffic or hops.
+    confidence: measured
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+source:
+  ref: experiments/iris_xe_fp16/run-{572,913,3509}.json and replay.py. OpenCL 3.0 NEO, driver 32.0.101.7088,
+    PyOpenCL 2026.1.5. One shared pool. See capture.py, kernels.cl and README.md for the experiment.
+  confidence: measured

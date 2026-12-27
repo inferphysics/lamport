@@ -71,13 +71,18 @@ def test_reserve_only_raises_capacity_and_tracks_the_probability() -> None:
 
 
 def test_plans_and_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """On one H100 the heavy-tailed workload's reserve pushes more KV to host memory, so the
-    planned step is no faster; the flag needs a workload."""
+    """On one H100 the heavy-tailed workload's reserve leaves room for fewer requests, so the
+    plan serves no more: fewer resident slots and no more throughput (since #376, a plan that
+    would offload weights for all 64 clients stays resident with fewer slots and queues the
+    rest, so its step can be faster while it serves less). The flag needs a workload."""
     w = ROOT / "workloads" / "mooncake-conversation.yaml"
     plain = planner.plan(LLAMA8, HOST, workload=w)
     held = planner.plan(LLAMA8, HOST, workload=w, kv_probability=0.99)
     assert plain is not None and held is not None
-    assert held["ir"]["prediction"]["tpot_s"] >= plain["ir"]["prediction"]["tpot_s"]
+    tok = [float(r["ir"]["prediction"]["throughput_tok_s"]) for r in (held, plain)]
+    assert tok[0] <= tok[1]
+    slots = [r["ir"]["provenance"]["workload"]["concurrency"] for r in (held, plain)]
+    assert slots[0] <= slots[1]
     with pytest.raises(ValueError, match="needs a workload"):
         planner.plan(LLAMA8, HOST, concurrency=4, context=1000.0, kv_probability=0.99)
     out = tmp_path / "p.json"

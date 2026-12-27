@@ -70,7 +70,7 @@ fn find_tail_start(groups: &[Group], max_det: f64, hi: f64, step: f64) -> usize 
 }
 
 /// Bit-identical trapezoid summation starting from the unit-tail prefix `0..lo`.
-fn integrate_from(lo: usize, hi: f64, step: f64, mut eval: impl FnMut(f64) -> f64) -> f64 {
+fn integrate_from(lo: usize, hi: f64, step: f64, mut eval: impl FnMut(usize, f64) -> f64) -> f64 {
     if lo == GRID {
         let mut total = 0.0;
         for _ in 1..GRID {
@@ -82,9 +82,9 @@ fn integrate_from(lo: usize, hi: f64, step: f64, mut eval: impl FnMut(f64) -> f6
     for _ in 1..lo {
         total += step;
     }
-    let mut prev = if lo == 0 { eval(0.0) } else { 1.0 };
+    let mut prev = if lo == 0 { eval(0, 0.0) } else { 1.0 };
     for i in lo.max(1)..GRID {
-        let cur = eval(grid_x(i, hi, step));
+        let cur = eval(i, grid_x(i, hi, step));
         if prev == 0.0 && cur == 0.0 {
             break;
         }
@@ -164,7 +164,7 @@ pub fn expected_max_normal(mu: &[f64], var: &[f64]) -> f64 {
     let step = hi / (GRID - 1) as f64;
     let lo = find_tail_start(&unique, max_det, hi, step);
     let mut phi = vec![0.0_f64; unique.len()];
-    integrate_from(lo, hi, step, |x| {
+    integrate_from(lo, hi, step, |_, x| {
         if x < max_det {
             return 1.0;
         }
@@ -177,6 +177,34 @@ pub fn expected_max_normal(mu: &[f64], var: &[f64]) -> f64 {
         }
         1.0 - prod
     })
+}
+
+// Independent grid points let the compiler interleave or vectorise the
+// products without reassociating any one of them. The caller still sums the
+// trapezoids one by one and consumes only the valid lanes of the last batch.
+const LANES: usize = 8;
+
+fn group_tails(groups: &[Group], max_det: f64, xs: [f64; LANES]) -> [f64; LANES] {
+    let mut products = [1.0; LANES];
+    let mut unit_tail = xs.map(|x| x < max_det);
+    for &g in groups {
+        let mut factors = xs.map(|x| eval_group_phi(g, x));
+        if factors.iter().all(|&p| p >= 1.0) {
+            continue;
+        }
+        for (unit, p) in unit_tail.iter_mut().zip(&mut factors) {
+            *unit |= *p == 0.0;
+            if *p >= 1.0 {
+                *p = 1.0;
+            }
+        }
+        for _ in 0..g.count {
+            for j in 0..LANES {
+                products[j] *= factors[j];
+            }
+        }
+    }
+    std::array::from_fn(|j| if unit_tail[j] { 1.0 } else { 1.0 - products[j] })
 }
 
 /// Fast path for uniform popularity + contiguous blocks (at most 2 distinct `(mu, var)` groups).
@@ -220,24 +248,20 @@ pub(crate) fn expected_max_normal_from_groups(groups: &[(f64, f64, i32)]) -> f64
     #[allow(clippy::cast_precision_loss)]
     let step = hi / (GRID - 1) as f64;
     let lo = find_tail_start(&active, max_det, hi, step);
-    integrate_from(lo, hi, step, |x| {
-        if x < max_det {
-            return 1.0;
+    let mut values = [0.0; LANES];
+    integrate_from(lo, hi, step, |i, x| {
+        let lane = (i - lo) % LANES;
+        if lane == 0 {
+            let xs = std::array::from_fn(|j| {
+                if j == 0 {
+                    x
+                } else {
+                    grid_x((i + j).min(GRID - 1), hi, step)
+                }
+            });
+            values = group_tails(&active, max_det, xs);
         }
-        let mut prod = 1.0;
-        for &g in &active {
-            let p = eval_group_phi(g, x);
-            if p >= 1.0 {
-                continue;
-            }
-            if p == 0.0 {
-                return 1.0;
-            }
-            for _ in 0..g.count {
-                prod *= p;
-            }
-        }
-        1.0 - prod
+        values[lane]
     })
 }
 
@@ -412,6 +436,27 @@ mod tests {
             proptest::prop_assert_eq!(
                 expected_max_normal(&mu, &var).to_bits(),
                 expected_max_normal_reference(&mu, &var).to_bits()
+            );
+        }
+
+        /// The final batch is often partial. Check both consecutive device
+        /// groups, including a deterministic threshold inside a batch.
+        #[test]
+        fn grouped_lanes_match_the_scalar_grid(
+            mu0 in -2.0_f64..5.0, mu1 in -2.0_f64..5.0,
+            v0 in proptest::prop_oneof![proptest::strategy::Just(0.0), 1e-12_f64..4.0],
+            v1 in 1e-12_f64..4.0,
+            n0 in 0_u16..97, n1 in 1_u16..97,
+        ) {
+            let groups = [(mu0, v0, i32::from(n0)), (mu1, v1, i32::from(n1))];
+            let expand = |x, y| {
+                let mut values = vec![x; usize::from(n0)];
+                values.extend(std::iter::repeat_n(y, usize::from(n1)));
+                values
+            };
+            proptest::prop_assert_eq!(
+                expected_max_normal_from_groups(&groups).to_bits(),
+                expected_max_normal_reference(&expand(mu0, mu1), &expand(v0, v1)).to_bits(),
             );
         }
 

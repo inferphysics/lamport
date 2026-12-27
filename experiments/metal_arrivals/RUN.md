@@ -16,7 +16,16 @@ exp=experiments/metal_arrivals
 uv run --no-sync pytest -q "$exp"
 uv run --no-sync python experiments/hackathon/score.py bench "$exp/ab.json"
 uv run --no-sync python "$exp/audit.py" > /tmp/metal-arrivals-replay.json
+uv run --no-sync python "$exp/figure.py" /tmp/metal-arrivals-replay.json > /tmp/arrivals.svg
+cmp /tmp/arrivals.svg "$exp/arrivals.svg"
 ```
+
+For a separate check with only the Python 3.10+ standard library, run
+`python3 "$exp/independent.py" "$exp"`. It computes the ten window rates by
+differencing cumulative token counts, resamples 2,000 times, and checks
+the resulting ratios and intervals. It also recomputes the two main
+interactions directly from scheduled times and vLLM counter differences.
+The experiment tests compare those estimates with the full audit.
 
 The audit reconstructs the device profile, checks the holdout split, reruns
 the fit, both forecasts and `lamport plan`, and checks the launch settings,

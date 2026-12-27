@@ -12,9 +12,12 @@ from statistics import median
 from typing import NamedTuple
 
 import yaml
-from protocol import DEVICE, NAME, PROBES, SAMPLES, SEEDS, WARM, WEIGHTS, Probe, schedule
+from protocol import DEVICE, PROBES, SAMPLES, SEEDS, WARM, WEIGHTS, Probe, schedule
+from protocol import NAME as CAPTURE_NAME
 
 HERE = Path(__file__).resolve().parent
+# Keep the original hashed capture protocol and both sets of logs byte-for-byte.
+NAME = f"{CAPTURE_NAME}-1"
 MACHINE = HERE.parents[1] / "machines" / f"{NAME}.yaml"
 # NVIDIA GeForce RTX 5060 Laptop GPU column, https://www.nvidia.com/en-us/geforce/laptops/50-series/
 SPEC_GB_S = 384

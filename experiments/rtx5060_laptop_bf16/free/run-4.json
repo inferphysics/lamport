@@ -1,0 +1,11 @@
+{
+  "index": 4,
+  "observed": "2026-12-27T05:50:58.092243+00:00",
+  "gpu": "NVIDIA GeForce RTX 5060 Laptop GPU",
+  "driver": "621.24",
+  "torch": "2.15.0+cu132",
+  "cuda": "13.2",
+  "free_bytes": 7385120768,
+  "total_bytes": 8518369280,
+  "source_sha256": "ad53a00dffcc732719bce4628ee242e674d40e916b0a08e65079029f2c719f7f"
+}

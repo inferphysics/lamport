@@ -1,6 +1,6 @@
 # Single-device measurements for resident weights, KV and scratch. See the replay and limits below.
 schema: machine-v1
-name: rtx5060-laptop-bf16
+name: rtx5060-laptop-bf16-1
 description: "GeForce RTX 5060 Laptop GPU, one 8 GB GDDR7 device. Measured resident BF16 profile."
 cost_kind: layerwise
 device_count: 1
@@ -23,7 +23,9 @@ device:
       source:
         ref: >-
           experiments/rtx5060_laptop_bf16/raw/run-*.json, host.property_bytes and
-          host.cuda_total_bytes. Total CUDA-visible bytes before display and runtime use.
+          host.cuda_total_bytes. Total CUDA-visible bytes. Check mem_get_info for the
+          current free bytes before planning. See experiments/rtx5060_laptop_bf16/free/
+          for five later snapshots with the display active.
         confidence: measured
   compute:
     peak_flops_per_s: {bf16: 32151800000000}

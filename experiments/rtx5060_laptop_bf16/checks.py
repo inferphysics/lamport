@@ -10,6 +10,47 @@ from tempfile import TemporaryDirectory
 import yaml
 from protocol import PROBES, SEEDS, Probe
 from replay import HERE, MACHINE, check, derive, load
+from vram import available, footprint, read_samples
+
+
+class CapacityTests(unittest.TestCase):
+    def test_weights_kv_and_headroom(self):
+        # The pinned checkpoint includes the final 3,072-element norm.
+        self.assertEqual(footprint(0), 6_425_499_648)
+        self.assertEqual(footprint(2), 7_365_023_744)
+        self.assertEqual(footprint(3), 7_834_785_792)
+        total = 8_518_369_280
+        self.assertEqual(available(total, total), 7_666_532_352)
+        self.assertLess(available(footprint(2) - 1, total), footprint(2))
+        self.assertEqual(available(footprint(2), total), footprint(2))
+        self.assertLess(available(total, total), footprint(3))
+
+    def test_free_bytes_are_a_separate_observation(self):
+        series = load(HERE / "raw")
+        self.assertNotIn("free_bytes", series.host)
+        samples = read_samples(HERE / "free", series)
+        # Lock only the five published snapshots to the README, never a recapture.
+        self.assertEqual(samples, [7_385_120_768] * 5)
+        self.assertEqual(available(min(samples), series.capacity) - footprint(2), 20_097_024)
+
+    def test_invalid_or_stale_observations_fail_closed(self):
+        series = load(HERE / "raw")
+        first = json.loads((HERE / "free" / "run-0.json").read_text(encoding="utf-8"))
+        with TemporaryDirectory() as tmp:
+            for field, bad in (
+                ("free_bytes", -1),
+                ("free_bytes", True),
+                ("free_bytes", series.capacity + 1),
+                ("total_bytes", series.capacity - 1),
+                ("observed", series.start.isoformat()),
+                ("index", 1),
+                ("source_sha256", "changed"),
+            ):
+                with self.subTest(field=field, bad=bad):
+                    data = json.dumps({**first, field: bad})
+                    (Path(tmp) / "run-0.json").write_text(data, encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        read_samples(Path(tmp), series)
 
 
 class ReplayTests(unittest.TestCase):

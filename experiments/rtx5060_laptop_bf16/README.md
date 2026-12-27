@@ -1,11 +1,13 @@
 # RTX 5060 Laptop GPU: resident BF16
 
-[Machine file](../../machines/rtx5060-laptop-bf16.yaml) · [Timing files](raw) · [Offline replay](replay.py) · [Capture](capture.py)
+[Machine file](../../machines/rtx5060-laptop-bf16-1.yaml) · [Timing files](raw) · [Free VRAM](free) · [Offline replay](replay.py) · [Capture](capture.py)
 
-On this 8 GB laptop, Lamport places two 4,096-token Llama-3.2-3B requests in
-BF16. Three exceed its default VRAM budget. This is a capacity calculation.
-The measured quantities are CUDA capacity, bandwidth and kernel rates. No
-checkpoint weights or serving engine are involved.
+Lamport plans two 4,096-token Llama-3.2-3B requests in BF16 on this 8 GB
+laptop. With the desktop active, **only 19.17 MiB remained on paper** after
+accounting for weights and two KV caches. Three exceeded both limits.
+For a live deployment start with one request and measure peak allocation
+in the intended engine. This experiment measured memory and kernel rates.
+It did not load that checkpoint or run a serving engine.
 
 ## Reproduce on CPU
 
@@ -13,21 +15,56 @@ From the repository root, with Lamport built and the Python environment active:
 
 ```sh
 dir=experiments/rtx5060_laptop_bf16
-file=machines/rtx5060-laptop-bf16.yaml
+file=machines/rtx5060-laptop-bf16-1.yaml
 python "$dir/checks.py"
 python "$dir/replay.py"
+python "$dir/vram.py"
 lamport check "$file"
 python experiments/hackathon/score.py machine "$file"
 lamport plan --model models/llama-3.2-3b --machine "$file" --weights bf16 --kv bf16 --compute bf16 --context 4096 --concurrency 2 -o two.json
 lamport plan --model models/llama-3.2-3b --machine "$file" --weights bf16 --kv bf16 --compute bf16 --context 4096 --concurrency 3 -o three.json
 ```
 
-The last command is the negative control. The model has 3,212,749,824
-parameters and 57,344 KV elements per token. At two bytes per element,
-each 4,096-token request adds 448 MiB of KV. Two need 6.859 GiB for
-weights and KV. Three need 7.297 GiB, above the planner's 7.140 GiB
-limit. The desktop and the runtime share this GPU. Leave room for both
-and check free VRAM before loading anything.
+The last command is the negative control and should report no feasible plan.
+
+## What the desktop leaves free
+
+The original capture checked for at least 2 GiB free but saved only the
+total. Those ten records and their two hashed scripts are unchanged.
+[Five follow-up processes](free) on 27 December 2026 at 05:50 UTC each
+recorded both outputs of `torch.cuda.mem_get_info()` immediately after
+the device property query, before allocating model tensors. The display
+was active. All five reported **7,385,120,768 free of 8,518,369,280 bytes**.
+These are later observations on one desktop. They cannot reconstruct what
+was free during the timing sweeps or predict another user's free memory.
+
+The planner's default 90% cap is 7,666,532,352 bytes. For a necessary
+capacity check take the smaller of that cap and current free bytes.
+The [pinned model](../../models/README.md) has 3,212,749,824 parameters
+and 57,344 KV elements per token. Each 4,096-token request adds 448 MiB
+of BF16 KV. The check uses all 6,425,499,648 weight bytes, 6,144 more
+than `analysis.kv_room.weights_bytes` in this plan, a difference the
+size of the final norm. This detail changes none of the outcomes.
+
+| Requests | Weight + KV bytes | Under planner cap | Remaining at sampled free bytes |
+|---:|---:|---|---:|
+| 1 | 6,895,261,696 | yes | +467.17 MiB |
+| 2 | 7,365,023,744 | yes | +19.17 MiB |
+| 3 | 7,834,785,792 | no | −428.83 MiB |
+
+Scratch space, allocator fragmentation and concurrent work can consume
+these margins. The 19.17 MiB margin is too small to promise two requests.
+Recheck the free value under the intended desktop load. To recapture
+without loading weights, run each query in a fresh process with CUDA
+PyTorch and nvidia-smi, then replay on CPU:
+
+```sh
+for i in 0 1 2 3 4; do python "$dir/vram.py" --folder new-free --capture "$i" || exit 1; done
+python "$dir/vram.py" --folder new-free
+```
+
+The replay checks the original GPU, driver and CUDA/PyTorch versions.
+For a different setup, inspect the raw readings directly.
 
 ## Independent specification check
 

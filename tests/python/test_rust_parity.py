@@ -22,6 +22,7 @@ MODELS = [
     "nemotron-nano-9b-v2", "glm-4.5", "glm-4.5-air", "glm-4.7-flash",
     "nemotron-3-nano-30b-a3b", "kimi-linear-48b-a3b-instruct",
     "nemotron-3-nano-30b-a3b", "deepseek-v4-flash", "deepseek-v4-pro",
+    "olmo-2-0425-1b-instruct", "olmo-2-0325-32b-instruct",
 ]  # fmt: skip
 MACHINES = sorted(p.stem for p in (ROOT / "machines").glob("*.yaml"))
 N_CASES = 150

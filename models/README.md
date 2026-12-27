@@ -334,3 +334,30 @@ Reproduce from the repository root with the Lamport environment active.
 curl -fsSL https://raw.githubusercontent.com/varad-more/inference-engine-benchmark-system/c86ed614677c06d1e6ace2b5cc842ada83340e8b/results/smollm3-3b/single_request_latency_vllm_1775022166.json -o /tmp/smollm3-a10g.json
 python experiments/smollm3/check.py /tmp/smollm3-a10g.json
 ```
+
+## OLMo 2
+
+AI2's OLMo 2 (`model_type: "olmo2"`) uses dense GQA with untied embeddings,
+no attention or MLP biases, post-attention and post-feedforward RMSNorms (two
+hidden-size norms per layer, same count as pre-norm dense GQA), and
+full-width QK RMSNorms (`q_norm` of size `num_attention_heads * head_dim` and
+`k_norm` of size `num_key_value_heads * head_dim`, rather than Qwen3's per-head
+`head_dim` norms).
+
+All four pinned BF16 checkpoints match Hugging Face `safetensors.total` exactly:
+
+| Model | Pinned commit | BF16 elements (bytes / 2) |
+|---|---|---:|
+| `olmo-2-0425-1b-instruct` | [`48d788eca847`](https://huggingface.co/allenai/OLMo-2-0425-1B-Instruct/blob/48d788eca847d4d7548f375ad03d3c9312f6139e/config.json) | 1,484,916,736 |
+| `olmo-2-1124-7b-instruct` | [`470b1fba1ae0`](https://huggingface.co/allenai/OLMo-2-1124-7B-Instruct/blob/470b1fba1ae01581f270116362ee4aa1b97f4c84/config.json) | 7,298,617,344 |
+| `olmo-2-1124-13b-instruct` | [`3a5c85baefbb`](https://huggingface.co/allenai/OLMo-2-1124-13B-Instruct/blob/3a5c85baefbb1896a54d56fe2e76c0395627ddf4/config.json) | 13,716,198,400 |
+| `olmo-2-0325-32b-instruct` | [`6be039a1d9a0`](https://huggingface.co/allenai/OLMo-2-0325-32B-Instruct/blob/6be039a1d9a088cf7f1b835cf1f570d0eac956f8/config.json) | 32,234,279,936 |
+
+**Latency check.** Pinned SGLang FA3 measurement on one NVIDIA H200
+([`e2e_runs.json`](https://github.com/gujialiang123/end2end-optimization/blob/aba6252ff461de9ad8ecb581dc63c84b37adca05/results/lfm_fusion/e2e/olmo2_olmo/A_low_batch_decode/e2e_runs.json),
+[`plan.json`](https://github.com/gujialiang123/end2end-optimization/blob/aba6252ff461de9ad8ecb581dc63c84b37adca05/results/lfm_fusion/e2e/olmo2_olmo/A_low_batch_decode/plan.json)):
+`OLMo-2-0425-1B-Instruct`, BF16, TP=1, CUDA graphs enabled, 8 prompts of 100
+input / 256 output tokens. Median across 6 baseline reps: TPOT `1.4773 ms`
+(range `1.4759–1.4780 ms`), TTFT `13.7327 ms`, output throughput `653.43 tok/s`.
+
+Reproduce offline with `python -m pytest -q -s tests/python/test_olmo2_latency.py`.

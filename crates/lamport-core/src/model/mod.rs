@@ -65,6 +65,10 @@ pub enum Attention {
         out_bias: bool,
         /// Per-head RMSNorm on q and k (Qwen3).
         qk_norm: bool,
+        /// Full-width RMSNorm on q and k projections (OLMo 2: ``heads * head_dim`` and
+        /// ``kv_heads * head_dim`` instead of per-head ``head_dim``).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        qk_norm_full: bool,
         /// A learned attention-sink logit per head (gpt-oss).
         #[serde(default)]
         sinks: bool,
@@ -502,6 +506,7 @@ impl Attention {
                 qkv_bias,
                 out_bias,
                 qk_norm,
+                qk_norm_full,
                 sinks,
                 gate,
             } => {
@@ -520,6 +525,9 @@ impl Attention {
                 }
                 if qk_norm {
                     add(out, TensorClass::Norm, 2 * d);
+                }
+                if qk_norm_full {
+                    add(out, TensorClass::Norm, (q + kv) * d);
                 }
             }
             Attention::Mla {

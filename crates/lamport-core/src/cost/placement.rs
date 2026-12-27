@@ -1563,6 +1563,46 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
         })))
     }
 
+    /// Finish the engine symmetry break (decision 0017). Within one type and pair of
+    /// integer tiers, exchanging whole layer assignments preserves every row and time.
+    /// The positional premium can be too small to decide the MILP, so put the cheaper
+    /// assignments first explicitly. Weight and expert terms cancel within a group.
+    fn engine_order(&self, types: &[usize], xs: &[f64], u: &[usize]) -> Vec<usize> {
+        let nt = self.tiers.len();
+        let class = |l: usize, c: usize| &xs[(l * 3 + c) * nt..(l * 3 + c + 1) * nt];
+        let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        let mut cost = Vec::with_capacity(types.len());
+        let np = self.cm.mv.num_paths();
+        for (l, &tid) in types.iter().enumerate() {
+            let tier = |c| class(l, c).iter().position(|&v| v > 0.5);
+            groups.entry((tid, tier(0), tier(1))).or_default().push(l);
+            let read = self.type_terms[tid].read[2];
+            let kv = class(l, 2)
+                .iter()
+                .enumerate()
+                .map(|(t, f)| f * self.canonical_weight(read, 2, t, 0))
+                .sum::<f64>();
+            let paths = u[l * np..(l + 1) * np].iter().map(|&j| xs[j]).sum::<f64>();
+            cost.push(kv + CANON_RANK_US * paths);
+        }
+
+        let mut order: Vec<_> = (0..types.len()).collect();
+        for slots in groups.values() {
+            let mut sources = slots.clone();
+            sources.sort_by(|&a, &b| {
+                cost[a].total_cmp(&cost[b]).then_with(|| {
+                    class(a, 2)
+                        .partial_cmp(class(b, 2))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+            });
+            for (&slot, src) in slots.iter().zip(sources) {
+                order[slot] = src;
+            }
+        }
+        order
+    }
+
     /// Standard per-stage exact MILP (used for `Mode::Engine` and as fallback for `Mode::Hal`
     /// when a machine has more than 5 latency paths).
     #[allow(
@@ -1816,8 +1856,13 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
         let Some((xs, obj_us)) = solve_canonical(&pb, None)? else {
             return Ok(None);
         };
+        let order = if engine {
+            self.engine_order(slice, &xs, &u)
+        } else {
+            (0..nl).collect()
+        };
         let mut layers = Vec::with_capacity(nl);
-        for l in 0..nl {
+        for l in order {
             let get = |c: usize| self.to_fractions(&xs[(l * 3 + c) * nt..(l * 3 + c + 1) * nt]);
             layers.push([get(0), get(1), get(2)]);
         }
@@ -3489,6 +3534,7 @@ mod tests {
     fn spilling_cases() -> Vec<(&'static str, &'static str, u32, u32, usize, u32)> {
         vec![
             ("llama-3.1-8b", "corsair-1card", 4, 2, 16, 4096),
+            ("llama-3.1-8b", "sn40l-16", 16, 1, 1, 4132),
             ("gemma-3-1b", "corsair-2card-bridged", 4, 4, 16, 4096),
             ("qwen3.5-4b", "corsair-1card", 2, 2, 8, 8192),
             ("llama-3.1-8b", "rtx4060-1", 1, 1, 8, 4096),

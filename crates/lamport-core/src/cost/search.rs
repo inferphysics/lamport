@@ -749,6 +749,7 @@ impl CostModel<'_> {
         padded: &State,
         sizes: &[u32],
         limit: f64,
+        screened: Option<f64>,
     ) -> Result<Option<f64>, CostError> {
         let bound = |total| {
             self.pipeline_bound_down(plan, padded, &[div_down(total, f64::from(plan.pp))], total)
@@ -759,10 +760,16 @@ impl CostModel<'_> {
         if bound(cap)? >= limit {
             return Ok(None);
         }
-        let Some(total) = ctx.relaxation_for_stages(sizes)? else {
-            return Ok(None);
+        // Only the bound belongs to the split. Whether it wins depends on the
+        // incumbent *now*, and the independent capacity screen above still applies.
+        let lp = if let Some(lp) = screened {
+            lp
+        } else {
+            let Some(total) = ctx.relaxation_for_stages(sizes)? else {
+                return Ok(None);
+            };
+            bound(total)?
         };
-        let lp = bound(total)?;
         if lp >= limit { Ok(None) } else { Ok(Some(lp)) }
     }
 
@@ -1059,6 +1066,7 @@ impl CostModel<'_> {
                     state,
                     mode,
                     workers,
+                    emax_cache,
                     permit: None,
                     ready: std::collections::VecDeque::new(),
                 };
@@ -1086,7 +1094,7 @@ impl CostModel<'_> {
                         &plan,
                         &padded,
                         mode,
-                        Some(&mut emax_cache),
+                        Some(&mut window.emax_cache),
                     ) {
                         Ok(c) => c,
                         Err(CostError::Plan(_)) => continue,
@@ -1098,8 +1106,14 @@ impl CostModel<'_> {
                     if let Some(lim) = inc
                         && !exact
                     {
-                        let Some(lp) =
-                            self.competitive_lp(&ctx, &plan, &padded, &even_sizes, lim)?
+                        let Some(lp) = self.competitive_lp(
+                            &ctx,
+                            &plan,
+                            &padded,
+                            &even_sizes,
+                            lim,
+                            ready.as_ref().map(|(_, lp)| *lp),
+                        )?
                         else {
                             pruned += 1;
                             continue;
@@ -1111,7 +1125,7 @@ impl CostModel<'_> {
                         window.fill(scope, &WINDOW, splits.as_slice(), limit, tie_band);
                     }
                     let mut stage_cache = StageMilpCache::new();
-                    let result = if let Some(p) = ready {
+                    let result = if let Some((p, _)) = ready {
                         Ok(Some(p))
                     } else {
                         ctx.place_for_stages_cached(&plan, &gst, &mut stage_cache)
@@ -1193,20 +1207,25 @@ impl CostModel<'_> {
     }
 }
 
-/// Initial placements only. The LP decides whether to schedule work ahead
-/// of the caller, never whether to discard a candidate. In particular, an
-/// even-stage LP need not bound the rebalanced plan.
+/// Each queued placement carries its even-stage LP bound, computed on the
+/// caller thread for precisely this split. The caller still applies every
+/// screen in scored order against the actual incumbent.
+type PendingPlacement<'s> = std::thread::ScopedJoinHandle<'s, Option<(Placed, f64)>>;
+
+/// Initial placements only. The LP estimate for a neighbour schedules work,
+/// since an even-stage LP need not bound the rebalanced plan.
 struct Lookahead<'s, 'a> {
     cm: &'s CostModel<'a>,
     state: &'s State,
     mode: Mode,
     workers: usize,
+    emax_cache: UniformEmaxCache,
     permit: Option<std::sync::MutexGuard<'s, ()>>,
-    ready: std::collections::VecDeque<(usize, std::thread::ScopedJoinHandle<'s, Option<Placed>>)>,
+    ready: std::collections::VecDeque<(usize, PendingPlacement<'s>)>,
 }
 
 impl<'s> Lookahead<'s, '_> {
-    fn advance(&mut self, remaining: usize) -> Option<Placed> {
+    fn advance(&mut self, remaining: usize) -> Option<(Placed, f64)> {
         let &(key, _) = self.ready.front()?;
         if key != remaining {
             return None;
@@ -1254,10 +1273,16 @@ impl<'s> Lookahead<'s, '_> {
             let Ok(sizes) = next.stages(cm.model.layers.len() as u32) else {
                 continue;
             };
-            let Ok(ctx) = PlacementContext::new(cm, next, &padded, mode) else {
+            let Ok(ctx) = PlacementContext::new_with_cache(
+                cm,
+                next,
+                &padded,
+                mode,
+                Some(&mut self.emax_cache),
+            ) else {
                 continue;
             };
-            let Ok(Some(lp)) = cm.competitive_lp(&ctx, next, &padded, &sizes, limit) else {
+            let Ok(Some(lp)) = cm.competitive_lp(&ctx, next, &padded, &sizes, limit, None) else {
                 continue;
             };
             // A better candidate in this batch may lower the incumbent.
@@ -1267,7 +1292,10 @@ impl<'s> Lookahead<'s, '_> {
             limit = limit.min(lp * (1.0 + tie_band));
             let plan = next.clone();
             let Ok(job) = std::thread::Builder::new().spawn_scoped(scope, move || {
-                ctx.place_for_stages(&plan, &gst).ok().flatten()
+                ctx.place_for_stages(&plan, &gst)
+                    .ok()
+                    .flatten()
+                    .map(|p| (p, lp))
             }) else {
                 break;
             };
@@ -1747,6 +1775,7 @@ mod tests {
                 state: &state,
                 mode,
                 workers: 1,
+                emax_cache: UniformEmaxCache::new(),
                 permit: None,
                 ready: std::collections::VecDeque::new(),
             };
@@ -1762,7 +1791,23 @@ mod tests {
             assert_eq!(window.ready.len(), 1);
             assert!(gate.try_lock().is_err());
             assert!(window.advance(1).is_none());
-            let actual = window.advance(0).expect("worker placed the second split");
+            let (actual, screened) = window.advance(0).expect("worker placed the second split");
+            assert_eq!(screened.to_bits(), a.min(b).to_bits());
+            let plan = &rest[1].2;
+            let padded = cm.padded(&group_state(&state, plan)).unwrap();
+            let ctx = PlacementContext::new(&cm, plan, &padded, mode).unwrap();
+            let sizes = plan.stages(4).unwrap();
+            // The probe passed the old limit. A tighter incumbent must still
+            // prune on equality, exactly as it would on a fresh LP.
+            for current in [screened.next_down(), screened, screened.next_up(), limit] {
+                let replay =
+                    cm.competitive_lp(&ctx, plan, &padded, &sizes, current, Some(screened));
+                let fresh = cm.competitive_lp(&ctx, plan, &padded, &sizes, current, None);
+                assert_eq!(
+                    replay.unwrap().map(f64::to_bits),
+                    fresh.unwrap().map(f64::to_bits)
+                );
+            }
             assert!(window.ready.is_empty());
             assert!(gate.try_lock().is_ok());
             assert_eq!(actual.plan, expected.plan);

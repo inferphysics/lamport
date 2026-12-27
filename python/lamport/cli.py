@@ -550,6 +550,9 @@ def _plan_checked(args: argparse.Namespace) -> int:
             else "(uncalibrated model)"
         )
     )
+    if (g := prov["bound"].get("placement_mip_gap")) is not None:
+        print(f"placement not proven optimal: its solver stopped at the node limit within "
+              f"{100 * g:.2g}% of the best placement (#416)")  # fmt: skip
     a = ir["analysis"]
     b = a["breakdown"]
     parts = {

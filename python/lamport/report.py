@@ -92,7 +92,13 @@ def _plan_section(ir: dict[str, Any]) -> list[str]:
         f"| Throughput | {pred['throughput_tok_s']:,.0f} tokens/s |",
         f"| Unloaded TTFT ({an['ttft_prompt_tokens']}-token prompt) "
         f"| {_ms(an['ttft_unloaded_s'])} |",
-        f"| Gap to the split's lower bound | {pv['bound']['gap']:.3f}x |",
+        f"| Gap to the split's lower bound | {pv['bound']['gap']:.3f}x"
+        + (
+            f"; placement within {100 * g:.2g}% of optimal, not proven (node limit)"
+            if (g := pv["bound"].get("placement_mip_gap")) is not None
+            else ""
+        )
+        + " |",
         f"| Formats | weights {ir['formats']['weights']}, KV {ir['formats']['kv']} |",
         f"| Workload | {_workload(pv['workload'])} |",
         "",

@@ -124,6 +124,11 @@ pub struct BoundGap {
     pub tpot_bound_s: f64,
     /// `prediction / bound`.
     pub gap: f64,
+    /// When the placement's MILP stopped at its node limit before proving optimality: its
+    /// relative gap, so the placement may be up to this fraction slower than the best one
+    /// (#416). Absent when proven optimal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement_mip_gap: Option<f64>,
 }
 
 /// One pipeline stage.

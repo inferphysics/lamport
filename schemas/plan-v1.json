@@ -80,6 +80,14 @@
           "format": "double",
           "type": "number"
         },
+        "placement_mip_gap": {
+          "description": "When the placement's MILP stopped at its node limit before proving optimality: its\nrelative gap, so the placement may be up to this fraction slower than the best one\n(#416). Absent when proven optimal.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "tpot_bound_s": {
           "description": "Lower bound on TPOT, seconds.",
           "format": "double",

@@ -35,6 +35,69 @@ on B200 Llama FP8 it rose from 19.00% to 21.45%, and on NVFP4 from 7.04% to
 10.14%. This tests transfer across workloads at low load. It does not establish
 transfer to a different image, a later date or higher concurrency.
 
+## Serial activation traffic during prefill
+
+A long prompt passes through several kernels between matrix multiplications.
+The layer roofline counts weights, cached context and arithmetic. It has no term for
+streaming the intermediate activations through those kernels. When the calibration
+has a fitted prefill efficiency, it already had the chance to absorb their time in
+the measured end-to-end TTFT. In that case, including a temporary profile, use it
+as-is. Otherwise the vLLM replay prices these streams separately on the **final
+admitted batch**. Cached tokens, rejected attempts and pure decodes add nothing.
+A mixed batch occupies its instance for the extra time, so both the decoders and the
+next arrivals see it. The per-request serving overhead stays separate.
+
+### Counting the streams
+
+The replay assumes ordinary tensor parallelism and two-byte activations. Write H
+for hidden width, L for layer count, Q and K for local query and KV widths, and I
+for local intermediate width. Read dimensions from the checkpoint. Use the actual
+[head width](https://github.com/vllm-project/vllm/blob/0b3ba88f165976e77ca5e6a7a3f5bba4562b80af/vllm/model_executor/models/gpt_oss.py#L81-L111)
+and [replicate KV heads](https://github.com/vllm-project/vllm/blob/01efc7ef781391e744ed08c3292817a773d654e6/vllm/model_executor/models/llama.py#L123-L145)
+when there are fewer of them than ranks.
+
+| Stream | Logical bytes per new token and rank | Evidence and assumptions |
+|---|---:|---|
+| Normalization, whole stack | 2 × (2 + 8L) × H | The [first norm](https://github.com/vllm-project/vllm/blob/01efc7ef781391e744ed08c3292817a773d654e6/vllm/model_executor/models/llama.py#L310-L324) reads and writes H. Each remaining norm, including the [last](https://github.com/vllm-project/vllm/blob/01efc7ef781391e744ed08c3292817a773d654e6/vllm/model_executor/models/llama.py#L413), [reads and writes both hidden and residual](https://github.com/vllm-project/vllm/blob/01efc7ef781391e744ed08c3292817a773d654e6/csrc/layernorm_kernels.cu#L77-L102). Assume immediate rereads hit cache. |
+| Rotary, per layer | 4 × (Q + K) | [Rotate Q and K in place](https://github.com/vllm-project/vllm/blob/01efc7ef781391e744ed08c3292817a773d654e6/csrc/pos_encoding_kernels.cu#L23-L72). |
+| KV scatter, per layer | 2K × (2 + KV bytes) | [Read both and write the cache](https://github.com/vllm-project/vllm/blob/01efc7ef781391e744ed08c3292817a773d654e6/csrc/cache_kernels.cu#L281-L348), one byte for FP8 or two for BF16. |
+| Llama gated MLP, per layer | 6I | [Read gate and up, write their activated product](https://github.com/vllm-project/vllm/blob/01efc7ef781391e744ed08c3292817a773d654e6/csrc/activation_kernels.cu#L22-L37). |
+| Llama quantization, per layer | (2H + Q + I) × (2 + packed bytes) | Pack each input to QKV, output, gate/up and down once. FP8 takes one byte. NVFP4 and MXFP4 take half a byte plus one scale byte per 16 and 32 elements respectively. |
+| GPT-OSS Marlin only, per layer | 6kI + 2(k + 1)H | For top k, [activate k intermediates](https://github.com/vllm-project/vllm/blob/0b3ba88f165976e77ca5e6a7a3f5bba4562b80af/vllm/model_executor/layers/fused_moe/experts/marlin_moe.py#L117-L173) and [reduce k outputs](https://github.com/vllm-project/vllm/blob/0b3ba88f165976e77ca5e6a7a3f5bba4562b80af/vllm/model_executor/layers/fused_moe/experts/marlin_moe.py#L378-L387). The [0.21 path](https://github.com/vllm-project/vllm/blob/ad7125a431e176d4161099480a66f0169609a690/vllm/model_executor/layers/fused_moe/experts/marlin_moe.py#L379-L385) also reduces separate outputs. Use the existing [dispatch evidence](../../docs/design/public-calibration.md#software-dequantised-mxfp4-kernels) and omit these two buffers on other backends. |
+
+The [Llama checkpoints](#which-positions-reach-the-vocabulary-projection) and
+[Quark dispatch](#what-changed-on-mi355x) identify the activation formats. Use the
+[FP8](https://github.com/vllm-project/vllm/blob/01efc7ef781391e744ed08c3292817a773d654e6/vllm/model_executor/layers/quantization/utils/w8a8_utils.py#L409-L431),
+[NVFP4](https://github.com/vllm-project/vllm/blob/01efc7ef781391e744ed08c3292817a773d654e6/vllm/model_executor/layers/quantization/modelopt.py#L961-L977)
+and [MXFP4](https://github.com/ROCm/vllm/blob/bd781f529cf8bb31c1bc843f59aeb0ed222467a2/vllm/model_executor/layers/quantization/quark/schemes/quark_w4a4_mxfp4.py#L26-L68)
+paths as proxies. The untagged Llama images are uncertain. Assume separate packing
+as in the V1 [fusion defaults](https://github.com/vllm-project/vllm/blob/01efc7ef781391e744ed08c3292817a773d654e6/vllm/config/compilation.py#L78-L89).
+Fusion, cache reuse and overlap can reduce the cost. Padding and additional passes
+can increase it. These are logical tensor sizes, not measured HBM counters.
+
+### Estimating bandwidth independently
+
+Run `python experiments/public_calibration/activation_bandwidth.py` from the repository
+root. It downloads four checksum-pinned operator sweeps from Microsoft Vidur, or takes
+the root of a local checkout as its argument. It reads no InferenceX timings.
+
+Use every Llama 2 70B row from [A100](https://github.com/microsoft/vidur/blob/abae7f63aa857300f5cdc6f5e0d27860cd24721b/data/profiling/compute/a100/meta-llama/Llama-2-70b-hf/mlp.csv)
+and [H100](https://github.com/microsoft/vidur/blob/abae7f63aa857300f5cdc6f5e0d27860cd24721b/data/profiling/compute/h100/meta-llama/Llama-2-70b-hf/mlp.csv).
+Each GPU has 261 rows at each of TP 1, 2, 4 and 8, from 1 to 4,096 tokens. Vidur times
+[FP16](https://github.com/microsoft/vidur/blob/abae7f63aa857300f5cdc6f5e0d27860cd24721b/vidur/profiling/mlp/mlp_wrapper.py#L53)
+[rotary, gating, two norms and a residual add](https://github.com/microsoft/vidur/blob/abae7f63aa857300f5cdc6f5e0d27860cd24721b/vidur/profiling/mlp/mlp_impl.py#L64-L179).
+Use the measured add for both residuals. With these **separate** operations the byte
+count is 2 × (10H + 2(Q + K) + 3I). Regress the sum of their median times on token
+count with an intercept. Divide bytes per token by the slope and the machine file's
+peak HBM bandwidth. The median across the eight groups is 0.54063. Discard the
+intercept to avoid charging launch costs twice.
+
+Transferring the H100 median to A100 gives 6.45% median absolute error on the
+four slopes. The reverse gives 6.90%. With 0.54, the eight held-out Llama 2 7B
+slopes have 4.15% median absolute error and 7.87% maximum. Transferring this rate
+to other devices, particularly AMD, to BF16, to other streaming kernels and to
+larger batches is an assumption. The check measures operator slopes only.
+
 ## Which positions reach the vocabulary projection?
 
 For ordinary vLLM generation, every token goes through the transformer. The LM head only sees

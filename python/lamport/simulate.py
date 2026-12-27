@@ -5,7 +5,8 @@ with lengths drawn from a ``workload-v1`` file by the same seeded sampler ``lamp
 uses. Each instance runs continuous batching as vLLM and SGLang do: every step decodes one token
 for each running request and prefills from the head of the queue within a token budget and
 the KV room (a step that doesn't fit is retried with half the prefill tokens); the step's
-time is Lamport's cost model evaluated on that exact batch (``CostModel.step_time``).
+time is Lamport's cost model evaluated on that exact batch (``CostModel.step_time``), plus
+any serial prefill work the instance specifies outside that model (``prefill_token_s``).
 
 Three instance kinds:
 
@@ -221,6 +222,13 @@ class Instance:
     running: list[Req] = field(default_factory=list)
     busy_until: float | None = None
     steps: int = 0
+    # Additional serial engine work outside step_time. The queue and concurrent decodes
+    # see it too, once per successfully scheduled uncached prompt token.
+    prefill_token_s: float = 0.0
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.prefill_token_s) or self.prefill_token_s < 0.0:
+            raise ValueError("prefill_token_s must be finite and nonnegative")
 
     def load(self) -> int:
         """Outstanding tokens: prompts to prefill here, plus outputs still to generate."""
@@ -473,6 +481,9 @@ class _Run:
             if not pieces and not decoding:
                 break
             t = step_time(inst.plan_json, json.dumps(state))
+        # Use the final batch after KV retries, not the original token budget.
+        if t is not None and pieces and inst.prefill_token_s:
+            t += state["prefill_tokens"] * inst.prefill_token_s
         if t is None or not math.isfinite(t):
             raise ValueError(f"the {inst.kind} plan is infeasible at a simulated batch")
         inst.busy_until = now + t

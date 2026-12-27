@@ -110,6 +110,7 @@ fn qwen_original_has_biased_mha_and_two_half_width_branches() {
             qkv_bias: true,
             out_bias: false,
             qk_norm: false,
+            qk_norm_full: false,
             sinks: false,
             gate: false
         }

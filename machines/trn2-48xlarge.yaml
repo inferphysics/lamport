@@ -135,10 +135,11 @@ topology:
     devices: 16
     bytes_per_s: 512GiB/s
     link_bytes_per_s: 128GiB/s
+    hop_ns: 1000
     shared: false
     source:
-      ref: "trn2.48xlarge 4x4 2D Torus over NeuronLink-v3: AWS lists 1,024 GiB/sec/chip intra-instance (https://awsdocs-neuron.readthedocs-hosted.com/en/latest/general/arch/neuron-hardware/trn2-arch.html). Because directionality is not explicitly stated, halved conservatively to 512 GiB/s per direction per chip (128 GiB/s per torus link across 4 neighbor links). Streaming ceiling only (hop_ns omitted)."
-      confidence: vendor_doc
+      ref: "trn2.48xlarge 4x4 2D Torus over NeuronLink-v3: AWS lists 1,024 GiB/sec/chip intra-instance (https://awsdocs-neuron.readthedocs-hosted.com/en/latest/general/arch/neuron-hardware/trn2-arch.html), halved conservatively to 512 GiB/s per direction per chip (128 GiB/s per port across 4 torus links). Block marked assumed because hop_ns (1 us placeholder, matching tpu-v6e-8.yaml) is not published by AWS."
+      confidence: assumed
 shared_nodes:
   - id: ebs_shared
     bytes_per_s: 10GB/s

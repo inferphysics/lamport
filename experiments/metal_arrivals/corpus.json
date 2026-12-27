@@ -1,0 +1,256 @@
+{
+  "points": [
+    {
+      "id": "cal-00",
+      "engine": "vllm",
+      "engine_version": "0.35.0 + Metal 0.35.0",
+      "source": {
+        "url": "https://github.com/xieshubin2020/lamport/blob/934cf01ef9919ec9cbdaa06daf32fc5b01b54dff/experiments/metal_arrivals/training.json",
+        "kind": "open-benchmark",
+        "date": "2026-12-27",
+        "evidence": "raw-file"
+      },
+      "model": "qwen3-0.6b-base",
+      "machine": "m4-pro-16",
+      "tp": 1,
+      "metric": "tpot",
+      "statistic": "mean",
+      "unit": "s",
+      "value": 0.008172927342263605,
+      "concurrency": 1,
+      "isl": 64,
+      "osl": 48
+    },
+    {
+      "id": "cal-01",
+      "engine": "vllm",
+      "engine_version": "0.35.0 + Metal 0.35.0",
+      "source": {
+        "url": "https://github.com/xieshubin2020/lamport/blob/934cf01ef9919ec9cbdaa06daf32fc5b01b54dff/experiments/metal_arrivals/training.json",
+        "kind": "open-benchmark",
+        "date": "2026-12-27",
+        "evidence": "raw-file"
+      },
+      "model": "qwen3-0.6b-base",
+      "machine": "m4-pro-16",
+      "tp": 1,
+      "metric": "tpot",
+      "statistic": "mean",
+      "unit": "s",
+      "value": 0.009883083373284238,
+      "concurrency": 6,
+      "isl": 192,
+      "osl": 48
+    },
+    {
+      "id": "cal-02",
+      "engine": "vllm",
+      "engine_version": "0.35.0 + Metal 0.35.0",
+      "source": {
+        "url": "https://github.com/xieshubin2020/lamport/blob/934cf01ef9919ec9cbdaa06daf32fc5b01b54dff/experiments/metal_arrivals/training.json",
+        "kind": "open-benchmark",
+        "date": "2026-12-27",
+        "evidence": "raw-file"
+      },
+      "model": "qwen3-0.6b-base",
+      "machine": "m4-pro-16",
+      "tp": 1,
+      "metric": "tpot",
+      "statistic": "mean",
+      "unit": "s",
+      "value": 0.00830910191406803,
+      "concurrency": 1,
+      "isl": 192,
+      "osl": 48
+    },
+    {
+      "id": "cal-03",
+      "engine": "vllm",
+      "engine_version": "0.35.0 + Metal 0.35.0",
+      "source": {
+        "url": "https://github.com/xieshubin2020/lamport/blob/934cf01ef9919ec9cbdaa06daf32fc5b01b54dff/experiments/metal_arrivals/training.json",
+        "kind": "open-benchmark",
+        "date": "2026-12-27",
+        "evidence": "raw-file"
+      },
+      "model": "qwen3-0.6b-base",
+      "machine": "m4-pro-16",
+      "tp": 1,
+      "metric": "tpot",
+      "statistic": "mean",
+      "unit": "s",
+      "value": 0.00935374741510204,
+      "concurrency": 2,
+      "isl": 512,
+      "osl": 48
+    },
+    {
+      "id": "cal-04",
+      "engine": "vllm",
+      "engine_version": "0.35.0 + Metal 0.35.0",
+      "source": {
+        "url": "https://github.com/xieshubin2020/lamport/blob/934cf01ef9919ec9cbdaa06daf32fc5b01b54dff/experiments/metal_arrivals/training.json",
+        "kind": "open-benchmark",
+        "date": "2026-12-27",
+        "evidence": "raw-file"
+      },
+      "model": "qwen3-0.6b-base",
+      "machine": "m4-pro-16",
+      "tp": 1,
+      "metric": "tpot",
+      "statistic": "mean",
+      "unit": "s",
+      "value": 0.010174202459970826,
+      "concurrency": 8,
+      "isl": 64,
+      "osl": 48
+    },
+    {
+      "id": "cal-05",
+      "engine": "vllm",
+      "engine_version": "0.35.0 + Metal 0.35.0",
+      "source": {
+        "url": "https://github.com/xieshubin2020/lamport/blob/934cf01ef9919ec9cbdaa06daf32fc5b01b54dff/experiments/metal_arrivals/training.json",
+        "kind": "open-benchmark",
+        "date": "2026-12-27",
+        "evidence": "raw-file"
+      },
+      "model": "qwen3-0.6b-base",
+      "machine": "m4-pro-16",
+      "tp": 1,
+      "metric": "tpot",
+      "statistic": "mean",
+      "unit": "s",
+      "value": 0.012986157947002764,
+      "concurrency": 6,
+      "isl": 512,
+      "osl": 48
+    },
+    {
+      "id": "cal-06",
+      "engine": "vllm",
+      "engine_version": "0.35.0 + Metal 0.35.0",
+      "source": {
+        "url": "https://github.com/xieshubin2020/lamport/blob/934cf01ef9919ec9cbdaa06daf32fc5b01b54dff/experiments/metal_arrivals/training.json",
+        "kind": "open-benchmark",
+        "date": "2026-12-27",
+        "evidence": "raw-file"
+      },
+      "model": "qwen3-0.6b-base",
+      "machine": "m4-pro-16",
+      "tp": 1,
+      "metric": "tpot",
+      "statistic": "mean",
+      "unit": "s",
+      "value": 0.008786455378661276,
+      "concurrency": 1,
+      "isl": 512,
+      "osl": 48
+    },
+    {
+      "id": "cal-07",
+      "engine": "vllm",
+      "engine_version": "0.35.0 + Metal 0.35.0",
+      "source": {
+        "url": "https://github.com/xieshubin2020/lamport/blob/934cf01ef9919ec9cbdaa06daf32fc5b01b54dff/experiments/metal_arrivals/training.json",
+        "kind": "open-benchmark",
+        "date": "2026-12-27",
+        "evidence": "raw-file"
+      },
+      "model": "qwen3-0.6b-base",
+      "machine": "m4-pro-16",
+      "tp": 1,
+      "metric": "tpot",
+      "statistic": "mean",
+      "unit": "s",
+      "value": 0.009480675199528965,
+      "concurrency": 6,
+      "isl": 64,
+      "osl": 48
+    },
+    {
+      "id": "cal-08",
+      "engine": "vllm",
+      "engine_version": "0.35.0 + Metal 0.35.0",
+      "source": {
+        "url": "https://github.com/xieshubin2020/lamport/blob/934cf01ef9919ec9cbdaa06daf32fc5b01b54dff/experiments/metal_arrivals/training.json",
+        "kind": "open-benchmark",
+        "date": "2026-12-27",
+        "evidence": "raw-file"
+      },
+      "model": "qwen3-0.6b-base",
+      "machine": "m4-pro-16",
+      "tp": 1,
+      "metric": "tpot",
+      "statistic": "mean",
+      "unit": "s",
+      "value": 0.008394824911869983,
+      "concurrency": 2,
+      "isl": 64,
+      "osl": 48
+    },
+    {
+      "id": "cal-09",
+      "engine": "vllm",
+      "engine_version": "0.35.0 + Metal 0.35.0",
+      "source": {
+        "url": "https://github.com/xieshubin2020/lamport/blob/934cf01ef9919ec9cbdaa06daf32fc5b01b54dff/experiments/metal_arrivals/training.json",
+        "kind": "open-benchmark",
+        "date": "2026-12-27",
+        "evidence": "raw-file"
+      },
+      "model": "qwen3-0.6b-base",
+      "machine": "m4-pro-16",
+      "tp": 1,
+      "metric": "tpot",
+      "statistic": "mean",
+      "unit": "s",
+      "value": 0.008551495750075543,
+      "concurrency": 2,
+      "isl": 192,
+      "osl": 48
+    },
+    {
+      "id": "cal-10",
+      "engine": "vllm",
+      "engine_version": "0.35.0 + Metal 0.35.0",
+      "source": {
+        "url": "https://github.com/xieshubin2020/lamport/blob/934cf01ef9919ec9cbdaa06daf32fc5b01b54dff/experiments/metal_arrivals/training.json",
+        "kind": "open-benchmark",
+        "date": "2026-12-27",
+        "evidence": "raw-file"
+      },
+      "model": "qwen3-0.6b-base",
+      "machine": "m4-pro-16",
+      "tp": 1,
+      "metric": "tpot",
+      "statistic": "mean",
+      "unit": "s",
+      "value": 0.015937738179279563,
+      "concurrency": 8,
+      "isl": 512,
+      "osl": 48
+    },
+    {
+      "id": "cal-11",
+      "engine": "vllm",
+      "engine_version": "0.35.0 + Metal 0.35.0",
+      "source": {
+        "url": "https://github.com/xieshubin2020/lamport/blob/934cf01ef9919ec9cbdaa06daf32fc5b01b54dff/experiments/metal_arrivals/training.json",
+        "kind": "open-benchmark",
+        "date": "2026-12-27",
+        "evidence": "raw-file"
+      },
+      "model": "qwen3-0.6b-base",
+      "machine": "m4-pro-16",
+      "tp": 1,
+      "metric": "tpot",
+      "statistic": "mean",
+      "unit": "s",
+      "value": 0.01072787152756425,
+      "concurrency": 8,
+      "isl": 192,
+      "osl": 48
+    }
+  ]
+}

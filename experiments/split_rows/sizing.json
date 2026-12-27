@@ -1,0 +1,205 @@
+{
+  "params": [
+    "level.card.devices",
+    "peak.bf16"
+  ],
+  "grids": [
+    [
+      2.0,
+      4.0
+    ],
+    [
+      206438400000000.0,
+      223641600000000.0,
+      240844800000000.0,
+      258048000000000.0,
+      275251200000000.0
+    ]
+  ],
+  "currency": "USD",
+  "grid_size": 10,
+  "evaluated": 7,
+  "results": [
+    {
+      "tpot_target_s": 0.01,
+      "best": {
+        "values": [
+          4.0,
+          240844800000000.0
+        ],
+        "cost": 531.3865023896748,
+        "tpot_s": 0.009565898127631998,
+        "split": {
+          "tp": 4,
+          "dp": 1,
+          "pp": 1,
+          "expert_parallel": false,
+          "groups_in_flight": 1
+        },
+        "bottleneck": "compute",
+        "ttft_s": null,
+        "excluded": null
+      },
+      "steps": [
+        {
+          "param": "level.card.devices",
+          "direction": "down",
+          "value": 2.0,
+          "tpot_s": 0.36118082283381947,
+          "cost_delta": -265.6932511948374,
+          "binding": true
+        },
+        {
+          "param": "peak.bf16",
+          "direction": "down",
+          "value": 223641600000000.0,
+          "tpot_s": 0.010119007653933365,
+          "cost_delta": 0.0,
+          "binding": true
+        },
+        {
+          "param": "peak.bf16",
+          "direction": "up",
+          "value": 258048000000000.0,
+          "tpot_s": 0.009086536538170827,
+          "cost_delta": 18.07850936028092,
+          "binding": false
+        }
+      ],
+      "at_floor": []
+    }
+  ],
+  "points": [
+    {
+      "values": [
+        2.0,
+        275251200000000.0
+      ],
+      "cost": 286.2614327354944,
+      "tpot_s": 0.36078239998745065,
+      "split": {
+        "tp": 2,
+        "dp": 1,
+        "pp": 1,
+        "expert_parallel": false,
+        "groups_in_flight": 1
+      },
+      "bottleneck": "read:host_link",
+      "ttft_s": null,
+      "excluded": null
+    },
+    {
+      "values": [
+        4.0,
+        275251200000000.0
+      ],
+      "cost": 572.5228654709888,
+      "tpot_s": 0.009006531794975452,
+      "split": {
+        "tp": 4,
+        "dp": 1,
+        "pp": 1,
+        "expert_parallel": false,
+        "groups_in_flight": 1
+      },
+      "bottleneck": "read:stack",
+      "ttft_s": null,
+      "excluded": null
+    },
+    {
+      "values": [
+        4.0,
+        206438400000000.0
+      ],
+      "cost": 531.3865023896748,
+      "tpot_s": 0.010764302101284953,
+      "split": {
+        "tp": 4,
+        "dp": 1,
+        "pp": 1,
+        "expert_parallel": false,
+        "groups_in_flight": 1
+      },
+      "bottleneck": "compute",
+      "ttft_s": null,
+      "excluded": null
+    },
+    {
+      "values": [
+        4.0,
+        223641600000000.0
+      ],
+      "cost": 531.3865023896748,
+      "tpot_s": 0.010119007653933365,
+      "split": {
+        "tp": 4,
+        "dp": 1,
+        "pp": 1,
+        "expert_parallel": false,
+        "groups_in_flight": 1
+      },
+      "bottleneck": "compute",
+      "ttft_s": null,
+      "excluded": null
+    },
+    {
+      "values": [
+        4.0,
+        240844800000000.0
+      ],
+      "cost": 531.3865023896748,
+      "tpot_s": 0.009565898127631998,
+      "split": {
+        "tp": 4,
+        "dp": 1,
+        "pp": 1,
+        "expert_parallel": false,
+        "groups_in_flight": 1
+      },
+      "bottleneck": "compute",
+      "ttft_s": null,
+      "excluded": null
+    },
+    {
+      "values": [
+        4.0,
+        258048000000000.0
+      ],
+      "cost": 549.4650117499557,
+      "tpot_s": 0.009086536538170827,
+      "split": {
+        "tp": 4,
+        "dp": 1,
+        "pp": 1,
+        "expert_parallel": false,
+        "groups_in_flight": 1
+      },
+      "bottleneck": "compute",
+      "ttft_s": null,
+      "excluded": null
+    },
+    {
+      "values": [
+        2.0,
+        240844800000000.0
+      ],
+      "cost": 265.6932511948374,
+      "tpot_s": 0.36118082283381947,
+      "split": {
+        "tp": 2,
+        "dp": 1,
+        "pp": 1,
+        "expert_parallel": false,
+        "groups_in_flight": 1
+      },
+      "bottleneck": "read:host_link",
+      "ttft_s": null,
+      "excluded": null
+    }
+  ],
+  "warnings": [],
+  "ttft_target_s": null,
+  "prompt_tokens": null,
+  "calibration_sha256": null,
+  "prices_sha256": "ca8a6673a17ee34c971b3c46d52eaef6ca9c86ac0ae4a73093f8c93190d90ba3"
+}

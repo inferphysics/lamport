@@ -71,7 +71,9 @@ def main() -> int:
         lomo_u.extend(eu)
         lomo_f.extend(ef)
         print(f"  {held:<18} (n={len(test):2d}): {median(eu):.2%} -> {median(ef):.2%}")
-    print(f"  pooled LOMO        (n={len(lomo_f):2d}): {median(lomo_u):.2%} -> {median(lomo_f):.2%}")
+    print(
+        f"  pooled LOMO        (n={len(lomo_f):2d}): {median(lomo_u):.2%} -> {median(lomo_f):.2%}"
+    )
 
     print("\nLeave-one-server-out:")
     loso_u: list[float] = []
@@ -89,7 +91,9 @@ def main() -> int:
             f"  server {hsid:>2} ({test[0].model:<16} TP{test[0].tp}, n={len(test):2d}): "
             f"{median(eu):.2%} -> {median(ef):.2%}"
         )
-    print(f"  pooled LOSO        (n={len(loso_f):2d}): {median(loso_u):.2%} -> {median(loso_f):.2%}")
+    print(
+        f"  pooled LOSO        (n={len(loso_f):2d}): {median(loso_u):.2%} -> {median(loso_f):.2%}"
+    )
 
     print("\nNode-size invariance:")
     for tp in (1, 2):
@@ -108,7 +112,9 @@ def main() -> int:
         print(f"  TP{tp} (n={len(sub)}): 0 mismatches")
 
     nim_itl = [
-        p for p in public.load_corpus(CORPUS / "nim.yaml") if p.machine == A100 and p.metric == "itl"
+        p
+        for p in public.load_corpus(CORPUS / "nim.yaml")
+        if p.machine == A100 and p.metric == "itl"
     ]
     nu: list[float] = []
     nf: list[float] = []
@@ -122,7 +128,7 @@ def main() -> int:
             continue
         nu.append(abs(pu / p.value - 1))
         nf.append(abs(pf / p.value - 1))
-    print(f"\nExternal NVIDIA NIM A100 ITL (TP8, llama-3.1-70b BF16, never fitted):")
+    print("\nExternal NVIDIA NIM A100 ITL (TP8, llama-3.1-70b BF16, never fitted):")
     print(f"  feasible {len(nf)}/{len(nim_itl)} (skipped OOM: {skipped})")
     print(f"  median abs error: {median(nu):.2%} -> {median(nf):.2%}")
     print(f"  p90 abs error:    {_p90(nu):.2%} -> {_p90(nf):.2%}")

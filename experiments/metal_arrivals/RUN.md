@@ -35,6 +35,24 @@ resident LPDDR pool. [fit.py](fit.py) selects it in a scoped context.
 The profile under `calibrations/public` is local to this experiment. No
 calibration ships in Lamport for this host at the measured revision.
 
+### Interpreter check
+
+The 3.12.14 capture used [Python 3.12's more accurate floating-point sum](https://docs.python.org/3.12/library/functions.html#sum).
+On Python 3.10.20 the largest observed relative difference in the stock
+mean-based comparisons was 1.23 × 10⁻¹⁵ (rounded up). On the recording
+interpreter the summaries and comparisons reproduce exactly.
+
+On 3.10 and 3.11 only, [replay_sums.py](replay_sums.py) checks the native
+positive-sum reductions against the binary64 rounding bound
+`k u / (1 − k u)`, with `u = 2^-53` and `k = 2n + 16` for two n-term
+means, division and interval interpolation. It then requires **exact**
+agreement of the archived mean-based fields with a second calculation using
+`math.fsum` and the stock bootstrap draws. The other fields, including
+counts, verdicts, first-text metrics and warnings, stay exact. CLI output
+hashes and the training corpus check stay exact as well. The compatibility
+checks change no raw data, benchmark code, score or decision. They were
+added after the measurement when replaying the archive on Python 3.10.
+
 ## Repeat collection on matching hardware
 
 Use a new short path on macOS. The controller and engine have separate

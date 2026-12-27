@@ -38,5 +38,29 @@ def test_all_interactions(standalone):
     )
 
 
+def test_audit_rejects_one_ulp_and_count_changes():
+    import math
+
+    from lamport import bench
+    from replay_sums import comparison_matches, summary_matches
+
+    pair = json.loads((HERE / "ab.json").read_text())
+    base = pair["baseline"]
+    rows = [bench.Record(**r) for r in base["records"]]
+    summary = base["summary"]
+    summary["requests"] -= 1
+    with pytest.raises(AssertionError):
+        summary_matches(summary, rows)
+    summary["requests"] += 1
+    token = summary["tpot_s"]
+    token["mean"] = math.nextafter(token["mean"], math.inf)
+    with pytest.raises(AssertionError):
+        summary_matches(summary, rows)
+    metric = pair["comparison"]["metrics"]["output_tok_s"]
+    metric["ratio"] = math.nextafter(metric["ratio"], math.inf)
+    with pytest.raises(AssertionError):
+        comparison_matches(pair["comparison"], base, pair["plan"])
+
+
 def test_figure():
     assert render(diagnostic(HERE)) + "\n" == (HERE / "arrivals.svg").read_text()

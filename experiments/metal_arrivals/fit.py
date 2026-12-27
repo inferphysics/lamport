@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from design import CAL, CHECK, CONFIG, MACHINE, OUTPUT, TRAIN, cal_seed, offsets
 from lamport import bench, disagg, machine, public
+from replay_sums import summary_matches
 
 PROFILE = Path(f"calibrations/public/{MACHINE}.vllm.calib.yaml")
 
@@ -35,8 +36,8 @@ def corpus(raw, commit, date):
         assert all(
             r.ok and r.prompt_tokens == p and r.generated == r.output_tokens == 48 for r in records
         )
-        summary = bench.summarise(records)
-        assert result["summary"] == summary
+        summary = result["summary"]
+        summary_matches(summary, records)
         points.append(
             {
                 "id": f"cal-{i:02d}",

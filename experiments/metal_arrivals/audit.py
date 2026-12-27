@@ -32,6 +32,7 @@ from design import (
     slots,
 )
 from lamport import bench, serve
+from replay_sums import comparison_matches
 from witness import validate_log
 
 
@@ -73,7 +74,7 @@ def frozen(root):
     corpus = load(root / "corpus.json")
     commit = corpus["points"][0]["source"]["url"].split("/blob/")[1].split("/")[0]
     assert len(commit) == 40
-    equal(fit.corpus(raw, commit, proof["start"][:10]), corpus)
+    assert fit.corpus(raw, commit, proof["start"][:10]) == corpus
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         files = (machine, fit.PROFILE, Path("corpus.json"))
@@ -116,7 +117,8 @@ def closed(root, launches):
         published = obs
         if order == "PD":
             obs = reversed_slots(published, side["as_run_comparison"])
-            assert reversed_slots(obs) == published
+            comparison_matches(published["comparison"], published["baseline"], published["plan"])
+            assert reversed_slots(obs, published["comparison"]) == published
         raw = (json.dumps(obs, indent=2) + "\n").encode()
         assert hashlib.sha256(raw).hexdigest() == side["cli_sha256"]
         command = side["argv"]
@@ -129,7 +131,7 @@ def closed(root, launches):
             assert data["launch"] == {k: launches[arm][k] for k in ("args", "env", "replicas")}
             assert data["seed"] == closed_seed(i) and data["model"] == MODEL
             assert data["urls"] == [f"http://127.0.0.1:{side[key]['args']['port']}"]
-        x, lo, hi = closed_ratio(obs, order)
+        x, lo, hi = closed_ratio(obs, order, recorded_on_312=True)
         scored = published["comparison"]["metrics"]["output_tok_s"]
         assert math.isclose(scored["ratio"], x)
         pairs.append(

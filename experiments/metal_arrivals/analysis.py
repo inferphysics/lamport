@@ -7,6 +7,7 @@ from statistics import geometric_mean, mean, median
 from clocked import COUNTERS, DURATIONS
 from design import CLOCK, CLOSED, OUTPUT, PROMPT, SHORT, C, clock_seed, digest, offsets, prompts
 from lamport import bench
+from replay_sums import comparison_matches, summary_matches
 
 
 def percentile(values, q):
@@ -94,7 +95,7 @@ def assess(blocks, shams):
     }
 
 
-def closed_ratio(data, order):
+def closed_ratio(data, order, *, recorded_on_312=False):
     """Recreate stock comparison. Also check rates directly from total tokens / makespan."""
     d, p = data["baseline"], data["plan"]
     for arm in (d, p):
@@ -107,8 +108,14 @@ def closed_ratio(data, order):
             and r.start_s <= r.first_s <= r.end_s
             for r in rows
         )
-        assert arm["summary"] == bench.summarise(rows)
-    assert data["comparison"] == bench.compare(d, p)
+        if recorded_on_312:
+            summary_matches(arm["summary"], rows)
+        else:
+            assert arm["summary"] == bench.summarise(rows)
+    if recorded_on_312:
+        comparison_matches(data["comparison"], d, p)
+    else:
+        assert data["comparison"] == bench.compare(d, p)
     assert not data["comparison"]["warnings"]
     m = data["comparison"]["metrics"]["output_tok_s"]
     ratio, (lo, hi) = m["ratio"], m["ci95"]

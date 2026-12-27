@@ -89,6 +89,29 @@ Hopper (SM90: H100, H200) and CDNA3 (gfx942: MI300X, MI325X) lack native 4-bit m
 
 This rule has no fitted coefficient. Ordinary plans only apply it if the caller supplies `software_dequant`.
 
+### BF16 reference for the gfx942 W4A16 path
+
+The 0.38 above is a ratio to **achieved** BF16 GEMM throughput. Before
+fitting prefill, multiplying it by the generic 0.75 and the BF16 peak
+implies 372.6 TFLOP/s. The measurements used to derive the ratio gave
+221.2 TFLOP/s. The [same BF16 reference](../../experiments/public_calibration/README.md#gfx942-bf16-reference)
+delivers 575.9 / 1,307.4 ≈ 0.44 of peak. With both ratios rounded we get
+`1,307.4 × 0.44 × 0.38 = 218.6` TFLOP/s.
+
+During public calibration, use **0.44 as an assumption** for the prefill
+GEMMs of the verified gfx942 vLLM Triton path with BF16 main weights and
+MXFP4 routed experts, without expert parallelism. Mean TPOT includes the
+occasional replacement prompt. Pricing it too cheaply can make the fit
+attribute that time to bandwidth, collective latency or host overhead.
+Pure decode does not use the prefill rate.
+
+This reference applies only in place of the generic machine default.
+Non-default machine values, fixed and fitted prefill rates and file-backed
+calibrations take precedence. The unmodified second stage still decides
+whether to ship its fitted prefill. The reference is local to the kernel
+profile, so a dense FP8 run or another engine image in the same fit keeps
+its own assumptions.
+
 ### MoE expert skew
 
 - **Zipfian MoE expert popularity (`α = 1.0`, `assumed`, native-precision MoE kernels only).** Serving studies document skewed/Zipfian MoE expert activation distributions (MoE-Infinity, arXiv:2401.14361; Pre-gated MoE, arXiv:2308.12066; Lina, USENIX ATC 2023), though InferenceMAX uses synthetic random-token prompts whose exact expert histogram has not been published, so `α = 1.0` is explicitly labelled **`assumed`**. Under uniform i.i.d. expert selection, native-FP4 `gpt-oss-120b` decode runs on B200 and MI355X imply >94% of HBM3e peak bandwidth (vs 55–81% for Llama-3.1-70B on the same GPUs). `public.Predictor` applies a canonical water-filled Zipf (`α = 1.0`, summing to `top_k`) expert popularity read from each model's `config.json` **only** when the machine's `peak_flops_per_s` natively supports the expert format (or its unscaled base format). Software-dequantised MXFP4 kernels on Hopper (H100/H200) and CDNA3 (MI300X/MI325X) keep uniform routing, where `gpt-oss-120b` already matches `llama-3.1-70b`'s fitted HBM bandwidth within 4–6%.

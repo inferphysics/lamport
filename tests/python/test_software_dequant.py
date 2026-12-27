@@ -166,6 +166,78 @@ def test_native_formats_and_explicit_compute_format_unaffected() -> None:
         assert rs_w["cycle"] == pytest.approx(py_w.cycle, rel=1e-9)
 
 
+@pytest.mark.parametrize(
+    ("name", "tag"), [("mi300x8-xgmi", "v0.17.0"), ("mi325x8-xgmi", "v0.22.0")]
+)
+def test_gfx942_reference_is_local_to_the_kernel(name: str, tag: str) -> None:
+    base = machine.load(ROOT / "machines" / f"{name}.yaml")
+    p = _point(machine_name=name, engine_version=f"vllm/vllm-openai-rocm:{tag}")
+    sp = public.space(base, public.DECODE_PARAMS, engine="vllm")
+    predictor = public.Predictor(ROOT, base, sp)
+
+    def fixed(q: public.Point, rate: float) -> float:
+        held = public.space(base, sp.names, {"prefill": rate}, engine="vllm")
+        return public.Predictor(ROOT, base, held).predict(q, sp.start)
+
+    # Share the model name and parameter vector in both orders. The cost-model cache
+    # must not leak the reference to another image or reuse the other image's rate.
+    unknown = replace(p, engine_version="vllm/vllm-openai-rocm:v0.34.0")
+    assert predictor.predict(unknown, sp.start) == fixed(unknown, 0.75)
+    for q in (p, replace(p, metric="tpot", statistic="mean")):
+        got = predictor.predict(q, sp.start)
+        assert got == fixed(q, round(575.9 / 1307.4, 2))
+        assert got > fixed(q, 0.75)
+    median = replace(p, metric="tpot", statistic="median")
+    assert predictor.predict(median, sp.start) == fixed(median, 0.75)
+    for control in (
+        unknown,
+        replace(p, engine="sglang"),
+        replace(p, engine_version=f"other:{tag}"),
+        replace(p, weight_format="fp8"),
+        replace(p, expert_format=None),
+        replace(p, expert_parallel=True),
+        replace(p, machine="mi355x8-xgmi"),
+        replace(p, machine="h200x8-nvlink", engine_version="vllm/vllm-openai:v0.22.0"),
+    ):
+        assert predictor.predict(control, sp.start) == fixed(control, 0.75)
+    assert base["device"]["compute"]["efficiency"]["prefill"] == 0.75
+
+
+@pytest.mark.parametrize("rate", [0.31, 0.75, 0.82])
+def test_gfx942_prefill_estimate_respects_calibration(rate: float) -> None:
+    """Both the fixed and fitted paths must use the supplied efficiency verbatim."""
+    base = machine.load(MI300X)
+    p = _point(machine_name="mi300x8-xgmi", engine_version="vllm/vllm-openai-rocm:v0.17.0")
+    fixed = public.space(base, (), {"prefill": rate})
+    fitted = public.space(base, ("prefill",))
+    expected = public.Predictor(ROOT, base, fixed).predict(p, fixed.start)
+    assert public.Predictor(ROOT, base, fitted).predict(p, np.array([rate])) == expected
+    prior = public.space(base, ())
+    assert public.Predictor(ROOT, base, prior).predict(p, prior.start) != expected
+    if rate != 0.75:
+        base["device"]["compute"]["efficiency"]["prefill"] = rate
+        assert public.Predictor(ROOT, base, prior).predict(p, prior.start) == expected
+
+
+def test_gfx942_reference_preserves_the_file_loader() -> None:
+    """A file-backed prediction must still resolve the user's chosen calibration."""
+    p = _point(machine_name="mi300x8-xgmi", engine_version="vllm/vllm-openai-rocm:v0.17.0")
+    base = machine.load(MI300X)
+    sp = public.space(base, ())
+    path = ROOT / "calibrations/public/mi300x8-xgmi.vllm.calib.yaml"
+
+    class FromFile(public.Predictor):
+        def _cm(self, model: str, x: np.ndarray) -> _core.CostModel:
+            return _core.CostModel(str(GPTOSS), str(MI300X), "{}", str(path))
+
+    cm = _core.CostModel(str(GPTOSS), str(MI300X), "{}", str(path))
+    state = json.dumps(
+        {"contexts": [p.isl + p.osl / 2] * (p.concurrency - 1), "prefill_tokens": p.isl}
+    )
+    direct = json.loads(cm.step(public._plan(p, sp.tier), state))["cycle"]
+    assert FromFile(ROOT, base, sp).predict(p, sp.start) == pytest.approx(direct, rel=1e-12)
+
+
 @pytest.mark.parametrize("bad_factor", [0.0, -0.5, 1.05, math.nan, math.inf, True])
 def test_invalid_software_dequant_rejected(bad_factor: object) -> None:
     """Both Python reference Plan and Rust CostModel reject software_dequant outside (0, 1]."""

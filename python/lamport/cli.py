@@ -517,6 +517,24 @@ def _print_speculative(spec: speculative.Speculative | None, args: argparse.Name
             print("  note: engine launch settings don't include speculative decoding yet")
 
 
+def _print_admission(adm: dict[str, Any] | None) -> None:
+    """The resident-or-offload choice (#376), when the plan for every client offloads weights."""
+    if adm is None:
+        return
+    off, res, c = adm["offload"], adm["resident"], adm["clients"]
+    off_txt = (f"offloading {off['offloaded_weight_bytes'] / 2**30:.2f} GiB to admit all {c}: "
+               f"{off['throughput_tok_s']:.0f} tok/s at "
+               f"{off['tpot_s'] * 1e3:.1f} ms/token")  # fmt: skip
+    if res is None:
+        print(f"admission: no batch fits without offload; {off_txt}")
+        return
+    res_txt = (f"resident with {res['slots']} slots, {c - res['slots']} clients queue for one: "
+               f"{res['throughput_tok_s']:.0f} tok/s at "
+               f"{res['tpot_s'] * 1e3:.1f} ms/token")  # fmt: skip
+    first, second = (res_txt, off_txt) if adm["chosen"] == "resident" else (off_txt, res_txt)
+    print(f"admission ({adm['compared_on']}): chose {first}; rather than {second}")
+
+
 def _plan_checked(args: argparse.Namespace) -> int:
     spec = speculative.from_args(args)
     if args.engine_calibration:
@@ -553,6 +571,7 @@ def _plan_checked(args: argparse.Namespace) -> int:
     if (g := prov["bound"].get("placement_mip_gap")) is not None:
         print(f"placement not proven optimal: its solver stopped at the node limit within "
               f"{100 * g:.2g}% of the best placement (#416)")  # fmt: skip
+    _print_admission(result.get("admission"))
     a = ir["analysis"]
     b = a["breakdown"]
     parts = {

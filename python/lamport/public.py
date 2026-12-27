@@ -918,7 +918,9 @@ def to_calibration(f: Fit, base: dict[str, Any], prefill: Fit | None = None) -> 
     if "c0" in e:
         doc["c0_s"] = _fitted(e["c0"].value, e["c0"].lo, e["c0"].hi, n)
         doc["c1_s"] = _fitted(DEFAULT_C1_S, DEFAULT_C1_S, DEFAULT_C1_S, 0)
-    if "hop" in e and sp.level is not None:
+    # A single card's zero hop is structural. Exporting it as fitted would put
+    # log(0 / 0) in the pool used to calibrate other SGLang machines.
+    if "hop" in e and sp.level is not None and e["hop"].start > 0:
         doc["alpha_s"][sp.level] = _fitted(e["hop"].value, e["hop"].lo, e["hop"].hi, n)
     for k, field_ in (("slot", "expert_slot_s"), ("active", "expert_active_s")):
         if k in e:

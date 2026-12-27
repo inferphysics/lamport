@@ -3,7 +3,7 @@
 # models in #344 and #216. Thanks to #144, #162, #176, #178 and #215 for
 # the sources. See experiments/split_rows/README.md for layout and controls.
 schema: silicon-v1
-description: "A 7 nm BF16 card with 55 pairs of independent 512-pin DRAM channels per stack."
+description: "A 7 nm BF16 card with 55 pairs of 512-pin DRAM buses per stack."
 currency: USD
 wafer:
   price:
@@ -39,15 +39,14 @@ wafer:
       confidence: vendor_doc
 wafer_bonded:
   dram_wafer_price:
-    value: 4988
-    range: [3984, 5992]
+    value: 5992
     source:
       ref: >-
-        Micron D1b is a 13 nm process, according to TechInsights.
-        https://www.techinsights.com/discover-inaugural-analysis-reports-d1b-dram-and-232l-qlc-3d-nand
-        Use the midpoint of the adjacent [14] and [10] wafer_cost entries
-        in Bai et al., AccelStack, ICCAD 2025, as in #435. These are cost
-        proxies in USD for a process class, not DRAM vendor prices.
+        Micron 1-gamma is a sixth generation 10 nm-class DRAM process.
+        https://www.eetimes.com/micron-drives-down-dram-power/
+        Use the single 10 nm process proxy in Bai et al., AccelStack,
+        ICCAD 2025, parameter.ini [10] wafer_cost 5992 USD. This is a
+        class match, not a measured feature size or a vendor quote.
         https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
       confidence: estimate
   bond_wafer_price:
@@ -79,7 +78,7 @@ wafer_bonded:
     source:
       ref: >-
         AccelStack, parameter.ini [14] and [10] both give 0.08
-        defects per cm2. Use the same bracket as dram_wafer_price.
+        defects per cm2. Use [10] as for dram_wafer_price.
         https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
       confidence: estimate
   attach_yield:
@@ -91,19 +90,23 @@ wafer_bonded:
         https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
       confidence: estimate
   layer_per_area:
-    value: 54157587.56299297
+    value: 68082403.46532357
     source:
       ref: >-
-        110 buses x 28 banks x 1280 rows x 2048 B per 12.21 mm square.
-        Physical bank dimensions in bytes and 3 um bond pitch from Li
-        et al., ATLAS, Table 3 and Sec. 2.2. https://arxiv.org/pdf/2604.08044
-        TechInsights gives 37.47 mm2 including seals for a Micron Y52P
-        die with 16 Gb capacity. Use the full planar area per 2.5 MiB.
-        https://www.techinsights.com/blog/micron-d1b-lpddr5x-dram-transistor-characterization-report
-        https://www.techinsights.com/blog/micron-technology-mt62f1g64d4am-031xtc-d1b-nm-16-gb-lpddr5-memory-floorplan-analysis
-        Allocate 58 x 88 pitch units per bank and four more rows of
-        sites per strip of seven. A channel covers 407 x 370 units
-        including margins. Tile 10 by 11. This is a floorplan estimate.
+        110 buses x 28 banks x 1280 rows x 2048 bytes per 10.890 mm square.
+        Li et al., ATLAS Table 3 for bytes per physical bank and Sec. 2.2
+        for hybrid bonds. https://arxiv.org/pdf/2604.08044#page=7
+        Start with the full 36 mm2 Micron 16 Gb Y52K DDR5 die.
+        https://www.techinsights.com/blog/micron-y52k-d1b-16-gb-ddr5-dram-transistor-characterization
+        Transfer 1.30x bit density from the 16 Gb 1-gamma vs 1-beta
+        DDR5 comparison in Micron's technology brief, p. 1. Bits per
+        wafer is a proxy for density. See README for weaker transfers.
+        https://www.mouser.lt/pdfDocs/1-gamma-technology-brief.pdf#page=1
+        Use 23 x 41 pitches per 2.5 MiB bank. Put 7 x 4 banks each
+        side of a 41 x 164 strip. At 6 um via pitch this gives 363 x 164
+        per pair. Tile five by eleven and square up. For via pitch and
+        redundancy see Wang et al., Sec. 2.2 and 2.2.1.
+        https://www.mdpi.com/2079-9292/12/5/1077
       confidence: estimate
   max_layers:
     value: 3
@@ -144,12 +147,12 @@ wafer_bonded:
       confidence: estimate
 area:
   fixed:
-    mm2: 18.28
+    mm2: 9.14
     source:
       ref: >-
-        Four controller groups. Carry the allocation per group from #414.
+        Two controller groups. Carry the allocation per group from #414.
         Li et al., ATLAS, Table 3, 7 nm die area outside the cores,
-        4 x (800 / 16 - 45.43) = 18.28 mm2.
+        2 x (800 / 16 - 45.43) = 9.14 mm2.
         https://arxiv.org/pdf/2604.08044#page=7
       confidence: estimate
   sram:
@@ -189,28 +192,28 @@ area:
           https://arxiv.org/pdf/2510.06513#page=6
         confidence: paper
     stacked_dram:
-      mm2: 35.12
-      per: 3437.5GB/s
+      mm2: 20.08
+      per: 3168GB/s
       source:
         ref: >-
-          Li et al., ATLAS, Tables 3 and 4(a).
+          Li et al., ATLAS Table 3 for data rate and Table 4(a)
+          for Stratum controller area, 2 x 10.04 mm2 at 32 wide ports each.
           https://arxiv.org/pdf/2604.08044#page=10
-          Three 32-port controllers at 10.04 mm2 and one 16-port at
-          5 mm2. Charge full controller areas despite half-width data.
-          Use 110 of 112 ports, at half of 1 TB/s per 16 full ports.
-          31.25 GB/s is below 512 pins x 0.5 Gb/s / 8 = 32 GB/s.
+          Use 28 and 27 ports, one paired command per port. Each port
+          has two 512-pin data paths, each budgeted at 90 percent of
+          512 x 0.5 Gb/s / 8. This ratio applies to this card only.
+          See README for the cost of fully separate controllers.
         confidence: estimate
   links:
-    mm2: 13.23
-    per: 182GB/s
+    mm2: 8.82
+    per: 175.8GB/s
     source:
       ref: >-
         Zhang et al., JSSC, 7 nm, 112 Gb/s per RX/TX in 0.63 mm2
-        (https://doi.org/10.1109/JSSC.2023.3313524). Two eight-lane
-        links to ring neighbours and one five-lane uplink to the host.
-        Price all 21 lanes at 21 x 0.63 = 13.23 mm2. The model sums
-        one ring rate and one uplink rate, (8 + 5) x 14 = 182 GB/s.
-        This ratio is specific to this single card with no expansion port.
+        (https://doi.org/10.1109/JSSC.2023.3313524). For one directed
+        ring, send to the next and receive from the previous device.
+        Budget 13 pairs plus one full-duplex host pair: 14 x 0.63 mm2.
+        Charge against the modeled 13 x 12.6 + 12 GB/s on this card.
       confidence: estimate
 memory:
   hbm:
@@ -253,12 +256,12 @@ packaging:
         (https://people.iiis.tsinghua.edu.cn/~gaomy/pubs/gemini.hpca24.pdf#page=8).
 power:
   static_w:
-    value: 20.5
+    value: 16.31
     source:
       ref: >-
         Jouppi et al., ISCA 2021, Table 1, TPUv4i idle power of 55 W
         for a die under 400 mm2 (https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf#page=2).
-        Scale the #377 proxy to 149.0841 x 55 / 400 W, rounded up to
+        Scale the #377 proxy to 118.5921 x 55 / 400 W, rounded up to
         0.01 W. This constant is for the selected footprint. Recompute
         it for other die areas before comparing energy.
       confidence: estimate
@@ -299,13 +302,13 @@ power:
           https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf#page=3
         confidence: paper
   link_pj_per_bit:
-    value: 9.96
+    value: 6.87
     source:
       ref: >-
         Zhang et al., JSSC (https://doi.org/10.1109/JSSC.2023.3313524).
-        Use the 21 physical lanes in area.links, each at 690 mW.
-        Divide by the two modeled rates, 21 x 690 / ((8 + 5) x 112)
-        pJ/bit, rounded up to 0.01 pJ/bit. Charge even idle lanes.
+        Charge all fourteen physical RX/TX pairs in area.links at
+        690 mW each, divided by the two modeled rates.
+        14 x 690 / ((13 x 12.6 + 12) x 8) pJ/bit, rounded up to 0.01.
       confidence: estimate
   cap_w:
     value: 1000

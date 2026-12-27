@@ -13,14 +13,20 @@ from lamport import _core, machine, sizing
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 PAGE, PORTS, LAYERS = 4096, 110, 80
-SLOTS, DIES, ROWS = 7, 3, 1280
+SLOTS, DIES, ROWS = 14, 3, 1280
 STRIPE = PORTS * SLOTS
-PAGES = STRIPE * 2 * DIES * ROWS
+PAGES = STRIPE * DIES * ROWS
 # Two replicated norms, column-sharded QKV, row-sharded O, gate+up and down.
 WEIGHTS = (2, 5120, 4096, 2, 28672, 14336)
 TABLE = 128256 * 8192 // 4 // PAGE
 KV = 32 * 512
-PITCH = math.ceil(KV / PORTS) * PORTS
+SHAPES = ((8192, 2560), (2048, 8192), (8192, 14336), (7168, 8192))
+HEAD = (8192, 32064)
+TILE = 32 * 112
+CLK = 1.05  # cycles/ns
+LINK = 13 * 12.6  # bytes/ns
+RATE = 28.8  # bytes/ns per half
+PAYLOAD = LAYERS * (KV + sum(WEIGHTS)) + 2 * TABLE
 MACHINE = HERE / "machine.yaml"
 PEAK = 8 * 128 * 112 * 2 * 1.05e9
 
@@ -31,16 +37,15 @@ def locate(page: int) -> tuple[int, int, int, int, int]:
         raise ValueError(page)
     stripe, port = divmod(page, PORTS)
     group, slot = divmod(stripe, SLOTS)
-    row, bank_group = divmod(group, DIES * 2)
-    die, half = divmod(bank_group, 2)
+    row, die = divmod(group, DIES)
     # Bank b and b + 7 occupy the same column in two consecutive strips.
-    return port % 55, port // 55, die, 14 * half + slot, row
+    return port % 55, port // 55, die, 14 * (slot // 7) + slot % 7, row
 
 
 def inverse(pair: int, side: int, die: int, bank: int, row: int) -> int:
     """Either of the two banks gives the same page number."""
-    group = (row * DIES + die) * 2 + bank // 14
-    return (group * SLOTS + bank % 7) * PORTS + side * 55 + pair
+    slot = 7 * (bank // 14) + bank % 7
+    return ((row * DIES + die) * SLOTS + slot) * PORTS + side * 55 + pair
 
 
 def walk() -> None:
@@ -53,7 +58,7 @@ def walk() -> None:
     print("pages checked in both directions:", PAGES)
 
 
-def card(area: float, wafer: float = 4988, bond: float = 0.95, wafer_yield: float = 0.975) -> float:
+def card(area: float, wafer: float = 5992, bond: float = 0.95, wafer_yield: float = 0.975) -> float:
     r = 145 / (math.sqrt(area) + 0.2)
     sites = math.floor(math.pi * (r**2 - math.sqrt(2) * r))
     logic = (1 + 0.09 * area / 1000) ** -10
@@ -63,10 +68,33 @@ def card(area: float, wafer: float = 4988, bond: float = 0.95, wafer_yield: floa
     return 4 * (raw / good + area * 0.025253)
 
 
-def side_mm(loss: float) -> float:
-    bank_um2 = 37.47 * 1e6 * 2.5 / (2048 * (1 - loss))
-    height = math.ceil(bank_um2 / (58 * 9))
-    return max(4070, 11 * 4 * (height + 4)) * 0.003
+def side_mm(gain: float) -> float:
+    """Keep 23 columns per bank. A weaker transfer needs more 6 um rows."""
+    area = 36e6 * 2.5 / (2048 * gain)
+    height = math.ceil(area / (23 * 36))
+    return max(1815, 11 * 4 * height) * 0.006
+
+
+def scale_count() -> int:
+    """One BF16 per 128x128 block, one per norm. K and V have two local heads."""
+
+    def blocks(k: int, n: int) -> int:
+        return math.ceil(k / 128) * math.ceil(n / 128)
+
+    kv = 32 * 2 * 2 * blocks(4096, 128)
+    per_layer = kv + 2 + sum(blocks(*shape) for shape in SHAPES)
+    return LAYERS * per_layer + 2 * blocks(*HEAD)
+
+
+def scratch(slots: int) -> int:
+    """Peak over decoder and vocabulary phases, in bytes, for the explicit plan."""
+    queues = slots * PAGE * PORTS + 7 * 64 * PORTS
+    scales = 10 * PAGE  # One layer, including the worst alignment.
+    hidden = 2 * 32 * 8192 * 2
+    accumulators = 2 * 32 * TILE * 4
+    temporary = 32 * 2 * (2560 + 2048 + 14336) + 32 * 2048 * 4
+    logits = 2 * 32 * HEAD[1] * 2
+    return queues + hidden + accumulators + max(temporary, logits) + scales
 
 
 def step(m: dict[str, Any], context: int = 4096, packed: bool = False) -> dict[str, Any]:
@@ -85,9 +113,9 @@ def step(m: dict[str, Any], context: int = 4096, packed: bool = False) -> dict[s
 
 
 def scale(m: dict[str, Any], memory: float, compute: float, link: float) -> float:
-    d = sizing.vary(m, "tier.stacked_dram.read_bytes_per_s", memory * 3437.5e9)
+    d = sizing.vary(m, "tier.stacked_dram.read_bytes_per_s", memory * RATE * PORTS * 1e9)
     d = sizing.vary(d, "peak.bf16", compute * PEAK)
-    d = sizing.vary(d, "level.card.bytes_per_s", link * 112e9)
+    d = sizing.vary(d, "level.card.bytes_per_s", link * LINK * 1e9)
     return float(step(d)["tpot"]) * 1000
 
 
@@ -99,14 +127,14 @@ def scatter(length: int, ports: int, gap_ns: float, start: int = 0) -> tuple[int
         p = start + i * 512 + j
         pages[p % ports] += 1
         rows[p % ports].add(p // STRIPE)
-    ns = PAGE * ports / 3437.5
+    ns = PAGE * ports / (RATE * PORTS)
     busy = max(n * ns + len(r) * gap_ns for n, r in zip(pages, rows, strict=True))
-    return max(pages), sum(map(len, rows)) * (3080 // ports), busy
+    return max(pages), sum(map(len, rows)) * (2 * 3080 // ports), busy
 
 
-def burst(start: int, count: int, ports: int, gap_ns: float) -> float:
+def burst(start: int, count: int, ports: int, gap_ns: float, rate: float = RATE) -> float:
     """Contiguous case in O(ports). Each port visits consecutive stripe numbers."""
-    transfer = PAGE * ports / 3437.5
+    transfer = PAGE * ports / (rate * PORTS)
     worst = 0.0
     for i in range(min(count, ports)):
         first = start + i
@@ -117,21 +145,68 @@ def burst(start: int, count: int, ports: int, gap_ns: float) -> float:
     return worst
 
 
-def budget(packed: dict[str, Any], ports: int, gap_ns: float) -> float:
-    """Supplementary timing estimate in ms. Keep the engine's layer overlap rule."""
-    p = LAYERS * PITCH
+def matrix(
+    start: int, k: int, n: int, slots: int, gap: float, rate: float, shared: bool = False
+) -> float:
+    """Time one projection in ns, allowing prefetch across output tiles."""
+    if slots < 1 or min(k, n) < 1 or k % 64 or n % 64 or rate <= 0:
+        raise ValueError("need whole 64x64 blocks, a queue slot and positive data rate")
+    clock = 0.0
+    idle = [0.0] * PORTS
+    release = [[0.0] * slots for _ in idle]
+    p = start
+    for col in range(0, n, TILE):
+        width = min(TILE, n - col)
+        pages = width // 64
+        before = clock
+        for _ in range(k // 64):
+            ready = clock
+            for page in range(p, p + pages):
+                port = page % PORTS
+                slot = page // PORTS % slots
+                first = page < start + PORTS or page % STRIPE < PORTS
+                cost = PAGE / rate + (gap if first else 0)
+                idle[port] = max(idle[port], release[port][slot]) + cost
+                ready = max(ready, idle[port])
+            clock = (math.ceil(ready * CLK) + 64) / CLK
+            for page in range(p, p + pages):
+                release[page % PORTS][page // PORTS % slots] = clock
+            p += pages
+        # Pipeline and fill/drain per tile. SRAM charge counts each activation read once.
+        traffic = 64 * (k + width) + (2 * k * width if shared else 0)
+        clock = max(clock + (7 + 31 + 111) / CLK, before + traffic / 6000)
+    assert p == start + k * n // PAGE
+    return clock
+
+
+def trial(
+    packed: dict[str, Any], slots: int, gap: float, rate: float, shared: bool = False
+) -> float:
+    """Additional schedule check. Return ms, leaving the official step untouched."""
+
+    def read(start: int, count: int) -> float:
+        return burst(start, count, PORTS, gap, rate)
+
+    p = LAYERS * KV
     total = float(packed["tpot"]) * 1e9
+    attention = 4 * 32 * 4096 * 2048 / PEAK / 0.6 * 1e9
     for i, layer in enumerate(packed["layers"]):
-        read = burst(i * PITCH, KV, ports, gap_ns)
-        for count in WEIGHTS:
-            read += burst(p, count, ports, gap_ns)
-            p += count
-        total += max(0.0, read - 1e9 * max(layer["t_comp"], layer["t_read"]))
-    # Serialize even the two pages per input row. Add both BF16 vocabulary collectives.
-    total += 64 * (gap_ns + PAGE * ports / 3437.5)
-    total += 9 * 200 + 32 * 2 * (1.5 * 8192 + 0.75 * 128256) / 112
-    head_ns = 2 * 32 * 8192 * 128256 / 4 / (PEAK * 0.7) * 1e9
-    total += max(0.0, burst(p + TABLE, TABLE, ports, gap_ns) - head_ns)
+        cost = max(read(i * KV, KV), attention)
+        for j, (k, n) in enumerate(SHAPES):
+            if j % 2 == 0:
+                cost += read(p, 2)
+                p += 2
+            cost += matrix(p, k, n, slots, gap, rate, shared)
+            p += k * n // PAGE
+        total += max(0.0, cost - 1e9 * max(layer["t_comp"], layer["t_read"]))
+    assert p + 2 * TABLE == PAYLOAD
+    # Serialize both input pages per request and the BF16 vocabulary collectives.
+    total += 64 * (gap + PAGE / rate) + 9 * 200 + 32 * 2 * (1.5 * 8192 + 0.75 * 128256) / LINK
+    head = matrix(p + TABLE, *HEAD, slots, gap, rate, shared)
+    total += max(0.0, head - 2 * 32 * 8192 * 32064 / PEAK / 0.7 * 1e9)
+    # One wave of KV page updates per layer, plus one scale fetch per phase.
+    # Each scale range (including a split page) spans <=10 distinct ports.
+    total += (2 * LAYERS + 2) * (gap + PAGE / rate)
     return total / 1e6
 
 
@@ -139,31 +214,54 @@ def main() -> None:
     walk()
     m = machine.load(MACHINE).data
     packed = step(m, packed=True)
-    end = LAYERS * (PITCH + sum(WEIGHTS)) + 2 * TABLE
-    print("pages left after padding:", int(packed["capacity_limit"]["stacked_dram"] / PAGE) - end)
-    print("stream gap (ns), full and split estimates (ms)")
-    for gap in (0, 50, 100, 110, 115, 120):
-        print(gap, *(round(budget(packed, n, gap), 6) for n in (55, 110)))
-    print("pages per request, ports, busiest count, opened KiB, busiest ns at 100 ns/open")
+    print("packed ms", 1000 * packed["tpot"])
+    print(
+        "scales",
+        scale_count(),
+        "pages left",
+        int(packed["capacity_limit"]["stacked_dram"] / PAGE)
+        - PAYLOAD
+        - math.ceil(2 * scale_count() / PAGE),
+    )
+    print("pages per request, ports, busiest pages, KiB opened, ns at 100 ns/open")
     for length, n in itertools.product((1, 2, 8, 32, 512), (55, 110)):
-        cases = [scatter(length, n, 100, i * PITCH) for i in range(7)]
+        cases = [scatter(length, n, 100, i * KV) for i in range(LAYERS)]
         print(length, n, *(round(max(v), 3) for v in zip(*cases, strict=True)))
-    print("density loss, side, costs at low/middle/high memory price")
-    for loss in (0.0, 0.01, 0.02, 0.05, 0.10):
-        side = side_mm(loss)
-        print(loss, side, *(round(card(side**2, w), 2) for w in (3984, 4988, 5992)))
+    print("transfer, side in mm, USD per card at 4988, 5992, 7500 per memory wafer")
+    for gain in (1.30, 1.275, 1.25, 1.2375, 1.225, 1.20, 1.0):
+        side = side_mm(gain)
+        print(gain, round(side, 3), *(round(card(side**2, w), 2) for w in (4988, 5992, 7500)))
     print("memory, compute and link factors, planner ms")
     for factors in (
-        (0.86, 1, 1),
-        (0.87, 1, 1),
         (0.90, 1, 1),
-        (1, 0.95, 1),
+        (1, 0.90, 1),
         (1, 1, 0.90),
         (0.95, 0.95, 0.95),
-        (0.98, 0.98, 0.98),
+        (0.92, 0.92, 0.92),
+        (0.91, 0.91, 0.91),
         (1, 1, 1),
     ):
         print(factors, round(scale(m, *factors), 6))
+    print("slots, gap (ns), GB/s per side, shared, SRAM bytes, replay ms")
+    for slots, gap, rate, shared in (
+        (1, 100, 32, False),
+        (2, 100, 32, False),
+        (3, 100, 32, False),
+        (3, 150, 32, False),
+        (3, 175, 32, False),
+        (3, 100, 32, True),
+        (3, 0, RATE, False),
+        (3, 100, RATE, False),
+        (3, 100, 31.25, False),
+    ):
+        print(
+            slots,
+            gap,
+            rate,
+            shared,
+            scratch(slots),
+            round(trial(packed, slots, gap, rate, shared), 6),
+        )
 
 
 if __name__ == "__main__":

@@ -1,0 +1,58 @@
+# Replay with python experiments/raphael_fp16/replay.py
+schema: machine-v1
+name: raphael-fp16-1
+description: "AMD Radeon Graphics on Ryzen 7 7800X3D. Resident FP16 kernels in a verified 2 GiB working set."
+cost_kind: layerwise
+device_count: 1
+device:
+  paths:
+    - id: memory
+      read_bytes_per_s: 44806153189
+      source:
+        ref: >-
+          experiments/raphael_fp16/run-{0,1,2}.json, stream.
+          128 MiB of logical reads divided by the median of the session
+          medians. The output checksum traffic is excluded from the numerator.
+        confidence: measured
+  tiers:
+    - name: ram
+      kind: ddr
+      path: memory
+      capacity_bytes: 2147483648
+      kv_formats: [fp16]
+      uses: [weights, kv, scratch]
+      source:
+        ref: >-
+          experiments/raphael_fp16/run-{0,1,2}.json, pool.verified and host.dimms.
+          Sixteen live allocations of 128 MiB on the shared device. All words
+          checked after the last write. This is a budget, not the maximum.
+        confidence: measured
+  compute:
+    peak_flops_per_s: {fp16: 168547478401}
+    efficiency: {decode: 0.98833669, prefill: 0.60468978, attention: 0.06767377}
+    source:
+      ref: >-
+        experiments/raphael_fp16/replay.py and run-{0,1,2}.json.
+        Best observed training projection rate. Decode and prefill combine
+        four projections at 4 and 96 rows respectively. Grouped-query
+        attention uses four requests with 256 cached tokens each.
+        FP16 inputs and FP32 accumulation in OpenCL.
+      confidence: measured
+topology:
+  - level: package
+    devices: 1
+    bytes_per_s: 0
+    hop_ns: 0
+    source:
+      ref: >-
+        experiments/raphael_fp16/run-{0,1,2}.json, devices.
+        The measured context has one device and no inter-device route.
+      confidence: measured
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+source:
+  ref: >-
+    experiments/raphael_fp16/README.md and run-{0,1,2}.json, device and host.
+    One gfx1036 on a Ryzen 7 7800X3D. All active data share one memory pool.
+  confidence: measured

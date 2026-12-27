@@ -35,8 +35,7 @@ BASELINES = [
 def main() -> int:
     print(f"Machine: {MACHINE.name} (uncalibrated, LNC=2 -> 4 logical cores/chip)")
     print(
-        f"{'Run':<36} {'Pub TPOT':>9} {'Pred ms':>9} {'Gap':>8} "
-        f"{'Pub tok/s':>10} {'Floor ms':>9}"
+        f"{'Run':<36} {'Pub TPOT':>9} {'Pred ms':>9} {'Gap':>8} {'Pub tok/s':>10} {'Floor ms':>9}"
     )
     print("-" * 88)
     for label, model_dir, tp_chips, conc, isl, osl, pub_ms, pub_tps in BASELINES:

@@ -36,6 +36,23 @@ change of stripe width. It checks storage capacity and uniqueness only.
 Traffic skew, controller timing and a circuit implementing the second
 stripe width need independent validation.
 
+### Can the two bank counts tile a layer?
+
+An equal-cell construction fills a 52 × 22 rectangle. On the top two
+rows put two 17 × 2 strips and one 18 × 2 strip. The middle 18 rows
+hold 26 vertical 2 × 18 strips. Rotate the top pair of rows by 180°
+for the bottom. Each controller owns one end and thirteen vertical
+strips, giving it exactly two short channels and fourteen long ones.
+The test maps every (controller, channel, bank) to a different cell
+and checks for holes. Repeat the layout on all four layers.
+
+This counts cells only. It requires rotatable strips and says nothing
+about bank aspect ratio, routing or bond pads. The price advantage
+disappears if each DRAM layer needs the equivalent of **eight more
+cells** (0.78125 mm²). That brings the footprint to #377's 112.5 mm²
+and the cost to $775.47. Twelve extra cells cost $777.24. Spare area on
+the logic die cannot offset a larger DRAM layer in a matched stack.
+
 ## Area and cost
 
 Each cluster has 56 MiB of SRAM and two 120 × 120 BF16 arrays at 1.05 GHz.
@@ -110,11 +127,39 @@ The reduced rates describe utilization of installed ports. Keep the
 original port cost. At 90% of stack and ring bandwidth the plan takes
 9.847 ms. At 85% it misses the target with 10.332 ms. Both remain resident.
 
-At 4,100 positions no host allocation is needed. At 4,101 the planner
-puts 131,334,144 bytes on the host. A latency check alone would miss
-this boundary. For 4,160, make one more channel long per controller.
-This adds 40 MiB per device and preserves the conservative 28-port
-bandwidth budget. The resulting 9.724 ms step uses zero host bytes.
+**Whole pages.** After the 5% reserve, round each tier down to whole
+4 KiB pages. SRAM contributes 27,238 and DRAM contributes 2,782,208.
+Rounding the total demand up to pages leaves 678 pages at 4,096
+positions and 38 at 4,100. At 4,101 even ideal repacking falls short by
+122 pages (488 KiB). Lamport actually moves 131,334,144 bytes to the
+host. That is the placement it found, not the minimum byte deficit.
+For 4,160, one extra long channel per controller adds 40 MiB per device
+at the same 28-port bandwidth budget. This gives 9.724 ms and no host
+allocation.
+
+## What if compute slows down too?
+
+The original search includes an equal-cost alternative with four
+124 × 124 arrays. At its modeled 129.1584 TFLOP/s it gives 9.261 ms
+but leaves only **0.319 mm²** between logic and the DRAM floor. The
+official 120 × 120 point leaves **2.933 mm²**. The larger arrays trade
+layout margin for compute margin.
+
+For this separate stress test, keep 90% of each design's own stack
+and ring rates. Give all three 3 TB/s SRAM and cap each FP8 peak at
+its BF16 peak. Keep the installed hardware and prices fixed. Vary only
+decode efficiency from the base machine's 70%. Each point stays resident.
+
+| Decode efficiency | 120 × 120 (scored) | 124 × 124 (same price) | #377 |
+|---|---:|---:|---:|
+| 70% | 9.847 ms | 9.841 ms | 9.351 ms |
+| 68% | **10.025 ms** | 9.844 ms | 9.536 ms |
+| 65% | **10.337 ms** | 9.850 ms | 9.836 ms |
+
+A two-point drop in efficiency can erase the latency margin even
+when a bandwidth-only check passes. The alternative avoids that miss
+in these scenarios, provided its logic fits. The table is a sensitivity
+calculation. The grid and its selected point are unchanged.
 
 Physical routing, vector and control area, heat removal and power
 delivery remain open. The grid fixes the idle term to the winning area.

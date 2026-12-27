@@ -163,10 +163,35 @@ def test_area_yield_and_cost() -> None:
     assert _cost(floor) < _cost(1152 * 800 / 8192)  # matched #377
 
 
-def test_area_sensitivity_against_mesh36() -> None:
-    """Apply the same unpriced-logic scenarios to both designs, including a reversal."""
-    m, _ = _read()
-    ours = load_silicon(BOOK).area_mm2(m)
+def test_rectangular_bank_tiling() -> None:
+    """One cell per bank on one layer. The other cluster is rotated 180 degrees."""
+    occupied = set()
+    for cluster, channel in product(range(2), range(16)):
+        depth = LONG if channel < 14 else SHORT
+        for bank in range(depth):
+            lane, offset = divmod(bank, depth // 2)
+            # Thirteen vertical 2 x 18 strips per cluster. On the end row
+            # pair, the two short channels and the last long one span 52.
+            if channel < 13:
+                x, y = 2 * channel + lane, 2 + offset
+            else:
+                start = {14: 0, 15: 17, 13: 34}[channel]
+                x, y = start + offset, lane
+            if cluster:
+                x, y = 51 - x, 21 - y
+            assert (x, y) not in occupied
+            occupied.add((x, y))
+    assert len(occupied) == BANKS
+    assert occupied == set(product(range(52), range(22)))
+    # Extra DRAM footprint alone can exhaust the saving, even with spare logic area.
+    _, ref = _mesh36()
+    reference = ref["cost"]
+    assert _cost((BANKS + 8) * 800 / 8192) == pytest.approx(reference)
+    assert _cost((BANKS + 12) * 800 / 8192) == pytest.approx(777.24, abs=0.005)
+    assert _cost(BANKS * 800 / 8192) < reference < _cost((BANKS + 12) * 800 / 8192)
+
+
+def _mesh36() -> tuple[dict[str, Any], dict[str, Any]]:
     ref_grid = OUTPUT.with_name("ch8_n7_mesh36_sizing.json")
     reference = json.loads(ref_grid.read_text(encoding="utf-8"))
     ref_prices = load_silicon(BOOK.with_name("n7-mesh36.yaml"))
@@ -175,6 +200,15 @@ def test_area_sensitivity_against_mesh36() -> None:
     ref = reference["results"][0]["best"]
     for name, value in zip(reference["params"], ref["values"], strict=True):
         ref_m = sizing.vary(ref_m, name, value)
+    return ref_m, ref
+
+
+def test_area_sensitivity_against_mesh36() -> None:
+    """Apply the same unpriced-logic scenarios to both designs, including a reversal."""
+    m, _ = _read()
+    ours = load_silicon(BOOK).area_mm2(m)
+    ref_m, ref = _mesh36()
+    ref_prices = load_silicon(BOOK.with_name("n7-mesh36.yaml"))
     theirs = ref_prices.area_mm2(ref_m)
     assert _cost(1152 * 800 / 8192) == pytest.approx(ref["cost"])
     # In each scenario price max(memory floor, logic). Do not add die
@@ -241,3 +275,59 @@ def test_less_bandwidth_with_conservative_peaks() -> None:
         step = _step(reduced, 4096)
         assert step["capacity_used"]["host"] == 0
         assert (step["tpot"] <= 0.010) == (ratio == 0.90)
+
+
+def test_whole_page_capacity() -> None:
+    """Pool full pages across tiers. The actual placement has stricter constraints."""
+    m, _ = _read()
+    available = sum(
+        int(tier["capacity_bytes"]) * 95 // (100 * PAGE)
+        for tier in m["device"]["tiers"]
+        if tier["name"] in ("stacked_dram", "sram")
+    )
+    assert available == 2_809_446
+    for context, remaining in ((4096, 678), (4100, 38), (4101, -122)):
+        used = _step(m, context)["capacity_used"]
+        # Recover the integer byte count before rounding up to pages. The
+        # solver's fractional allocations sum to within a few ulps of it.
+        required = 10_971 * MIB + 3 * MIB // 4 + (context - 4096) * 5 * MIB // 8
+        assert sum(used.values()) == pytest.approx(required, abs=1e-4, rel=0)
+        assert available - math.ceil(required / PAGE) == remaining
+        assert (used["host"] == 0) == (remaining >= 0)
+
+
+def test_compute_and_bandwidth_together() -> None:
+    """The two equal-cost points have different margins under combined derating."""
+    m, best = _read()
+    larger = sizing.vary(m, "peak.bf16", 4 * 124**2 * 2 * 1.05e9)
+    prices = load_silicon(BOOK)
+    grid = json.loads(OUTPUT.read_text(encoding="utf-8"))
+    values = [*best["values"][:-1], 129.1584e12]
+    (other,) = [p for p in grid["points"] if p["values"] == values]
+    assert not other["excluded"] and other["cost"] == best["cost"]
+    assert prices.cost(larger) == pytest.approx(best["cost"])
+    assert _step(larger, 4096)["tpot"] == pytest.approx(other["tpot_s"])
+    for design, spare in ((m, 2.933), (larger, 0.319)):
+        logic = sum(prices.area_mm2(design).values())
+        assert BANKS * 800 / 8192 - logic == pytest.approx(spare, abs=0.0005)
+
+    reference, _ = _mesh36()
+    cases = (
+        (m, (9.847, 10.025, 10.337)),
+        (larger, (9.841, 9.844, 9.850)),
+        (reference, (9.351, 9.536, 9.836)),
+    )
+    for design, expected in cases:
+        peak = design["device"]["compute"]["peak_flops_per_s"]["bf16"]
+        paths = {p["id"]: p["read_bytes_per_s"] for p in design["device"]["paths"]}
+        ring = design["topology"][0]["bytes_per_s"]
+        reduced = sizing.vary(design, "peak.fp8", peak)
+        reduced = sizing.vary(reduced, "tier.sram.read_bytes_per_s", 3e12)
+        reduced = sizing.vary(reduced, "tier.stacked_dram.read_bytes_per_s", 0.9 * paths["stack"])
+        reduced = sizing.vary(reduced, "level.card.bytes_per_s", 0.9 * ring)
+        for efficiency, ms in zip((0.70, 0.68, 0.65), expected, strict=True):
+            reduced["device"]["compute"]["efficiency"]["decode"] = efficiency
+            step = _step(reduced, 4096)
+            assert step["capacity_used"]["host"] == 0
+            assert 1000 * step["tpot"] == pytest.approx(ms, abs=0.0005)
+            assert (step["tpot"] <= 0.010) == (ms <= 10)

@@ -1,0 +1,39 @@
+# Challenge 8 experiment only. Two clusters share the chip. Each drives
+# 29 identical 40-bank channels per plane. A channel shares one physical
+# bus across all four planes. There is no bandwidth multiplier for depth.
+# Timing and placement use the assumptions of machines/fractile-like.yaml
+# except for the explicit card parameters below. No measured device.
+schema: machine-v1
+name: n7-kv-stripes
+description: "Four resident stacks on one directed ring, with 58 full-width ports per stack."
+cost_kind: layerwise
+device_count: 4
+source:
+  confidence: assumed
+  ref: >-
+    Proposed card for Llama 3.1 70B. See experiments/kv_stripes/README.md.
+    Two 4 MiB buffers, 58 x 57.6 GB/s, eight 128 x 112 arrays at 1.05 GHz.
+    Nominal service rates, concurrency, link utilization and timing need
+    hardware validation. No separate off-card fabric.
+device:
+  paths:
+    - {id: sram, read_bytes_per_s: 6TB/s, latency_ns: 5}
+    - {id: stack, read_bytes_per_s: 3340.8GB/s, latency_ns: 100}
+    - {id: host_link, read_bytes_per_s: 12GB/s, write_bytes_per_s: 12GB/s, duplex: full, latency_ns: 1000, via: [host_dram]}
+  tiers:
+    - {name: sram, kind: sram, path: sram, capacity_bytes: 8MiB, kv_formats: [bf16, fp8], uses: [weights, kv, scratch]}
+    - {name: stacked_dram, kind: stacked_dram, path: stack, capacity_bytes: 23200MiB, kv_formats: [bf16, fp8], uses: [weights, kv, scratch]}
+    - {name: host, kind: host, path: host_link, capacity_bytes: 128GB, kv_formats: [bf16, fp8], uses: [weights, kv]}
+  compute:
+    peak_flops_per_s: {bf16: 240.8448e12}
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+topology:
+  - {level: card, devices: 4, bytes_per_s: 126GB/s, hop_ns: 200}
+  - {level: node, devices: 1, bytes_per_s: 12GB/s, hop_ns: 1000}
+shared_nodes:
+  - {id: host_dram, bytes_per_s: 307.2GB/s, devices: all}
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+vendor_rules:
+  - {rule: "Hypothetical, no published vendor rules. Use even splits.", source: "machines/fractile-like.yaml"}

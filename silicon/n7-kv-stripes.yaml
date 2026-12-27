@@ -1,0 +1,229 @@
+# Challenge 8. See experiments/kv_stripes/README.md for the geometry and controls.
+# Same bonded-stack economics as #344 and #414, with the 10/14 process proxy
+# used by #435 and #437. One monolithic logic die per stack. No lateral
+# chiplets, HBM or LPDDR. The replay checks the grid with those prices restored.
+schema: silicon-v1
+description: "Four bonded DRAM layers above 7 nm logic. One package per stack."
+currency: USD
+wafer:
+  price:
+    value: 9500
+    range: [8100, 10900]
+    source:
+      confidence: estimate
+      ref: "Silicon Analysts, TSMC N7, 300 mm wafer, USD midpoint. https://siliconanalysts.com/guide/semiconductor-costs"
+  diameter_mm: 300
+  edge_exclusion_mm: 3
+  defect_density_per_cm2:
+    value: 0.09
+    source: {confidence: paper, ref: "Feng and Ma, Chiplet Actuary, Fig. 2, D at 7 nm. https://arxiv.org/pdf/2203.12268#page=2"}
+  yield_alpha:
+    value: 10
+    source: {confidence: paper, ref: "Chiplet Actuary, Fig. 2, c at 7 nm. https://arxiv.org/pdf/2203.12268#page=2"}
+  reticle_mm2:
+    value: 858
+    source: {confidence: vendor_doc, ref: "ASML NXE:3600D, 26 mm x 33 mm exposure field. https://www.asml.com/en/products/euv-lithography-systems/twinscan-nxe-3600d"}
+wafer_bonded:
+  dram_wafer_price:
+    value: 4988
+    range: [3984, 5992]
+    source:
+      confidence: estimate
+      ref: >-
+        TechInsights identifies Micron D1b with 13 nm. Use the midpoint
+        between the 14 and 10 nm proxies in AccelStack [14] and [10]
+        wafer_cost. Neither is a custom DRAM quote. See #435.
+        https://www.techinsights.com/discover-inaugural-analysis-reports-d1b-dram-and-232l-qlc-3d-nand
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+  defect_density_per_cm2:
+    value: 0.08
+    source:
+      confidence: estimate
+      ref: >-
+        AccelStack [10] and [14] both use defect_density 0.08 per cm2.
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+  dram_wafer_yield:
+    value: 0.975
+    source:
+      confidence: estimate
+      ref: >-
+        Nearest AccelStack process with wafer_yield specified, [16].
+        Applied once to the stack following #344, as in #437.
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+  bond_wafer_price:
+    value: 1000
+    source:
+      confidence: estimate
+      ref: >-
+        AccelStack [WoW] wow_cost, USD for each of the four bonding steps.
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+  bond_yield:
+    value: 0.95
+    source:
+      confidence: estimate
+      ref: >-
+        AccelStack [WoW] wow_yield, compounded over four bonds.
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+  attach_yield:
+    value: 0.99
+    source:
+      confidence: estimate
+      ref: >-
+        AccelStack [OS] bonding_yield, one attach per stack.
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+  layer_per_area:
+    value: 52257187.3965896
+    source:
+      confidence: estimate
+      ref: >-
+        58 ports x 40 banks x 1280 x 2048 B / (3596 x 0.003 mm)^2.
+        ATLAS Table 3 bank shape and Sec. 2.2 pitch, https://arxiv.org/pdf/2604.08044
+        Scale the whole planar Y52K die (16 Gb DDR5, 36.00 mm2) including
+        periphery. Each 2.5 MiB bank takes 36 x 2.5/2048 = 0.0439453125 mm2.
+        Round up to 79 x 62 pitches. Two 10 x 2 bank fields flank a 218 x 124
+        pitch strip per port. Tile 2 x 29 ports. At 6 um pitch the strip
+        holds (109-1) x (62-1) = 6588 sites after one row and column of clearance.
+        See Wang et al. Secs. 2.2 and 2.2.1 and the 6400-site budget in #421.
+        This is a proposed floorplan. The planar density may not transfer.
+        https://www.techinsights.com/blog/micron-y52k-d1b-16-gb-ddr5-dram-transistor-characterization
+        https://www.mdpi.com/2079-9292/12/5/1077
+  max_layers:
+    value: 4
+    source:
+      confidence: estimate
+      ref: "Select four DRAM planes as in ATLAS Table 3. https://arxiv.org/pdf/2604.08044#page=7"
+  test_price:
+    value: 10
+    range: [5, 15]
+    source:
+      confidence: estimate
+      ref: >-
+        USD midpoint of the KGD testing row in Silicon Analysts, Test economics.
+        Charge once per diced bonded stack before attach, as in #344.
+        https://siliconanalysts.com/analysis/cowos-packaging-cost-chiplet-vs-monolithic-2026
+  scribe_mm:
+    value: 0.2
+    source:
+      confidence: estimate
+      ref: >-
+        AccelStack [Manufacture] scribe_lane, added to the die side.
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+  edge_loss_mm:
+    value: 5
+    source:
+      confidence: estimate
+      ref: >-
+        AccelStack [Manufacture] edge_loss, radial.
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+area:
+  fixed:
+    mm2: 9.14
+    source:
+      confidence: estimate
+      ref: >-
+        ATLAS Table 3, two non-core shares at 800/16 - 45.43 mm2 each.
+        This proxy from #414 excludes separate vector, NoC and control blocks.
+        See the expanded-logic check in the write-up.
+        https://arxiv.org/pdf/2604.08044#page=7
+  sram:
+    mm2: 0.274
+    per: 1MB
+    source:
+      confidence: paper
+      ref: >-
+        Yokoyama et al., 7 nm SRAM, 8 / 29.2 Mb per mm2 rounded up.
+        https://doi.org/10.1109/VLSICircuits18222.2020.9162985
+  compute:
+    format: bf16
+    mm2: 318.84
+    per: 1e15
+    source:
+      confidence: estimate
+      ref: >-
+        Jouppi et al., ISCA 2021, Tables 1 and 7. TPUv4i MXU area upper
+        bound, 0.11 x 400 mm2 / 0.138 BF16 PFLOP/s. See #178.
+        https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf
+  memory_interface:
+    stacked_dram:
+      mm2: 20.08
+      per: 3340.8GB/s
+      source:
+        confidence: estimate
+        ref: >-
+          Two complete 32-port controllers at 10.04 mm2 each from ATLAS
+          Table 4, Stratum panel (a). Use 29 ports each. Target 90% of
+          Table 3 pin bandwidth, 58 x 1024 x 0.5 Gb/s x 0.90 / 8.
+          https://arxiv.org/pdf/2604.08044#page=10
+  links:
+    mm2: 6.93
+    per: 138GB/s
+    source:
+      confidence: estimate
+      ref: >-
+        Zhang et al., JSSC, abstract. 11 RX/TX pairs at 0.63 mm2 each.
+        As in #404 and #421, each ring lane receives from the preceding
+        stack and sends to the next one. 10 lanes at 90% x 112 Gb/s
+        for the ring and one at 12 GB/s for the host.
+        https://doi.org/10.1109/JSSC.2023.3313524
+packaging:
+  per_device:
+    price: 0
+    source:
+      confidence: estimate
+      ref: >-
+        No fixed term for single-chip organic packaging. See AccelStack
+        OS.area, OS.cost_raw_package and OS.cost_RE.
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/cost_model/package.py
+  per_mm2:
+    price: 0.025253
+    source:
+      confidence: estimate
+      ref: >-
+        AccelStack [OS] area_scale_factor, re_cost_factor and bump_cost_factor.
+        (4 x 0.005 + 0.005) / 0.99 USD per mm2 rounded up. One stack per package.
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+power:
+  static_w:
+    value: 16.01
+    source:
+      confidence: estimate
+      ref: >-
+        TPUv4i, 55 W idle for a die below 400 mm2 in Jouppi et al. Table 1.
+        Scale to 116.380944 mm2 and round up to a hundredth. This constant
+        is for the selected footprint. Recompute for larger designs.
+        https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf#page=2
+  pj_per_flop:
+    format: bf16
+    value: 0.204
+    source:
+      confidence: estimate
+      ref: >-
+        ATLAS Table 4 panel (b), 3.13 W at Table 3's 15.36 tensor TFLOP/s,
+        FP16 proxy for BF16. https://arxiv.org/pdf/2604.08044#page=10
+  pj_per_bit:
+    stacked_dram:
+      value: 0.77
+      range: [0.66, 0.88]
+      source:
+        confidence: paper
+        ref: "SeDRAM midpoint including array energy. ATLAS Sec. 2.2. https://arxiv.org/pdf/2604.08044"
+    sram:
+      value: 0.219
+      source:
+        confidence: paper
+        ref: "Jouppi et al., Table 2. 14 pJ / 64 bits at 1 MB. https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf"
+  link_pj_per_bit:
+    value: 6.875
+    source:
+      confidence: estimate
+      ref: >-
+        11 x 690 mW / (138 GB/s x 8), all RX/TX pairs active.
+        Zhang et al., abstract. https://doi.org/10.1109/JSSC.2023.3313524
+  cap_w:
+    value: 175
+    source:
+      confidence: estimate
+      ref: >-
+        TPUv4i chip TDP, Jouppi et al., Table 1. Use the 7 nm inference
+        chip as an electrical envelope. DRAM retention is checked separately.
+        https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf#page=2

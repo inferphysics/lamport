@@ -77,6 +77,17 @@ lie wholly above 1.05 or both below 0.95, both order means agree in direction
 and both DD ratios are in [0.95, 1.05]. Otherwise withhold that claim.
 Failure to detect a change does not establish equivalence.
 
+### File orientation clarification before data collection
+
+Follow the [maintainer's request on #297](https://github.com/inferphysics/lamport/pull/297#issuecomment-7960019057).
+In published PD JSON, place D in `baseline` and P in `plan` and recompute
+`comparison` with stock `bench.compare`. The raw ordered comparison and
+file SHA-256 go in the sidecar. Rebuild the original bytes in the audit and
+verify both intervals. The inverted interval above remains the predeclared
+restart diagnostic. Rebootstrapping after the swap can move finite-sample
+endpoints slightly. No collection, endpoint, decision or score changes.
+The primary file passes through untouched.
+
 ## Gap-order experiment, never scored
 
 Use 96 requests per fresh server after four completed warm-ups. The two finite

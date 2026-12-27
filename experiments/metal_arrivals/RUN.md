@@ -134,7 +134,12 @@ controller. [The first pair's evidence](evidence/pair-00.json) records its argv.
 ```
 
 See [the protocol](PROTOCOL.md) for reversed order, negative controls and
-stop rules. All primary and restart files are the CLI's unmodified JSON.
+stop rules. The primary, DP and DD files are the CLI's unmodified JSON.
+For PD, the CLI writes `closed/NN.raw` locally. For the public JSON the
+collector swaps the complete arms, sets default as denominator and invokes
+the stock comparator. The sidecar holds the original comparison and hash.
+The audit reverses the swap, restores the original comparison, reconstructs
+the exact CLI bytes, checks their hash, then verifies both comparisons.
 The scheduled experiment uses [clocked.py](clocked.py) on separately launched
 servers. In `clock/*.json` each `rows` array holds 96 records in request order.
 Each record contains, in order, the start of the HTTP call, completion of

@@ -200,6 +200,12 @@ def test_reversed_pair():
 
     d, p = arm(1), arm(2)
     result = {"baseline": d, "plan": p, "comparison": bench.compare(d, p)}
+    from collect import reversed_slots
+
+    swapped = reversed_slots(result)
+    restored = reversed_slots(swapped, result["comparison"])
+    assert json.dumps(restored, indent=2) == json.dumps(result, indent=2)
+    assert closed_ratio(swapped, "PD")[0] == pytest.approx(0.5)
     base, lo, hi = closed_ratio(result, "DP")
     assert base == pytest.approx(0.5)
     assert closed_ratio(result, "PD") == pytest.approx((2, 1 / hi, 1 / lo))

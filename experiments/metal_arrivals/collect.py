@@ -108,11 +108,22 @@ def freeze(commit):
     assert backend["D"] == backend["P"]
 
 
+def reversed_slots(raw, comparison=None):
+    """Reorder complete arms without touching records or changing the stock comparator."""
+    first, second = raw["plan"], raw["baseline"]
+    if comparison is None:
+        comparison = bench.compare(first, second)
+    return {**raw, "baseline": first, "plan": second, "comparison": comparison}
+
+
 def pair(index):
     order = PAIRS[index]
     out = Path("ab.json" if index == 0 else f"closed/{index:02d}.json")
     out.parent.mkdir(exist_ok=True)
-    assert not out.exists()
+    published = out
+    if order == "PD":
+        out = out.with_suffix(".raw")
+    assert not out.exists() and not published.exists()
     leader = [] if order == "DP" else ["--baseline", LAUNCH[order[0]]]
     args = [
         "lamport",
@@ -145,6 +156,10 @@ def pair(index):
         run["argv"] = args
         subprocess.run(args, check=True)
         result = json.loads(out.read_text())
+        run["cli_sha256"] = hashlib.sha256(out.read_bytes()).hexdigest()
+        if order == "PD":
+            run["as_run_comparison"] = result["comparison"]
+            write(published, reversed_slots(result))
         for name, arm in zip(("baseline", "plan"), order, strict=True):
             run[name] = evidence(f"{out.with_suffix('')}.{name}.0.log")
             validate_log(run[name], arm, C + CLOSED)

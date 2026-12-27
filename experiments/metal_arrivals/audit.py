@@ -1,6 +1,7 @@
 """CPU-only replay, including independent checks of rates, queue times and evidence."""
 
 import argparse
+import hashlib
 import json
 import math
 import shutil
@@ -12,7 +13,7 @@ from statistics import geometric_mean, median
 
 import fit
 from analysis import assess, balanced, clock_summary, closed_ratio, interaction
-from collect import LAUNCH, PLAN
+from collect import LAUNCH, PLAN, reversed_slots
 from design import (
     CAL,
     CLOCK,
@@ -112,6 +113,12 @@ def closed(root, launches):
         file = "ab.json" if i == 0 else f"closed/{i:02d}.json"
         obs = load(root / file)
         side = witness(root / f"evidence/pair-{i:02d}.json")
+        published = obs
+        if order == "PD":
+            obs = reversed_slots(published, side["as_run_comparison"])
+            assert reversed_slots(obs) == published
+        raw = (json.dumps(obs, indent=2) + "\n").encode()
+        assert hashlib.sha256(raw).hexdigest() == side["cli_sha256"]
         command = side["argv"]
         assert command[:4] == ["lamport", "bench", "ab", LAUNCH[order[1]]]
         assert command[-len(EXTRA) :] == EXTRA
@@ -123,7 +130,11 @@ def closed(root, launches):
             assert data["seed"] == closed_seed(i) and data["model"] == MODEL
             assert data["urls"] == [f"http://127.0.0.1:{side[key]['args']['port']}"]
         x, lo, hi = closed_ratio(obs, order)
-        pairs.append({"order": order, "ratio": x, "ci95": [lo, hi]})
+        scored = published["comparison"]["metrics"]["output_tok_s"]
+        assert math.isclose(scored["ratio"], x)
+        pairs.append(
+            {"order": order, "ratio": x, "ci95": [lo, hi], "published_ci95": scored["ci95"]}
+        )
     strata = {
         k: geometric_mean(row["ratio"] for row in pairs if row["order"] == k) for k in ("DP", "PD")
     }

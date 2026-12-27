@@ -12,13 +12,15 @@ baseline measurements published in ``aws-neuron/aws-neuron-sdk`` at commit
    (median 205 prompt tokens, up to 256 output):
    median_tpot_ms = 5.92 ms, output_throughput = 153.7 tok/s.
 
-Run from the repository root with ``python experiments/trn2/check.py``.
+Run from the repository root with ``uv run python experiments/trn2/check.py``.
+Errors below are diagnostics only, never fitting targets.
 """
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
+from statistics import fmean
 
 from lamport import _core
 
@@ -34,10 +36,9 @@ BASELINES = [
 
 def main() -> int:
     print(f"Machine: {MACHINE.name} (uncalibrated, LNC=2 -> 4 logical cores/chip)")
-    print(
-        f"{'Run':<36} {'Pub TPOT':>9} {'Pred ms':>9} {'Gap':>8} {'Pub tok/s':>10} {'Floor ms':>9}"
-    )
-    print("-" * 88)
+    hdr = f"{'Run':<36} {'Pub TPOT':>9} {'Pred ms':>9} {'Gap':>8} {'Pub tok/s':>10} {'Floor ms':>9}"
+    print(hdr)
+    print("-" * len(hdr))
     for label, model_dir, tp_chips, conc, isl, osl, pub_ms, pub_tps in BASELINES:
         cfg = ROOT / "models" / model_dir / "config.json"
         cm = _core.CostModel(str(cfg), str(MACHINE), "{}", None)
@@ -48,14 +49,22 @@ def main() -> int:
                 "dp": 1,
                 "weight_format": "bf16",
                 "kv_format": "bf16",
+                "act_format": "bf16",
+                "default_placement": {"hbm": 1.0},
+                "placement": {"kv": {"hbm": 1.0}},
             }
         )
-        # Approximate mid-decode context: median prompt + half max output.
-        ctx = isl + osl // 2
-        step_s = cm.step_time(plan, json.dumps({"contexts": [ctx] * conc}))
-        if step_s is None or step_s <= 0:
-            raise RuntimeError(f"Invalid step_time for {label}: {step_s}")
-        pred_ms = step_s * 1e3
+        # First output token comes from prefill; each remaining output reads prior KV.
+        seconds: list[float] = []
+        for length in range(isl, isl + osl - 1):
+            step = json.loads(cm.step(plan, json.dumps({"contexts": [length] * conc})))
+            if not step["feasible"] or not step["realisable_engine"]:
+                raise RuntimeError(
+                    f"{label} infeasible at ctx={length}: "
+                    f"feasible={step['feasible']}, realisable={step['realisable_engine']}"
+                )
+            seconds.append(step["tpot"])
+        pred_ms = fmean(seconds) * 1e3
         gap = pred_ms / pub_ms - 1.0
         _, summary_json = _core.model_spec(str(cfg))
         active_params = json.loads(summary_json)["active_matmul_params"]

@@ -1105,21 +1105,20 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
     /// every latency, sum the groups into the full mask: all class sums, capacities,
     /// shared nodes and time survive the sum. Conversely the full counts are integral.
     #[allow(clippy::cast_precision_loss)]
-    fn can_merge_masks(&self, types: &[TypeMaskInfo]) -> bool {
-        types.iter().all(|info| {
-            let lt = &self.type_terms[info.tid];
-            let mut read = 0.0;
-            for &c in &info.active_classes {
-                let cost = self
-                    .tier_read_cost
-                    .iter()
-                    .map(|tier| lt.read[c] * tier[c] * US)
-                    .fold(f64::INFINITY, f64::min);
-                read = add_down(read, cost);
-            }
-            let floor = (lt.t_comp * US).max(div_down(read, self.path_lat_us.len() as f64));
-            floor.is_finite() && info.lat_paths.iter().all(|&p| floor >= self.path_lat_us[p])
-        })
+    fn mask_time_floor(&self, info: &TypeMaskInfo) -> Option<f64> {
+        let lt = &self.type_terms[info.tid];
+        let mut read = 0.0;
+        for &c in &info.active_classes {
+            let cost = self
+                .tier_read_cost
+                .iter()
+                .map(|tier| lt.read[c] * tier[c] * US)
+                .fold(f64::INFINITY, f64::min);
+            read = add_down(read, cost);
+        }
+        let floor = (lt.t_comp * US).max(div_down(read, self.path_lat_us.len() as f64));
+        (floor.is_finite() && info.lat_paths.iter().all(|&p| floor >= self.path_lat_us[p]))
+            .then_some(floor)
     }
 
     /// Exact subset-aggregated per-stage MILP for `Mode::Hal`.
@@ -1476,8 +1475,11 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
 
         let (milp, all_mask_cols, xh_base, xe_base, xd_base, _) = build_pb();
         // The LP-only full-mask path has no branch and bound, so its gap is 0 (#416).
-        let (xs, obj_us, gap) = if self.can_merge_masks(&type_infos)
-            && let Ok(Some((xs, obj))) = solve_mask_counts(&milp, &all_mask_cols)
+        let (xs, obj_us, gap) = if let Some(floors) = type_infos
+            .iter()
+            .map(|t| self.mask_time_floor(t))
+            .collect::<Option<Vec<_>>>()
+            && let Ok(Some((xs, obj))) = solve_mask_counts(&milp, &all_mask_cols, &floors)
         {
             (xs, obj, 0.0)
         } else {
@@ -2624,12 +2626,121 @@ fn canonical_vertex(
     Ok(Some((xs, fun)))
 }
 
+impl MaskCols {
+    /// Full-mask columns receiving no share from `other` in a merge.
+    fn missing_from(&self, other: &Self) -> impl Iterator<Item = usize> {
+        self.x_cols
+            .iter()
+            .zip(&other.x_cols)
+            .flat_map(|(all, used)| {
+                all.iter().filter_map(move |&(t, j)| {
+                    (!used.iter().any(|&(tier, _)| tier == t)).then_some(j)
+                })
+            })
+    }
+}
+
+/// Reuse the full-mask time LP's multipliers to rule out alternatives.
+/// A failed proof says nothing: the ordinary LPs remain the fallback.
+struct MaskTimeBound<'a> {
+    fixed: &'a Milp,
+    dual: &'a [f64],
+    limit: f64,
+}
+
+impl MaskTimeBound<'_> {
+    fn misses_time(&self, upper: &[f64], dual: &[f64], extra: f64) -> bool {
+        let lower = objective_lower_bound(self.fixed, &self.fixed.time, upper, dual, self.limit);
+        let margin = mul_up(TIGHT, add_up(1.0, self.limit));
+        let bound = add_down(lower, extra);
+        bound.is_finite() && bound > add_up(self.limit, margin)
+    }
+
+    /// Merge all groups as in `mask_time_floor`. A full-mask row with no
+    /// surviving traffic gets at least (floor - startup) slack per layer in
+    /// that smaller mask. Weight it by the row's positive dual. Slack adds
+    /// across groups, so the smallest premium covers even a fractional
+    /// mixture with total omitted count >= 1.
+    fn excludes_omitted(
+        &self,
+        groups: &[Vec<MaskCols>],
+        floors: &[f64],
+        pair: Option<(usize, usize)>,
+    ) -> bool {
+        let mut least = f64::INFINITY;
+        let mut absent = vec![false; self.fixed.time.len()];
+        for (group, &floor) in groups.iter().zip(floors) {
+            let Some((full, rest)) = group.split_last() else {
+                return false;
+            };
+            for mask in rest {
+                if pair.is_some_and(|(j, _)| j == mask.m_idx) {
+                    continue;
+                }
+                // A shared node can still carry traffic via another path.
+                absent.fill(false);
+                for j in full.missing_from(mask) {
+                    absent[j] = true;
+                }
+                let mut premium: f64 = 0.0;
+                'rows: for (row, &y) in self.fixed.rows.iter().zip(self.dual) {
+                    if y <= 0.0 || row.lo != 0.0 || !row.coefs.starts_with(&[(full.z_idx, 1.0)]) {
+                        continue;
+                    }
+                    let mut slack = floor;
+                    for &(j, a) in &row.coefs[1..] {
+                        if j == full.m_idx {
+                            slack = add_down(slack, a);
+                        } else if !absent[j] && a != 0.0 {
+                            continue 'rows;
+                        }
+                    }
+                    premium = premium.max(mul_down(y, slack));
+                }
+                if !premium.is_finite() || premium <= 0.0 {
+                    return false;
+                }
+                least = least.min(premium);
+            }
+        }
+        self.misses_time(&self.fixed.hi, self.dual, least)
+    }
+
+    /// Only two masks remain. With at most k full layers, any class/tier
+    /// share unavailable in the other mask is at most k after merging.
+    /// Dropping prices on the affected capacities lets the tighter column
+    /// bounds contribute instead. Any multipliers give a valid lower bound.
+    fn excludes_lower_half(&self, group: &[MaskCols], other: usize, k: f64) -> bool {
+        let Some(full) = group.last() else {
+            return false;
+        };
+        let Some(partial) = group.iter().find(|g| g.m_idx == other) else {
+            return false;
+        };
+        let mut upper = self.fixed.hi.clone();
+        for j in full.missing_from(partial) {
+            upper[j] = upper[j].min(k);
+        }
+        let mut dual = self.dual.to_vec();
+        for (row, y) in self.fixed.rows.iter().zip(&mut dual) {
+            if row.lo == f64::NEG_INFINITY
+                && row.coefs.iter().any(|&(j, _)| upper[j] < self.fixed.hi[j])
+            {
+                *y = 0.0;
+            }
+        }
+        self.misses_time(&upper, &dual, 0.0)
+    }
+}
+
 /// Solve the aggregated problem after proving the first objective can use full masks.
 /// A failed auxiliary solve or an inconclusive bound leaves the original MILP intact.
 fn solve_mask_counts(
     m: &Milp,
     groups: &[Vec<MaskCols>],
+    floors: &[f64],
 ) -> Result<Option<(Vec<f64>, f64)>, CostError> {
+    assert_eq!(groups.len(), floors.len());
     // Full masks need not minimise the secondary objective. Try keeping just those
     // counts, plus (for one type with at least three paths) the mask omitting its
     // first path. Which masks to try is only a heuristic: the bounds below must exclude
@@ -2668,7 +2779,12 @@ fn solve_mask_counts(
     // If any omitted mask is used, at least one layer lies outside our shortlist.
     // Relaxing the integer counts covers every such competitor in one LP.
     let mut lower = f64::INFINITY;
-    if !outside.is_empty() {
+    let time_bound = MaskTimeBound {
+        fixed: &fixed,
+        dual: &timed.row_dual,
+        limit,
+    };
+    if !outside.is_empty() && !time_bound.excludes_omitted(groups, floors, pair) {
         let mut rival = held.clone();
         rival.add_row(1.0.., &outside);
         if let Some(sol) = solve_exact(&rival.problem(true), false, None)? {
@@ -2688,16 +2804,31 @@ fn solve_mask_counts(
         for &(j, _) in &outside {
             held.fix_column(j, 0.0);
         }
-        let split = if outside.iter().any(|&(j, _)| lp.x[j] > 0.0) {
-            let Some(restricted) = solve_exact(&held.problem(true), false, None)? else {
+        // The split point is only a hint. If the time bound already rules
+        // out the lower half, try the upper half directly. An interior
+        // optimum or a failed probe still takes the original two-LP path.
+        let cut = |v: f64| v.floor().clamp(0.0, m.hi[b] - 1.0);
+        let k = cut(lp.x[b]);
+        let probe = if time_bound.excludes_lower_half(&groups[0], a, k) {
+            split_count(&held, a, b, limit, k, true).ok().flatten()
+        } else {
+            None
+        };
+        let (count, other) = if let Some(proven) = probe {
+            proven
+        } else {
+            let split = if outside.iter().any(|&(j, _)| lp.x[j] > 0.0) {
+                let Some(restricted) = solve_exact(&held.problem(true), false, None)? else {
+                    return Ok(None);
+                };
+                restricted.x[b]
+            } else {
+                lp.x[b]
+            };
+            let Some(result) = split_count(&held, a, b, limit, cut(split), false)? else {
                 return Ok(None);
             };
-            restricted.x[b]
-        } else {
-            lp.x[b]
-        };
-        let Some((count, other)) = split_count(&held, a, b, limit, split)? else {
-            return Ok(None);
+            result
         };
         lower = lower.min(other);
         if count < m.hi[b] {
@@ -2758,16 +2889,26 @@ fn beats_other_masks(m: &Milp, x: &[f64], limit: f64, lower: f64) -> bool {
         ) < lower
 }
 
-/// Bound the canonical cost on a held-time relaxation. For any multipliers y,
+fn canonical_lower_bound(m: &Milp, s: &Solved, limit: f64) -> f64 {
+    objective_lower_bound(m, &m.canon, &m.hi, &s.row_dual, limit)
+}
+
+/// Bound a linear objective on a held-time relaxation. For any multipliers y,
 /// c*x = y*(A*x) + (c - A' y)*x. Bound the first term by the row bounds and the
 /// second by the column bounds. All columns are nonnegative. Only unit-cost time
 /// columns lack upper bounds, and each of those is at most the held time.
 /// This also works when we tighten a bound *after* the LP returned y.
 #[allow(clippy::float_cmp)]
-fn canonical_lower_bound(m: &Milp, s: &Solved, limit: f64) -> f64 {
-    let mut rc = m.canon.clone();
+fn objective_lower_bound(
+    m: &Milp,
+    cost: &[f64],
+    upper: &[f64],
+    row_dual: &[f64],
+    limit: f64,
+) -> f64 {
+    let mut rc = cost.to_vec();
     let mut value = 0.0;
-    for (row, &y) in m.rows.iter().zip(&s.row_dual) {
+    for (row, &y) in m.rows.iter().zip(row_dual) {
         if y == 0.0 {
             continue;
         }
@@ -2786,8 +2927,8 @@ fn canonical_lower_bound(m: &Milp, s: &Solved, limit: f64) -> f64 {
         }
         let bound = if r >= 0.0 {
             m.lo[j]
-        } else if m.hi[j].is_finite() {
-            m.hi[j]
+        } else if upper[j].is_finite() {
+            upper[j]
         } else if m.time[j] == 1.0 {
             limit
         } else {
@@ -2811,12 +2952,15 @@ fn split_count(
     a: usize,
     b: usize,
     limit: f64,
-    relaxed: f64,
+    k: f64,
+    skip_left: bool,
 ) -> Result<Option<(f64, f64)>, CostError> {
     let n = m.hi[b];
-    let k = relaxed.floor().clamp(0.0, n - 1.0);
     let mut halves = Vec::new();
     for (lo, hi) in [(0.0, k), (k + 1.0, n)] {
+        if skip_left && lo == 0.0 {
+            continue;
+        }
         let mut side = m.clone();
         (side.lo[b], side.hi[b]) = (lo, hi);
         if let Some(sol) = solve_exact(&side.problem(true), false, None)? {
@@ -2967,6 +3111,106 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_path_can_leave_a_shared_node_busy() {
+        // One layer, two tiers. A full mask can split its traffic, the
+        // other can only use the slow tier. Test the certificate against
+        // an actual LP with at least one layer outside the full mask.
+        for shared in [false, true] {
+            let mut m = Milp::default();
+            let mut group = Vec::new();
+            for mask in [2, 3] {
+                let n = m.add_column_with_integrality(0.0, 0.0..=1.0, true);
+                let z = m.add_column(1.0, 0.0..);
+                let slow = m.add_column(0.0, 0.0..=1.0);
+                let mut cols = vec![(1, slow)];
+                let mut sum = vec![(n, -1.0), (slow, 1.0)];
+                let mut read = vec![(z, 1.0), (n, -0.25), (slow, -2.0)];
+                if mask == 3 {
+                    let fast = m.add_column(0.0, 0.0..=1.0);
+                    cols.push((0, fast));
+                    sum.push((fast, 1.0));
+                    if shared {
+                        read.push((fast, -2.0));
+                    } else {
+                        m.add_row(0.0.., [(z, 1.0), (n, -0.25), (fast, -2.0)]);
+                    }
+                }
+                m.add_row(0.0.., read);
+                m.add_row(0.0.., [(z, 1.0), (n, -1.0)]);
+                m.add_row(0.0..=0.0, sum);
+                group.push(MaskCols {
+                    mask,
+                    m_idx: n,
+                    z_idx: z,
+                    x_cols: vec![cols],
+                });
+            }
+            let (a, b) = (group[0].m_idx, group[1].m_idx);
+            m.add_row(1.0..=1.0, [(a, 1.0), (b, 1.0)]);
+            let mut full = m.clone();
+            full.fix_column(a, 0.0);
+            full.fix_column(b, 1.0);
+            let time = solve_exact(&full.problem(false), false, None)
+                .unwrap()
+                .unwrap();
+            let (mut rival, limit) = m.holding_time(&time);
+            rival.relax();
+            rival.add_row(1.0.., [(a, 1.0)]);
+            let impossible = solve_exact(&rival.problem(true), false, None)
+                .unwrap()
+                .is_none();
+            assert_eq!(impossible, !shared);
+            let proof = MaskTimeBound {
+                fixed: &full,
+                dual: &time.row_dual,
+                limit,
+            };
+            assert_eq!(proof.excludes_omitted(&[group], &[1.0], None), impossible);
+        }
+    }
+
+    #[test]
+    fn full_count_bound_requires_a_strict_capacity_shortfall() {
+        // Merged problem: the first tier is three times as fast, but only
+        // half a layer fits. Omitting it entirely costs 3 instead of 2.
+        let mut m = Milp::default();
+        let fast = m.add_column(0.0, 0.0..=1.0);
+        let slow = m.add_column(0.0, 0.0..=1.0);
+        let z = m.add_column(1.0, 0.0..);
+        let a = m.add_column(0.0, 0.0..=0.0);
+        let b = m.add_column(0.0, 1.0..=1.0);
+        m.add_row(0.0..=0.0, [(fast, 1.0), (slow, 1.0), (b, -1.0)]);
+        m.add_row(0.0.., [(z, 1.0), (fast, -1.0), (slow, -3.0)]);
+        m.add_row(..=0.5, [(fast, 1.0)]);
+        let group = [
+            MaskCols {
+                mask: 2,
+                m_idx: a,
+                z_idx: z,
+                x_cols: vec![vec![(1, slow)]],
+            },
+            MaskCols {
+                mask: 3,
+                m_idx: b,
+                z_idx: z,
+                x_cols: vec![vec![(0, fast), (1, slow)]],
+            },
+        ];
+        let timed = solve_exact(&m.problem(false), false, None)
+            .unwrap()
+            .unwrap();
+        let mut proof = MaskTimeBound {
+            fixed: &m,
+            dual: &timed.row_dual,
+            limit: 2.0,
+        };
+        assert!(proof.excludes_lower_half(&group, a, 0.0));
+        assert!(!proof.excludes_lower_half(&group, a, 1.0));
+        proof.limit = 3.0;
+        assert!(!proof.excludes_lower_half(&group, a, 0.0));
+    }
+
+    #[test]
     fn rounding_a_small_column_must_not_hide_a_better_mask() {
         // Putting all four layers on mask 6 costs 2e-6 of an expensive share.
         // Snapping y to 4 removes that charge. Moving one layer to 3 is cheaper.
@@ -2994,7 +3238,7 @@ mod tests {
         let groups = [vec![group(3, r), group(6, a), group(7, b)]];
         let (reference, _, _) = solve_canonical(&m, None).unwrap().unwrap();
         assert_eq!(reference[r].to_bits(), 1.0_f64.to_bits());
-        assert!(solve_mask_counts(&m, &groups).unwrap().is_none());
+        assert!(solve_mask_counts(&m, &groups, &[0.0]).unwrap().is_none());
     }
 
     #[test]
@@ -3024,7 +3268,7 @@ mod tests {
                 x_cols: vec![],
             };
             let groups = [vec![group(6, a), group(7, b)]];
-            let fast = solve_mask_counts(&m, &groups).unwrap();
+            let fast = solve_mask_counts(&m, &groups, &[0.0]).unwrap();
             assert_eq!(fast.as_ref().map(|(v, _)| v[b]), expected);
             if let Some((v, t)) = fast {
                 let (reference, time, _) = solve_canonical(&m, None).unwrap().unwrap();
@@ -3057,7 +3301,7 @@ mod tests {
         let groups = [vec![group(6, a), group(7, b)]];
         let (reference, _, _) = solve_canonical(&m, None).unwrap().unwrap();
         assert_eq!(reference[b].to_bits(), 0.0_f64.to_bits());
-        assert!(solve_mask_counts(&m, &groups).unwrap().is_none());
+        assert!(solve_mask_counts(&m, &groups, &[0.0]).unwrap().is_none());
     }
 
     #[test]
@@ -3094,10 +3338,10 @@ mod tests {
         m.add_row(2.0..=2.0, [(a, 1.0), (b, 1.0)]);
         m.add_row(2.0.., [(z, 1.0)]);
         m.set_canon(b, 1.0);
-        assert!(solve_mask_counts(&m, &groups).unwrap().is_none());
+        assert!(solve_mask_counts(&m, &groups, &[0.0]).unwrap().is_none());
         // Now a single layer on the smaller mask costs a unit of time.
         m.add_row(2.0.., [(z, 1.0), (a, -1.0)]);
-        let (v, t) = solve_mask_counts(&m, &groups).unwrap().unwrap();
+        let (v, t) = solve_mask_counts(&m, &groups, &[0.0]).unwrap().unwrap();
         let (reference, time, _) = solve_canonical(&m, None).unwrap().unwrap();
         assert_eq!(v, reference);
         assert_eq!(t.to_bits(), time.to_bits());

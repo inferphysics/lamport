@@ -22,28 +22,28 @@ absolute relative errors over the **profiled rows** of each held-out run.
 
 | Held-out run | Workload (nominal input/output) | Profiled / paired | Shipped | Profile |
 | --- | --- | ---: | ---: | ---: |
-| 18924448230 | Llama 70B 1024/1024 | 93 / 93 | 20.39% | 16.38% |
-| 18924487526 | Llama 70B 8192/1024 | 93 / 93 | 15.93% | 13.07% |
-| 18924543242 | Llama 70B 1024/8192 | 93 / 93 | 16.17% | 14.53% |
-| 22865945355 | gpt-oss-120b 1024/8192 | 9 / 23 | 7.14% | 11.06% |
+| 18924448230 | Llama 70B 1024/1024 | 93 / 93 | 17.39% | 17.08% |
+| 18924487526 | Llama 70B 8192/1024 | 93 / 93 | 19.80% | 12.23% |
+| 18924543242 | Llama 70B 1024/8192 | 93 / 93 | 15.21% | 14.02% |
+| 22865945355 | gpt-oss-120b 1024/8192 | 9 / 23 | 10.51% | 8.06% |
 
 All three Llama sweeps were published on the same day with empty image tags. Each
 Llama fit used the other two sweeps. The gpt-oss fit used one. Across all 454 rows,
 166 used the shipped fallback. None were skipped. The pooled median went from
-20.83% to 18.48%, including fallback. Pooling hides regressions. For instance,
-on B200 Llama FP8 it rose from 19.00% to 21.45%, and on NVFP4 from 7.04% to
-10.14%. This tests transfer across workloads at low load. It does not establish
+19.95% to 18.79%, including fallback. Pooling hides regressions. For instance,
+on H200 Llama FP8 it rose from 10.91% to 12.39%, and on MI355X Llama FP8 from 17.73%
+to 26.33%. This tests transfer across workloads at low load. It does not establish
 transfer to a different image, a later date or higher concurrency.
 
 ## Serial activation traffic during prefill
 
 A long prompt passes through several kernels between matrix multiplications.
 The layer roofline counts weights, cached context and arithmetic. It has no term for
-streaming the intermediate activations through those kernels. When the calibration
-has a fitted prefill efficiency, it already had the chance to absorb their time in
-the measured end-to-end TTFT. In that case, including a temporary profile, use it
-as-is. Otherwise the vLLM replay prices these streams separately on the **final
-admitted batch**. Cached tokens, rejected attempts and pure decodes add nothing.
+streaming intermediate activations through those kernels. A prefill efficiency fitted
+to end-to-end TTFT can absorb that time. When the calibration or a temporary profile
+supplies one, the replay keeps it unchanged and adds no activation cost. Otherwise
+the vLLM replay charges these streams on the **final admitted batch**. Cached tokens,
+rejected attempts and pure decodes add nothing.
 A mixed batch occupies its instance for the extra time, so both the decoders and the
 next arrivals see it. The per-request serving overhead stays separate.
 
@@ -73,7 +73,7 @@ and [MXFP4](https://github.com/ROCm/vllm/blob/bd781f529cf8bb31c1bc843f59aeb0ed22
 paths as proxies. The untagged Llama images are uncertain. Assume separate packing
 as in the V1 [fusion defaults](https://github.com/vllm-project/vllm/blob/01efc7ef781391e744ed08c3292817a773d654e6/vllm/config/compilation.py#L78-L89).
 Fusion, cache reuse and overlap can reduce the cost. Padding and additional passes
-can increase it. These are logical tensor sizes, not measured HBM counters.
+can increase it. Actual HBM traffic would need hardware counters.
 
 ### Estimating bandwidth independently
 

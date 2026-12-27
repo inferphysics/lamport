@@ -1,0 +1,343 @@
+# Challenge 8. Prices from #391, #377 and #344 with their original references.
+# One card, eight devices, no expansion. This file must not price a different link mix.
+# See the accompanying note for the fixed-page comparison and the layer evidence.
+# The six-layer organization and thermal feasibility have not been verified in silicon.
+schema: silicon-v1
+description: "Pairs of channels with equal capacity over six bonded layers."
+currency: USD
+wafer:
+  price:
+    value: 9500
+    range: [8100, 10900]
+    source:
+      ref: >-
+        N7 midpoint in USD per 300 mm wafer, Silicon Analysts.
+        https://siliconanalysts.com/guide/semiconductor-costs
+      confidence: estimate
+  diameter_mm: 300
+  edge_exclusion_mm: 3
+  defect_density_per_cm2:
+    value: 0.09
+    source:
+      ref: >-
+        Feng and Ma, Chiplet Actuary, Fig. 2, 7 nm defect density in defects/cm2.
+        https://arxiv.org/pdf/2203.12268#page=2
+      confidence: paper
+  yield_alpha:
+    value: 10
+    source:
+      ref: >-
+        Chiplet Actuary, Fig. 2, clustering parameter c for 7 nm.
+        https://arxiv.org/pdf/2203.12268#page=2
+      confidence: paper
+  reticle_mm2:
+    value: 858
+    source:
+      ref: >-
+        26 x 33 mm maximum field.
+        https://www.asml.com/en/products/euv-lithography-systems/twinscan-nxe-3600d
+      confidence: vendor_doc
+wafer_bonded:
+  dram_wafer_price:
+    value: 3275.23
+    source:
+      ref: >-
+        Bai et al., AccelStack, ICCAD 2025, parameter.ini [16]: wafer_cost 3275.23
+        USD, the 16 nm DRAM proxy, as in n7-wow-25gb.yaml.
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+      confidence: estimate
+  bond_wafer_price:
+    value: 1000
+    source:
+      ref: >-
+        AccelStack, ICCAD 2025, parameter.ini [WoW]: wow_cost 1000 USD per wafer
+        bonding step, as in n7-wow-25gb.yaml.
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+      confidence: estimate
+  bond_yield:
+    value: 0.95
+    source:
+      ref: >-
+        AccelStack, ICCAD 2025, parameter.ini [WoW]: wow_yield 0.95 per bonding step,
+        as in n7-wow-25gb.yaml. https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+      confidence: estimate
+  dram_wafer_yield:
+    value: 0.975
+    source:
+      ref: >-
+        AccelStack, ICCAD 2025, parameter.ini [16]: wafer_yield 0.975 for the DRAM
+        wafer, the Ywafer term of Eq. 7, as in n7-wow-25gb.yaml.
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+      confidence: estimate
+  defect_density_per_cm2:
+    value: 0.058
+    source:
+      ref: >-
+        AccelStack, ICCAD 2025, parameter.ini [16]: defect_density 0.058 per cm2 for
+        the DRAM wafer.
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+      confidence: estimate
+  attach_yield:
+    value: 0.99
+    source:
+      ref: >-
+        AccelStack, ICCAD 2025, parameter.ini [OS]: organic substrate bonding_yield
+        0.99, as in n7-wow-25gb.yaml.
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+      confidence: estimate
+  layer_per_area:
+    value: 26843545.6
+    source:
+      ref: >-
+        Li et al., ATLAS, Table 3 p. 7, https://arxiv.org/pdf/2604.08044#page=7.
+        8192 banks x 1280 rows x 2048 B / 800 mm2 per layer, as in #344.
+        Fourteen 5 x 11 rectangles of banks make 770 banks per layer.
+        Linear scaling gives a floor of 770 x 800 / 8192 = 75.1953125 mm2.
+        Each channel pair owns 55 banks on each layer, allocating 28 to one
+        port and 27 to the other. Alternate the extra bank with depth.
+        ATLAS Fig. 3 shows how to span layers. The 5 by 33 grouping
+        used here is a proposal, not a measured ATLAS configuration.
+      confidence: estimate
+  max_layers:
+    value: 6
+    source:
+      ref: >-
+        Mo et al., DeepStack (MICRO 2026), pp. 3, 7 and 11-12, Fig. 15,
+        https://arxiv.org/pdf/2604.04750v4#page=11. Six stacked and six
+        connected DRAM layers are a modeled configuration above logic.
+        Their cited (6,6) case concerns prefill at batch four, not
+        this decode step. The transfer to a wafer-bonded stack at
+        the ATLAS density is an extrapolation from its four layers.
+        At fixed bank capacity every additional bond is charged.
+        For related deeper stacks, see the references in silicon/n7-banks.yaml
+        (PSMC and DARPA, slide 16). Those do not establish yield here.
+      confidence: estimate
+  test_price:
+    value: 10
+    range: [5, 15]
+    source:
+      ref: >-
+        Silicon Analysts, CoWoS Cost 2026, section "Test economics - the hidden cost
+        multiplier", KGD testing row: USD 5-15 per chiplet
+        (https://siliconanalysts.com/analysis/cowos-packaging-cost-chiplet-vs-monolithic-2026).
+        The row assigns KGD to a diced 3D stack, the same object AccelStack Eq. 13
+        tests as Ctest before bonding; the midpoint USD 10 per stack is charged once per
+        bonded stack outside the wafer-site division, with no area scaling.
+      confidence: estimate
+  scribe_mm:
+    value: 0.2
+    source:
+      ref: >-
+        AccelStack, ICCAD 2025, parameter.ini [Manufacture]: scribe_lane 0.2 mm; the
+        site pitch is the die side plus the scribe lane, as in #215.
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+      confidence: estimate
+  edge_loss_mm:
+    value: 5
+    source:
+      ref: >-
+        AccelStack, ICCAD 2025, parameter.ini [Manufacture]: edge_loss 5 mm (wafer
+        edge unusable for bonded sites), as in #215.
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+      confidence: estimate
+area:
+  fixed:
+    mm2: 9.14
+    source:
+      ref: >-
+        ATLAS Table 3, https://arxiv.org/pdf/2604.08044#page=7.
+        Following #216 and #377, reserve two full shares of non-core area,
+        2 x (800 / 16 - 45.43) mm2. This is a proxy for the shared logic,
+        not a placed and routed design. See the separate overhead stress tests.
+      confidence: estimate
+  sram:
+    mm2: 0.274
+    per: 1MB
+    source:
+      ref: >-
+        Yokoyama et al., 7 nm high-density SRAM macro at 29.2 Mb/mm2,
+        8 / 29.2 = 0.274 mm2 per decimal MB rounded up. Macro only.
+        https://www-vlsi.es.kit.ac.jp/thesis/doctor/pdf/yokoyama.pdf#page=111
+      confidence: estimate
+  compute:
+    format: bf16
+    mm2: 318.84
+    per: 1e15
+    source:
+      confidence: estimate
+      ref: >-
+        Jouppi et al., ISCA 2021, TPUv4i, Tables 1 and 7
+        (https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf).
+        7 nm array area upper bound, 11% x 400 mm2 / 0.138 BF16 PFLOP/s.
+        MXUs only, excluding vector and sequencer area. Credit to Miniswarm in #178.
+  memory_interface:
+    hbm:
+      mm2: 12.21
+      per: 1TB/s
+      source:
+        ref: >-
+          Das Sharma et al., p. 6, HBM4 bump map.
+          https://arxiv.org/pdf/2510.06513#page=6
+        confidence: paper
+    lpddr:
+      mm2: 66
+      per: 1TB/s
+      source:
+        ref: >-
+          Das Sharma et al., p. 6, LPDDR5 bump map.
+          https://arxiv.org/pdf/2510.06513#page=6
+        confidence: paper
+    stacked_dram:
+      mm2: 10
+      per: 1662.5GB/s
+      source:
+        ref: >-
+          ATLAS Tables 3 and 4(a), https://arxiv.org/pdf/2604.08044#page=10.
+          Two complete 16-channel controllers at 5 mm2 each. Route 14 ports
+          on each and leave two idle. Their aggregate is 28 / 16 x 1 TB/s.
+          Keep the full 10 mm2 when modeling 95% of that throughput,
+          1662.5 GB/s. This allowance belongs to this machine only.
+          Adding layers does not increase its rate.
+        confidence: estimate
+  links:
+    mm2: 16.38
+    per: 190GB/s
+    source:
+      ref: >-
+        Zhang et al., JSSC, https://doi.org/10.1109/JSSC.2023.3313524.
+        Each 7 nm RX/TX occupies 0.63 mm2 at 112 Gb/s gross. One card
+        with 10 lanes per ring neighbor and six for the host, no
+        expansion port. Charge all 26 x 0.63 = 16.38 mm2. The machine
+        takes 126 of 140 GB/s on the ring and caps the 84 GB/s uplink
+        at 64 GB/s. The cost model adds 126 + 64 = 190 GB/s. This rate
+        applies only to that fixed mix. See the extra-port control.
+      confidence: estimate
+memory:
+  hbm:
+    price: 8.33
+    per: 1GB
+    source:
+      ref: >-
+        Silicon Analysts HBM pricing, HBM3E 36 GB at USD 300.
+        https://siliconanalysts.com/data/hbm-pricing
+      confidence: estimate
+  lpddr:
+    price: 14.4
+    range: [7.8, 21]
+    per: 1GB
+    source:
+      ref: >-
+        Unused. Carry the 2026 LPDDR5X press midpoint from silicon/n7-wbond.yaml,
+        LPDDR section, including the full range.
+      confidence: estimate
+packaging:
+  per_device:
+    price: 0
+    source:
+      confidence: estimate
+      ref: >-
+        Zero intercept in the single-chip organic recurring-cost law.
+        Substrate and C4 are both proportional to area. See OS.area,
+        OS.cost_raw_package and OS.cost_RE in
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/cost_model/package.py.
+        Vertical bonds and stack loss at attach are counted in memory.
+  per_mm2:
+    price: 0.025253
+    source:
+      confidence: estimate
+      ref: >-
+        USD per mm2 of footprint. AccelStack [OS] rates for one stack
+        per organic substrate, no lateral chiplets. (4 x 0.005 substrate
+        + 0.005 C4 bump) / 0.99 attach yield, rounded up.
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+        and Gemini, HPCA 2024, p. 8, organic substrate USD 0.005/mm2
+        (https://people.iiis.tsinghua.edu.cn/~gaomy/pubs/gemini.hpca24.pdf#page=8).
+power:
+  static_w:
+    # The other grid sizes can have different areas. Recompute their
+    # static term before any energy comparison. This grid prices no energy.
+    value: 10.34
+    source:
+      confidence: estimate
+      ref: >-
+        TPUv4i 55 W idle and die under 400 mm2, Jouppi et al., ISCA 2021,
+        Table 1. Use the same lower-bound proxy as #344 and #377.
+        75.1953125 x 55 / 400 W rounded up to 0.01 W at the selected footprint.
+        https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf#page=2
+  pj_per_flop:
+    format: bf16
+    value: 0.204
+    source:
+      ref: >-
+        Li et al., ATLAS, Table 4 (ATLAS row, panel b, p. 10) and Table 3: 3.13 W
+        at 15.36 TFLOP/s, FP16 proxy for BF16. https://arxiv.org/pdf/2604.08044
+      confidence: estimate
+  pj_per_bit:
+    hbm:
+      value: 0.9
+      source:
+        ref: >-
+          HBM3 I/O only. https://arxiv.org/pdf/2510.06513#page=6
+        confidence: paper
+    lpddr:
+      value: 2.8
+      source:
+        ref: >-
+          LPDDR5 I/O only. https://arxiv.org/pdf/2510.06513#page=6
+        confidence: paper
+    stacked_dram:
+      value: 0.77
+      range: [0.66, 0.88]
+      source:
+        ref: >-
+          SeDRAM access energy including the array, midpoint, ATLAS section 2.2.
+          https://arxiv.org/pdf/2604.08044
+        confidence: paper
+    sram:
+      value: 0.219
+      source:
+        ref: >-
+          Jouppi et al., Table 2, 7 nm 1 MB SRAM, 14 pJ per 64 bits.
+          https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf#page=3
+        confidence: paper
+  link_pj_per_bit:
+    value: 11.81
+    source:
+      ref: >-
+        Zhang et al., JSSC, https://doi.org/10.1109/JSSC.2023.3313524.
+        Charge all 26 RX/TX units at 690 mW each on the fixed 126 + 64
+        GB/s topology. 26 x 0.690 / (0.190 x 8) = 11.80263 pJ/bit,
+        rounded up. As in area.links, no inter-card expansion port.
+      confidence: estimate
+  cap_w:
+    value: 72.76
+    source:
+      ref: >-
+        Mo et al., DeepStack, pp. 5-6 and 9, https://arxiv.org/pdf/2604.04750v4#page=6.
+        Use their four-high 100 W baseline and the 10 x 10 mm validation tile
+        as a 1 W/mm2 reference. Scale by the six-layer resistance ratio
+        R(4)/R(6) = 0.60/0.62, then by 75.1953125 mm2, rounding down to 72.76 W.
+        This extrapolates inverse-area cooling and constant allowable rise.
+        The paper gives an 85 C design target (p. 5). Assume 25 C ambient
+        from that target minus 100 W x 0.60 C/W. The proxy is for uniform
+        power. Hold the budget fixed across the grid. No hardware was tested.
+      confidence: estimate
+chiplets:
+  max: 4
+  overhead_mm2:
+    mm2: 15
+    source:
+      ref: >-
+        Naffziger et al., ISCA 2021, https://doi.org/10.1145/3458817.3476163
+        and Feng and Ma, https://arxiv.org/abs/2203.12268. Unused: the stack is
+        bonded to one monolithic die (the winner is a single chiplet).
+      confidence: estimate
+  assembly:
+    price: 40
+    source:
+      ref: >-
+        Silicon Analysts CoWoS chiplet analysis, KGD test and bonding per chiplet,
+        as in #176. Unused: the stack is bonded to one monolithic die (the winner
+        is a single chiplet).
+        https://siliconanalysts.com/analysis/cowos-packaging-cost-chiplet-vs-monolithic-2026
+      confidence: estimate

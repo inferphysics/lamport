@@ -163,9 +163,22 @@ def _ffn_facts(tc: dict[str, Any]) -> tuple[list[int], list[int], int, int]:  # 
     return dense, shared, moe_inter, experts
 
 
+def _text_config(c: dict[str, Any]) -> dict[str, Any]:
+    """Both engines read BLOOM's aliases via BloomConfig. Its up projection is 4h."""
+    t: dict[str, Any] = c.get("text_config", c)
+    if t["model_type"] != "bloom":
+        return t
+    return dict(
+        t,
+        num_hidden_layers=t.get("n_layer") or t["num_hidden_layers"],
+        num_attention_heads=t.get("n_head") or t["num_attention_heads"],
+        intermediate_size=4 * (t.get("n_embed") or t["hidden_size"]),
+    )
+
+
 def facts(c: dict[str, Any]) -> dict[str, Any]:
     """The quantities vLLM's rules test, from one HF config."""
-    tc = c.get("text_config", c)
+    tc = _text_config(c)
     mt = tc["model_type"]
     f: dict[str, Any] = {"mt": mt, "layers": tc["num_hidden_layers"], "vocab": tc["vocab_size"]}
     f["q"] = tc["num_attention_heads"]
@@ -317,7 +330,7 @@ SGLANG_RULES: dict[str, tuple[str, str]] = {
 
 def sglang_facts(c: dict[str, Any]) -> dict[str, Any]:
     """The quantities SGLang's rules test, from one HF config."""
-    tc = c.get("text_config", c)
+    tc = _text_config(c)
     mt = tc["model_type"]
     f: dict[str, Any] = {"mt": mt, "arch": (c.get("architectures") or [""])[0]}
     f["layers"] = tc["num_hidden_layers"]

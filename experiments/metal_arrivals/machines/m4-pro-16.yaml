@@ -1,0 +1,54 @@
+schema: machine-v1
+name: m4-pro-16
+description: One Apple M4 Pro 16-core GPU, 24 GiB unified, resident BF16.
+cost_kind: layerwise
+device_count: 1
+device:
+  paths:
+  - id: unified_bus
+    read_bytes_per_s: 226500000000
+    source:
+      ref: experiments/metal_arrivals/device.py and device-{0,1,2}.json. MLX read-512 input bytes
+        per wall second.
+      confidence: measured
+  tiers:
+  - name: unified
+    kind: lpddr
+    path: unified_bus
+    capacity_bytes: 19069665280
+    kv_formats:
+    - bf16
+    uses:
+    - weights
+    - kv
+    - scratch
+    source:
+      ref: experiments/metal_arrivals/device.py and device-{0,1,2}.json. Metal recommended working
+        set, shared by all uses.
+      confidence: measured
+  compute:
+    peak_flops_per_s:
+      bf16: 5336700000000.0
+    efficiency:
+      decode: 0.81324
+      prefill: 0.90194
+      attention: 0.71925
+    source:
+      ref: experiments/metal_arrivals/device.py and device-{0,1,2}.json. MLX achieved BF16 prefill-out.
+        Group useful FLOP/s divided by achieved peak.
+      confidence: measured
+topology:
+- level: package
+  devices: 1
+  bytes_per_s: 0
+  hop_ns: 0
+  source:
+    ref: experiments/metal_arrivals/device.py and device-{0,1,2}.json. One GPU via MLX, no inter-device
+      transfers.
+    confidence: measured
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+source:
+  ref: experiments/metal_arrivals/device.py and device-{0,1,2}.json. MLX 0.32.5, macOS 27.3 (26C62).
+  confidence: measured

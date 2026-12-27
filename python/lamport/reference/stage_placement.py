@@ -184,6 +184,30 @@ def _host() -> set[str]:
     return {"host", "nvme", "remote_store"}
 
 
+def _engine_order(
+    ctx: _Ctx, types: list[int], xs: np.ndarray, x: list[list[list[int]]], u: list[list[int]]
+) -> list[int]:
+    """Finish the symmetry break when the positional premium did not resolve a permutation."""
+    groups: dict[tuple[int, int, int], list[int]] = {}
+    for li, tid in enumerate(types):
+        w, e = (next(t for t, j in enumerate(cols) if xs[j] > 0.5) for cols in x[li][:2])
+        groups.setdefault((tid, w, e), []).append(li)
+
+    def key(li: int) -> tuple[float, tuple[float, ...]]:
+        # Only KV and active paths can differ within the group. Earlier layers pay
+        # a higher premium, so give them the less costly assignments.
+        read = ctx.terms_of(types[li]).read["kv"]
+        kv = tuple(xs[j] for j in x[li][2])
+        cost = sum(f * ctx.weight(read, 2, t, 0) for t, f in enumerate(kv))
+        return cost + CANON_RANK_US * sum(xs[j] for j in u[li]), kv
+
+    order = list(range(len(types)))
+    for slots in groups.values():
+        for slot, src in zip(slots, sorted(slots, key=key), strict=True):
+            order[slot] = src
+    return order
+
+
 def _standard(  # noqa: PLR0912
     ctx: _Ctx, types: list[int], has_emb: bool, has_head: bool
 ) -> _StageSolution | None:
@@ -247,8 +271,9 @@ def _standard(  # noqa: PLR0912
     if got is None:
         return None
     xs, obj = got
+    order = _engine_order(ctx, types, xs, x, u) if engine else range(nl)
     layers = [tuple(ctx.frac([xs[x[li][c][t]] for t in range(nt)]) for c in range(3))
-              for li in range(nl)]  # fmt: skip
+              for li in order]  # fmt: skip
     return _finish(ctx, types, layers, xs, xh, xe, xd, has_emb, obj)  # type: ignore[arg-type]
 
 

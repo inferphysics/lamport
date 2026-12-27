@@ -31,6 +31,7 @@ from lamport.reference.model import (
     TIED_BY_DEFAULT,
     V4,
     _is_moe,
+    dense_intermediate,
     gdn_state,
     gqa_bias,
     is_linear,
@@ -348,7 +349,7 @@ def tp_units(  # noqa: PLR0912
         ]
     _, m = _ffn(c, mt, moe, i)
     if m is None:
-        i_mlp = c["intermediate_size_mlp"] if mt == "llama4" else c["intermediate_size"]
+        i_mlp = dense_intermediate(c, mt)
         out.append(("MLP intermediate", i_mlp, False, False))
     else:
         out += [
@@ -525,7 +526,7 @@ def _ffn(  # noqa: PLR0912
 ) -> tuple[list[Tensor], Moe | None]:
     h = c["hidden_size"]
     if not moe:
-        i = c["intermediate_size_mlp"] if mt == "llama4" else c["intermediate_size"]
+        i = dense_intermediate(c, mt)
         mats = 2 if mt == NEMOTRON_H else 3  # Nemotron-H relu²: up and down only
         p = mats * h * i + (((mats - 1) * i + h) if c.get("mlp_bias") else 0)
         return [Tensor("mlp", p, "intermediate")], None
@@ -778,7 +779,7 @@ def lora_targets(
         gq = 2 * nh if gated else nh
         out += [(h, gq * d, "col"), (h, nkv * d, "kv"), (h, nkv * d, "kv"), (nh * d, h, "row")]
     if mlp and not moe:
-        i = c["intermediate_size_mlp"] if mt == "llama4" else c["intermediate_size"]
+        i = dense_intermediate(c, mt)
         out += [(h, i, "col"), (h, i, "col"), (i, h, "row")]
     return tuple(out)
 

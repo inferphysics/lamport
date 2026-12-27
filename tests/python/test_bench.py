@@ -80,8 +80,10 @@ def test_measure_streams_and_times_each_request(endpoint: str) -> None:
     s = r["summary"]
     assert r["warmup"] == 4 and s["requests"] == 20 and s["errors"] == 0
     assert s["ended_short"] == 0 and all(x["generated"] == 6 for x in r["records"])
-    assert 0.002 <= s["tpot_s"]["p50"] < 0.05
-    assert 0.005 <= s["ttft_s"]["p50"] < 0.1
+    # Ranges check the units and the mechanics, not the speed: a loaded parallel run has
+    # measured a 0.17 s mock TTFT, so the ceilings leave room for that and still catch a unit slip.
+    assert 0.002 <= s["tpot_s"]["p50"] < 0.5
+    assert 0.005 <= s["ttft_s"]["p50"] < 1.0
     assert s["output_tok_s"] > 0
 
 

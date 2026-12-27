@@ -5,7 +5,7 @@
 //!
 //! | Adapter | `model_type` |
 //! |---|---|
-//! | dense GQA | `granite`, `llama`, `mistral`, `qwen2`, `qwen3` |
+//! | dense GQA | `granite`, `llama`, `mistral`, `qwen` (MHA), `qwen2`, `qwen3` |
 //! | dense GQA + sandwich norms + sliding windows | `gemma2`, `gemma3_text`, `gemma3` (its `text_config`) |
 //! | as Gemma 3, wider global layers, optional parallel MoE | `gemma4`, `gemma4_unified` (their `text_config`), `gemma4_text`, `gemma4_unified_text` |
 //! | MoE | `qwen2_moe`, `qwen3_moe`, `mixtral` |
@@ -58,7 +58,7 @@ pub enum SpecError {
     },
 }
 
-const SUPPORTED: &str = "llama, mistral, granite, qwen2, qwen3, gemma2, gemma3, gemma3_text, gemma4, gemma4_unified, gemma4_text, gemma4_unified_text, qwen2_moe, qwen3_moe, mixtral, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_oss, glm4_moe, glm4_moe_lite, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2, kimi_linear, nemotron_h, deepseek_v4";
+const SUPPORTED: &str = "llama, mistral, granite, qwen, qwen2, qwen3, gemma2, gemma3, gemma3_text, gemma4, gemma4_unified, gemma4_text, gemma4_unified_text, qwen2_moe, qwen3_moe, mixtral, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_oss, glm4_moe, glm4_moe_lite, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2, kimi_linear, nemotron_h, deepseek_v4";
 
 /// The subset of HF config fields the adapters read.
 #[derive(Debug, Default, Deserialize)]
@@ -558,12 +558,102 @@ fn gemma4(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool)
     Ok((groups, true))
 }
 
+/// The original QWenLMHeadModel stores the sum of its two MLP branch widths.
+/// Its fused QKV is always biased, even with no_bias=true. Some multimodal and
+/// quantized checkpoints also call themselves "qwen". Check the original
+/// fields only for this family so other adapters can interpret their own flags.
+fn original_qwen(c: &mut HfConfig, text: &str) -> Result<(), SpecError> {
+    let raw: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| SpecError::Parse(e.to_string()))?;
+    let invalid = |field, message: &str| SpecError::Field {
+        field,
+        message: message.into(),
+    };
+    let arch = &raw["architectures"];
+    if !arch.is_null() && arch != &serde_json::json!(["QWenLMHeadModel"]) {
+        return Err(invalid("architectures", "expected QWenLMHeadModel"));
+    }
+    for key in [
+        "visual",
+        "audio",
+        "vision_config",
+        "audio_config",
+        "text_config",
+        "n_routed_experts",
+        "num_local_experts",
+        "num_experts",
+        "num_experts_per_tok",
+        "quantization_config",
+        "layer_types",
+        "sliding_window",
+        "moe_intermediate_size",
+        "num_nextn_predict_layers",
+        "mtp_num_hidden_layers",
+    ] {
+        if !raw[key].is_null() {
+            return Err(invalid(
+                key,
+                "unsupported for the original Qwen text decoder",
+            ));
+        }
+    }
+    for (key, expected) in [
+        ("no_bias", true),
+        ("qkv_bias", true),
+        ("mlp_bias", false),
+        ("attention_bias", false),
+        ("tie_word_embeddings", false),
+        ("use_qk_norm", false),
+        ("use_sliding_window", false),
+        ("use_cache_quantization", false),
+        ("attn_output_gate", false),
+    ] {
+        if !raw[key].is_null() && raw[key].as_bool() != Some(expected) {
+            return Err(invalid(
+                key,
+                &format!("expected {expected} for the original Qwen text decoder"),
+            ));
+        }
+    }
+
+    let heads = req(c.num_attention_heads, "num_attention_heads")?;
+    let hidden = req(c.hidden_size, "hidden_size")?;
+    let width = raw["kv_channels"]
+        .as_u64()
+        .and_then(|v| u32::try_from(v).ok());
+    let width = req(width, "kv_channels")?;
+    if heads.checked_mul(width) != Some(hidden) {
+        return Err(invalid(
+            "kv_channels",
+            "num_attention_heads * kv_channels must equal hidden_size",
+        ));
+    }
+    if c.num_key_value_heads.is_some_and(|n| n != heads) {
+        return Err(invalid(
+            "num_key_value_heads",
+            "expected one KV head per query head",
+        ));
+    }
+    if c.head_dim.is_some_and(|d| d != width) {
+        return Err(invalid("head_dim", "must match kv_channels"));
+    }
+    let combined = req(c.intermediate_size, "intermediate_size")?;
+    if !combined.is_multiple_of(2) {
+        return Err(invalid(
+            "intermediate_size",
+            "expected two equal Qwen MLP projections",
+        ));
+    }
+    c.intermediate_size = Some(combined / 2);
+    Ok(())
+}
+
 /// Dense GQA decoders. Granite's embedding, attention, residual and logit multipliers
 /// are scalars, so they leave projection shapes, stored parameters and KV traffic unchanged.
 fn dense_gqa(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
     let bias = c.attention_bias.unwrap_or(false);
     let attention = match mt {
-        "qwen2" => k.gqa(true, false, false)?,
+        "qwen" | "qwen2" => k.gqa(true, false, false)?,
         "qwen3" => k.gqa(bias, bias, true)?,
         _ => k.gqa(bias, bias, false)?,
     };
@@ -1450,6 +1540,21 @@ fn with_v4_caches(
     Ok(out)
 }
 
+/// Read the bounded input before adapting any family-specific dimensions.
+fn parse_config(text: &str) -> Result<HfConfig, SpecError> {
+    if text.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(SpecError::Parse(format!(
+            "config is larger than {MAX_CONFIG_BYTES} bytes"
+        )));
+    }
+    let mut c: HfConfig =
+        serde_json::from_str(text).map_err(|e| SpecError::Parse(e.to_string()))?;
+    if c.model_type.as_deref() == Some("qwen") {
+        original_qwen(&mut c, text)?;
+    }
+    Ok(c)
+}
+
 impl ModelSpec {
     /// Build a spec from config JSON text.
     ///
@@ -1457,13 +1562,7 @@ impl ModelSpec {
     /// [`SpecError`] if the JSON is invalid, the `model_type` is unsupported, or a needed field
     /// is missing or zero.
     pub fn from_hf_config_str(name: &str, text: &str) -> Result<Self, SpecError> {
-        if text.len() as u64 > MAX_CONFIG_BYTES {
-            return Err(SpecError::Parse(format!(
-                "config is larger than {MAX_CONFIG_BYTES} bytes"
-            )));
-        }
-        let mut c: HfConfig =
-            serde_json::from_str(text).map_err(|e| SpecError::Parse(e.to_string()))?;
+        let mut c = parse_config(text)?;
         let model_type = c.model_type.clone().unwrap_or_default();
         let mut vision = None;
         // Llama 4 checkpoints are multimodal: the language model is `text_config`. Only it is
@@ -1529,7 +1628,7 @@ impl ModelSpec {
             other => other,
         };
         let adapter: Adapter = match mt {
-            "llama" | "mistral" | "granite" | "qwen2" | "qwen3" | "smollm3" => dense_gqa,
+            "llama" | "mistral" | "granite" | "qwen" | "qwen2" | "qwen3" | "smollm3" => dense_gqa,
             "qwen2_moe" | "qwen3_moe" | "mixtral" => moe_gqa,
             "gemma2" | "gemma3_text" => gemma,
             "gemma4_text" => gemma4,

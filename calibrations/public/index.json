@@ -249,5 +249,22 @@
       "uncalibrated": 0.7810181551085196
     },
     "uncalibrated": 0.5433609812027527
+  },
+  "rtx-pro-6000-maxq-1.sglang": {
+    "external": [],
+    "held_out_model": 0.135129475937234,
+    "held_out_run": 0.1264165889588149,
+    "points": 64,
+    "sources": 5,
+    "ttft": {
+      "external": [],
+      "held_out_model": 0.589658987118213,
+      "held_out_run": 0.6453337783422335,
+      "points": 45,
+      "prefill_shipped": false,
+      "serving_overhead_s": 0.023379834469126993,
+      "uncalibrated": 0.8033685305258356
+    },
+    "uncalibrated": 0.22172582022135762
   }
 }

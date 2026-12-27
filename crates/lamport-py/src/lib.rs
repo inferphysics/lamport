@@ -714,6 +714,7 @@ impl PyCostModel {
             bound: Some(lamport_core::plan::BoundGap {
                 tpot_bound_s: bound,
                 gap: best.step.tpot / bound,
+                placement_mip_gap: (best.mip_gap > 0.0).then_some(best.mip_gap),
             }),
         };
         let mut ir = PlanIr::build(&cm, &best.plan, &best.step, provenance).map_err(|e| bad(&e))?;

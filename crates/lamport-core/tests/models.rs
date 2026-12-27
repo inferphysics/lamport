@@ -23,6 +23,7 @@ fn dense_and_moe_totals_are_exact() {
     for (name, total_size_bytes) in [
         ("llama-3.1-8b", 16_060_522_496_u64),
         ("llama-3.1-70b", 141_107_412_992),
+        ("qwen-7b-chat", 15_442_649_088),
         ("qwen2-57b-a14b-instruct", 114_817_317_888),
         // Single safetensors file, with no separate output weight for the tied head.
         ("qwen3-0.6b-base", 1_192_099_840),
@@ -38,6 +39,40 @@ fn dense_and_moe_totals_are_exact() {
         let s = spec(name).summary();
         assert_eq!(s.total_params, total_size_bytes / 2, "{name}");
     }
+}
+
+/// The original 7B chat checkpoint has a separate head, biases on c_attn only,
+/// and both w1 and w2 project to half of the configured intermediate_size.
+#[test]
+fn qwen_original_has_biased_mha_and_two_half_width_branches() {
+    use lamport_core::model::Attention;
+    let m = spec("qwen-7b-chat");
+    assert!(!m.tied_embeddings);
+    assert_eq!(m.groups.len(), 1);
+    let g = &m.groups[0];
+    assert_eq!((g.start, g.end, g.role), (0, 32, LayerRole::Decoder));
+    assert!(matches!(
+        g.attention,
+        Attention::Gqa {
+            heads: 32,
+            kv_heads: 32,
+            head_dim: 128,
+            qkv_bias: true,
+            out_bias: false,
+            qk_norm: false,
+            sinks: false,
+            gate: false
+        }
+    ));
+    assert!(matches!(
+        g.ffn,
+        Ffn::Dense {
+            intermediate: 11_008,
+            gated: true,
+            bias: false
+        }
+    ));
+    assert_eq!(m.summary().kv_elements_per_token, 32 * 2 * 32 * 128);
 }
 
 #[test]

@@ -11,6 +11,7 @@ without network access. Each directory name is the model name used by Lamport.
 | `llama-3.1-70b` | `unsloth/Meta-Llama-3.1-70B-Instruct` (mirror of `meta-llama/Llama-3.1-70B-Instruct`) | `1fdd0a465a29664d155aee8a9f77c55a65cc8d5f` | 141,107,412,992 |
 | `granite-3.1-8b-instruct` | `ibm-granite/granite-3.1-8b-instruct` | `4009206d5fc95d2e65a7b7633e159d6e97e25d35` | 16,341,696,512 |
 | `smollm3-3b` | `HuggingFaceTB/SmolLM3-3B` (tied embeddings, 36 full-attention layers including nine NoPE layers) | `fcdab600285a1a9288ed2b08a38e2499bb9cca79` | 6,150,197,248 |
+| `qwen-7b-chat` | `Qwen/Qwen-7B-Chat` (first-generation Qwen, text-only metadata) | `93a65d34827a3cc269b727e67004743b723e2f83` | 15,442,649,088 |
 | `qwen2-57b-a14b-instruct` | `Qwen/Qwen2-57B-A14B-Instruct` (`qwen2_moe`; 64 routed experts, top 8, one separately gated shared expert, QKV biases) | `50896d66b39f1425d63720541a66c7df13e053c0` | 114,817,317,888 |
 | `qwen3-0.6b-base` | `Qwen/Qwen3-0.6B-Base` (tied embeddings) | `da87bfb608c14b7cf20ba1ce41287e8de496c0cd` | 1,192,099,840 |
 | `qwen3-30b-a3b` | `Qwen/Qwen3-30B-A3B` | `ad44e777bcd18fa416d9da3bd8f70d33ebb85d39` | 61,064,245,248 |
@@ -82,7 +83,7 @@ CSA's indexer keys one `index_head_dim`-wide entry per `ratio` tokens on ratio-4
 DeepSeek-V4 also has a published-latency check (`tests/python/test_model.py::test_deepseek_v4_published_latency_trust_check`). It is not an accuracy claim: the test asserts feasibility for every candidate and checks the selected point only, and seven of the 10 published points it lists are outside 20%. The check passes on 1 of 10 (the selected InferenceX SGLang B200 DeepSeek-V4-Pro point at conc 1, public calibration error -19.37%; uncalibrated -80.32%); conc 16 (-16.82%) and conc 32 (-13.83%) stay inside the 20% bound without passing the check. At high concurrency the public calibration is off by -61.21% (Flash, 4 GPUs, conc 1024), -30.90% (Flash, 4 GPUs, conc 4096), +25.54% and +78.63% (Pro, 8 GPUs, conc 1024 and 4096); the uncalibrated datasheet model is 43.60% to 81.68% below the published TPOT except Pro 8 GPUs conc 4096 at +25.04%. Reproduce them by stepping `lamport._core.CostModel` from `DSV4_PUBLISHED_LATENCY` in `tests/python/test_model.py` as that test does (`ctx = 8192 + 1024/2`, `prefill_tokens = 0`, uncalibrated and public calibrations); the per-point errors are listed in the PR body.
 
 The config files are model metadata only (no weights). The models themselves are under their own
-licences (Llama 3.1 and Llama 4 Community Licenses, the Gemma Terms of Use, Apache-2.0 for Granite, Qwen2, Qwen3, Mistral and gpt-oss, the DeepSeek model licence, a modified MIT licence for Kimi-K2, the NVIDIA Open Model License for Nemotron Nano v2, MIT for GLM-4.5/4.7).
+licences (Llama 3.1 and Llama 4 Community Licenses, the Gemma Terms of Use, [Qwen-7B-Chat terms](https://huggingface.co/Qwen/Qwen-7B-Chat/blob/93a65d34827a3cc269b727e67004743b723e2f83/LICENSE) for original Qwen, Apache-2.0 for Granite, Qwen2, Qwen3, Mistral and gpt-oss, the DeepSeek model licence, a modified MIT licence for Kimi-K2, the NVIDIA Open Model License for Nemotron Nano v2, MIT for GLM-4.5/4.7).
 
 ## Granite 3.1 8B Instruct
 
@@ -129,6 +130,58 @@ The table cannot separate the effect of the GPU variant from serving overhead.
 No coefficients were fitted to these timings.
 
 Reproduce offline with `python -m pytest -q -s tests/python/test_model.py -k granite_published`.
+
+## First-generation Qwen
+
+The [Qwen-7B-Chat fixture](qwen-7b-chat/config.json) contains the shape and attention metadata
+from the [original config](https://huggingface.co/Qwen/Qwen-7B-Chat/blob/93a65d34827a3cc269b727e67004743b723e2f83/config.json).
+It omits runtime options and remote-code entry points. This is the original `qwen` text
+decoder. A `qwen2` config gives a different meaning to the MLP width.
+
+- [QWenAttention](https://huggingface.co/Qwen/Qwen-7B-Chat/blob/93a65d34827a3cc269b727e67004743b723e2f83/modeling_qwen.py#L255-L273)
+  uses a biased fused projection for Q, K and V, even when `no_bias` is true. The output
+  projection has no bias. All 32 query heads have their own K and V, with width 128.
+- [QWenMLP](https://huggingface.co/Qwen/Qwen-7B-Chat/blob/93a65d34827a3cc269b727e67004743b723e2f83/modeling_qwen.py#L556-L575)
+  has two input projections of width 22,016 / 2 = 11,008 and a down projection. Using
+  22,016 for each branch would double the MLP parameter count.
+- Each block stores 202,395,648 parameters, including two RMSNorms. The 32 blocks,
+  independent 151,936 × 4,096 embedding and head, and final 4,096-element RMSNorm
+  sum to 7,721,324,544. [BF16 metadata](https://huggingface.co/api/models/Qwen/Qwen-7B-Chat/revision/93a65d34827a3cc269b727e67004743b723e2f83?expand=safetensors&expand=sha)
+  and the [checkpoint index](https://huggingface.co/Qwen/Qwen-7B-Chat/blob/93a65d34827a3cc269b727e67004743b723e2f83/model.safetensors.index.json)
+  agree exactly at 15,442,649,088 tensor bytes. The total file size also includes headers.
+  Each cached token needs 32 × 2 × 32 × 128 = 262,144 KV elements.
+- This adapter covers plain, untied, full multi-head text models with an explicit
+  `kv_channels` and even combined MLP width. Shared tags such as Qwen-VL, Qwen-Audio
+  and checkpoints declaring a quantization config are rejected. Dynamic NTK scaling
+  and log attention change numerical behavior without changing the stored shapes.
+  The check uses config metadata only. It does not load weights or run remote code.
+
+**Generation-time check.** The [model card](https://huggingface.co/Qwen/Qwen-7B-Chat/blob/93a65d34827a3cc269b727e67004743b723e2f83/README.md#L186-L200)
+reports both BF16 speeds below for FlashAttention 2. For 8,192 new tokens it specifies
+one input token, a single A100-SXM4-80G, PyTorch 2.0.1 and CUDA 11.8. The
+[2,048-token report](https://github.com/QwenLM/Qwen/blob/2df8e8ac450fa185c421a08b0090ef81826caa6e/README.md#L554-L616)
+also names this hardware. We assume one input token at the shorter length, consistent
+with the [contemporary profiling example](https://github.com/QwenLM/Qwen/issues/645).
+That example has different attention settings. The model card is the source for both rates.
+
+| New tokens | Published tokens/s | Reciprocal, ms/token | Estimated ms/token | Signed time error |
+| ---: | ---: | ---: | ---: | ---: |
+| 2,048 | 40.93 | 24.4320 | 7.9108 | −67.62% |
+| 8,192 | 36.14 | 27.6702 | 8.7007 | −68.56% |
+
+Use one device of `a100x8-nvlink`, TP=DP=PP=1, one sequence, BF16 weights and KV, and
+the uncalibrated defaults. A one-token prefill produces the first token. Add the cycle
+times for contexts 2 through N and divide the total by N. The comparison is with the
+reciprocal of each reported average rate. It cannot recover latency for an individual step.
+The estimate is substantially faster in both cases. For example, the
+[original implementation](https://huggingface.co/Qwen/Qwen-7B-Chat/blob/93a65d34827a3cc269b727e67004743b723e2f83/modeling_qwen.py#L458-L500)
+concatenates the unquantized KV history. Lamport models paged cache traffic. These runs
+do not isolate the effect of that difference. Neither number was used to adjust the model.
+
+```sh
+uv run --no-sync pytest -q -s -n 0 tests/python/test_qwen_original.py
+cargo test -p lamport-core --locked --test models qwen
+```
 
 ## Qwen2 MoE
 

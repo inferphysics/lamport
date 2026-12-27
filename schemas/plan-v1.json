@@ -26,6 +26,11 @@
           ],
           "description": "Memory left for the KV cache after weights and LoRA slots."
         },
+        "offloaded_weight_bytes": {
+          "description": "Weight bytes per device outside the first tier on the fullest stage: what an engine\nlaunch offloads (`--cpu-offload-gb`). 0 for a resident plan (#376).",
+          "format": "double",
+          "type": "number"
+        },
         "streaming": {
           "description": "Streaming bounds for every path other than the first tier's.",
           "items": {
@@ -79,6 +84,14 @@
           "description": "`prediction / bound`.",
           "format": "double",
           "type": "number"
+        },
+        "placement_mip_gap": {
+          "description": "When the placement's MILP stopped at its node limit before proving optimality: its\nrelative gap, so the placement may be up to this fraction slower than the best one\n(#416). Absent when proven optimal.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
         },
         "tpot_bound_s": {
           "description": "Lower bound on TPOT, seconds.",

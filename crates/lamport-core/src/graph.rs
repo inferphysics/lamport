@@ -272,6 +272,17 @@ fn primes(n: usize) -> Vec<u64> {
     ps
 }
 
+/// The deployment-graph solve answers exactly or not at all: a MILP stopped at the node limit
+/// short of a proof (relative gap above `NODE_LIMIT_GAP`) is a solver error (#396, #416).
+fn proven(gap: f64) -> Result<(), CostError> {
+    if gap > 0.0 {
+        return Err(CostError::Solver(format!(
+            "deployment graph: MILP not proven optimal at the node limit (gap {gap:.2e})"
+        )));
+    }
+    Ok(())
+}
+
 impl Graph {
     fn check(&self) -> Result<(), CostError> {
         let bad = |m: String| Err(CostError::Plan(format!("deployment graph: {m}")));
@@ -1011,9 +1022,10 @@ impl Graph {
             }
         };
         self.canonical(&mut m, &cols, rate);
-        let Some((x, _)) = solve_canonical(&m, None)? else {
+        let Some((x, _, gap)) = solve_canonical(&m, None)? else {
             return Ok(None);
         };
+        proven(gap)?;
         let mut used = vec![0.0_f64; self.pools.len()];
         for (&(col, d), k) in devices.iter().zip(&cols.kept) {
             used[self.configs[k.config].pool] += d * x[col];
@@ -1052,6 +1064,7 @@ impl Graph {
                 let Some(best) = solve_mip(&m, false, None)? else {
                     return Ok(None);
                 };
+                proven(best.gap)?;
                 let r = -best.fun;
                 rate = r;
                 if r <= 0.0 {
@@ -1060,6 +1073,7 @@ impl Graph {
                 m.add_row(r - HOLD_REL * r - HOLD_ABS.., [(cols.rate, 1.0)]);
                 Self::objective(&mut m, &devices);
                 let d = solve_mip(&m, false, Some(&best.x))?.ok_or_else(lost)?;
+                proven(d.gap)?;
                 m.add_row(..=Self::rounded(&devices, &d.x) + 0.5, devices);
                 Self::objective(&mut m, &cost);
                 start = Some(d.x);
@@ -1070,6 +1084,7 @@ impl Graph {
                 let Some(best) = solve_mip(&m, false, None)? else {
                     return Ok(None);
                 };
+                proven(best.gap)?;
                 let c = Self::rounded(&cost, &best.x).max(best.fun);
                 m.add_row(..=c + HOLD_REL * c.abs() + HOLD_ABS, cost);
                 Self::objective(&mut m, &devices);
@@ -1077,9 +1092,10 @@ impl Graph {
             }
         }
         self.canonical(&mut m, &cols, rate);
-        let Some((x, _)) = solve_canonical(&m, start.as_deref())? else {
+        let Some((x, _, gap)) = solve_canonical(&m, start.as_deref())? else {
             return Err(lost());
         };
+        proven(gap)?;
         Ok(Some(self.read(&cols, &x)))
     }
 

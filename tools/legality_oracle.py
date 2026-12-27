@@ -129,6 +129,9 @@ def _ffn_facts(tc: dict[str, Any]) -> tuple[list[int], list[int], int, int]:  # 
     moe_inter, experts = 0, 0
     if mt == "nemotron_h":
         return _nemotron_moe(tc)
+    if mt == "qwen":
+        # Each QWenMLP branch uses half the combined width in the HF config.
+        return [tc["intermediate_size"] // 2], [], 0, 0
     if mt == "kimi_linear":
         experts, moe_inter = tc["num_experts"], tc["moe_intermediate_size"]
         if tc.get("first_k_dense_replace", 0) > 0:

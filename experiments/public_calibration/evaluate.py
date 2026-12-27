@@ -3,8 +3,8 @@
 Usage: ``python experiments/public_calibration/evaluate.py``
 
 For each machine with vLLM points in the InferenceMAX corpus (and each machine with multi-model
-SGLang points across InferenceMAX and ``sglang.yaml``, and each machine with TensorRT-LLM
-points in the InferenceMAX corpus):
+SGLang points across InferenceMAX, ``sglang.yaml`` and ``maxq.yaml``, and each machine with
+TensorRT-LLM points in the InferenceMAX corpus):
 1. fit PARAMS on every usable point and write ``calibrations/public/<machine>.<engine>.calib.yaml``
    for shipped configurations (``SGLANG_SHIPPED`` and ``TRTLLM_SHIPPED`` gate shipping; others
    stay reproducible);
@@ -44,6 +44,7 @@ MACHINES = (
 SGLANG_MACHINES = (
     "a100x8-nvlink", "b200x8-nvlink", "h200x8-nvlink",
     "mi300x8-xgmi", "mi325x8-xgmi", "mi355x8-xgmi",
+    "rtx-pro-6000-maxq-1",
 )  # fmt: skip
 # B200 ships since Qwen3-235B-A22B joined its corpus (13 non-DeepSeek TPOT points of 40):
 # held-out-model error 25%, against 55% with only four non-DeepSeek points.
@@ -51,8 +52,16 @@ SGLANG_MACHINES = (
 # held-out-run error 9%, held-out-model error 18% (against 38% uncalibrated).
 # MI325X: Qwen3.5 and DeepSeek-R1, 45 TPOT points from 8 runs (27% run, 27% model).
 # MI355X: Qwen3.5 and DeepSeek-R1, 55 TPOT points from 8 runs (22% run, 13% model).
+# Max-Q: five FlashInfer configurations, 64 TPOT points (13% run, 14% model).
 SGLANG_SHIPPED = frozenset(
-    {"b200x8-nvlink", "h200x8-nvlink", "mi300x8-xgmi", "mi325x8-xgmi", "mi355x8-xgmi"}
+    {
+        "b200x8-nvlink",
+        "h200x8-nvlink",
+        "mi300x8-xgmi",
+        "mi325x8-xgmi",
+        "mi355x8-xgmi",
+        "rtx-pro-6000-maxq-1",
+    }
 )
 # A100 has one SGLang model (Llama-3.1-70B, one source), so no held-out test: reproducible only. Its
 # external check is NVIDIA NIM's A100 rows (engine not stated), never fitted.
@@ -591,6 +600,7 @@ def _print_tables(rows: Sequence[dict[str, Any]], label: str | None = None) -> N
 def main() -> int:
     fit_pts = public.load_corpus(CORPUS / "inferencemax.yaml")
     sglang_pts = fit_pts + public.load_corpus(CORPUS / "sglang.yaml")
+    sglang_pts += public.load_corpus(CORPUS / "maxq.yaml")
     # Catch stale downloads before overwriting any vLLM files. Recheck after feasibility filtering.
     for name in sorted(SGLANG_SHIPPED):
         _require_models(name, sglang_pts, "sglang", "SGLang")

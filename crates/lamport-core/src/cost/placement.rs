@@ -335,6 +335,9 @@ pub struct Placed {
     pub step: StepResult,
     /// Solver objective, seconds.
     pub objective_s: f64,
+    /// Largest relative MIP gap of the stage placements: 0 when every stage is proven optimal,
+    /// else the placement may be up to this fraction slower than the best (#416).
+    pub mip_gap: f64,
 }
 
 /// Canonical key for a pipeline stage's aggregated LP (per-type counts + boundary roles).
@@ -367,6 +370,8 @@ pub(crate) struct StageSolution {
     /// Stage solver objective in microseconds (sum of `z_l`, plus `z_head` and `z_draft` if
     /// `has_head`).
     obj_us: f64,
+    /// Relative gap of the stage's time MILP: 0 when proven optimal (#416).
+    gap: f64,
 }
 
 /// Outcome of the subset-aggregated `Mode::Hal` per-stage solver.
@@ -1468,10 +1473,11 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
         };
 
         let (milp, all_mask_cols, xh_base, xe_base, xd_base, _) = build_pb();
-        let (xs, obj_us) = if self.can_merge_masks(&type_infos)
-            && let Ok(Some(result)) = solve_mask_counts(&milp, &all_mask_cols)
+        // The LP-only full-mask path has no branch and bound, so its gap is 0 (#416).
+        let (xs, obj_us, gap) = if self.can_merge_masks(&type_infos)
+            && let Ok(Some((xs, obj))) = solve_mask_counts(&milp, &all_mask_cols)
         {
-            result
+            (xs, obj, 0.0)
         } else {
             let Some(result) = solve_canonical(&milp, None)? else {
                 return Ok(AggregatedSolve::Solved(None));
@@ -1560,7 +1566,48 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             emb,
             draft,
             obj_us,
+            gap,
         })))
+    }
+
+    /// Finish the engine symmetry break (decision 0017). Within one type and pair of
+    /// integer tiers, exchanging whole layer assignments preserves every row and time.
+    /// The positional premium can be too small to decide the MILP, so put the cheaper
+    /// assignments first explicitly. Weight and expert terms cancel within a group.
+    fn engine_order(&self, types: &[usize], xs: &[f64], u: &[usize]) -> Vec<usize> {
+        let nt = self.tiers.len();
+        let class = |l: usize, c: usize| &xs[(l * 3 + c) * nt..(l * 3 + c + 1) * nt];
+        let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        let mut cost = Vec::with_capacity(types.len());
+        let np = self.cm.mv.num_paths();
+        for (l, &tid) in types.iter().enumerate() {
+            let tier = |c| class(l, c).iter().position(|&v| v > 0.5);
+            groups.entry((tid, tier(0), tier(1))).or_default().push(l);
+            let read = self.type_terms[tid].read[2];
+            let kv = class(l, 2)
+                .iter()
+                .enumerate()
+                .map(|(t, f)| f * self.canonical_weight(read, 2, t, 0))
+                .sum::<f64>();
+            let paths = u[l * np..(l + 1) * np].iter().map(|&j| xs[j]).sum::<f64>();
+            cost.push(kv + CANON_RANK_US * paths);
+        }
+
+        let mut order: Vec<_> = (0..types.len()).collect();
+        for slots in groups.values() {
+            let mut sources = slots.clone();
+            sources.sort_by(|&a, &b| {
+                cost[a].total_cmp(&cost[b]).then_with(|| {
+                    class(a, 2)
+                        .partial_cmp(class(b, 2))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+            });
+            for (&slot, src) in slots.iter().zip(sources) {
+                order[slot] = src;
+            }
+        }
+        order
     }
 
     /// Standard per-stage exact MILP (used for `Mode::Engine` and as fallback for `Mode::Hal`
@@ -1813,11 +1860,16 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             pb.add_row(..=CAP_RHS, &row);
         }
 
-        let Some((xs, obj_us)) = solve_canonical(&pb, None)? else {
+        let Some((xs, obj_us, gap)) = solve_canonical(&pb, None)? else {
             return Ok(None);
         };
+        let order = if engine {
+            self.engine_order(slice, &xs, &u)
+        } else {
+            (0..nl).collect()
+        };
         let mut layers = Vec::with_capacity(nl);
-        for l in 0..nl {
+        for l in order {
             let get = |c: usize| self.to_fractions(&xs[(l * 3 + c) * nt..(l * 3 + c + 1) * nt]);
             layers.push([get(0), get(1), get(2)]);
         }
@@ -1836,6 +1888,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             emb,
             draft,
             obj_us,
+            gap,
         }))
     }
 
@@ -1936,12 +1989,14 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
         }
 
         let mut fun = 0.0;
+        let mut mip_gap: f64 = 0.0;
         let mut layer_placement = BTreeMap::new();
         let mut placement = plan_override.placement.clone();
         let mut layer_idx = 0usize;
         for key in &stage_keys {
             let sol = stage_cache[key].as_ref().expect("stage solved");
             fun += sol.obj_us;
+            mip_gap = mip_gap.max(sol.gap);
             for fracs in &sol.layers {
                 let layer = &self.cm.model.layers[layer_idx];
                 let mut classes: BTreeMap<String, Fractions> = BTreeMap::new();
@@ -1981,6 +2036,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             plan: placed,
             step,
             objective_s,
+            mip_gap,
         }))
     }
 }
@@ -2281,17 +2337,19 @@ pub(crate) struct Solved {
     pub(crate) fun: f64,
     row_dual: Vec<f64>,
     col_dual: Vec<f64>,
+    /// Relative MIP gap: 0 when proven optimal, else the gap at the node limit (#416).
+    pub(crate) gap: f64,
 }
 
 /// Branch-and-bound nodes a placement MIP may use (#396): a work limit, so the answer doesn't
 /// depend on how busy the machine is, as a wall-clock limit's did. Across the test suite's
 /// 18,314 placement MIPs, the largest that proved optimality took 14,989 nodes.
 const MIP_MAX_NODES: i32 = 20_000;
-/// Relative gap at which a MIP stopped by `MIP_MAX_NODES` keeps its incumbent (#396). The
-/// suite's 12 MIPs that never proved optimality at zero gap were all within 2.8e-7 of their
-/// bound from the root node: solver feasibility noise, not a better placement. Wider is a
-/// solver error. With one thread and a fixed seed the incumbent at the limit is reproducible.
-const NODE_LIMIT_GAP: f64 = 1e-6;
+/// Relative gap below which a MIP stopped by `MIP_MAX_NODES` counts as proven (#396): the
+/// suite's 12 MIPs that never closed a zero gap were within 2.8e-7 of their bound from the
+/// root node, solver noise. Placement keeps any feasible incumbent at the limit and reports a
+/// larger gap in the plan (#416); the deployment-graph solve still refuses one.
+pub(crate) const NODE_LIMIT_GAP: f64 = 1e-6;
 
 /// The error for a solve that ended without an answer (a limit, or a status other than optimal
 /// or infeasible): a solver error, which the search never reads as an infeasible plan (#396).
@@ -2387,25 +2445,33 @@ fn solve_exact(
             model.set_option("random_seed", seed);
         });
     })?;
+    // At the node limit a feasible incumbent is kept with its gap; with one thread and a fixed
+    // seed it is the same incumbent every run (#396, #416). Without one, it's a solver error.
     let at_node_limit = mip
         && solved.status() == HighsModelStatus::ReachedSolutionLimit
-        && solved.primal_solution_status() == HighsSolutionStatus::Feasible
-        && solved.mip_gap() <= NODE_LIMIT_GAP;
+        && solved.primal_solution_status() == HighsSolutionStatus::Feasible;
     match solved.status() {
-        HighsModelStatus::Optimal => Ok(Some(solved_values(&solved))),
-        _ if at_node_limit => Ok(Some(solved_values(&solved))),
+        HighsModelStatus::Optimal => Ok(Some(solved_values(&solved, 0.0))),
+        _ if at_node_limit => {
+            let gap = solved.mip_gap();
+            Ok(Some(solved_values(
+                &solved,
+                if gap <= NODE_LIMIT_GAP { 0.0 } else { gap },
+            )))
+        }
         HighsModelStatus::Infeasible => Ok(None),
         other => Err(solver_failed(other)),
     }
 }
 
-fn solved_values(solved: &highs::SolvedModel) -> Solved {
+fn solved_values(solved: &highs::SolvedModel, gap: f64) -> Solved {
     let sol = solved.get_solution();
     Solved {
         x: sol.columns().to_vec(),
         fun: solved.objective_value(),
         row_dual: sol.dual_rows().to_vec(),
         col_dual: sol.dual_columns().to_vec(),
+        gap,
     }
 }
 
@@ -2440,10 +2506,14 @@ pub(crate) fn solve_mip(
 /// 3. With them fixed, the time LP's duals give the face of time-optimal solutions exactly
 ///    ([`Milp::optimal_face`]), the canonical LP picks its vertex, and [`exact_vertex`]
 ///    recomputes that vertex from the problem's coefficients.
+///
+/// Also returns the time MILP's relative gap: 0 when proven optimal, else its gap at the node
+/// limit (#416). A canonical MILP stopped at the limit is kept whatever its gap: the time is
+/// already held at its optimum, so it only chooses among time-optimal placements.
 pub(crate) fn solve_canonical(
     m: &Milp,
     start: Option<&[f64]>,
-) -> Result<Option<(Vec<f64>, f64)>, CostError> {
+) -> Result<Option<(Vec<f64>, f64, f64)>, CostError> {
     // Not "infeasible": the first stage found a placement, so a later stage losing it is the
     // solver's failure (#396).
     let fail = |what: &str| CostError::Solver(format!("canonical placement: {what}"));
@@ -2460,7 +2530,7 @@ pub(crate) fn solve_canonical(
     }
     let timed = solve_exact(&fixed.problem(false), false, None)?
         .ok_or_else(|| fail("the integer choice has no placement"))?;
-    canonical_vertex(&fixed, &timed, None)
+    Ok(canonical_vertex(&fixed, &timed, None)?.map(|(xs, fun)| (xs, fun, first.gap)))
 }
 
 fn canonical_vertex(
@@ -2860,7 +2930,7 @@ mod tests {
             x_cols: vec![],
         };
         let groups = [vec![group(3, r), group(6, a), group(7, b)]];
-        let (reference, _) = solve_canonical(&m, None).unwrap().unwrap();
+        let (reference, _, _) = solve_canonical(&m, None).unwrap().unwrap();
         assert_eq!(reference[r].to_bits(), 1.0_f64.to_bits());
         assert!(solve_mask_counts(&m, &groups).unwrap().is_none());
     }
@@ -2895,7 +2965,7 @@ mod tests {
             let fast = solve_mask_counts(&m, &groups).unwrap();
             assert_eq!(fast.as_ref().map(|(v, _)| v[b]), expected);
             if let Some((v, t)) = fast {
-                let (reference, time) = solve_canonical(&m, None).unwrap().unwrap();
+                let (reference, time, _) = solve_canonical(&m, None).unwrap().unwrap();
                 assert_eq!(v, reference);
                 assert_eq!(t.to_bits(), time.to_bits());
             }
@@ -2923,7 +2993,7 @@ mod tests {
             x_cols: vec![],
         };
         let groups = [vec![group(6, a), group(7, b)]];
-        let (reference, _) = solve_canonical(&m, None).unwrap().unwrap();
+        let (reference, _, _) = solve_canonical(&m, None).unwrap().unwrap();
         assert_eq!(reference[b].to_bits(), 0.0_f64.to_bits());
         assert!(solve_mask_counts(&m, &groups).unwrap().is_none());
     }
@@ -2966,7 +3036,7 @@ mod tests {
         // Now a single layer on the smaller mask costs a unit of time.
         m.add_row(2.0.., [(z, 1.0), (a, -1.0)]);
         let (v, t) = solve_mask_counts(&m, &groups).unwrap().unwrap();
-        let (reference, time) = solve_canonical(&m, None).unwrap().unwrap();
+        let (reference, time, _) = solve_canonical(&m, None).unwrap().unwrap();
         assert_eq!(v, reference);
         assert_eq!(t.to_bits(), time.to_bits());
     }
@@ -3489,6 +3559,7 @@ mod tests {
     fn spilling_cases() -> Vec<(&'static str, &'static str, u32, u32, usize, u32)> {
         vec![
             ("llama-3.1-8b", "corsair-1card", 4, 2, 16, 4096),
+            ("llama-3.1-8b", "sn40l-16", 16, 1, 1, 4132),
             ("gemma-3-1b", "corsair-2card-bridged", 4, 4, 16, 4096),
             ("qwen3.5-4b", "corsair-1card", 2, 2, 8, 8192),
             ("llama-3.1-8b", "rtx4060-1", 1, 1, 8, 4096),

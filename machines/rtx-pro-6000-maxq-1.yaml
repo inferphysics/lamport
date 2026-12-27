@@ -1,0 +1,50 @@
+# One 300 W Max-Q card, not the 600 W Workstation Edition in the adjacent column.
+# Resident inference only. No PCIe offload or peer transfers.
+# NVIDIA RTX PRO Blackwell GPU Architecture v1.1, Appendix A, Table 4, pp. 46-48.
+# https://www.nvidia.com/content/dam/en-zz/Solutions/design-visualization/quadro-product-literature/pdf/NVIDIA-RTX-Blackwell-PRO-GPU-Architecture-v1_1.pdf#page=46
+schema: machine-v1
+name: rtx-pro-6000-maxq-1
+description: "One NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition, 300 W"
+cost_kind: layerwise
+device_count: 1
+device:
+  paths:
+    - id: gddr
+      read_bytes_per_s: 1792GB/s
+      source:
+        ref: "NVIDIA Table 4, Max-Q, Memory Bandwidth (28 Gbit/s x 512 pins / 8)."
+        confidence: vendor_doc
+  tiers:
+    - name: gddr
+      kind: gddr
+      path: gddr
+      capacity_bytes: 96GB
+      kv_formats: [bf16, fp16, fp8]
+      uses: [weights, kv, scratch]
+      source:
+        ref: "NVIDIA Table 4, Max-Q, Frame Buffer Memory Size and Type. Decimal GB."
+        confidence: vendor_doc
+  compute:
+    peak_flops_per_s: {bf16: 438.9e12, fp16: 438.9e12, fp8: 877.9e12, fp4: 1755.7e12}
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+    source:
+      ref: >-
+        NVIDIA Table 4, Max-Q, dense Tensor TFLOPS with FP32 accumulation (first of
+        each pair, footnote 2). Efficiencies assumed as in rtx4090x4.yaml.
+      confidence: assumed
+topology:
+  - level: node
+    devices: 1
+    bytes_per_s: 0
+    hop_ns: 0
+    source:
+      ref: "One GPU, TP1. The single-card runs have no inter-device transfers."
+      confidence: measured
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+source:
+  ref: >-
+    NVIDIA RTX PRO Blackwell GPU Architecture v1.1, Appendix A, Table 4, Max-Q column.
+    https://www.nvidia.com/content/dam/en-zz/Solutions/design-visualization/quadro-product-literature/pdf/NVIDIA-RTX-Blackwell-PRO-GPU-Architecture-v1_1.pdf#page=46
+  confidence: vendor_doc

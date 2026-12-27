@@ -4,7 +4,7 @@ optionally, the vendor-neutral export (``plan-export-v1``)."""
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -113,13 +113,17 @@ def plan(
         state = {"contexts": [float(context)] * concurrency}
     if speculative is not None:
         state = speculative.apply(state)
-    result = search_state(
-        cm, base, state, n,
+    kw: dict[str, Any] = dict(
         groups=groups, mode=mode, tpot_target_s=tpot_target_s, export=export,
         engines=engines, max_model_len=max_model_len,
         usd_per_device_hour=usd_per_device_hour, workload_sha256=workload_sha256,
         redundant_per_rank=redundant_per_rank, uneven_stages=uneven_stages,
         images_per_request=images, exact_stages=exact_stages, knobs=knobs,
+    )  # fmt: skip
+    result = _resident_or_offload(
+        search_state(cm, base, state, n, **kw),
+        lambda b: search_state(cm, base, _subset(state, b), n, **kw),
+        len(state["contexts"]), tpot_target_s,
     )  # fmt: skip
     if result is not None and workload is not None and simulate_requests > 0:
         from lamport import simulate  # noqa: PLC0415
@@ -135,6 +139,74 @@ def plan(
         except ValueError as e:
             result["load"] = {"error": str(e)}
     return _include_engine_groups(result, include_engine_groups)
+
+
+def _offloaded(result: dict[str, Any]) -> float:
+    """Weight bytes per device the plan's engine launch offloads to host memory (#376)."""
+    return float(result["ir"]["analysis"].get("offloaded_weight_bytes", 0.0))
+
+
+def _subset(state: dict[str, Any], b: int) -> dict[str, Any]:
+    """``b`` of the state's contexts, evenly spread (every ``C/b``-th), as a decode pool's
+    batch states are."""
+    ctx = state["contexts"]
+    step = len(ctx) / b
+    return {**state, "contexts": [ctx[int(i * step + step / 2)] for i in range(b)]}
+
+
+def _resident_or_offload(
+    offload: dict[str, Any] | None,
+    at: Callable[[int], dict[str, Any] | None],
+    clients: int,
+    tpot_target_s: float | None,
+) -> dict[str, Any] | None:
+    """The better of the offload plan for all ``clients`` and the resident plan for the most
+    requests that fit with nothing offloaded, the rest waiting for a slot (#376).
+
+    The engine admits as many requests as the resident plan has slots (``--max-num-seqs``) and
+    queues the rest, so the closed-loop rate is the batch over its TPOT either way: compared
+    as goodput with a TPOT target (throughput if it meets the target, else 0), else as
+    throughput. The largest resident batch is found by bisection: a smaller batch needs less
+    KV, so one that fits implies every smaller one does. The chosen result carries an
+    ``admission`` record of both. A plan that offloads nothing (or a single client, or no
+    plan) is returned as it is."""
+    if offload is None or clients < 2 or _offloaded(offload) == 0:
+        return offload
+    lo, hi, best = 1, clients - 1, None
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        r = at(mid)
+        if r is not None and _offloaded(r) == 0:
+            best, lo = (mid, r), mid + 1
+        else:
+            hi = mid - 1
+
+    def rate(r: dict[str, Any]) -> float:
+        p = r["ir"]["prediction"]
+        tp = float(p["throughput_tok_s"])
+        return tp if tpot_target_s is None or float(p["tpot_s"]) <= tpot_target_s else 0.0
+
+    def summary(r: dict[str, Any], slots: int) -> dict[str, Any]:
+        p = r["ir"]["prediction"]
+        return {"slots": slots, "tpot_s": float(p["tpot_s"]),
+                "throughput_tok_s": float(p["throughput_tok_s"]),
+                "offloaded_weight_bytes": _offloaded(r)}  # fmt: skip
+
+    admission: dict[str, Any] = {
+        "clients": clients,
+        "offload": summary(offload, clients),
+        "resident": None,
+        "chosen": "offload",
+        "compared_on": "goodput" if tpot_target_s else "throughput",
+    }
+    if best is None:
+        return {**offload, "admission": admission}
+    b, resident = best
+    admission["resident"] = summary(resident, b)
+    if rate(resident) > rate(offload):
+        admission["chosen"] = "resident"
+        return {**resident, "admission": admission}
+    return {**offload, "admission": admission}
 
 
 def tpot_floor(

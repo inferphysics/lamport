@@ -265,13 +265,13 @@ impl Indexer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Ffn {
-    /// Dense gated MLP.
+    /// Dense MLP, gated by default.
     Dense {
         /// Intermediate size.
         intermediate: u32,
-        /// Biases on the three projections.
+        /// Biases on all projections.
         bias: bool,
-        /// Gated (gate, up, down); false = up and down only (Nemotron-H relu²).
+        /// Gated (gate, up, down); false = up and down only (GPT-NeoX GELU, Nemotron-H relu²).
         #[serde(default = "default_true", skip_serializing_if = "is_true")]
         gated: bool,
     },
@@ -331,6 +331,16 @@ pub enum LayerRole {
     Mtp,
 }
 
+/// GPT-NeoX fuses QKV by head and uses two affine LayerNorms per block.
+/// Both residual schedules keep separate attention and MLP normalizations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NeoX {
+    /// Width of the rotary prefix within each full-size Q and K head.
+    pub rotary_dim: u32,
+    /// The MLP sees the same input as attention instead of the post-attention residual.
+    pub parallel_residual: bool,
+}
+
 /// Consecutive identical layers `[start, end)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LayerGroup {
@@ -361,6 +371,9 @@ pub struct LayerGroup {
     /// mixer, Mamba-2, attention or MLP, behind one pre-norm).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub single_norm: bool,
+    /// GPT-NeoX block layout, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neox: Option<NeoX>,
     /// Compressed cache entries (DeepSeek-V4 `csa` / `hca`): `ratio` tokens pooled into one entry
     /// per layer. `None` = none (the layer's KV is the MLA latent or GQA heads, read per token).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -962,12 +975,17 @@ impl LayerGroup {
         }
     }
 
+    /// GPT-NeoX LayerNorm has both a gain and a bias for each of its two norms.
+    pub(crate) fn norm_params(&self, hidden: u64) -> u64 {
+        self.norms() * hidden * if self.neox.is_some() { 2 } else { 1 }
+    }
+
     /// Parameters of one layer of the group, per class (its hidden-size norms included).
     pub fn layer_params(&self, hidden: u64) -> ParamCounts {
         let mut c = ParamCounts::new();
         self.attention.params(hidden, &mut c);
         self.ffn.params(hidden, &mut c);
-        add(&mut c, TensorClass::Norm, self.norms() * hidden);
+        add(&mut c, TensorClass::Norm, self.norm_params(hidden));
         if self.role == LayerRole::Mtp {
             // DeepSeek MTP: enorm, hnorm, the final norm of the shared head, and eh_proj (2h -> h).
             add(&mut c, TensorClass::Norm, 3 * hidden);
@@ -1011,6 +1029,16 @@ impl ModelSpec {
         self.groups.iter().filter(|g| g.role == LayerRole::Decoder)
     }
 
+    /// The final affine LayerNorm belongs to the last GPT-NeoX decoder layer,
+    /// even when the same decoder is represented by several layer groups.
+    pub(crate) fn affine_norm_layer(&self) -> Option<u32> {
+        self.groups
+            .iter()
+            .rfind(|g| g.role == LayerRole::Decoder)
+            .filter(|g| g.neox.is_some())
+            .and_then(|g| g.end.checked_sub(1))
+    }
+
     /// Parameters per class over the main model. O(groups).
     pub fn params_by_class(&self) -> ParamCounts {
         let h = u64::from(self.hidden);
@@ -1020,7 +1048,8 @@ impl ModelSpec {
         if !self.tied_embeddings {
             add(&mut c, TensorClass::LmHead, v * h);
         }
-        add(&mut c, TensorClass::Norm, h); // final norm
+        let affine = self.affine_norm_layer().is_some();
+        add(&mut c, TensorClass::Norm, if affine { 2 * h } else { h });
         for g in self.decoder_groups() {
             for (class, n) in g.layer_params(h) {
                 add(&mut c, class, n * u64::from(g.len()));

@@ -2,7 +2,9 @@
 //!
 //! Must match `python/lamport/reference/layers.py` exactly; the golden vectors check it.
 
-use crate::model::{Attention, CompressedCache, Ffn, LayerRole, ModelSpec, TensorClass};
+use crate::model::{
+    Attention, CompressedCache, Ffn, LayerGroup, LayerRole, ModelSpec, TensorClass,
+};
 
 /// How a tensor splits across a tensor-parallel group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -208,6 +210,10 @@ fn lora_target_names(spec: &ModelSpec, mlp: bool) -> Vec<&'static str> {
         }
     };
     for g in spec.groups.iter().filter(|g| g.role == LayerRole::Decoder) {
+        if g.neox.is_some() {
+            add(&["query_key_value", "dense", "dense_h_to_4h", "dense_4h_to_h"]);
+            continue;
+        }
         match g.attention {
             Attention::Gqa { .. } => add(&["q_proj", "k_proj", "v_proj", "o_proj"]),
             Attention::Mla { q_lora_rank, .. } => {
@@ -235,9 +241,14 @@ fn lora_target_names(spec: &ModelSpec, mlp: bool) -> Vec<&'static str> {
 }
 
 /// LoRA dimensions of one layer (see [`LoraDims`]).
-fn lora_dims(a: &Attention, ffn: &Ffn, h: u64, mlp: bool) -> LoraDims {
+fn lora_dims(group: &LayerGroup, h: u64, mlp: bool) -> LoraDims {
     let mut d = LoraDims::default();
-    match *a {
+    match group.attention {
+        // A fused [3h, h] projection has just one LoRA input factor, shared by Q, K and V.
+        Attention::Gqa { .. } if group.neox.is_some() => {
+            d.full = 2 * h;
+            d.split = 4 * h;
+        }
         Attention::Gqa {
             heads,
             kv_heads,
@@ -296,7 +307,7 @@ fn lora_dims(a: &Attention, ffn: &Ffn, h: u64, mlp: bool) -> LoraDims {
             intermediate,
             gated,
             ..
-        } = *ffn
+        } = group.ffn
     {
         // gate (if gated) and up read h, down writes h
         let mats = if gated { 3 } else { 2 };
@@ -823,6 +834,24 @@ fn mamba2_tensors(a: &Attention, h: u64, out: &mut Vec<Tensor>) -> (u64, u32, u6
     (0, heads, 0, 0)
 }
 
+fn dense_tensors(h: u64, i: u64, bias: bool, gated: bool, out: &mut Vec<Tensor>) {
+    let mlp = |params, shard| Tensor {
+        class: TensorClass::Mlp,
+        params,
+        shard,
+        count: 1,
+    };
+    if bias && !gated {
+        // GPT-NeoX shards the up bias by column and replicates the down bias.
+        out.push(mlp(h, Shard::Replicate));
+        out.push(mlp((2 * h + 1) * i, Shard::Intermediate));
+    } else {
+        let mats = if gated { 3 } else { 2 };
+        let params = mats * h * i + if bias { (mats - 1) * i + h } else { 0 };
+        out.push(mlp(params, Shard::Intermediate));
+    }
+}
+
 fn ffn_tensors(f: &Ffn, h: u64, out: &mut Vec<Tensor>) -> Option<MoeShape> {
     match *f {
         Ffn::None => None,
@@ -831,15 +860,7 @@ fn ffn_tensors(f: &Ffn, h: u64, out: &mut Vec<Tensor>) -> Option<MoeShape> {
             bias,
             gated,
         } => {
-            let i = u64::from(intermediate);
-            let mats = if gated { 3 } else { 2 };
-            let params = mats * h * i + if bias { (mats - 1) * i + h } else { 0 };
-            out.push(Tensor {
-                class: TensorClass::Mlp,
-                params,
-                shard: Shard::Intermediate,
-                count: 1,
-            });
+            dense_tensors(h, u64::from(intermediate), bias, gated, out);
             None
         }
         Ffn::Moe {
@@ -990,6 +1011,7 @@ impl Inventory {
     #[allow(clippy::too_many_lines)]
     pub fn from_spec(spec: &ModelSpec) -> Self {
         let h = u64::from(spec.hidden);
+        let affine_norm = spec.affine_norm_layer();
         let mut layers = Vec::new();
         let mut mtp_layers = Vec::new();
         let mlp_lora = !spec.groups.iter().any(|g| matches!(g.ffn, Ffn::Moe { .. }));
@@ -1020,7 +1042,11 @@ impl Inventory {
                     shard: Shard::Replicate,
                     count: 1,
                 };
-                tensors.push(norm(g.norms() * h));
+                tensors.push(norm(g.norm_params(h)));
+                // The final affine LayerNorm is outside the repeated block.
+                if affine_norm == Some(index) && g.role == LayerRole::Decoder {
+                    tensors.push(norm(2 * h));
+                }
                 if g.role == LayerRole::Mtp {
                     tensors.push(norm(3 * h));
                     tensors.push(Tensor {
@@ -1031,7 +1057,7 @@ impl Inventory {
                     });
                 }
                 let lora = if g.role == LayerRole::Decoder {
-                    lora_dims(&g.attention, &g.ffn, h, mlp_lora)
+                    lora_dims(g, h, mlp_lora)
                 } else {
                     LoraDims::default()
                 };

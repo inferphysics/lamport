@@ -6,6 +6,7 @@
 //! | Adapter | `model_type` |
 //! |---|---|
 //! | dense GQA | `granite`, `llama`, `mistral`, `qwen` (MHA), `qwen2`, `qwen3` |
+//! | fused MHA + affine LayerNorm + two-projection GELU MLP | `gpt_neox` |
 //! | dense GQA + sandwich norms + sliding windows | `gemma2`, `gemma3_text`, `gemma3` (its `text_config`) |
 //! | as Gemma 3, wider global layers, optional parallel MoE | `gemma4`, `gemma4_unified` (their `text_config`), `gemma4_text`, `gemma4_unified_text` |
 //! | MoE | `qwen2_moe`, `qwen3_moe`, `mixtral` |
@@ -25,7 +26,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     Attention, CompressedCache, Compressor, Ffn, Indexer, LayerGroup, LayerRole, ModelSource,
-    ModelSpec, OutLora, VisionEncoder,
+    ModelSpec, NeoX, OutLora, VisionEncoder,
 };
 
 /// Largest config accepted, in bytes.
@@ -58,7 +59,7 @@ pub enum SpecError {
     },
 }
 
-const SUPPORTED: &str = "llama, mistral, granite, qwen, qwen2, qwen3, gemma2, gemma3, gemma3_text, gemma4, gemma4_unified, gemma4_text, gemma4_unified_text, qwen2_moe, qwen3_moe, mixtral, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_oss, glm4_moe, glm4_moe_lite, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2, kimi_linear, nemotron_h, deepseek_v4";
+const SUPPORTED: &str = "llama, mistral, granite, qwen, qwen2, qwen3, gemma2, gemma3, gemma3_text, gemma4, gemma4_unified, gemma4_text, gemma4_unified_text, qwen2_moe, qwen3_moe, mixtral, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_neox, gpt_oss, glm4_moe, glm4_moe_lite, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2, kimi_linear, nemotron_h, deepseek_v4";
 
 /// The subset of HF config fields the adapters read.
 #[derive(Debug, Default, Deserialize)]
@@ -78,6 +79,9 @@ pub(crate) struct HfConfig {
     pub(crate) qkv_bias: Option<bool>,
     pub(crate) use_qk_norm: Option<bool>,
     pub(crate) mlp_bias: Option<bool>,
+    // Decode these fields only for GPT-NeoX. Other models have different RoPE schemas.
+    #[serde(skip)]
+    neox: NeoXConfig,
     // MoE (Qwen / Mixtral)
     pub(crate) num_experts: Option<u32>,
     pub(crate) num_local_experts: Option<u32>,
@@ -262,6 +266,7 @@ fn group_layers(
                 chunk: None,
                 extra_norms: false,
                 single_norm: false,
+                neox: None,
                 compressed: None,
             }),
         }
@@ -396,6 +401,7 @@ fn with_spans(groups: Vec<LayerGroup>, w: &[Span]) -> Vec<LayerGroup> {
                         && p.ffn == g.ffn
                         && p.extra_norms == g.extra_norms
                         && p.single_norm == g.single_norm
+                        && p.neox == g.neox
                         && p.window == window
                         && p.chunk == chunk
                         && p.compressed == g.compressed
@@ -646,6 +652,112 @@ fn original_qwen(c: &mut HfConfig, text: &str) -> Result<(), SpecError> {
     }
     c.intermediate_size = Some(combined / 2);
     Ok(())
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct NeoXConfig {
+    architectures: Option<Vec<String>>,
+    use_parallel_residual: Option<bool>,
+    rotary_pct: Option<f64>,
+    rope_parameters: Option<NeoXRope>,
+}
+
+#[derive(Debug, Deserialize)]
+struct NeoXRope {
+    partial_rotary_factor: Option<f64>,
+}
+
+/// GPTNeoXForCausalLM (Transformers' modeling_gpt_neox.py). Fused QKV is interleaved
+/// by head. Rotary embedding covers a prefix of Q and K, while KV stores full heads.
+fn gpt_neox(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
+    let invalid = |field, message: &str| SpecError::Field {
+        field,
+        message: message.into(),
+    };
+    if let Some(a) = &c.neox.architectures
+        && a.as_slice() != ["GPTNeoXForCausalLM"]
+    {
+        return Err(invalid("architectures", "expected GPTNeoXForCausalLM"));
+    }
+    for (field, enabled) in [
+        ("sliding_window", c.sliding_window.unwrap_or(0) > 0),
+        ("use_sliding_window", c.use_sliding_window == Some(true)),
+        ("use_qk_norm", c.use_qk_norm == Some(true)),
+        (
+            "mtp_num_hidden_layers",
+            c.mtp_num_hidden_layers.unwrap_or(0) > 0,
+        ),
+        (
+            "num_nextn_predict_layers",
+            c.num_nextn_predict_layers.unwrap_or(0) > 0,
+        ),
+        ("num_experts", c.num_experts.unwrap_or(0) > 0),
+        ("num_local_experts", c.num_local_experts.unwrap_or(0) > 0),
+        ("n_routed_experts", c.n_routed_experts.unwrap_or(0) > 0),
+    ] {
+        if enabled {
+            return Err(invalid(field, "unsupported for dense GPT-NeoX"));
+        }
+    }
+    if k.kv_heads != k.heads {
+        return Err(invalid("num_key_value_heads", "GPT-NeoX requires full MHA"));
+    }
+    let d = k.head_dim()?;
+    if d.checked_mul(k.heads) != Some(k.hidden) {
+        return Err(invalid(
+            "head_dim",
+            "heads × head_dim must equal hidden_size",
+        ));
+    }
+    let bias = c.attention_bias.unwrap_or(true);
+    if c.qkv_bias.is_some_and(|b| b != bias) {
+        return Err(invalid("qkv_bias", "conflicts with attention_bias"));
+    }
+    if c.mlp_bias == Some(false) {
+        return Err(invalid(
+            "mlp_bias",
+            "GPT-NeoX has biased up and down projections",
+        ));
+    }
+    if c.layer_types
+        .as_ref()
+        .is_some_and(|t| t.iter().any(|s| s != "full_attention"))
+    {
+        return Err(invalid("layer_types", "GPT-NeoX has full attention only"));
+    }
+    let pct = c
+        .neox
+        .rope_parameters
+        .as_ref()
+        .and_then(|p| p.partial_rotary_factor)
+        .or(c.neox.rotary_pct)
+        .unwrap_or(0.25);
+    if !(0.0..=1.0).contains(&pct) {
+        return Err(invalid("rotary_pct", "rotary fraction must be in [0, 1]"));
+    }
+    // Transformers takes int(head_size * rotary_pct). The bounds above make the cast safe.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let rotary_dim = (f64::from(d) * pct) as u32;
+    if !rotary_dim.is_multiple_of(2) {
+        return Err(invalid("rotary_pct", "rotary width must consist of pairs"));
+    }
+
+    let attention = k.gqa(bias, bias, false)?;
+    let ffn = Ffn::Dense {
+        intermediate: req(c.intermediate_size, "intermediate_size")?,
+        bias: true,
+        gated: false,
+    };
+    let mut groups = group_layers(
+        (0..k.n_layers).map(|_| (attention, ffn)),
+        LayerRole::Decoder,
+        0,
+    );
+    groups[0].neox = Some(NeoX {
+        rotary_dim,
+        parallel_residual: c.neox.use_parallel_residual.unwrap_or(true),
+    });
+    Ok((groups, false))
 }
 
 /// Dense GQA decoders. Granite's embedding, attention, residual and logit multipliers
@@ -1551,6 +1663,8 @@ fn parse_config(text: &str) -> Result<HfConfig, SpecError> {
         serde_json::from_str(text).map_err(|e| SpecError::Parse(e.to_string()))?;
     if c.model_type.as_deref() == Some("qwen") {
         original_qwen(&mut c, text)?;
+    } else if c.model_type.as_deref() == Some("gpt_neox") {
+        c.neox = serde_json::from_str(text).map_err(|e| SpecError::Parse(e.to_string()))?;
     }
     Ok(c)
 }
@@ -1634,6 +1748,7 @@ impl ModelSpec {
             "gemma4_text" => gemma4,
             "llama4" => llama4,
             "qwen3_next" | "qwen3_5_text" | "qwen3_5_moe_text" => qwen3_hybrid,
+            "gpt_neox" => gpt_neox,
             "gpt_oss" => gpt_oss,
             "kimi_linear" => kimi_linear,
             "glm4_moe" => glm4_moe,

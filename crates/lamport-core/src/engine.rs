@@ -268,6 +268,9 @@ fn lora_args(
     if targets.is_empty() {
         return Err("LoRA: the model has no attention or MLP modules to target".to_owned());
     }
+    if targets.contains(&"query_key_value") {
+        return Err("LoRA: no launch mapping for GPT-NeoX's fused query_key_value".to_owned());
+    }
     args.push("--enable-lora".to_owned());
     match engine {
         Engine::Vllm => {

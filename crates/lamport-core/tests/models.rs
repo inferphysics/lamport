@@ -16,6 +16,126 @@ fn spec(name: &str) -> ModelSpec {
     ModelSpec::from_hf_config_path(config(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
+/// Header audit in models/README.md. Older releases have three extra *buffers* per
+/// block, including a scalar FP16 masked_bias with shape [] (one element, not zero).
+#[test]
+fn gpt_neox_matches_checkpoint_bytes() {
+    use lamport_core::cost::Inventory;
+
+    // Trainable elements, rotary width per head, legacy buffers, tensor payload bytes.
+    for (name, params, rotary, legacy, bytes) in [
+        (
+            "gpt-neox-20b",
+            20_554_567_680_u64,
+            24,
+            true,
+            41_293_685_880_u64,
+        ),
+        ("pythia-2.8b", 2_775_208_960, 20, true, 5_684_636_352),
+        ("pythia-6.9b", 6_857_302_016, 32, true, 13_848_822_848),
+        ("pythia-14m", 14_067_712, 8, false, 28_135_424),
+    ] {
+        let model = spec(name);
+        let summary = model.summary();
+        let (h, n) = (u64::from(model.hidden), u64::from(summary.layers));
+        let table = h * u64::from(model.vocab);
+        assert_eq!(model.groups.len(), 1);
+        let layout = model.groups[0].neox.unwrap();
+        assert!(layout.parallel_residual);
+        assert_eq!(layout.rotary_dim, rotary);
+        assert_eq!(summary.total_params, params, "{name}");
+        assert_eq!(summary.params_by_class[&TensorClass::Norm], (4 * n + 2) * h);
+        assert_eq!(
+            summary.active_matmul_params,
+            params - table - (4 * n + 2) * h
+        );
+        assert_eq!(summary.kv_elements_per_token, 2 * h * n);
+        let buffers = if legacy {
+            // U8 [1,1,2048,2048], FP16 [], FP16 [rotary_dim/2].
+            n * (2048 * 2048 + 2 * (1 + u64::from(layout.rotary_dim / 2)))
+        } else {
+            0
+        };
+        let payload = 2 * summary.total_params + buffers;
+        assert_eq!(payload, bytes, "{name}");
+        // The planner stores the affine final norm once and never loads the legacy masks.
+        let inventory = Inventory::from_spec(&model);
+        let tensors: u64 = inventory
+            .layers
+            .iter()
+            .flat_map(|l| &l.tensors)
+            .map(|t| t.params)
+            .sum();
+        assert_eq!(2 * table + tensors, params, "{name}");
+        println!("{name}: {params} trainable, {buffers} buffer bytes, {payload} bytes (delta 0)");
+    }
+}
+
+#[test]
+fn gpt_neox_fused_layout_and_untied_defaults() {
+    use lamport_core::model::{
+        facts::CheckpointFacts,
+        sharding::{Block, descriptors},
+    };
+    let path = config("gpt-neox-20b");
+    let facts = CheckpointFacts::from_hf_config_path(&path).unwrap();
+    let model = spec("gpt-neox-20b");
+    let modules = descriptors(&model, &facts);
+    assert_eq!(
+        modules[0].module,
+        "gpt_neox.layers.*.attention.query_key_value"
+    );
+    assert_eq!(modules[0].parts, [6144, 6144, 6144]);
+    assert_eq!(modules[0].block, Block::Attention);
+    assert_eq!(modules[1].module, "gpt_neox.layers.*.attention.dense");
+    assert_eq!(modules[2].parts, [24576]);
+    assert_eq!(modules[2].block, Block::Ffn);
+    assert_eq!(modules[3].module, "gpt_neox.layers.*.mlp.dense_4h_to_h");
+    assert_eq!(modules[4].module, "gpt_neox.embed_in");
+    assert_eq!(modules[5].module, "embed_out");
+
+    // Splitting the group in a serialized spec must not duplicate the final norm.
+    let mut split = model.clone();
+    split.groups.push(model.groups[0]);
+    split.groups[0].end = 22;
+    split.groups[1].start = 22;
+    assert_eq!(split.summary(), model.summary());
+    assert_eq!(
+        lamport_core::cost::Inventory::from_spec(&split),
+        lamport_core::cost::Inventory::from_spec(&model)
+    );
+
+    let mut raw = serde_json::json!({
+        "model_type": "gpt_neox", "num_attention_heads": 3, "hidden_size": 96,
+        "num_hidden_layers": 2, "intermediate_size": 160, "vocab_size": 257
+    });
+    let parse =
+        |v: &serde_json::Value| ModelSpec::from_hf_config_str("toy", &v.to_string()).unwrap();
+    let base = parse(&raw);
+    assert!(!base.tied_embeddings);
+    assert_eq!(base.groups[0].neox.unwrap().rotary_dim, 8);
+    raw["use_parallel_residual"] = false.into();
+    raw["rope_parameters"] = serde_json::json!({"partial_rotary_factor": 0.5});
+    let sequential = parse(&raw);
+    assert_eq!(sequential.summary(), base.summary());
+    let schedule = sequential.groups[0].neox.unwrap();
+    assert!(!schedule.parallel_residual);
+    assert_eq!(schedule.rotary_dim, 16);
+    raw["tie_word_embeddings"] = true.into();
+    raw["attention_bias"] = false.into();
+    let tied = parse(&raw);
+    assert_eq!(
+        base.summary().total_params - tied.summary().total_params,
+        257 * 96 + 2 * 4 * 96
+    );
+    assert_eq!(
+        base.summary().active_matmul_params - tied.summary().active_matmul_params,
+        2 * 4 * 96
+    );
+    let json = serde_json::to_string(&tied).unwrap();
+    assert_eq!(serde_json::from_str::<ModelSpec>(&json).unwrap(), tied);
+}
+
 /// Exact parameter counts: tensor bytes from the pinned checkpoint's index or single-file
 /// header, divided by 2 bytes (BF16 checkpoints).
 #[test]

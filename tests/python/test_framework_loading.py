@@ -38,6 +38,8 @@ CASES = [  # model, plan IR, transformers model kwargs
     ("granite-3.1-8b-instruct", ir(1, dp=8, layers=40)),
     ("smollm3-3b", ir(8, layers=36)),
     ("llama-3.1-8b", ir(8, layers=32)),
+    ("gpt-neox-20b", ir(8, layers=44)),
+    ("pythia-2.8b", ir(8, layers=32)),
     ("llama-3.1-8b", ir(4, pp=2, layers=32)),
     ("qwen3-30b-a3b", ir(4, dp=2, ep=True, layers=48)),
     ("qwen3-30b-a3b", ir(8, layers=48)),

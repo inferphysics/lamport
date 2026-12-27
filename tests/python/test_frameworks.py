@@ -146,6 +146,20 @@ def test_smollm3_replicates_four_kv_heads_on_eight_ranks() -> None:
     assert one(doc, "self_attn.q_proj.weight")["placements"] == ["Replicate()", "Shard(0)"]
 
 
+def test_neox_fused_heads_and_projection_biases() -> None:
+    doc = export(ir(8, layers=32), "pythia-2.8b", "jax-shardy")
+    assert one(doc, "gpt_neox.embed_in.weight")["partition_spec"] == ["tp", None]
+    assert one(doc, "lm_head.weight")["partition_spec"] == ["tp", None]
+    for name in ("attention.query_key_value", "mlp.dense_h_to_4h"):
+        assert one(doc, f"{name}.weight")["partition_spec"] == ["tp", None]
+        assert one(doc, f"{name}.bias")["partition_spec"] == ["tp"]
+    for name in ("attention.dense", "mlp.dense_4h_to_h"):
+        assert one(doc, f"{name}.weight")["partition_spec"] == [None, "tp"]
+        assert one(doc, f"{name}.bias")["partition_spec"] == [None]
+    with pytest.raises(frameworks.ExportError, match="whole attention heads"):
+        export(ir(3, layers=32), "pythia-2.8b", "torch-dtensor")
+
+
 def test_tied_gemma_has_no_lm_head() -> None:
     doc = export(ir(4, layers=62), "gemma-3-27b", "jax-shardy")
     assert not any(p["name"] == "lm_head.weight" for p in doc["params"])

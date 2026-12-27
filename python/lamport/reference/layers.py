@@ -32,6 +32,7 @@ from lamport.reference.model import (
     V4,
     _is_moe,
     gdn_state,
+    gqa_bias,
     is_linear,
     kda_state,
     layer_config,
@@ -434,8 +435,7 @@ def _attention(
         return t, kvl + rope, 0, dec, pre
     nkv = c.get("num_key_value_heads") or nh
     d = c.get("head_dim") or h // nh
-    bias = c.get("attention_bias", False)
-    qkv_bias = mt == "qwen2" or bias
+    qkv_bias, out_bias = gqa_bias(c, mt)
     gated = mt in QWEN3_HYBRID and c.get("attn_output_gate", True)
     gq = 2 * nh if gated else nh  # gated attention: the query projection doubles
     t = [
@@ -443,7 +443,7 @@ def _attention(
         Tensor("attn_qkv", h * 2 * nkv * d + (2 * nkv * d if qkv_bias else 0), "kv_heads"),
         Tensor("attn_out", nh * d * h, "heads"),
     ]
-    if bias and mt not in ("qwen2", "glm4_moe"):
+    if out_bias:
         t.append(Tensor("attn_out", h, "replicate"))
     if mt in ("qwen3", "qwen3_moe", "gemma3_text", "gemma4_text", *QWEN3_HYBRID) or (
         mt == "glm4_moe" and c.get("use_qk_norm", False)
@@ -537,7 +537,7 @@ def _ffn(  # noqa: PLR0912
     elif mt == "llama4":
         e, ie = c["num_local_experts"], c["intermediate_size"]
         shared = ie
-    elif mt in ("qwen3_moe", "qwen3_next", "qwen3_5_moe_text"):
+    elif mt in ("qwen2_moe", "qwen3_moe", "qwen3_next", "qwen3_5_moe_text"):
         e, ie = c["num_experts"], c["moe_intermediate_size"]
         shared = c.get("shared_expert_intermediate_size") or 0
     elif mt == "gemma4_text":  # the dense MLP runs on every token beside the experts
@@ -563,7 +563,7 @@ def _ffn(  # noqa: PLR0912
     ):
         # Per-expert score bias: a vector, not a matmul (counted with norms for compute).
         t.append(Tensor("norm", e, "replicate"))
-    if mt in ("qwen3_next", "qwen3_5_moe_text") and shared:
+    if mt in ("qwen2_moe", "qwen3_next", "qwen3_5_moe_text") and shared:
         t.append(Tensor("router", h, "replicate"))  # the shared expert's sigmoid gate
     if mt == "gemma4_text":  # router input and per-expert scales, three branch norms: vectors
         t.append(Tensor("norm", 4 * h + e, "replicate"))
@@ -638,6 +638,8 @@ def spans(c: dict[str, Any], mt: str) -> list[tuple[int | None, int | None]]:
     types = c.get("layer_types")
     if types is not None:
         return _typed_spans(c, mt, types)
+    if mt == "qwen2_moe" and c.get("use_sliding_window"):
+        raise ValueError("layer_types required for sliding-window Qwen2-MoE")
     if mt == "llama4" and c.get("attention_chunk_size"):
         return [(None, int(c["attention_chunk_size"]) if r else None) for r in _uses_rope(c)]
     return [(int(c["sliding_window"]) if w else None, None) for w in _windowed(c, mt)]

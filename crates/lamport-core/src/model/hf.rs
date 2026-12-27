@@ -8,7 +8,7 @@
 //! | dense GQA | `llama`, `mistral`, `qwen2`, `qwen3` |
 //! | dense GQA + sandwich norms + sliding windows | `gemma2`, `gemma3_text`, `gemma3` (its `text_config`) |
 //! | as Gemma 3, wider global layers, optional parallel MoE | `gemma4`, `gemma4_unified` (their `text_config`), `gemma4_text`, `gemma4_unified_text` |
-//! | MoE | `qwen3_moe`, `mixtral` |
+//! | MoE | `qwen2_moe`, `qwen3_moe`, `mixtral` |
 //! | MoE + chunked attention | `llama4` (its `text_config`), `llama4_text` |
 //! | Gated DeltaNet + gated attention + dense/MoE + MTP | `qwen3_next`, `qwen3_5` (its `text_config`), `qwen3_5_text`, `qwen3_5_moe` (its `text_config`), `qwen3_5_moe_text` |
 //! | GQA + sinks + MoE | `gpt_oss` |
@@ -58,7 +58,7 @@ pub enum SpecError {
     },
 }
 
-const SUPPORTED: &str = "llama, mistral, qwen2, qwen3, gemma2, gemma3, gemma3_text, gemma4, gemma4_unified, gemma4_text, gemma4_unified_text, qwen3_moe, mixtral, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_oss, glm4_moe, glm4_moe_lite, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2, kimi_linear, nemotron_h, deepseek_v4";
+const SUPPORTED: &str = "llama, mistral, qwen2, qwen3, gemma2, gemma3, gemma3_text, gemma4, gemma4_unified, gemma4_text, gemma4_unified_text, qwen2_moe, qwen3_moe, mixtral, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_oss, glm4_moe, glm4_moe_lite, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2, kimi_linear, nemotron_h, deepseek_v4";
 
 /// The subset of HF config fields the adapters read.
 #[derive(Debug, Default, Deserialize)]
@@ -75,6 +75,7 @@ pub(crate) struct HfConfig {
     pub(crate) intermediate_size: Option<u32>,
     pub(crate) tie_word_embeddings: Option<bool>,
     pub(crate) attention_bias: Option<bool>,
+    pub(crate) qkv_bias: Option<bool>,
     pub(crate) use_qk_norm: Option<bool>,
     pub(crate) mlp_bias: Option<bool>,
     // MoE (Qwen / Mixtral)
@@ -330,6 +331,14 @@ fn spans(c: &HfConfig, mt: &str, n: u32) -> Result<Vec<Span>, SpecError> {
     Ok(match mt {
         "mistral" | "mixtral" => all(c.sliding_window.filter(|&w| w > 0)),
         "deepseek_v4" => all(c.sliding_window),
+        // The legacy Qwen2-MoE FlashAttention path and modern Transformers disagree
+        // on the window schedule. Only explicit layer_types disambiguate it.
+        "qwen2_moe" if c.use_sliding_window == Some(true) => {
+            return Err(SpecError::Field {
+                field: "layer_types",
+                message: "required for sliding-window Qwen2-MoE".into(),
+            });
+        }
         "qwen2" | "qwen3" | "qwen3_moe" if c.use_sliding_window == Some(true) => {
             let (w, from) = (width()?, c.max_window_layers.unwrap_or(0));
             (0..n).map(|i| win((i >= from).then_some(w))).collect()
@@ -582,14 +591,15 @@ fn gemma(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), 
     Ok((groups, true))
 }
 
-/// Qwen3-MoE and Mixtral.
+/// Qwen2-MoE, Qwen3-MoE and Mixtral.
 fn moe_gqa(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
     let mixtral = mt == "mixtral";
     let bias = c.attention_bias.unwrap_or(false);
-    let attention = if mixtral {
-        k.gqa(false, false, false)?
-    } else {
-        k.gqa(bias, bias, true)?
+    let attention = match mt {
+        "mixtral" => k.gqa(false, false, false)?,
+        // Qwen2MoeAttention biases Q/K/V only and has no per-head QK norm.
+        "qwen2_moe" => k.gqa(c.qkv_bias.unwrap_or(true), false, false)?,
+        _ => k.gqa(bias, bias, true)?,
     };
     let (experts, expert_intermediate) = if mixtral {
         (
@@ -613,11 +623,18 @@ fn moe_gqa(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool)
         experts,
         top_k,
         expert_intermediate,
-        shared_intermediate: c.shared_expert_intermediate_size.unwrap_or(0),
+        shared_intermediate: if mt == "qwen2_moe" {
+            req(
+                c.shared_expert_intermediate_size,
+                "shared_expert_intermediate_size",
+            )?
+        } else {
+            c.shared_expert_intermediate_size.unwrap_or(0)
+        },
         router_bias: false,
         hash_table: None,
         expert_bias: false,
-        shared_gate: false,
+        shared_gate: mt == "qwen2_moe",
         scaled_router: false,
         gated: true,
     };
@@ -1512,7 +1529,7 @@ impl ModelSpec {
         };
         let adapter: Adapter = match mt {
             "llama" | "mistral" | "qwen2" | "qwen3" | "smollm3" => dense_gqa,
-            "qwen3_moe" | "mixtral" => moe_gqa,
+            "qwen2_moe" | "qwen3_moe" | "mixtral" => moe_gqa,
             "gemma2" | "gemma3_text" => gemma,
             "gemma4_text" => gemma4,
             "llama4" => llama4,

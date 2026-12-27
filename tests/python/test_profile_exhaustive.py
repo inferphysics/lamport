@@ -74,3 +74,17 @@ def test_sglang_refusal_messages_name_rule_and_source() -> None:
     plan = Plan(tp=1, dp=7, expert_parallel=True).to_json()
     msgs = json.loads(native.engine_refusals("sglang", plan))
     assert any("sglang@1.0.0" in m and "moe_experts" in m and "layer.py" in m for m in msgs), msgs
+
+
+@pytest.mark.parametrize("engine", ["vllm", "sglang"])
+def test_qwen2_moe_expert_cap_uses_engine_tp(engine: str) -> None:
+    native = _core.CostModel(str(ROOT / "models/qwen2-57b-a14b-instruct/config.json"), MACHINE)
+
+    def hits_cap(plan: Plan) -> bool:
+        msgs = json.loads(native.engine_refusals(engine, plan.to_json()))
+        return any("qwen2_moe_tp_le_experts" in m and "qwen2_moe.py" in m for m in msgs)
+
+    # Other rules can also reject these plans, so check the expert cap specifically.
+    assert not hits_cap(Plan(tp=64))
+    assert hits_cap(Plan(tp=128))
+    assert hits_cap(Plan(tp=1, dp=128, expert_parallel=True)) == (engine == "sglang")

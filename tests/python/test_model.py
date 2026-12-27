@@ -22,6 +22,97 @@ def test_rust_and_reference_agree(path: Path) -> None:
     assert rust.name == path.parent.name
 
 
+QWEN2_MOE = ROOT / "models/qwen2-57b-a14b-instruct/config.json"
+
+
+@pytest.mark.parametrize("width", ["missing", None, 0, -1, True, 2.5, "20480", 2**32])
+def test_qwen2_moe_requires_shared_expert(tmp_path: Path, width: object) -> None:
+    from lamport.reference import layers  # noqa: PLC0415
+
+    config = json.loads(QWEN2_MOE.read_text(encoding="utf-8"))
+    field = "shared_expert_intermediate_size"
+    if width == "missing":
+        del config[field]
+    else:
+        config[field] = width
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    with pytest.raises(ValueError):
+        model.from_hf_config(path)
+    with pytest.raises(ValueError, match=field):
+        ref_model.summary(config)
+    with pytest.raises(ValueError, match=field):
+        layers.from_config("qwen2_moe", config)
+
+
+def test_qwen2_moe_bias_and_windows(tmp_path: Path) -> None:
+    config = json.loads(QWEN2_MOE.read_text(encoding="utf-8"))
+    path = tmp_path / "config.json"
+    total = model.from_hf_config(QWEN2_MOE).summary["total_params"]
+    for bias in (True, False, None):
+        config["qkv_bias"] = bias
+        path.write_text(json.dumps(config), encoding="utf-8")
+        summary = model.from_hf_config(path).summary
+        assert summary == ref_model.summary(config)
+        assert summary["total_params"] == total - (28 * 36 * 128 if bias is False else 0)
+    config["qkv_bias"] = "false"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    with pytest.raises(ValueError):
+        model.from_hf_config(path)
+    with pytest.raises(ValueError, match="qkv_bias"):
+        ref_model.summary(config)
+    del config["qkv_bias"]
+    config["use_sliding_window"] = True
+    path.write_text(json.dumps(config), encoding="utf-8")
+    with pytest.raises(ValueError, match="layer_types"):
+        model.from_hf_config(path)
+    with pytest.raises(ValueError, match="layer_types"):
+        spans(config, "qwen2_moe")
+
+
+def test_qwen2_moe_published_latency_trust_check() -> None:
+    """Qwen's entire BF16 vLLM single-request table, before any calibration.
+
+    https://github.com/QwenLM/Qwen3/blob/5c4e69cb61953a590ea724e0f0f0fcb06fa979e7/docs/source/benchmark/speed_benchmark.rst#L310-L322
+    2 A100 80 GB, 2048 generated tokens. Assume TP=2 across two SXM4s. The
+    source reports tokens/s, leaving prefill inclusion unspecified. Compare
+    both mean decode time and amortized end-to-end time with its reciprocal.
+    """
+    from lamport import _core  # noqa: PLC0415
+
+    machine = ROOT / "machines/a100x8-nvlink.yaml"
+    cm = _core.CostModel(str(QWEN2_MOE), str(machine))
+    plan = json.dumps({"tp": 2, "weight_format": "bf16", "kv_format": "bf16"})
+    # Stream the active BF16 matrices once per step at aggregate peak HBM bandwidth.
+    # See machines/a100x8-nvlink.yaml. This assumes no cross-step weight caching.
+    active = model.from_hf_config(QWEN2_MOE).summary["active_matmul_params"]
+    stream = 2 * active / (2 * 2039e9)
+    print("input   published   decode   incl. prefill  (ms/output token, signed gaps)")
+    for prompt, rate in ((1, 31.44), (6144, 31.77), (14336, 21.25), (30720, 20.24)):
+        # One prompt produces the first token. vLLM samples only its last position.
+        pre = json.loads(
+            cm.sampled_step(plan, json.dumps({"contexts": [], "prefill_tokens": prompt}), 1)
+        )
+        # Simpson's rule over the 2047 remaining steps, including the last KV allocation.
+        steps = [
+            json.loads(cm.step(plan, json.dumps({"contexts": [prompt + i]})))
+            for i in (1, 1024, 2047)
+        ]
+        assert pre["feasible"] and all(s["feasible"] for s in steps)
+        lo, mid, hi = (s["cycle"] for s in steps)
+        decode = (lo + 4 * mid + hi) / 6
+        amortized = (pre["cycle"] + 2047 * decode) / 2048
+        print(
+            f"{prompt:5} {1000 / rate:11.3f} {1000 * decode:8.3f} {1000 * amortized:13.3f}"
+            f"  {decode * rate - 1:+.1%} {amortized * rate - 1:+.1%}"
+        )
+        # Compare like averages. An individual late step can be slower than the
+        # reported mean, and an estimate matching that mean is a valid result.
+        assert stream <= lo <= mid <= hi
+        assert stream <= decode <= 1 / rate
+        assert stream <= amortized <= 1 / rate
+
+
 def test_smollm3_nope_and_explicit_spans() -> None:
 
     c = {"num_hidden_layers": 4, "use_sliding_window": True, "sliding_window": 512}

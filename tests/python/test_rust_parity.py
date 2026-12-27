@@ -370,6 +370,45 @@ def test_vision_encoder_parity(images: float, machine: str) -> None:
     assert (ref["t_encoder"] > 0) == (images > 0)
 
 
+@pytest.mark.parametrize("mixed", [False, True])
+def test_qwen2_moe_parity(tmp_path: Path, mixed: bool) -> None:
+    """Check the gated shared expert, including EP and a hybrid dense/sparse schedule."""
+    name = "qwen2-57b-a14b-instruct"
+    path = ROOT / "models" / name / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    if mixed:
+        cfg.update(
+            decoder_sparse_step=2,
+            mlp_only_layers=[1],
+            qkv_bias=False,
+            use_sliding_window=True,
+            sliding_window=512,
+            layer_types=["sliding_attention", "full_attention"] * 14,
+        )
+        path = tmp_path / "config.json"
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+        layers_ = layers.from_config(name, cfg).layers
+        assert [i for i, layer in enumerate(layers_) if layer.moe] == list(range(3, 28, 2))
+    for plan in ({"tp": 2}, {"tp": 2, "dp": 2, "expert_parallel": True}):
+        case = {
+            "model": name,
+            "machine": "a100x8-nvlink",
+            "cfg": cfg,
+            "plan": plan,
+            "hal": False,
+            "config_path": str(path),
+            "state": {
+                "contexts": [1.0, 6144.0, 30720.0],
+                "prefill_tokens": 256,
+                "prefill_context": 512,
+            },
+        }
+        ref, rust = _reference(case), _rust(case)
+        assert isinstance(ref, dict) and isinstance(rust, dict), (ref, rust)
+        assert ref["feasible"] and rust["feasible"]
+        _close(rust, ref, f"qwen2_moe mixed={mixed} {plan}")
+
+
 @pytest.mark.parametrize("state_format", [None, "fp32"])
 @pytest.mark.parametrize("model", ["qwen3.5-27b", "qwen3.5-35b-a3b", "qwen3.5-397b-a17b"])
 def test_qwen35_parity(model: str, state_format: str | None) -> None:

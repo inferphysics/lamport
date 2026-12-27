@@ -23,6 +23,7 @@ fn dense_and_moe_totals_are_exact() {
     for (name, total_size_bytes) in [
         ("llama-3.1-8b", 16_060_522_496_u64),
         ("llama-3.1-70b", 141_107_412_992),
+        ("qwen2-57b-a14b-instruct", 114_817_317_888),
         // Single safetensors file, with no separate output weight for the tied head.
         ("qwen3-0.6b-base", 1_192_099_840),
         ("qwen3-30b-a3b", 61_064_245_248),
@@ -90,6 +91,32 @@ fn kimi_k2_matches_checkpoint_bytes() {
     assert_eq!(s.mtp_params, 0);
     assert_eq!(m.groups.len(), 2); // 1 dense, 60 MoE
     assert!(s.total_params > 1_000_000_000_000);
+}
+
+#[test]
+fn qwen2_moe_shared_gate_and_active_weights() {
+    use TensorClass::{AttnOut, AttnQkv, Expert, Router, SharedExpert};
+    let m = spec("qwen2-57b-a14b-instruct");
+    let s = m.summary();
+    let (h, n) = (3584_u64, 28_u64);
+    // Each expert has three SwiGLU matrices. The shared one is eight times as wide
+    // as a routed one and has a separate h -> 1 sigmoid gate on every layer.
+    let expert = 3 * h * 2560;
+    assert_eq!(s.params_by_class[&Expert], n * 64 * expert);
+    assert_eq!(s.params_by_class[&SharedExpert], n * 3 * h * 20_480);
+    assert_eq!(s.params_by_class[&Router], n * h * (64 + 1));
+    assert_eq!(
+        s.params_by_class[&AttnQkv],
+        n * (h + 1) * (28 + 2 * 4) * 128
+    );
+    assert_eq!(s.params_by_class[&AttnOut], n * h * h);
+    assert_eq!(s.kv_elements_per_token, n * 2 * 4 * 128);
+    assert_eq!(m.groups.len(), 1);
+    assert_eq!(m.groups[0].window, None);
+    // Lamport counts the output projection and QKV biases, excluding the embedding
+    // lookup, the RMSNorm scales and the 56 experts that each token skips.
+    let inactive = 151_936 * h + (2 * n + 1) * h + n * (64 - 8) * expert;
+    assert_eq!(s.active_matmul_params, 57_408_658_944 - inactive);
 }
 
 #[test]

@@ -96,7 +96,7 @@ RULES: dict[str, tuple[str, str]] = {
     ),
     "tp_gt_experts": (
         "engine",
-        "models/qwen3_moe.py, qwen3_next.py: tp_size > num_experts refused",
+        "models/qwen2_moe.py, qwen3_moe.py, qwen3_next.py: tp_size > num_experts refused",
     ),
     "vision_heads": (
         "engine",
@@ -240,7 +240,7 @@ def _layer_refusals(f: dict[str, Any], tp: int, ep: bool) -> list[str]:
 def _engine_refusals(f: dict[str, Any], tp: int, dp: int, pp: int, ep: bool) -> list[str]:
     """vLLM-specific rules, and the ones Lamport leaves open until R2."""
     r: list[str] = []
-    if f["experts"] and f["mt"] in ("qwen3_moe", "qwen3_next") and tp > f["experts"]:
+    if f["experts"] and f["mt"] in ("qwen2_moe", "qwen3_moe", "qwen3_next") and tp > f["experts"]:
         r.append("tp_gt_experts")
     if f["mt"] == "gpt_oss" and f["moe_inter"] % (tp * pp * (dp if ep else 1)):
         r.append("gpt_oss_world")
@@ -405,6 +405,7 @@ def _fp8_moe_misaligned(f: dict[str, Any], g: dict[str, int]) -> bool:
 
 
 _FULL_TP_EXPERT_CAP = (
+    "qwen2_moe",
     "qwen3_next",
     "qwen3_5_moe_text",
     "deepseek_v3",
@@ -421,7 +422,7 @@ def _sglang_moe_refusals(f: dict[str, Any], g: dict[str, int]) -> list[str]:
         return []
     r = ["moe_intermediate"] * bool(f["moe_inter"] % g["moe_tp"])
     r += ["moe_experts"] * bool(f["experts"] % g["moe_ep"])
-    # qwen3_moe.py checks moe_tp; qwen2_moe.py (Qwen3-Next, Qwen3.5 MoE), deepseek_v2.py
+    # qwen3_moe.py checks moe_tp; qwen2_moe.py (Qwen2 MoE, Qwen3-Next, Qwen3.5 MoE), deepseek_v2.py
     # (DeepSeek-V3/V3.2, Kimi-K2), glm4_moe.py and glm4_moe_lite.py (GLM-4 MoE) check the full
     # TP size.
     if (f["mt"] == "qwen3_moe" and g["moe_tp"] > f["experts"]) or (

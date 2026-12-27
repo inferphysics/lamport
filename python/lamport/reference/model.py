@@ -37,6 +37,13 @@ NEMOTRON_H = "nemotron_h"
 def text_config(c: dict[str, Any]) -> dict[str, Any]:
     """The language model's config: the ``text_config`` of multimodal Llama 4, Gemma 3 and
     Qwen3.5 checkpoints, else the config itself."""
+    if c.get("model_type") == "qwen2_moe":
+        # Both the inventory and the summary must include the gated shared path.
+        width = c.get("shared_expert_intermediate_size")
+        if type(width) is not int or not 0 < width < 2**32:
+            raise ValueError("shared_expert_intermediate_size must be a positive u32")
+        if c.get("qkv_bias") is not None and not isinstance(c["qkv_bias"], bool):
+            raise ValueError("qkv_bias must be a boolean")
     inner = {
         "llama4": "llama4",
         "gemma3": "gemma3_text",
@@ -243,6 +250,14 @@ def v4_extras(c: dict[str, Any]) -> tuple[int, int]:
     return layers * block + head, mtp * (block + head)
 
 
+def gqa_bias(c: dict[str, Any], mt: str) -> tuple[bool, bool]:
+    """QKV and output biases, respectively. Qwen2-MoE has only a QKV switch."""
+    if mt == "qwen2_moe":
+        return c.get("qkv_bias") is not False, False
+    bias = bool(c.get("attention_bias", False))
+    return mt == "qwen2" or bias, bias and mt not in ("qwen2", "glm4_moe")
+
+
 def _attention(  # noqa: PLR0915
     c: dict[str, Any], mt: str, linear: bool = False
 ) -> tuple[Counter[str], int, int]:
@@ -293,10 +308,10 @@ def _attention(  # noqa: PLR0915
         gq = 2 * nh if gated else nh  # gated attention: the query projection carries a gate
         p["attn_qkv"] += h * (gq + 2 * nkv) * d
         p["attn_out"] += nh * d * h
-        bias = c.get("attention_bias", False)
-        if mt == "qwen2" or bias:
+        qkv_bias, out_bias = gqa_bias(c, mt)
+        if qkv_bias:
             p["attn_qkv"] += (nh + 2 * nkv) * d
-        if bias and mt not in ("qwen2", "glm4_moe"):
+        if out_bias:
             p["attn_out"] += h
         if mt in ("qwen3", "qwen3_moe", "gemma3_text", "gemma4_text", *QWEN3_HYBRID) or (
             mt == "glm4_moe" and c.get("use_qk_norm", False)
@@ -316,7 +331,7 @@ def _is_moe(c: dict[str, Any], mt: str, i: int) -> bool:  # noqa: PLR0911
         if c.get("moe_layers") is not None:
             return i in c["moe_layers"]
         return (i + 1) % (c.get("interleave_moe_layer_step") or 1) == 0
-    if mt in ("qwen3_moe", "qwen3_next", "qwen3_5_moe_text"):
+    if mt in ("qwen2_moe", "qwen3_moe", "qwen3_next", "qwen3_5_moe_text"):
         step = c.get("decoder_sparse_step") or 1
         return i not in (c.get("mlp_only_layers") or []) and (i + 1) % step == 0
     if mt == KIMI_LINEAR:
@@ -347,7 +362,7 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[Counter[str], int]:
     elif mt == "llama4":  # one shared expert, as wide as a routed one
         e, ie = c["num_local_experts"], c["intermediate_size"]
         shared = ie
-    elif mt in ("qwen3_moe", "qwen3_next", "qwen3_5_moe_text"):
+    elif mt in ("qwen2_moe", "qwen3_moe", "qwen3_next", "qwen3_5_moe_text"):
         e, ie = c["num_experts"], c["moe_intermediate_size"]
         shared = c.get("shared_expert_intermediate_size") or 0
     elif mt == "gemma4_text":  # the dense MLP runs on every token beside the experts
@@ -365,7 +380,7 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[Counter[str], int]:
         k = c["top_k_experts"] if mt == "gemma4_text" else c["num_experts_per_tok"]
     if mt == "gemma4_text":  # router input and per-expert scales, three branch norms
         p["norm"] += 4 * h + e
-    shared_gate = h if mt in ("qwen3_next", "qwen3_5_moe_text") and shared else 0
+    shared_gate = h if mt in ("qwen2_moe", "qwen3_next", "qwen3_5_moe_text") and shared else 0
     expert_bias = (2 * ie + h) if mt == "gpt_oss" else 0  # gate/up and down biases
     mats = 2 if mt == NEMOTRON_H else 3  # Nemotron-H relu² experts: up and down only
     p["expert"] += e * (mats * h * ie + expert_bias)

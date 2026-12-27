@@ -10,6 +10,7 @@ without network access. Each directory name is the model name used by Lamport.
 | `llama-3.2-3b` | `unsloth/Llama-3.2-3B-Instruct` (mirror of `meta-llama/Llama-3.2-3B-Instruct`, gated; tied embeddings; as 1B) | `006f5dcd1393c3add266de40994ba96225e9689d` | 6,425,499,648 |
 | `llama-3.1-70b` | `unsloth/Meta-Llama-3.1-70B-Instruct` (mirror of `meta-llama/Llama-3.1-70B-Instruct`) | `1fdd0a465a29664d155aee8a9f77c55a65cc8d5f` | 141,107,412,992 |
 | `smollm3-3b` | `HuggingFaceTB/SmolLM3-3B` (tied embeddings, 36 full-attention layers including nine NoPE layers) | `fcdab600285a1a9288ed2b08a38e2499bb9cca79` | 6,150,197,248 |
+| `qwen2-57b-a14b-instruct` | `Qwen/Qwen2-57B-A14B-Instruct` (`qwen2_moe`; 64 routed experts, top 8, one separately gated shared expert, QKV biases) | `50896d66b39f1425d63720541a66c7df13e053c0` | 114,817,317,888 |
 | `qwen3-0.6b-base` | `Qwen/Qwen3-0.6B-Base` (tied embeddings) | `da87bfb608c14b7cf20ba1ce41287e8de496c0cd` | 1,192,099,840 |
 | `qwen3-30b-a3b` | `Qwen/Qwen3-30B-A3B` | `ad44e777bcd18fa416d9da3bd8f70d33ebb85d39` | 61,064,245,248 |
 | `qwen3-32b` | `Qwen/Qwen3-32B` | `9216db5781bf21249d130ec9da846c4624c16137` | 65,524,246,528 |
@@ -80,7 +81,56 @@ CSA's indexer keys one `index_head_dim`-wide entry per `ratio` tokens on ratio-4
 DeepSeek-V4 also has a published-latency check (`tests/python/test_model.py::test_deepseek_v4_published_latency_trust_check`). It is not an accuracy claim: the test asserts feasibility for every candidate and checks the selected point only, and seven of the 10 published points it lists are outside 20%. The check passes on 1 of 10 (the selected InferenceX SGLang B200 DeepSeek-V4-Pro point at conc 1, public calibration error -19.37%; uncalibrated -80.32%); conc 16 (-16.82%) and conc 32 (-13.83%) stay inside the 20% bound without passing the check. At high concurrency the public calibration is off by -61.21% (Flash, 4 GPUs, conc 1024), -30.90% (Flash, 4 GPUs, conc 4096), +25.54% and +78.63% (Pro, 8 GPUs, conc 1024 and 4096); the uncalibrated datasheet model is 43.60% to 81.68% below the published TPOT except Pro 8 GPUs conc 4096 at +25.04%. Reproduce them by stepping `lamport._core.CostModel` from `DSV4_PUBLISHED_LATENCY` in `tests/python/test_model.py` as that test does (`ctx = 8192 + 1024/2`, `prefill_tokens = 0`, uncalibrated and public calibrations); the per-point errors are listed in the PR body.
 
 The config files are model metadata only (no weights). The models themselves are under their own
-licences (Llama 3.1 and Llama 4 Community Licenses, the Gemma Terms of Use, Apache-2.0 for Qwen3, Mistral and gpt-oss, the DeepSeek model licence, a modified MIT licence for Kimi-K2, the NVIDIA Open Model License for Nemotron Nano v2, MIT for GLM-4.5/4.7).
+licences (Llama 3.1 and Llama 4 Community Licenses, the Gemma Terms of Use, Apache-2.0 for Qwen2, Qwen3, Mistral and gpt-oss, the DeepSeek model licence, a modified MIT licence for Kimi-K2, the NVIDIA Open Model License for Nemotron Nano v2, MIT for GLM-4.5/4.7).
+
+## Qwen2 MoE
+
+[Qwen2-57B-A14B-Instruct](https://huggingface.co/Qwen/Qwen2-57B-A14B-Instruct/blob/50896d66b39f1425d63720541a66c7df13e053c0/config.json)
+has 28 layers. Each token selects eight of 64 routed experts (width 2,560)
+and always uses a shared expert (width 20,480). Its [separate sigmoid gate](https://github.com/huggingface/transformers/blob/v4.40.1/src/transformers/models/qwen2_moe/modeling_qwen2_moe.py#L809-L815)
+adds 28 × 3,584 weights. [Q, K and V have biases](https://github.com/huggingface/transformers/blob/v4.40.1/src/transformers/models/qwen2_moe/modeling_qwen2_moe.py#L309-L312)
+and the output projection has none. The [checkpoint index](https://huggingface.co/Qwen/Qwen2-57B-A14B-Instruct/blob/50896d66b39f1425d63720541a66c7df13e053c0/model.safetensors.index.json)
+gives 114,817,317,888 bytes, exactly 57,408,658,944 BF16 parameters.
+Lamport counts 13,704,527,872 active matrix parameters for one token.
+
+All 28 layers use full attention. For other `qwen2_moe` configs that enable
+windowing, provide explicit `layer_types`. [Transformers 4.40.1](https://github.com/huggingface/transformers/blob/v4.40.1/src/transformers/models/qwen2_moe/modeling_qwen2_moe.py#L594-L598)
+and [5.0.0](https://github.com/huggingface/transformers/blob/v5.0.0/src/transformers/models/qwen2_moe/configuration_qwen2_moe.py#L206-L213)
+use different schedules. The two engine profiles also cap different groups at
+the expert count. [vLLM](https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/vllm/model_executor/models/qwen2_moe.py#L133-L141)
+checks attention TP and [SGLang](https://github.com/sgl-project/sglang/blob/168f85b3a1d85935da845cef2dd7fdd777329db1/python/sglang/srt/models/qwen2_moe.py#L300-L310)
+checks the full TP group.
+
+**Latency check.** The uncalibrated model underestimates time by 75–84% on
+all four [Qwen speed measurements](https://github.com/QwenLM/Qwen3/blob/5c4e69cb61953a590ea724e0f0f0fcb06fa979e7/docs/source/benchmark/speed_benchmark.rst#L310-L322).
+The [setup](https://github.com/QwenLM/Qwen3/blob/5c4e69cb61953a590ea724e0f0f0fcb06fa979e7/docs/source/benchmark/speed_benchmark.rst#L19-L37)
+uses vLLM 0.4.2, BF16, two A100 80 GB GPUs and one request generating 2,048
+tokens. We assume TP=2 on two GPUs of [a100x8-nvlink](../machines/a100x8-nvlink.yaml).
+That [vLLM version](https://github.com/vllm-project/vllm/blob/c7f2cf2b7f67bce5842fedfdba508440fe257375/vllm/config.py#L559-L567)
+doesn't support pipeline parallelism. Qwen doesn't specify the interconnect
+or whether timing includes prefill. The table gives both predictions in
+ms per output token. Each signed gap uses 1,000 divided by the published
+tokens/s as its denominator.
+
+| Input tokens | Tokens/s | Published reciprocal | Decode (gap) | Including prefill (gap) |
+|---:|---:|---:|---:|---:|
+| 1 | 31.44 | 31.807 | 7.514 (−76.4%) | 7.514 (−76.4%) |
+| 6,144 | 31.77 | 31.476 | 7.601 (−75.9%) | 7.780 (−75.3%) |
+| 14,336 | 21.25 | 47.059 | 7.716 (−83.6%) | 8.170 (−82.6%) |
+| 30,720 | 20.24 | 49.407 | 7.946 (−83.9%) | 9.055 (−81.7%) |
+
+Estimate mean decode time from the first, middle and last of 2,047 steps
+with weights 1:4:1. For the second estimate, add the prefill that produces
+the first token to the 2,047 decode steps and divide by 2,048.
+
+Streaming the active BF16 weights once at peak bandwidth takes
+`2 × 13,704,527,872 / (2 × 2,039 GB/s) = 6.72 ms`. The check bounds each
+estimate between this idealized cost and the reciprocal above. Even at the
+longest input, including prefill adds just 1.11 ms per output token. The
+timing ambiguity alone cannot explain the gap. Use these results to check
+scale and memory fit. None is within 20% of the published reciprocal.
+
+Reproduce offline with `python -m pytest -q -s tests/python/test_model.py -k qwen2_moe_published`.
 
 ## SmolLM3
 

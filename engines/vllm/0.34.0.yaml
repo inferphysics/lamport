@@ -139,6 +139,14 @@ architectures:
         check: "part % group == 0"
         source: {file: vllm/model_executor/models/gpt_oss.py, symbol: MLPBlock.__init__,
                  cond: "config.intermediate_size % self.world_size == 0"}
+  Qwen2MoeForCausalLM:
+    extra:
+      - id: qwen2_moe_tp_le_experts
+        on: {primitive: fused_moe}
+        group: attn
+        check: "group <= experts"
+        source: {file: vllm/model_executor/models/qwen2_moe.py, symbol: Qwen2MoeSparseMoeBlock.__init__,
+                 cond: "self.tp_size > config.num_experts"}
   Qwen3MoeForCausalLM:
     extra:
       - id: qwen3_moe_tp_le_experts

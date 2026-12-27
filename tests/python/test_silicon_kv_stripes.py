@@ -211,3 +211,56 @@ def test_closed_rows_and_service_rate() -> None:
     slow = step(scale=0.95)
     assert slow["tpot"] < 0.01
     assert stream(slow, 100, 57.6 * 0.95, 126 * 0.95) > 10
+
+
+@pytest.mark.parametrize("width", [64, 1024, 2560, 3392, 3584])
+def test_page_groups_against_port_histories(width: int) -> None:
+    # Independent trace in ns, using absolute addresses and a release history for
+    # each FIFO. The replay rotates ports and reuses slots on an integer clock.
+    panel = REPLAY["panel_ns"]
+    for first, slots, rate in ((0, 1, 64), (1159, 2, 57.6), (4637, 4, 64)):
+        k = 64 * 24
+        port_ready = [0.0] * 58
+        last = [-1] * 58
+        release: list[list[float]] = [[] for _ in range(58)]
+        groups = width // 64
+        cycles = 0
+        for group in range(k // 64):
+            start = first + group * groups
+            used = set()
+            for address in range(start, start + groups):
+                row, port = divmod(address, 58)
+                logical = row // 20
+                assert port not in used
+                used.add(port)
+                times = release[port]
+                available = times[-slots] if len(times) >= slots else 0.0
+                ready = max(available, port_ready[port]) + 4096 / rate
+                if logical != last[port]:
+                    ready += 100
+                last[port] = logical
+                port_ready[port] = ready
+                cycles = max(cycles, math.ceil(1.05 * ready - 1e-9))
+            cycles += 64
+            for p in used:
+                release[p].append(cycles / 1.05)
+        elapsed = panel(first, k, width, rate, 100, slots)
+        assert elapsed == pytest.approx((cycles + 6 + 31 + 111) / 1.05)
+        assert elapsed >= REPLAY["busy"](REPLAY["span"](first, k * width // 4096), rate, 100)
+
+
+def test_tile_bounds_and_staging() -> None:
+    # Only the 512-byte activation broadcast and local output use scratch in
+    # the direct path. Reserve the port queues and rotation registers too.
+    residuals = 2 * 32 * 8192 * 2
+    partials = 2 * 32 * 3584 * 4
+    layer = 32 * 2 * (14336 + 2560) + 16 * 32 * 130 * 4
+    head = 2 * 32 * 32064 * 2
+    ingress = 58 * (4 * 4096 + 6 * 64)
+    step = REPLAY["resident"]()
+    assert residuals + partials + max(layer, head) + ingress < step["capacity_limit"]["sram"]
+    stream = REPLAY["stream_ms"]
+    assert stream(step, 100, 64, 126, slots=4) == pytest.approx(9.913210, abs=1e-6)
+    assert stream(step, 100, 64, 126, slots=2) > 10
+    assert stream(step, 100, 64, 126, slots=4, shared=True) > 10
+    assert stream(step, 125, 64, 126, slots=4) > 10

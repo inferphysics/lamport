@@ -88,13 +88,19 @@ def floor_report() -> None:
     # 74 ports split 29+29+16. Pay another 16-port controller and fixed share.
     side = 2 * math.ceil(math.sqrt(LOGIC + 5 + 4.57) / 0.006)
     print(f"32 banks per port, {side} pitches, ${price(side**2 * 9e-6):.2f}")
-    print(
-        f"adding both internal fabrics, control and vector blocks: "
-        f"${price(LOGIC + 2 * (6.60 + 3.67 + 1.25)):.2f}"
-    )
-    for factor in (1.0, 1.40, 1.405, 11600 / 5120):
-        area = max(AREA, LOGIC + 20.08 * (factor - 1))
-        print(f"controller area x{factor:g}, ${price(area):.2f}")
+
+    def expand(extra: float) -> float:
+        side = 2 * math.ceil(math.sqrt(max(AREA, LOGIC + extra)) / 0.006)
+        return price(side**2 * 9e-6)
+
+    for blocks, area in (
+        ("one vector and control block", 1.25 + 3.67),
+        ("two vector and control blocks", 2 * (1.25 + 3.67)),
+        ("both plus two internal fabrics", 2 * (1.25 + 3.67 + 6.60)),
+    ):
+        print(f"adding {blocks}, ${expand(area):.2f}")
+    for factor in (1.0, 1.395, 1.40, 11600 / 5120):
+        print(f"controller area x{factor:g}, ${expand(20.08 * (factor - 1)):.2f}")
     for area, depth in ((AREA, 4), (149.0841, 3)):
         costs = [price(area, depth, wafer=q) for q in (3984, 4988, 5992)]
         print(
@@ -102,6 +108,11 @@ def floor_report() -> None:
             *(f"{c:.2f}" for c in costs),
             "independent",
             f"{price(area, depth, independent=True):.2f}",
+        )
+    for bond in (0.89, 0.90):
+        print(
+            f"bond yield {bond:.0%}, four planes ${price(AREA, bond=bond):.2f}, "
+            f"#437 ${price(149.0841, 3, bond=bond):.2f}"
         )
 
 
@@ -199,19 +210,92 @@ def resident(
     return json.loads(model.step(json.dumps(plan), json.dumps({"contexts": [context] * BATCH})))
 
 
-def stream_ms(step: dict[str, Any], gap: float, rate: float, link: float) -> float:
-    """Keep engine overlap, but price each tensor's row opens and payload separately."""
+# Tensor-parallel (K, N) shapes. Gate and up share a single sweep.
+PROJECTIONS = (None, (8192, 2560), (2048, 8192), None, (8192, 14336), (7168, 8192))
+OUTPUT = (8192, 32064)
+TILE = 32 * 112
+
+
+def panel_ns(first: int, k: int, width: int, rate: float, gap: float, slots: int) -> float:
+    """Cycle through a finite FIFO at each port. The page payload is a 64x64 FP8 block."""
+    lanes = width // 64
+    assert k % 64 == width % 64 == 0 and 0 < width <= TILE and slots > 0
+    # A tick is 1/63 ns. Both page times and the 1.05 GHz cycle are integral ticks.
+    beat = math.ceil(PAGE * 63 / rate)
+    activation = math.ceil(gap * 63)
+    port_ready = [0] * PORTS
+    slot_free = [0] * (PORTS * slots)
+    end = 0
+    for start in range(0, k * width // PAGE, lanes):
+        # Rotate port numbering so that the tile starts at local port 0.
+        # An aligned group spans at most 56 of 58 ports, one page each.
+        for offset in range(start, start + lanes):
+            port = offset % PORTS
+            opened = offset < PORTS or ((first + offset) // PORTS) % PAIRS == 0
+            issue = max(port_ready[port], slot_free[offset % len(slot_free)])
+            done = issue + beat + (activation if opened else 0)
+            port_ready[port] = done
+            end = max(end, done)
+        # Start on a logic clock edge. Issue 64 K values before releasing any slot.
+        end = ((end + 59) // 60 + 64) * 60
+        for offset in range(start, start + lanes):
+            slot_free[offset % len(slot_free)] = end
+    # Six stages steer a rotation of 58 lanes. Drain a 32 x 112 array including tails.
+    return (end + (6 + 31 + 111) * 60) / 63
+
+
+def tensor_ns(
+    first: int,
+    pages: int,
+    shape: tuple[int, int] | None,
+    rate: float,
+    gap: float,
+    slots: int,
+    shared: bool,
+) -> float:
+    """With slots enabled, serialize output tiles and price their SRAM traffic."""
+    if not slots or shape is None:
+        return busy(span(first, pages), rate, gap)
+    k, n = shape
+    assert k * n == pages * PAGE
+    elapsed = 0.0
+    for column in range(0, n, TILE):
+        width = min(TILE, n - column)
+        stream = panel_ns(first, k, width, rate, gap, slots)
+        # Each array broadcasts its BF16 input across four panels. Write BF16 output.
+        scratch = 2 * BATCH * (8 * k + width)
+        if shared:
+            scratch += 2 * k * width  # stage and read every FP8 weight through SRAM
+        elapsed += max(stream, scratch / 6000)
+        first += k * width // PAGE
+    return elapsed
+
+
+def stream_ms(
+    step: dict[str, Any],
+    gap: float,
+    rate: float,
+    link: float,
+    *,
+    slots: int = 0,
+    shared: bool = False,
+) -> float:
+    """Use the slower of the engine and the replay for each layer and the output head."""
     extra = 0.0
     for i, layer in enumerate(step["layers"]):
         start = i * sum(WEIGHTS)
         read = busy(span(KV_START + i * BATCH * STRIDE, COLUMNS * BATCH), rate, gap)
-        for n in WEIGHTS:
-            read += busy(span(start, n), rate, gap)
+        if slots:
+            # The same 60% attention efficiency as the engine. Each rank has 16 query heads.
+            read = max(read, 4 * BATCH * 16 * 4096 * 128 / (0.60 * 240844.8))
+        for n, shape in zip(WEIGHTS, PROJECTIONS, strict=True):
+            read += tensor_ns(start, n, shape, rate, gap, slots, shared)
             start += n
         extra += max(0, read - max(layer["t_read"], layer["t_comp"]) * 1e9)
 
     head = step["stage_times"][0] - sum(layer["t_layer"] for layer in step["layers"])
-    extra += max(0, busy(span(LAYERS * sum(WEIGHTS), TABLE), rate, gap) - head * 1e9)
+    output = tensor_ns(LAYERS * sum(WEIGHTS), TABLE, OUTPUT, rate, gap, slots, shared)
+    extra += max(0, output - head * 1e9)
     # Serialize 32 input rows of two pages each. One append per request and
     # layer touches distinct ports, charging a whole page for each partial write.
     extra += (2 * BATCH + LAYERS) * (PAGE / rate + gap)
@@ -238,6 +322,10 @@ def main() -> None:
                     for g in (0, 100, 150, 175)
                 ),
             )
+    step = resident()
+    for slots, gap, shared in ((2, 100, False), (4, 100, False), (4, 100, True), (4, 125, False)):
+        t = stream_ms(step, gap, 64, 126, slots=slots, shared=shared)
+        print(f"{slots} slots, {gap} ns gap, shared SRAM {shared}, {t:.6f} ms")
 
 
 if __name__ == "__main__":

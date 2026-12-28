@@ -8,7 +8,7 @@ import yaml
 HERE = Path(__file__).resolve().parents[2] / "experiments" / "t4_colab_calib"
 
 
-def test_t4_fit_heldout_disjoint_and_exact_tokens():
+def test_t4_fit_heldout_disjoint_and_exact_tokens() -> None:
     fit_pts = yaml.safe_load((HERE / "fit.yaml").read_text(encoding="utf-8"))["points"]
     ho_pts = yaml.safe_load((HERE / "heldout.yaml").read_text(encoding="utf-8"))["points"]
     assert len(fit_pts) == 9

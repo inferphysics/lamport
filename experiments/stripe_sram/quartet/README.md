@@ -114,6 +114,38 @@ twice inside a 182-column field, with a common outer border. The
 latter has just two unused sites per copy. These are site counts.
 Detailed wire, keep-out and power integrity checks remain open.
 
+### What if both cards need more area?
+
+[Austin Lyons](https://www.chipstrat.com/p/build-your-own-dram-supply-model)
+estimates roughly 0.55 Gb/mm² for 1γ. Relative to the full Y52K die
+above this gives `0.55 / (16 / 36) = 1.2375`. At 3 µm pitch,
+repeating [#455's integer search](https://github.com/strongkeep-debug/lamport/blob/4b95cb128496d602b95ce928c0d4a8d8c3d3a58f/experiments/split_rows/README.md#L332-L352)
+with 6,400 connection sites per group plus guards gives **9.360 mm, 655
+sites, $405.45**. Keeping #455 at its original $386.18 while lowering
+only our density would reverse the order.
+
+For our 48 ports, use two copies of every connection and also
+reserve supply and return for the 128 control lines in each copy.
+Each band has 16 fields of 576 × 126 µm starting at 3 µm on
+579 µm centers. Leave six columns on each side and one row at each
+end. Each copy has 180 × 20 sites for 3,456 connections. Starting
+at the fields, mirror one centered row of 50 banks at 185 × 192 µm
+and seven of 48 at 193 × 184 µm. Each port gets three pairs per row,
+plus one in the first row when `port % 8 == plane`. The longest center distance
+is 1,645.5 µm in Manhattan geometry. Each band has 4 µm left over
+after the strip and two 1,480 µm halves. Three 3,090 µm bands give
+**9.270 mm, 668 sites, $397.61**. The smaller bank clears the area
+floor by only 0.64 µm², far below the precision of the density estimate.
+
+At fixed geometry the difference is affine in the common N7 wafer
+and test prices. The four corners of [$8,100–10,900 and $5–15](prices.yaml)
+give savings of **$7.48–8.21**. At the wafer midpoint, charging our
+stack $11.34 for testing while holding #455 at $10 erases the saving.
+Scaling idle power to the larger die raises our fixed load to 14.17 W.
+At 0.88 pJ/bit, sustained and burst loads reach 107.86 and 109.21 W.
+These are sensitivity checks only. Routing, cooling and timing on the
+larger die remain unverified. The scored grid uses the original geometry.
+
 ## Where the pages go
 
 The 5% reserve leaves 1,216 rows per bank. The common region has
@@ -313,10 +345,44 @@ The replay allows
 peak bursts, pays for actual wave and pipeline gaps and can be
 faster or slower. Both must fit in this study. Lowering the three
 engine rates together by 1% gives 9.97557 ms, by 2% gives 10.06450.
-If all 4,096 positions are history, also attend to the fresh K/V.
-Give the four groups four extra masked cohorts from the local 16 KiB
-current-token buffer. Add a second 164 ns for read-modify-write.
-Charging both extensions in full gives 9.98677 ms as a timing budget.
+
+### Does the same FIFO map work with one more position?
+
+If all 4,096 positions are history, the four groups also attend to
+the fresh K/V from the local 16 KiB buffer. Process four masked
+cohorts. K128 and K129 run alongside V126 and V127, and the last
+merge moves from tick 130 to 134. No extra pages enter the FIFO.
+Charge another 164 ns per layer for read-modify-write.
+
+The limiting case is tick 130 or 131, when both products take
+local inputs. Giving all 16 request/head pairs the same valid
+column would require 16 × 128 B of V in one ns, before K.
+Instead give pair `j` column `8j` in this one-position window.
+Use that column for both products. Mask every other score before
+normalization, so padded columns contribute neither mass nor value.
+The four request groups keep their original rotation.
+
+Split the reserved buffer into 8 KiB each for K and V. Each group
+stores K by dimension, one 16 B word per dimension. V stores
+one 128 B word per pair. Over 128 issue cycles, K needs 16 B/ns
+and V reads one row every eight ns. The combined peak is **144 B/ns**
+within the 256 B/ns local margin. This needs independent K and V
+banks, masked injection on the existing paths and the indicated
+layout from QKV. The test checks the per-cycle operand demand.
+It cannot certify the routing, conversion logic or clock.
+
+Delaying the output projection changes which pages are still live.
+Reusing the map built for 4,096 alone gives **133 premature slot
+reuses and 54 overlapping bank-group accesses** across 80 layers.
+The [joint test](../../../tests/python/test_silicon_stripe_quartet.py)
+forbids every pair of stripes that needs simultaneous access in
+either trace from sharing a group. A slot is reusable only after its
+prior owner releases it in both traces, including the two ns crossing.
+Replaying both timelines against this single table gives zero faults.
+Its 12 phase maps and the head use one byte per stripe, or
+`12 × 1,430 + 1,336 = 18,496` bytes in the five pages already reserved.
+The two schedules take 9.91733 and **9.98677 ms** respectively.
+The extra-position case has just 13.23 µs to spare.
 
 ## What would erase the saving?
 
@@ -377,11 +443,12 @@ at its midpoint. No test fee outside the midpoint enters the score.
 
 ### How much cooling?
 
-Peak power is **104.56 W per stack**, including 13.40 W fixed and
+The scorer budgets **104.56 W per stack**, including 13.40 W fixed and
 all SRAM paths. The [DeepStack fit, pp. 5–6 and 9](https://arxiv.org/pdf/2604.04750v4#page=5)
 gives `0.56 + 4 × 0.01 = 0.60 K/W`. For 20 °C ambient and an
-85 °C junction target the corresponding conditional cap is 108.33 W.
-The predicted peak is 82.73 °C. At 25 °C it is **87.73 °C**.
+85 °C junction target this gives a steady-state limit of 108.33 W.
+At the scored sustained rate the model gives 82.73 °C at 20 °C
+ambient and **87.73 °C** at 25 °C.
 The reference geometry is 100 mm². Scaling resistance inversely
 with area would give **98.07 °C even at 20 °C**. Maintaining the
 reference resistance on 80.35 mm² is a cooling requirement.
@@ -398,8 +465,23 @@ would take 4.8. This extrapolates from 0.78 to 1.30 W/mm² and
 excludes any extra spreading, silicon and BEOL losses. Do not add
 these two different cooler models together.
 
-Using 0.88 instead of 0.77 pJ/bit for DRAM gives 107.09 W. For a
-separate arithmetic stress case use the BF16 multiply and FP32 add
+The scorer charges the sustained stack rate. During a burst, 48 ports
+each move 4 KiB in 64 ns. Holding all other loads at their modeled
+peaks gives these per-stack power requirements across the
+[ATLAS §2.2](https://arxiv.org/pdf/2604.08044) access-energy range.
+
+| DRAM rate | 0.66 pJ/bit | 0.77 pJ/bit | 0.88 pJ/bit |
+|---|---:|---:|---:|
+| 2.880 TB/s sustained | 102.02 W | 104.56 W | 107.09 W |
+| 3.072 TB/s burst | 103.04 W | 105.74 W | **108.44 W** |
+
+At the high endpoint the burst needs 0.11 W more than the
+continuous thermal allowance, while the sustained draw stays
+1.24 W below it. The supply rating is unknown. Predicting a
+transient temperature would require the duty cycle and thermal
+response. Only the sustained midpoint enters the score.
+
+For a separate arithmetic stress case use the BF16 multiply and FP32 add
 from [Jouppi et al., Table 2](https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf#page=3).
 At `(0.210 + 0.380) / 2 = 0.295` pJ/FLOP instead of the ATLAS
 FP16 proxy of 0.204, peak reaches **124.69 W**. This discrete

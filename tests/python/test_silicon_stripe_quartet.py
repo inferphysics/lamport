@@ -6,12 +6,14 @@ import hashlib
 import json
 import math
 import runpy
+from bisect import bisect_left, bisect_right
 from copy import deepcopy
 from itertools import combinations_with_replacement, product
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from lamport import _core, machine, sizing
 from lamport.silicon import load_silicon
 
@@ -32,13 +34,15 @@ LOGIC = 16.56 + 7 * 2**20 * 0.274e-6 + 27 * 1.375 + 15 + 15 * 0.63
 Row = dict[str, Any]
 
 
-def _price(area: float, *, test: float = 10.0, separate: bool = False) -> float:
+def _price(
+    area: float, *, wafer: float = 9500, test: float = 10.0, separate: bool = False
+) -> float:
     radius = 145 / (math.sqrt(area) + 0.2)
     sites = math.floor(math.pi * (radius**2 - math.sqrt(2) * radius))
     logic_yield = (1 + 0.00009 * area) ** -10
     dram_yield = 0.975 * (1 + 0.00008 * area) ** -10
     good = logic_yield * dram_yield ** (4 if separate else 1) * 0.95**4 * 0.99
-    return 4 * (((9500 + 4 * (5992 + 1000)) / sites + test) / good + area * 0.025253)
+    return 4 * (((wafer + 4 * (5992 + 1000)) / sites + test) / good + area * 0.025253)
 
 
 def _state(n: int = 4096) -> str:
@@ -520,3 +524,225 @@ def test_replay_crosses_the_boundary_before_or_after_the_planner() -> None:
         card(clock=1.90, tick=179)
     with pytest.raises(ValueError):
         SIM["Stream"](card(), 0).wait(24 * 48 + 1)
+
+
+def _release_ns(s: Any, i: int) -> int:
+    end = s.released[i] if i < len(s.released) else s.reads[-1][1]
+    assert isinstance(end, int)
+    return end
+
+
+def _common_slots(base: Any, extra: Any) -> list[int]:
+    """Unite the two conflict graphs. Slot lifetimes stay on their own clocks."""
+    streams = (base, extra)
+    neighbors: list[set[int]] = [set() for _ in base.arrived]
+    for s in streams:
+        # Reads are serialized, as are writes. A write ending at t intersects
+        # [a,b) exactly when a < t < b+64. It must be for a later stripe.
+        for a, b, lo, hi in s.reads:
+            reads = range(lo // 48, (hi - 1) // 48 + 1)
+            writes = range(bisect_right(s.arrived, a), bisect_left(s.arrived, b + 64))
+            for i in reads:
+                neighbors[i].update(range(reads.start, i))
+                for j in writes:
+                    assert i < j
+                    neighbors[j].add(i)
+    owners = [-1] * 24
+    mapping: list[int] = []
+    for i, earlier in enumerate(neighbors):
+        banned = {mapping[j] // 2 for j in earlier}
+        free = [
+            slot
+            for slot, prev in enumerate(owners)
+            if prev == -1
+            or all(_release_ns(s, prev) + s.card.crossing <= s.arrived[i] - 64 for s in streams)
+        ]
+        # Prefer a fully free bank group, then its oldest sibling slot.
+        choices = [j for j in free if j // 2 not in banned]
+        slot = min(
+            choices, key=lambda j: ((j ^ 1) not in free, owners[j ^ 1], j // 2, owners[j], j)
+        )
+        owners[slot] = i
+        mapping.append(slot)
+    return mapping
+
+
+def _slot_faults(s: Any, mapping: list[int]) -> tuple[int, int]:
+    """Check each assigned page and each single-port group by event time."""
+    assert len(mapping) == len(s.arrived) and 0 <= min(mapping) <= max(mapping) < 24
+    held = [0] * 24
+    busy = [0] * 12
+    early = overlaps = 0
+    events = [(t - 64, t, i) for i, t in enumerate(s.arrived)]
+    for a, _, i in events:
+        slot = mapping[i]
+        early += held[slot] > a
+        held[slot] = _release_ns(s, i) + s.card.crossing
+    for a, b, lo, hi in s.reads:
+        for i in range(lo // 48, (hi - 1) // 48 + 1):
+            assert s.arrived[i] + s.card.crossing <= a < b <= _release_ns(s, i)
+            events.append((a, b, i))
+    for a, b, i in sorted(events):
+        group = mapping[i] // 2
+        overlaps += busy[group] > a
+        busy[group] = max(busy[group], b)
+    return early, overlaps
+
+
+def test_one_fifo_table_for_both_context_conventions() -> None:
+    c = SIM["Card"]()
+    project = SIM["project"]
+    offsets = [i * 1430 % 24 for i in range(80)]
+    table = bytearray()
+    early = overlaps = elapsed = 0
+    collective = c.collective(32, 6) + 64
+    for phase in sorted(set(offsets)):
+        duration, base = SIM["layer"](c, phase)
+        extra = SIM["Stream"](c, phase)
+        now = project(extra, 0, 8192, 2560)
+        # Local K128 and K129 overlap V126 and V127. Extend the pipeline by
+        # four ticks with no new FIFO reads, then charge one extra cold burst.
+        now = SIM["attention"](extra, now) + 4 * c.tick
+        now = project(extra, now, 2048, 8192) + collective
+        now = project(extra, now, 8192, 14336)
+        now = project(extra, now, 7168, 8192) + collective
+        layer_ns = now + 5000 + 3 * 164
+        assert layer_ns - duration == 4 * 176 + 164
+        copies = offsets.count(phase)
+        elapsed += copies * layer_ns
+        old, _ = SIM["assign"](base)
+        reuse, conflict = _slot_faults(extra, old)
+        early += copies * reuse
+        overlaps += copies * conflict
+        slots = _common_slots(base, extra)
+        assert _slot_faults(base, slots) == _slot_faults(extra, slots) == (0, 0)
+        table.extend(slots)
+    assert (early, overlaps) == (133, 54)
+    head = SIM["Stream"](c, 16)
+    elapsed += project(head, 0, 8192, 32064)
+    slots, _ = SIM["assign"](head)
+    assert _slot_faults(head, slots) == (0, 0)
+    table.extend(slots)
+    assert len(table) == 18496 <= 5 * PAGE
+    elapsed += 660000 + 32 * 164 + c.collective(32, 6) + 128 + 100 + 3 * 64
+    assert elapsed == 9_986_770
+    assert 10_000_000 - elapsed == 13_230
+
+
+def test_current_kv_per_cycle_with_one_unmasked_position_per_pair() -> None:
+    # Four groups, eight requests per group, two local KV heads, 128 FP8 bytes per vector.
+    spare = 3072 - 4 * 512 - 3 * 256
+    assert spare == 256
+    keys: set[int] = set()
+    values: set[int] = set()
+    issued: dict[tuple[int, int], tuple[int, int]] = {}
+    merged = []
+    peak = aligned = 0
+    for tick in range(128, 135):
+        group = tick - 128
+        if group >= 3:
+            merged.append(group - 3)
+        for cycle in range(128):
+            # K[g, d, j] feeds one scalar for each pair, routed to column 8j.
+            k = 16 if group < 4 else 0
+            if k:
+                offset = (group * 128 + cycle) * 16
+                keys.update(range(offset, offset + 16))
+                if cycle == 0:
+                    for j in range(16):
+                        issued[group, j] = tick, 8 * j
+            # V[g, j, d] supplies a vector only at the matching column two ticks later.
+            v = 0
+            if 2 <= group < 6:
+                aligned = max(aligned, k + 16 * 128)
+                if cycle % 8 == 0:
+                    j = cycle // 8
+                    assert issued.pop((group - 2, j)) == (tick - 2, cycle)
+                    offset = ((group - 2) * 16 + j) * 128
+                    v = 128
+                    values.update(range(offset, offset + v))
+            peak = max(peak, k + v)
+    assert not issued and merged == [0, 1, 2, 3]
+    assert keys == values == set(range(2 * PAGE))
+    assert peak == 144 <= spare < aligned == 2064
+
+
+def test_burst_power_at_both_ends_of_the_access_energy_range() -> None:
+    m = machine.load(CASE / "machine.yaml").data
+    p = load_silicon(CASE / "prices.yaml")
+    prices = yaml.safe_load((CASE / "prices.yaml").read_bytes())
+    dram = prices["power"]["pj_per_bit"]["stacked_dram"]
+    assert dram["range"] == [0.66, 0.88] and dram["value"] == sum(dram["range"]) / 2
+    rate = m["device"]["paths"][1]["read_bytes_per_s"] / 1e12
+    burst = 48 * PAGE / 64 / 1000  # one 4 KiB page per port every 64 ns
+    rest = p.power_w(m) - 8 * rate * dram["value"]
+    low, high = dram["range"]
+    energies = low, dram["value"], high
+    assert rate == 2.88 and burst == 3.072
+    steady = [rest + 8 * rate * e for e in energies]
+    peak = [rest + 8 * burst * e for e in energies]
+    assert steady == pytest.approx([102.02288, 104.55728, 107.09168])
+    assert peak == pytest.approx([103.03664, 105.74, 108.44336])
+    assert p.power_cap_w is not None
+    assert max(steady[-1], peak[1]) < p.power_cap_w < peak[-1]
+    # Cooling constraint only. No board supply rating or transient response in the model.
+    assert p.power_cap_w == pytest.approx((85 - 20) / 0.60, abs=0.005)
+    assert round(p.power_cap_w - steady[-1], 2) == 1.24
+    assert round(peak[-1] - p.power_cap_w, 2) == 0.11
+
+
+def test_lower_density_with_two_guarded_copies_per_port() -> None:
+    side = 9270
+    rows = [(50, 185, 192)] + [(48, 193, 184)] * 7
+    floor = 36e6 * 1280 / (2**20 * (0.55 / (16 / 36)))
+    assert all(n * w <= side and w * h >= floor for n, w, h in rows)
+    assert min(w * h for _, w, h in rows) - floor == pytest.approx(0.64, abs=0.005)
+    assert 3 * (2 * sum(h for _, _, h in rows) + 126 + 4) == side
+    assert side >= 3 + 15 * 579 + 576
+    assert (576 // 3 - 12) * ((126 // 3 - 2) // 2) >= 3 * (1024 + 128)
+    longest = 0.0
+    for plane in range(4):
+        owned = [0] * 16
+        y = 126 / 2
+        for n, w, h in rows:
+            x = (side - n * w) / 2
+            for port in range(16):
+                center = 3 + port * 579 + 576 / 2
+                count = 3 + int(n == 50 and port % 8 == plane)
+                owned[port] += count
+                for _ in range(count):
+                    longest = max(longest, abs(x + w / 2 - center) + y + h / 2)
+                    x += w
+            assert x == (side + n * w) / 2
+            y += h
+        assert owned == [24 + int(p % 8 == plane) for p in range(16)]
+        assert sum(owned) * 2 * 3 == 2316
+    assert longest == 1645.5
+
+
+def test_matched_density_and_common_price_corners() -> None:
+    # #455 at 4b95cb1, 3 by 20 groups. Height alone exceeds 9360 µm above 78 sites.
+    bank = 36e6 * 1232 / (2**20 * (0.55 / (16 / 36)))
+    sides = []
+    for h in range(2, 79):
+        w = math.ceil(bank / (9 * h))
+        corridor = 12 + math.ceil(6400 / (2 * h - 2))
+        sides.append(3 * max(3 * (20 * w + corridor), 20 * 2 * h))
+    assert min(sides) == 9360
+    ours, peer = 9.270**2, (min(sides) / 1000) ** 2
+    p = load_silicon(CASE / "prices.yaml")
+    assert (p.bonded_sites(ours), p.bonded_sites(peer)) == (668, 655)
+    assert (_price(ours), _price(peer)) == pytest.approx((397.61, 405.45), abs=0.005)
+    assert _price(9.135**2) < _price(ours)  # asymmetric density reverses the comparison
+    gaps = [
+        _price(peer, wafer=w, test=t) - _price(ours, wafer=w, test=t)
+        for w, t in product((8100, 10900), (5, 15))
+    ]
+    assert (min(gaps), max(gaps)) == pytest.approx((7.48, 8.21), abs=0.005)
+    assert _price(ours, test=11.33) < _price(peer) < _price(ours, test=11.34)
+    # Change the area-dependent idle load as well, keeping the remaining terms fixed.
+    fixed = math.ceil(ours * 55 / 400 * 100) / 100 + 2.35
+    m = machine.load(CASE / "machine.yaml").data
+    rest = p.power_w(m) - p.static_w - 8 * 2.88 * 0.77 + fixed
+    assert fixed == pytest.approx(14.17)
+    assert [rest + 8 * b * 0.88 for b in (2.88, 3.072)] == pytest.approx([107.86168, 109.21336])

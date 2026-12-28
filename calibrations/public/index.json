@@ -1,4 +1,19 @@
 {
+  "a100x8-nvlink.vllm": {
+    "external": [
+      {
+        "median_abs": 0.07355634997931276,
+        "points": 32,
+        "source": "NVIDIA NIM"
+      }
+    ],
+    "held_out_model": 0.11506163374348849,
+    "held_out_run": 0.1303459447214796,
+    "points": 40,
+    "sources": 1,
+    "ttft": null,
+    "uncalibrated": 0.44209172237423344
+  },
   "b200x8-nvlink.sglang": {
     "external": [],
     "held_out_model": 0.21450599534695491,

@@ -7,6 +7,7 @@ Each engine is planned with its own file; a missing file is reported and exclude
 
 | File | Machine | Engine |
 |---|---|---|
+| `a100x8-nvlink.vllm.calib.yaml` | 8× A100 SXM4 80GB, NVLink | vLLM |
 | `h100x8-nvlink.vllm.calib.yaml` | 8× H100 SXM, NVLink | vLLM |
 | `h200x8-nvlink.vllm.calib.yaml` | 8× H200, NVLink | vLLM |
 | `h200x8-nvlink.sglang.calib.yaml` | 8× H200, NVLink | SGLang |

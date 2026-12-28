@@ -38,3 +38,14 @@ def test_a100_vllm_corpus_integrity() -> None:
         assert p.source.evidence == "raw-file"
         assert REV in p.source.url
         assert "runs/train.parquet" in p.source.url
+
+
+def test_a100_vllm_shipped_calibration() -> None:
+    resolved = public.resolve("public:vllm", "a100x8-nvlink")
+    assert resolved.path.name == "a100x8-nvlink.vllm.calib.yaml"
+    assert resolved.path.is_file()
+    assert resolved.accuracy is not None
+    assert resolved.accuracy["points"] == 40
+    assert resolved.accuracy["held_out_model"] < 0.12
+    assert resolved.accuracy["external"][0]["points"] == 32
+    assert resolved.accuracy["external"][0]["median_abs"] < 0.08

@@ -325,7 +325,7 @@ def test_describe_reports_ttft() -> None:
             assert "TTFT (prefill calibrated)" in text and "serving overhead" in text
             doc = json.loads(_core.load_calibration(str(r.path))[0])
             assert "prefill" in doc["efficiency"]
-        else:
+        elif entry["ttft"]:
             assert "TTFT: prefill left at the model's default" in text
 
 
@@ -675,8 +675,10 @@ def test_cli_calibrate_public_list(
             assert ext["source"] in row
         if entry["ttft"] and entry["ttft"]["prefill_shipped"]:
             assert f"{100 * entry['ttft']['held_out_run']:.0f}% run" in row
-        else:
+        elif entry["ttft"]:
             assert "default" in row
+        else:
+            assert "  -  " in row
 
 
 def test_cli_calibrate_public_list_edge_cases(

@@ -2,7 +2,8 @@
 
 Usage: ``python experiments/public_calibration/evaluate.py``
 
-For each machine with vLLM points in the InferenceMAX corpus (and each machine with multi-model
+For each machine with vLLM points across InferenceMAX and ``serveroofline-a100-train.yaml``
+(and each machine with multi-model
 SGLang points across InferenceMAX, ``sglang.yaml``, ``maxq.yaml`` and ``sglang_maxq_tp2.yaml``,
 and each machine with TensorRT-LLM points in the InferenceMAX corpus):
 1. fit PARAMS on every usable point and write ``calibrations/public/<machine>.<engine>.calib.yaml``
@@ -38,6 +39,7 @@ CORPUS = ROOT / "calibrations" / "public" / "corpus"
 RESULTS = ROOT / "results" / "public_calibration"
 PARAMS = ("bw", "hop", "c0")
 MACHINES = (
+    "a100x8-nvlink",
     "h100x8-nvlink", "h200x8-nvlink", "b200x8-nvlink",
     "mi300x8-xgmi", "mi325x8-xgmi", "mi355x8-xgmi",
 )  # fmt: skip
@@ -136,6 +138,14 @@ def _decode(p: public.Point) -> bool:
     """The decode fit's points: TPOT (the external sources' ITL and end-to-end latency are
     scored with it; throughput points are left to ``serving.py``)."""
     return p.metric in ("tpot", "itl", "e2e")
+
+
+def _run_key(p: public.Point) -> str:
+    """Leave-one-run-out key: ``source.url``, or server ID for ServeRoofline-Bench A100 vLLM
+    (40 rows from 7 servers stored in one pinned parquet file)."""
+    if p.machine == "a100x8-nvlink" and p.engine == ENGINE and p.id.startswith("srb-a100-"):
+        return f"{p.source.url}#server={p.id.split('-')[2]}"
+    return p.source.url
 
 
 def _prefill(p: public.Point) -> bool:
@@ -390,6 +400,8 @@ def evaluate(
     mine = [p for p in fit_pts if p.machine == name and p.engine == engine]
     pts, dropped = _usable([p for p in mine if _decode(p)], pr, sp)
     cal_pts = [p for p in pts if p.engine_version not in exclude]
+    if ship and engine == ENGINE:
+        _require_models(name, cal_pts, ENGINE, "vLLM")
     if ship and engine == "sglang":
         _require_models(name, cal_pts, "sglang", "SGLang")
     if ship and engine == "trtllm":
@@ -400,9 +412,9 @@ def evaluate(
     cal_models = {p.model for p in cal_pts}
     loso: list[float] = []
     loso_fit: list[float] = []
-    for url in sorted({p.source.url for p in pts}):
-        held = [p for p in pts if p.source.url == url]
-        rest = [p for p in cal_pts if p.source.url != url]
+    for run in sorted({_run_key(p) for p in pts}):
+        held = [p for p in pts if _run_key(p) == run]
+        rest = [p for p in cal_pts if _run_key(p) != run]
         if not any(id(p) in cal_ids for p in held):
             x = fx
         else:
@@ -602,16 +614,19 @@ def _print_tables(rows: Sequence[dict[str, Any]], label: str | None = None) -> N
 
 def main() -> int:
     fit_pts = public.load_corpus(CORPUS / "inferencemax.yaml")
+    vllm_pts = fit_pts + public.load_corpus(CORPUS / "serveroofline-a100-train.yaml")
     sglang_pts = fit_pts + public.load_corpus(CORPUS / "sglang.yaml")
     sglang_pts += public.load_corpus(CORPUS / "maxq.yaml")
     sglang_pts += public.load_corpus(CORPUS / "sglang_maxq_tp2.yaml")
     # Catch stale downloads before overwriting any vLLM files. Recheck after feasibility filtering.
+    for name in sorted(MACHINES):
+        _require_models(name, vllm_pts, ENGINE, "vLLM")
     for name in sorted(SGLANG_SHIPPED):
         _require_models(name, sglang_pts, "sglang", "SGLang")
     for name in sorted(TRTLLM_SHIPPED):
         _require_models(name, fit_pts, "trtllm", "TensorRT-LLM")
     ext = public.load_corpus(CORPUS / "nim.yaml") + public.load_corpus(CORPUS / "amd.yaml")
-    rows = [evaluate(m, fit_pts, ext, ENGINE) for m in MACHINES]
+    rows = [evaluate(m, vllm_pts, ext, ENGINE) for m in MACHINES]
     sglang_rows = [
         evaluate(
             m,

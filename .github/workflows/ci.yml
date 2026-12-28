@@ -43,7 +43,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     # pytest runs in parallel (pytest-xdist, one worker per core, #379); serially it took 33-60 min
     # on Linux by 2026-12-26, against this timeout.
-    timeout-minutes: ${{ matrix.os == 'windows-2022' && 75 || 60 }}
+    timeout-minutes: ${{ matrix.os == 'windows-2022' && 120 || 60 }}
     strategy:
       fail-fast: false
       matrix:

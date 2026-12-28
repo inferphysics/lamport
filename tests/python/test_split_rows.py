@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 EXP = ROOT / "experiments/split_rows"
 PRICES = ROOT / "silicon/n7-split-rows.yaml"
 R = runpy.run_path(str(EXP / "replay.py"))
-PEAK = 8 * 128 * 112 * 2 * 1.05e9
+PEAK = 8 * 128 * 100 * 2 * 1.05e9
 CAPACITY = 110 * 28 * 3 * 1280 * 2048
 
 
@@ -35,7 +35,7 @@ def test_rebuild_from_stock() -> None:
         "tier.stacked_dram.capacity_bytes": CAPACITY,
         "tier.stacked_dram.read_bytes_per_s": 110 * 512 * 0.5e9 / 8 * 0.9,
         "tier.host.read_bytes_per_s": 12e9,
-        "level.card.bytes_per_s": 13 * 14e9 * 0.9,
+        "level.card.bytes_per_s": 18 * 14e9 * 0.9,
         "level.node.bytes_per_s": 12e9,
         "peak.bf16": PEAK,
     }.items():
@@ -52,31 +52,36 @@ def test_rebuild_from_stock() -> None:
 def test_tiles_and_cost() -> None:
     m = _machine()
     book = load_silicon(PRICES)
-    assert math.ceil(36e6 * 2.5 / 2048 / 1.3 / (23 * 36)) == 41
-    assert (14 * 23 + 41) * 5 == 1815 >= 11 * 4 * 41 == 1804
-    assert (41 - 1) * (164 - 1) - 2 * (3 * 1024 + 128) == 120
-    assert R["side_mm"](1.3) == pytest.approx(10.89)
+    assert math.ceil(36e6 * 2.5 / 2048 / 1.3 / (48 * 9)) == 79
+    assert (14 * 48 + 36) * 5 == 3540 >= 11 * 4 * 79 == 3476
+    # Leave 6 pitches at either side, one at each end, then pair the sites.
+    assert (36 - 12) * (316 - 2) - 2 * (3 * 1024 + 128) == 1136
+    assert R["side_mm"](1.3) == pytest.approx(10.62)
     assert book.stacked_layers(m) == pytest.approx((3, CAPACITY / 3))
     assert book.area_mm2(m) == pytest.approx(
         {
             "compute": PEAK * 318.84e-15,
             "fixed": 2 * (800 / 16 - 45.43),
             "sram": 8 * 2**20 * 0.274e-6,
-            "links": 14 * 0.63,
+            "links": 19 * 0.63,
             "memory_interface": 2 * 10.04,
         }
     )
     paths = {p["id"]: p["read_bytes_per_s"] for p in m["device"]["paths"]}
     assert paths["stack"] == 3168e9 < 55 * 1024 * 0.5e9 / 8
-    assert paths["sram"] >= 8 * (128 + 112) * 2 * 1.05e9
+    assert paths["sram"] >= 8 * (128 + 100) * 2 * 1.05e9
     assert paths["host_link"] == 12e9
-    area = 10.89**2
+    assert R["TILE"] == 32 * 100 == 50 * 64
+    assert R["PEAK"] == PEAK
+    assert R["LINK"] == pytest.approx(18 * 12.6)
+    assert R["RATE"] * R["PORTS"] * 1e9 == pytest.approx(paths["stack"])
+    area = 10.62**2
     assert sum(book.area_mm2(m).values()) < area
     assert book.breakdown(m)["area_mm2"] == pytest.approx(area)
-    assert book.bonded_sites(area) == 478
+    assert book.bonded_sites(area) == 504
     assert book.static_w == math.ceil(area * 55 / 4) / 100
     assert book.cost(m) == pytest.approx(R["card"](area))
-    assert R["card"](R["side_mm"](1.2375) ** 2) < 498.35 < R["card"](R["side_mm"](1.225) ** 2)
+    assert R["card"](R["side_mm"](1.275) ** 2) < 438.13 < R["card"](R["side_mm"](1.25) ** 2)
 
 
 def test_page_pairs_and_boundaries() -> None:
@@ -112,15 +117,15 @@ def test_finite_queue() -> None:
     with pytest.raises(ValueError):
         matrix(0, 64, 63, 1, 0, 32)
     # Check a single group and one straddling two stripes.
-    expect = (math.ceil((100 + 4096 / 32) * 1.05) + 64 + 7 + 31 + 111) / 1.05
+    expect = (math.ceil((100 + 4096 / 32) * 1.05) + 64 + 7 + 31 + 99) / 1.05
     for base in (0, 1530):
-        assert matrix(base, 64, 3584, 1, 100, 32) == pytest.approx(expect)
+        assert matrix(base, 64, 3200, 1, 100, 32) == pytest.approx(expect)
     for depth in (1, 2, 3):
-        t = matrix(0, 2048, 3584, depth, 100, 32)
-        assert t >= (2048 * 3584 / 110) / 32
-        assert t >= (2048 + 149) / 1.05
+        t = matrix(0, 2048, 3200, depth, 100, 32)
+        assert t >= (2048 * 3200 / 110) / 32
+        assert t >= (2048 + 137) / 1.05
         if depth > 1:
-            assert t <= matrix(0, 2048, 3584, depth - 1, 100, 32)
+            assert t <= matrix(0, 2048, 3200, depth - 1, 100, 32)
 
 
 def test_whole_page_plan() -> None:
@@ -140,8 +145,16 @@ def test_whole_page_plan() -> None:
     assert R["scale_count"]() == 80 * (1280 + 1024 + 7168 + 3584 + 2 + 4096) + 2 * 64 * 251
     assert available - R["PAYLOAD"] - math.ceil(2 * R["scale_count"]() / 4096) == 18
     assert R["locate"](int(available))[-1] == 1216
-    assert R["scratch"](3) == 7512192 < packed["capacity_limit"]["sram"] < R["scratch"](5)
+    assert R["scratch"](3) == 7413888 < R["scratch"](4)
+    assert R["scratch"](4) < packed["capacity_limit"]["sram"] < R["scratch"](5)
     assert R["step"](m)["tpot"] <= packed["tpot"] < 0.010
+
+
+def test_queue_path_matters() -> None:
+    packed = R["step"](_machine(), packed=True)
+    private = R["trial"](packed, 3, 100, 32)
+    shared = R["trial"](packed, 3, 100, 32, True)
+    assert packed["tpot"] * 1000 <= private < 10 < shared
 
 
 def test_full_grid() -> None:
@@ -150,7 +163,7 @@ def test_full_grid() -> None:
     report = json.loads((EXP / "sizing.json").read_text(encoding="utf-8"))
     assert book.sha256 == report["prices_sha256"]
     assert report["params"] == ["level.card.devices", "peak.bf16"]
-    peaks = [8 * 128 * cols * 2 * 1.05e9 for cols in range(80, 145, 16)]
+    peaks = [8 * 128 * cols * 2 * 1.05e9 for cols in (96, 98, 100, 102, 104, 108, 112, 120, 128)]
     assert report["grids"] == [[2, 4], peaks]
     (result,) = report["results"]
     best = result["best"]

@@ -22,13 +22,14 @@ TABLE = 128256 * 8192 // 4 // PAGE
 KV = 32 * 512
 SHAPES = ((8192, 2560), (2048, 8192), (8192, 14336), (7168, 8192))
 HEAD = (8192, 32064)
-TILE = 32 * 112
+WIDTH = 100
+TILE = 32 * WIDTH
 CLK = 1.05  # cycles/ns
-LINK = 13 * 12.6  # bytes/ns
+LINK = 18 * 12.6  # bytes/ns
 RATE = 28.8  # bytes/ns per half
 PAYLOAD = LAYERS * (KV + sum(WEIGHTS)) + 2 * TABLE
 MACHINE = HERE / "machine.yaml"
-PEAK = 8 * 128 * 112 * 2 * 1.05e9
+PEAK = 8 * 128 * WIDTH * 2 * 1.05e9
 
 
 def locate(page: int) -> tuple[int, int, int, int, int]:
@@ -69,10 +70,10 @@ def card(area: float, wafer: float = 5992, bond: float = 0.95, wafer_yield: floa
 
 
 def side_mm(gain: float) -> float:
-    """Keep 23 columns per bank. A weaker transfer needs more 6 um rows."""
+    """Hold bank width and routing corridor fixed. Lengthen banks as needed."""
     area = 36e6 * 2.5 / (2048 * gain)
-    height = math.ceil(area / (23 * 36))
-    return max(1815, 11 * 4 * height) * 0.006
+    height = math.ceil(area / (48 * 9))
+    return max(3540, 11 * 4 * height) * 0.003
 
 
 def scale_count() -> int:
@@ -174,7 +175,7 @@ def matrix(
             p += pages
         # Pipeline and fill/drain per tile. SRAM charge counts each activation read once.
         traffic = 64 * (k + width) + (2 * k * width if shared else 0)
-        clock = max(clock + (7 + 31 + 111) / CLK, before + traffic / 6000)
+        clock = max(clock + (7 + 31 + WIDTH - 1) / CLK, before + traffic / 6000)
     assert p == start + k * n // PAGE
     return clock
 
@@ -236,9 +237,10 @@ def main() -> None:
         (0.90, 1, 1),
         (1, 0.90, 1),
         (1, 1, 0.90),
+        (0.99, 0.99, 0.99),
+        (0.985, 0.985, 0.985),
+        (0.98, 0.98, 0.98),
         (0.95, 0.95, 0.95),
-        (0.92, 0.92, 0.92),
-        (0.91, 0.91, 0.91),
         (1, 1, 1),
     ):
         print(factors, round(scale(m, *factors), 6))
@@ -248,7 +250,8 @@ def main() -> None:
         (2, 100, 32, False),
         (3, 100, 32, False),
         (3, 150, 32, False),
-        (3, 175, 32, False),
+        (3, 200, 32, False),
+        (3, 250, 32, False),
         (3, 100, 32, True),
         (3, 0, RATE, False),
         (3, 100, RATE, False),

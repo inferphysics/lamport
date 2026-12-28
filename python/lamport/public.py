@@ -40,14 +40,14 @@ import hashlib
 import json
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
 import yaml
 
-from lamport import _core, machine, tdist
+from lamport import _core, detect, machine, tdist
 
 Metric = Literal["itl", "tpot", "throughput", "e2e", "ttft"]
 METRICS: tuple[str, ...] = ("itl", "tpot", "throughput", "e2e", "ttft")
@@ -424,8 +424,28 @@ class Predictor:
             self._cache[key] = cm
         return cm
 
+    @functools.cached_property
+    def _gfx942_reference(self) -> Predictor:
+        """Keep the BF16 reference separate from other versions of the same model."""
+        # Preserve the cost-model loader (including file-backed calibrations). Its cache
+        # key doesn't contain an engine version, so the two spaces mustn't share it.
+        other = copy.copy(self)
+        other.sp = replace(self.sp, fixed=(*self.sp.fixed, ("prefill", _GFX942_BF16_PREFILL)))
+        other._cache = {}
+        return other
+
     def predict(self, p: Point, x: np.ndarray) -> float:
-        cm = self._cm(p.model, x)
+        use_reference = (
+            _gfx942_triton(p)
+            and p.weight_format == "bf16"
+            and p.expert_format == "mxfp4"
+            and not p.expert_parallel
+            and "prefill" not in self.sp.names
+            and "prefill" not in dict(self.sp.fixed)
+            and self.base["device"]["compute"]["efficiency"]["prefill"]
+            == detect.DEFAULT_PREFILL_EFFICIENCY
+        )
+        cm = (self._gfx942_reference if use_reference else self)._cm(p.model, x)
         plan = _plan(p, self.sp.tier)
         pop = expert_popularity(self.root, self.base, p)
 
@@ -549,6 +569,22 @@ _VLLM_GFX942_TRITON_TAGS = frozenset(
 )
 
 
+# The existing 0.38 W4A16 factor is relative to achieved hipBLASLt BF16.
+# ROCm/aiter#6778, MI300X, M=4096, all eight shapes: 575.9 TFLOP/s geometric
+# mean / 1307.4 dense BF16 peak. Assumed for prefill until an efficiency is supplied.
+_GFX942_BF16_PREFILL = 0.44
+
+
+def _gfx942_triton(p: Point) -> bool:
+    image, _, tag = p.engine_version.rpartition(":")
+    return (
+        p.engine == "vllm"
+        and p.machine in ("mi300x8-xgmi", "mi325x8-xgmi")
+        and image == "vllm/vllm-openai-rocm"
+        and tag in _VLLM_GFX942_TRITON_TAGS
+    )
+
+
 def _software_dequant(p: Point) -> float | None:
     """Known software-dequantised MXFP4 MoE compute rate (fraction of BF16 peak) for the kernel
     dispatched by the published upstream vLLM image on GPUs without native FP4 matrix units.
@@ -570,11 +606,7 @@ def _software_dequant(p: Point) -> float | None:
         # MoE, M=2048-8192): Humming Grouped is 1.900-2.212x (mean 2.091x) over vLLM Marlin ->
         # Marlin / Humming = 1/2.091 = 0.478x (rounded 0.48); Humming W4A16 is 0.995x cuBLAS BF16.
         return 0.48
-    if (
-        p.machine in ("mi300x8-xgmi", "mi325x8-xgmi")
-        and image == "vllm/vllm-openai-rocm"
-        and tag in _VLLM_GFX942_TRITON_TAGS
-    ):
+    if _gfx942_triton(p):
         # ROCm/aiter#8454 (MI300X gfx942 Triton moe_gemm_a16w4, M=8192 TP4/TP8 physical 256-padded
         # w13/w2 geomean 221.2 TFLOPS) / ROCm/aiter#6778 (MI300X hipBLASLt BF16 M=4096 geomean
         # 575.9 TFLOPS across 8 shapes) = 0.384x (rounded 0.38).

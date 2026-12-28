@@ -11,10 +11,16 @@ without network access. Each directory name is the model name used by Lamport.
 | `llama-3.1-70b` | `unsloth/Meta-Llama-3.1-70B-Instruct` (mirror of `meta-llama/Llama-3.1-70B-Instruct`) | `1fdd0a465a29664d155aee8a9f77c55a65cc8d5f` | 141,107,412,992 |
 | `granite-3.1-8b-instruct` | `ibm-granite/granite-3.1-8b-instruct` | `4009206d5fc95d2e65a7b7633e159d6e97e25d35` | 16,341,696,512 |
 | `smollm3-3b` | `HuggingFaceTB/SmolLM3-3B` (tied embeddings, 36 full-attention layers including nine NoPE layers) | `fcdab600285a1a9288ed2b08a38e2499bb9cca79` | 6,150,197,248 |
+| `bloom-560m` | [`bigscience/bloom-560m`](https://huggingface.co/bigscience/bloom-560m/blob/ac2ae5fab2ce3f9f40dc79b5ca9f637430d24971/config.json) | `ac2ae5fab2ce3f9f40dc79b5ca9f637430d24971` | single FP16 file, 559,214,592 elements |
+| `bloom-7b1` | [`bigscience/bloom-7b1`](https://huggingface.co/bigscience/bloom-7b1/blob/6232703e399354503377bf59dfbb8397fd569e4a/config.json) | `6232703e399354503377bf59dfbb8397fd569e4a` | 14,138,032,128 |
+| `bloom-176b` | [`bigscience/bloom`](https://huggingface.co/bigscience/bloom/blob/7f10a99ce7c08f03c7719a586cb2cbda1433ac05/config.json) | `7f10a99ce7c08f03c7719a586cb2cbda1433ac05` | 352,494,542,848 |
 | `qwen-7b-chat` | `Qwen/Qwen-7B-Chat` (first-generation Qwen, text-only metadata) | `93a65d34827a3cc269b727e67004743b723e2f83` | 15,442,649,088 |
 | `qwen2-57b-a14b-instruct` | `Qwen/Qwen2-57B-A14B-Instruct` (`qwen2_moe`; 64 routed experts, top 8, one separately gated shared expert, QKV biases) | `50896d66b39f1425d63720541a66c7df13e053c0` | 114,817,317,888 |
 | `qwen3-0.6b-base` | `Qwen/Qwen3-0.6B-Base` (tied embeddings) | `da87bfb608c14b7cf20ba1ce41287e8de496c0cd` | 1,192,099,840 |
 | `qwen3-30b-a3b` | `Qwen/Qwen3-30B-A3B` | `ad44e777bcd18fa416d9da3bd8f70d33ebb85d39` | 61,064,245,248 |
+| `qwen3-4b` | `Qwen/Qwen3-4B` | `1cfa9a7208912126459214e8b04321603b3df60c` | 8,044,936,192 |
+| `qwen3-8b` | `Qwen/Qwen3-8B` | `b968826d9c46dd6066d109eabc6255188de91218` | 16,381,470,720 |
+| `qwen3-14b` | `Qwen/Qwen3-14B` | `40c069824f4251a91eefaf281ebe4c544efd3e18` | 29,536,614,400 |
 | `qwen3-32b` | `Qwen/Qwen3-32B` | `9216db5781bf21249d130ec9da846c4624c16137` | 65,524,246,528 |
 | `qwen3-235b-a22b` | `Qwen/Qwen3-235B-A22B-Instruct-2507` (`qwen3_moe`; Qwen3-30B-A3B's architecture at 94 layers, hidden 4096, 64 query / 4 KV heads, 128 experts top 8) | `ac9c66cc9b46af7306746a9250f23d47083d689e` | 470,187,269,120 |
 | `deepseek-v3` | `deepseek-ai/DeepSeek-V3` | `e815299b0bcbac849fa540c768ef21845365c9eb` | 1,369,062,772,000 |
@@ -84,6 +90,71 @@ DeepSeek-V4 also has a published-latency check (`tests/python/test_model.py::tes
 
 The config files are model metadata only (no weights). The models themselves are under their own
 licences (Llama 3.1 and Llama 4 Community Licenses, the Gemma Terms of Use, [Qwen-7B-Chat terms](https://huggingface.co/Qwen/Qwen-7B-Chat/blob/93a65d34827a3cc269b727e67004743b723e2f83/LICENSE) for original Qwen, Apache-2.0 for Granite, Qwen2, Qwen3, Mistral and gpt-oss, the DeepSeek model licence, a modified MIT licence for Kimi-K2, the NVIDIA Open Model License for Nemotron Nano v2, MIT for GLM-4.5/4.7).
+
+## BLOOM
+
+BLOOM-176B has **176,247,271,424 parameters** and stores **2,007,040 KV elements**
+per token. The configs above retain the checkpoint's original dimension names.
+[BloomConfig](https://github.com/huggingface/transformers/blob/bbe53e34545eb896f75ba3ce3d5b8e621ca19a2b/src/transformers/models/bloom/configuration_bloom.py#L52-L77)
+maps `n_embed`, `n_layer` and `n_head` to the hidden width, layer count and head count.
+The 560M and 176B configs use `n_embed` and `num_attention_heads`. The 7B1 config
+uses `hidden_size` and `n_head`. The adapter rejects conflicting dimensions.
+
+With hidden width `h`, vocabulary `v` and `n` blocks, the count comes from three parts.
+
+- [Multi-head attention](https://github.com/huggingface/transformers/blob/bbe53e34545eb896f75ba3ce3d5b8e621ca19a2b/src/transformers/models/bloom/modeling_bloom.py#L224-L225)
+  stores `4h² + 4h` weights and biases per block. ALiBi adds no learned positions.
+- The [GELU MLP](https://github.com/huggingface/transformers/blob/bbe53e34545eb896f75ba3ce3d5b8e621ca19a2b/src/transformers/models/bloom/modeling_bloom.py#L281-L288)
+  uses two projections, up to `4h` and back down to `h`, for `8h² + 5h` parameters.
+- Two [LayerNorms](https://github.com/huggingface/transformers/blob/bbe53e34545eb896f75ba3ce3d5b8e621ca19a2b/src/transformers/models/bloom/modeling_bloom.py#L309-L317)
+  store a scale and bias each, adding `4h` per block. The
+  [embedding and final norms](https://github.com/huggingface/transformers/blob/bbe53e34545eb896f75ba3ce3d5b8e621ca19a2b/src/transformers/models/bloom/modeling_bloom.py#L385-L392)
+  add another `4h` once. The [shared head](https://github.com/huggingface/transformers/blob/bbe53e34545eb896f75ba3ce3d5b8e621ca19a2b/src/transformers/models/bloom/modeling_bloom.py#L537-L542)
+  adds no storage to the `vh` input table.
+
+Together that gives `vh + 4h + n(12h² + 13h)`. The
+[560M tensor metadata](https://huggingface.co/api/models/bigscience/bloom-560m/revision/ac2ae5fab2ce3f9f40dc79b5ca9f637430d24971),
+[7B1 index](https://huggingface.co/bigscience/bloom-7b1/blob/6232703e399354503377bf59dfbb8397fd569e4a/model.safetensors.index.json) and
+[176B index](https://huggingface.co/bigscience/bloom/blob/7f10a99ce7c08f03c7719a586cb2cbda1433ac05/model.safetensors.index.json)
+match exactly. For the two indexed models the checks count two bytes per element.
+Their indices contain 365 and 845 tensors respectively, or `12n + 5`.
+The model repositories specify the BigScience BLOOM RAIL 1.0 licence.
+These fixtures include only configuration metadata.
+
+### Generation time on eight A100s
+
+Hugging Face published [FP16 DeepSpeed-Inference timings](https://huggingface.co/blog/bloom-inference-pytorch-scripts)
+on eight 80 GB A100s. For batch 128 the table gives **0.69 ms per generated token**
+across all requests. Each request therefore averages **88.32 ms per output position**,
+including the first. The planner estimates 36.38 ms. Here are all six completed batches.
+
+| Batch | Published ms/token | Model ms/token | Published ms/position | Model ms/position | Gap |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 44.02 | 22.904 | 44.02 | 22.904 | −47.97% |
+| 8 | 5.70 | 2.967 | 45.60 | 23.736 | −47.95% |
+| 16 | 3.01 | 1.544 | 48.16 | 24.703 | −48.71% |
+| 32 | 1.68 | 0.837 | 53.76 | 26.797 | −50.15% |
+| 64 | 1.00 | 0.471 | 64.00 | 30.138 | −52.91% |
+| 128 | 0.69 | 0.284 | 88.32 | 36.379 | −58.81% |
+
+For the prompt lengths, the [script available on the publication date](https://github.com/huggingface/transformers-bloom-inference/blob/2a1d3d8a5f99f557ed28c28ef8831e1d4fd4aea6/bloom-inference-scripts/bloom-ds-inference.py#L212-L249)
+repeats eight inputs and pads the batch to its longest prompt. With the
+[September 2022 tokenizer](https://huggingface.co/bigscience/bloom/blob/0f24f9137e290a99b22e30a1af3f3b8b74f5fe66/tokenizer.json)
+those lengths before padding are 7, 4, 3, 3, 6, 8, 9 and 6. The script asks for
+100 new tokens. The comparison assumes all 100 are generated and uses one prefill
+and 99 decode steps. It uses TP 8, FP16 weights and KV, the stock
+[A100 profile](../machines/a100x8-nvlink.yaml), and no fitted correction.
+
+The [timed loop](https://github.com/huggingface/transformers-bloom-inference/blob/2a1d3d8a5f99f557ed28c28ef8831e1d4fd4aea6/bloom-inference-scripts/bloom-ds-inference.py#L276-L293)
+includes tokenization, generation and decoding to text. Lamport estimates device work.
+Both times exceed the time to stream the dense matrices once per decode step at
+peak aggregate bandwidth. The growing gap also shows that a constant delay per step
+cannot explain the whole difference. This check does not pin the cause on any one kernel.
+
+```sh
+cargo test -p lamport-core --test models
+uv run --no-sync pytest -q -s tests/python/test_bloom.py
+```
 
 ## Granite 3.1 8B Instruct
 

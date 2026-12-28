@@ -361,6 +361,9 @@ pub struct LayerGroup {
     /// mixer, Mamba-2, attention or MLP, behind one pre-norm).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub single_norm: bool,
+    /// Affine LayerNorm stores a bias beside each scale (BLOOM).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub norm_bias: bool,
     /// Compressed cache entries (DeepSeek-V4 `csa` / `hca`): `ratio` tokens pooled into one entry
     /// per layer. `None` = none (the layer's KV is the MLA latent or GQA heads, read per token).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -397,6 +400,10 @@ pub struct ModelSpec {
     /// `mtp_params`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub v4_extras: Option<V4Extras>,
+    /// Hidden-size norm vectors outside the blocks. Normally just the final scale.
+    /// BLOOM has a scale and bias after the embedding and at the output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outer_norm_vectors: Option<u32>,
     /// Provenance.
     pub source: ModelSource,
 }
@@ -950,16 +957,17 @@ impl LayerGroup {
         self.end <= self.start
     }
 
-    /// Hidden-size norms per layer: two, four with Gemma's sandwich norms, one for a
-    /// single-mixer hybrid layer (Nemotron-H).
+    /// Hidden-size norm parameter vectors per layer. The inventory and summary
+    /// both count the bias as a second replicated vector for affine LayerNorm.
     pub fn norms(&self) -> u64 {
-        if self.single_norm {
+        let scales = if self.single_norm {
             1
         } else if self.extra_norms {
             4
         } else {
             2
-        }
+        };
+        scales * (1 + u64::from(self.norm_bias))
     }
 
     /// Parameters of one layer of the group, per class (its hidden-size norms included).
@@ -1020,7 +1028,8 @@ impl ModelSpec {
         if !self.tied_embeddings {
             add(&mut c, TensorClass::LmHead, v * h);
         }
-        add(&mut c, TensorClass::Norm, h); // final norm
+        let outer = self.outer_norm_vectors.unwrap_or(1);
+        add(&mut c, TensorClass::Norm, u64::from(outer) * h);
         for g in self.decoder_groups() {
             for (class, n) in g.layer_params(h) {
                 add(&mut c, class, n * u64::from(g.len()));

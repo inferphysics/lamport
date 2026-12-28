@@ -45,6 +45,7 @@ All three are machine parameters that published results pin down.
 | `sglang.yaml` | SGLang Cookbook (`sgl-project/sglang`, Apache-2.0) & LMSYS blog, 9 pages | **fit** (SGLang) | 163 (B200, H200, MI300X, A100, H100; 10 models) |
 | `maxq.yaml` | rlaope, single-card sweeps on 2026-11-25 | **fit** (SGLang) | 192 (64 each of TPOT, TTFT and throughput) |
 | `serveroofline-test.yaml` | [ServeRoofline-Bench](https://huggingface.co/datasets/ymoslem/ServeRoofline-Bench/tree/871a1817bfd58ad8d9c1c14522ca8163c10472af), batch 5 | validation only | 12 (SGLang, one H100 SXM, 3 models) |
+| `serveroofline-vllm.yaml` | [ServeRoofline-Bench, training split](../../experiments/public_calibration/single_gpu_transfer.md) | separate single-GPU experiment | 339 (113 runs, L40S and H100 SXM) |
 | `serveroofline-h100-tp-test.yaml` | [ServeRoofline-Bench, batch 4](../../experiments/public_calibration/h100_tp.md) | validation only | 24 (vLLM, H100 SXM, 12 matched TP2/TP4 pairs on 2 models) |
 | `nim.yaml` | NVIDIA NIM benchmarking page | validation only | 438 |
 | `amd.yaml` | AMD ROCm blog, *LLM Inference* (static-batch latency) | validation only | 32 |
@@ -90,6 +91,29 @@ Hopper (SM90: H100, H200) and CDNA3 (gfx942: MI300X, MI325X) lack native 4-bit m
 - **SGLang:** InferenceMAX has no SGLang gpt-oss-120b runs (only DeepSeek-R1 FP8). SGLang `0.5.1.post3` dispatches `triton_kernels` and `1.0.0` dispatches FlashInfer CUTLASS SM90 W4A16 / Humming W4A8, not vLLM Marlin, so SGLang keeps 1.0.
 
 This rule has no fitted coefficient. Ordinary plans only apply it if the caller supplies `software_dequant`.
+
+### BF16 reference for the gfx942 W4A16 path
+
+The 0.38 above is a ratio to **achieved** BF16 GEMM throughput. Before
+fitting prefill, multiplying it by the generic 0.75 and the BF16 peak
+implies 372.6 TFLOP/s. The measurements used to derive the ratio gave
+221.2 TFLOP/s. The [same BF16 reference](../../experiments/public_calibration/README.md#gfx942-bf16-reference)
+delivers 575.9 / 1,307.4 ≈ 0.44 of peak. With both ratios rounded we get
+`1,307.4 × 0.44 × 0.38 = 218.6` TFLOP/s.
+
+During public calibration, use **0.44 as an assumption** for the prefill
+GEMMs of the verified gfx942 vLLM Triton path with BF16 main weights and
+MXFP4 routed experts, without expert parallelism. Mean TPOT includes the
+occasional replacement prompt. Pricing it too cheaply can make the fit
+attribute that time to bandwidth, collective latency or host overhead.
+Pure decode does not use the prefill rate.
+
+This reference applies only in place of the generic machine default.
+Non-default machine values, fixed and fitted prefill rates and file-backed
+calibrations take precedence. The unmodified second stage still decides
+whether to ship its fitted prefill. The reference is local to the kernel
+profile, so a dense FP8 run or another engine image in the same fit keeps
+its own assumptions.
 
 ### MoE expert skew
 
@@ -219,7 +243,7 @@ uv run lamport plan --machine machines/rtx-pro-6000-maxq-1.yaml \
 
 [ServeRoofline-Bench](https://arxiv.org/abs/2612.25078) by Yasmin Moslem and John D. Kelleher ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) reserves these runs for testing. The file above selects and aggregates their measurements. Keep it out of training. Use `h100x8-nvlink` at TP1 for the SXM device parameters. The replay checks that reducing the node to one GPU leaves every prediction unchanged.
 
-Of 28 measured cold-cache SGLang 0.5.22 runs, seven use Qwen3-8B without a matching Lamport model file. For the remaining 21, screen before comparing TPOT. Require `C × max(input + output)` to fit in the reported KV pool and all `C` client streams to overlap for more than half the time with any stream decoding. Count each stream from first token to completion. Nine runs fail both tests. For example, the Qwen3-32B 8k/1k run at client concurrency 64 peaks at three overlapping decodes.
+Of 28 measured cold-cache SGLang 0.5.22 runs, seven use Qwen3-8B. Its config was added after this holdout was defined, so the original test set stays fixed. For the remaining 21, screen before comparing TPOT. Require `C × max(input + output)` to fit in the reported KV pool and all `C` client streams to overlap for more than half the time with any stream decoding. Count each stream from first token to completion. Nine runs fail both tests. For example, the Qwen3-32B 8k/1k run at client concurrency 64 peaks at three overlapping decodes.
 
 The 12 retained runs cover 1,064 requests with no radix cache or speculative decoding. The logs give BF16 KV and automatic weight dtype. BF16 weights are inferred from the checkpoints and [SGLang's dtype selection](https://github.com/sgl-project/sglang/blob/baa9befa381511cd4d56f83980951e5a45fffc6d/python/sglang/srt/configs/model_config.py#L2172-L2213). The revisions in the notes come from benchmark metadata. The engine does not independently confirm the commits. For each run use rounded mean input and output lengths and median request TPOT, computed as `(latency − TTFT) / (output tokens − 1)`. Chunk counts would give a different denominator for 381 requests.
 

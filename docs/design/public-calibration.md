@@ -45,6 +45,7 @@ All three are machine parameters that published results pin down.
 | `sglang.yaml` | SGLang Cookbook (`sgl-project/sglang`, Apache-2.0) & LMSYS blog, 9 pages | **fit** (SGLang) | 163 (B200, H200, MI300X, A100, H100; 10 models) |
 | `maxq.yaml` | rlaope, single-card sweeps on 2026-11-25 | **fit** (SGLang) | 192 (64 each of TPOT, TTFT and throughput) |
 | `serveroofline-test.yaml` | [ServeRoofline-Bench](https://huggingface.co/datasets/ymoslem/ServeRoofline-Bench/tree/871a1817bfd58ad8d9c1c14522ca8163c10472af), batch 5 | validation only | 12 (SGLang, one H100 SXM, 3 models) |
+| `serveroofline-h100-tp-test.yaml` | [ServeRoofline-Bench, batch 4](../../experiments/public_calibration/h100_tp.md) | validation only | 24 (vLLM, H100 SXM, 12 matched TP2/TP4 pairs on 2 models) |
 | `nim.yaml` | NVIDIA NIM benchmarking page | validation only | 438 |
 | `amd.yaml` | AMD ROCm blog, *LLM Inference* (static-batch latency) | validation only | 32 |
 

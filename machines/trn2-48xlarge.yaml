@@ -25,9 +25,9 @@
 # - EFAv3 unit caveat: trn2-arch.html lists "EFAv3 bandwidth (GB/s): 3,200", a table unit typo
 #   contradicted by "Network bandwidth (Tbps): 3.2" in the same table and the EC2 Trn2 page
 #   ("3.2 Tbps of EFAv3"). 3,200 Gbps / 16 chips / 8 bits/B = 25 GB/s per direction per chip.
-# - NeuronLink-v3: trn2-arch.html lists 1,024 GiB/s/chip intra-instance on the 4x4 2D Torus.
-#   Because the table does not state unidirectional vs bidirectional, this file halves it
-#   conservatively to 512 GiB/s per direction per chip (128 GiB/s per port across 4 torus links).
+# - NeuronLink-v3: trn2-arch.html lists "Intra-instance NeuronLink-v3 bandwidth (GiB/sec/chip): 1,024"
+#   on the 4x4 2D Torus without specifying unidirectional vs bidirectional, so this file uses the
+#   published 1,024 GiB/s figure (256 GiB/s per port across 4 torus links) rather than halving it.
 # - Non-HBM tiers (SBUF on-chip SRAM, host DRAM, local NVMe, EBS) are scratch/staging only;
 #   decode_from_host is false.
 schema: machine-v1
@@ -133,12 +133,12 @@ device:
 topology:
   - level: neuronlink_v3
     devices: 16
-    bytes_per_s: 512GiB/s
-    link_bytes_per_s: 128GiB/s
+    bytes_per_s: 1024GiB/s
+    link_bytes_per_s: 256GiB/s
     hop_ns: 1000
     shared: false
     source:
-      ref: "trn2.48xlarge 4x4 2D Torus over NeuronLink-v3: AWS lists 1,024 GiB/sec/chip intra-instance (https://awsdocs-neuron.readthedocs-hosted.com/en/latest/general/arch/neuron-hardware/trn2-arch.html), halved conservatively to 512 GiB/s per direction per chip (128 GiB/s per port across 4 torus links). Block marked assumed because hop_ns (1 us placeholder, matching tpu-v6e-8.yaml) is not published by AWS."
+      ref: "trn2.48xlarge 4x4 2D Torus over NeuronLink-v3: AWS publishes 1,024 GiB/sec/chip intra-instance without stating bidirectional vs unidirectional (https://awsdocs-neuron.readthedocs-hosted.com/en/latest/general/arch/neuron-hardware/trn2-arch.html), so we use the published 1,024 GiB/s figure (256 GiB/s per port across 4 torus links). Block marked assumed because hop_ns (1 us placeholder, matching tpu-v6e-8.yaml) is not published by AWS."
       confidence: assumed
 shared_nodes:
   - id: ebs_shared

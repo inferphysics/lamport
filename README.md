@@ -45,16 +45,16 @@ Every path ends the same way: clone the repository, because the examples read it
 
 ```sh
 # Linux x86_64 (for aarch64 or Windows, pick the matching file below)
-pip install https://github.com/inferphysics/lamport/releases/download/v0.4.0/lamport-0.4.0-cp310-abi3-manylinux_2_28_x86_64.whl
+pip install https://github.com/inferphysics/lamport/releases/download/v0.5.0/lamport-0.5.0-cp310-abi3-manylinux_2_28_x86_64.whl
 git clone https://github.com/inferphysics/lamport && cd lamport
 lamport --version
 ```
 
-| Platform | Wheel (from the [v0.4.0 release](https://github.com/inferphysics/lamport/releases/tag/v0.4.0)) |
+| Platform | Wheel (from the [v0.5.0 release](https://github.com/inferphysics/lamport/releases/tag/v0.5.0)) |
 |---|---|
-| Linux x86_64 | `lamport-0.4.0-cp310-abi3-manylinux_2_28_x86_64.whl` |
-| Linux aarch64 | `lamport-0.4.0-cp310-abi3-manylinux_2_28_aarch64.whl` |
-| Windows x64 | `lamport-0.4.0-cp310-abi3-win_amd64.whl` |
+| Linux x86_64 | `lamport-0.5.0-cp310-abi3-manylinux_2_28_x86_64.whl` |
+| Linux aarch64 | `lamport-0.5.0-cp310-abi3-manylinux_2_28_aarch64.whl` |
+| Windows x64 | `lamport-0.5.0-cp310-abi3-win_amd64.whl` |
 | macOS | No wheel yet: use B or C |
 
 The wheel is the release; `main` may be ahead of it. Each release also ships an SBOM and build provenance.
@@ -264,12 +264,12 @@ A reference backend over a machine file passes L0 and L1, in process and through
 
 ## Evidence
 
-Predictions are uncalibrated by default; calibrations fitted to published results ship for six GPU nodes. Everything is in the [accuracy statement](docs/accuracy.md), including what didn't work.
+Predictions are uncalibrated by default; calibrations fitted to published results ship for 15 machine and engine pairs: vLLM on six GPU nodes, plus SGLang and TensorRT-LLM. Everything is in the [accuracy statement](docs/accuracy.md), including what didn't work.
 
 | Check | Result |
 |---|---|
-| TPOT error on held-out published runs, calibrated | **5–15%** median (28% on MI325X), against 42–59% uncalibrated |
-| Ordering two configurations predicted > 10% apart | **98.6%** correct over 1,192 pairs |
+| TPOT error on held-out published runs, calibrated | **4–13%** median (24% on MI325X), against 40–57% uncalibrated |
+| Ordering two configurations predicted > 10% apart | **98.9%** correct over 1,237 pairs |
 | Own runs on 4× H100: Gemma-3-1B | Lamport's plan **1.70× faster** per token than vLLM's default |
 | Own runs on 4× H100: Llama-3.1-8B | Lamport kept the default, which measured best |
 | Known gap | Small models: TPOT 18–41% optimistic ([#96](https://github.com/inferphysics/lamport/issues/96)) |

@@ -340,7 +340,7 @@ On all three machines with fitted vLLM prefill, median in-sample TPOT error chan
 
 ## Serving under load
 
-`lamport pd` sizes capacity with the serving simulator: continuous batching, chunked prefill and queueing. `python experiments/public_calibration/serving.py` replays every published vLLM run at concurrency ≥ 32 with outputs up to 1,024 tokens, 186 runs on six GPUs, through that simulator.
+`lamport pd` sizes capacity with the serving simulator: continuous batching, chunked prefill and queueing. `python experiments/public_calibration/serving.py` replays every published vLLM run at concurrency ≥ 32 with outputs up to 1,024 tokens, 192 runs on six GPUs, through that simulator.
 
 The replay simulates C closed-loop clients with no pacing. Each client issues its next request when the previous one finishes. It draws lengths uniformly in [0.8L, L] with `--ignore-eos`, uses the run's model, TP and formats, and assumes a shared budget of 8,192 tokens per step.
 
@@ -354,20 +354,20 @@ Median absolute error (median signed error):
 
 | Machine | Runs | Output tokens/s per GPU: calibrated | uncalibrated | Median TTFT: calibrated | + serving overhead | Mean TPOT: calibrated |
 |---|---|---|---|---|---|---|
-| 8× H100 | 20 | **6%** (+6%) | 60% (+60%) | 44% (−44%) | 21% (−17%) | 5% (−5%) |
-| 8× H200 | 27 | **10%** (+10%) | 67% (+67%) | 43% (−43%) | 25% (−25%) | 8% (−8%) |
-| 8× B200 | 48 | **10%** (+8%) | 73% (+73%) | 58% (−57%) | 37% (−32%) | 10% (−7%) |
-| 8× MI300X | 29 | **12%** (−4%) | 113% (+113%) | 26% (−21%) | 16% (−1%) | 11% (+5%) |
-| 8× MI325X | 26 | **10%** (−2%) | 105% (+105%) | 21% (−18%) | 14% (+2%) | 10% (+3%) |
-| 8× MI355X | 38 | **9%** (+3%) | 87% (+87%) | 44% (−44%) | 13% (−12%) | 9% (−2%) |
+| 8× H100 | 22 | **9%** (+9%) | 55% (+55%) | 35% (−34%) | 21% (−15%) | 7% (−7%) |
+| 8× H200 | 29 | **10%** (+10%) | 66% (+66%) | 44% (−43%) | 27% (−25%) | 10% (−9%) |
+| 8× B200 | 48 | **12%** (+12%) | 73% (+73%) | 59% (−58%) | 39% (−35%) | 11% (−11%) |
+| 8× MI300X | 29 | **12%** (−3%) | 113% (+113%) | 25% (−21%) | 14% (−1%) | 12% (+4%) |
+| 8× MI325X | 26 | **11%** (−2%) | 105% (+105%) | 21% (−18%) | 14% (+2%) | 10% (+2%) |
+| 8× MI355X | 38 | **10%** (+8%) | 87% (+87%) | 45% (−45%) | 21% (−21%) | 9% (−6%) |
 
 **What it shows:**
-- **Median absolute throughput error ranges from 6% to 12%** across machines with the public calibrations. Without calibration, median signed error ranges from +60% to +113%.
-- **TTFT under load has a median absolute error of 13–37%** after adding the per-request serving overhead. Median signed error is negative on five machines and +2% on MI325X.
-- The B200 row moved from 46 runs and 13% (−3%) TTFT error to 48 runs and 37% (−32%) for two reasons unrelated to routing replay: #214 stopped shipping B200's fitted vLLM prefill efficiency (0.30) because the TPOT-preservation guard failed, so B200 prefill uses the 0.75 default (36% on the same 46 runs), and #275's KV admission makes two Llama-3.1-70B 8k-prompt runs (imax-40030, imax-40752) feasible. On the 46 common runs, routing replay leaves the B200 TTFT median unchanged (36.4%); across all 48 runs it lowers B200 throughput error from 14% to 10%. Main's #342 (FP8 KV on the two B200 vLLM gpt-oss-120b runs, with the refreshed B200 calibration) also moves the other B200 cells.
+- **Median absolute throughput error ranges from 9% to 12%** across machines with the public calibrations. Without calibration, median signed error ranges from +55% to +113%.
+- **TTFT under load has a median absolute error of 14–39%** after adding the per-request serving overhead. Median signed error is negative on five machines and +2% on MI325X.
+- The B200 row moved from 46 runs and 13% (−3%) TTFT error to 48 runs and 37% (−32%) for two reasons unrelated to routing replay: #214 stopped shipping B200's fitted vLLM prefill efficiency (0.30) because the TPOT-preservation guard failed, so B200 prefill uses the 0.75 default (36% on the same 46 runs), and #275's KV admission makes two Llama-3.1-70B 8k-prompt runs (imax-40030, imax-40752) feasible. On the 46 common runs, routing replay leaves the B200 TTFT median unchanged (36.4%); across all 48 runs it lowers B200 throughput error from 14% to 10%. Main's #342 (FP8 KV on the two B200 vLLM gpt-oss-120b runs, with the refreshed B200 calibration) also moves the other B200 cells. At v0.5.0, after later refits, the B200 row reads 39% (−35%) TTFT with serving overhead and 12% throughput error.
 - For a TTFT-bound `lamport pd` plan, allow a margin or validate with `lamport bench`.
 
-Six runs were skipped because their batch doesn't fit Lamport's KV reserve at that concurrency; the engine queues requests instead.
+No runs are skipped: since #275's KV admission, runs whose batch doesn't fit the KV reserve queue their requests, as the engine does.
 
 The simulator gained two things for this replay:
 - closed-loop arrivals (`simulate(..., concurrency=C)`);

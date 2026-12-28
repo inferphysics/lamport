@@ -1,0 +1,19 @@
+{
+  "files": {
+    "bandwidth.json": "860311a028533ba2e7043f1c5d0c2479265d021e3e8bd39309ab99d8f247ebda",
+    "fit.json": "d679c0019a24be86582350d308f561ff3e5a36cc0ec72b0c9d3a648764e3bbd5",
+    "measurements.yaml": "ab4cd9004a29333662bbc5f7bc9fd8e95648c357234f5020b622ac77e9b4b733",
+    "pilot.json": "283a8f74204928a1a7b098b73938ce08ff24c8c8479a7fd320a69ef0c9fffba9",
+    "rtx4090-1.calib.yaml": "e2ebc1e23a89082f8a6e41d3edcb756021171530746269f94c8aac0b8471e2b8"
+  },
+  "inputs": {
+    "experiments/rtx4090_smol/PROTOCOL.md": "b8961ee5a6647c7982fcb3f4214770d1cd40ea91d7fe76270bac71dfea68dcdd",
+    "experiments/rtx4090_smol/collect_smol.py": "aad32a81ebe91b80c8b52f1ba72155a83ea1ae706e6834b4313f71273143d1dd",
+    "experiments/rtx4090_smol/replay_smol.py": "85db13db963c13c663598b2b3c28ba73e54290f23af4f1512975fb3efaea6ded",
+    "experiments/rtx4090_smol/smol_design.py": "2ff46bdfb4d0cd2d221ab6a353747e54bb9e6d993f6ca3ae7fd1bd8fc0fee3ef",
+    "experiments/rtx5070ti_laptop/probe.py": "e63a2db5224f916ee695d23ab3624b88bae08b042814505b508d8e9f27aa205d",
+    "machines/rtx4090-1.yaml": "a83d80e0119da67039011395ae216d40f81c55981186a12303d9468347b81d45",
+    "models/smollm3-3b/config.json": "c72b1031274ff4626e434d0019e88e95a767460135db9ee492eb80652b786af1"
+  },
+  "last_fit_utc": "2026-12-28T08:19:09.647000+00:00"
+}

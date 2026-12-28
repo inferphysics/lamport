@@ -29,11 +29,75 @@ GPT_NEOX = "gpt_neox"
 KIMI_LINEAR = "kimi_linear"
 """Kimi Linear: a 3:1 hybrid of KDA linear attention and NoPE MLA full attention."""
 
-TIED_BY_DEFAULT = ("qwen2", "qwen3", "smollm3", *GEMMA)
+TIED_BY_DEFAULT = ("bloom", "qwen2", "qwen3", "smollm3", *GEMMA)
 
 NEMOTRON_H = "nemotron_h"
 """Mamba-2 / GQA / relu² MLP hybrid: one mixer per layer behind one norm, as
 ``hybrid_override_pattern`` spells it (``M`` Mamba-2, ``*`` attention, ``-`` MLP)."""
+
+
+def _bloom_config(c: dict[str, Any]) -> dict[str, Any]:
+    """Resolve old BLOOM spellings without changing the source or any other family."""
+    if c.get("architectures") is not None and c["architectures"] != ["BloomForCausalLM"]:
+        raise ValueError("architectures: expected BloomForCausalLM")
+
+    def dim(key: str, alias: str | None = None) -> int:
+        short = c.get(alias) if alias else None
+        value = c.get(key) if c.get(key) is not None else short
+        if type(value) is not int or not 0 < value < 2**32:
+            raise ValueError(f"{key}: expected a positive u32")
+        if short is not None and (type(short) is not int or short != value):
+            raise ValueError(f"{alias} disagrees with {key}")
+        return value
+
+    out = dict(
+        c,
+        hidden_size=dim("hidden_size", "n_embed"),
+        num_attention_heads=dim("num_attention_heads", "n_head"),
+        num_hidden_layers=dim("num_hidden_layers", "n_layer"),
+        vocab_size=dim("vocab_size"),
+    )
+    h, heads = out["hidden_size"], out["num_attention_heads"]
+    if h % heads or 4 * h >= 2**32:
+        raise ValueError("invalid BLOOM head or MLP width")
+    for key in (
+        "text_config",
+        "vision_config",
+        "layer_types",
+        "sliding_window",
+        "quantization_config",
+        "num_experts",
+        "num_local_experts",
+        "n_routed_experts",
+        "mtp_num_hidden_layers",
+        "num_nextn_predict_layers",
+    ):
+        if c.get(key) is not None:
+            raise ValueError(f"{key}: unsupported for the BLOOM decoder")
+    dimensions = {
+        "num_key_value_heads": heads,
+        "head_dim": h // heads,
+        "intermediate_size": 4 * h,
+        "n_inner": 4 * h,
+    }
+    for key, size in dimensions.items():
+        if c.get(key) is not None and (type(c[key]) is not int or c[key] != size):
+            raise ValueError(f"{key}: expected {size} for BLOOM")
+    biases = ("attention_bias", "mlp_bias", "qkv_bias")
+    for key in (*biases, "use_qk_norm", "use_sliding_window"):
+        expected = key in biases
+        if c.get(key) is not None and c[key] is not expected:
+            raise ValueError(f"{key}: expected {expected} for BLOOM")
+    tied = c.get("tie_word_embeddings")
+    if tied is not None and type(tied) is not bool:
+        raise ValueError("tie_word_embeddings must be a boolean")
+    return dict(
+        out,
+        intermediate_size=4 * h,
+        mlp_bias=True,
+        attention_bias=True,
+        tie_word_embeddings=True if tied is None else tied,
+    )
 
 
 def _qwen_config(c: dict[str, Any]) -> dict[str, Any]:
@@ -161,7 +225,9 @@ def _neox_config(c: dict[str, Any]) -> dict[str, Any]:
 
 
 def text_config(c: dict[str, Any]) -> dict[str, Any]:
-    """Extract the language model's config and normalise the original Qwen's head dimensions."""
+    """Extract the language config and normalise family-specific dimensions."""
+    if c.get("model_type") == "bloom":
+        return _bloom_config(c)
     if c.get("model_type") == GPT_NEOX:
         return _neox_config(c)
     if c.get("model_type") == "qwen":
@@ -481,7 +547,7 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[Counter[str], int]:
     p: Counter[str] = Counter()
     if not moe:
         i = dense_intermediate(c, mt)
-        mats = 2 if mt in (GPT_NEOX, NEMOTRON_H) else 3  # GELU or relu², no gate
+        mats = 2 if mt in (NEMOTRON_H, "bloom", GPT_NEOX) else 3  # relu² and GELU have no gate
         p["mlp"] += mats * h * i
         if c.get("mlp_bias"):
             p["mlp"] += (mats - 1) * i + h
@@ -617,7 +683,9 @@ def summary(c: dict[str, Any]) -> dict[str, Any]:
     mt = MODEL_TYPE_ALIASES.get(c["model_type"], c["model_type"])
     h, v, n = c["hidden_size"], c["vocab_size"], c["num_hidden_layers"]
     tied = c.get("tie_word_embeddings", mt in TIED_BY_DEFAULT)
-    total: Counter[str] = Counter({"embedding": v * h, "norm": 2 * h if mt == GPT_NEOX else h})
+    # BLOOM has two affine outer norms. NeoX has just the final affine norm.
+    outer = {"bloom": 4, GPT_NEOX: 2}.get(mt, 1)
+    total: Counter[str] = Counter({"embedding": v * h, "norm": outer * h})
     if not tied:
         total["lm_head"] += v * h
     active, kv, ssm, conv = v * h, 0, 0, 0
@@ -643,8 +711,8 @@ def summary(c: dict[str, Any]) -> dict[str, Any]:
         linear = is_linear(c, mt, i)
         ap, kvl, amm = _attention(layer_config(c, mt, i), mt, linear)
         fp, fa = _ffn(c, mt, _is_moe(c, mt, i))
-        # Four scale vectors in Gemma, two scale/bias pairs in GPT-NeoX.
-        total += ap + fp + Counter({"norm": (4 if mt in (*GEMMA, GPT_NEOX) else 2) * h})
+        # Four vectors in Gemma, or two scale/bias pairs in BLOOM and NeoX.
+        total += ap + fp + Counter({"norm": (4 if mt in (*GEMMA, "bloom", GPT_NEOX) else 2) * h})
         active += amm + fa
         kv += kvl
         if linear:

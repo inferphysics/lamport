@@ -137,7 +137,7 @@ fn gpt_neox_fused_layout_and_untied_defaults() {
 }
 
 /// Exact parameter counts: tensor bytes from the pinned checkpoint's index or single-file
-/// header, divided by 2 bytes (BF16 checkpoints).
+/// header, divided by 2 bytes (BF16 or FP16 checkpoints).
 #[test]
 fn dense_and_moe_totals_are_exact() {
     for (name, total_size_bytes) in [
@@ -148,6 +148,9 @@ fn dense_and_moe_totals_are_exact() {
         // Single safetensors file, with no separate output weight for the tied head.
         ("qwen3-0.6b-base", 1_192_099_840),
         ("qwen3-30b-a3b", 61_064_245_248),
+        ("qwen3-4b", 8_044_936_192),
+        ("qwen3-8b", 16_381_470_720),
+        ("qwen3-14b", 29_536_614_400),
         ("qwen3-32b", 65_524_246_528),
         ("qwen3-235b-a22b", 470_187_269_120),
         // Hermes-3 fine-tune: identical architecture to Llama-3.1-405B (Meta's repo is gated).
@@ -155,10 +158,53 @@ fn dense_and_moe_totals_are_exact() {
         ("mistral-7b-v0.1", 14_483_464_192),
         ("granite-3.1-8b-instruct", 16_341_696_512),
         ("smollm3-3b", 6_150_197_248),
+        ("bloom-560m", 1_118_429_184),
+        ("bloom-7b1", 14_138_032_128),
+        ("bloom-176b", 352_494_542_848),
     ] {
         let s = spec(name).summary();
         assert_eq!(s.total_params, total_size_bytes / 2, "{name}");
     }
+}
+
+#[test]
+fn bloom_affine_norms_include_both_ends() {
+    use lamport_core::model::Attention;
+    let m = spec("bloom-176b");
+    assert!(m.tied_embeddings);
+    assert_eq!(m.groups.len(), 1);
+    let g = &m.groups[0];
+    assert_eq!((g.start, g.end, g.role), (0, 70, LayerRole::Decoder));
+    assert!(matches!(
+        g.attention,
+        Attention::Gqa {
+            heads: 112,
+            kv_heads: 112,
+            head_dim: 128,
+            qkv_bias: true,
+            out_bias: true,
+            qk_norm: false,
+            sinks: false,
+            gate: false,
+        }
+    ));
+    assert!(matches!(
+        g.ffn,
+        Ffn::Dense {
+            intermediate: 57_344,
+            gated: false,
+            bias: true,
+        }
+    ));
+    let h = 14_336;
+    assert_eq!(g.layer_params(h)[&TensorClass::Norm], 4 * h);
+    assert_eq!(
+        m.summary().params_by_class[&TensorClass::Norm],
+        (70 * 4 + 4) * h
+    );
+    assert_eq!(m.summary().kv_elements_per_token, 70 * 2 * h);
+    let restored: ModelSpec = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+    assert_eq!(restored, m);
 }
 
 /// The original 7B chat checkpoint has a separate head, biases on c_attn only,

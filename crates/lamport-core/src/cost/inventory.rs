@@ -834,33 +834,34 @@ fn mamba2_tensors(a: &Attention, h: u64, out: &mut Vec<Tensor>) -> (u64, u32, u6
     (0, heads, 0, 0)
 }
 
-fn dense_tensors(h: u64, i: u64, bias: bool, gated: bool, out: &mut Vec<Tensor>) {
-    let mlp = |params, shard| Tensor {
+fn mlp_tensor(params: u64, shard: Shard) -> Tensor {
+    Tensor {
         class: TensorClass::Mlp,
         params,
         shard,
         count: 1,
-    };
-    if bias && !gated {
-        // GPT-NeoX shards the up bias by column and replicates the down bias.
-        out.push(mlp(h, Shard::Replicate));
-        out.push(mlp((2 * h + 1) * i, Shard::Intermediate));
-    } else {
-        let mats = if gated { 3 } else { 2 };
-        let params = mats * h * i + if bias { (mats - 1) * i + h } else { 0 };
-        out.push(mlp(params, Shard::Intermediate));
     }
 }
 
-fn ffn_tensors(f: &Ffn, h: u64, out: &mut Vec<Tensor>) -> Option<MoeShape> {
-    match *f {
+fn ffn_tensors(group: &LayerGroup, h: u64, out: &mut Vec<Tensor>) -> Option<MoeShape> {
+    match group.ffn {
         Ffn::None => None,
         Ffn::Dense {
             intermediate,
             bias,
             gated,
         } => {
-            dense_tensors(h, u64::from(intermediate), bias, gated, out);
+            let i = u64::from(intermediate);
+            // NeoX shards the up bias and replicates the down bias. BLOOM also has
+            // two biased projections, so the projection count alone is insufficient.
+            if group.neox.is_some() && bias && !gated {
+                out.push(mlp_tensor(h, Shard::Replicate));
+                out.push(mlp_tensor((2 * h + 1) * i, Shard::Intermediate));
+            } else {
+                let mats = if gated { 3 } else { 2 };
+                let params = mats * h * i + if bias { (mats - 1) * i + h } else { 0 };
+                out.push(mlp_tensor(params, Shard::Intermediate));
+            }
             None
         }
         Ffn::Moe {
@@ -1035,14 +1036,14 @@ impl Inventory {
                     | Attention::None => None,
                 };
                 let (ssm_state, conv_state) = g.attention.state_elements();
-                let moe = ffn_tensors(&g.ffn, h, &mut tensors);
+                let moe = ffn_tensors(g, h, &mut tensors);
                 let norm = |params| Tensor {
                     class: TensorClass::Norm,
                     params,
                     shard: Shard::Replicate,
                     count: 1,
                 };
-                tensors.push(norm(g.norm_params(h)));
+                tensors.push(norm(g.norms() * h));
                 // The final affine LayerNorm is outside the repeated block.
                 if affine_norm == Some(index) && g.role == LayerRole::Decoder {
                     tensors.push(norm(2 * h));

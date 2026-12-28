@@ -76,6 +76,8 @@ def test_neox_rank_storage_and_step(tmp_path: Path, tp: int, biased: bool) -> No
     path.write_text(json.dumps(c), encoding="utf-8")
     parsed = model.from_hf_config(path)
     assert parsed.summary == reference.summary(c)
+    assert parsed.spec["outer_norm_vectors"] == 2
+    assert parsed.spec["groups"][0]["norm_bias"] is True
     assert parsed.spec["groups"][0]["neox"] == {"rotary_dim": 40, "parallel_residual": False}
     h, n, width, v = 2560, 32, 6144, 50304
     # QKV, attention output and the two MLP matrices. Only QKV and up biases shard.

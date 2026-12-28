@@ -371,6 +371,9 @@ pub struct LayerGroup {
     /// mixer, Mamba-2, attention or MLP, behind one pre-norm).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub single_norm: bool,
+    /// Affine LayerNorm stores a bias beside each scale (BLOOM and GPT-NeoX).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub norm_bias: bool,
     /// GPT-NeoX block layout, when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub neox: Option<NeoX>,
@@ -410,6 +413,11 @@ pub struct ModelSpec {
     /// `mtp_params`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub v4_extras: Option<V4Extras>,
+    /// Hidden-size norm vectors outside the blocks. Normally just the final scale.
+    /// BLOOM has a scale and bias after the embedding and at the output.
+    /// GPT-NeoX has a scale and bias only at the output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outer_norm_vectors: Option<u32>,
     /// Provenance.
     pub source: ModelSource,
 }
@@ -963,21 +971,17 @@ impl LayerGroup {
         self.end <= self.start
     }
 
-    /// Hidden-size norms per layer: two, four with Gemma's sandwich norms, one for a
-    /// single-mixer hybrid layer (Nemotron-H).
+    /// Hidden-size norm parameter vectors per layer. The inventory and summary
+    /// both count the bias as a second replicated vector for affine LayerNorm.
     pub fn norms(&self) -> u64 {
-        if self.single_norm {
+        let scales = if self.single_norm {
             1
         } else if self.extra_norms {
             4
         } else {
             2
-        }
-    }
-
-    /// GPT-NeoX LayerNorm has both a gain and a bias for each of its two norms.
-    pub(crate) fn norm_params(&self, hidden: u64) -> u64 {
-        self.norms() * hidden * if self.neox.is_some() { 2 } else { 1 }
+        };
+        scales * (1 + u64::from(self.norm_bias))
     }
 
     /// Parameters of one layer of the group, per class (its hidden-size norms included).
@@ -985,7 +989,7 @@ impl LayerGroup {
         let mut c = ParamCounts::new();
         self.attention.params(hidden, &mut c);
         self.ffn.params(hidden, &mut c);
-        add(&mut c, TensorClass::Norm, self.norm_params(hidden));
+        add(&mut c, TensorClass::Norm, self.norms() * hidden);
         if self.role == LayerRole::Mtp {
             // DeepSeek MTP: enorm, hnorm, the final norm of the shared head, and eh_proj (2h -> h).
             add(&mut c, TensorClass::Norm, 3 * hidden);
@@ -1048,8 +1052,8 @@ impl ModelSpec {
         if !self.tied_embeddings {
             add(&mut c, TensorClass::LmHead, v * h);
         }
-        let affine = self.affine_norm_layer().is_some();
-        add(&mut c, TensorClass::Norm, if affine { 2 * h } else { h });
+        let outer = self.outer_norm_vectors.unwrap_or(1);
+        add(&mut c, TensorClass::Norm, u64::from(outer) * h);
         for g in self.decoder_groups() {
             for (class, n) in g.layer_params(h) {
                 add(&mut c, class, n * u64::from(g.len()));

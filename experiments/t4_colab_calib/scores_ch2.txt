@@ -1,0 +1,15 @@
+$ lamport calibrate public /content/out/fit.yaml --machine t4-fp16-1 --engine vllm --params bw,c0 -o /content/out/t4-fp16-1.vllm.calib.yaml
+t4-fp16-1 on vllm: 9 points from 1 sources (0 that don't fit in memory left out)
+  bw       0.4909  95% [0.3948, 0.6105]  was 1
+  c0       0.0004229  95% [4.942e-05, 0.003619]  was 0.0005  (barely moved by the data: prior dominates)
+  median |error|: 23.7% fitted, 45.2% uncalibrated (in sample)
+wrote /content/out/t4-fp16-1.vllm.calib.yaml
+
+$ python3 experiments/hackathon/score.py calibration /content/out/t4-fp16-1.vllm.calib.yaml /content/out/heldout.yaml
+t4-fp16-1: 10 held-out points; median |error| 12.6% calibrated, 50.3% uncalibrated
+
+leaderboard row (paste into your PR):
+| 2 calibrate your GPU | @<you> | 12.6% | t4-fp16-1, 10 points, uncal. 50% | <PR link> |
+
+$ python3 experiments/hackathon/score.py calibration /content/out/t4-fp16-1.vllm.calib.yaml /content/out/crossmodel.yaml
+NOT SCORED: need at least 5 held-out decode points (TPOT, ITL or end-to-end latency) over 3 configurations on this machine

@@ -1,0 +1,46 @@
+# One desktop RTX 4090. No offload, host tier or inter-device hop.
+# NVIDIA Ada GPU Architecture, Appendix A, pp. 30-31. Dense FP32 accumulation
+# is the first value in each tensor pair. The second uses sparsity.
+# https://images.nvidia.com/aem-dam/Solutions/geforce/ada/nvidia-ada-gpu-architecture.pdf#page=30
+schema: machine-v1
+name: rtx4090-1
+description: "One desktop GeForce RTX 4090, 24 GB GDDR6X, resident inference"
+cost_kind: layerwise
+device_count: 1
+device:
+  paths:
+    - id: gddr
+      read_bytes_per_s: 1008GB/s
+      source:
+        ref: "NVIDIA Ada Appendix A, 384 bits at 21 Gb/s per pin, 1008 GB/s."
+        confidence: vendor_doc
+  tiers:
+    - name: gddr
+      kind: gddr
+      path: gddr
+      capacity_bytes: 24GB
+      kv_formats: [fp16, bf16]
+      uses: [weights, kv, scratch]
+      source:
+        ref: "NVIDIA Ada Appendix A, 24 GB GDDR6X. Display use and workspace reduce free space."
+        confidence: vendor_doc
+  compute:
+    peak_flops_per_s: {fp16: 165.2e12, bf16: 165.2e12}
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+    source:
+      ref: "NVIDIA Ada Appendix A, dense FP16 and BF16 with FP32 accumulate. Efficiency assumptions from rtx4090x4.yaml."
+      confidence: assumed
+topology:
+  - level: node
+    devices: 1
+    bytes_per_s: 0
+    hop_ns: 0
+    source:
+      ref: "One device, no inter-device transfer."
+      confidence: measured
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+source:
+  ref: "https://images.nvidia.com/aem-dam/Solutions/geforce/ada/nvidia-ada-gpu-architecture.pdf#page=30"
+  confidence: vendor_doc

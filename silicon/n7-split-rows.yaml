@@ -42,8 +42,8 @@ wafer_bonded:
     value: 5992
     source:
       ref: >-
-        Micron 1-gamma is a sixth generation 10 nm-class DRAM process.
-        https://www.eetimes.com/micron-drives-down-dram-power/
+        SK hynix places 16 Gb 1c LPDDR6 in the sixth 10 nm class generation.
+        https://news.skhynix.com/en/1c-lpddr6-development-2026/
         Use the single 10 nm process proxy in Bai et al., AccelStack,
         ICCAD 2025, parameter.ini [10] wafer_cost 5992 USD. This is a
         class match, not a measured feature size or a vendor quote.
@@ -90,27 +90,28 @@ wafer_bonded:
         https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
       confidence: estimate
   layer_per_area:
-    value: 85331957.01144606
+    value: 91091177.263936
     source:
       ref: >-
-        Capacity per mm2 of one array wafer. 96 ports x 50 banks
-        x 1240 rows x 2048 B / (11.952 mm)^2, including via fields.
-        Li et al., ATLAS, Table 3, for physical row size and pin rate.
+        Per-plane capacity density in B/mm2 including the pad fields.
+        96 x 50 x 1240 x 2048 / (11.568 mm)^2. Pin rate, 2 KiB rows
+        and data organization follow Li et al., ATLAS, Table 3.
         https://arxiv.org/pdf/2604.08044#page=7
-        Use TechInsights' Y52P 16 Gb die including seals (37.47 mm2)
-        and the array fraction including array peripherals (83%).
-        https://www.techinsights.com/blog/micron-d1b-lpddr5x-dram-transistor-characterization-report
+        Model 0.59 Gb/mm2 on SK hynix 1c LPDDR6, the projection in
+        SemiAnalysis, ISSCC 2026 (LPDDR6 section). No die size was disclosed.
+        https://newsletter.semianalysis.com/p/isscc-2026-nvidia-and-broadcom-cpo
+        Use 83% including local array peripherals from TechInsights, Y52P.
         https://www.techinsights.com/blog/micron-technology-mt62f1g64d4am-031xtc-d1b-nm-16-gb-lpddr5-memory-floorplan-analysis
-        Place I/O and control on logic per Wang et al., Secs. 2.1-2.2.
+        Transfer shared functions to logic per Wang et al., Secs. 2.1-2.2.
         https://www.mdpi.com/2079-9292/12/5/1077
-        Transfer 1.30x bits per wafer on DDR5 from 1-beta to
-        1-gamma to LPDDR array density. Micron brief, page 1.
-        https://www.mouser.lt/pdfDocs/1-gamma-technology-brief.pdf#page=1
-        Design estimate. Use 149 x 193 um per bank, two blocks of
-        5 x 5 banks bracketing a 747 x 54 um field. For pitch see
-        Wang et al. and Arnaud et al. (2 um vias on three wafers).
-        https://doi.org/10.1557/mrc.2020.77
-        See README for transfer, integration and pitch risks.
+        Use 144 x 186 um per bank, two 5 x 5 blocks surrounding a
+        720 x 54 um pad field. One port occupies 720 x 1920 um.
+        Add a 24 um rim per edge, allowing for the example 20 um
+        seal in Dialog, US20200185337A1, Background.
+        https://www.freepatentsonline.com/y2020/0185337.html
+        For pitch see Wang et al. and Arnaud
+        et al. (three wafers), https://doi.org/10.1557/mrc.2020.77
+        See README for the density, periphery and pitch controls.
       confidence: estimate
   max_layers:
     value: 4
@@ -134,12 +135,14 @@ wafer_bonded:
         bonded stack outside the wafer-site division, with no area scaling.
       confidence: estimate
   scribe_mm:
-    value: 0.2
+    value: 0.08
+    range: [0.06, 0.10]
     source:
       ref: >-
-        AccelStack, ICCAD 2025, parameter.ini [Manufacture]: scribe_lane 0.2 mm; the
-        site pitch is the die side plus the scribe lane, as in #215.
-        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+        ITRS 2011, Assembly and Packaging, conventional scribe line
+        width 60 to 100 um, midpoint 80 um. Assumes a shared street
+        aligned on all wafers. The README tests 0.2 mm as well.
+        https://www.semiconductors.org/wp-content/uploads/2018/08/2011AP.pdf#page=77
       confidence: estimate
   edge_loss_mm:
     value: 5
@@ -151,13 +154,17 @@ wafer_bonded:
       confidence: estimate
 area:
   fixed:
-    mm2: 29.8
+    mm2: 27.238224
     source:
       ref: >-
         Three groups of 32 ports, each with one non-core allocation
-        per Stratum core. Two sequencers and seven vector units.
+        per Stratum core. One sequencer for lockstep execution in
+        this design and seven vector units. See the control trace.
         Li et al., ATLAS, Table 3 and Table 4(a), 7 nm.
-        3 x (800 / 16 - 45.43) + 2 x 3.67 + 7 x 1.25 mm2.
+        3 x (800 / 16 - 45.43) + 3.67 + 7 x 1.25 mm2.
+        Also reserve the entire 24 um peripheral rim for this die,
+        11.568^2 - 11.520^2 = 1.108224 mm2. See the seal estimate at
+        https://www.freepatentsonline.com/y2020/0185337.html
         https://arxiv.org/pdf/2604.08044#page=10
       confidence: estimate
   sram:
@@ -165,9 +172,10 @@ area:
     per: 1MB
     source:
       ref: >-
-        Yokoyama et al., 7 nm high-density SRAM macro.
+        Yokoyama et al., 7 nm high-density SRAM macro. Transfer macro
+        density to many banks. See README for the speed constraint.
         https://www-vlsi.es.kit.ac.jp/thesis/doctor/pdf/yokoyama.pdf#page=111
-      confidence: paper
+      confidence: estimate
   compute:
     format: bf16
     mm2: 167.8466796875
@@ -212,14 +220,17 @@ area:
           See README for the independent activation requirement.
         confidence: estimate
   links:
-    mm2: 9.45
-    per: 188.4GB/s
+    mm2: 2.82
+    per: 184.8GB/s
     source:
       ref: >-
-        Zhang et al., JSSC, 7 nm, 112 Gb/s per RX/TX in 0.63 mm2
-        (https://doi.org/10.1109/JSSC.2023.3313524).
-        Fourteen pairs to the peer at 90 percent payload and one to
-        the host. 15 x 0.63 mm2 per (14 x 12.6 + 12) GB/s.
+        ODSA BoW concept, June 2019, slides 3-6, 12 and 15. Credit to #460.
+        https://146a55aca6f00848c565-a7635525d40ac1c70300198708936b4e.ssl.cf1.rackcdn.com/images/19c496c4b550cc30f4bed90fe2f7163ecd8dae0e.pdf
+        Count 0.02 mm2 per signal port on the simultaneous bidirectional
+        proposal. Six 16-wire slices at 16 Gb/s per wire per direction
+        at 90 percent payload. One more for 12 GB/s to the host bridge.
+        0.02 x (7 x 19 + 2 x 4) mm2 per (172.8 + 12) GB/s.
+        Off-port control has to fit the fixed budget.
       confidence: estimate
 memory:
   hbm:
@@ -244,7 +255,7 @@ packaging:
     source:
       confidence: estimate
       ref: >-
-        Zero intercept in the single-chip organic recurring-cost law.
+        Zero intercept in the area-based organic recurring-cost law.
         Substrate and C4 are both proportional to area. See OS.area,
         OS.cost_raw_package and OS.cost_RE in
         https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/cost_model/package.py.
@@ -255,23 +266,23 @@ packaging:
       confidence: estimate
       ref: >-
         USD per mm2 of footprint. AccelStack [OS] rates for one stack
-        per organic substrate, no lateral chiplets. (4 x 0.005 substrate
+        on a shared organic substrate. (4 x 0.005 substrate
         + 0.005 C4 bump) / 0.99 attach yield, rounded up.
         https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
         and Gemini, HPCA 2024, p. 8, organic substrate USD 0.005/mm2
         (https://people.iiis.tsinghua.edu.cn/~gaomy/pubs/gemini.hpca24.pdf#page=8).
 power:
   static_w:
-    value: 26.65
+    value: 24.68
     source:
       ref: >-
         Charge idle plus control, vector and fabric on every cycle, as
         in #454. TPUv4i Table 1 for idle (55 W, die below 400 mm2).
         https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf#page=2
-        ATLAS Table 4(b) for two sequencers, seven vector units and
+        ATLAS Table 4(b) for one sequencer, seven vector units and
         one fabric allowance per controller, including possible overlap
         with idle. https://arxiv.org/pdf/2604.08044#page=10
-        55 x 142.850304 / 400 + 2 x .73 + 7 x .38 + 6 x .48 W,
+        55 x 133.818624 / 400 + .73 + 7 x .38 + 6 x .48 W,
         rounded up to 0.01 W for the selected device.
       confidence: estimate
   pj_per_flop:
@@ -311,19 +322,20 @@ power:
           https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf#page=3
         confidence: paper
   link_pj_per_bit:
-    value: 6.87
+    value: 1.70
     source:
       ref: >-
-        Zhang et al., JSSC (https://doi.org/10.1109/JSSC.2023.3313524).
-        Charge all fifteen physical RX/TX pairs in area.links at
-        690 mW each, divided by the two modeled rates.
-        15 x 690 / ((14 x 12.6 + 12) x 8) pJ/bit, rounded up to 0.01.
+        ODSA BoW concept, slide 6, 14 nm energy below 0.7 pJ/bit.
+        https://146a55aca6f00848c565-a7635525d40ac1c70300198708936b4e.ssl.cf1.rackcdn.com/images/19c496c4b550cc30f4bed90fe2f7163ecd8dae0e.pdf
+        At each end bill all seven slices at 512 Gb/s per slice,
+        including both directions and unused host capacity. Divide by
+        modeled throughput and round up. 7 x 512 x 0.7 / (184.8 x 8).
       confidence: estimate
   cap_w:
-    value: 209.41
+    value: 196.17
     source:
       ref: >-
-        Conditional power ceiling for the selected 142.850304 mm2 device.
+        Conditional power ceiling for the selected 133.818624 mm2 device.
         Use 85 C per Li et al., Fig. 12, https://arxiv.org/pdf/2604.08044#page=9.
         Budget 25 C inlet and 10 K for nonuniformity. Wei et al., Table 3,
         lidless jets, 27 mm2 K/W corrected, at 1 L/min per 128 mm2.
@@ -332,7 +344,7 @@ power:
         in Sec. 2 of https://doi.org/10.3390/electronics14132682
         and 300 um of 130 W/(m K) silicon per Table I at
         https://arxiv.org/pdf/2612.32492#page=3.
-        Floor 50 x 142.850304 / (27 + 4 x 1.2 + 300 / 130) W to .01.
+        Floor 50 x 133.818624 / (27 + 4 x 1.2 + 300 / 130) W to .01.
         The cooler, flux and temperature margins require separate validation.
       confidence: estimate
 chiplets:

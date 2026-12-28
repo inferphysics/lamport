@@ -21,7 +21,7 @@ device:
     peak_flops_per_s: {bf16: 417.792e12}
     efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
 topology:
-  - {level: card, devices: 2, bytes_per_s: 176.4GB/s, hop_ns: 200}
+  - {level: card, devices: 2, bytes_per_s: 172.8GB/s, hop_ns: 200}
   - {level: node, devices: 1, bytes_per_s: 12GB/s, hop_ns: 1000}
 shared_nodes:
   - {id: host_dram, bytes_per_s: 307.2GB/s, devices: all}

@@ -31,8 +31,8 @@ HEAD_AT = STRIPES * LAYERS
 INPUT_AT = HEAD_AT + TABLE // PORTS
 META_AT = INPUT_AT + TABLE // PORTS
 TAIL_AT = META_AT + 2
-PANELS, LANES, GROUPS = 51, 14, 8
-SIDE = 11.952
+PANELS, SLICES, GROUPS = 51, 6, 8
+SIDE = 11.568
 # First twelve pairs of one plane, last thirteen of another. No adjacent
 # groups use the same plane, including at a change of physical row.
 LOWER, UPPER = (0, 1, 2, 3), (2, 3, 0, 1)
@@ -82,8 +82,9 @@ def card(
     dies: int = 4,
     bond: float = 0.95,
     wafer: float = 5992,
+    street: float = 0.08,
 ) -> float:
-    r = 145 / (math.sqrt(area) + 0.2)
+    r = 145 / (math.sqrt(area) + street)
     sites = math.floor(math.pi * (r * r - math.sqrt(2) * r))
     logic = (1 + 0.09 * area / 1000) ** -10
     dram = 0.975 * (1 + 0.08 * area / 1000) ** -10
@@ -93,15 +94,16 @@ def card(
 
 
 def footprint(
-    gain: float = 1.30,
+    density: float = 0.59,
     fraction: float = 0.83,
     pitch: int = 3,
     site_groups: int = 288,
     *,
+    rim: int = 24,
     tight: bool = False,
 ) -> int:
     """Square side in um. Keep 16 by 6 ports. Bound the aspect ratio at two."""
-    area = 37.47e6 * fraction * ROWS / (2**20 * gain)
+    area = 1e6 * 2048 * 8 * ROWS * fraction / (2**30 * density)
     sizes = []
     for w in range(math.floor(math.sqrt(area / 2)), math.ceil(math.sqrt(2 * area)) + 1):
         h = math.ceil(area / w)
@@ -110,20 +112,20 @@ def footprint(
         width = math.ceil(5 * w / pitch)
         rows = math.ceil(site_groups / ((width - 2) // 13)) + 2
         height = math.ceil(10 * h / pitch) + rows
-        sizes.append(pitch * max(16 * width, 6 * height))
+        sizes.append(2 * rim + pitch * max(16 * width, 6 * height))
     return min(sizes) if tight else max(round(SIDE * 1000), min(sizes))
 
 
-def scratch(groups: int = GROUPS) -> tuple[int, int, int]:
+def scratch(groups: int = GROUPS, panels: int = PANELS) -> tuple[int, int, int]:
     """Capacity by phase, in 4 KiB pages. Include separate routing and state storage."""
     # Two rows of stripe pages per group, residual, steering, norms and scales.
     common = 2 * PORTS * groups + 128 + 64 + 48
-    tiles = 2 * math.ceil(BATCH * 64 * PANELS * 4 / PAGE)
+    tiles = 2 * math.ceil(BATCH * 64 * panels * 4 / PAGE)
     # The O and down exchange can stream in chunks. No full logits buffer.
     dense = 128 + 224 + tiles + 64
     # Q, FP32 recurrence, statistics, double QK, probability and PV, append tile, BF16 output
     attention = 64 + 128 + 4 + 64 + 32 + 64 + 8 + 64
-    head = 128 + tiles + 2 * PANELS + 2 * 32
+    head = 128 + tiles + 2 * panels + 2 * 32
     # A second 512 KiB region is reserved for normalized activations and fanout.
     return common + dense + 128, common + attention, common + head
 
@@ -146,7 +148,7 @@ def step(m: dict[str, Any], context: int = 4096, packed: bool = False) -> dict[s
 @dataclass(frozen=True)
 class Config:
     panels: int = PANELS
-    lanes: int = LANES
+    slices: int = SLICES
     groups: int = GROUPS
     gap: int = 100
     overlap: int = 64
@@ -166,7 +168,7 @@ class Config:
 
     @property
     def link(self) -> float:
-        return 12.6 * self.lanes
+        return 28.8 * self.slices
 
     @property
     def exchange(self) -> int:
@@ -361,6 +363,32 @@ def replay(r: dict[str, Any], c: Config) -> tuple[float, float, int, int]:
     return float(r["tpot"]) * 1000, total / 1e6, worst, blocked
 
 
+def control(s: Stream) -> tuple[int, int, int]:
+    """Peak issue demand at 1 GHz. A common counter drives all ports.
+
+    A reader instruction covers the whole packet including its active mask.
+    The writer slot has independent row-command and burst-enable bits.
+    Both slots use the same tick. Each endpoint has a local counter.
+    """
+    c = s.c
+    opens, bursts = [], []
+    for k, t in enumerate(s.fill):
+        if not k or k in s.restarts or (s.first + k) % PAIRS in (0, 12):
+            opens.append(t - c.gap)
+        bursts.append(t)
+    # Layer barriers refresh all ports. Head barriers only send logits.
+    if s.cursor == WEIGHTS + KV + PORTS and c.interleave:
+        (end,) = s.restarts.values()
+        period = max(c.each_ns, c.gap)
+        opens.extend(range(end - c.refresh_time, end, period))
+    reads = [begin for _, _, begin, _ in s.events]
+    writes = set(opens).union(bursts)
+    assert len(set(opens)) == len(opens) and min(opens) >= 0
+    assert len(set(bursts)) == len(bursts) and min(bursts) >= 0
+    assert len(set(reads)) == len(reads)
+    return len(reads), len(writes), len(set(reads).intersection(writes))
+
+
 def surplus(steps: int = 2) -> int:
     """Count unused refresh command slots in one full period.
 
@@ -389,12 +417,22 @@ def main() -> None:
     print("wave widths", [wave_sizes(s, PANELS) for s in (*DENSE, HEAD)])
     print("case: engine ms, schedule ms, longest body ns, bank stalls ns")
     base = Config()
+    counts = []
+    for phase in range(PAIRS):
+        trace = Stream(phase, base)
+        trace.layer()
+        counts.append(control(trace))
+    print(
+        "reader, writer and simultaneous issue",
+        [(min(x), max(x)) for x in zip(*counts, strict=True)],
+    )
     for title, cfg in (
         ("selected", base),
         ("50 panels", replace(base, panels=50)),
         ("52 panels", replace(base, panels=52)),
-        ("13 lanes", replace(base, lanes=13)),
-        ("12 lanes", replace(base, lanes=12)),
+        ("5 slices", replace(base, slices=5)),
+        ("7 slices", replace(base, slices=7)),
+        ("8 slices", replace(base, slices=8)),
         ("3-step refresh", replace(base, rotation=3)),
         ("separate refresh", replace(base, interleave=False)),
         ("150 ns refresh", replace(base, each_ns=150)),
@@ -423,11 +461,13 @@ def main() -> None:
         print(f"{title}: {engine:.6f} {finite:.6f} {worst} {stalls}")
     for side in (
         footprint(),
-        footprint(1.25),
-        footprint(1.20),
+        footprint(0.58),
+        footprint(0.57),
+        footprint(16 * 1.30 / 37.47),
         footprint(fraction=1.0),
         footprint(pitch=4),
         footprint(site_groups=576),
+        footprint(rim=50),
     ):
         print(side, round(card((side / 1000) ** 2), 3))
 

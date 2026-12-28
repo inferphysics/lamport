@@ -35,7 +35,7 @@ def test_rebuild_from_stock() -> None:
         "tier.stacked_dram.capacity_bytes": CAPACITY,
         "tier.stacked_dram.read_bytes_per_s": 96 * 1024 * 0.5e9 / 8 * (15 / 16),
         "tier.host.read_bytes_per_s": 12e9,
-        "level.card.bytes_per_s": 14 * 14e9 * 0.9,
+        "level.card.bytes_per_s": 6 * 16 * 16e9 / 8 * 0.9,
         "level.node.bytes_per_s": 12e9,
         "peak.bf16": PEAK,
     }.items():
@@ -52,36 +52,61 @@ def test_rebuild_from_stock() -> None:
 def test_geometry_and_power() -> None:
     m = _machine()
     b = load_silicon(PRICES)
-    area = 11.952**2
-    # rectangular banks and a guarded 3 um grid of 13-site repair groups
-    assert 149 * 193 > 37.47e6 * 0.83 / 1.30 * 1240 / 2**20
-    assert 5 * 149 <= 747 and 2 * 5 * 193 + 54 <= 1992
-    assert 16 * 747 == 6 * 1992 == 11952 and 1992 % 3 == 0
-    assert (747 // 3 - 2) // 13 * (54 // 3 - 2) >= 288 == (1024 + 128) // 4
-    assert R["footprint"](tight=True) == 11856
+    area = 11.568**2
+    # One rim around the whole stack. No shared area between ports.
+    assert 144 * 186 > 1240 * 2048 * 8 * 0.83e6 / (0.59 * 2**30)
+    assert 5 * 144 == 720 and 10 * 186 + 54 <= 1920
+    assert 16 * 720 == 6 * 1920 == 11568 - 2 * 24
+    assert (720 // 3 - 2) // 13 * (54 // 3 - 2) == 288 == (1024 + 128) // 4
+    assert R["footprint"](tight=True) == 11568
+    assert R["footprint"](0.58) == 11664
+    assert R["footprint"](16 * 1.30 / 37.47) == 11904
     assert b.area_mm2(m) == pytest.approx(
         {
             "compute": 51 * 32 * 64 * 44 / (4 * 128 * 128),
-            "fixed": 3 * (800 / 16 - 45.43) + 2 * 3.67 + 7 * 1.25,
+            "fixed": 3 * (800 / 16 - 45.43) + 3.67 + 7 * 1.25 + (area - 11.52**2),
             "sram": 11 * 2**20 * 0.274e-6,
-            "links": 15 * 0.63,
+            "links": (7 * 19 + 8) * 0.02,
             "memory_interface": 6 * 5,
         }
     )
     assert b.stacked_layers(m) == pytest.approx((4, CAPACITY / 4))
-    assert 11.904**2 < sum(b.area_mm2(m).values()) < area
-    assert b.bonded_sites(area) == 394
+    active = sum(b.area_mm2(m).values()) - (area - 11.52**2)
+    assert 11.472**2 < active < 11.520**2 < active + 1.375
+    assert b.bonded_sites(area) == 431
     totals = b.breakdown(m)
     assert totals["area_mm2"] == pytest.approx(area)
     assert b.cost(m) == pytest.approx(R["card"](area))
-    assert b.static_w == math.ceil(100 * (area * 55 / 400 + 2 * 0.73 + 7 * 0.38 + 6 * 0.48)) / 100
+    assert b.cost(m) < R["card"](area, street=0.2) < R["card"](8.388**2, stacks=4, street=0.2)
+    assert b.static_w == math.ceil(100 * (area * 55 / 400 + 0.73 + 7 * 0.38 + 6 * 0.48)) / 100
     watts = totals["power_w"]
     assert watts == pytest.approx(
-        b.static_w + 417.792 * 0.204 + 8 * (5.76 * 0.77 + 22.528 * 0.219 + 0.1884 * 6.87)
+        b.static_w + 417.792 * 0.204 + 8 * (5.76 * 0.77 + 22.528 * 0.219 + 0.1848 * 1.70)
     )
     ceiling = math.floor(100 * area * 50 / (27 + 4 * 1.2 + 300 / 130)) / 100
-    assert watts < ceiling == pytest.approx(209.41)
+    assert watts < ceiling == pytest.approx(196.17)
     assert R["temperature"](watts) < 85 < R["temperature"](watts, cooler=34)
+
+
+def test_peer_and_host_edges() -> None:
+    # Keep endpoints on opposite sides. Each 9 x 3 slot includes
+    # all eight supply/return pads, plus a 4 x 3 auxiliary per link.
+    sites: set[tuple[int, int]] = set()
+    signal_count = 0
+    for slices, row in ((6, 0), (1, 85)):
+        width = 9 * slices + 4
+        start = (88 - width) // 2
+        assert start >= 1 and start + width < 88
+        for x, y in itertools.product(range(start, start + width), range(row, row + 3)):
+            assert (x, y) not in sites
+            sites.add((x, y))
+        signal_count += 19 * slices + 4
+    assert (max(y for _, y in sites) + 1) * 130 <= 11520
+    assert len(sites) == 213 and signal_count == 141
+    cfg = R["Config"]()
+    assert cfg.link == pytest.approx(16 * 16 * 6 * 0.9 / 8)
+    assert cfg.exchange == 296 + math.ceil(524288 / cfg.link)
+    assert math.ceil(100 * 7 * 512 * 0.7 / (8 * (cfg.link + 12))) == 170
 
 
 def test_interleaved_planes() -> None:
@@ -192,18 +217,22 @@ def check_trace(s: Any) -> None:
 
 def test_streams() -> None:
     cfg = R["Config"]()
-    assert cfg.interval == 176 and cfg.exchange == 3269
+    assert cfg.interval == 176 and cfg.exchange == 3331
     assert cfg.bandwidth == 5760 < 96 * 4096 * 100 / (100 * 64 + 8 * 36)
     assert (96 * 64 + 8192 + 8192) * 1e9 == 22528e9
     for phase in range(25):
         s = R["Stream"](phase, cfg)
         s.layer()
         check_trace(s)
+        read, write, both = R["control"](s)
+        assert read == len(s.events) and len(s.fill) <= write <= len(s.fill) + 160
+        assert 1469 <= write <= 1473 and both == 0
         assert list(s.restarts.values()) == [s.edges[2] + 208 + cfg.refresh_time]
         assert s.stalls > 0 and s.cursor == 137312
     s = R["Stream"](R["HEAD_AT"], cfg)
     s.dense(R["HEAD"])
     assert s.cursor == 128256
+    assert R["control"](s)[0] == 128 * 20
     assert len(s.restarts) == 19
     for i, k in enumerate(s.restarts, 1):
         _, end, _, stop = s.events[128 * i - 1]
@@ -315,6 +344,8 @@ def test_refresh_and_limits() -> None:
     assert trial(groups=6) < 10 < trial(groups=5)
     assert trial(overlap=48) < 10 < trial(overlap=0)
     assert trial(panels=50) > 10
+    assert trial(slices=5) > 10
+    assert trial(overlap=48, reread=True, delay=15) > 10
     assert trial(limit=32 / 33) < 10 < trial(limit=32 / 34)
     assert trial(score_ops=9) > 10 and trial(limit=0.7) > 10
 
@@ -342,3 +373,7 @@ def test_full_grid() -> None:
         if s["tpot"] <= 0.01:
             passing.append((book.cost(d), s["tpot"], n, peak, s["capacity_used"]["host"]))
     assert min(passing) == pytest.approx((best["cost"], best["tpot_s"], 2, PEAK, 0))
+    # Even with the same speed target, dropping the seal from the price
+    # would let a 52nd panel fit at equal cost by consuming its area.
+    (next_peak,) = [q for q in passing if q[2:4] == (2, PEAK + 8192e9)]
+    assert next_peak[0] > best["cost"]

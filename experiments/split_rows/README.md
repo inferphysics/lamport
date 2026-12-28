@@ -1,66 +1,74 @@
-# Two stacks with 96 ports and staggered row openings
+# Two stacks, one shared schedule per stack
 
-**$347.55 per card, 9.85768 ms/token in Lamport.** A separate schedule
-with finite banks, refresh and output traffic gives **9.927785 ms**.
-Both are projections for Llama-3.1-70B with 32 requests, 4,096 cached
-positions, FP8 weights and KV, BF16 compute and no host spill. Neither
-is a physical measurement. The schedule has about 72 µs to spare.
+**$315.93 per card at 9.86759 ms/token** in Lamport. The separate
+[replay](replay.py) takes **9.938265 ms** with finite queues, refresh,
+the current KV position, a serialized append and the full logits
+exchange. Both results are projections for Llama-3.1-70B, 32 requests,
+4,096 cached positions, FP8 weights and KV, BF16 compute and no host
+spill. The schedule has 61.7 µs to spare.
 
-| Design | Devices | Ports per device | USD/card | Engine ms |
+I kept the two 96-port stacks and their staggered row openings. Each
+now has a single sequencer, a short parallel link and smaller memory
+banks. The key question is whether the logic **and** the arrays fit
+inside the same 11.52 mm square before adding the seal. The logic has
+0.475 mm² to spare there. The array needs about 0.58633 Gb/mm²
+on the source die. The published **estimate** is 0.59. This assembled design has only been simulated.
+
+| Grid | Stacks | Scribe width | USD/card | Engine ms |
 | --- | ---: | ---: | ---: | ---: |
-| [Previous split rows](https://github.com/strongkeep-debug/lamport/tree/4b95cb128496d602b95ce928c0d4a8d8c3d3a58f/experiments/split_rows) | 4 | 60 pairs of half ports | 386.18 | 9.70980 |
-| [#454 quartet](https://github.com/luxujing0/lamport/tree/ebb5e85f8abb2fe15dd355c0041cd35b7d74c94a/experiments/stripe_sram/quartet) | 4 | 48 | 371.48 | 9.88841 |
-| [This grid](sizing.json) | 2 | 96 | 347.55 | 9.85768 |
+| [Previous TP2](https://github.com/strongkeep-debug/lamport/tree/ac1f6f2d0ea810a92c6352b06fecbcc184312a82/experiments/split_rows) | 2 | 200 µm | 347.55 | 9.85768 |
+| [#460 ring](https://github.com/Neutize/lamport/tree/97f9977d6e661ff626035e82ef6ea68add164d0c/experiments/parallel_ring) | 4 | 200 µm | 326.34 | 9.92884 |
+| This layout at the previous width | 2 | 200 µm | 321.85 | 9.86759 |
+| #460 with only the street changed | 4 | 80 µm | 318.60 | 9.92884 |
+| [This grid](sizing.json) | 2 | 80 µm | **315.93** | 9.86759 |
 
-All three use four DRAM planes. I reran both controls on the same
-release build. Price hashes, grids and winning rows reproduced exactly.
-The main saving comes from paying for two tests. Simply removing
-two of the smaller stacks would run out of memory. This design moves
-peripheral circuitry, doubles the ports per stack relative to #454,
-and overlaps the start of one row with the end of another.
-
-The first things I would measure are the rate of issuing dense tiles,
-the latency of the row change and the cost of moving the periphery.
-Four extra clocks per 64-cycle panel step, serial row openings, or a full
-peripheral budget on every memory die can change the conclusion.
-See [timing failures](#timing-failures) and [cost risks](#cost-risks).
+I reran all five grids on one release build. The two original controls
+reproduced their price hashes and best rows exactly. Comparing the
+published ring with this grid gives a $10.41 difference. Giving both
+designs the same cut leaves **$4.50** at 200 µm or **$2.66** at 80 µm
+before rounding the totals. The [cost comparison](#why-two-are-cheaper-than-four)
+also shows when the four-stack option costs less.
 
 ## What fits on a plane
 
-One plane has 16 columns and six rows of ports. Each port covers
-747 × 1,992 µm. With 50 banks per port, 1,240 rows per bank and
+Sixteen columns by six rows of ports occupy 11,520 × 11,520 µm. A port
+is 720 × 1,920 µm. With 50 banks per port, 1,240 rows per bank and
 2 KiB per row, four planes hold **48,758,784,000 B** per stack.
 Start with the 1,280-row bank, four layers and 0.5 Gb/s pins in
 [Li et al., ATLAS, Table 3](https://arxiv.org/pdf/2604.08044#page=7).
 The 96 ports share their vertical wires across layers.
 
-* [TechInsights](https://www.techinsights.com/blog/micron-d1b-lpddr5x-dram-transistor-characterization-report)
-  gives 37.47 mm² for a 16 Gb Y52P die. Its
-  [floorplan](https://www.techinsights.com/blog/micron-technology-mt62f1g64d4am-031xtc-d1b-nm-16-gb-lpddr5-memory-floorplan-analysis)
-  gives 83% for arrays **including array peripherals**. Keep that entire
-  fraction. Using only the 71% subarray area would omit local circuitry.
+* [SK hynix](https://news.skhynix.com/en/1c-lpddr6-development-2026/)
+  describes a 16 Gb LPDDR6 device on 1c. The LPDDR6 section of
+  [SemiAnalysis at ISSCC 2026](https://newsletter.semianalysis.com/p/isscc-2026-nvidia-and-broadcom-cpo)
+  projects **0.59 Gb/mm²** using the GDDR7 density change. The
+  vendor did not give the die area. I use nominal DRAM Gb as 2³⁰
+  bits, so a 16 Gb part holds 2²⁰ rows of 2 KiB. This is a density
+  transfer to a custom plane, not an LPDDR link or timing model.
+* Use the 83% area fraction including local peripherals from the
+  [TechInsights Y52P floorplan](https://www.techinsights.com/blog/micron-technology-mt62f1g64d4am-031xtc-d1b-nm-16-gb-lpddr5-memory-floorplan-analysis).
+  The 71% subarray fraction alone would omit local circuitry. The
+  transfer across vendors, generations and row organizations is a risk.
 * [Wang et al., sections 2.1–2.2](https://www.mdpi.com/2079-9292/12/5/1077)
   describe moving I/O, test and control onto logic, with repeated memory
   blocks and on-die power. Here, common functions must fit the controllers,
-  sequencers and fixed area below. The old 17% includes items that
+  sequencers and fixed area below. The other 17% includes items that
   need replacing, sharing or relocating. Leaving routine functions
   on every die, or simply adding their old areas to logic, costs more.
-* [Micron, p. 1](https://www.mouser.lt/pdfDocs/1-gamma-technology-brief.pdf#page=1)
-  reports over 30% more bits per wafer for 16 Gb DDR5 on 1γ versus 1β.
-  Take 1.30 as a proxy for the LPDDR array density gain. Yield, scribe
-  and edge loss also affect bits per wafer. There is no measurement
-  here of a 1γ stack with these peripherals.
-* A 16 Gb die has 2²⁰ rows of 2 KiB. One bank needs
-  `37.47e6 × 0.83 × 1240 / (2²⁰ × 1.30) = 28,290.47 µm²`.
-  Give it 149 × 193 = 28,757 µm². This particular rectangle needs a
-  gain of at least 1.279×. The dimensions allow repartitioning the
-  subarrays. Place 5 × 5 banks on each side of a 747 × 54 µm via
-  field. That leaves 2 µm across and 8 µm down. Wiring, power,
-  mechanical clearance, seals and repair must fit this layout.
+* A bank needs
+  `1240 × 2048 × 8 × 0.83 × 10⁶ / (2³⁰ × 0.59) = 26,617.54 µm²`.
+  Give it 144 × 186 = 26,784 µm². Place 5 × 5 banks on either side
+  of a 720 × 54 µm bond field. This takes 720 × 1,914 µm, leaving
+  6 µm in height. Local wiring must fit the area already counted.
+* Reserve a 24 µm rim outside the ports on every edge and include
+  it in the logic price. [Dialog, US20200185337A1, Background](https://www.freepatentsonline.com/y2020/0185337.html)
+  describes a seal structure of around 20 µm including isolation.
+  This leaves 4 µm of allowance per edge. The wafer street is
+  separate. The die side is 11,568 µm.
 
 Use the guard and repair idea from [#448](https://github.com/inferphysics/lamport/pull/448).
-At 3 µm pitch there are 249 × 18 sites. Remove an outer site on
-each side. This fits `floor(247 / 13) × 16 = 304` groups. Use 288,
+At 3 µm pitch there are 240 × 18 sites. Discard the outer row
+and column on each edge. This fits `floor(238 / 13) × 16 = 288` groups,
 each with four signals, four supply, four return and one spare.
 That allows 1,024 data pins and 128 command, clock and control pins.
 One possible division uses 32 bits per plane including 11 row bits,
@@ -105,7 +113,7 @@ That gives 5,879 GB/s across 96 ports. The machine uses 5,760 GB/s,
 15/16 of raw. The replay pays for the individual commands including
 cold starts, truncated rows and bank conflicts.
 
-**Refresh.** Use both 3,269 ns peer exchanges in each layer. Stop
+**Refresh.** Use both 3,331 ns peer exchanges in each layer. Stop
 read traffic, make 31 successive 100 ns row visits per port in
 parallel across ports, then reopen the stream cold. Keep the unread
 suffix of the last stripe in SRAM. The first exchange can overlap
@@ -123,7 +131,7 @@ The same source notes that temperature can change the required rate.
 
 The engine places 10,957,608.24 B in SRAM and the rest in the stack.
 For the schedule I moved **all** persistent data to DRAM and reran
-the engine with TP2. It still gives 9.85768 ms. Each layer takes
+the engine with TP2. It still gives 9.86759 ms. Each layer takes
 104,448 pages of dense weights, 32,768 of KV and four pages for the
 two norms in the stock count. With both vocabulary tables that is
 46,014,922,752 B per stack. The physical packing below grows the
@@ -240,7 +248,7 @@ Keep both norms. Move the first 48 metadata pages in 96 ns. Use
 192 ns for normalization before QKV and again before gate/up.
 During the preceding peer exchange, fold residual addition, squares
 and a running row reduction into the receive path. That stream
-handles at most 89 BF16 values/ns. Allow 96 ns of drain including
+handles at most 87 BF16 values/ns. Allow 96 ns of drain including
 reciprocal square roots. Then two multiplies per hidden element
 take 157 ns. Reading 512 KiB and writing 512 KiB plus a 16 KiB
 weight broadcast fits the local path. Use the same scheme at input
@@ -319,13 +327,53 @@ accumulators to feed consumers directly. The timing check reserves
 queue banks explicitly. The remaining local paths, data forwarding
 and operation budgets are engineering constraints.
 
+### Shared control
+
+All 96 ports advance together. One fixed program drives the packet
+reader and a stripe writer with its own local address and credit
+counters. A reader command starts a packet, including its panel
+mask. A writer command carries independent enables for the row
+command and data burst, so an opening can coincide with a burst on
+another plane. At refresh the same address goes to all 96 ports.
+There is no general dispatch to independent cores.
+
+`control()` bins the read starts, openings, refresh visits at the
+first barrier and burst starts at 1 ns resolution. Over the 25
+starting phases the layer body has 2,403 reader ticks and 1,469
+to 1,473 writer ticks. No tick needs two read starts, two openings
+or two burst starts. In the selected trace no reader tick coincides
+with a writer tick either. The 31 refresh visits at the final
+exchange are separate, with the reader idle. The head has 2,560
+reader and 1,356 writer ticks before gathers. The endpoint counters
+expand the regular loops. These checks bound command demand. Clock
+distribution, instruction storage, stall propagation and the local
+control logic still have to fit the area and pipelining budgets.
+
 ## Step time and interconnect
 
-Fourteen [112 Gb/s RX/TX pairs](https://doi.org/10.1109/JSSC.2023.3313524)
-at 90% payload give 176.4 GB/s in each direction. Reserve a fifteenth
-for the 12 GB/s host path. Use a direct full-duplex exchange of the two
+Thanks to [#460](https://github.com/inferphysics/lamport/pull/460)
+for the lead on the [ODSA BoW concept, slides 3–6, 12 and 15](https://146a55aca6f00848c565-a7635525d40ac1c70300198708936b4e.ssl.cf1.rackcdn.com/images/19c496c4b550cc30f4bed90fe2f7163ecd8dae0e.pdf).
+Use the proposed simultaneous bidirectional Turbo mode on a shared
+organic substrate. Each of six slices sends 16 bits in parallel at
+16 Gb/s per wire in each direction. Take 90% payload for 172.8 GB/s
+each way. A seventh slice goes to a 12 GB/s host bridge. Keep the
+traces below 50 mm. The area and energy estimates depend on the
+bidirectional proposal. Two unidirectional interfaces would need new
+wiring and area checks.
+
+Use an 88 × 88 C4 grid at 130 µm pitch inside the rim. Six 9 × 3
+slices plus a 4 × 3 auxiliary block take 58 columns along the facing
+edge. The host uses 13 columns on the far edge. Each slice gets 16
+data, two clock, one mode, four supply and four return bumps. Allow
+four signals and eight supply/return per auxiliary block. This takes
+213 positions, 141 signals. The tests check placement and separation.
+The remaining positions must handle power and other services.
+Trace escape, substrate losses, error rate and power integrity need
+layout and electrical validation.
+
+Use a direct full-duplex exchange of the two
 partials. Both devices can reduce locally on receipt. Each exchange takes
-`200 + ceil(32 × 8192 × 2 / 176.4) + 96 = 3,269 ns`. The 200 ns comes
+`200 + ceil(32 × 8192 × 2 / 172.8) + 96 = 3,331 ns`. The 200 ns comes
 from the base machine. Consume the receive stream in chunks so that
 the last 96 ns need only cover drain. For example two 128 KiB buffers
 can alternate without holding the whole peer result.
@@ -337,47 +385,48 @@ enforce the refresh and reuse dependencies. Subtract its duration
 once before taking the body maximum. Keep the second exchange after
 the body. Retain 660 µs on the host and all 80 × 5 µs overheads.
 
-* The body ranges from 101,557 to 101,669 ns over starting phases.
+* The body ranges from 101,495 to 101,607 ns over starting phases.
   The engine budgets 102,189.65 ns, with 97,678.67 ns of reads at
-  the all-stack point. Sync grows from 6,344.31 to 6,538 ns per
-  layer, adding 15.495 µs per step.
+  the all-stack point. Sync grows from 6,468.15 to 6,662 ns per
+  layer, adding 15.508 µs per step.
 * Charge 100 + 64 + 24 ns for the append after every layer, adding
   15.040 µs. Do not borrow this time for refresh.
 * Store adjacent halves of a vocabulary input on different ports.
   Serialize 32 random two-page reads at 176 ns each, one exchange,
   two stripes of table metadata at 164 ns each and the 512 ns final
-  norm, 9.741 µs combined.
+  norm, 9.803 µs combined.
 * The local head needs 93,688 ns with cold starts between waves.
   Retain the engine's 114,963.36 ns. After each wave, with the reader
   and producer stopped, send all local BF16 logits to the peer.
-  For n panels pay `200 + ceil(32 × n × 64 × 2 / 176.4) + 128` ns.
+  For n panels pay `200 + ceil(32 × n × 64 × 2 / 172.8) + 128` ns.
   Across 20 waves this moves 4,104,192 B per direction and adds
-  29.828 µs. Allow 128 ns for casting and drain on each wave.
+  30.326 µs. Allow 128 ns for casting and drain on each wave.
   Further on-host sampling or a full logits transfer to the host
   is outside the workload.
 
 ### Timing failures
 
-Each row varies only the named inputs to the separate schedule.
-When clock, lanes, bandwidth or panel count change, so does the
-engine floor. These sensitivity runs are not additional priced cards.
+Each row changes the named inputs in the separate schedule. Changing
+the clock, link, bandwidth or panel count also updates the engine
+floor. These are timing controls. Only the selected point is priced
+with the full layout.
 
 | Change | Time in ms |
 | --- | ---: |
-| Selected | 9.927785 |
-| 50 panels / 52 panels | 10.093924 / 9.880270 |
-| 13 lanes / 12 lanes | 9.966295 / 10.011366 |
-| 6 groups / 5 groups | 9.927785 / 10.119595 |
-| Opening hidden by 48 ns / 32 ns / none | 9.973684 / 10.067936 / 10.256352 |
-| 110 ns / 120 ns opening, also applied to refresh | 9.978700 / 10.089796 |
-| 150 ns refresh / no refresh overlap at 100 ns | 10.116960 / 10.423785 |
-| Tail read-modify-write | 9.940905 |
-| Tail reread, 48 ns lookahead, 15 ns SRAM and steering | 9.994712 |
-| 8 / 9 operations per score | 9.974192 / 10.157792 |
-| 66 ns page instead of 64 ns | 10.026340 |
-| 33 ns / 34 ns dense issue | 9.973278 / 10.073262 |
-| 1.90 GHz | 10.364108 |
-| Limit each active dense panel to 70% issue | 12.242073 |
+| Selected | 9.938265 |
+| 50 panels / 52 panels | 10.104389 / 9.885790 |
+| 5 peer slices / 7 peer slices | 10.040581 / 9.881227 |
+| 6 groups / 5 groups | 9.938265 / 10.130075 |
+| Opening hidden by 48 ns / 32 ns / none | 9.979204 / 10.073456 / 10.261872 |
+| 110 ns / 120 ns opening, also applied to refresh | 9.979260 / 10.090356 |
+| 150 ns refresh / no refresh overlap at 100 ns | 10.117520 / 10.434265 |
+| Tail read-modify-write | 9.951385 |
+| Tail reread, 48 ns lookahead, 15 ns SRAM and steering | 10.000232 |
+| 8 / 9 operations per score | 9.979712 / 10.163312 |
+| 66 ns page instead of 64 ns | 10.031860 |
+| 33 ns / 34 ns dense issue | 9.978798 / 10.078782 |
+| 1.90 GHz | 10.374588 |
+| Limit each active dense panel to 70% issue | 12.252553 |
 
 The last row is important. The engine's 70% decode efficiency applies
 to the whole product. The replay uses peak issue on **active** panels
@@ -387,23 +436,31 @@ again inside that loop misses badly. A 52nd panel makes the stock
 planner faster but does little for the separate schedule because it
 does not remove a wave.
 
+The five-slice engine result alone would pass at 9.96468 ms. Charging
+for the full transfers and finite buffers rules it out. A seventh
+peer slice could improve the schedule, but spends another 0.38 mm²
+of the 0.475 mm² logic headroom. The selected six leave 231 ns
+between the end of the refresh sequence and the end of each exchange.
+
 ## Why two are cheaper than four
 
-The [price file](../../silicon/n7-split-rows.yaml) has 26 estimates,
-nine paper values and one vendor value. Four published ranges use their
-midpoints. The scorer counts zero assumed figures. That count covers
-priced inputs only. The machine, density transfer, clock and controller
-schedule are hypotheses.
+The [price file](../../silicon/n7-split-rows.yaml) has 27 estimates,
+eight paper values and one vendor value. Five published ranges use
+their midpoints. The scorer counts zero assumed figures. This covers
+the priced inputs only. The machine, layout, density transfer and
+schedule remain hypotheses.
 
 | Per stack | mm² | Basis |
 | --- | ---: | --- |
 | 51 panels | 70.125 | 44 × 51 × 32 × 64 / (4 × 128 × 128) |
 | Six memory controllers | 30.000 | 16 channels each |
-| Two sequencers and seven vector blocks | 16.090 | 2 × 3.67 + 7 × 1.25 |
+| One sequencer and seven vector blocks | 12.420 | 3.67 + 7 × 1.25 |
 | Three non-core shares | 13.710 | 3 × (800 / 16 − 45.43) |
 | 11 MiB SRAM | 3.160 | 11.534336 MB at 0.274 mm²/MB |
-| Fifteen RX/TX pairs | 9.450 | 15 × 0.63 |
-| Logic / site | **142.535 / 142.850** | 11.952 mm square |
+| Seven slices and two auxiliary blocks | 2.820 | 141 × 0.02 |
+| Logic before rim / active area | **132.235 / 132.710** | 11.520 mm square |
+| Rim | 1.108 | 11.568² − 11.520² |
+| Total / bonded site | **133.344 / 133.819** | 11.568 mm square |
 
 Transfer MAC area from
 [TPUv4i, Tables 1 and 7](https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf)
@@ -417,90 +474,95 @@ would hide this risk.
 Use [ATLAS, Tables 3 and 4](https://arxiv.org/pdf/2604.08044#page=10)
 for the 5 mm² controllers, vectors, sequencers and the gap between
 core and die areas. Group two controllers per 32 ports, the channel
-count of one Stratum core. The two sequencers broadcast a fixed
-schedule to the local engines. There is no inter-core mesh in this
-layout. Steering, FP8 conversion, distribution, reductions, test,
-repair and the functions transferred off DRAM must fit in the fixed
-shares and the six controllers. In particular the 13.71 mm² is a
-budget for unmeasured layout costs. Any extra 0.315 mm² exhausts logic
-slack. The 16-column layout on a 3 µm pitch advances the square side
-in 48 µm steps. The next smaller side, 11.904 mm, fails on logic.
+count of one Stratum core. The sequencer broadcasts a common
+schedule to the local engines. There is no inter-core mesh. Steering,
+FP8 conversion, distribution, reductions, test, repair and the
+functions transferred off DRAM have to fit the fixed budgets and
+the six memory controllers. The next smaller active side in this
+layout, 11.472 mm, fails on logic. Charging the seal on the logic
+side matters too. Omitting it would let a 52nd panel fit at the
+same nominal site cost even though it crosses the active boundary.
 
 Use the [bonded model](../../docs/design/silicon-cost.md) and
-`card()` in the replay. For area A and `r = 145 / (√A + 0.2)`,
-the integer part of `π × (r² − √2 r)` gives 394 wafer sites.
-Logic yield is 88.01%. Multiply by the DRAM term
+`card()` in the replay. The
+[ITRS assembly roadmap, wafer singulation](https://www.semiconductors.org/wp-content/uploads/2018/08/2011AP.pdf#page=77)
+gives 60–100 µm for a conventional scribe region. I take the midpoint
+and assume one aligned street on all five wafers. Alignment, process
+monitors, chipping and kerf control may require a wider one. For
+area A and `r = 145 / (√A + 0.08)` the integer part of
+`π × (r² − √2 r)` gives 431 wafer sites. Keep 5 mm of edge loss.
+
+Logic yield is 88.72%. Multiply by the DRAM term
 `0.975 × (1 + 0.00008A)⁻¹⁰`, four bond yields of 0.95 and one
-attach yield of 0.99. Combined yield is 61.76%. Per site divide
-`9500 + 4 × (5992 + 1000)` by 394. Add the $10 test charge **before**
+attach yield of 0.99. Combined yield is 62.70%. Divide
+`9500 + 4 × (5992 + 1000)` by 431. Add the $10 test charge before
 dividing by combined yield. Packaging adds $0.025253 per mm².
 
 | Whole card | Bonded wafers after yield | Tests after yield | Package | Total USD |
 | --- | ---: | ---: | ---: | ---: |
-| #454, 4 × 8.964 mm square | 305.07 | 58.30 | 8.12 | 371.48 |
-| Here, 2 × 11.952 mm square | 307.96 | 32.38 | 7.21 | 347.55 |
+| Earlier TP2 at 200 µm | 307.96 | 32.38 | 7.21 | 347.55 |
+| #460 at 200 µm | 261.92 | 57.32 | 7.11 | 326.34 |
+| This layout at 200 µm | 283.19 | 31.90 | 6.76 | 321.85 |
+| #460 at 80 µm | 254.17 | 57.32 | 7.11 | 318.60 |
+| This layout at 80 µm | 277.28 | 31.90 | 6.76 | 315.93 |
 
-Components round separately. The larger dies actually **increase**
-the first column. Eliminating two tests saves $25.91 after yield. At
-a common $5 test price the totals would be $342.33 and $331.36
-respectively. At $15 they would be $400.63 and $363.75. The test
-price comes from a [KGD estimate](https://siliconanalysts.com/analysis/cowos-packaging-cost-chiplet-vs-monolithic-2026).
-A bonded part may need a different test flow. The result excludes
-the host, board, cooling, development and operation.
+Numbers round independently. The two larger stacks spend **$23.11
+more** on wafers at 80 µm. Avoiding two tests saves $25.43 after
+yield. The [KGD proxy](https://siliconanalysts.com/analysis/cowos-packaging-cost-chiplet-vs-monolithic-2026)
+ranges from $5 to $15 per stack. At $5 the ring wins $289.94 to
+$299.99. At $15 the two-stack card wins $331.88 to $347.26. The
+crossover is about $8.95. Actual stack test pricing may depend on
+area, coverage and retest. The comparison excludes the host, board,
+cooling equipment, development and operation.
 
 ### Cost risks
 
-These are repricings, holding the other inputs fixed. Larger devices
-would need new power and timing checks. In `footprint()` search
-integer bank widths and the smallest integer heights that cover the
-required area at an aspect ratio up to two. Round both port
-dimensions to the via pitch. Keep the guard and 13-site groups.
-Use the selected side or the resulting enclosure, whichever is
-larger. This permits repacking. In the logic cases, round up to the
-next 48 µm side step and keep at least the selected site.
+The table changes one assumption at a time. These are repricings.
+A larger site would need a new timing and power check. In
+`footprint()`, enumerate integer bank widths with aspect ratio at
+most two. Use the smallest fitting integer height, round both port
+dimensions to the bond pitch, keep the guards, then add the seal.
+For logic changes round the required active side up to 48 µm steps
+and add 48 µm. Never shrink below the selected site.
 
-| One change | Side in mm | USD/card |
+| Change | Side in mm | USD/card |
 | --- | ---: | ---: |
-| Gain 1.25× | 12.096 | 357.78 |
-| Gain 1.20× | 12.336 | 375.50 |
-| Keep all of the 1β die area before applying 1.30× | 12.978 | 424.95 |
-| Pitch 4 µm | 11.968 | 348.58 |
-| Double all via groups | 12.000 | 351.44 |
-| Double SRAM area | 12.096 | 357.78 |
-| Add 10% to the MAC area | 12.240 | 367.70 |
-| Add a full 6.60 mm² ATLAS network | 12.240 | 367.70 |
-| Add two sequencers | 12.288 | 372.01 |
-| Double the 13.71 mm² fixed shares | 12.528 | 389.10 |
-| 54 panels at 1.90 GHz to restore peak | 12.144 | 361.03 |
+| Density 0.58 Gb/mm² | 11.664 | 321.80 |
+| Density 0.57 Gb/mm² | 11.760 | 328.57 |
+| Previous 1.30× proxy, 0.5551 Gb/mm² | 11.904 | 337.76 |
+| Keep all peripherals on each source die | 12.666 | 392.49 |
+| Bond pitch 4 µm | 11.696 | 324.25 |
+| Double the number of vertical groups | 11.712 | 325.15 |
+| 50 µm seal per edge | 11.620 | 319.23 |
+| Restore a second sequencer | 11.712 | 325.15 |
+| Restore the earlier 9.45 mm² serial PHY budget | 11.856 | 334.88 |
+| Three extra panels for a 1.90 GHz peak target | 11.760 | 328.57 |
 
-Why four planes? At the same byte count, the bank area alone is
-`135.79427 × 4 / planes` mm². Even omitting the via fields, taking
-the larger of this and the logic area and rounding to 48 µm gives
-$482.82 for two planes and $370.25 for three. Five already cost
-$425.96 at the logic floor. These are bounds for this layout and
-wafer law, not alternative machine bids.
-
-The scorer charges the DRAM yield term once. Applying that term
-independently to all four planes gives **$523.57** here versus
-**$483.25** for #454. That change reverses the ranking. The model
-also uses a 10 nm class wafer proxy for 1γ. At $7,000 per DRAM
-wafer this card costs $380.69. At 94% bond yield and the original
-$5,992 wafer it costs $362.27.
+The previous proxy used [37.47 mm² per 16 Gb](https://www.techinsights.com/blog/micron-d1b-lpddr5x-dram-transistor-characterization-report)
+and [1.30× bits per wafer](https://www.mouser.lt/pdfDocs/1-gamma-technology-brief.pdf#page=1).
+Taking that same density here loses to the ring. So does applying
+the DRAM yield term independently to all four planes at a common
+80 µm street, **$465.88 versus $404.81**. The scorer applies it once.
+The 1c manufacturing cost is a 10 nm class proxy. A $7,000 wafer
+gives $345.77 for this card. At the original price but 94% bond yield
+it costs $329.30.
 
 ### Can it be cooled?
 
-Peak modeled power is **197.18 W per device**, about 138 W/cm².
-Include 26.65 W of idle, sequencing, vector and fabric load, even
-where the allowances may overlap. Charge all 15 transceivers, the
-entire SRAM rate and the modeled DRAM path. This transfers energy
-per operation across different designs. The memory-controller,
-refresh and idle estimates need validation. For example billing
-the raw 6,144 GB/s rather than 5,760 adds 2.37 W at 0.77 pJ/bit.
+Peak modeled power is **187.37 W per device**, about 140 W/cm².
+This includes 24.68 W of idle, sequencing, vector and fabric load
+even where those overlap. Charge all seven slices at the full
+512 Gb/s each, both directions at each end. The 0.7 pJ/bit proxy
+becomes 1.70 pJ/bit on 184.8 GB/s of modeled traffic, rounded up.
+Charge full SRAM bandwidth. If all 6,144 GB/s of raw DRAM traffic
+cost 0.88 pJ/bit instead of billing 5,760 at 0.77, that adds 7.77 W
+and drives the temperature estimate to 84.74 °C. Refresh, idle,
+controller and distribution power all need validation.
 
 Use a lidless liquid jet cooler. [Wei et al., Table 3](https://doi.org/10.1016/j.applthermaleng.2019.114535)
 give an area-normalized cooler resistance of 0.27 cm² K/W at
 1 L/min across two 8 mm × 8 mm test chips at 50 W each. Transferring
-that value requires roughly 1.12 L/min **per stack** at the same
+that value requires roughly 1.05 L/min **per stack** at the same
 flow per area, a suitable manifold and extrapolation to higher flux.
 Add four [hybrid interfaces](https://doi.org/10.3390/electronics14132682)
 at 1.2 mm² K/W each and the resistance of
@@ -509,10 +571,10 @@ Treat the full power as crossing all five dies.
 
 At a specified 25 °C inlet with a 10 K allowance for hot spots and
 other drops, the [85 °C retention limit](https://arxiv.org/pdf/2604.08044#page=9)
-gives `50 × 142.850304 / (27 + 4 × 1.2 + 300 / 130)`, rounded down
-to 209.41 W. The selected device reaches **82.08 °C** in this
+gives `50 × 133.818624 / (27 + 4 × 1.2 + 300 / 130)`, rounded down
+to 196.17 W. The selected device reaches **82.76 °C** in this
 one-dimensional estimate. Using the same paper's 600 ml/min cooler
-resistance of 34 mm² K/W instead gives **91.74 °C**. Even an extra
+resistance of 34 mm² K/W instead gives **92.56 °C**. Even an extra
 3 K of hot-spot rise would fail at the chosen flow. The design
 depends on the cooling service and on keeping refresh traffic within
 the timing and power budgets.
@@ -548,19 +610,22 @@ a silicon rule before asking for a plan. One device spills. Two at
 zero host storage. Four devices pass but cost twice as much. Only
 the selected machine has the full physical accounting here.
 
-To repeat the controls, use the same sizing command with each original
-machine and prices, substitute its two lists from `grids` for the two
-`--vary` values, write to another file and score with those prices.
-Compare `prices_sha256`, `grids` and `results[0].best`.
+To reproduce the controls, use each machine, grid and price file
+in its own directory. Substitute the two lists from `grids` for
+the `--vary` values and compare `prices_sha256` and `results[0].best`.
 
-* [Earlier entry](https://github.com/strongkeep-debug/lamport/tree/4b95cb128496d602b95ce928c0d4a8d8c3d3a58f/experiments/split_rows)
-  uses the same three paths at `4b95cb1`, including
-  [the earlier silicon file](https://github.com/strongkeep-debug/lamport/blob/4b95cb128496d602b95ce928c0d4a8d8c3d3a58f/silicon/n7-split-rows.yaml).
-* [Quartet](https://github.com/luxujing0/lamport/tree/ebb5e85f8abb2fe15dd355c0041cd35b7d74c94a/experiments/stripe_sram/quartet)
-  uses its own `machine.yaml` and `prices.yaml` at `ebb5e85`.
+* [Earlier TP2](https://github.com/strongkeep-debug/lamport/tree/ac1f6f2d0ea810a92c6352b06fecbcc184312a82)
+  uses the same three paths at `ac1f6f2`.
+* [Parallel ring](https://github.com/Neutize/lamport/tree/97f9977d6e661ff626035e82ef6ea68add164d0c/experiments/parallel_ring)
+  uses `machine.yaml`, `prices.yaml` and `grid.json` at `97f9977`.
+* For the two common-width controls copy only the
+  `wafer_bonded.scribe_mm` block, including range where present
+  and source, from the opposite price file. Keep each original
+  machine and grid. Run sizing again before scoring.
 
 Credit to #178 for array area, #216, #344, #377, #394 and #414 for
 the wafer and cost models, #421, #437 and #448 for vertical interconnect
 and packing checks, #440 for finite queues, #442 for cross-stack
 comparisons, and #454 for the four-stage attention schedule, conversion
-and accumulator, power and output accounting.
+and accumulator, power and output accounting. Thanks to #460 for the BoW source and
+for the new comparison at 48 ports.

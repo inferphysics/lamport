@@ -41,11 +41,31 @@ A long prompt passes through several kernels between matrix multiplications.
 The layer roofline counts weights, cached context and arithmetic. It has no term for
 streaming intermediate activations through those kernels. A prefill efficiency fitted
 to end-to-end TTFT can absorb that time. When the calibration or a temporary profile
-supplies one, the replay keeps it unchanged and adds no activation cost. Otherwise
-the vLLM replay charges these streams on the **final admitted batch**. Cached tokens,
+supplies one, both the replay and `lamport pd` keep it unchanged and add no activation
+cost. Otherwise the simulator charges these streams on the **final admitted batch**. Cached tokens,
 rejected attempts and pure decodes add nothing.
 A mixed batch occupies its instance for the extra time, so both the decoders and the
 next arrivals see it. The per-request serving overhead stays separate.
+
+### The same cost in a plan
+
+`lamport pd` uses the [same byte count and bandwidth](../../python/lamport/activation.py)
+for a single vLLM engine, identified by `--engine vllm`, the pool's engines or a
+vLLM public calibration. For example, run this from the repository root.
+
+```sh
+lamport pd --model models/llama-3.1-8b --machine machines/h100x8-nvlink.yaml \
+  --workload tests/python/fixtures/azure-code-lognormal.yaml --weights fp8 --kv fp8 \
+  --ttft-target-ms 300 --tpot-target-ms 8 --calibration public:vllm --simulate 64
+```
+
+The analytic rates and simulator use each prefill or colocated instance's own
+plan. On a heterogeneous link, the source does the prefill. Plain TP on layerwise
+GPUs with HBM or GDDR qualifies for the shapes below. An unknown or mixed engine,
+unsupported precision, data or pipeline parallelism, expert parallelism, HAL,
+speculation or image input leaves the extra time at zero. The planner has no
+kernel trace, so it omits Marlin-specific buffers. The replay can identify those
+from a known image. Neither placement nor the generic Rust step changes.
 
 ### Counting the streams
 

@@ -77,7 +77,7 @@ Not fitted yet:
 | 8× MI325X | 60% | 29% | 32% | — |
 | 8× MI355X | 54% | 12% | 37% | — |
 
-**Serving under load.** On 192 published runs with 32–256 clients, median absolute throughput error per GPU ranges from 6% to 12% across machines with calibration and 46% to 101% without it. Median absolute TTFT error ranges from 14% to 29% with serving overhead. The vLLM [replay](design/public-calibration.md#serving-under-load) estimates additional prefill work between kernels when no prefill fit is available. Validate TTFT-bound plans on the target engine.
+**Serving under load.** On 192 published runs with 32–256 clients, median absolute throughput error per GPU ranges from 6% to 12% across machines with calibration and 46% to 101% without it. Median absolute TTFT error ranges from 14% to 29% with serving overhead. The [replay](design/public-calibration.md#serving-under-load) and `lamport pd` estimate additional prefill work between kernels for supported vLLM plans without a prefill fit. Validate TTFT-bound plans on the target engine.
 
 **TTFT.** The [prefill fit](design/public-calibration.md#prefill-from-ttft) ships where it beats overhead alone on both holdouts and passes the TPOT guard. This includes MI300X and MI325X with vLLM and B200 with SGLang. On the two vLLM machines, median TTFT error at concurrency ≤ 16 is 12–20% held out by run and 17–18% held out by model, against 69–71% uncalibrated. The public replay adds the fitted per-request serving overhead (19–33 ms for vLLM). The planner leaves it out.
 

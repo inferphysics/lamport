@@ -10,8 +10,9 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
-from lamport import _core, machine, public
+from lamport import _core, activation, disagg, graph, machine, public
 from lamport import simulate as sim
+from lamport.cli import main
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location(
@@ -136,3 +137,148 @@ def test_failed_admissions_and_cached_tokens_are_free() -> None:
 def test_invalid_activation_times(price: float) -> None:
     with pytest.raises(ValueError, match="prefill_token_s"):
         sim.Instance("colocated", "{}", 1, 8, prefill_token_s=price)
+
+
+LLAMA = ROOT / "models" / "llama-3.1-8b"
+H100 = ROOT / "machines" / "h100x8-nvlink.yaml"
+CODE = ROOT / "tests" / "python" / "fixtures" / "azure-code-lognormal.yaml"
+FORMATS = {"weight_format": "fp8", "kv_format": "fp8"}
+
+
+def test_pd_prices_the_actual_split_and_only_the_uncached_suffix() -> None:
+    s = disagg.Sizer(LLAMA, H100, CODE, formats=FORMATS, engines=["vllm"], ttft_target_s=0.3)
+    for devices in (1, 2):
+        got = s.prefill_plan(devices)
+        assert got is not None
+        plan = got[1]
+        p = replace(POINT, model=LLAMA.name, tp=plan["tp"], kv_format="fp8", weight_format="fp8")
+        expected = serving._prefill_token_s(p, LLAMA / "config.json", None, public.space(s.m, ()))
+        assert expected > 0
+        assert s.prefill_token_s(plan) == pytest.approx(expected)
+        bare, _ = disagg.prefill_time(s.cm, plan, 700, 128, cached=400)
+        priced, chunks = s.prefill_time(plan, 700, 128, cached=400)
+        assert chunks == 3
+        assert priced - bare == pytest.approx(300 * expected)
+        for change in ({"pp": 2}, {"dp": 2}, {"expert_parallel": True}, {"act_format": "fp8"}):
+            assert s.prefill_token_s({**plan, **change}) == 0
+
+    for layout in (s.colocated(1), s.disaggregated(1, 1)):
+        assert layout is not None
+        instances, _ = disagg._instances(s, layout)
+        for inst in instances:
+            price = s.prefill_token_s(json.loads(inst.plan_json))
+            assert price > 0
+            assert inst.prefill_token_s == (0.0 if inst.kind == "decode" else price)
+
+
+def test_pd_engine_and_calibration_guards(tmp_path: Path) -> None:
+    path = ROOT / "calibrations" / "public" / "h100x8-nvlink.vllm.calib.yaml"
+    assert activation.enabled([], path)
+    assert activation.enabled(["vllm"], None)
+    assert not activation.enabled([], None)
+    assert not activation.enabled(["sglang"], path)
+    assert not activation.enabled(["vllm", "sglang"], path)
+    assert not activation.enabled(["vllm"], path.with_name("h200x8-nvlink.sglang.calib.yaml"))
+    # A filename cannot identify the engine. A measured prefill wins even with --engine.
+    custom = tmp_path / path.name
+    doc = json.loads(_core.load_calibration(str(path))[0])
+    doc["environment"] = "custom fit"
+    public.write_calibration(doc, custom)
+    assert not activation.enabled([], custom)
+    assert activation.enabled(["vllm"], custom)
+    doc["efficiency"]["prefill"] = dict(value=0.5, lo=0.4, hi=0.6, n=10)
+    public.write_calibration(doc, custom)
+    assert not activation.enabled(["vllm"], custom)
+
+
+def test_pd_cli_uses_the_estimate_for_sizing_and_simulation(tmp_path: Path) -> None:
+    # Supplying the very same prefill efficiency as an explicit fit should suppress
+    # the fallback. This keeps all Rust step costs identical between the two calls.
+    path = ROOT / "calibrations" / "public" / "h100x8-nvlink.vllm.calib.yaml"
+    doc = json.loads(_core.load_calibration(str(path))[0])
+    assert "prefill" not in doc["efficiency"]
+    eff = machine.load(H100).data["device"]["compute"]["efficiency"]["prefill"]
+    doc["efficiency"]["prefill"] = dict(value=eff, lo=eff, hi=eff, n=1)
+    fitted = tmp_path / "fit.yaml"
+    public.write_calibration(doc, fitted)
+
+    def run(calibration: str) -> dict[str, Any]:
+        out = tmp_path / "pd.json"
+        args = ["pd", "--model", str(LLAMA), "--machine", str(H100), "--workload", str(CODE),
+                "--weights", "fp8", "--kv", "fp8", "--ttft-target-ms", "300",
+                "--tpot-target-ms", "8", "--calibration", calibration, "--simulate", "32",
+                "-o", str(out)]  # fmt: skip
+        assert main(args) == 0
+        data: dict[str, Any] = json.loads(out.read_text())
+        return data
+
+    estimated, measured = run("public:vllm"), run(str(fitted))
+    for role in ("colocated", "disaggregated"):
+        first, second = (r["simulation"][role] for r in (estimated, measured))
+        assert first["analytic_requests_per_s"] < second["analytic_requests_per_s"]
+        assert first["simulated_requests_per_s"] < second["simulated_requests_per_s"]
+    assert (estimated["disaggregated"]["pools"]["decode"]
+            == measured["disaggregated"]["pools"]["decode"])  # fmt: skip
+
+
+def test_engine_scope_follows_the_prefill_pool(tmp_path: Path) -> None:
+    # The decode machine's engine must not enable or suppress the prefill charge.
+    hs = disagg.HeteroSizer(
+        LLAMA,
+        H100,
+        H100,
+        CODE,
+        link=(10e-6, 50e9),
+        ttft_target_s=0.3,
+        tpot_target_s=0.02,
+        formats=FORMATS,
+        prefill_engines=["vllm"],
+        decode_engines=["sglang"],
+    )
+    lay = hs.paired(1, 1)
+    assert lay is not None
+    insts, _ = disagg.paired_instances(hs, lay)
+    price = insts[0].prefill_token_s
+    assert price > 0
+    assert all(i.prefill_token_s == (price if i.kind == "prefill" else 0) for i in insts)
+    assert hs.decode.prefill_token_s(json.loads(insts[0].plan_json)) == 0
+
+    # Graph files may override the default per pool. Check the actual graph instances.
+    path = tmp_path / "graph.yaml"
+    path.write_text(
+        json.dumps(
+            {
+                "schema": graph.SCHEMA,
+                "pools": [
+                    {
+                        "id": "pre",
+                        "machine": str(H100),
+                        "count": 1,
+                        "serves": ["prefill"],
+                        "engines": ["vllm"],
+                    },
+                    {"id": "dec", "machine": str(H100), "count": 1, "serves": ["decode"]},
+                ],
+                "links": [
+                    {"between": ["pre", "dec"], "device_bytes_per_s": 50e9, "latency_us": 10}
+                ],
+            }
+        )
+    )
+    gs = graph.GraphSizer(
+        path,
+        LLAMA,
+        CODE,
+        formats=FORMATS,
+        engines=("sglang",),
+        workers=1,
+        ttft_target_s=0.3,
+        tpot_target_s=0.02,
+    )
+    options = gs.options()
+    target = next(k for k, o in enumerate(options) if o.kind == "decode" and o.devices == 1)
+    source = next(k for k, o in enumerate(options) if o.to == target and o.devices == 1)
+    chosen = [{"config": k, "instances": 1, "machines": 1} for k in (target, source)]
+    decoder, prefill = gs.instances({"chosen": chosen})
+    assert decoder.prefill_token_s == 0
+    assert prefill.prefill_token_s == price

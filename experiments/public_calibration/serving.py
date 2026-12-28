@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from lamport import _core, machine, public
+from lamport import _core, activation, machine, public
 from lamport import simulate as sim
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,10 +42,6 @@ RESULTS = ROOT / "results" / "public_calibration"
 BUDGET = 8192  # vLLM's default max-num-batched-tokens for online serving
 MIN_CONCURRENCY = 32
 MAX_OSL = 1024
-# Fraction of peak HBM bandwidth for streaming activation kernels. Median of the
-# A100/H100 Vidur slopes across TP widths (0.54063). See README for the independent
-# operator measurements, assumptions about fusion and a check on a different model.
-ACTIVATION_BW_FRACTION = 0.54
 
 
 def _nominal(x: int) -> int:
@@ -67,61 +63,30 @@ def requests(isl: int, osl: int, n: int, seed: int) -> list[sim.Req]:
 
 
 def _activation_bytes(p: public.Point, cfg: dict[str, Any]) -> float:
-    """Logical bytes in serial vLLM kernels per prefill token on one TP rank, O(1).
-
-    Count materialized intermediates only, outside the weight/attention roofline.
-    No projection operands, KV history, model weights, collectives or launch times.
-    The calibration plan uses BF16 activations, including with quantized projections.
-    """
-    kind = cfg.get("model_type")
-    if (
-        p.engine != "vllm"
-        or p.dp != 1
-        or p.pp != 1
-        or p.expert_parallel
-        or p.kv_format not in {"bf16", "fp8"}
-        or kind not in {"llama", "gpt_oss"}
-    ):
+    """The versioned replay may additionally identify a materialized Marlin gate."""
+    if p.engine != "vllm":
         return 0.0
-    h, layers = int(cfg["hidden_size"]), int(cfg["num_hidden_layers"])
-    heads = int(cfg["num_attention_heads"])
-    dim = int(cfg.get("head_dim") or h // heads)
-    q = heads // p.tp * dim
-    kv = max(1, int(cfg.get("num_key_value_heads", heads)) // p.tp) * dim
-    intermediate = int(cfg["intermediate_size"]) // p.tp
-
-    # First RMSNorm reads and writes h. The remaining norms, including the final one,
-    # also read and write the residual. Q and K rotate in place. Scatter K and V to KV.
-    norms = (2 + 8 * layers) * h * 2
-    per_layer = 4.0 * (q + kv) + 2 * kv * (2 + (1 if p.kv_format == "fp8" else 2))
-    if kind == "llama":
-        quant = {"fp8": 1.0, "nvfp4": 0.5 + 1 / 16, "mxfp4": 0.5 + 1 / 32}
-        if p.weight_format not in quant or cfg.get("hidden_act") != "silu":
-            return 0.0
-        # SiLU-and-multiply consumes two branches and writes one. Quantize the inputs
-        # to QKV, output, gate/up and down once each, including FP4 block scales.
-        per_layer += 6 * intermediate
-        per_layer += (2 + quant[p.weight_format]) * (2 * h + q + intermediate)
-    elif p.weight_format != "bf16" or p.expert_format != "mxfp4":
-        return 0.0
-    elif p.engine_version.startswith("vllm/vllm-openai:") and public._software_dequant(p):
-        # Marlin materializes the gated output and reduces top-k separate expert outputs.
-        # Don't infer these buffers for fused or unknown MoE backends.
-        top = int(cfg["num_experts_per_tok"])
-        per_layer += 6 * top * intermediate + 2 * (top + 1) * h
-    return float(norms + layers * per_layer)
+    marlin = p.engine_version.startswith("vllm/vllm-openai:") and bool(public._software_dequant(p))
+    plan = {
+        "tp": p.tp,
+        "dp": p.dp,
+        "pp": p.pp,
+        "expert_parallel": p.expert_parallel,
+        "weight_format": p.weight_format,
+        "expert_format": p.expert_format,
+        "kv_format": p.kv_format,
+        "act_format": "bf16",
+    }
+    return activation.volume(cfg, plan, marlin=marlin)
 
 
 def _prefill_token_s(
     p: public.Point, cfg: Path, calibration: Path | None, space: public.Space
 ) -> float:
-    """Fallback only. End-to-end TTFT fits already price these kernels in prefill."""
-    if calibration is not None:
-        doc = json.loads(_core.load_calibration(str(calibration))[0])
-        if "prefill" in doc["efficiency"]:
-            return 0.0
+    if not activation.enabled((p.engine,), calibration):
+        return 0.0
     traffic = _activation_bytes(p, json.loads(cfg.read_text(encoding="utf-8")))
-    return traffic / (space.nominal_bw * ACTIVATION_BW_FRACTION)
+    return activation.seconds(traffic, space.nominal_bw)
 
 
 def replay(p: public.Point, calibration: Path | None) -> dict[str, float]:

@@ -55,7 +55,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from lamport import _core, bench, energy, machine, planner, prefix
+from lamport import _core, activation, bench, energy, machine, planner, prefix
 from lamport.simulate import Wire
 from lamport.speculative import Speculative
 
@@ -117,13 +117,15 @@ def prefill_time(
     *,
     images: float = 0.0,
     cached: int = 0,
+    prefill_token_s: float = 0.0,
 ) -> tuple[float, int]:
     """Seconds and steps to prefill ``prompt`` tokens in chunks of ``chunk`` beside the decodes
     of ``state`` (one token of context alone if ``None``); ``images`` are encoded with the first
     chunk (vision-language models). Each step counts its wall time: with speculating decodes
     beside the chunk, that is the time per token times the tokens they accept (#327). The first
     ``cached`` tokens come from the prefix cache: only the rest is prefilled, attending to them
-    (a prompt with a cached prefix has its images' tokens cached with it)."""
+    (a prompt with a cached prefix has its images' tokens cached with it). Only the suffix
+    incurs the optional engine work, charged per prefill token, just as in the simulator."""
     base = state or {"contexts": [1.0]}
     total = max(1, round(prompt))
     t, steps, done = 0.0, 0, max(0, min(cached, total - 1))
@@ -132,7 +134,7 @@ def prefill_time(
         st = {**base, "prefill_tokens": n, "prefill_context": done}
         if done == 0 and images:
             st["prefill_images"] = images
-        t += _wall(cm, plan, st)[0]
+        t += _wall(cm, plan, st)[0] + n * prefill_token_s
         steps += 1
         done += n
     return t, steps
@@ -229,6 +231,7 @@ class Sizer:
         max_model_len: int | None = None,
         mode: planner.Mode = "engine",
         engines: Sequence[str] = (),
+        serving_engines: Sequence[str] | None = None,
         simulate_requests: int = 0,
         calibration: str | Path | None = None,
         link: tuple[float, float] | None = None,
@@ -240,6 +243,8 @@ class Sizer:
     ) -> None:
         """``calibration``: a ``calib-v1`` file for ``machine_path``; every cost model the
         sizing uses (pools, prefill and decode times, the simulator) is then calibrated.
+        ``serving_engines``: the engines of a graph or heterogeneous pool, where launch
+        files are produced separately. Otherwise use ``engines``.
         ``link``: ``(latency_s, bytes_per_s per device)`` the KV crosses to reach decode, when
         decode runs on another machine; by default the slowest link spanning this machine.
         ``kv_conversion(prompt, d)``: seconds to convert a ``prompt``-token request's KV to the
@@ -296,9 +301,9 @@ class Sizer:
         self._grid: dict[tuple[Any, int, int], tuple[float, int]] = {}
         self.cache: dict[tuple[str, int, int], tuple[float, float]] = {}
         self._pre_budget: dict[int, float] = {}
-        self.m = machine.load(machine_path).data
-        self.n = int(self.m["device_count"])
-        self.cache_tier = self._check_cache_tier(prefix_cache_tier)
+        self._load_machine(
+            self.engines if serving_engines is None else serving_engines, prefix_cache_tier
+        )
         # Per instance key: its cache in the KV tier and the lower tier, tokens.
         self.tiers: dict[tuple[str, int, int], CacheTiers] = {}
         self._restore: dict[int, float] = {}  # prefill instance size: mean restore, seconds
@@ -315,6 +320,16 @@ class Sizer:
         self._decode, self._decode_floor = {}, {}
         self._prefill: dict[int, tuple[dict[str, Any], dict[str, Any]] | None] = {}
         self.best: dict[str, Layout | None] = {}
+
+    def _load_machine(self, engines: Sequence[str], prefix_cache_tier: str | None) -> None:
+        self.m = machine.load(self.machine_path).data
+        self.n = int(self.m["device_count"])
+        self.cache_tier = self._check_cache_tier(prefix_cache_tier)
+        self._activation = None
+        if self.mode == "engine" and self.speculative is None and not self.images:
+            self._activation = activation.profile(
+                planner._config_path(self.model), self.m, engines, self.calibration
+            )
 
     def linked(self, link: tuple[float, float], kv_conversion: Callable[[float, int], float] | None,
                handoff: Handoff) -> Sizer:  # fmt: skip
@@ -520,14 +535,38 @@ class Sizer:
             out.append(max(0, slow) * tiers.bytes_per_token / tiers.read_bytes_per_s)
         return out
 
+    def prefill_token_s(self, plan: dict[str, Any]) -> float:
+        """Extra seconds per uncached token at this plan's TP width and formats."""
+        return self._activation.token_s(plan) if self._activation is not None else 0.0
+
+    def prefill_time(
+        self,
+        plan: dict[str, Any],
+        prompt: float,
+        chunk: int,
+        state: dict[str, Any] | None = None,
+        *,
+        cached: int = 0,
+    ) -> tuple[float, int]:
+        """Use the same prefill cost for pool selection, hand-offs and simulation."""
+        return prefill_time(
+            self.cm,
+            plan,
+            prompt,
+            chunk,
+            state,
+            images=self.images,
+            cached=cached,
+            prefill_token_s=self.prefill_token_s(plan),
+        )
+
     def _grid_run(self, key: Any, plan: dict[str, Any], room: int, state: dict[str, Any] | None,
                   *, i: int, j: int) -> tuple[float, int]:  # fmt: skip
         k = (key, i, j)
         if k not in self._grid:
             x = self.len.prompts[i]
             c = prefix.cached_tokens(x, j / CACHE_GRID)
-            self._grid[k] = prefill_time(self.cm, plan, x, room, state, images=self.images,
-                                         cached=c)  # fmt: skip
+            self._grid[k] = self.prefill_time(plan, x, room, state, cached=c)
         return self._grid[k]
 
     def cached_runs(self, key: Any, plan: dict[str, Any], room: int, state: dict[str, Any] | None,
@@ -613,8 +652,7 @@ class Sizer:
         if self.prefix is None:
             if p not in self._pre_times:
                 self._pre_times[p] = [
-                    prefill_time(self.cm, plan, x, self.chunk, images=self.images)[0]
-                    for x in self.len.prompts
+                    self.prefill_time(plan, x, self.chunk)[0] for x in self.len.prompts
                 ]
             return self._pre_times[p]
         if p in self._pre_times and self._pre_budget.get(p) == self.ttft_budget:
@@ -725,8 +763,8 @@ class Sizer:
                          b: int = b) -> list[tuple[float, int, float]]:  # fmt: skip
                     if (d, b, k) not in self._coloc_runs:
                         self._coloc_runs[(d, b, k)] = [
-                            (*prefill_time(self.cm, plan, x, max(1, self.budget - k),
-                                           self.batch_state(k), images=self.images),
+                            (*self.prefill_time(plan, x, max(1, self.budget - k),
+                                                self.batch_state(k)),
                              float(max(1, round(x))))
                             for x in self.len.prompts]  # fmt: skip
                     return self._coloc_runs[(d, b, k)]
@@ -1036,7 +1074,7 @@ class Sizer:
         got = self.prefill_plan(devices)
         if got is None:
             raise RuntimeError("the sized plan is no longer found")
-        t, _ = prefill_time(self.cm, got[1], self.chunk, self.chunk, images=self.images)
+        t, _ = self.prefill_time(got[1], self.chunk, self.chunk)
         return self.chunk / t
 
     def router(self, launches: dict[str, Any]) -> dict[str, str]:
@@ -1147,7 +1185,8 @@ def _instances(sizer: Sizer, lay: Layout,
         key = ("colocated", pool.devices, pool.batch)
         fn, rs = sizer.prefix_fn(key, rate / k), sizer.restore_fn(key, rate / k)
         insts = [simulate.Instance("colocated", pj, pool.batch, sizer.budget, prefix=fn,
-                                   restore=rs) for _ in range(k)]  # fmt: skip
+                                   restore=rs, prefill_token_s=sizer.prefill_token_s(got[1]))
+                 for _ in range(k)]  # fmt: skip
         return insts, lambda _: 0.0
     pre, dec = lay.pools["prefill"], lay.pools["decode"]
     assert dec.batch is not None
@@ -1157,7 +1196,8 @@ def _instances(sizer: Sizer, lay: Layout,
     key = ("prefill", pre.devices, 0)
     fn, rs = sizer.prefix_fn(key, rate / k), sizer.restore_fn(key, rate / k)
     insts = [simulate.Instance("prefill", json.dumps(p_plan[1]), 1, sizer.chunk, prefix=fn,
-                               restore=rs) for _ in range(k)]  # fmt: skip
+                               restore=rs, prefill_token_s=sizer.prefill_token_s(p_plan[1]))
+             for _ in range(k)]  # fmt: skip
     insts += [simulate.Instance("decode", json.dumps(d_plan[1]), dec.batch, 0)
               for _ in range(lay.instances["decode"])]  # fmt: skip
     return insts, lambda prompt: sizer.transfer_s(prompt, pre.devices, dec.devices)
@@ -1228,6 +1268,8 @@ class HeteroSizer:
         handoff: Handoff | None = None,
         simulate_requests: int = 0,
         decode_prefix_cache_tier: str | None = None,
+        prefill_engines: Sequence[str] | None = None,
+        decode_engines: Sequence[str] | None = None,
         **kwargs: Any,
     ) -> None:
         """``link``: ``(latency_s, bytes_per_s per device)`` between the machines: a hand-off moves
@@ -1245,10 +1287,11 @@ class HeteroSizer:
         pre = kwargs.pop("formats", None) or {"weight_format": "bf16", "kv_format": "bf16"}
         pre_tier = kwargs.pop("prefix_cache_tier", None)
         decode = Sizer(model, decode_machine, workload, calibration=decode_calibration,
-                       formats=decode_formats or dict(pre),
+                       formats=decode_formats or dict(pre), serving_engines=decode_engines,
                        prefix_cache_tier=decode_prefix_cache_tier, **kwargs)  # fmt: skip
         alone = Sizer(model, prefill_machine, workload, calibration=calibration, formats=pre,
-                      prefix_cache_tier=pre_tier, **kwargs)  # fmt: skip
+                      prefix_cache_tier=pre_tier, serving_engines=prefill_engines,
+                      **kwargs)  # fmt: skip
         self._pair(alone, decode, link=link, link_capacity=link_capacity, handoff=handoff,
                    simulate_requests=simulate_requests)  # fmt: skip
 
@@ -1652,7 +1695,7 @@ def paired_instances(hs: HeteroSizer, lay: Layout, *,
             return None
         key = -(-prompt // 128) * 128
         if key not in pre_s:
-            pre_s[key] = prefill_time(s.cm, p_plan[1], key, s.chunk, images=s.images)[0]
+            pre_s[key] = s.prefill_time(p_plan[1], key, s.chunk)[0]
         return pre_s[key]
 
     def xfer(prompt: int) -> float:
@@ -1666,7 +1709,8 @@ def paired_instances(hs: HeteroSizer, lay: Layout, *,
     fn = s.prefix_fn(("prefill", pre.devices, 0), per)
     rs = s.restore_fn(("prefill", pre.devices, 0), per)
     insts = [simulate.Instance("prefill", json.dumps(p_plan[1]), 1, s.chunk, step_time=p_step,
-                               devices=pre.devices, link=link, prefix=fn, restore=rs)
+                               devices=pre.devices, link=link, prefix=fn, restore=rs,
+                               prefill_token_s=s.prefill_token_s(p_plan[1]))
              for _ in range(lay.instances["prefill"])]  # fmt: skip
     insts += [simulate.Instance("decode", json.dumps(d_plan[1]), batch, 0, step_time=d_step,
                                 devices=dec.devices)

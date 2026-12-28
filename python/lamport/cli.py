@@ -1918,6 +1918,7 @@ def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
             max_model_len=args.max_model_len, speculative=args.speculative,
             prefix_cache=not args.no_prefix_cache, prefix_cache_tier=args.prefix_cache_tier,
             decode_prefix_cache_tier=args.decode_prefix_cache_tier,
+            prefill_engines=args.engine or (), decode_engines=args.decode_engine or (),
         )  # fmt: skip
         result = tail.HeteroTailPlanner(hs, **_tail_options(args)).run() if args.tail else hs.run()
     except (ValueError, bench.BenchError, OSError) as e:
@@ -2466,7 +2467,9 @@ def _add_pd_parser(sub: Any) -> None:
         "--engine",
         action="append",
         choices=["vllm", "sglang"],
-        help="write launch settings for the recommended layout: <output>.<pool>.<engine>.json",
+        help="write launch settings for the recommended layout: <output>.<pool>.<engine>.json. "
+        "Choosing vllm alone also enables the prefill activation estimate on supported plans "
+        "without a prefill fit.",
     )
     t = p.add_argument_group(
         "P99 targets (--tail)",

@@ -17,8 +17,8 @@ ROOT = Path(__file__).resolve().parents[2]
 EXP = ROOT / "experiments/split_rows"
 PRICES = ROOT / "silicon/n7-split-rows.yaml"
 R = runpy.run_path(str(EXP / "replay.py"))
-PEAK = 8 * 128 * 100 * 2 * 1.05e9
-CAPACITY = 110 * 28 * 3 * 1280 * 2048
+PEAK = 28 * 32 * 64 * 2 * 2e9
+CAPACITY = 120 * 20 * 4 * 1232 * 2048
 
 
 def _machine() -> dict[str, Any]:
@@ -30,12 +30,12 @@ def test_rebuild_from_stock() -> None:
     for key, value in {
         "level.node.devices": 1,
         "level.card.devices": 4,
-        "tier.sram.capacity_bytes": 8 * 2**20,
+        "tier.sram.capacity_bytes": 6 * 2**20,
         "tier.sram.read_bytes_per_s": 6e12,
         "tier.stacked_dram.capacity_bytes": CAPACITY,
-        "tier.stacked_dram.read_bytes_per_s": 110 * 512 * 0.5e9 / 8 * 0.9,
+        "tier.stacked_dram.read_bytes_per_s": 120 * 512 * 0.5e9 / 8 * 0.9,
         "tier.host.read_bytes_per_s": 12e9,
-        "level.card.bytes_per_s": 18 * 14e9 * 0.9,
+        "level.card.bytes_per_s": 11 * 14e9 * 0.9,
         "level.node.bytes_per_s": 12e9,
         "peak.bf16": PEAK,
     }.items():
@@ -52,36 +52,36 @@ def test_rebuild_from_stock() -> None:
 def test_tiles_and_cost() -> None:
     m = _machine()
     book = load_silicon(PRICES)
-    assert math.ceil(36e6 * 2.5 / 2048 / 1.3 / (48 * 9)) == 79
-    assert (14 * 48 + 36) * 5 == 3540 >= 11 * 4 * 79 == 3476
-    # Leave 6 pitches at either side, one at each end, then pair the sites.
-    assert (36 - 12) * (316 - 2) - 2 * (3 * 1024 + 128) == 1136
-    assert R["side_mm"](1.3) == pytest.approx(10.62)
-    assert book.stacked_layers(m) == pytest.approx((3, CAPACITY / 3))
+    # Allow all 36 mm2 for a 16 Gb part. Round the bank height up.
+    assert math.ceil(36e6 * 1232 * 2048 / 2**31 / 1.3 / (48 * 9)) == 76
+    assert (20 * 48 + 55) * 3 == 3045 >= 20 * 2 * 76 == 3040
+    assert (55 - 12) * (152 - 2) - 2 * (3 * 1024 + 128) == 50
+    assert R["side_mm"](1.3) == pytest.approx(9.135)
+    assert book.stacked_layers(m) == pytest.approx((4, CAPACITY / 4))
     assert book.area_mm2(m) == pytest.approx(
         {
-            "compute": PEAK * 318.84e-15,
-            "fixed": 2 * (800 / 16 - 45.43),
-            "sram": 8 * 2**20 * 0.274e-6,
-            "links": 19 * 0.63,
+            "compute": 28 * 32 * 64 * 44 / (4 * 128 * 128),
+            "fixed": 2 * (800 / 16 - 45.43) + 2 * 1.25 + 3.67,
+            "sram": 6 * 2**20 * 0.274e-6,
+            "links": 12 * 0.63,
             "memory_interface": 2 * 10.04,
         }
     )
     paths = {p["id"]: p["read_bytes_per_s"] for p in m["device"]["paths"]}
-    assert paths["stack"] == 3168e9 < 55 * 1024 * 0.5e9 / 8
-    assert paths["sram"] >= 8 * (128 + 100) * 2 * 1.05e9
+    assert paths["stack"] == 3456e9 < 60 * 1024 * 0.5e9 / 8
+    assert paths["sram"] >= 28 * 64 * 2e9
     assert paths["host_link"] == 12e9
-    assert R["TILE"] == 32 * 100 == 50 * 64
+    assert R["TILE"] == 28 * 64
     assert R["PEAK"] == PEAK
-    assert R["LINK"] == pytest.approx(18 * 12.6)
+    assert R["LINK"] == pytest.approx(11 * 12.6)
     assert R["RATE"] * R["PORTS"] * 1e9 == pytest.approx(paths["stack"])
-    area = 10.62**2
+    area = 9.135**2
     assert sum(book.area_mm2(m).values()) < area
     assert book.breakdown(m)["area_mm2"] == pytest.approx(area)
-    assert book.bonded_sites(area) == 504
+    assert book.bonded_sites(area) == 688
     assert book.static_w == math.ceil(area * 55 / 4) / 100
     assert book.cost(m) == pytest.approx(R["card"](area))
-    assert R["card"](R["side_mm"](1.275) ** 2) < 438.13 < R["card"](R["side_mm"](1.25) ** 2)
+    assert R["card"](R["side_mm"](1.25) ** 2) < 409.32 < R["card"](R["side_mm"](1.225) ** 2)
 
 
 def test_page_pairs_and_boundaries() -> None:
@@ -89,43 +89,79 @@ def test_page_pairs_and_boundaries() -> None:
     for page in (-1, R["PAGES"]):
         with pytest.raises(ValueError):
             R["locate"](page)
-    for group in (0, 1, 2, 5, 6, 3839):
-        for i in range(1540):
-            page = group * 1540 + i
+    for group in (0, 1, 3, 4, 5, 6, 4927):
+        for i in range(1200):
+            page = group * 1200 + i
             pair, side, die, bank, row = R["locate"](page)
-            assert (pair, side) == (page % 55, page // 55 % 2)
-            assert (row, die, bank) == (group // 3, group % 3, 14 * (i // 770) + (i // 110) % 7)
-            for b in (bank, bank + 7):
+            assert (pair, side) == (page % 60, page // 60 % 2)
+            assert (row, die, bank) == (group // 4, group % 4, i // 120)
+            for b in (bank, bank + 10):
                 assert R["inverse"](pair, side, die, b, row) == page
 
 
+def test_interleaved_heads() -> None:
+    page = R["kv_page"]
+    assert {
+        page(0, r, h, 16 * t) for r, h, t in itertools.product(range(32), range(2), range(256))
+    } == set(range(16384))
+    for layer, t in itertools.product(range(80), range(8)):
+        # The rest of the windows add the same offset to every port.
+        pages = [page(layer, r, h, 16 * t) for r, h in itertools.product(range(32), range(2))]
+        assert len({p % 120 for p in pages}) == 64
+        assert min(pages) >= layer * 16384 and max(pages) < layer * 16384 + 512
+    for r, h in itertools.product(range(32), range(2)):
+        assert page(79, r, h, 4080) == page(79, r, h, 4095)
+        assert page(79, r, h, 4095) // 128 == 80 * 128 - 4 + r // 8
+    with pytest.raises(ValueError):
+        page(0, 0, 0, 4096)
+    # Every local input row can fetch its two pages at once.
+    start = R["PAYLOAD"] - 2 * R["TABLE"]
+    assert all(i % 120 != (i + 1) % 120 for i in range(start, start + R["TABLE"], 2))
+
+
 def test_port_service() -> None:
-    for ports, peak in ((55, 298), (110, 149)):
-        for i in (0, 1, 5, 7, 23, 32, 79):
-            start = i * 16384
-            pages, _, ns = R["scatter"](512, ports, 100, start)
-            assert pages == peak
-            assert R["burst"](start, 16384, ports, 100) == pytest.approx(ns)
-    assert R["scatter"](2, 55, 100) == pytest.approx((2, 7168, 200 + 4096 / 28.8))
-    assert R["scatter"](2, 110, 100) == pytest.approx((1, 3584, 100 + 4096 / 28.8))
-    for layer in range(80):
-        assert len({(layer * 16384 + i * 512 + 511) % 110 for i in range(32)}) == 32
+    writes = R["writes"]
+    assert writes(4095, 120) == pytest.approx((1, 2560, 100 + 4096 / 28.8))
+    assert writes(4095, 120, skew=False) == pytest.approx((3, 2560, 300 + 3 * 4096 / 28.8))
+    assert writes(4095, 60) == pytest.approx((2, 4160, 100 + 8192 / 57.6))
+    for ports in (60, 120):
+        for start in (0, 1199, 1200, 16384, 79 * 16384):
+            queues = [list(range(start + i, start + 16384, ports)) for i in range(ports)]
+            expected = max(
+                100 * len({p // 1200 for p in q}) + 4096 * len(q) / (3456 / ports) for q in queues
+            )
+            assert R["burst"](start, 16384, ports, 100) == pytest.approx(expected)
 
 
 def test_finite_queue() -> None:
     matrix = R["matrix"]
     with pytest.raises(ValueError):
         matrix(0, 64, 63, 1, 0, 32)
-    # Check a single group and one straddling two stripes.
-    expect = (math.ceil((100 + 4096 / 32) * 1.05) + 64 + 7 + 31 + 99) / 1.05
-    for base in (0, 1530):
-        assert matrix(base, 64, 3200, 1, 100, 32) == pytest.approx(expect)
+    # Single tile, including one straddling two row stripes.
+    expect = 100 + 4096 / 32 + (64 + 7 + 31 + 63) / 2 + 5
+    for base in (0, 1190):
+        assert matrix(base, 64, 1792, 1, 100, 32) == pytest.approx(expect)
     for depth in (1, 2, 3):
-        t = matrix(0, 2048, 3200, depth, 100, 32)
-        assert t >= (2048 * 3200 / 110) / 32
-        assert t >= (2048 + 137) / 1.05
+        t = matrix(0, 2048, 1792, depth, 100, 32)
+        assert t >= (2048 * 1792 / 120) / 32
+        assert t >= (2048 + 101) / 2
         if depth > 1:
-            assert t <= matrix(0, 2048, 3200, depth - 1, 100, 32)
+            assert t <= matrix(0, 2048, 1792, depth - 1, 100, 32)
+
+
+def test_attention() -> None:
+    attention = R["attention"]
+    with pytest.raises(ValueError):
+        attention(0, 100, 32, buffers=3)
+    with pytest.raises(ValueError):
+        attention(1, 100, 32)
+    for i in (0, 1, 2, 78, 79):
+        start = i * 16384
+        ns = attention(start, 100, 32)
+        assert ns >= R["burst"](start, 16384, 120, 100, 32) + 228
+        assert ns + 228 == pytest.approx(attention(start, 100, 32, reread=True))
+        assert ns < attention(start, 100, 32, buffers=4)
+        assert ns < attention(start, 100, 32, vec_ops=12)
 
 
 def test_whole_page_plan() -> None:
@@ -144,9 +180,9 @@ def test_whole_page_plan() -> None:
     assert available - used / 4096 == 704
     assert R["scale_count"]() == 80 * (1280 + 1024 + 7168 + 3584 + 2 + 4096) + 2 * 64 * 251
     assert available - R["PAYLOAD"] - math.ceil(2 * R["scale_count"]() / 4096) == 18
-    assert R["locate"](int(available))[-1] == 1216
-    assert R["scratch"](3) == 7413888 < R["scratch"](4)
-    assert R["scratch"](4) < packed["capacity_limit"]["sram"] < R["scratch"](5)
+    assert R["locate"](int(available))[-1] == 1170
+    assert R["scratch"](3) == (4813312, 5943296, 5390848)
+    assert max(R["scratch"](4)) < packed["capacity_limit"]["sram"] < max(R["scratch"](5))
     assert R["step"](m)["tpot"] <= packed["tpot"] < 0.010
 
 
@@ -163,7 +199,7 @@ def test_full_grid() -> None:
     report = json.loads((EXP / "sizing.json").read_text(encoding="utf-8"))
     assert book.sha256 == report["prices_sha256"]
     assert report["params"] == ["level.card.devices", "peak.bf16"]
-    peaks = [8 * 128 * cols * 2 * 1.05e9 for cols in (96, 98, 100, 102, 104, 108, 112, 120, 128)]
+    peaks = [panels * 32 * 64 * 2 * 2e9 for panels in (20, 22, 24, 26, 28, 30, 32, 36, 40)]
     assert report["grids"] == [[2, 4], peaks]
     (result,) = report["results"]
     best = result["best"]

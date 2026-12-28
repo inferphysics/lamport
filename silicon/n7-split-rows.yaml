@@ -1,9 +1,9 @@
-# Challenge 8, four devices and three layers. Design-specific area ratios.
+# Challenge 8, four devices and four layers. Design-specific area ratios.
 # Start from n7-five-plane.yaml (#414), including the wafer and assembly
 # models in #344 and #216. Thanks to #144, #162, #176, #178 and #215 for
 # the sources. See experiments/split_rows/README.md for layout and controls.
 schema: silicon-v1
-description: "A 7 nm BF16 card with 55 pairs of 512-pin DRAM buses per stack."
+description: "A 7 nm BF16 card with 60 pairs of 512-pin DRAM buses per stack."
 currency: USD
 wafer:
   price:
@@ -90,11 +90,11 @@ wafer_bonded:
         https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
       confidence: estimate
   layer_per_area:
-    value: 71588226.74057761
+    value: 72566269.6839867
     source:
       ref: >-
-        110 buses x 28 banks x 1280 rows x 2048 bytes per 10.620 mm square.
-        Li et al., ATLAS Table 3 for bytes per physical bank and Sec. 2.2
+        120 buses x 20 banks x 1232 rows x 2048 bytes per 9.135 mm square.
+        Li et al., ATLAS Table 3 for bytes per physical row and Sec. 2.2
         for hybrid bonds. https://arxiv.org/pdf/2604.08044#page=7
         Start with the full 36 mm2 Micron 16 Gb Y52K DDR5 die.
         https://www.techinsights.com/blog/micron-y52k-d1b-16-gb-ddr5-dram-transistor-characterization
@@ -102,24 +102,24 @@ wafer_bonded:
         DDR5 comparison in Micron's technology brief, p. 1. Bits per
         wafer is a proxy for density. See README for weaker transfers.
         https://www.mouser.lt/pdfDocs/1-gamma-technology-brief.pdf#page=1
-        Use 48 x 79 sites per bank and four 7-bank rows on either side
-        of a 36 x 316 corridor. Five by eleven pairs on a 3 um grid
-        fit in 3540 x 3476 sites. Square up on all wafers.
+        Use 48 x 76 sites per bank and two 10-bank rows on either side
+        of a 55 x 152 corridor. Three by twenty pairs on a 3 um grid
+        fit in 3045 x 3040 sites. Square up on all wafers.
         Use the 3 um hybrid bond pitch for the vertical vias too.
         For thin TSV feasibility see Arnaud et al., abstract (2 um
         process on a three-wafer test stack). Extending to logic plus
-        three array planes at 3 um is a design estimate.
+        four array planes at 3 um is a design estimate.
         https://doi.org/10.1557/mrc.2020.77
         For bond pitch and twin vias see Wang et al., Sec. 2.2.
         https://www.mdpi.com/2079-9292/12/5/1077
       confidence: estimate
   max_layers:
-    value: 3
+    value: 4
     source:
       ref: >-
-        Mo et al., DeepStack, Fig. 14, p. 11, includes three memory layers
-        (https://arxiv.org/pdf/2604.04750#page=11). Use this design point
-        with one shared interface. Three full wafers and three bond
+        Li et al., ATLAS, Table 3, four memory layers at 0.5 Gb/s per pin
+        (https://arxiv.org/pdf/2604.08044#page=7). Use this design point
+        with one shared interface. Four full wafers and four bond
         steps buy more capacity with no increase in bandwidth.
       confidence: estimate
   test_price:
@@ -152,13 +152,14 @@ wafer_bonded:
       confidence: estimate
 area:
   fixed:
-    mm2: 9.14
+    mm2: 15.31
     source:
       ref: >-
-        Two controller groups. Carry the allocation per group from #414.
+        Two memory groups, two vector blocks and one shared sequencer.
         Li et al., ATLAS, Table 3, 7 nm die area outside the cores,
-        2 x (800 / 16 - 45.43) = 9.14 mm2.
-        https://arxiv.org/pdf/2604.08044#page=7
+        2 x (800 / 16 - 45.43) = 9.14 mm2. Add 2 x 1.25 mm2 for vector
+        arithmetic and 3.67 mm2 for control per Table 4(a), ATLAS row.
+        https://arxiv.org/pdf/2604.08044#page=10
       confidence: estimate
   sram:
     mm2: 0.274
@@ -170,15 +171,19 @@ area:
       confidence: paper
   compute:
     format: bf16
-    mm2: 318.84
+    mm2: 167.8466796875
     per: 1e15
     source:
-      confidence: paper
+      confidence: estimate
       ref: >-
-        Jouppi et al., ISCA 2021, TPUv4i, Tables 1 and 7
-        (https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf).
-        7 nm array area upper bound, 11% x 400 mm2 / 0.138 BF16 PFLOP/s.
-        MXUs only, excluding vector and sequencer area. Credit to Miniswarm in #178.
+        Jouppi et al., ISCA 2021, TPUv4i, Tables 1 and 7, 7 nm,
+        11% of 400 mm2 for four 128 x 128 arrays. Credit to #178.
+        https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf
+        Transfer area per MAC, not per FLOP. Use the D1 operating
+        point for BF16 on TSMC 7 nm (Tesla, Hot Chips 2024, p. 13).
+        https://hc2024.hotchips.org/assets/program/conference/day2/17_HC2024_Tesla_TTPoE_v5.pdf#page=13
+        44 mm2 / (4 x 128 x 128 x 2 x 2 GHz) scaled to 1 PFLOP/s.
+        The combined area and clock have not been demonstrated.
   memory_interface:
     hbm:
       mm2: 12.21
@@ -198,27 +203,27 @@ area:
         confidence: paper
     stacked_dram:
       mm2: 20.08
-      per: 3168GB/s
+      per: 3456GB/s
       source:
         ref: >-
           Li et al., ATLAS Table 3 for data rate and Table 4(a)
           for Stratum controller area, 2 x 10.04 mm2 at 32 wide ports each.
           https://arxiv.org/pdf/2604.08044#page=10
-          Use 28 and 27 ports, one paired command per port. Each port
+          Use 30 and 30 ports, one paired command per port. Each port
           has two 512-pin data paths, each budgeted at 90 percent of
           512 x 0.5 Gb/s / 8. This ratio applies to this card only.
           See README for the cost of fully separate controllers.
         confidence: estimate
   links:
-    mm2: 11.97
-    per: 238.8GB/s
+    mm2: 7.56
+    per: 150.6GB/s
     source:
       ref: >-
         Zhang et al., JSSC, 7 nm, 112 Gb/s per RX/TX in 0.63 mm2
         (https://doi.org/10.1109/JSSC.2023.3313524). For one directed
         ring, send to the next and receive from the previous device.
-        Budget 18 pairs plus one full-duplex host pair, 19 x 0.63 mm2.
-        Charge against the modeled 18 x 12.6 + 12 GB/s on this card.
+        Budget 11 pairs plus one full-duplex host pair, 12 x 0.63 mm2.
+        Charge against the modeled 11 x 12.6 + 12 GB/s on this card.
       confidence: estimate
 memory:
   hbm:
@@ -261,12 +266,12 @@ packaging:
         (https://people.iiis.tsinghua.edu.cn/~gaomy/pubs/gemini.hpca24.pdf#page=8).
 power:
   static_w:
-    value: 15.51
+    value: 11.48
     source:
       ref: >-
         Jouppi et al., ISCA 2021, Table 1, TPUv4i idle power of 55 W
         for a die under 400 mm2 (https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf#page=2).
-        Scale the #377 proxy to 112.7844 x 55 / 400 W, rounded up to
+        Scale the #377 proxy to 83.448225 x 55 / 400 W, rounded up to
         0.01 W. This constant is for the selected footprint. Recompute
         it for other die areas before comparing energy.
       confidence: estimate
@@ -307,13 +312,13 @@ power:
           https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf#page=3
         confidence: paper
   link_pj_per_bit:
-    value: 6.87
+    value: 6.88
     source:
       ref: >-
         Zhang et al., JSSC (https://doi.org/10.1109/JSSC.2023.3313524).
-        Charge all nineteen physical RX/TX pairs in area.links at
+        Charge all twelve physical RX/TX pairs in area.links at
         690 mW each, divided by the two modeled rates.
-        19 x 690 / ((18 x 12.6 + 12) x 8) pJ/bit, rounded up to 0.01.
+        12 x 690 / ((11 x 12.6 + 12) x 8) pJ/bit, rounded up to 0.01.
       confidence: estimate
   cap_w:
     value: 1000

@@ -1,139 +1,131 @@
-"""Page, service-time and price checks for the four-device card. Run from the repo root."""
+"""Fit, address and replay the two-stack card. All schedule times are in ns."""
 
 from __future__ import annotations
 
-import itertools
 import json
 import math
+from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from lamport import _core, machine, sizing
+from lamport.silicon import load_silicon
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-PAGE, PORTS, LAYERS = 4096, 120, 80
-SLOTS, DIES, ROWS = 10, 4, 1232
-STRIPE = PORTS * SLOTS
-PAGES = STRIPE * DIES * ROWS
-# Two replicated norms, column-sharded QKV, row-sharded O, gate+up and down.
-WEIGHTS = (2, 5120, 4096, 2, 28672, 14336)
-TABLE = 128256 * 8192 // 4 // PAGE
-KV = 32 * 512
-SHAPES = ((8192, 2560), (2048, 8192), (8192, 14336), (7168, 8192))
-HEAD = (8192, 32064)
-WIDTH, PANELS = 64, 28
-TILE = PANELS * WIDTH
-CLK = 2.0  # cycles/ns
-LINK = 11 * 12.6  # bytes/ns
-RATE = 28.8  # bytes/ns per half
-PAYLOAD = LAYERS * (KV + sum(WEIGHTS)) + 2 * TABLE
+PRICES = ROOT / "silicon/n7-split-rows.yaml"
 MACHINE = HERE / "machine.yaml"
-PEAK = PANELS * 32 * WIDTH * 2 * CLK * 1e9
+PORTS, PLANES, PAIRS, ROWS = 96, 4, 25, 1240
+PAGE, LAYERS, BATCH, D = 4096, 80, 32, 8192
+PAGES = PORTS * PLANES * PAIRS * ROWS
+LIMIT = PAGES * 95 // 100
+QKV, OUT, GATE, DOWN = (8192, 5120), (4096, 8192), (8192, 28672), (14336, 8192)
+HEAD = (D, 64128)
+DENSE = (QKV, OUT, GATE, DOWN)
+KV = 32 * 4 * 2 * 4096 * 128 // PAGE
+WEIGHTS = sum(k * n // PAGE for k, n in DENSE)
+STRIPES = 1 + math.ceil((WEIGHTS + KV) / PORTS)
+TABLE = math.prod(HEAD) // PAGE
+HEAD_AT = STRIPES * LAYERS
+INPUT_AT = HEAD_AT + TABLE // PORTS
+META_AT = INPUT_AT + TABLE // PORTS
+TAIL_AT = META_AT + 2
+PANELS, LANES, GROUPS = 51, 14, 8
+SIDE = 11.952
+# First twelve pairs of one plane, last thirteen of another. No adjacent
+# groups use the same plane, including at a change of physical row.
+LOWER, UPPER = (0, 1, 2, 3), (2, 3, 0, 1)
 
 
-def locate(page: int) -> tuple[int, int, int, int, int]:
-    """Physical pair, side, die, first bank and row."""
+def locate(page: int) -> tuple[int, int, int, int]:
+    """Return port, plane, lower bank and row. The other bank is 25 higher."""
     if not 0 <= page < PAGES:
         raise ValueError(page)
     stripe, port = divmod(page, PORTS)
-    group, slot = divmod(stripe, SLOTS)
-    row, die = divmod(group, DIES)
-    return port % 60, port // 60, die, slot, row
+    band, pair = divmod(stripe, PAIRS)
+    row, index = divmod(band, PLANES)
+    plane = (LOWER if pair < 12 else UPPER)[index]
+    return port, plane, pair, row
 
 
-def inverse(pair: int, side: int, die: int, bank: int, row: int) -> int:
-    """Either of the two banks gives the same page number."""
-    slot = bank % SLOTS
-    return ((row * DIES + die) * SLOTS + slot) * PORTS + side * 60 + pair
+def inverse(port: int, plane: int, bank: int, row: int) -> int:
+    if not (0 <= port < PORTS and 0 <= plane < PLANES and 0 <= bank < 50 and 0 <= row < ROWS):
+        raise ValueError((port, plane, bank, row))
+    pair = bank % PAIRS
+    index = (LOWER if pair < 12 else UPPER).index(plane)
+    return ((row * PLANES + index) * PAIRS + pair) * PORTS + port
 
 
 def walk() -> None:
-    for page in range(PAGES):
-        pair, side, die, bank, row = locate(page)
-        assert 0 <= pair < 60 and 0 <= side < 2 and 0 <= die < DIES
-        assert 0 <= bank < bank + SLOTS < 20 and 0 <= row < ROWS
-        assert inverse(pair, side, die, bank, row) == page
-        assert inverse(pair, side, die, bank + SLOTS, row) == page
-    print("pages checked in both directions:", PAGES)
+    """Decode and re-encode every address using both banks."""
+    for base in range(0, PAGES, PORTS):
+        for address in range(base, base + PORTS):
+            port, plane, bank, row = locate(address)
+            assert address == inverse(port, plane, bank, row)
+            assert address == inverse(port, plane, bank + PAIRS, row)
 
 
-def card(area: float, wafer: float = 5992, bond: float = 0.95, wafer_yield: float = 0.975) -> float:
+def tail(layer: int, request: int, offset: int) -> int:
+    """One 4 KiB page takes four positions from one request, eight local heads counting K and V."""
+    if not (0 <= layer < LAYERS and 0 <= request < BATCH and 0 <= offset < 96):
+        raise ValueError((layer, request, offset))
+    return TAIL_AT * PORTS + (layer * 24 + offset // 4) * BATCH + request
+
+
+def card(
+    area: float,
+    *,
+    share: bool = True,
+    test: float = 10,
+    stacks: int = 2,
+    dies: int = 4,
+    bond: float = 0.95,
+    wafer: float = 5992,
+) -> float:
     r = 145 / (math.sqrt(area) + 0.2)
-    sites = math.floor(math.pi * (r**2 - math.sqrt(2) * r))
+    sites = math.floor(math.pi * (r * r - math.sqrt(2) * r))
     logic = (1 + 0.09 * area / 1000) ** -10
-    memory = wafer_yield * (1 + 0.08 * area / 1000) ** -10
-    good = logic * memory * bond**DIES * 0.99
-    raw = (9500 + DIES * (wafer + 1000)) / sites + 10
-    return 4 * (raw / good + area * 0.025253)
+    dram = 0.975 * (1 + 0.08 * area / 1000) ** -10
+    good = logic * dram ** (1 if share else dies) * bond**dies * 0.99
+    raw = (9500 + dies * (wafer + 1000)) / sites + test
+    return stacks * (raw / good + area * 0.025253)
 
 
-def side_mm(gain: float, pitch: int = 3) -> float:
-    """Smallest square at fixed 3 by 20 pairs and 10 by 2 banks per side."""
-    if min(gain, pitch) <= 0:
-        raise ValueError("need positive gain and pitch")
-    bank = 36e6 * ROWS / (2**20 * gain * pitch**2)
-
-    def width(h: int) -> int:
-        guard = 12 + math.ceil(6400 / (2 * h - 2))
-        return (20 * math.ceil(bank / h) + guard) * 3
-
-    # Height alone rules out all taller candidates once the width at h=76 fits.
-    upper = max(76, math.ceil(width(76) / 40))
-    return min(max(width(h), 40 * h) for h in range(2, upper + 1)) * pitch / 1000
-
-
-def scale_count() -> int:
-    """One BF16 per 128x128 block, one per norm. K and V have two local heads."""
-
-    def blocks(k: int, n: int) -> int:
-        return math.ceil(k / 128) * math.ceil(n / 128)
-
-    kv = 32 * 2 * 2 * blocks(4096, 128)
-    per_layer = kv + 2 + sum(blocks(*shape) for shape in SHAPES)
-    return LAYERS * per_layer + 2 * blocks(*HEAD)
+def footprint(
+    gain: float = 1.30,
+    fraction: float = 0.83,
+    pitch: int = 3,
+    site_groups: int = 288,
+    *,
+    tight: bool = False,
+) -> int:
+    """Square side in um. Keep 16 by 6 ports. Bound the aspect ratio at two."""
+    area = 37.47e6 * fraction * ROWS / (2**20 * gain)
+    sizes = []
+    for w in range(math.floor(math.sqrt(area / 2)), math.ceil(math.sqrt(2 * area)) + 1):
+        h = math.ceil(area / w)
+        if max(w, h) > 2 * min(w, h):
+            continue
+        width = math.ceil(5 * w / pitch)
+        rows = math.ceil(site_groups / ((width - 2) // 13)) + 2
+        height = math.ceil(10 * h / pitch) + rows
+        sizes.append(pitch * max(16 * width, 6 * height))
+    return min(sizes) if tight else max(round(SIDE * 1000), min(sizes))
 
 
-def kv_page(layer: int, request: int, head: int, token: int) -> int:
-    """Rotate each group of eight requests by one row to avoid conflicting tail writes."""
-    if not (0 <= layer < LAYERS and 0 <= request < 32 and 0 <= head < 2 and 0 <= token < 4096):
-        raise ValueError("KV coordinate outside this step")
-    group, lane = divmod(request, 8)
-    window, row = divmod(token // 16, 8)
-    slot = ((row + 1 + group) % 8) * 16 + lane * 2 + head
-    return layer * KV + window * 512 + group * 128 + slot
-
-
-def writes(token: int, ports: int, *, skew: bool = True, start: int = 0) -> tuple[int, int, float]:
-    """At one position update a page for both heads of every request, once each."""
-    if ports not in (60, PORTS):
-        raise ValueError("use all wide or all split ports")
-    queues: list[list[int]] = [[] for _ in range(ports)]
-    for r, h in itertools.product(range(32), range(2)):
-        page = kv_page(0, r, h, token) if skew else 512 * r + token // 16 * 2 + h
-        p = start + page
-        queues[p % ports].append(p // STRIPE)
-    ns = [100 * len(set(o)) + len(o) * PAGE * ports / (RATE * PORTS) for o in queues]
-    kib = sum(len(set(o)) for o in queues) * (STRIPE * 4 // ports)
-    return max(map(len, queues)), kib, max(ns)
-
-
-def scratch(slots: int) -> tuple[int, int, int]:
-    """Separate lifetimes. Two 128 KiB ring buffers and ten pages of scales throughout."""
-    if slots < 1:
-        raise ValueError("need at least one slot")
-    queues = slots * PAGE * PORTS + 7 * 64 * PORTS
-    scales = 10 * PAGE
-    residual = 32 * 8192 * 2
-    ring = 2 * residual // 4
-    common = residual + scales + ring
-    accumulators = 2 * 32 * TILE * 4
-    temporary = 32 * 2 * (2560 + 2048 + 14336) + 32 * 2048 * 4
-    # Local logits are gathered once. Consume the incoming shards by ring chunk.
-    projection = common + residual + queues + accumulators
-    # Eight KV groups, Q, FP32 scores, partial O, maxima and sums and two staging tiles.
-    attention_buffers = 8 * 128 * PAGE + 32 * 2048 * (2 + 4 + 4) + 32 * 16 * 2 * 4 + 2 * 128 * 1024
-    return projection + temporary, common + attention_buffers, projection + 32 * HEAD[1] * 2
+def scratch(groups: int = GROUPS) -> tuple[int, int, int]:
+    """Capacity by phase, in 4 KiB pages. Include separate routing and state storage."""
+    # Two rows of stripe pages per group, residual, steering, norms and scales.
+    common = 2 * PORTS * groups + 128 + 64 + 48
+    tiles = 2 * math.ceil(BATCH * 64 * PANELS * 4 / PAGE)
+    # The O and down exchange can stream in chunks. No full logits buffer.
+    dense = 128 + 224 + tiles + 64
+    # Q, FP32 recurrence, statistics, double QK, probability and PV, append tile, BF16 output
+    attention = 64 + 128 + 4 + 64 + 32 + 64 + 8 + 64
+    head = 128 + tiles + 2 * PANELS + 2 * 32
+    # A second 512 KiB region is reserved for normalized activations and fanout.
+    return common + dense + 128, common + attention, common + head
 
 
 def step(m: dict[str, Any], context: int = 4096, packed: bool = False) -> dict[str, Any]:
@@ -142,7 +134,7 @@ def step(m: dict[str, Any], context: int = 4096, packed: bool = False) -> dict[s
     state = json.dumps({"contexts": [float(context)] * 32})
     formats = {"weight_format": "fp8", "kv_format": "fp8", "compute_format": "bf16"}
     if packed:
-        plan = dict(formats, tp=4, default_placement={"stacked_dram": 1.0})
+        plan = dict(formats, tp=2, default_placement={"stacked_dram": 1.0})
         result = json.loads(cm.step(json.dumps(plan), state))
     else:
         raw = cm.search(json.dumps(formats), state, m["device_count"], [1], "engine")
@@ -151,261 +143,293 @@ def step(m: dict[str, Any], context: int = 4096, packed: bool = False) -> dict[s
     return dict(result)
 
 
-def scale(m: dict[str, Any], memory: float, compute: float, link: float) -> float:
-    d = sizing.vary(m, "tier.stacked_dram.read_bytes_per_s", memory * RATE * PORTS * 1e9)
-    d = sizing.vary(d, "peak.bf16", compute * PEAK)
-    d = sizing.vary(d, "level.card.bytes_per_s", link * LINK * 1e9)
-    return float(step(d)["tpot"]) * 1000
+@dataclass(frozen=True)
+class Config:
+    panels: int = PANELS
+    lanes: int = LANES
+    groups: int = GROUPS
+    gap: int = 100
+    overlap: int = 64
+    burst: int = 64
+    clock: float = 2.0
+    tick: int = 176
+    local: int = 8192
+    score_ops: int = 7
+    limit: float = 1.0
+    interleave: bool = True
+    rotation: int = 2
+    each_ns: int = 100
+    self_token: bool = True
+    reread: bool = False
+    delay: int = 12
+    line: int = 1
 
+    @property
+    def link(self) -> float:
+        return 12.6 * self.lanes
 
-def burst(start: int, count: int, ports: int, gap_ns: float, rate: float = RATE) -> float:
-    """Contiguous case in O(ports). Each port visits consecutive stripe numbers."""
-    if not (
-        ports in (PORTS, PORTS // 2) and rate > 0 and start >= 0 and count >= 0 and gap_ns >= 0
-    ):
-        raise ValueError("invalid burst")
-    transfer = PAGE * ports / (rate * PORTS)
-    worst = 0.0
-    for i in range(min(count, ports)):
-        first = start + i
-        extra = (count - 1 - i) // ports
-        last = first + extra * ports
-        opened = 1 + last // STRIPE - first // STRIPE
-        worst = max(worst, (extra + 1) * transfer + opened * gap_ns)
-    return worst
+    @property
+    def exchange(self) -> int:
+        return 200 + math.ceil(BATCH * D * 2 / self.link) + 96
 
+    @property
+    def refresh_time(self) -> int:
+        # Half at each of two barriers per layer. Cover reserved rows as well.
+        steps = 2 * LAYERS * self.rotation
+        return max(self.each_ns, self.gap) * math.ceil(2 * PLANES * ROWS / steps)
 
-def matrix(
-    start: int,
-    k: int,
-    n: int,
-    slots: int,
-    gap: float,
-    rate: float,
-    shared: bool = False,
-    *,
-    dense_cap: float = 1.0,
-    panels: int = PANELS,
-) -> float:
-    """Time one projection in ns, allowing prefetch across output tiles."""
-    if (
-        slots < 1
-        or min(k, n) < 1
-        or k % 64
-        or n % 64
-        or rate <= 0
-        or not 0 < dense_cap <= 1
-        or panels < 1
-    ):
-        raise ValueError("need whole 64x64 blocks, a queue slot and positive data rate")
-    clock = 0.0
-    idle = [0.0] * PORTS
-    release = [[0.0] * slots for _ in idle]
-    p = start
-    tile = panels * WIDTH
-    for col in range(0, n, tile):
-        width = min(tile, n - col)
-        pages = width // 64
-        before = clock
-        for _ in range(k // 64):
-            ready = clock
-            for page in range(p, p + pages):
-                port = page % PORTS
-                slot = page // PORTS % slots
-                first = page < start + PORTS or page % STRIPE < PORTS
-                cost = PAGE / rate + (gap if first else 0)
-                idle[port] = max(idle[port], release[port][slot]) + cost
-                ready = max(ready, idle[port])
-            clock = (math.ceil(ready * CLK) + 64) / CLK
-            for page in range(p, p + pages):
-                release[page % PORTS][page // PORTS % slots] = clock
-            p += pages
-        # Pipeline and fill/drain per tile. SRAM charge counts each activation read once.
-        traffic = 64 * (k + width) + (2 * k * width if shared else 0)
-        clock = max(
-            clock + 5 + (7 + 31 + WIDTH - 1) / CLK,
-            before + traffic / 6000,
-            before + k / CLK / dense_cap,
+    @property
+    def bandwidth(self) -> float:
+        # 100 pages across eight activations. One shared vertical bus per port.
+        period = 100 * self.burst + 8 * (self.gap - min(self.overlap, self.gap))
+        return min(5760, PORTS * PAGE * 100 / period)
+
+    @property
+    def interval(self) -> int:
+        # The score stage has four vector units. Hold the merger to half rate on two more.
+        return max(
+            self.tick,
+            self.delay + math.ceil(256 / self.clock) + math.ceil(70 / self.clock),
+            math.ceil(32768 * self.score_ops / 1920) + 48,
+            math.ceil(65536 / 480) + 39,
+            math.ceil(128 * 7680 / self.local) + 48,
         )
-    assert p == start + k * n // PAGE
-    return clock
 
 
-def attention(
-    start: int,
-    gap: float,
-    rate: float,
-    *,
-    buffers: int = 8,
-    vec_ops: float = 8.0,
-    reread: bool = False,
-    panels: int = PANELS,
-) -> float:
-    """Retire in order. Four stages per cohort, eight independently filled SRAM slices."""
-    if buffers < 1 or rate <= 0 or start % KV or gap < 0 or vec_ops <= 0 or panels < 16:
-        raise ValueError("expected a queue, positive rate and aligned KV layer")
-    # Four independent eight-row blocks on each of eight panels. Each pass splits 128 output
-    # columns over two panels per row group. Allow local transfers as well.
-    stage = (128 + 7 + 63 + 7) / CLK + 5
-    vector = vec_ops * 8 * 16 * 128 / 960
-    # Two concurrent products consume 16 x 128 FP8 values each per cycle.
-    # Feed half of each KV operand from its 128 KiB local staging buffer.
-    # Read the remainder from SRAM during the 128-cycle inner product.
-    # Refill staging between products, with 5 ns latency and 5 ns for steering.
-    fill = 2 * 128 * 1024 / 6000 + 10
-    transfer = 128 / CLK + fill
-    tick = math.ceil(max(stage, vector, transfer) * CLK) / CLK
-    if buffers < 4 and not reread:
-        raise ValueError("the last four cohorts must stay live until the tail write")
-    bus = [0.0] * PORTS
-    free = [0.0] * buffers
-    ready = 0.0
-    for w in range(KV // 128):
-        base = start + w * 128
-        for r in range(PORTS):
-            p = base + r
-            n = 1 + (127 - r) // PORTS
-            prev = (p - PORTS) // STRIPE if w else p // STRIPE - 1
-            opened = (p + (n - 1) * PORTS) // STRIPE - prev
-            port = p % PORTS
-            bus[port] = max(bus[port], free[w % buffers]) + n * PAGE / rate + opened * gap
-        # One group per tick. Each group returns after four ticks.
-        issued = math.ceil(max(ready, max(bus) + fill) * CLK) / CLK
-        ready = issued + tick
-        free[w % buffers] = issued + 4 * tick
-    last = ready + 3 * tick
-    math_floor = 4 * 32 * 4096 * 2048 / (PEAK * panels / PANELS) / 0.6 * 1e9
-    # Tail pages on 64 distinct ports. Keep the last four cohorts until this write.
-    writes = gap + PAGE / rate
-    return max(last, math_floor) + writes * (2 if reread else 1)
+def wave_sizes(shape: tuple[int, int], panels: int) -> list[int]:
+    pair = 2 if shape == GATE else 1
+    units = shape[1] // (64 * pair)
+    waves = math.ceil(units / (panels // pair))
+    return [pair * (units // waves + int(i < units % waves)) for i in range(waves)]
 
 
-def trial(
-    packed: dict[str, Any],
-    slots: int,
-    gap: float,
-    rate: float,
-    shared: bool = False,
-    *,
-    buffers: int = 8,
-    vec_ops: float = 8.0,
-    reread: bool = False,
-    lanes: int = 11,
-    dense_cap: float = 1.0,
-    panels: int = PANELS,
-) -> float:
-    """Additional serial schedule. The engine step is a floor for each layer."""
-    if lanes <= 0 or gap < 0 or not 1 <= buffers <= 8:
-        raise ValueError("invalid ring, gap or buffer count")
-    link = lanes * 12.6
-    reduce = 6 * 200 + 1.5 * 32 * 8192 * 2 / link
-    # Norms and residuals, SiLU and gating, then a rotary allowance.
-    pointwise = (2 * 32 * 8192 * 5 + 32 * 7168 * 5 + 32 * 2560 * 4) / 960
-    p = LAYERS * KV
-    total = float(packed["tpot"]) * 1e9
-    for i, layer in enumerate(packed["layers"]):
-        cost = (
-            attention(
-                i * KV, gap, rate, buffers=buffers, reread=reread, vec_ops=vec_ops, panels=panels
-            )
-            + pointwise
-        )
-        for j, (k, n) in enumerate(SHAPES):
-            if j % 2 == 0:
-                cost += burst(p, 2, PORTS, gap, rate)
-                p += 2
-            cost += matrix(p, k, n, slots, gap, rate, shared, dense_cap=dense_cap, panels=panels)
-            p += k * n // PAGE
+def attention_order(added: bool) -> list[tuple[int | None, int | None]]:
+    """QK at tick j, PV at j+2. One full tick for the last merge. Optional on-chip K and V."""
+    packets = 128 + 4 * int(added)
+    return [
+        (tick if tick < packets else None, tick - 2 if 2 <= tick < packets + 2 else None)
+        for tick in range(packets + 3)
+    ]
+
+
+class Stream:
+    """Compile the FIFO trace. Issue data to fixed banks. Stall the writer on a read conflict."""
+
+    def __init__(self, start: int, cfg: Config) -> None:
+        self.first = start
+        self.c = cfg
+        if cfg.groups < 4 or not 0 <= cfg.overlap <= min(cfg.gap, cfg.burst):
+            raise ValueError("invalid bank count or lookahead")
+        self.clock = self.cursor = self.bus = self.stalls = 0
+        # Per stripe, the start of the data burst, credit return and read intervals.
+        self.fill: list[int] = []
+        self.free: list[int] = []
+        self.restarts: dict[int, int] = {}
+        self.read: list[list[tuple[int, int]]] = []
+        self.events: list[tuple[int, int, int, int]] = []
+        self.edges: list[int] = []
+
+    def fetch(self) -> None:
+        c = self.c
+        k = len(self.fill)
+        place = (self.first + k) % PAIRS
+        cold = k == 0 or k in self.restarts or place in (0, 12)
+        gap = c.gap if cold else 0
+        early = min(gap, c.overlap) if k and k not in self.restarts else 0
+        prior = k - 2 * c.groups
+        credit = 0 if prior < 0 else self.free[prior]
+        assert credit >= 0
+        start = max(self.bus - early, credit) + gap
+        earliest = start
+        # Stripe k-B uses the opposite half of the same banks. Its consumer
+        # is already scheduled: a packet can touch at most four stripes.
+        if k >= c.groups:
+            assert self.free[k - c.groups] >= 0
+            for left, right in self.read[k - c.groups]:
+                if start < right + c.line and left - c.line < start + c.burst:
+                    start = right + c.line
+        self.stalls += start - earliest
+        self.fill.append(start)
+        self.read.append([])
+        self.free.append(-1)
+        self.bus = start + c.burst
+
+    def issue(self, pages: int, duration: int) -> None:
+        c = self.c
+        end = self.cursor + pages
+        first, last = self.cursor // PORTS, (end - 1) // PORTS
+        assert last - first < c.groups
+        while len(self.fill) <= last:
+            self.fetch()
+        # Wait for the last credit crossing, SRAM and the steering network.
+        t = max(self.clock, self.bus + 2 + c.delay)
+        self.clock = t + duration
+        self.events.append((self.cursor, end, t - c.delay, self.clock - c.delay))
+        for j in range(first, last + 1):
+            self.read[j].append((t - c.delay, self.clock - c.delay))
+            if (j + 1) * PORTS <= end:
+                self.free[j] = self.clock + 2
+        self.cursor = end
+
+    def dense(self, shape: tuple[int, int]) -> None:
+        c = self.c
+        for i, active in enumerate(wave_sizes(shape, c.panels)):
+            if shape == HEAD and i:
+                # Keep any unread suffix. End all prior bursts and reopen after
+                # the wave's gather. Gather time is serialized in replay().
+                self.restarts[len(self.fill)] = self.bus = self.clock
+            for _ in range(shape[0] // 64):
+                self.issue(active, math.ceil(64 / (c.limit * c.clock)))
+            self.clock += math.ceil(94 / c.clock) + c.delay
+        self.edges.append(self.clock)
+
+    def attention(self) -> None:
+        c = self.c
+        for pair in attention_order(c.self_token):
+            read = sum(x is not None and x < 128 for x in pair)
+            ns = math.ceil(256 / c.clock)
+            if read:
+                self.issue(128 * read, ns)
+            else:
+                self.clock += ns
+            self.clock += c.interval - ns
+        self.clock += math.ceil(BATCH * 4096 * 6 / c.local) + 64
+        self.edges.append(self.clock)
+
+    def layer(self) -> int:
+        c = self.c
+        self.issue(PORTS, 96)
+        self.clock += 192
+        self.dense(QKV)
+        self.clock += 224
+        self.attention()
+        self.dense(OUT)
+        self.clock += 208
+        if c.interleave:
+            self.restarts[len(self.fill)] = self.bus = self.clock + c.refresh_time
+        self.clock += c.exchange + 192  # residual and second norm before gate/up
+        self.dense(GATE)
+        self.clock += 224
+        self.dense(DOWN)
+        self.clock += 208
+        assert self.cursor == WEIGHTS + KV + PORTS
+        assert len(self.fill) == STRIPES
+        return self.clock - c.exchange
+
+
+@lru_cache(maxsize=1024)
+def service(phase: int, cfg: Config) -> tuple[int, int]:
+    s = Stream(phase, cfg)
+    return s.layer(), s.stalls
+
+
+def simulated(m: dict[str, Any], c: Config) -> dict[str, Any]:
+    d = sizing.vary(m, "peak.bf16", c.panels * 4096 * c.clock * 1e9)
+    d = sizing.vary(d, "tier.stacked_dram.read_bytes_per_s", c.bandwidth * 1e9)
+    d = sizing.vary(d, "level.card.bytes_per_s", c.link * 1e9)
+    return step(d, packed=True)
+
+
+def replay(r: dict[str, Any], c: Config) -> tuple[float, float, int, int]:
+    total = float(r["tpot"]) * 1e9
+    worst, blocked = 0, 0
+    for i, layer in enumerate(r["layers"]):
+        ns, stall = service(i * STRIPES % PAIRS, c)
         floor = 1e9 * max(layer["t_comp"], layer["t_read"])
-        total += max(0.0, cost - floor)
-        total += 2 * reduce - 1e9 * layer["t_sync"]
-    assert p + 2 * TABLE == PAYLOAD
-    # Both input pages for one row use different ports. Keep all 32 lookups serial.
-    total += 32 * (gap + PAGE / rate) + reduce
-    head = matrix(p + TABLE, *HEAD, slots, gap, rate, shared, dense_cap=dense_cap, panels=panels)
-    total += max(0.0, head - 2 * 32 * 8192 * 32064 / (PEAK * panels / PANELS) / 0.7 * 1e9)
-    total += 3 * 200 + 0.75 * 32 * 128256 * 2 / link
-    # Fetch the scales for each layer and both tables. Up to ten neighboring pages.
-    total += (LAYERS + 2) * (gap + PAGE / rate)
-    total += 32 * 8192 * 5 / 960
-    return total / 1e6
+        total += max(0, ns - floor) + max(0, 2 * c.exchange - 1e9 * layer["t_sync"])
+        blocked += stall
+        worst = max(worst, ns)
+    # Serialize even the append to the separate tail. A read-modify-write
+    # stress case pays another row opening and page on every layer.
+    one = c.gap + c.burst
+    total += LAYERS * ((1 + int(c.reread)) * one + 2 * c.delay)
+    # Embedding lookup, input exchange, two table-scale stripes and final norm.
+    total += 32 * (one + c.delay) + c.exchange + 2 * one + 512
+    out = Stream(HEAD_AT, c)
+    out.dense(HEAD)
+    # Keep the larger of engine and actual local head. Charge every gather
+    # in full, including drain, with the producer stopped at every boundary.
+    hfloor = 2 * BATCH * math.prod(HEAD) / (c.panels * 4096 * c.clock * 0.7)
+    total += max(0, out.clock - hfloor)
+    for n in wave_sizes(HEAD, c.panels):
+        total += 200 + math.ceil(BATCH * n * 64 * 2 / c.link) + 128
+    if c.interleave:
+        # First refresh uses the stream barrier. Second starts with the final exchange.
+        total += LAYERS * max(0, c.refresh_time - c.exchange)
+    else:
+        total += 2 * LAYERS * c.refresh_time
+    return float(r["tpot"]) * 1000, total / 1e6, worst, blocked
+
+
+def surplus(steps: int = 2) -> int:
+    """Count unused refresh command slots in one full period.
+
+    Run a periodic schedule. Always issue the same number of commands per
+    exchange, repeating the first few addresses at the end of the period.
+    """
+    blocks = PLANES * ROWS * 2
+    batch = math.ceil(blocks / (2 * LAYERS * steps))
+    return batch * 2 * LAYERS * steps - blocks
+
+
+def temperature(power: float, *, cooler: float = 27.0, hotspot: float = 10.0) -> float:
+    return 25 + hotspot + (cooler + 4 * 1.2 + 300 / 130) * power / SIDE**2
 
 
 def main() -> None:
     walk()
     m = machine.load(MACHINE).data
-    packed = step(m, packed=True)
-    print("packed ms", 1000 * packed["tpot"])
-    print(
-        "scales",
-        scale_count(),
-        "pages left",
-        int(packed["capacity_limit"]["stacked_dram"] / PAGE)
-        - PAYLOAD
-        - math.ceil(2 * scale_count() / PAGE),
-    )
-    print("skew, ports, busiest pages, KiB opened, ns, full scan ns")
-    for skew, ports in itertools.product((False, True), (60, PORTS)):
-        cases = [
-            writes(16 * t, ports, skew=skew, start=i * KV)
-            for i, t in itertools.product(range(LAYERS), range(256))
-        ]
-        scan = max(burst(i * KV, KV, ports, 100) for i in range(LAYERS))
-        print(skew, ports, *(round(max(v), 3) for v in zip(*cases, strict=True)), round(scan, 3))
-    print("density gain, pitch, side in mm, USD at 4988, 5992, 7500 per DRAM wafer")
-    for gain, pitch in (
-        (1.30, 3),
-        (1.275, 3),
-        (1.25, 3),
-        (1.2375, 3),
-        (1.225, 3),
-        (1.20, 3),
-        (1.0, 3),
-        (1.30, 4),
-        (1.30, 6),
+    book = load_silicon(PRICES)
+    p = book.breakdown(m)["power_w"]
+    opt = step(m)
+    print("card USD, peak W, C", book.cost(m), p, temperature(p))
+    print("engine ms and placement", 1e3 * opt["tpot"], opt["capacity_used"])
+    print("extra refresh commands", surplus())
+    print("stack and scratch pages", TAIL_AT * PORTS + 80 * 24 * 32, scratch())
+    print("wave widths", [wave_sizes(s, PANELS) for s in (*DENSE, HEAD)])
+    print("case: engine ms, schedule ms, longest body ns, bank stalls ns")
+    base = Config()
+    for title, cfg in (
+        ("selected", base),
+        ("50 panels", replace(base, panels=50)),
+        ("52 panels", replace(base, panels=52)),
+        ("13 lanes", replace(base, lanes=13)),
+        ("12 lanes", replace(base, lanes=12)),
+        ("3-step refresh", replace(base, rotation=3)),
+        ("separate refresh", replace(base, interleave=False)),
+        ("150 ns refresh", replace(base, each_ns=150)),
+        ("200 ns refresh", replace(base, each_ns=200)),
+        ("48 ns lookahead", replace(base, overlap=48)),
+        ("32 ns lookahead", replace(base, overlap=32)),
+        ("48 ns + RMW + 15 ns steering", replace(base, overlap=48, reread=True, delay=15)),
+        ("serial ACT", replace(base, overlap=0)),
+        ("110 ns opening", replace(base, gap=110)),
+        ("120 ns opening", replace(base, gap=120)),
+        ("125 ns opening", replace(base, gap=125)),
+        ("1.90 GHz", replace(base, clock=1.9)),
+        ("6 buffer groups", replace(base, groups=6)),
+        ("5 buffer groups", replace(base, groups=5)),
+        ("8 ops/score", replace(base, score_ops=8)),
+        ("9 ops/score", replace(base, score_ops=9)),
+        ("delay 25", replace(base, delay=25)),
+        ("tail RMW", replace(base, reread=True)),
+        ("33 ns panels", replace(base, limit=32 / 33)),
+        ("34 ns panels", replace(base, limit=32 / 34)),
+        ("70% waves", replace(base, limit=0.7)),
+        ("66 ns burst", replace(base, burst=66)),
+        ("70 ns burst", replace(base, burst=70)),
     ):
-        side = side_mm(gain, pitch)
-        print(
-            gain, pitch, round(side, 3), *(round(card(side**2, w), 2) for w in (4988, 5992, 7500))
-        )
-    print("memory, compute and ring factors, planner ms")
-    for factors in ((0.90, 1, 1), (1, 0.90, 1), (1, 1, 0.90), (0.97,) * 3, (0.96,) * 3, (1,) * 3):
-        print(factors, round(scale(m, *factors), 6))
-    print("slots, gap ns, GB/s per side, shared, scratch B, replay ms")
-    for slots, gap, rate, shared in (
-        (1, 100, 32, False),
-        (2, 100, 32, False),
-        (3, 100, 32, False),
-        (3, 150, 32, False),
-        (3, 200, 32, False),
-        (3, 100, 32, True),
-        (3, 0, RATE, False),
-        (3, 100, RATE, False),
-        (3, 100, 31.25, False),
+        engine, finite, worst, stalls = replay(simulated(m, cfg), cfg)
+        print(f"{title}: {engine:.6f} {finite:.6f} {worst} {stalls}")
+    for side in (
+        footprint(),
+        footprint(1.25),
+        footprint(1.20),
+        footprint(fraction=1.0),
+        footprint(pitch=4),
+        footprint(site_groups=576),
     ):
-        print(
-            slots,
-            gap,
-            rate,
-            shared,
-            scratch(slots),
-            round(trial(packed, slots, gap, rate, shared), 6),
-        )
-    print("one change, replay ms")
-    for buffers in (4, 6):
-        print("KV buffers", buffers, round(trial(packed, 3, 100, 32, buffers=buffers), 6))
-    for ops in (10, 12):
-        print("ops per score", ops, round(trial(packed, 3, 100, 32, vec_ops=ops), 6))
-    print("reread tail", round(trial(packed, 3, 100, 32, reread=True), 6))
-    print("limit tiles to 70%", round(trial(packed, 3, 100, 32, dense_cap=0.7), 6))
-    print("panels, planner ms, replay ms")
-    for count in (26, 27, 28, 29, 30):
-        variant = step(sizing.vary(m, "peak.bf16", PEAK * count / PANELS), packed=True)
-        print(
-            count,
-            round(variant["tpot"] * 1000, 6),
-            round(trial(variant, 3, 100, 32, panels=count), 6),
-        )
+        print(side, round(card((side / 1000) ** 2), 3))
 
 
 if __name__ == "__main__":

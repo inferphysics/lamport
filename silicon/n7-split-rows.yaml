@@ -1,9 +1,9 @@
-# Challenge 8, four devices and four layers. Design-specific area ratios.
+# Challenge 8, two devices and four layers. Design-specific area ratios.
 # Start from n7-five-plane.yaml (#414), including the wafer and assembly
 # models in #344 and #216. Thanks to #144, #162, #176, #178 and #215 for
 # the sources. See experiments/split_rows/README.md for layout and controls.
 schema: silicon-v1
-description: "A 7 nm BF16 card with 60 pairs of 512-pin DRAM buses per stack."
+description: "A 7 nm BF16 card with 96 shared 1024-pin ports per stack."
 currency: USD
 wafer:
   price:
@@ -90,28 +90,27 @@ wafer_bonded:
         https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
       confidence: estimate
   layer_per_area:
-    value: 72566269.6839867
+    value: 85331957.01144606
     source:
       ref: >-
-        120 buses x 20 banks x 1232 rows x 2048 bytes per 9.135 mm square.
-        Li et al., ATLAS Table 3 for bytes per physical row and Sec. 2.2
-        for hybrid bonds. https://arxiv.org/pdf/2604.08044#page=7
-        Start with the full 36 mm2 Micron 16 Gb Y52K DDR5 die.
-        https://www.techinsights.com/blog/micron-y52k-d1b-16-gb-ddr5-dram-transistor-characterization
-        Transfer 1.30x bit density from the 16 Gb 1-gamma vs 1-beta
-        DDR5 comparison in Micron's technology brief, p. 1. Bits per
-        wafer is a proxy for density. See README for weaker transfers.
-        https://www.mouser.lt/pdfDocs/1-gamma-technology-brief.pdf#page=1
-        Use 48 x 76 sites per bank and two 10-bank rows on either side
-        of a 55 x 152 corridor. Three by twenty pairs on a 3 um grid
-        fit in 3045 x 3040 sites. Square up on all wafers.
-        Use the 3 um hybrid bond pitch for the vertical vias too.
-        For thin TSV feasibility see Arnaud et al., abstract (2 um
-        process on a three-wafer test stack). Extending to logic plus
-        four array planes at 3 um is a design estimate.
-        https://doi.org/10.1557/mrc.2020.77
-        For bond pitch and twin vias see Wang et al., Sec. 2.2.
+        Capacity per mm2 of one array wafer. 96 ports x 50 banks
+        x 1240 rows x 2048 B / (11.952 mm)^2, including via fields.
+        Li et al., ATLAS, Table 3, for physical row size and pin rate.
+        https://arxiv.org/pdf/2604.08044#page=7
+        Use TechInsights' Y52P 16 Gb die including seals (37.47 mm2)
+        and the array fraction including array peripherals (83%).
+        https://www.techinsights.com/blog/micron-d1b-lpddr5x-dram-transistor-characterization-report
+        https://www.techinsights.com/blog/micron-technology-mt62f1g64d4am-031xtc-d1b-nm-16-gb-lpddr5-memory-floorplan-analysis
+        Place I/O and control on logic per Wang et al., Secs. 2.1-2.2.
         https://www.mdpi.com/2079-9292/12/5/1077
+        Transfer 1.30x bits per wafer on DDR5 from 1-beta to
+        1-gamma to LPDDR array density. Micron brief, page 1.
+        https://www.mouser.lt/pdfDocs/1-gamma-technology-brief.pdf#page=1
+        Design estimate. Use 149 x 193 um per bank, two blocks of
+        5 x 5 banks bracketing a 747 x 54 um field. For pitch see
+        Wang et al. and Arnaud et al. (2 um vias on three wafers).
+        https://doi.org/10.1557/mrc.2020.77
+        See README for transfer, integration and pitch risks.
       confidence: estimate
   max_layers:
     value: 4
@@ -152,13 +151,13 @@ wafer_bonded:
       confidence: estimate
 area:
   fixed:
-    mm2: 15.31
+    mm2: 29.8
     source:
       ref: >-
-        Two memory groups, two vector blocks and one shared sequencer.
-        Li et al., ATLAS, Table 3, 7 nm die area outside the cores,
-        2 x (800 / 16 - 45.43) = 9.14 mm2. Add 2 x 1.25 mm2 for vector
-        arithmetic and 3.67 mm2 for control per Table 4(a), ATLAS row.
+        Three groups of 32 ports, each with one non-core allocation
+        per Stratum core. Two sequencers and seven vector units.
+        Li et al., ATLAS, Table 3 and Table 4(a), 7 nm.
+        3 x (800 / 16 - 45.43) + 2 x 3.67 + 7 x 1.25 mm2.
         https://arxiv.org/pdf/2604.08044#page=10
       confidence: estimate
   sram:
@@ -202,28 +201,25 @@ area:
           https://arxiv.org/pdf/2510.06513#page=6
         confidence: paper
     stacked_dram:
-      mm2: 20.08
-      per: 3456GB/s
+      mm2: 30
+      per: 5760GB/s
       source:
         ref: >-
-          Li et al., ATLAS Table 3 for data rate and Table 4(a)
-          for Stratum controller area, 2 x 10.04 mm2 at 32 wide ports each.
+          Six ATLAS controllers per stack, 16 channels of 1024 bits
+          at 0.5 Gb/s each. Table 3 and Table 4(a), 6 x 5.00 mm2.
           https://arxiv.org/pdf/2604.08044#page=10
-          Use 30 and 30 ports, one paired command per port. Each port
-          has two 512-pin data paths, each budgeted at 90 percent of
-          512 x 0.5 Gb/s / 8. This ratio applies to this card only.
-          See README for the cost of fully separate controllers.
+          Normalize to the effective bandwidth of this stack only.
+          See README for the independent activation requirement.
         confidence: estimate
   links:
-    mm2: 7.56
-    per: 150.6GB/s
+    mm2: 9.45
+    per: 188.4GB/s
     source:
       ref: >-
         Zhang et al., JSSC, 7 nm, 112 Gb/s per RX/TX in 0.63 mm2
-        (https://doi.org/10.1109/JSSC.2023.3313524). For one directed
-        ring, send to the next and receive from the previous device.
-        Budget 11 pairs plus one full-duplex host pair, 12 x 0.63 mm2.
-        Charge against the modeled 11 x 12.6 + 12 GB/s on this card.
+        (https://doi.org/10.1109/JSSC.2023.3313524).
+        Fourteen pairs to the peer at 90 percent payload and one to
+        the host. 15 x 0.63 mm2 per (14 x 12.6 + 12) GB/s.
       confidence: estimate
 memory:
   hbm:
@@ -266,14 +262,17 @@ packaging:
         (https://people.iiis.tsinghua.edu.cn/~gaomy/pubs/gemini.hpca24.pdf#page=8).
 power:
   static_w:
-    value: 11.48
+    value: 26.65
     source:
       ref: >-
-        Jouppi et al., ISCA 2021, Table 1, TPUv4i idle power of 55 W
-        for a die under 400 mm2 (https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf#page=2).
-        Scale the #377 proxy to 83.448225 x 55 / 400 W, rounded up to
-        0.01 W. This constant is for the selected footprint. Recompute
-        it for other die areas before comparing energy.
+        Charge idle plus control, vector and fabric on every cycle, as
+        in #454. TPUv4i Table 1 for idle (55 W, die below 400 mm2).
+        https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf#page=2
+        ATLAS Table 4(b) for two sequencers, seven vector units and
+        one fabric allowance per controller, including possible overlap
+        with idle. https://arxiv.org/pdf/2604.08044#page=10
+        55 x 142.850304 / 400 + 2 x .73 + 7 x .38 + 6 x .48 W,
+        rounded up to 0.01 W for the selected device.
       confidence: estimate
   pj_per_flop:
     format: bf16
@@ -312,21 +311,30 @@ power:
           https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf#page=3
         confidence: paper
   link_pj_per_bit:
-    value: 6.88
+    value: 6.87
     source:
       ref: >-
         Zhang et al., JSSC (https://doi.org/10.1109/JSSC.2023.3313524).
-        Charge all twelve physical RX/TX pairs in area.links at
+        Charge all fifteen physical RX/TX pairs in area.links at
         690 mW each, divided by the two modeled rates.
-        12 x 690 / ((11 x 12.6 + 12) x 8) pJ/bit, rounded up to 0.01.
+        15 x 690 / ((14 x 12.6 + 12) x 8) pJ/bit, rounded up to 0.01.
       confidence: estimate
   cap_w:
-    value: 1000
+    value: 209.41
     source:
       ref: >-
-        NVIDIA HGX B200 PCF summary, per-GPU power envelope.
-        https://images.nvidia.com/aem-dam/Solutions/documents/HGX-B200-PCF-Summary.pdf#page=1
-      confidence: vendor_doc
+        Conditional power ceiling for the selected 142.850304 mm2 device.
+        Use 85 C per Li et al., Fig. 12, https://arxiv.org/pdf/2604.08044#page=9.
+        Budget 25 C inlet and 10 K for nonuniformity. Wei et al., Table 3,
+        lidless jets, 27 mm2 K/W corrected, at 1 L/min per 128 mm2.
+        https://doi.org/10.1016/j.applthermaleng.2019.114535
+        Add four 1.2 mm2 K/W interfaces per Oprins et al., as reported
+        in Sec. 2 of https://doi.org/10.3390/electronics14132682
+        and 300 um of 130 W/(m K) silicon per Table I at
+        https://arxiv.org/pdf/2612.32492#page=3.
+        Floor 50 x 142.850304 / (27 + 4 x 1.2 + 300 / 130) W to .01.
+        The cooler, flux and temperature margins require separate validation.
+      confidence: estimate
 chiplets:
   max: 4
   overhead_mm2:

@@ -1,0 +1,18 @@
+{
+  "data/environment_2gpu.json": "849a74c9f020b03b295cbe2672e889089efc2a68da7e26d8a40aff9ad14e10ee",
+  "data/raw/two_gpu/allreduce_probe/ar_probe_pcie_ipc_0.json": "b55d76189907afb49d096d57f5d6ee707043a568c2fa1d24b17369c4790f02df",
+  "data/raw/two_gpu/allreduce_probe/ar_probe_pcie_ipc_1.json": "ed401914c51a187da0fc5ca5fd5f64c856bf0862ff7371ea57cddcbffdf74849",
+  "data/raw/two_gpu/bench_raw/glm-4.5-air-fp8__default__tp2.jsonl": "6c6a11a4823f8655a10221402772abf6c869a567cd3735aacf8e2a8b24cd8402",
+  "data/raw/two_gpu/bench_raw/gpt-oss-120b__default__tp2.jsonl": "c1117f32c030c60bc49b6d71978dae9157a8ad9ae74469d2f6ca758669271fa6",
+  "data/raw/two_gpu/bench_raw/llama-3.3-70b-fp8__flashinfer__tp2.jsonl": "65df05afc153d4d4f69f35b26b19f0e9afb31638371587fdd2db556a86679673",
+  "data/raw/two_gpu/bench_raw/qwen3-32b-bf16__flashinfer__tp2.jsonl": "4d65c806c42e6a5e593df7e25bd7789b14b6cdb9e4df379137b347046a9eb934",
+  "data/raw/two_gpu/bench_raw/qwen3-32b-fp8__flashinfer__tp2.jsonl": "ef1135a5a9f8d346194ccb2883e465e3199798d89fb50e3e58a7e657759ffdff",
+  "data/raw/two_gpu/bench_raw/qwen3-next-80b-a3b-fp8__default__tp2.jsonl": "b5f4f2a8bf8923f2c965f9bde4028a764cd95727399a8c5860517179e5723c95",
+  "data/raw/two_gpu/runs.jsonl": "4d730daf666f4e97141e7e287ac4f283eaf61ac94c1632437a2f7481fc9aaf4a",
+  "data/raw/two_gpu/server_logs/glm-4.5-air-fp8__default__tp2.log": "fdf5ead339983694843154d71f36a20c60e34b2d8e2e408a33033f26f4e4a04b",
+  "data/raw/two_gpu/server_logs/gpt-oss-120b__default__tp2.log": "8a04f5285756f432539446682c89666cd60d874b67ddb5c7aef188496decb827",
+  "data/raw/two_gpu/server_logs/llama-3.3-70b-fp8__flashinfer__tp2.log": "40f50071df7d30b99e4262ee2adbabfb6efa87607cc5196c4cbea6851b804793",
+  "data/raw/two_gpu/server_logs/qwen3-32b-bf16__flashinfer__tp2.log": "985a30443156393f041ec92998f9213f21534d937f4c1ab0f0ec4df3daef07a6",
+  "data/raw/two_gpu/server_logs/qwen3-32b-fp8__flashinfer__tp2.log": "55fd7ea8ca0e08945fcfbe7a67a6c989808663b6217a986d051e30ca2480c01d",
+  "data/raw/two_gpu/server_logs/qwen3-next-80b-a3b-fp8__default__tp2.log": "4b7efc9a487e8b3d69b7e22f0f962364b0d12248abee519166df133741b2a98e"
+}

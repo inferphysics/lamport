@@ -5,7 +5,7 @@
 //!
 //! | Adapter | `model_type` |
 //! |---|---|
-//! | dense GQA | `granite`, `llama`, `mistral`, `qwen` (MHA), `qwen2`, `qwen3` |
+//! | dense GQA | `granite`, `llama`, `mistral`, `olmo2`, `qwen` (MHA), `qwen2`, `qwen3` |
 //! | MHA + ALiBi + affine LayerNorm + dense GELU | `bloom` |
 //! | fused MHA + affine LayerNorm + two-projection GELU MLP | `gpt_neox` |
 //! | dense GQA + sandwich norms + sliding windows | `gemma2`, `gemma3_text`, `gemma3` (its `text_config`) |
@@ -60,7 +60,7 @@ pub enum SpecError {
     },
 }
 
-const SUPPORTED: &str = "llama, mistral, granite, bloom, qwen, qwen2, qwen3, gemma2, gemma3, gemma3_text, gemma4, gemma4_unified, gemma4_text, gemma4_unified_text, qwen2_moe, qwen3_moe, mixtral, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_neox, gpt_oss, glm4_moe, glm4_moe_lite, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2, kimi_linear, nemotron_h, deepseek_v4";
+const SUPPORTED: &str = "llama, mistral, granite, bloom, olmo2, qwen, qwen2, qwen3, gemma2, gemma3, gemma3_text, gemma4, gemma4_unified, gemma4_text, gemma4_unified_text, qwen2_moe, qwen3_moe, mixtral, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_neox, gpt_oss, glm4_moe, glm4_moe_lite, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2, kimi_linear, nemotron_h, deepseek_v4";
 
 /// The subset of HF config fields the adapters read.
 #[derive(Debug, Default, Deserialize)]
@@ -470,6 +470,7 @@ impl Common {
             qkv_bias,
             out_bias,
             qk_norm,
+            qk_norm_full: false,
             sinks: false,
             gate: false,
         })
@@ -533,6 +534,7 @@ fn gemma4(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool)
         qkv_bias: bias,
         out_bias: bias,
         qk_norm: true,
+        qk_norm_full: false,
         sinks: false,
         gate: false,
     };
@@ -862,11 +864,14 @@ fn gpt_neox(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, boo
 /// are scalars, so they leave projection shapes, stored parameters and KV traffic unchanged.
 fn dense_gqa(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
     let bias = c.attention_bias.unwrap_or(false);
-    let attention = match mt {
+    let mut attention = match mt {
         "qwen" | "qwen2" => k.gqa(true, false, false)?,
         "qwen3" => k.gqa(bias, bias, true)?,
         _ => k.gqa(bias, bias, false)?,
     };
+    if let Attention::Gqa { qk_norm_full, .. } = &mut attention {
+        *qk_norm_full = mt == "olmo2";
+    }
     let ffn = dense_ffn(c, c.mlp_bias.unwrap_or(false))?;
     let layers = (0..k.n_layers).map(|_| (attention, ffn));
     Ok((
@@ -1852,7 +1857,9 @@ impl ModelSpec {
             other => other,
         };
         let adapter: Adapter = match mt {
-            "llama" | "mistral" | "granite" | "qwen" | "qwen2" | "qwen3" | "smollm3" => dense_gqa,
+            "llama" | "mistral" | "granite" | "olmo2" | "qwen" | "qwen2" | "qwen3" | "smollm3" => {
+                dense_gqa
+            }
             "bloom" => bloom,
             "qwen2_moe" | "qwen3_moe" | "mixtral" => moe_gqa,
             "gemma2" | "gemma3_text" => gemma,

@@ -3,8 +3,8 @@
 Usage: ``python experiments/public_calibration/evaluate.py``
 
 For each machine with vLLM points in the InferenceMAX corpus (and each machine with multi-model
-SGLang points across InferenceMAX, ``sglang.yaml`` and ``maxq.yaml``, and each machine with
-TensorRT-LLM points in the InferenceMAX corpus):
+SGLang points across InferenceMAX, ``sglang.yaml``, ``maxq.yaml`` and ``sglang_maxq_tp2.yaml``,
+and each machine with TensorRT-LLM points in the InferenceMAX corpus):
 1. fit PARAMS on every usable point and write ``calibrations/public/<machine>.<engine>.calib.yaml``
    for shipped configurations (``SGLANG_SHIPPED`` and ``TRTLLM_SHIPPED`` gate shipping; others
    stay reproducible);
@@ -45,6 +45,7 @@ SGLANG_MACHINES = (
     "a100x8-nvlink", "b200x8-nvlink", "h200x8-nvlink",
     "mi300x8-xgmi", "mi325x8-xgmi", "mi355x8-xgmi",
     "rtx-pro-6000-maxq-1",
+    "rtx-pro-6000-maxq-x2-pcie",
 )  # fmt: skip
 # B200 ships since Qwen3-235B-A22B joined its corpus (13 non-DeepSeek TPOT points of 40):
 # held-out-model error 25%, against 55% with only four non-DeepSeek points.
@@ -53,6 +54,7 @@ SGLANG_MACHINES = (
 # MI325X: Qwen3.5 and DeepSeek-R1, 45 TPOT points from 8 runs (27% run, 27% model).
 # MI355X: Qwen3.5 and DeepSeek-R1, 55 TPOT points from 8 runs (22% run, 13% model).
 # Max-Q: five FlashInfer configurations, 64 TPOT points (13% run, 14% model).
+# Max-Q: 82 TP2 median TPOT points, 6 sweeps and 5 models. See experiments/sglang_tp2.
 SGLANG_SHIPPED = frozenset(
     {
         "b200x8-nvlink",
@@ -61,6 +63,7 @@ SGLANG_SHIPPED = frozenset(
         "mi325x8-xgmi",
         "mi355x8-xgmi",
         "rtx-pro-6000-maxq-1",
+        "rtx-pro-6000-maxq-x2-pcie",
     }
 )
 # A100 has one SGLang model (Llama-3.1-70B, one source), so no held-out test: reproducible only. Its
@@ -601,6 +604,7 @@ def main() -> int:
     fit_pts = public.load_corpus(CORPUS / "inferencemax.yaml")
     sglang_pts = fit_pts + public.load_corpus(CORPUS / "sglang.yaml")
     sglang_pts += public.load_corpus(CORPUS / "maxq.yaml")
+    sglang_pts += public.load_corpus(CORPUS / "sglang_maxq_tp2.yaml")
     # Catch stale downloads before overwriting any vLLM files. Recheck after feasibility filtering.
     for name in sorted(SGLANG_SHIPPED):
         _require_models(name, sglang_pts, "sglang", "SGLang")

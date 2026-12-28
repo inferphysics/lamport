@@ -613,6 +613,7 @@ fn attention_tensors(a: &Attention, h: u64, out: &mut Vec<Tensor>) -> (u64, u32,
             qkv_bias,
             out_bias,
             qk_norm,
+            qk_norm_full,
             sinks,
             gate,
         } => {
@@ -636,6 +637,10 @@ fn attention_tensors(a: &Attention, h: u64, out: &mut Vec<Tensor>) -> (u64, u32,
             }
             if qk_norm {
                 out.push(t(TensorClass::Norm, 2 * d, Shard::Replicate));
+            }
+            if qk_norm_full {
+                out.push(t(TensorClass::Norm, q * d, Shard::Heads));
+                out.push(t(TensorClass::Norm, kv * d, Shard::KvHeads));
             }
             (2 * kv * d, kv_heads, 4 * q * d, 4 * q * d)
         }

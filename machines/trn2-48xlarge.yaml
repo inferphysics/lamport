@@ -1,0 +1,155 @@
+# AWS EC2 trn2.48xlarge (16x AWS Trainium2 chips in a 4x4 2D Torus over NeuronLink-v3).
+#
+# Primary sources (all checked 2026-12-27):
+# - AWS Neuron Documentation — Trainium2 Architecture:
+#   https://awsdocs-neuron.readthedocs-hosted.com/en/latest/general/arch/neuron-hardware/trainium2.html
+# - AWS Neuron Documentation — Amazon EC2 Trn2 Architecture (trn2.48xlarge spec table):
+#   https://awsdocs-neuron.readthedocs-hosted.com/en/latest/general/arch/neuron-hardware/trn2-arch.html
+# - Amazon EC2 Trn2 Instances page:
+#   https://aws.amazon.com/ec2/instance-types/trn2/
+# - AWS Neuron Documentation — Logical NeuronCore Configuration (LNC):
+#   https://awsdocs-neuron.readthedocs-hosted.com/en/latest/general/appnotes/logical-neuroncore-config.html
+# - AWS Neuron Explorer — Host-to-Device Transfer Guide (measured trn2.3xlarge H2D rate):
+#   https://github.com/aws-neuron/aws-neuron-sdk/blob/2a542fa56a19918e31c6a2648e0e2dd3eb76d1a5/tools/neuron-explorer/how-to-reduce-host-to-device-transfer-overhead.rst
+# - Trust check baseline source (aws-neuron/aws-neuron-sdk commit 2a542fa56a19918e31c6a2648e0e2dd3eb76d1a5):
+#   vllm-neuron/docs/tutorials/tutorial-eagle3-speculative-decoding-llama-3-1.md
+#   vllm-neuron/docs/tutorials/tutorial-eagle3-speculative-decoding-gpt-oss.md
+#
+# Notes:
+# - Per-chip modeling unit: each device is one physical Trainium2 chip (8 physical NeuronCore-v3
+#   cores, 4 logical cores under LNC=2 or 8 under LNC=1). Under LNC=2, vLLM TP=8 cores = 2 chips
+#   and TP=16 cores = 4 chips.
+# - Dense compute only: trainium2.html lists 1,299 FP8, 667 BF16/FP16/TF32, and 181 FP32 TFLOPS
+#   per chip (2,563 sparse TFLOPS excluded). Efficiencies are uncalibrated defaults, so compute is
+#   marked assumed.
+# - EFAv3 unit caveat: trn2-arch.html lists "EFAv3 bandwidth (GB/s): 3,200", a table unit typo
+#   contradicted by "Network bandwidth (Tbps): 3.2" in the same table and the EC2 Trn2 page
+#   ("3.2 Tbps of EFAv3"). 3,200 Gbps / 16 chips / 8 bits/B = 25 GB/s per direction per chip.
+# - NeuronLink-v3: trn2-arch.html lists "Intra-instance NeuronLink-v3 bandwidth (GiB/sec/chip): 1,024"
+#   on the 4x4 2D Torus without specifying unidirectional vs bidirectional, so this file uses the
+#   published 1,024 GiB/s figure (256 GiB/s per port across 4 torus links) rather than halving it.
+# - Non-HBM tiers (SBUF on-chip SRAM, host DRAM, local NVMe, EBS) are scratch/staging only;
+#   decode_from_host is false.
+schema: machine-v1
+name: trn2-48xlarge
+description: "AWS EC2 trn2.48xlarge (16x Trainium2 chips, 4x4 2D Torus over NeuronLink-v3, 2,048 GiB host RAM, 4x 1.92 TB NVMe, 3.2 Tbps EFAv3)"
+cost_kind: layerwise
+device_count: 16
+vendor_totals:
+  per: machine
+  tiers:
+    sbuf: {capacity_bytes: 3584MiB}
+    hbm: {capacity_bytes: 1536GiB, read_bytes_per_s: 46.4TB/s}
+    host: {capacity_bytes: 2048GiB}
+    nvme: {capacity_bytes: 7.68TB}
+  peak_flops_per_s:
+    fp8: 20.8e15
+    bf16: 10.7e15
+    fp16: 10.7e15
+    tf32: 10.7e15
+    fp32: 2.9e15
+  source:
+    ref: "AWS Neuron Trn2 instance specifications table (https://awsdocs-neuron.readthedocs-hosted.com/en/latest/general/arch/neuron-hardware/trn2-arch.html): 16 Trainium2 chips, 1,536 GiB HBM, 46.4 TB/s aggregate HBM bandwidth, 2,048 GiB host memory, 4 x 1.92 TB = 7.68 TB NVMe SSD, dense peaks 20.8 PFLOPS FP8, 10.7 PFLOPS BF16/FP16/TF32, 2.9 PFLOPS FP32 (sparse 41 PFLOPS excluded). SBUF: 16 x 224 MiB = 3,584 MiB (trainium2.html)."
+    confidence: vendor_doc
+device:
+  paths:
+    - id: sbuf_dma
+      read_bytes_per_s: 3.5TB/s
+      source:
+        ref: "Trainium2 Data Movement: 3.5 TB/sec of DMA bandwidth with inline compression/decompression (https://awsdocs-neuron.readthedocs-hosted.com/en/latest/general/arch/neuron-hardware/trainium2.html). Streaming ceiling only (latency_ns omitted)."
+        confidence: vendor_doc
+    - id: hbm
+      read_bytes_per_s: 2.9TB/s
+      source:
+        ref: "Trainium2 Device Memory: 2.9 TB/sec HBM bandwidth per chip (https://awsdocs-neuron.readthedocs-hosted.com/en/latest/general/arch/neuron-hardware/trainium2.html). Streaming roofline only (latency_ns omitted)."
+        confidence: vendor_doc
+    - id: pcie_host
+      read_bytes_per_s: 15308949921
+      write_bytes_per_s: 15308949921
+      duplex: full
+      source:
+        ref: "AWS Neuron Explorer Host-to-Device guide (https://github.com/aws-neuron/aws-neuron-sdk/blob/2a542fa56a19918e31c6a2648e0e2dd3eb76d1a5/tools/neuron-explorer/how-to-reduce-host-to-device-transfer-overhead.rst): measured trn2.3xlarge io_xu_complete H2D transfer of 117,440,512 B in 7.6714 ms = 15,308,949,921 B/s (15.3 GB/s). Used as conservative symmetric host/staging ceiling for trn2 (AWS does not publish PCIe generation/width on trn2-arch.html)."
+        confidence: vendor_doc
+    - id: efav3
+      read_bytes_per_s: 25GB/s
+      write_bytes_per_s: 25GB/s
+      duplex: full
+      source:
+        ref: "trn2.48xlarge network bandwidth: 3.2 Tbps EFAv3 (https://awsdocs-neuron.readthedocs-hosted.com/en/latest/general/arch/neuron-hardware/trn2-arch.html & https://aws.amazon.com/ec2/instance-types/trn2/). Equal share per chip: 3,200 Gbps / 16 / 8 = 25 GB/s full-duplex per direction. Streaming ceiling only (latency_ns omitted)."
+        confidence: vendor_doc
+    - id: ebs
+      read_bytes_per_s: 10GB/s
+      write_bytes_per_s: 10GB/s
+      duplex: full
+      via: [ebs_shared]
+      source:
+        ref: "trn2.48xlarge EBS bandwidth: 80 Gbps = 10 GB/s total per instance (https://awsdocs-neuron.readthedocs-hosted.com/en/latest/general/arch/neuron-hardware/trn2-arch.html). Bound across all 16 chips by shared_nodes ebs_shared."
+        confidence: vendor_doc
+  tiers:
+    - name: sbuf
+      kind: sram
+      path: sbuf_dma
+      capacity_bytes: 224MiB
+      uses: [scratch]
+      source:
+        ref: "Trainium2 SBUF Capacity: 224 MiB on-chip software-managed SRAM per chip across 8 NeuronCore-v3 units (https://awsdocs-neuron.readthedocs-hosted.com/en/latest/general/arch/neuron-hardware/trainium2.html). Scratch/working memory only."
+        confidence: vendor_doc
+    - name: hbm
+      kind: hbm
+      path: hbm
+      capacity_bytes: 96GiB
+      kv_formats: [bf16, fp16, fp8]
+      uses: [weights, kv, scratch]
+      source:
+        ref: "Trainium2 Device Memory: 96 GiB HBM per chip (https://awsdocs-neuron.readthedocs-hosted.com/en/latest/general/arch/neuron-hardware/trainium2.html; 1,536 GiB across 16 chips on trn2-arch.html)."
+        confidence: vendor_doc
+    - name: host
+      kind: host
+      path: pcie_host
+      capacity_bytes: 128GiB
+      uses: [scratch]
+      source:
+        ref: "trn2.48xlarge host memory: 2,048 GiB / 16 chips = 128 GiB equal-share upper bound per chip before OS/runtime reserves (https://awsdocs-neuron.readthedocs-hosted.com/en/latest/general/arch/neuron-hardware/trn2-arch.html). Staging/scratch only; decode_from_host is false."
+        confidence: vendor_doc
+    - name: nvme
+      kind: nvme
+      path: pcie_host
+      capacity_bytes: 480GB
+      uses: [scratch]
+      source:
+        ref: "trn2.48xlarge instance storage: 4 x 1.92 TB NVMe SSD = 7.68 TB / 16 chips = 480 GB equal-share upper bound per chip (https://awsdocs-neuron.readthedocs-hosted.com/en/latest/general/arch/neuron-hardware/trn2-arch.html). Staging/scratch only."
+        confidence: vendor_doc
+  compute:
+    peak_flops_per_s:
+      fp8: 1299e12
+      bf16: 667e12
+      fp16: 667e12
+      tf32: 667e12
+      fp32: 181e12
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+    source:
+      ref: "Dense per-chip peaks from Trainium2 Architecture (https://awsdocs-neuron.readthedocs-hosted.com/en/latest/general/arch/neuron-hardware/trainium2.html): 1,299 FP8, 667 BF16/FP16/TF32, and 181 FP32 TFLOPS (sparse 2,563 TFLOPS excluded). Block marked assumed because decode/prefill/attention efficiencies are uncalibrated defaults."
+      confidence: assumed
+topology:
+  - level: neuronlink_v3
+    devices: 16
+    bytes_per_s: 1024GiB/s
+    link_bytes_per_s: 256GiB/s
+    hop_ns: 1000
+    shared: false
+    source:
+      ref: "trn2.48xlarge 4x4 2D Torus over NeuronLink-v3: AWS publishes 1,024 GiB/sec/chip intra-instance without stating bidirectional vs unidirectional (https://awsdocs-neuron.readthedocs-hosted.com/en/latest/general/arch/neuron-hardware/trn2-arch.html), so we use the published 1,024 GiB/s figure (256 GiB/s per port across 4 torus links). Block marked assumed because hop_ns (1 us placeholder, matching tpu-v6e-8.yaml) is not published by AWS."
+      confidence: assumed
+shared_nodes:
+  - id: ebs_shared
+    bytes_per_s: 10GB/s
+    devices: all
+    source:
+      ref: "trn2.48xlarge EBS bandwidth: 80 Gbps = 10 GB/s shared across all 16 Trainium2 chips (https://awsdocs-neuron.readthedocs-hosted.com/en/latest/general/arch/neuron-hardware/trn2-arch.html)."
+      confidence: vendor_doc
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+source:
+  ref: "AWS Neuron Trainium2 & Trn2 Architecture documentation (https://awsdocs-neuron.readthedocs-hosted.com/en/latest/general/arch/neuron-hardware/trainium2.html & trn2-arch.html), Amazon EC2 Trn2 page (https://aws.amazon.com/ec2/instance-types/trn2/), and aws-neuron-sdk commit 2a542fa56a19918e31c6a2648e0e2dd3eb76d1a5"
+  confidence: vendor_doc

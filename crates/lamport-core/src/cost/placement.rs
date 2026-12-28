@@ -24,7 +24,7 @@ use std::ops::{Bound, RangeBounds};
 use highs::{HighsModelStatus, HighsSolutionStatus, RowProblem, Sense};
 
 use super::inventory::Shard;
-use super::step::{StepLoad, UniformEmaxCache};
+use super::step::{StepLoad, UniformEmaxCache, UniformMemo};
 use super::{CostError, CostModel, Fractions, LayerTerms, Plan, State, StepResult};
 use crate::machine::{TierKind, Use};
 
@@ -407,6 +407,7 @@ pub(crate) type StageMilpCache = HashMap<StageMilpKey, Option<StageSolution>>;
 /// Precomputed placement context for one `(plan_split, padded_state, mode)`, reused across
 /// capacity bounds, LP relaxation, MILP placement, and `rebalance` rounds.
 pub(crate) struct PlacementContext<'c, 'a> {
+    emax_cache: Option<&'c UniformEmaxCache>,
     cm: &'c CostModel<'a>,
     plan: Plan,
     mode: Mode,
@@ -447,7 +448,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
         plan: &Plan,
         padded_state: &State,
         mode: Mode,
-        mut emax_cache: Option<&mut UniformEmaxCache>,
+        emax_cache: Option<&'c UniformEmaxCache>,
     ) -> Result<Self, CostError> {
         let mv = &cm.mv;
         let nt = mv.num_tiers();
@@ -513,7 +514,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
                 plan,
                 padded_state,
                 &load,
-                emax_cache.as_deref_mut(),
+                emax_cache.map(UniformMemo::Reuse),
             )?);
         }
         let (head_bytes, head_comp, max_tokens) = cm.head_terms_with_load(plan, &load);
@@ -525,6 +526,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
 
         Ok(Self {
             cm,
+            emax_cache,
             plan: plan.clone(),
             mode,
             tiers,
@@ -1941,6 +1943,61 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
         self.place_for_stages_cached(plan_override, eval_state, &mut stage_cache)
     }
 
+    // Only for an empty cache, before the first placement of a split.
+    // Preflight all stages in order. The caller still owns the first
+    // solve and any errors. A failed helper leaves a cache miss, so the
+    // ordinary placement loop will encounter it in its original order.
+    pub(crate) fn prime_stages(
+        &self,
+        sizes: &[u32],
+        cache: &mut StageMilpCache,
+        slots: usize,
+    ) -> Result<(), CostError> {
+        if slots == 0 || sizes.len() < 2 || !cache.is_empty() {
+            return Ok(());
+        }
+        let types = self.cm.layer_types();
+        let mut start = 0;
+        let mut keys = Vec::new();
+        for (i, &count) in sizes.iter().enumerate() {
+            let layers = &types[start..start + count as usize];
+            start += count as usize;
+            let (has_emb, has_head) = (i == 0, i + 1 == sizes.len());
+            if !self.stage_feasible_precheck(layers, has_emb, has_head) {
+                return Ok(());
+            }
+            if keys.len() <= slots {
+                let key = StageMilpKey {
+                    types: layers.to_vec(),
+                    has_emb,
+                    has_head,
+                };
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+        }
+        let solve = |k: &StageMilpKey| self.solve_stage_milp(&k.types, k.has_emb, k.has_head);
+        std::thread::scope(|scope| {
+            let mut jobs = Vec::new();
+            for key in &keys[1..] {
+                let Ok(job) = std::thread::Builder::new().spawn_scoped(scope, move || solve(key))
+                else {
+                    break;
+                };
+                jobs.push((key, job));
+            }
+            let first = solve(&keys[0]);
+            for (key, job) in jobs {
+                if let Ok(Ok(Some(sol))) = job.join() {
+                    cache.insert(key.clone(), Some(sol));
+                }
+            }
+            cache.insert(keys[0].clone(), first?);
+            Ok(())
+        })
+    }
+
     /// Place `plan_override`, reusing solved per-stage MILP results in `stage_cache` across
     /// identical stages and rebalance rounds.
     pub(crate) fn place_for_stages_cached(
@@ -2030,7 +2087,12 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             expert_tiers: None,
             ..plan_override.clone()
         };
-        let step = self.cm.step(&placed, eval_state, self.mode == Mode::Hal)?;
+        let step = self.cm.step_with_cache(
+            &placed,
+            eval_state,
+            self.mode == Mode::Hal,
+            self.emax_cache,
+        )?;
         let objective_s = fun / US + self.constant()?;
         Ok(Some(Placed {
             plan: placed,
@@ -3578,6 +3640,41 @@ mod tests {
             .expect("machine")
             .machine;
         (Inventory::from_spec(&spec), m)
+    }
+
+    #[test]
+    fn stage_helpers_preserve_boundaries_and_repeated_stage_costs() {
+        let (model, m) = load_case("llama-3.1-8b", "h100x8-nvlink");
+        let cm = CostModel::new(&model, &m, Calib::default());
+        let plan = Plan {
+            tp: 2,
+            pp: 4,
+            ..Plan::default()
+        };
+        let state = State {
+            contexts: vec![2048.0; 8],
+            ..State::default()
+        };
+        let ctx =
+            PlacementContext::new(&cm, &plan, &cm.padded(&state).unwrap(), Mode::Hal).unwrap();
+        let serial = ctx.place_for_stages(&plan, &state).unwrap().unwrap();
+        let sizes = plan.stages(32).unwrap();
+        for (slots, primed) in [(0, 0), (1, 2), (2, 3), (3, 3)] {
+            let mut cache = StageMilpCache::new();
+            for round in 0..2 {
+                ctx.prime_stages(&sizes, &mut cache, slots).unwrap();
+                assert_eq!(cache.len(), if round == 0 { primed } else { 3 });
+                let got = ctx
+                    .place_for_stages_cached(&plan, &state, &mut cache)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(cache.len(), 3); // embedding, common middle stages, head
+                assert_eq!(serial.plan.placement, got.plan.placement);
+                assert_eq!(serial.plan.layer_placement, got.plan.layer_placement);
+                assert_eq!(serial.objective_s.to_bits(), got.objective_s.to_bits());
+                assert_eq!(serial.step.tpot.to_bits(), got.step.tpot.to_bits());
+            }
+        }
     }
 
     #[test]

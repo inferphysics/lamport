@@ -1,0 +1,53 @@
+# Two 300 W Max-Q boards. Per-device rates below. See experiments/sglang_tp2/.
+schema: machine-v1
+name: rtx-pro-6000-maxq-x2-pcie
+description: "2x RTX PRO 6000 Blackwell Max-Q Workstation Edition, 300 W each, PCIe Gen4 P2P"
+cost_kind: layerwise
+device_count: 2
+device:
+  paths:
+    - id: gddr7
+      read_bytes_per_s: 1792GB/s
+      source:
+        ref: >-
+          NVIDIA RTX Blackwell PRO GPU Architecture v1.1, Table 4, pp. 46-48, Max-Q column.
+          GDDR7 28 Gbit/s x 512 bits / 8. Datasheet bandwidth.
+          https://www.nvidia.com/content/dam/en-zz/Solutions/design-visualization/quadro-product-literature/pdf/NVIDIA-RTX-Blackwell-PRO-GPU-Architecture-v1_1.pdf#page=46
+        confidence: vendor_doc
+  tiers:
+    - name: vram
+      kind: gddr
+      path: gddr7
+      capacity_bytes: 102641958912
+      kv_formats: [bf16]
+      uses: [weights, kv, scratch]
+      source:
+        ref: >-
+          rlaope, environment_2gpu.json. Each card reports 97887 MiB total.
+          This is visible capacity before framework allocations.
+          https://huggingface.co/datasets/rlaope/rtx-pro-6000-maxq-sglang-serving/blob/49373db0286941c38410ec3376fdbca06eccbbac/data/environment_2gpu.json
+        confidence: measured
+  compute:
+    peak_flops_per_s: {bf16: 438.9e12, fp8: 877.9e12, fp4: 1755.7e12}
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+    source:
+      ref: >-
+        NVIDIA RTX Blackwell PRO GPU Architecture v1.1, Table 4, pp. 46-48, dense
+        FP32 accumulation at boost. Generic FP4 ceiling for MXFP4. Efficiencies
+        assumed as in machines/rtx4090x4.yaml, no kernel measurements.
+        https://www.nvidia.com/content/dam/en-zz/Solutions/design-visualization/quadro-product-literature/pdf/NVIDIA-RTX-Blackwell-PRO-GPU-Architecture-v1_1.pdf#page=46
+      confidence: assumed
+topology:
+  - level: node
+    devices: 2
+    bytes_per_s: 18723037631
+    hop_ns: 6050
+    source:
+      ref: >-
+        Effective two-rank all-reduce, not PCIe signalling speed. Unweighted line through
+        all ten CustomAllreduce times with PCIe IPC off. See experiments/sglang_tp2.
+        https://huggingface.co/datasets/rlaope/rtx-pro-6000-maxq-sglang-serving/blob/49373db0286941c38410ec3376fdbca06eccbbac/data/raw/two_gpu/allreduce_probe/ar_probe_pcie_ipc_0.json
+      confidence: measured
+capabilities:
+  hal_level: 0
+  decode_from_host: false

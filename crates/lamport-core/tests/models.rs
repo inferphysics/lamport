@@ -41,6 +41,10 @@ fn dense_and_moe_totals_are_exact() {
         ("bloom-560m", 1_118_429_184),
         ("bloom-7b1", 14_138_032_128),
         ("bloom-176b", 352_494_542_848),
+        ("olmo-2-0425-1b-instruct", 2_969_833_472),
+        ("olmo-2-1124-7b-instruct", 14_597_234_688),
+        ("olmo-2-1124-13b-instruct", 27_432_396_800),
+        ("olmo-2-0325-32b-instruct", 64_468_559_872),
     ] {
         let s = spec(name).summary();
         assert_eq!(s.total_params, total_size_bytes / 2, "{name}");
@@ -64,6 +68,7 @@ fn bloom_affine_norms_include_both_ends() {
             qkv_bias: true,
             out_bias: true,
             qk_norm: false,
+            qk_norm_full: false,
             sinks: false,
             gate: false,
         }
@@ -106,6 +111,7 @@ fn qwen_original_has_biased_mha_and_two_half_width_branches() {
             qkv_bias: true,
             out_bias: false,
             qk_norm: false,
+            qk_norm_full: false,
             sinks: false,
             gate: false
         }
@@ -1592,4 +1598,15 @@ fn deepseek_v4_config_parse_and_rejections() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("compress_ratios"), "{err}");
+}
+
+#[test]
+fn olmo2_full_width_qk_norm_and_untied_head() {
+    let model = spec("olmo-2-0425-1b-instruct");
+    assert!(!model.tied_embeddings);
+    let s = model.summary();
+    assert_eq!(s.total_params, 1_484_916_736);
+    // 16 layers * (q_norm 2048 + k_norm 2048 + post_attn 2048 + post_ffn 2048) + final 2048
+    let expected_norm = 16 * (2048 + 2048 + 2048 + 2048) + 2048;
+    assert_eq!(s.params_by_class[&TensorClass::Norm], expected_norm);
 }

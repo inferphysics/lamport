@@ -46,6 +46,7 @@ All three are machine parameters that published results pin down.
 | `maxq.yaml` | rlaope, single-card sweeps on 2026-11-25 | **fit** (SGLang) | 192 (64 each of TPOT, TTFT and throughput) |
 | `serveroofline-test.yaml` | [ServeRoofline-Bench](https://huggingface.co/datasets/ymoslem/ServeRoofline-Bench/tree/871a1817bfd58ad8d9c1c14522ca8163c10472af), batch 5 | validation only | 12 (SGLang, one H100 SXM, 3 models) |
 | `serveroofline-vllm.yaml` | [ServeRoofline-Bench, training split](../../experiments/public_calibration/single_gpu_transfer.md) | separate single-GPU experiment | 339 (113 runs, L40S and H100 SXM) |
+| `serveroofline-h100-tp-test.yaml` | [ServeRoofline-Bench, batch 4](../../experiments/public_calibration/h100_tp.md) | validation only | 24 (vLLM, H100 SXM, 12 matched TP2/TP4 pairs on 2 models) |
 | `nim.yaml` | NVIDIA NIM benchmarking page | validation only | 438 |
 | `amd.yaml` | AMD ROCm blog, *LLM Inference* (static-batch latency) | validation only | 32 |
 
@@ -324,8 +325,8 @@ Median absolute TTFT error, concurrency ≤ 16. Each held-out column shows the f
 | 8× H100 | 54 | 60% | 21% (22%) | 38% (21%) | 0.41 [0.28, 0.58] | 25 ms | no |
 | 8× H200 | 68 | 62% | 18% (26%) | 31% (25%) | 0.41 [0.30, 0.55] | 25 ms | no |
 | 8× B200 | 104 | 78% | 20% (33%) | 23% (45%) | 0.28 [0.24, 0.33] | 28 ms | no |
-| 8× MI300X | 70 | 71% | 12% (32%) | 18% (45%) | 0.23 [0.19, 0.27] | 27 ms | yes |
-| 8× MI325X | 64 | 69% | 20% (36%) | 17% (45%) | 0.23 [0.19, 0.27] | 19 ms | yes |
+| 8× MI300X | 70 | 66% | 12% (29%) | 18% (46%) | 0.23 [0.19, 0.28] | 27 ms | yes |
+| 8× MI325X | 64 | 64% | 20% (40%) | 17% (48%) | 0.23 [0.19, 0.27] | 19 ms | yes |
 | 8× MI355X | 94 | 78% | 39% (40%) | 46% (51%) | 0.18 [0.14, 0.25] | 33 ms | no |
 
 - On MI300X and MI325X, vLLM prefill reaches under a quarter of peak (0.23), well below the default 0.75. Calibrating it reduces TTFT error on both holdouts.
@@ -349,6 +350,8 @@ The simulator carries no prefix cache across phases. It keeps the last 10·C req
 **Time between projection kernels.** Without a fitted prefill efficiency, the vLLM replay and `lamport pd` add [serial activation traffic](../../experiments/public_calibration/README.md#serial-activation-traffic-during-prefill) per admitted prompt token at an assumed 54% of peak HBM bandwidth. The rate comes from independent Vidur operator profiles. A fitted prefill already includes this work in its end-to-end target. The [shared estimator](../../python/lamport/activation.py) uses the TP width of the selected plan. The planner counts the same uncached suffix when comparing pool capacity, sizing with a prefix cache, estimating overlapped transfers and simulating mean or tail latency. Pure decode keeps its original cost.
 
 The calibration uses mean TPOT through a simpler formula. The TTFT and throughput targets at this concurrency were never fitted.
+
+On the [v0.5.0 replay](https://github.com/inferphysics/lamport/blob/1fe87f70155ad85d59038f3dbd2961a451b47f07/docs/design/public-calibration.md#serving-under-load), median absolute throughput error per GPU ranged from 9% to 12% with calibration and 55% to 113% without it. With serving overhead, median absolute TTFT error ranged from 14% to 39%. The table below keeps those 192 runs and includes the time between kernels.
 
 Median absolute error (median signed error):
 

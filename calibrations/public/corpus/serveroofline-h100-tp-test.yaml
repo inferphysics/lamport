@@ -1,0 +1,558 @@
+# Validation only. Derived from ServeRoofline-Bench, batch 4, test split.
+# Yasmin Moslem and John D. Kelleher, https://arxiv.org/abs/2612.25078v1
+# Measurements licensed under CC BY 4.0, https://creativecommons.org/licenses/by/4.0/
+# Filtered runs, rounded mean lengths and added overlap and KV screens.
+# See experiments/public_calibration/h100_tp.md for launch records and replay.
+request_audit:
+  measured_requests: 5440
+  recorded_intervals: 6881630
+  requests_with_count_mismatch: 897
+  token_gaps_minus_intervals: 8526
+points:
+- id: srb4-85-1k1k_conc8
+  source: &id001
+    url: https://huggingface.co/datasets/ymoslem/ServeRoofline-Bench/blob/871a1817bfd58ad8d9c1c14522ca8163c10472af/requests/test.parquet
+    kind: academic
+    date: '2026-12-18'
+    evidence: raw-file
+  engine: vllm
+  engine_version: 0.32.0+cu129
+  model: gemma-4-26b-a4b
+  machine: h100x8-nvlink
+  tp: 2
+  pp: 1
+  dp: 1
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  unit: ms
+  value: 6.681704252275695
+  concurrency: 8
+  isl: 925
+  osl: 928
+  notes: google/gemma-4-26B-A4B-it@20da991ab4afab98e8f910c4a2e8f4fbefc404ad, server 85 (h100-3), 1k1k_conc8,
+    requests 0..71. Full decode overlap 79.892%. KV screen 16160/399271 tokens. Client proxy, scheduler
+    batch unknown.
+- id: srb4-85-1k1k_conc1
+  source: *id001
+  engine: vllm
+  engine_version: 0.32.0+cu129
+  model: gemma-4-26b-a4b
+  machine: h100x8-nvlink
+  tp: 2
+  pp: 1
+  dp: 1
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  unit: ms
+  value: 4.805729147110245
+  concurrency: 1
+  isl: 923
+  osl: 932
+  notes: google/gemma-4-26B-A4B-it@20da991ab4afab98e8f910c4a2e8f4fbefc404ad, server 85 (h100-3), 1k1k_conc1,
+    requests 0..15. Full decode overlap 100.0%. KV screen 2013/399271 tokens. Client proxy, scheduler
+    batch unknown.
+- id: srb4-85-1k1k_conc64
+  source: *id001
+  engine: vllm
+  engine_version: 0.32.0+cu129
+  model: gemma-4-26b-a4b
+  machine: h100x8-nvlink
+  tp: 2
+  pp: 1
+  dp: 1
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  unit: ms
+  value: 13.313019912355673
+  concurrency: 64
+  isl: 926
+  osl: 924
+  notes: google/gemma-4-26B-A4B-it@20da991ab4afab98e8f910c4a2e8f4fbefc404ad, server 85 (h100-3), 1k1k_conc64,
+    requests 0..519. Full decode overlap 61.323%. KV screen 130048/399271 tokens. Client proxy, scheduler
+    batch unknown.
+- id: srb4-85-8k1k_conc2
+  source: *id001
+  engine: vllm
+  engine_version: 0.32.0+cu129
+  model: gemma-4-26b-a4b
+  machine: h100x8-nvlink
+  tp: 2
+  pp: 1
+  dp: 1
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  unit: ms
+  value: 7.029384726013733
+  concurrency: 2
+  isl: 7408
+  osl: 901
+  notes: google/gemma-4-26B-A4B-it@20da991ab4afab98e8f910c4a2e8f4fbefc404ad, server 85 (h100-3), 8k1k_conc2,
+    requests 0..23. Full decode overlap 90.754%. KV screen 18126/399271 tokens. Client proxy, scheduler
+    batch unknown.
+- id: srb4-85-8k1k_conc16
+  source: *id001
+  engine: vllm
+  engine_version: 0.32.0+cu129
+  model: gemma-4-26b-a4b
+  machine: h100x8-nvlink
+  tp: 2
+  pp: 1
+  dp: 1
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  unit: ms
+  value: 10.454789185995566
+  concurrency: 16
+  isl: 7408
+  osl: 926
+  notes: google/gemma-4-26B-A4B-it@20da991ab4afab98e8f910c4a2e8f4fbefc404ad, server 85 (h100-3), 8k1k_conc16,
+    requests 0..135. Full decode overlap 66.552%. KV screen 147360/399271 tokens. Client proxy, scheduler
+    batch unknown.
+- id: srb4-85-1k8k_conc8
+  source: *id001
+  engine: vllm
+  engine_version: 0.32.0+cu129
+  model: gemma-4-26b-a4b
+  machine: h100x8-nvlink
+  tp: 2
+  pp: 1
+  dp: 1
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  unit: ms
+  value: 7.741982492187877
+  concurrency: 8
+  isl: 925
+  osl: 7417
+  notes: google/gemma-4-26B-A4B-it@20da991ab4afab98e8f910c4a2e8f4fbefc404ad, server 85 (h100-3), 1k8k_conc8,
+    requests 0..71. Full decode overlap 92.739%. KV screen 73312/399271 tokens. Client proxy, scheduler
+    batch unknown.
+- id: srb4-86-1k1k_conc8
+  source: *id001
+  engine: vllm
+  engine_version: 0.32.0+cu129
+  model: gemma-4-26b-a4b
+  machine: h100x8-nvlink
+  tp: 4
+  pp: 1
+  dp: 1
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  unit: ms
+  value: 5.443772150951912
+  concurrency: 8
+  isl: 925
+  osl: 928
+  notes: google/gemma-4-26B-A4B-it@20da991ab4afab98e8f910c4a2e8f4fbefc404ad, server 86 (h100-4), 1k1k_conc8,
+    requests 0..71. Full decode overlap 76.614%. KV screen 16160/939545 tokens. Client proxy, scheduler
+    batch unknown.
+- id: srb4-86-1k1k_conc1
+  source: *id001
+  engine: vllm
+  engine_version: 0.32.0+cu129
+  model: gemma-4-26b-a4b
+  machine: h100x8-nvlink
+  tp: 4
+  pp: 1
+  dp: 1
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  unit: ms
+  value: 4.41436439442399
+  concurrency: 1
+  isl: 923
+  osl: 932
+  notes: google/gemma-4-26B-A4B-it@20da991ab4afab98e8f910c4a2e8f4fbefc404ad, server 86 (h100-4), 1k1k_conc1,
+    requests 0..15. Full decode overlap 100.0%. KV screen 2013/939545 tokens. Client proxy, scheduler
+    batch unknown.
+- id: srb4-86-1k1k_conc64
+  source: *id001
+  engine: vllm
+  engine_version: 0.32.0+cu129
+  model: gemma-4-26b-a4b
+  machine: h100x8-nvlink
+  tp: 4
+  pp: 1
+  dp: 1
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  unit: ms
+  value: 9.241310797727454
+  concurrency: 64
+  isl: 926
+  osl: 924
+  notes: google/gemma-4-26B-A4B-it@20da991ab4afab98e8f910c4a2e8f4fbefc404ad, server 86 (h100-4), 1k1k_conc64,
+    requests 0..519. Full decode overlap 63.613%. KV screen 130048/939545 tokens. Client proxy, scheduler
+    batch unknown.
+- id: srb4-86-8k1k_conc2
+  source: *id001
+  engine: vllm
+  engine_version: 0.32.0+cu129
+  model: gemma-4-26b-a4b
+  machine: h100x8-nvlink
+  tp: 4
+  pp: 1
+  dp: 1
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  unit: ms
+  value: 6.5412198036464675
+  concurrency: 2
+  isl: 7408
+  osl: 901
+  notes: google/gemma-4-26B-A4B-it@20da991ab4afab98e8f910c4a2e8f4fbefc404ad, server 86 (h100-4), 8k1k_conc2,
+    requests 0..23. Full decode overlap 92.218%. KV screen 18126/939545 tokens. Client proxy, scheduler
+    batch unknown.
+- id: srb4-86-8k1k_conc16
+  source: *id001
+  engine: vllm
+  engine_version: 0.32.0+cu129
+  model: gemma-4-26b-a4b
+  machine: h100x8-nvlink
+  tp: 4
+  pp: 1
+  dp: 1
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  unit: ms
+  value: 8.75272855503618
+  concurrency: 16
+  isl: 7408
+  osl: 926
+  notes: google/gemma-4-26B-A4B-it@20da991ab4afab98e8f910c4a2e8f4fbefc404ad, server 86 (h100-4), 8k1k_conc16,
+    requests 0..135. Full decode overlap 71.753%. KV screen 147360/939545 tokens. Client proxy, scheduler
+    batch unknown.
+- id: srb4-86-1k8k_conc8
+  source: *id001
+  engine: vllm
+  engine_version: 0.32.0+cu129
+  model: gemma-4-26b-a4b
+  machine: h100x8-nvlink
+  tp: 4
+  pp: 1
+  dp: 1
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  unit: ms
+  value: 6.572834568274753
+  concurrency: 8
+  isl: 925
+  osl: 7417
+  notes: google/gemma-4-26B-A4B-it@20da991ab4afab98e8f910c4a2e8f4fbefc404ad, server 86 (h100-4), 1k8k_conc8,
+    requests 0..71. Full decode overlap 92.712%. KV screen 73312/939545 tokens. Client proxy, scheduler
+    batch unknown.
+- id: srb4-95-1k1k_conc8
+  source: *id001
+  engine: vllm
+  engine_version: 0.32.0+cu129
+  model: qwen3-32b
+  machine: h100x8-nvlink
+  tp: 2
+  pp: 1
+  dp: 1
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  unit: ms
+  value: 14.568148221096925
+  concurrency: 8
+  isl: 925
+  osl: 928
+  notes: Qwen/Qwen3-32B@9216db5781bf21249d130ec9da846c4624c16137, server 95 (h100-3), 1k1k_conc8, requests
+    0..71. Full decode overlap 88.589%. KV screen 16160/307232 tokens. Client proxy, scheduler batch unknown.
+- id: srb4-95-1k1k_conc1
+  source: *id001
+  engine: vllm
+  engine_version: 0.32.0+cu129
+  model: qwen3-32b
+  machine: h100x8-nvlink
+  tp: 2
+  pp: 1
+  dp: 1
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  unit: ms
+  value: 13.727070165443385
+  concurrency: 1
+  isl: 923
+  osl: 932
+  notes: Qwen/Qwen3-32B@9216db5781bf21249d130ec9da846c4624c16137, server 95 (h100-3), 1k1k_conc1, requests
+    0..15. Full decode overlap 100.0%. KV screen 2013/307232 tokens. Client proxy, scheduler batch unknown.
+- id: srb4-95-1k1k_conc64
+  source: *id001
+  engine: vllm
+  engine_version: 0.32.0+cu129
+  model: qwen3-32b
+  machine: h100x8-nvlink
+  tp: 2
+  pp: 1
+  dp: 1
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  unit: ms
+  value: 22.325728123315077
+  concurrency: 64
+  isl: 926
+  osl: 924
+  notes: Qwen/Qwen3-32B@9216db5781bf21249d130ec9da846c4624c16137, server 95 (h100-3), 1k1k_conc64, requests
+    0..519. Full decode overlap 62.641%. KV screen 130048/307232 tokens. Client proxy, scheduler batch
+    unknown.
+- id: srb4-95-8k1k_conc2
+  source: *id001
+  engine: vllm
+  engine_version: 0.32.0+cu129
+  model: qwen3-32b
+  machine: h100x8-nvlink
+  tp: 2
+  pp: 1
+  dp: 1
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  unit: ms
+  value: 15.008228970071084
+  concurrency: 2
+  isl: 7408
+  osl: 901
+  notes: Qwen/Qwen3-32B@9216db5781bf21249d130ec9da846c4624c16137, server 95 (h100-3), 8k1k_conc2, requests
+    0..23. Full decode overlap 88.481%. KV screen 18126/307232 tokens. Client proxy, scheduler batch unknown.
+- id: srb4-95-8k1k_conc16
+  source: *id001
+  engine: vllm
+  engine_version: 0.32.0+cu129
+  model: qwen3-32b
+  machine: h100x8-nvlink
+  tp: 2
+  pp: 1
+  dp: 1
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  unit: ms
+  value: 27.03109937510826
+  concurrency: 16
+  isl: 7408
+  osl: 926
+  notes: Qwen/Qwen3-32B@9216db5781bf21249d130ec9da846c4624c16137, server 95 (h100-3), 8k1k_conc16, requests
+    0..135. Full decode overlap 61.241%. KV screen 147360/307232 tokens. Client proxy, scheduler batch
+    unknown.
+- id: srb4-95-1k8k_conc8
+  source: *id001
+  engine: vllm
+  engine_version: 0.32.0+cu129
+  model: qwen3-32b
+  machine: h100x8-nvlink
+  tp: 2
+  pp: 1
+  dp: 1
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  unit: ms
+  value: 15.545314255690391
+  concurrency: 8
+  isl: 925
+  osl: 7417
+  notes: Qwen/Qwen3-32B@9216db5781bf21249d130ec9da846c4624c16137, server 95 (h100-3), 1k8k_conc8, requests
+    0..71. Full decode overlap 93.186%. KV screen 73312/307232 tokens. Client proxy, scheduler batch unknown.
+- id: srb4-96-1k1k_conc8
+  source: *id001
+  engine: vllm
+  engine_version: 0.32.0+cu129
+  model: qwen3-32b
+  machine: h100x8-nvlink
+  tp: 4
+  pp: 1
+  dp: 1
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  unit: ms
+  value: 9.137284700075348
+  concurrency: 8
+  isl: 925
+  osl: 928
+  notes: Qwen/Qwen3-32B@9216db5781bf21249d130ec9da846c4624c16137, server 96 (h100-4), 1k1k_conc8, requests
+    0..71. Full decode overlap 89.07%. KV screen 16160/866016 tokens. Client proxy, scheduler batch unknown.
+- id: srb4-96-1k1k_conc1
+  source: *id001
+  engine: vllm
+  engine_version: 0.32.0+cu129
+  model: qwen3-32b
+  machine: h100x8-nvlink
+  tp: 4
+  pp: 1
+  dp: 1
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  unit: ms
+  value: 8.344118290991876
+  concurrency: 1
+  isl: 923
+  osl: 932
+  notes: Qwen/Qwen3-32B@9216db5781bf21249d130ec9da846c4624c16137, server 96 (h100-4), 1k1k_conc1, requests
+    0..15. Full decode overlap 100.0%. KV screen 2013/866016 tokens. Client proxy, scheduler batch unknown.
+- id: srb4-96-1k1k_conc64
+  source: *id001
+  engine: vllm
+  engine_version: 0.32.0+cu129
+  model: qwen3-32b
+  machine: h100x8-nvlink
+  tp: 4
+  pp: 1
+  dp: 1
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  unit: ms
+  value: 13.26307967062457
+  concurrency: 64
+  isl: 926
+  osl: 924
+  notes: Qwen/Qwen3-32B@9216db5781bf21249d130ec9da846c4624c16137, server 96 (h100-4), 1k1k_conc64, requests
+    0..519. Full decode overlap 64.937%. KV screen 130048/866016 tokens. Client proxy, scheduler batch
+    unknown.
+- id: srb4-96-8k1k_conc2
+  source: *id001
+  engine: vllm
+  engine_version: 0.32.0+cu129
+  model: qwen3-32b
+  machine: h100x8-nvlink
+  tp: 4
+  pp: 1
+  dp: 1
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  unit: ms
+  value: 8.985754324801492
+  concurrency: 2
+  isl: 7408
+  osl: 901
+  notes: Qwen/Qwen3-32B@9216db5781bf21249d130ec9da846c4624c16137, server 96 (h100-4), 8k1k_conc2, requests
+    0..23. Full decode overlap 89.113%. KV screen 18126/866016 tokens. Client proxy, scheduler batch unknown.
+- id: srb4-96-8k1k_conc16
+  source: *id001
+  engine: vllm
+  engine_version: 0.32.0+cu129
+  model: qwen3-32b
+  machine: h100x8-nvlink
+  tp: 4
+  pp: 1
+  dp: 1
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  unit: ms
+  value: 15.532120763380718
+  concurrency: 16
+  isl: 7408
+  osl: 926
+  notes: Qwen/Qwen3-32B@9216db5781bf21249d130ec9da846c4624c16137, server 96 (h100-4), 8k1k_conc16, requests
+    0..135. Full decode overlap 62.315%. KV screen 147360/866016 tokens. Client proxy, scheduler batch
+    unknown.
+- id: srb4-96-1k8k_conc8
+  source: *id001
+  engine: vllm
+  engine_version: 0.32.0+cu129
+  model: qwen3-32b
+  machine: h100x8-nvlink
+  tp: 4
+  pp: 1
+  dp: 1
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  unit: ms
+  value: 9.291171413865474
+  concurrency: 8
+  isl: 925
+  osl: 7417
+  notes: Qwen/Qwen3-32B@9216db5781bf21249d130ec9da846c4624c16137, server 96 (h100-4), 1k8k_conc8, requests
+    0..71. Full decode overlap 93.125%. KV screen 73312/866016 tokens. Client proxy, scheduler batch unknown.
+excluded:
+- server_id: 85
+  run: 8k1k_conc64
+  requests: 520
+  median_tpot_ms: 19.561209892670195
+  in_flight_peak: 64
+  decode_peak: 64
+  full_pct: 43.93
+  kv_screen: 587136
+  kv_cache_tokens: 399271
+  reasons:
+  - KV screen
+  - full overlap <= 50%
+- server_id: 86
+  run: 8k1k_conc64
+  requests: 520
+  median_tpot_ms: 14.38016794984517
+  in_flight_peak: 64
+  decode_peak: 64
+  full_pct: 48.492
+  kv_screen: 587136
+  kv_cache_tokens: 939545
+  reasons:
+  - full overlap <= 50%
+- server_id: 95
+  run: 8k1k_conc64
+  requests: 520
+  median_tpot_ms: 49.66373821093514
+  in_flight_peak: 64
+  decode_peak: 41
+  full_pct: 0.0
+  kv_screen: 587136
+  kv_cache_tokens: 307232
+  reasons:
+  - KV screen
+  - full overlap <= 50%
+- server_id: 96
+  run: 8k1k_conc64
+  requests: 520
+  median_tpot_ms: 38.537952291492346
+  in_flight_peak: 64
+  decode_peak: 64
+  full_pct: 42.118
+  kv_screen: 587136
+  kv_cache_tokens: 866016
+  reasons:
+  - full overlap <= 50%

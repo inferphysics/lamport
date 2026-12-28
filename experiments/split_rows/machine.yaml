@@ -1,0 +1,32 @@
+# Challenge 8. Hypothetical, not a shipping accelerator.
+# Four devices with 55 paired split buses and three bonded memory planes each.
+# tests/python/test_split_rows.py rebuilds this from machines/fractile-like.yaml.
+# See README.md here for page order, wire budget and sensitivity to bandwidth.
+schema: machine-v1
+name: n7-split-rows
+description: "TP4 study with two 56 KiB row buffers per 1,024 data pins."
+cost_kind: layerwise
+device_count: 4
+source: {ref: "Hypothetical design. See silicon/n7-split-rows.yaml for the price inputs.", confidence: assumed}
+device:
+  paths:
+    - {id: sram, read_bytes_per_s: 6TB/s, latency_ns: 5}
+    - {id: stack, read_bytes_per_s: 3168GB/s, latency_ns: 100}
+    - {id: host_link, read_bytes_per_s: 12GB/s, write_bytes_per_s: 12GB/s, duplex: full, latency_ns: 1000, via: [host_dram]}
+  tiers:
+    - {name: sram, kind: sram, path: sram, capacity_bytes: 8388608, kv_formats: [bf16, fp8], uses: [weights, kv, scratch]}
+    - {name: stacked_dram, kind: stacked_dram, path: stack, capacity_bytes: 24222105600, kv_formats: [bf16, fp8], uses: [weights, kv, scratch]}
+    - {name: host, kind: host, path: host_link, capacity_bytes: 128GB, kv_formats: [bf16, fp8], uses: [weights, kv]}
+  compute:
+    peak_flops_per_s: {bf16: 215.04e12}
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+topology:
+  - {level: card, devices: 4, bytes_per_s: 226.8GB/s, hop_ns: 200}
+  - {level: node, devices: 1, bytes_per_s: 12GB/s, hop_ns: 1000}
+shared_nodes:
+  - {id: host_dram, bytes_per_s: 307.2GB/s, devices: all}
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+vendor_rules:
+  - {rule: "none published; baseline B1 uses the even-split rule", source: "no public material"}

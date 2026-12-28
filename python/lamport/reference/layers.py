@@ -450,6 +450,9 @@ def _attention(
         mt == "glm4_moe" and c.get("use_qk_norm", False)
     ):  # not Llama 4
         t.append(Tensor("norm", 2 * d, "replicate"))
+    if mt == "olmo2":
+        t.append(Tensor("norm", nh * d, "heads"))
+        t.append(Tensor("norm", nkv * d, "kv_heads"))
     if mt == "gpt_oss":
         t.insert(0, Tensor("norm", nh, "replicate"))  # attention sinks
     return t, 2 * nkv * d, nkv, 4 * nh * d, 4 * nh * d

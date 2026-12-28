@@ -354,7 +354,7 @@ golden/ tests/ tools/ docs/
 - **0.1.0, 0.2.0 (2026-12-05):** the planner, sizing, vendor deliverables and engine launch settings.
 - **0.3.0, 0.3.1 (2026-12-09, 12-11):** public calibration, pool sizing and the first vendor imports.
 - **0.4.0 (2026-12-15):** first measurements on hardware, calibrated capacity planning, P99 tails, AFD, exact uneven stages, sizing certificates and floors.
-- **Unreleased (`main`):** mixed fleets end to end. That covers `pd --decode-machine`, deployment records and export, multi-model residency, energy per token, deployment graphs with the outer solve, and queued links in the simulator.
+- **0.5.0 (2026-12-28):** mixed fleets end to end. That covers `pd --decode-machine`, deployment records and export to Dynamo and llm-d, multi-model residency, energy per token, deployment graphs with the outer solve and P99 certification, and queued links in the simulator. Also prefix caching in sizing, colocated occupancy, resident-or-offload admission, pooled calibration and the robust pick.
 
 `CHANGELOG.md` has the details.
 

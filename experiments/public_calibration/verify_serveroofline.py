@@ -1,7 +1,7 @@
 """Optional provenance check for the H100 SGLang test set. No network access is needed.
 
 Pass the root of ServeRoofline-Bench at REV, with runs/test.parquet, requests/test.parquet
-and metadata/server_{110,111,112}/{settings,resolved_settings}.txt.
+and metadata/server_{110,111,112,113}/{settings,resolved_settings}.txt.
 Install DuckDB for this check only.
 See docs/design/public-calibration.md for attribution, retrieval and selection.
 """
@@ -32,6 +32,7 @@ MODELS = {
         "0e9e39f249a16976918f6564b8830bc894c89659",
     ),
     112: ("qwen3-32b", "Qwen/Qwen3-32B", "9216db5781bf21249d130ec9da846c4624c16137"),
+    113: ("qwen3-8b", "Qwen/Qwen3-8B", "b968826d9c46dd6066d109eabc6255188de91218"),
 }
 TABLES = {
     "runs": "a7f64a572dc2a6afc6e90a36656a6deb029a0ad23a096c3aea861cdea48473fc",
@@ -126,10 +127,10 @@ def extract(root: Path) -> list[dict[str, object]]:
            FROM runs
            WHERE batch=5 AND split='test' AND run_type='measured' AND NOT prefix_caching
              AND engine='sglang' AND engine_version='0.5.22' AND gpus=1 AND gpu='H100 SXM'
-             AND server_id IN (110,111,112)
+             AND server_id IN (110,111,112,113)
            ORDER BY server_id, run"""
     ).fetchall()
-    assert len(runs) == 21
+    assert len(runs) == 28
     points = []
     for num, repo, rev, run, c, count, kv, failed, stalls, median in runs:
         model, expected, revision = MODELS[num]

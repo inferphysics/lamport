@@ -16,8 +16,8 @@ model tests, `evaluate.py`, and `cargo bench`; see HACKATHON.md.
 
 For challenges 3, 4 and 7, refresh `inferencemax.yaml` with
 `python experiments/public_calibration/fetch_inferencemax.py` before running
-`evaluate.py` or `serving.py`. The 2026-12-17 file has 3,819 points and SHA-256
-`ca104b891578355449432008b0355724ed04761af682b1cb3fbe0b11a22d50a4`.
+`evaluate.py` or `serving.py`. The 2026-12-17 file has 3,873 points and SHA-256
+`ace30c8b1694a309af60d3eb4cd743c572a42176f98c13e1e27543ac3a898bbf`.
 """
 
 from __future__ import annotations

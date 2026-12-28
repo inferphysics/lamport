@@ -13,7 +13,8 @@ TensorRT-LLM points in the InferenceMAX corpus):
    a deployment of a model nobody has measured);
 4. external validation (vLLM), never fitted: NVIDIA's NIM benchmarking page (engine not stated;
    includes Llama-3.1-8B, a model absent from the fit set) and AMD's ROCm blog (an older vLLM,
-   and Llama-3.1-405B).
+   and Llama-3.1-405B). SGLang uses the A100 NIM table and separate H100 GPUStack bursts
+   for external validation.
 
 Results: ``results/public_calibration/summary.json`` (vLLM), ``summary_sglang.json`` (SGLang),
 ``summary_trtllm.json`` (TensorRT-LLM), ``calibrations/public/index.json`` and Markdown tables
@@ -42,7 +43,7 @@ MACHINES = (
     "mi300x8-xgmi", "mi325x8-xgmi", "mi355x8-xgmi",
 )  # fmt: skip
 SGLANG_MACHINES = (
-    "a100x8-nvlink", "b200x8-nvlink", "h200x8-nvlink",
+    "a100x8-nvlink", "b200x8-nvlink", "h100x8-nvlink", "h200x8-nvlink",
     "mi300x8-xgmi", "mi325x8-xgmi", "mi355x8-xgmi",
     "rtx-pro-6000-maxq-1",
 )  # fmt: skip
@@ -52,6 +53,7 @@ SGLANG_MACHINES = (
 # held-out-run error 9%, held-out-model error 18% (against 38% uncalibrated).
 # MI325X: Qwen3.5 and DeepSeek-R1, 45 TPOT points from 8 runs (27% run, 27% model).
 # MI355X: Qwen3.5 and DeepSeek-R1, 55 TPOT points from 8 runs (22% run, 13% model).
+# H100 stays experimental. Holding out a model gives 30% error against 26% uncalibrated.
 # Max-Q: five FlashInfer configurations, 64 TPOT points (13% run, 14% model).
 SGLANG_SHIPPED = frozenset(
     {
@@ -63,9 +65,6 @@ SGLANG_SHIPPED = frozenset(
         "rtx-pro-6000-maxq-1",
     }
 )
-# A100 has one SGLang model (Llama-3.1-70B, one source), so no held-out test: reproducible only. Its
-# external check is NVIDIA NIM's A100 rows (engine not stated), never fitted.
-SGLANG_EXTERNAL = frozenset({"a100x8-nvlink"})
 # B200: DeepSeek-R1, gpt-oss-120b and Llama-3.1-70B, 201 TPOT points from 7 runs (11% run,
 # 14% model). H200: gpt-oss-120b and Llama-3.1-70B, 84 TPOT points from 5 runs (10% run, 18%
 # model).
@@ -606,13 +605,30 @@ def main() -> int:
         _require_models(name, sglang_pts, "sglang", "SGLang")
     for name in sorted(TRTLLM_SHIPPED):
         _require_models(name, fit_pts, "trtllm", "TensorRT-LLM")
+    h100_sources = {
+        p.source.url
+        for p in fit_pts
+        if p.machine == "h100x8-nvlink" and p.engine == "sglang" and _decode(p)
+    }
+    if len(h100_sources) < 2:
+        raise ValueError(
+            "Missing H100 SGLang sweeps. Refresh the corpus with "
+            "python experiments/public_calibration/fetch_inferencemax.py."
+        )
     ext = public.load_corpus(CORPUS / "nim.yaml") + public.load_corpus(CORPUS / "amd.yaml")
+    sglang_external = {
+        # One A100 model, one source. Check against NIM (engine unspecified).
+        "a100x8-nvlink": ext,
+        # Peak outstanding can include queued work. ServeRoofline reserves batch 5 for test.
+        "h100x8-nvlink": public.load_corpus(CORPUS / "gpustack-bursts.yaml")
+        + public.load_corpus(CORPUS / "serveroofline-test.yaml"),
+    }
     rows = [evaluate(m, fit_pts, ext, ENGINE) for m in MACHINES]
     sglang_rows = [
         evaluate(
             m,
             sglang_pts,
-            ext if m in SGLANG_EXTERNAL else [],
+            sglang_external.get(m, []),
             "sglang",
             ship=m in SGLANG_SHIPPED,
             exclude=SGLANG_SHIPPED_EXCLUDE.get(m, frozenset()),

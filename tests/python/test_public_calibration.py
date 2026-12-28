@@ -500,6 +500,37 @@ def test_sglang_corpus_and_calibrations() -> None:
         public.resolve("public:sglang", "a100x8-nvlink")
 
 
+def test_h100_sglang_bursts_are_separate_from_controlled_load() -> None:
+    corpus = ROOT / "calibrations" / "public" / "corpus"
+    fit = [p for p in public.load_corpus(corpus / "sglang.yaml") if p.machine == H100]
+    decode = [p for p in fit if p.metric == "tpot"]
+    winder = [p for p in decode if p.id.startswith("winder-h100-l31-8b-")]
+    assert {(p.concurrency, p.statistic) for p in winder} == {(c, "median") for c in (1, 10, 50)}
+    qwen = [p for p in decode if p.id.startswith("gpustack-h100-qwen3-8b-")]
+    assert {(p.concurrency, p.weight_format) for p in qwen} == {(4, "bf16"), (4, "fp8")}
+    assert not any(p.single_batch for p in winder + qwen)
+
+    held_out = public.load_corpus(corpus / "serveroofline-test.yaml")
+    assert {p.source.url for p in fit}.isdisjoint(p.source.url for p in held_out)
+    assert {p.id for p in fit}.isdisjoint(p.id for p in held_out)
+    assert {p.model for p in decode} & {p.model for p in held_out} == {"qwen3-8b", "llama-3.1-8b"}
+    bursts = public.load_corpus(corpus / "gpustack-bursts.yaml")
+    assert {p.source.url for p in fit}.isdisjoint(p.source.url for p in bursts)
+    assert {p.id for p in fit}.isdisjoint(p.id for p in bursts)
+    base = machine.load(ROOT / "machines" / f"{H100}.yaml").data
+    sp = public.space(base, public.DECODE_PARAMS, engine="sglang")
+    pr = public.Predictor(ROOT, base, sp)
+    for p in bursts:
+        assert p.machine == H100 and p.engine == "sglang" and p.single_batch
+        assert pr.predict(p, sp.start) > 0
+    glm = [p for p in bursts if p.model == "glm-4.5-air" and p.metric == "tpot"]
+    assert {(p.tp, p.expert_parallel, p.weight_format) for p in glm} == {
+        (4, False, "bf16"),
+        (4, False, "fp8"),
+        (4, True, "bf16"),
+    }
+
+
 def test_trtllm_calibrations() -> None:
     for mach in ("b200x8-nvlink", "h200x8-nvlink"):
         r = public.resolve("public:trtllm", mach)

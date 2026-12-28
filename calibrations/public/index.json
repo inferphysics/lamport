@@ -53,31 +53,31 @@
   "h100x8-nvlink.vllm": {
     "external": [
       {
-        "median_abs": 0.1082453455201357,
+        "median_abs": 0.11507225749201366,
         "points": 236,
         "source": "NVIDIA NIM"
       }
     ],
-    "held_out_model": 0.08125168468454924,
-    "held_out_run": 0.040633274948409515,
+    "held_out_model": 0.07962195355292245,
+    "held_out_run": 0.03516887840232141,
     "points": 85,
     "sources": 5,
     "ttft": {
       "external": [
         {
-          "median_abs": 0.47354720563733826,
+          "median_abs": 0.4550532280726378,
           "points": 78,
           "source": "NVIDIA NIM"
         }
       ],
-      "held_out_model": 0.3786947488424675,
-      "held_out_run": 0.21450600211172194,
+      "held_out_model": 0.21463517987401015,
+      "held_out_run": 0.17558911088692963,
       "points": 54,
       "prefill_shipped": false,
-      "serving_overhead_s": 0.02527219564229735,
-      "uncalibrated": 0.6012674897538763
+      "serving_overhead_s": 0.01942313011330092,
+      "uncalibrated": 0.5898148835825239
     },
-    "uncalibrated": 0.4032707638932619
+    "uncalibrated": 0.40316100874751226
   },
   "h200x8-nvlink.sglang": {
     "external": [],
@@ -116,31 +116,31 @@
   "h200x8-nvlink.vllm": {
     "external": [
       {
-        "median_abs": 0.14672335333311703,
+        "median_abs": 0.13958016179719923,
         "points": 81,
         "source": "NVIDIA NIM"
       }
     ],
-    "held_out_model": 0.07258306448259111,
-    "held_out_run": 0.063482285120665,
+    "held_out_model": 0.07791474689152539,
+    "held_out_run": 0.05923950979869169,
     "points": 108,
     "sources": 5,
     "ttft": {
       "external": [
         {
-          "median_abs": 0.48542289863937516,
+          "median_abs": 0.4225811907148871,
           "points": 24,
           "source": "NVIDIA NIM"
         }
       ],
-      "held_out_model": 0.31493835231906525,
-      "held_out_run": 0.17556642773040004,
+      "held_out_model": 0.1454078590165565,
+      "held_out_run": 0.09630836160533268,
       "points": 68,
-      "prefill_shipped": false,
-      "serving_overhead_s": 0.025105531127475263,
-      "uncalibrated": 0.6188885295978243
+      "prefill_shipped": true,
+      "serving_overhead_s": 0.01901510521439629,
+      "uncalibrated": 0.6005610436958403
     },
-    "uncalibrated": 0.4477642075006287
+    "uncalibrated": 0.4368074673635343
   },
   "mi300x8-xgmi.sglang": {
     "external": [],

@@ -34,7 +34,7 @@ uv run lamport plan \
   -o qwen3-2xh100.json
 ```
 
-The [current regression test](../tests/python/test_public_calibration.py) checks the same command after accounting for [replacement prompts](design/public-calibration.md#predicting-a-published-number). With [selected vocabulary projections and TP collectives](../experiments/public_calibration/README.md#which-positions-reach-the-vocabulary-projection) in the 17 December fit it gives **16.343 ms/token** (3,916 tok/s). The split and the 1.038× tie hold. The figures below use the older v0.3.1 fit.
+The [current regression test](../tests/python/test_public_calibration.py) checks the same command after accounting for [replacement prompts](design/public-calibration.md#predicting-a-published-number). With [selected vocabulary projections and TP collectives](../experiments/public_calibration/README.md#which-positions-reach-the-vocabulary-projection) in the 17 December fit it gives **16.225 ms/token** (3,945 tok/s). The split and the 1.038× tie hold. The figures below use the older v0.3.1 fit.
 
 Output (v0.3.1):
 

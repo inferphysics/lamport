@@ -1080,6 +1080,52 @@ impl CostModel<'_> {
                     } else {
                         None
                     };
+                    let exact = space.stages == Stages::Exact && plan.pp > 1;
+                    if let Some(job) = ready {
+                        if let Some(lim) = inc
+                            && !exact
+                            && job.lp >= lim
+                        {
+                            pruned += 1;
+                            continue;
+                        }
+                        if workers > 0 && !splits.as_slice().is_empty() {
+                            let limit =
+                                (job.lp * (1.0 + tie_band)).min(inc.unwrap_or(f64::INFINITY));
+                            window.fill(
+                                scope,
+                                &WINDOW,
+                                splits.as_slice(),
+                                limit,
+                                tie_band,
+                                space.stages == Stages::Rebalanced,
+                            );
+                        }
+                        placed += 1;
+                        let Some(r) = job.placed.filter(|r| r.step.feasible) else {
+                            continue;
+                        };
+                        if let Some(l) = ttft {
+                            let t = crate::analysis::unloaded_ttft(
+                                self,
+                                &r.plan,
+                                l.prompt_tokens,
+                                l.images,
+                                mode == Mode::Hal,
+                            )?;
+                            if t.is_nan() || t > l.target_s {
+                                continue;
+                            }
+                        }
+                        if best.as_ref().is_none_or(|b| r.step.tpot < b.step.tpot) {
+                            if let Some(old) = best.replace(r) {
+                                feasible.push(old);
+                            }
+                        } else if tie_band > 0.0 {
+                            feasible.push(r);
+                        }
+                        continue;
+                    }
                     let gst = group_state(state, &plan);
                     let padded = self.padded(&gst)?;
                     #[allow(clippy::cast_possible_truncation)]
@@ -1090,7 +1136,6 @@ impl CostModel<'_> {
                             Err(CostError::Plan(_)) => continue,
                             Err(e) => return Err(e),
                         };
-                    let exact = space.stages == Stages::Exact && plan.pp > 1;
                     // Without an incumbent, use the already computed split bound as a hint.
                     let mut estimate = bound;
                     if let Some(lim) = inc
@@ -1106,46 +1151,38 @@ impl CostModel<'_> {
                     }
                     let predicted = (estimate * (1.0 + tie_band)).min(inc.unwrap_or(f64::INFINITY));
                     if workers > 0 && !splits.as_slice().is_empty() {
-                        window.fill(scope, &WINDOW, splits.as_slice(), predicted, tie_band);
+                        window.fill(
+                            scope,
+                            &WINDOW,
+                            splits.as_slice(),
+                            predicted,
+                            tie_band,
+                            space.stages == Stages::Rebalanced,
+                        );
                     }
-                    let mut stage_cache;
-                    let result = if let Some(job) = ready {
-                        stage_cache = if stage_workers {
-                            job.stages
-                        } else {
-                            StageMilpCache::new()
-                        };
-                        Ok(Some(job.placed))
-                    } else {
-                        stage_cache = StageMilpCache::new();
-                        // Borrow only unoccupied slots. Keep the permit until the
-                        // final stage helper has joined. Other callers stay serial.
-                        let spare = if stage_workers
-                            && workers > 0
-                            && plan.pp > 1
-                            && window.permit.is_none()
-                        {
+                    let mut stage_cache = StageMilpCache::new();
+                    // Borrow only unoccupied slots. Keep the permit until the
+                    // final stage helper has joined. Other callers stay serial.
+                    let spare =
+                        if stage_workers && workers > 0 && plan.pp > 1 && window.permit.is_none() {
                             WINDOW.try_lock().ok()
                         } else {
                             None
                         };
-                        let idle = if stage_workers && (spare.is_some() || window.permit.is_some())
-                        {
-                            workers
-                                - window
-                                    .ready
-                                    .iter()
-                                    .filter(|(_, j)| !j.is_finished())
-                                    .count()
-                        } else {
-                            0
-                        };
-                        ctx.prime_stages(&even_sizes, &mut stage_cache, idle)
-                            .and_then(|()| {
-                                ctx.place_for_stages_cached(&plan, &gst, &mut stage_cache)
-                            })
+                    let idle = if stage_workers && (spare.is_some() || window.permit.is_some()) {
+                        workers
+                            - window
+                                .ready
+                                .iter()
+                                .filter(|(_, j)| !j.is_finished())
+                                .count()
+                    } else {
+                        0
                     };
-                    let r = match result {
+                    let r = match ctx
+                        .prime_stages(&even_sizes, &mut stage_cache, idle)
+                        .and_then(|()| ctx.place_for_stages_cached(&plan, &gst, &mut stage_cache))
+                    {
                         Ok(r) => r,
                         Err(CostError::Plan(_)) => continue,
                         Err(e) => return Err(e),
@@ -1183,7 +1220,14 @@ impl CostModel<'_> {
                             let even =
                                 (r.step.tpot * (1.0 + tie_band)).min(inc.unwrap_or(f64::INFINITY));
                             if even > predicted {
-                                window.fill(scope, &WINDOW, splits.as_slice(), even, tie_band);
+                                window.fill(
+                                    scope,
+                                    &WINDOW,
+                                    splits.as_slice(),
+                                    even,
+                                    tie_band,
+                                    true,
+                                );
                             }
                         }
                         r = Self::rebalance_with_ctx_cached(
@@ -1239,13 +1283,17 @@ impl CostModel<'_> {
 // A job is consumed by its own split only. Preserve the stage solutions
 // that a serial placement would have handed to rebalance for that split.
 struct Prepared {
-    placed: Placed,
+    lp: f64,
+    placed: Option<Placed>,
+    #[cfg(test)]
     stages: StageMilpCache,
 }
 
 /// Initial placements only. The LP decides whether to schedule work ahead
 /// of the caller, never whether to discard a candidate. In particular, an
 /// even-stage LP need not bound the rebalanced plan.
+type LookaheadJob<'s> = std::thread::ScopedJoinHandle<'s, Option<Prepared>>;
+
 struct Lookahead<'s, 'a> {
     reuse: Option<&'s UniformEmaxCache>,
     cm: &'s CostModel<'a>,
@@ -1256,7 +1304,7 @@ struct Lookahead<'s, 'a> {
     // estimate at the tail of the queue. Never use it for pruning.
     pending_limit: Option<f64>,
     permit: Option<std::sync::MutexGuard<'s, ()>>,
-    ready: std::collections::VecDeque<(usize, std::thread::ScopedJoinHandle<'s, Option<Prepared>>)>,
+    ready: std::collections::VecDeque<(usize, LookaheadJob<'s>)>,
 }
 
 impl<'s> Lookahead<'s, '_> {
@@ -1273,6 +1321,7 @@ impl<'s> Lookahead<'s, '_> {
         placed
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn fill(
         &mut self,
         scope: &'s std::thread::Scope<'s, '_>,
@@ -1280,6 +1329,7 @@ impl<'s> Lookahead<'s, '_> {
         rest: &[(f64, usize, Plan)],
         mut limit: f64,
         tie_band: f64,
+        rebalanced: bool,
     ) {
         const MAX_SCAN: usize = 16;
         // A caller with no outstanding work may try again on the next
@@ -1328,10 +1378,25 @@ impl<'s> Lookahead<'s, '_> {
             let plan = next.clone();
             let Ok(job) = std::thread::Builder::new().spawn_scoped(scope, move || {
                 let mut stages = StageMilpCache::new();
-                let placed = ctx
+                let mut placed = ctx
                     .place_for_stages_cached(&plan, &gst, &mut stages)
-                    .ok()??;
-                Some(Prepared { placed, stages })
+                    .ok()?
+                    .filter(|p| p.step.feasible);
+                if rebalanced
+                    && plan.pp > 1
+                    && let Some(p) = placed
+                {
+                    placed = Some(
+                        CostModel::rebalance_with_ctx_cached(&plan, p, &gst, &ctx, &mut stages)
+                            .ok()?,
+                    );
+                }
+                Some(Prepared {
+                    lp,
+                    placed,
+                    #[cfg(test)]
+                    stages,
+                })
             }) else {
                 break;
             };
@@ -1820,20 +1885,20 @@ mod tests {
                 ready: std::collections::VecDeque::new(),
             };
             let held = gate.lock().expect("private permit");
-            window.fill(scope, &gate, &rest, limit, DEFAULT_TIE_BAND);
+            window.fill(scope, &gate, &rest, limit, DEFAULT_TIE_BAND, false);
             assert!(window.ready.is_empty());
             drop(held);
 
-            window.fill(scope, &gate, &rest[..1], limit, DEFAULT_TIE_BAND);
+            window.fill(scope, &gate, &rest[..1], limit, DEFAULT_TIE_BAND, false);
             assert!(window.ready.is_empty());
             assert!(gate.try_lock().is_ok());
-            window.fill(scope, &gate, &rest, limit, DEFAULT_TIE_BAND);
+            window.fill(scope, &gate, &rest, limit, DEFAULT_TIE_BAND, false);
             assert_eq!(window.ready.len(), 1);
             assert!(gate.try_lock().is_err());
             assert!(window.advance(1).is_none());
             let job = window.advance(0).expect("worker placed the second split");
             assert!(!job.stages.is_empty());
-            let actual = job.placed;
+            let actual = job.placed.expect("feasible");
             assert!(window.ready.is_empty());
             assert!(gate.try_lock().is_ok());
             assert_eq!(actual.plan, expected.plan);

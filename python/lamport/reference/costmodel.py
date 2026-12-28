@@ -359,6 +359,15 @@ def touched_probability(p: FloatArray, tokens: float, rho: float) -> FloatArray:
     return np.asarray(1.0 - np.power(1.0 - np.clip(p, 0.0, 1.0), rho * tokens), dtype=np.float64)
 
 
+# Grouped-MoE kernels (vLLM moe_align_block_size + fused grouped GEMM, triton_kernels
+# matmul_ogs) sort assignments by expert and pad each touched expert's row list to a
+# whole block of this many rows, so a touched expert costs a full block of GEMM work
+# however few assignments it received. 32 is the documented decode tile (AMD gfx942
+# MXFP4 MoE profiling uses BM=16/32; triton_kernels' block_m heuristic floors at 32).
+# A kernel constant, not a fitted parameter: at large batch assignments dominate.
+EXPERT_BLOCK_M = 32.0
+
+
 def expected_max_normal(mu: FloatArray, var: FloatArray) -> float:
     """E[max_d X_d] for independent X_d ~ N(mu_d, var_d) truncated at 0 (times are >= 0).
 
@@ -838,9 +847,11 @@ class CostModel:
                 )
                 expert_flops = 2.0 * t_ep * busiest * self._expert_elements(layer, plan)
             else:
-                expert_flops = (
-                    2.0 * t_dev * moe.top_k * self._expert_elements(layer, plan) / plan.tp
-                )
+                assign = t_dev * moe.top_k
+                p = self._popularity(layer, state)
+                touched = float(np.sum(touched_probability(p, t_ep, self.calib.rho)))
+                rows = max(assign, touched * EXPERT_BLOCK_M)
+                expert_flops = 2.0 * rows * self._expert_elements(layer, plan) / plan.tp
         n_decode = len(ctx) * (1 + state.spec_k)
         prefill = state.prefill_tokens if t_dev > n_decode else 0
         index_q = _index_read_tokens(layer, ctx)

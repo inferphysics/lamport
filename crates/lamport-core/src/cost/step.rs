@@ -17,6 +17,15 @@ use super::{Calib, CostError, Fractions, LayerCost, MachineView, Plan, State, St
 
 pub(crate) type UniformEmaxCache = std::collections::HashMap<[(u64, u64, i32); 2], f64>;
 
+/// Grouped-MoE kernels (vLLM `moe_align_block_size` + fused grouped GEMM,
+/// triton_kernels `matmul_ogs`) sort assignments by expert and pad each touched
+/// expert's row list to a whole block of this many rows, so a touched expert
+/// costs a full block of GEMM work however few assignments it received. 32 is
+/// the documented decode tile (AMD gfx942 MXFP4 MoE profiling uses BM=16/32;
+/// triton_kernels' block_m heuristic floors at 32). A kernel constant, not a
+/// fitted parameter: at large batch assignments dominate.
+const EXPERT_BLOCK_M: f64 = 32.0;
+
 pub(super) fn class_name(c: TensorClass) -> &'static str {
     match c {
         TensorClass::Embedding => "embedding",
@@ -1180,9 +1189,22 @@ impl<'a> CostModel<'a> {
                 let busiest = Self::busiest_load(layer, plan, state)?;
                 expert_flops = 2.0 * load.ep_tokens * busiest * self.expert_elements(moe, plan);
             } else {
+                let assign = load.tokens * f64::from(moe.top_k);
+                let pop = Self::validate_popularity(layer, state)?;
+                let touched: f64 = match pop {
+                    Some(p) => p
+                        .iter()
+                        .map(|&x| touched_probability(x, load.ep_tokens, self.calib.rho))
+                        .sum(),
+                    None => {
+                        let u = f64::from(moe.top_k) / f64::from(moe.experts);
+                        f64::from(moe.experts)
+                            * touched_probability(u, load.ep_tokens, self.calib.rho)
+                    }
+                };
+                let rows = assign.max(touched * EXPERT_BLOCK_M);
                 expert_flops =
-                    2.0 * load.tokens * f64::from(moe.top_k) * self.expert_elements(moe, plan)
-                        / f64::from(plan.tp);
+                    2.0 * rows * self.expert_elements(moe, plan) / f64::from(plan.tp);
             }
         }
         let per = f64::from(1 + state.spec_k);

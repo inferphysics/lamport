@@ -239,3 +239,34 @@ def test_closed_loop_never_exceeds_its_concurrency(setup: tuple[Any, str]) -> No
         live += d
         peak = max(peak, live)
     assert peak <= 5 and all(q.finish is not None for q in reqs)
+
+
+def test_async_batches_waits_for_prescheduled_steps() -> None:
+    """With async_batches=1 (vLLM v1 batch_queue depth 2), a replacement arriving while the
+    engine is busy waits through the step in flight plus one pre-scheduled step before prefill;
+    when the engine drains idle, deferred or arriving requests start immediately."""
+    with pytest.raises(ValueError, match="async_batches"):
+        sim.Instance("colocated", "{}", 8, 4096, async_batches=-1)
+
+    def run(async_batches: int) -> list[sim.Req]:
+        reqs = [sim.Req(0.0, 10, 3), sim.Req(0.0, 10, 10), sim.Req(0.0, 10, 2)]
+        inst = sim.Instance("colocated", "{}", 8, 4096, async_batches=async_batches)
+        r = sim.simulate(lambda _p, _s: 1.0, [inst], reqs, concurrency=2)
+        assert r.completed == 3
+        return reqs
+
+    sync_reqs = run(0)
+    async_reqs = run(1)
+    assert sync_reqs[2].arrival == 3.0 and sync_reqs[2].first_token == 5.0
+    assert async_reqs[2].arrival == 3.0 and async_reqs[2].first_token == 6.0
+
+    # All running requests finish at t=3 -> engine drains idle, no request is stranded.
+    drain = [sim.Req(0.0, 10, 3) for _ in range(4)]
+    r_drain = sim.simulate(
+        lambda _p, _s: 1.0,
+        [sim.Instance("colocated", "{}", 8, 4096, async_batches=1)],
+        drain,
+        concurrency=2,
+    )
+    assert r_drain.completed == 4
+    assert [q.first_token for q in drain] == [1.0, 1.0, 4.0, 4.0]

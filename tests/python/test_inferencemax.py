@@ -355,3 +355,36 @@ def test_mi355x_fp4_qwen_needs_verified_launch_and_precision() -> None:
     assert fetcher.select(QWEN, [dict(row, precision="fp8")]) == []
     assert fetcher.select(QWEN, [dict(row, spec_method="mtp")]) == []
     assert fetcher.select(QWEN, [dict(row, decode_ep=4, num_decode_gpu=16)]) == []
+
+
+def test_async_scheduling_recorded_on_verified_vllm_launches() -> None:
+    """Verified Oct-2025 Llama launches and vLLM >= v0.14.0 images record async_scheduling."""
+    llama_oct = _row(
+        framework="vllm",
+        model="llama70b",
+        hardware="h100",
+        precision="fp8",
+        image="",
+        run_url=fetcher.RUN + "18924448230/attempts/2",
+    )
+    pts_oct = fetcher.select("Llama-3.3-70B-Instruct-FP8", [llama_oct])
+    assert len(pts_oct) == 3 and all(p.get("async_scheduling") is True for p in pts_oct)
+
+    gptoss_v22 = _row(
+        framework="vllm",
+        model="gptoss120b",
+        hardware="h200",
+        precision="fp4",
+        image="vllm/vllm-openai:v0.22.0",
+        run_url="https://example.org/other",
+    )
+    pts_v22 = fetcher.select("gpt-oss-120b", [gptoss_v22])
+    assert len(pts_v22) == 3 and all(p.get("async_scheduling") is True for p in pts_v22)
+
+    # Older vLLM (< v0.14), pp > 1, speculative decoding, and non-vLLM engines omit it.
+    pts_old = fetcher.select("gpt-oss-120b", [dict(gptoss_v22, image="vllm/vllm-openai:v0.13.0")])
+    assert len(pts_old) == 3 and all("async_scheduling" not in p for p in pts_old)
+    assert not fetcher._vllm_default_async_scheduling("vllm/vllm-openai:v0.22.0", pp=2)
+    assert not fetcher._vllm_default_async_scheduling("vllm/vllm-openai:v0.22.0", spec_method="mtp")
+    pts_sg = fetcher.select(QWEN, [_row()])
+    assert len(pts_sg) == 3 and all("async_scheduling" not in p for p in pts_sg)

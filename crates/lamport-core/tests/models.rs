@@ -68,6 +68,7 @@ fn bloom_affine_norms_include_both_ends() {
             qkv_bias: true,
             out_bias: true,
             qk_norm: false,
+            qk_norm_full: false,
             sinks: false,
             gate: false,
         }

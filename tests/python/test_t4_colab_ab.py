@@ -1,4 +1,5 @@
 """Offline integrity checks for the Tesla T4 Colab Challenge 1 AB/BA run."""
+
 import json
 from pathlib import Path
 

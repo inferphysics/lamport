@@ -1,0 +1,65 @@
+# One AMD Radeon RX 9070 XT (16 GB GDDR6, Navi 48 / gfx1201), resident weights and KV.
+# No host path.
+#
+# https://www.amd.com/en/products/graphics/desktops/radeon/9000-series/amd-radeon-rx-9070xt.html
+# (AMD product page, accessed 2026-12-28: Compute Units 64, Boost 2970 MHz, Memory 16 GB GDDR6,
+#  Memory Interface 256-bit, Memory Speed up to 20 Gbps, Memory Bandwidth up to 640 GB/s,
+#  Peak FP16 Matrix 195 TFLOPs, FP8 Matrix 389 TFLOPs, INT8 Matrix 389 TOPs, INT4 Matrix 779 TOPs,
+#  Peak Single Precision (FP32 Vector) 48.7 TFLOPs, 64 MB Infinity Cache.)
+#
+# Dense matrix figures are AMD's own "Peak ... Matrix Performance" rows (no sparsity), not halved.
+# BF16 is not a separately published row; it is given equal to FP16 (same 16-bit matrix path) and
+# labelled assumed in the ref text below. Efficiencies are uncalibrated defaults as in
+# arc-pro-b60-1.yaml / tpu-v6e-1.yaml.
+#
+# The 64 MB Infinity Cache is not modelled as a tier: the planner's tier list is capacity the
+# model owns, and the card exposes no user-visible way to pin weights in it.
+schema: machine-v1
+name: rx9070xt-1
+description: "One AMD Radeon RX 9070 XT 16GB, resident inference"
+cost_kind: layerwise
+device_count: 1
+device:
+  paths:
+    - id: gddr
+      read_bytes_per_s: 632.9GB/s
+      source:
+        ref: "experiments/rx9070xt/raw-{0,1,2}.json: 1 GiB read, median of the last 15 of 20 hipEvent-timed passes over three runs = 632.9 GB/s (632.7-633.6). AMD Radeon RX 9070 XT product page lists up to 640 GB/s."
+        confidence: measured
+  tiers:
+    - name: gddr
+      kind: gddr
+      path: gddr
+      capacity_bytes: 16GB
+      kv_formats: [fp16, bf16, fp8]
+      uses: [weights, kv, scratch]
+      source:
+        ref: "AMD Radeon RX 9070 XT product page, Max Memory Size: 16 GB GDDR6."
+        confidence: vendor_doc
+  compute:
+    peak_flops_per_s: {fp16: 195e12, bf16: 195e12, fp8: 389e12, int8: 389e12, int4: 779e12}
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+    source:
+      ref: "AMD Radeon RX 9070 XT product page: FP16 Matrix 195 TFLOPs, FP8 Matrix 389 TFLOPs, INT8 Matrix 389 TOPs, INT4 Matrix 779 TOPs (all dense). BF16 not published separately; set equal to FP16 (assumed). Efficiencies are uncalibrated defaults."
+      confidence: vendor_doc
+topology:
+  - level: node
+    devices: 1
+    bytes_per_s: 0
+    hop_ns: 0
+    source:
+      ref: "One card in the machine (PCIe 5.0 x16), so the level has no inter-device link or hop."
+      confidence: vendor_doc
+power:
+  device_idle_w: 28.0
+  device_max_w: 304
+  host_w: 0
+  source:
+    ref: "Idle: experiments/rx9070xt/raw-{0,1,2}.json, median of 30 x 1 Hz hwmon power1_average samples = 28 W (runs 28/34/28). Max: AMD Radeon RX 9070 XT product page, Typical Board Power 304 W. host_w 0: bare accelerator, no host in the modelled machine. Measured read load: median 180 W."
+    confidence: vendor_doc
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+source:
+  ref: "AMD Radeon RX 9070 XT product page, https://www.amd.com/en/products/graphics/desktops/radeon/9000-series/amd-radeon-rx-9070xt.html (accessed 2026-12-28)."
+  confidence: vendor_doc

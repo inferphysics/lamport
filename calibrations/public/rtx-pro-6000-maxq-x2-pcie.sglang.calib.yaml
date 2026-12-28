@@ -1,0 +1,38 @@
+# Public calibration (lamport calibrate public): fitted to published measurements,
+# not to this deployment. See docs/design/public-calibration.md.
+{
+  "schema": "calib-v1",
+  "machine": "rtx-pro-6000-maxq-x2-pcie",
+  "data_sha256": "a48250c09c99eb7f8a2d90838e621ae80fe1779c02e17f4f15bfaa241b6a3735",
+  "environment": "public calibration: sglang (0.5.24.dev2112+g4cbe4cbf4); 82 points from 6 sources",
+  "tier_read_bytes_per_s": {
+    "vram": {
+      "value": 925538825416.5797,
+      "lo": 739090696544.5043,
+      "hi": 1159021648301.7532,
+      "n": 82
+    }
+  },
+  "efficiency": {},
+  "c0_s": {
+    "value": 0.001026356843482585,
+    "lo": 0.000165854389053414,
+    "hi": 0.006351404844789978,
+    "n": 82
+  },
+  "c1_s": {
+    "value": 5e-06,
+    "lo": 5e-06,
+    "hi": 5e-06,
+    "n": 0
+  },
+  "alpha_s": {
+    "node": {
+      "value": 9.197711597118192e-06,
+      "lo": 8.55658851283239e-07,
+      "hi": 9.886872378739527e-05,
+      "n": 82
+    }
+  },
+  "beta_bytes_per_s": {}
+}

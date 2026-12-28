@@ -6,7 +6,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parents[2] / "experiments" / "t4_colab_ab"
 
 
-def test_t4_ab_and_reverse_integrity():
+def test_t4_ab_and_reverse_integrity() -> None:
     ab = json.loads((HERE / "ab.json").read_text(encoding="utf-8"))
     rev = json.loads((HERE / "reverse.json").read_text(encoding="utf-8"))
     for doc in (ab, rev):

@@ -1,0 +1,43 @@
+[forward] $ lamport bench ab /content/out/plan_t4.vllm.json --baseline /content/out/baseline_t4.vllm.json --model Qwen/Qwen3-0.6B-Base --prompt-tokens 512 --output-tokens 128 --concurrency 8 --requests 40 --seed 42 --port 8000 -o /content/out/ab.json
+RC: 0
+metric              baseline        plan  plan/base  95% CI         verdict
+output tokens/s          346         305      0.882  [0.623, 1.065] no significant difference
+mean TPOT            20.2 ms     20.5 ms      1.015  [0.991, 1.039] no significant difference
+median TTFT         453.8 ms    459.4 ms      1.012  [0.645, 1.615] no significant difference
+p99 TTFT            575.7 ms   2415.2 ms      4.195  [4.060, 4.332] worse
+wrote /content/out/ab.json
+
+
+
+[reverse] $ lamport bench ab /content/out/baseline_t4.vllm.json --baseline /content/out/plan_t4.vllm.json --model Qwen/Qwen3-0.6B-Base --prompt-tokens 512 --output-tokens 128 --concurrency 8 --requests 40 --seed 42 --port 8000 -o /content/out/reverse.json
+RC: 0
+metric              baseline        plan  plan/base  95% CI         verdict
+output tokens/s          344         351      1.021  [0.900, 1.147] no significant difference
+mean TPOT            20.6 ms     20.2 ms      0.981  [0.959, 1.003] no significant difference
+median TTFT         363.5 ms    356.5 ms      0.981  [0.618, 1.552] no significant difference
+p99 TTFT            522.5 ms    512.7 ms      0.981  [0.936, 1.017] no significant difference
+wrote /content/out/reverse.json
+
+
+
+$ python3 experiments/hackathon/score.py bench /content/out/ab.json
+output tokens/s, plan / default: 0.882 (95% CI 0.623-1.065), no significant difference
+tpot_mean_s, plan / default: 1.015 (no significant difference)
+ttft_p50_s, plan / default: 1.012 (no significant difference)
+Every honest result counts, including no difference or a loss.
+
+leaderboard row (paste into your PR):
+| 1 measured A/B | @<you> | 0.882x [0.62, 1.06] | Qwen/Qwen3-0.6B-Base, concurrency 8, <GPU> | <PR link> |
+
+
+
+$ python3 experiments/hackathon/score.py bench /content/out/reverse.json
+output tokens/s, plan / default: 1.021 (95% CI 0.900-1.147), no significant difference
+tpot_mean_s, plan / default: 0.981 (no significant difference)
+ttft_p50_s, plan / default: 0.981 (no significant difference)
+Every honest result counts, including no difference or a loss.
+
+leaderboard row (paste into your PR):
+| 1 measured A/B | @<you> | 1.021x [0.90, 1.15] | Qwen/Qwen3-0.6B-Base, concurrency 8, <GPU> | <PR link> |
+
+

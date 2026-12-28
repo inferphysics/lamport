@@ -485,3 +485,42 @@ depend on these SGLang rows: `score.py ttft` reports 22.7% TTFT error (10.4% thr
 and `score.py transfer` reports 14.5% held-out-model and 14.3% held-out-run error (same as upstream main e75f9d8).
 
 Table rule: all points stay in the rows and diagnostics (Points/sources/uncalibrated over all 80/64), the shipped B200/MI300X calibration fits exclude the newer engine images (the Qwen3.5 runs), In sample is the shipped-fit median over all points with the per-model Qwen3.5 residual line under the shipped fit, held-out run/model apply the same exclusion in every fold fit, and the calibration file and index describe only the fitted points.
+
+## gfx942 BF16 reference
+
+The denominator of the gfx942 MXFP4 ratio comes from
+[ROCm/aiter#6778](https://github.com/ROCm/aiter/pull/6778), revision
+`51106bf33f`. Use the **hipBLASLt BF16** column in the MI300X table at
+M = 4,096. These are BF16 weights and activations, measured with rotating
+weight copies on MI300X (gfx942, ROCm 7.2). All eight shapes are included.
+One multiply-add counts as two operations.
+[AMD CDNA 3, Table 1](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/white-papers/amd-cdna-3-white-paper.pdf#page=7)
+gives 1,307.4 dense BF16 matrix TFLOP/s per MI300X or MI325X.
+
+For the numerator, use the original padded layout in
+[ROCm/aiter#8454](https://github.com/ROCm/aiter/pull/8454) at 8,192 tokens,
+six routed experts per token and hidden width 5,120. The local intermediate
+widths are 768 at TP4 and 512 at TP8. Gate/up has twice the work of down.
+
+```sh
+python - <<'PY'
+from statistics import geometric_mean
+
+# N, K, microseconds, in the order of the MI300X table
+calls = [(6144, 4096, 361.1), (4096, 4096, 262.8), (28672, 4096, 1605.8),
+         (4096, 14336, 823.4), (4608, 3584, 235.5), (3584, 3584, 183.9),
+         (37888, 3584, 1975.4), (3584, 18944, 889.5)]
+bf16 = geometric_mean(2 * 4096 * n * k / (us * 1e6) for n, k, us in calls)
+# Padded rank width, gate/up time, down time in microseconds
+moe = [(768, 2923.2, 1691.4), (512, 2416.6, 1386.6)]
+w4a16 = geometric_mean(2 * 8192 * 6 * 5120 * width * count / (us * 1e6)
+                       for width, up, down in moe for count, us in [(2, up), (1, down)])
+print(bf16, w4a16, round(bf16 / 1307.4, 2), round(w4a16 / bf16, 2))
+PY
+```
+
+The results are 575.88 and 221.24 TFLOP/s, hence 0.44 and 0.38.
+The benchmarks use different shapes and kernels. Both measure MI300X.
+Transferring this reference to a serving stack or to MI325X is an
+assumption. It supplies no evidence about different precisions such
+as FP8, which keeps the existing default.

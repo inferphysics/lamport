@@ -1,0 +1,22 @@
+{
+  "schema": "calib-v1",
+  "machine": "m4-pro-16",
+  "data_sha256": "5a66398f38b454890cff1b927803351f44035b6b407613dc479e140e73a5a9c3",
+  "environment": "public calibration: vllm (0.35.0 + Metal 0.35.0); 8 points from 1 sources",
+  "tier_read_bytes_per_s": {},
+  "efficiency": {},
+  "c0_s": {
+    "value": 0.0014382856642186734,
+    "lo": 0.0005240389429742179,
+    "hi": 0.003947541837551425,
+    "n": 8
+  },
+  "c1_s": {
+    "value": 5e-06,
+    "lo": 5e-06,
+    "hi": 5e-06,
+    "n": 0
+  },
+  "alpha_s": {},
+  "beta_bytes_per_s": {}
+}

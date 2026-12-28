@@ -1,0 +1,15 @@
+{
+  "apply_residual_connection_post_layernorm": false,
+  "architectures": [
+    "BloomForCausalLM"
+  ],
+  "hidden_size": 4096,
+  "layer_norm_epsilon": 0.00001,
+  "model_type": "bloom",
+  "n_head": 32,
+  "n_inner": null,
+  "n_layer": 30,
+  "pretraining_tp": 1,
+  "torch_dtype": "float16",
+  "vocab_size": 250880
+}

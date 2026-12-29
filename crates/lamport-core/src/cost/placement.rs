@@ -23,6 +23,7 @@ use std::ops::{Bound, RangeBounds};
 
 use highs::{HighsModelStatus, HighsSolutionStatus, RowProblem, Sense};
 
+use super::activation::OuterNorms;
 use super::inventory::Shard;
 use super::step::{StepLoad, UniformEmaxCache, UniformMemo};
 use super::{CostError, CostModel, Fractions, LayerTerms, Plan, State, StepResult};
@@ -420,7 +421,9 @@ pub(crate) struct PlacementContext<'c, 'a> {
     path_lat_us: Vec<f64>,
     node_k_us: Vec<f64>,
     node_tiers: Vec<Vec<usize>>,
+    layer_types: &'c [usize],
     type_terms: Vec<LayerTerms>,
+    pub(super) norms: OuterNorms,
     head_bytes: f64,
     emb_bytes: f64,
     head_comp: f64,
@@ -507,8 +510,9 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
                 .collect();
 
         let load = StepLoad::new(padded_state, plan);
-        let mut type_terms = Vec::with_capacity(cm.unique_layers().len());
-        for &u in cm.unique_layers() {
+        let groups = cm.layer_groups(padded_state);
+        let mut type_terms = Vec::with_capacity(groups.unique.len());
+        for &u in &groups.unique {
             type_terms.push(cm.layer_terms_with_load_cached(
                 &cm.model.layers[u],
                 plan,
@@ -538,7 +542,9 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             path_lat_us,
             node_k_us,
             node_tiers,
+            layer_types: &groups.ids,
             type_terms,
+            norms: cm.outer_norms(plan, padded_state, &load),
             head_bytes,
             emb_bytes,
             head_comp,
@@ -602,7 +608,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
                 .fold(0.0_f64, |acc, p| add_up(acc, p.read_bytes_per_s.get()));
         let weights_bound = mv.weights_bound();
         let last = sizes.len() - 1;
-        let layer_types = self.cm.layer_types();
+        let layer_types = self.layer_types;
 
         // Precompute per-path max effective tier bandwidth (capped by shared nodes on that path).
         let mut path_bw = Vec::with_capacity(np);
@@ -659,7 +665,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
                 return None;
             }
             let mut stage_roof = if has_head { head_roof } else { 0.0 };
-            let mut stage_const = 0.0;
+            let mut stage_const = self.norms.stage(has_emb, has_head);
             let mut w_stored = 0.0;
             let mut kv_stored = 0.0;
             for &tid in slice {
@@ -957,7 +963,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
         &self,
         sizes: &[u32],
     ) -> Result<Option<Vec<f64>>, CostError> {
-        let layer_types = self.cm.layer_types();
+        let layer_types = self.layer_types;
         let n_types = self.type_terms.len();
         let last = sizes.len() - 1;
         let mut cache: HashMap<StageLpKey, Option<f64>> = HashMap::new();
@@ -972,7 +978,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
                 return Ok(None);
             }
             let mut counts = vec![0usize; n_types];
-            let mut stage_const = 0.0;
+            let mut stage_const = self.norms.stage(has_emb, has_head);
             for &tid in slice {
                 counts[tid] += 1;
                 stage_const = add_down(stage_const, self.type_terms[tid].t_const);
@@ -1911,11 +1917,11 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
 
     fn constant(&self) -> Result<f64, CostError> {
         let mut c: f64 = self
-            .cm
-            .layer_types()
+            .layer_types
             .iter()
             .map(|&tid| self.type_terms[tid].t_const)
             .sum();
+        c += self.norms.stage(true, true);
         if self.plan.pp > 1 {
             let (alpha, beta) = self.cm.mv.level_for(2 * self.plan.tp * self.plan.dp)?;
             #[allow(clippy::cast_precision_loss)]
@@ -1956,7 +1962,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
         if slots == 0 || sizes.len() < 2 || !cache.is_empty() {
             return Ok(());
         }
-        let types = self.cm.layer_types();
+        let types = self.layer_types;
         let mut start = 0;
         let mut keys = Vec::new();
         for (i, &count) in sizes.iter().enumerate() {
@@ -2009,7 +2015,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
         let nl = self.cm.model.layers.len();
         #[allow(clippy::cast_possible_truncation)]
         let sizes = plan_override.stages(nl as u32)?;
-        let layer_types = self.cm.layer_types();
+        let layer_types = self.layer_types;
         let last = sizes.len() - 1;
 
         let mut start = 0usize;
@@ -3115,7 +3121,7 @@ mod tests {
         #[allow(clippy::cast_possible_truncation)]
         let sizes = plan.stages(cm.model.layers.len() as u32).expect("stages");
         let ctx = PlacementContext::new(cm, plan, &padded, mode).expect("ctx");
-        let layer_types = cm.layer_types();
+        let layer_types = ctx.layer_types;
         let (nl, nt, np) = (layer_types.len(), ctx.tiers.len(), cm.mv.num_paths());
         let mut pb = RowProblem::default();
         let mut x = Vec::with_capacity(nl * 3 * nt);
@@ -3343,7 +3349,7 @@ mod tests {
         #[allow(clippy::cast_possible_truncation)]
         let sizes = plan.stages(cm.model.layers.len() as u32).expect("stages");
         let ctx = PlacementContext::new(cm, plan, &padded, mode).expect("ctx");
-        let layer_types = cm.layer_types();
+        let layer_types = ctx.layer_types;
         let (nl, nt, np) = (layer_types.len(), ctx.tiers.len(), cm.mv.num_paths());
         let engine = mode == Mode::Engine;
         let mut pb = RowProblem::default();

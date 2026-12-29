@@ -12,7 +12,6 @@ the first slow path take a type's latest layers, slower groups later.
 
 from __future__ import annotations
 
-import dataclasses
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -74,8 +73,7 @@ class _Ctx:
         self.head_comp_us = m.head_comp() * US
         self.tied_shared = m.cm.model.tied and m.plan.pp == 1
         keys: dict[object, int] = {}
-        self.type_of = [keys.setdefault(dataclasses.replace(layer, index=0), len(keys))
-                        for layer in m.layers]  # fmt: skip
+        self.type_of = [keys.setdefault(key, len(keys)) for key in m.layer_keys]
 
     def weight(self, read: float, c: int, t: int, from_end: int) -> float:
         """The canonical weight, as ``canonical_weight`` in the Rust model."""

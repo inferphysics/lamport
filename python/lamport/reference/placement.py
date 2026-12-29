@@ -106,7 +106,7 @@ def layer_terms(cm: CostModel, layer: Layer, plan: Plan, state: State) -> LayerT
         e_read = expected_max_normal(mu, var)
         e_stored = cm._expert_slots(layer, plan) * per
     t_comp = cm._compute_time(layer, plan, state, RankLoad(ctx, t_dev, t_ep))
-    overhead = 0.0 if cm.mv.cost_kind == "dataflow" else cm.calib.overhead_layer_s
+    overhead = cm._layer_overhead(layer, plan, state, prefill)
     t_const = cm._sync_time(layer, plan, state, t_dev, t_ep) + overhead
     lora_read = cm.lora_read_bytes(layer, plan, len(ctx) + (1 if prefill else 0))
     lora_stored = cm.lora_stored_bytes(layer, plan)
@@ -123,6 +123,7 @@ class _Milp:
 
     def __init__(self, cm: CostModel, plan: Plan, state: State, mode: Mode):
         self.cm, self.plan, self.state, self.mode = cm, plan, state, mode
+        self.outer_norms = sum(cm._outer_norms(plan, state))
         mv = cm.mv
         self.tiers = mv.tier_order
         self.paths = list(mv.paths)
@@ -132,11 +133,11 @@ class _Milp:
         for s, n in enumerate(plan.stages(len(self.layers))):
             self.stage_of += [s] * n
         cache: dict[Layer, LayerTerms] = {}
-        for layer in self.layers:
-            key = dataclasses.replace(layer, index=0)
+        self.layer_keys = [cm._layer_key(layer, state) for layer in self.layers]
+        for layer, key in zip(self.layers, self.layer_keys, strict=True):
             if key not in cache:
                 cache[key] = layer_terms(cm, layer, plan, state)
-        self.terms = [cache[dataclasses.replace(layer, index=0)] for layer in self.layers]
+        self.terms = [cache[key] for key in self.layer_keys]
         self.nl, self.nc, self.nt, self.npath = (
             len(self.layers), len(CLASSES), len(self.tiers), len(self.paths),
         )  # fmt: skip
@@ -316,7 +317,7 @@ class _Milp:
         slow = [i for i, pid in enumerate(self.paths) if pid != mv.tiers[self.tiers[0]]["path"]]
         last: dict[tuple[Layer, int], int] = {}
         for li in range(self.nl):
-            key = (dataclasses.replace(self.layers[li], index=0), self.stage_of[li])
+            key = (self.layer_keys[li], self.stage_of[li])
             m = last.get(key)
             last[key] = li
             if m is None:
@@ -398,7 +399,7 @@ class _Milp:
             return None
         if res.x is None:
             raise RuntimeError(f"placement LP relaxation failed: {res.message}")
-        return float(res.fun) / US + sum(lt.t_const for lt in self.terms)
+        return float(res.fun) / US + sum(lt.t_const for lt in self.terms) + self.outer_norms
 
     def run(self) -> PlacementResult | None:
         """Exact lexicographic placement, stage by stage (decision 0017)."""
@@ -443,7 +444,7 @@ class _Milp:
             expert_tiers=None,
         )
         step = cm.step(placed, self.state, hal=(self.mode == "hal"))
-        objective = fun / US + sum(lt.t_const for lt in self.terms)
+        objective = fun / US + sum(lt.t_const for lt in self.terms) + self.outer_norms
         if plan.pp > 1:  # pipeline hops: placement-independent, part of one group's loop (Â§5)
             alpha, beta = mv.level_for(2 * plan.tp * plan.dp)
             act = fmt_bytes(plan.act_format)

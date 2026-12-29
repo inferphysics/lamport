@@ -1,4 +1,4 @@
-"""Reproduce the streaming-kernel bandwidth estimate used by serving.py.
+"""Reproduce the streaming-kernel bandwidth estimate used by the Rust prefill step.
 
 Download four public Vidur operator sweeps (no InferenceX data). Fit on Llama 2 70B
 and check transfer to 7B. Optional: pass the root of a local Vidur checkout.

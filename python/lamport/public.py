@@ -458,6 +458,8 @@ class Predictor:
                 "contexts": contexts,
                 "prefill_tokens": prefill,
                 "prefill_context": prefill_ctx,
+                # The same cached calibration can be evaluated across several engines.
+                "source_engine": p.engine,
             }
             if pop is not None:
                 st["expert_popularity"] = list(pop)
@@ -585,6 +587,16 @@ def _gfx942_triton(p: Point) -> bool:
     )
 
 
+def _sm90_marlin(p: Point) -> bool:
+    image, _, tag = p.engine_version.rpartition(":")
+    return (
+        p.engine == "vllm"
+        and p.machine in ("h100x8-nvlink", "h100x8-pcie", "h200x8-nvlink")
+        and image == "vllm/vllm-openai"
+        and tag in _VLLM_SM90_MARLIN_TAGS
+    )
+
+
 def _software_dequant(p: Point) -> float | None:
     """Known software-dequantised MXFP4 MoE compute rate (fraction of BF16 peak) for the kernel
     dispatched by the published upstream vLLM image on GPUs without native FP4 matrix units.
@@ -596,12 +608,7 @@ def _software_dequant(p: Point) -> float | None:
     """
     if p.engine != "vllm" or (p.expert_format or p.weight_format) != "mxfp4":
         return None
-    image, _, tag = p.engine_version.rpartition(":")
-    if (
-        p.machine in ("h100x8-nvlink", "h100x8-pcie", "h200x8-nvlink")
-        and image == "vllm/vllm-openai"
-        and tag in _VLLM_SM90_MARLIN_TAGS
-    ):
+    if _sm90_marlin(p):
         # vLLM Humming blog (2026-10-21), humming-w4a16-moe-performance-en.svg (SM90 H200 MXFP4
         # MoE, M=2048-8192): Humming Grouped is 1.900-2.212x (mean 2.091x) over vLLM Marlin ->
         # Marlin / Humming = 1/2.091 = 0.478x (rounded 0.48); Humming W4A16 is 0.995x cuBLAS BF16.
@@ -912,6 +919,16 @@ def _environment(pts: Sequence[Point]) -> str:
     return f"public calibration: {'; '.join(parts)}; {len(pts)} points from {sources} sources"
 
 
+def _prefill_profile(points: Sequence[Point]) -> str | None:
+    """Record an explicit profile from structured benchmark inputs at export time."""
+    if {p.engine for p in points} != {"vllm"}:
+        return None
+    routed = [p for p in points if (p.expert_format or p.weight_format) == "mxfp4"]
+    if routed and all(_sm90_marlin(p) for p in routed):
+        return "vllm_marlin"
+    return "vllm"
+
+
 def to_calibration(f: Fit, base: dict[str, Any], prefill: Fit | None = None) -> dict[str, Any]:
     """The ``calib-v1`` document for a fit (and a stage-2 ``prefill`` fit from TTFT, whose
     prefill efficiency it adds; the serving overhead ``t0`` is reported, not written, as no
@@ -957,6 +974,8 @@ def to_calibration(f: Fit, base: dict[str, Any], prefill: Fit | None = None) -> 
     for k, field_ in (("slot", "expert_slot_s"), ("active", "expert_active_s")):
         if k in e:
             doc[field_] = _fitted(e[k].value, e[k].lo, e[k].hi, n)
+    if "prefill" not in doc["efficiency"] and (profile := _prefill_profile(pts)):
+        doc["prefill_profile"] = profile
     return doc
 
 

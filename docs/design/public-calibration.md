@@ -347,24 +347,30 @@ The replay simulates C closed-loop clients with no pacing. Each client issues it
 
 The simulator carries no prefix cache across phases. It keeps the last 10·C requests from the same seeded 12·C draws for comparability, discarding the first 2·C before simulation. Previously those draws were served in the same loop. Filtering them out of the summary still left their decodes in the measured queue.
 
-**Time between projection kernels.** Without a fitted prefill efficiency, the vLLM replay and `lamport pd` add [serial activation traffic](../../experiments/public_calibration/README.md#serial-activation-traffic-during-prefill) per admitted prompt token at an assumed 54% of peak HBM bandwidth. The rate comes from independent Vidur operator profiles. A fitted prefill already includes this work in its end-to-end target. The [shared estimator](../../python/lamport/activation.py) uses the TP width of the selected plan. The planner counts the same uncached suffix when comparing pool capacity, sizing with a prefix cache, estimating overlapped transfers and simulating mean or tail latency. Pure decode keeps its original cost.
+**Time between projection kernels.** A `calib-v1` document can opt into [serial activation traffic](../../experiments/public_calibration/README.md#serial-activation-traffic-during-prefill) with `prefill_profile`. The [Rust step](../../crates/lamport-core/src/cost/activation.rs) prices the uncached prompt tokens at their selected TP width. `plan`, `size`, `pd`, the simulator and this replay all use the same step. A fitted `efficiency.prefill` already covers this work and always supersedes the profile.
+
+The public exporter checks structured benchmark metadata when writing a calibration. It emits `vllm` for vLLM-only measurements without a prefill fit (B200 and MI355X here). When all MXFP4 expert configurations identify [Marlin](#software-dequantised-mxfp4-kernels), it emits `vllm_marlin` (H100 and H200). Mixed or unknown engines get no profile. Only the explicit field can enable the estimate. Old calibration files and uncalibrated runs keep their prior costs.
+
+A transfer check can apply the same calibration to measurements from several engines. The predictor passes the measured engine as `source_engine` on each step. An incompatible or unknown engine excludes vLLM-specific activation work while retaining the calibration's other parameters, including any prefill efficiency. A plan without an external measurement inherits the chosen calibration.
 
 The calibration uses mean TPOT through a simpler formula. The TTFT and throughput targets at this concurrency were never fitted.
 
 On the [v0.5.0 replay](https://github.com/inferphysics/lamport/blob/1fe87f70155ad85d59038f3dbd2961a451b47f07/docs/design/public-calibration.md#serving-under-load), median absolute throughput error per GPU ranged from 9% to 12% with calibration and 55% to 113% without it. With serving overhead, median absolute TTFT error ranged from 14% to 39%. The table below keeps those 192 runs and includes the time between kernels.
 
+The dated API query returned 3,924 points on 28 December (file SHA-256 `44c972753c986285162a0e25dd364fe2043c36e29fefa56ea87a6ea4ce393213`). The earlier 3,819-point file is recorded above. All 192 selected IDs, workload settings and 576 target values match. The v0.5.0 serving output reproduced byte for byte. The shipped fits were kept fixed.
+
 Median absolute error (median signed error):
 
 | Machine | Runs | Output tokens/s per GPU: calibrated | uncalibrated | Median TTFT: calibrated | + serving overhead | Mean TPOT: calibrated |
 |---|---|---|---|---|---|---|
-| 8× H100 | 22 | **6%** (+5%) | 46% (+46%) | 39% (−23%) | 19% (−2%) | 5% (−5%) |
-| 8× H200 | 29 | **8%** (+7%) | 58% (+58%) | 39% (−35%) | 17% (−16%) | 7% (−6%) |
-| 8× B200 | 48 | **7%** (+6%) | 63% (+63%) | 55% (−54%) | 29% (−27%) | 7% (−6%) |
-| 8× MI300X | 29 | **12%** (−3%) | 101% (+101%) | 25% (−21%) | 14% (−1%) | 12% (+4%) |
-| 8× MI325X | 26 | **11%** (−2%) | 91% (+91%) | 21% (−18%) | 14% (+2%) | 10% (+2%) |
-| 8× MI355X | 38 | **7%** (+2%) | 72% (+72%) | 40% (−40%) | 15% (−13%) | 8% (−2%) |
+| 8× H100 | 22 | **6%** (+5%) | 55% (+55%) | 39% (−23%) | 19% (−2%) | 5% (−5%) |
+| 8× H200 | 29 | **8%** (+7%) | 66% (+66%) | 39% (−35%) | 17% (−16%) | 7% (−6%) |
+| 8× B200 | 48 | **7%** (+6%) | 73% (+73%) | 55% (−54%) | 29% (−27%) | 7% (−6%) |
+| 8× MI300X | 29 | **12%** (−3%) | 113% (+113%) | 25% (−21%) | 14% (−1%) | 12% (+4%) |
+| 8× MI325X | 26 | **11%** (−2%) | 105% (+105%) | 21% (−18%) | 14% (+2%) | 10% (+2%) |
+| 8× MI355X | 38 | **7%** (+2%) | 87% (+87%) | 40% (−40%) | 15% (−13%) | 8% (−2%) |
 
-- The scorer averages the six machine medians with equal weight. With the gfx942 update (#434), switching on the fallback in the same 192 runs reduces TTFT error including serving overhead from 22.5% to 18.1% and throughput error from 10.6% to 8.4%. No run was skipped. The calibrated results on MI300X and MI325X are unchanged because those files already supply prefill.
+- The scorer averages the six machine medians with equal weight. With the gfx942 update (#434), switching on the fallback in the same 192 runs reduces TTFT error including serving overhead from 22.5% to 18.1% and throughput error from 10.6% to 8.4%. No run was skipped. All 192 uncalibrated predictions match v0.5.0. The 55 calibrated runs on MI300X and MI325X are unchanged because those files already supply a prefill fit.
 - TTFT error fell on 104 runs, stayed fixed on 55 and rose on 33. The largest increases were on long prompts at TP1. With conservative KV admission (#275), a slower prefill can lengthen an already excessive wait for a free slot. On B200 run `imax-40030` the median predicted TTFT before serving overhead rose from 8.53 to 9.70 seconds. Only 50 of the 64 clients could run at once. B200 uses the default prefill efficiency since #214.
 - A TTFT-bound `lamport pd` plan still needs a margin or validation with `lamport bench`.
 

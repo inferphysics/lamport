@@ -385,7 +385,6 @@ class GraphSizer:
         self.sizers = {
             p.id: disagg.Sizer(model, p.machine, workload, calibration=p.calibration,
                                formats={**base, **(p.formats or {})},
-                               serving_engines=p.engines or self.engines,
                                prefix_cache_tier=p.prefix_cache_tier, **kwargs)
             for p in self.pools
         }  # fmt: skip
@@ -782,31 +781,28 @@ class GraphSizer:
             pm, om = s.len.prompt_mean, s.len.output_mean
             if o.kind == "decode":
                 assert o.detail.batch is not None
-                dp = json.dumps(_plan(s.decode_plan(o.devices, o.detail.batch)))
-                decode[k] = [simulate.Instance("decode", dp, o.detail.batch, 0, step_time=step,
+                plan = json.dumps(_plan(s.decode_plan(o.devices, o.detail.batch)))
+                decode[k] = [simulate.Instance("decode", plan, o.detail.batch, 0, step_time=step,
                                                devices=o.devices, speed=o.rate * om)
                              for _ in range(ch["instances"])]  # fmt: skip
                 out += decode[k]
             elif o.kind == "colocated":
                 pl = o.detail.pools["colocated"]
                 assert pl.batch is not None
-                plan = _plan(s.decode_plan(pl.devices, pl.batch))
+                plan = json.dumps(_plan(s.decode_plan(pl.devices, pl.batch)))
                 key = ("colocated", pl.devices, pl.batch)
                 fn, rs = s.prefix_fn(key, o.rate), s.restore_fn(key, o.rate)
-                pj, extra = json.dumps(plan), s.prefill_token_s(plan)
-                out += [simulate.Instance("colocated", pj, pl.batch, s.budget, step_time=step,
+                out += [simulate.Instance("colocated", plan, pl.batch, s.budget, step_time=step,
                                           devices=o.devices, speed=o.rate * (pm + om), prefix=fn,
-                                          restore=rs, prefill_token_s=extra)
+                                          restore=rs)
                         for _ in range(ch["instances"])]  # fmt: skip
             elif o.kind == "disaggregated":
                 out += self._in_machine(o, ch["machines"], step)
             else:
                 assert o.to is not None
                 t = opts[o.to]
-                plan = _plan(s.prefill_plan(o.devices))
-                pj, extra = json.dumps(plan), s.prefill_token_s(plan)
-                out += [simulate.Instance("prefill", pj, 1, s.chunk, step_time=step,
-                                          devices=o.devices, prefill_token_s=extra,
+                out += [simulate.Instance("prefill", json.dumps(_plan(s.prefill_plan(o.devices))),
+                                          1, s.chunk, step_time=step, devices=o.devices,
                                           link=self._sim_link(o, t, fabrics.get((o.pool, t.pool))),
                                           targets=decode[o.to], speed=o.rate * pm,
                                           prefix=s.prefix_fn(("prefill", o.devices, 0), o.rate),
@@ -820,8 +816,7 @@ class GraphSizer:
         s, lay = self.sizers[o.pool], o.detail
         pre, dec = lay.pools["prefill"], lay.pools["decode"]
         assert dec.batch is not None
-        plan = _plan(s.prefill_plan(pre.devices))
-        pp = json.dumps(plan)
+        pp = json.dumps(_plan(s.prefill_plan(pre.devices)))
         dp = json.dumps(_plan(s.decode_plan(dec.devices, dec.batch)))
         out: list[simulate.Instance] = []
         per = lay.requests_per_s / lay.instances["prefill"]  # requests/s per prefill instance
@@ -831,7 +826,6 @@ class GraphSizer:
                   for _ in range(lay.instances["decode"])]  # fmt: skip
             out += [simulate.Instance("prefill", pp, 1, s.chunk, step_time=step,
                                       devices=pre.devices, targets=ds,
-                                      prefill_token_s=s.prefill_token_s(plan),
                                       transfer_s=functools.partial(s.transfer_s, p=pre.devices,
                                                                    d=dec.devices),
                                       speed=pre.rate * s.len.prompt_mean,
@@ -853,7 +847,7 @@ class GraphSizer:
                 return s.wire(prompt, o.devices, t.devices)
             key = -(-prompt // 128) * 128
             if key not in pre_s:
-                pre_s[key] = s.prefill_time(plan, key, s.chunk)[0]
+                pre_s[key] = disagg.prefill_time(s.cm, plan, key, s.chunk, images=s.images)[0]
             return s.wire(prompt, o.devices, t.devices, pre_s[key])
 
         return simulate.Link(s._link_bytes_per_s(), wire, fabric)

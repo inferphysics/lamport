@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from lamport import _core, activation, machine, public
+from lamport import _core, machine, public
 from lamport import simulate as sim
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -62,47 +62,19 @@ def requests(isl: int, osl: int, n: int, seed: int) -> list[sim.Req]:
             for _ in range(n)]  # fmt: skip
 
 
-def _activation_bytes(p: public.Point, cfg: dict[str, Any]) -> float:
-    """The versioned replay may additionally identify a materialized Marlin gate."""
-    if p.engine != "vllm":
-        return 0.0
-    marlin = p.engine_version.startswith("vllm/vllm-openai:") and bool(public._software_dequant(p))
-    plan = {
-        "tp": p.tp,
-        "dp": p.dp,
-        "pp": p.pp,
-        "expert_parallel": p.expert_parallel,
-        "weight_format": p.weight_format,
-        "expert_format": p.expert_format,
-        "kv_format": p.kv_format,
-        "act_format": "bf16",
-    }
-    return activation.volume(cfg, plan, marlin=marlin)
-
-
-def _prefill_token_s(
-    p: public.Point, cfg: Path, calibration: Path | None, space: public.Space
-) -> float:
-    if not activation.enabled((p.engine,), calibration):
-        return 0.0
-    traffic = _activation_bytes(p, json.loads(cfg.read_text(encoding="utf-8")))
-    return activation.seconds(traffic, space.nominal_bw)
-
-
 def replay(p: public.Point, calibration: Path | None) -> dict[str, float]:
     """Simulate the run behind TPOT point ``p``: median TTFT, mean TPOT, output tok/s per GPU."""
     cfg = ROOT / "models" / p.model / "config.json"
     cm = _core.CostModel(str(cfg), str(ROOT / "machines" / f"{p.machine}.yaml"), "{}",
                          None if calibration is None else str(calibration))  # fmt: skip
     base = machine.load(ROOT / "machines" / f"{p.machine}.yaml").data
-    space = public.space(base, ())
+    tier = public.space(base, ()).tier
     inst = sim.Instance(
         "colocated",
-        public._plan(p, space.tier),
+        public._plan(p, tier),
         p.concurrency,
         BUDGET,
         expert_popularity=public.expert_popularity(ROOT, base, p),
-        prefill_token_s=_prefill_token_s(p, cfg, calibration, space),
     )
     c = p.concurrency
     reqs = requests(p.isl, p.osl, 12 * c, seed=run_seed(p.id))

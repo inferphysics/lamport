@@ -249,7 +249,9 @@ ALTERNATING = {
 
 
 @pytest.mark.parametrize("prefill_context", [0, 600, 1500])
-@pytest.mark.parametrize("model", ["mistral-7b-v0.1", "alternating"])
+@pytest.mark.parametrize(
+    "model", ["mistral-7b-v0.1", "alternating", "olmo-3-7b-instruct", "olmo-3-1125-32b"]
+)
 def test_windowed_parity(tmp_path: Path, model: str, prefill_context: int) -> None:
     """Sliding windows: contexts and prefill chunks below, across and beyond the window (all
     three cases of the prefill integral), with mixed windowed/full layers."""

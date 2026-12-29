@@ -10,6 +10,8 @@ without network access. Each directory name is the model name used by Lamport.
 | `llama-3.2-3b` | `unsloth/Llama-3.2-3B-Instruct` (mirror of `meta-llama/Llama-3.2-3B-Instruct`, gated; tied embeddings; as 1B) | `006f5dcd1393c3add266de40994ba96225e9689d` | 6,425,499,648 |
 | `llama-3.1-70b` | `unsloth/Meta-Llama-3.1-70B-Instruct` (mirror of `meta-llama/Llama-3.1-70B-Instruct`) | `1fdd0a465a29664d155aee8a9f77c55a65cc8d5f` | 141,107,412,992 |
 | `granite-3.1-8b-instruct` | `ibm-granite/granite-3.1-8b-instruct` | `4009206d5fc95d2e65a7b7633e159d6e97e25d35` | 16,341,696,512 |
+| `olmo-3-7b-instruct` | [`allenai/Olmo-3-7B-Instruct`](https://huggingface.co/allenai/Olmo-3-7B-Instruct/blob/6e5971d9eba42665f5bd5a0fcf047f299ce1dccc/config.json) | `6e5971d9eba42665f5bd5a0fcf047f299ce1dccc` | 14,596,022,272 |
+| `olmo-3-1125-32b` | [`allenai/Olmo-3-1125-32B`](https://huggingface.co/allenai/Olmo-3-1125-32B/blob/c2b61dae89a1ad10e4ad5653d0e46b590902607b/config.json) | `c2b61dae89a1ad10e4ad5653d0e46b590902607b` | 64,467,044,352 |
 | `smollm3-3b` | `HuggingFaceTB/SmolLM3-3B` (tied embeddings, 36 full-attention layers including nine NoPE layers) | `fcdab600285a1a9288ed2b08a38e2499bb9cca79` | 6,150,197,248 |
 | `bloom-560m` | [`bigscience/bloom-560m`](https://huggingface.co/bigscience/bloom-560m/blob/ac2ae5fab2ce3f9f40dc79b5ca9f637430d24971/config.json) | `ac2ae5fab2ce3f9f40dc79b5ca9f637430d24971` | single FP16 file, 559,214,592 elements |
 | `bloom-7b1` | [`bigscience/bloom-7b1`](https://huggingface.co/bigscience/bloom-7b1/blob/6232703e399354503377bf59dfbb8397fd569e4a/config.json) | `6232703e399354503377bf59dfbb8397fd569e4a` | 14,138,032,128 |
@@ -89,7 +91,7 @@ CSA's indexer keys one `index_head_dim`-wide entry per `ratio` tokens on ratio-4
 DeepSeek-V4 also has a published-latency check (`tests/python/test_model.py::test_deepseek_v4_published_latency_trust_check`). It is not an accuracy claim: the test asserts feasibility for every candidate and checks the selected point only, and seven of the 10 published points it lists are outside 20%. The check passes on 1 of 10 (the selected InferenceX SGLang B200 DeepSeek-V4-Pro point at conc 1, public calibration error -19.37%; uncalibrated -80.32%); conc 16 (-16.82%) and conc 32 (-13.83%) stay inside the 20% bound without passing the check. At high concurrency the public calibration is off by -61.21% (Flash, 4 GPUs, conc 1024), -30.90% (Flash, 4 GPUs, conc 4096), +25.54% and +78.63% (Pro, 8 GPUs, conc 1024 and 4096); the uncalibrated datasheet model is 43.60% to 81.68% below the published TPOT except Pro 8 GPUs conc 4096 at +25.04%. Reproduce them by stepping `lamport._core.CostModel` from `DSV4_PUBLISHED_LATENCY` in `tests/python/test_model.py` as that test does (`ctx = 8192 + 1024/2`, `prefill_tokens = 0`, uncalibrated and public calibrations); the per-point errors are listed in the PR body.
 
 The config files are model metadata only (no weights). The models themselves are under their own
-licences (Llama 3.1 and Llama 4 Community Licenses, the Gemma Terms of Use, [Qwen-7B-Chat terms](https://huggingface.co/Qwen/Qwen-7B-Chat/blob/93a65d34827a3cc269b727e67004743b723e2f83/LICENSE) for original Qwen, Apache-2.0 for Granite, Qwen2, Qwen3, Mistral and gpt-oss, the DeepSeek model licence, a modified MIT licence for Kimi-K2, the NVIDIA Open Model License for Nemotron Nano v2, MIT for GLM-4.5/4.7).
+licences (Llama 3.1 and Llama 4 Community Licenses, the Gemma Terms of Use, [Qwen-7B-Chat terms](https://huggingface.co/Qwen/Qwen-7B-Chat/blob/93a65d34827a3cc269b727e67004743b723e2f83/LICENSE) for original Qwen, Apache-2.0 for Granite, OLMo 3, Qwen2, Qwen3, Mistral and gpt-oss, the DeepSeek model licence, a modified MIT licence for Kimi-K2, the NVIDIA Open Model License for Nemotron Nano v2, MIT for GLM-4.5/4.7).
 
 ## BLOOM
 
@@ -361,3 +363,36 @@ input / 256 output tokens. Median across 6 baseline reps: TPOT `1.4773 ms`
 (range `1.4759–1.4780 ms`), TTFT `13.7327 ms`, output throughput `653.43 tok/s`.
 
 Reproduce offline with `python -m pytest -q -s tests/python/test_olmo2_latency.py`.
+
+## OLMo 3
+
+The [7B Instruct index](https://huggingface.co/allenai/Olmo-3-7B-Instruct/blob/6e5971d9eba42665f5bd5a0fcf047f299ce1dccc/model.safetensors.index.json)
+reports 7,298,011,136 parameters and the [32B base index](https://huggingface.co/allenai/Olmo-3-1125-32B/blob/c2b61dae89a1ad10e4ad5653d0e46b590902607b/model.safetensors.index.json)
+reports 32,233,522,176. Both have separate embedding and output matrices and two bytes per
+parameter. [Q and K are normalised before splitting into heads](https://github.com/huggingface/transformers/blob/v4.57.1/src/transformers/models/olmo3/modeling_olmo3.py#L164-L186).
+Their norm vectors have 4,096 and 4,096 elements at 7B, but 5,120 and 1,024 at 32B (40 query
+heads, eight KV heads). Both configs specify `layer_types` matching the
+[default schedule](https://github.com/huggingface/transformers/blob/v4.57.1/src/transformers/models/olmo3/configuration_olmo3.py#L210-L216).
+Each group of four layers starts with three 4,096-token windows and ends with full attention.
+Once the context exceeds the window, only eight of 32 layers at 7B and 16 of 64 at 32B
+continue to accumulate KV.
+
+**Single-client decode check.** The [MI300X census](https://github.com/SRKRZ23/kvquant/tree/50e2eabc634affa0e839606e5b21890469bf5401/bench/mi300x-2026-12/49_census_dev355)
+ran vLLM `0.36.0rc1.dev355+gbbeefbde4` on one GPU. The [server log](https://github.com/SRKRZ23/kvquant/blob/50e2eabc634affa0e839606e5b21890469bf5401/bench/mi300x-2026-12/49_census_dev355/49_olmo3.base.auto.server.log#L25)
+records 7B Instruct, revision `main`, BF16 weights, automatic KV dtype, TP/PP/DP all one
+and no speculation. We assume BF16 KV and the architecture pinned above. After
+[warmup](https://github.com/SRKRZ23/kvquant/blob/50e2eabc634affa0e839606e5b21890469bf5401/bench/mi300x-2026-12/49_census_dev355/scripts/run.sh#L53-L55),
+[`vllm bench serve`](https://github.com/SRKRZ23/kvquant/blob/50e2eabc634affa0e839606e5b21890469bf5401/bench/mi300x-2026-12/49_census_dev355/scripts/serve_lib.sh#L98-L107)
+sent four random prompts of 16,000 tokens with concurrency one and 128 tokens per response.
+The separate 32-client throughput run uses shorter prompts and is excluded.
+
+Subtracting mean time to first token from mean request latency and dividing by 127 gives the
+[published mean TPOT of 12.1142 ms](https://github.com/SRKRZ23/kvquant/blob/50e2eabc634affa0e839606e5b21890469bf5401/bench/mi300x-2026-12/49_census_dev355/49_olmo3.base.auto_c1.json#L21-L40).
+With one device from `mi300x8-xgmi.yaml`, Lamport averages **3.9843 ms** over contexts
+16,001 through 16,127, a **67.1% underestimate**. The default ROCm backend
+[fell back to Triton for sliding windows](https://github.com/SRKRZ23/kvquant/blob/50e2eabc634affa0e839606e5b21890469bf5401/bench/mi300x-2026-12/49_census_dev355/49_olmo3.base.auto.server.log#L74).
+For comparison, [forcing AITER unified attention](https://github.com/SRKRZ23/kvquant/blob/50e2eabc634affa0e839606e5b21890469bf5401/bench/mi300x-2026-12/49_census_dev355/49_olmo3.base.ROCM_AITER_UNIFIED_ATTN_c1.json#L40)
+gave 5.5094 ms at the same lengths. The planner does not distinguish these kernel paths.
+Neither timing was used to fit the model.
+
+Reproduce offline with `python -m pytest -q -s tests/python/test_olmo3.py`.

@@ -5,7 +5,7 @@
 //!
 //! | Adapter | `model_type` |
 //! |---|---|
-//! | dense GQA | `granite`, `llama`, `mistral`, `olmo2`, `qwen` (MHA), `qwen2`, `qwen3` |
+//! | dense GQA | `granite`, `llama`, `mistral`, `olmo2`, `olmo3`, `qwen` (MHA), `qwen2`, `qwen3` |
 //! | MHA + ALiBi + affine LayerNorm + dense GELU | `bloom` |
 //! | dense GQA + sandwich norms + sliding windows | `gemma2`, `gemma3_text`, `gemma3` (its `text_config`) |
 //! | as Gemma 3, wider global layers, optional parallel MoE | `gemma4`, `gemma4_unified` (their `text_config`), `gemma4_text`, `gemma4_unified_text` |
@@ -59,7 +59,7 @@ pub enum SpecError {
     },
 }
 
-const SUPPORTED: &str = "llama, mistral, granite, bloom, olmo2, qwen, qwen2, qwen3, gemma2, gemma3, gemma3_text, gemma4, gemma4_unified, gemma4_text, gemma4_unified_text, qwen2_moe, qwen3_moe, mixtral, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_oss, glm4_moe, glm4_moe_lite, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2, kimi_linear, nemotron_h, deepseek_v4";
+const SUPPORTED: &str = "llama, mistral, granite, bloom, olmo2, olmo3, qwen, qwen2, qwen3, gemma2, gemma3, gemma3_text, gemma4, gemma4_unified, gemma4_text, gemma4_unified_text, qwen2_moe, qwen3_moe, mixtral, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_oss, glm4_moe, glm4_moe_lite, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2, kimi_linear, nemotron_h, deepseek_v4";
 
 /// The subset of HF config fields the adapters read.
 #[derive(Debug, Default, Deserialize)]
@@ -293,8 +293,12 @@ fn rope_flags(c: &HfConfig, n: u32) -> Result<Vec<bool>, SpecError> {
 /// layers (`no_rope_layers[i] == 1`; by default all but every `no_rope_layer_interval`-th) by
 /// `attention_chunk_size` when it is set, Gemma 2 windows the even layers, and Gemma 3 windows
 /// all but every `sliding_window_pattern`-th layer. SmolLM3 optionally windows its NoPE layers.
+/// OLMo 3 defaults to a 4096-token window on all but every fourth layer.
 fn spans(c: &HfConfig, mt: &str, n: u32) -> Result<Vec<Span>, SpecError> {
-    let width = || req(c.sliding_window, "sliding_window");
+    let width = || match (mt, c.sliding_window) {
+        ("olmo3", None) => Ok(4096),
+        (_, w) => req(w, "sliding_window"),
+    };
     let chunk = || req(c.attention_chunk_size, "attention_chunk_size");
     let win = |w: Option<u32>| Span {
         window: w,
@@ -355,8 +359,12 @@ fn spans(c: &HfConfig, mt: &str, n: u32) -> Result<Vec<Span>, SpecError> {
             let w = width()?;
             (0..n).map(|i| win((i % 2 == 0).then_some(w))).collect()
         }
-        "gemma3_text" => {
-            let every = c.sliding_window_pattern.unwrap_or(6).max(1);
+        "gemma3_text" | "olmo3" => {
+            let every = if mt == "olmo3" {
+                4
+            } else {
+                c.sliding_window_pattern.unwrap_or(6).max(1)
+            };
             let w = width()?;
             (0..n)
                 .map(|i| win(((i + 1) % every != 0).then_some(w)))
@@ -757,7 +765,7 @@ fn dense_gqa(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, boo
         _ => k.gqa(bias, bias, false)?,
     };
     if let Attention::Gqa { qk_norm_full, .. } = &mut attention {
-        *qk_norm_full = mt == "olmo2";
+        *qk_norm_full = matches!(mt, "olmo2" | "olmo3");
     }
     let ffn = dense_ffn(c, c.mlp_bias.unwrap_or(false))?;
     let layers = (0..k.n_layers).map(|_| (attention, ffn));
@@ -1732,9 +1740,8 @@ impl ModelSpec {
             other => other,
         };
         let adapter: Adapter = match mt {
-            "llama" | "mistral" | "granite" | "olmo2" | "qwen" | "qwen2" | "qwen3" | "smollm3" => {
-                dense_gqa
-            }
+            "llama" | "mistral" | "granite" | "olmo2" | "olmo3" | "qwen" | "qwen2" | "qwen3"
+            | "smollm3" => dense_gqa,
             "bloom" => bloom,
             "qwen2_moe" | "qwen3_moe" | "mixtral" => moe_gqa,
             "gemma2" | "gemma3_text" => gemma,

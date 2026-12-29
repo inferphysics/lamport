@@ -1,0 +1,226 @@
+# NVIDIA DGX GB300 NVL72 (72x Blackwell Ultra GPUs and 36x Grace CPUs across 18 liquid-cooled
+# compute trays), interconnected in a single 72-GPU 5th-generation NVLink switched domain via
+# 9 NVLink Switch trays. The Blackwell Ultra successor to machines/gb200-nvl72.yaml: 288 GB
+# HBM3e per GPU (from 186 GB), 1.5x dense FP4, ConnectX-8 800 Gb/s scale-out per GPU (from
+# ConnectX-7 400 Gb/s), and one dual-port BlueField-3 per compute tray (from two).
+#
+# Primary sources (all checked 2026-12-29):
+# - NVIDIA GB300 NVL72 Specifications:
+#   https://www.nvidia.com/en-eu/data-center/gb300-nvl72
+# - NVIDIA DGX GB300 Specifications:
+#   https://www.nvidia.com/en-sg/data-center/dgx-gb300
+# - NVIDIA DGX GB Rack Scale Systems User Guide (Hardware & Networking; covers DGX GB200
+#   and DGX GB300):
+#   https://docs.nvidia.com/dgx/dgxgb200-user-guide/hardware.html
+#   https://docs.nvidia.com/dgx/dgxgb200-user-guide/networking.html
+# - NVIDIA BlueField-3 Networking Platform Specifications:
+#   https://docs.nvidia.com/networking/display/bf3dpu/specifications
+# - Siyuan Shen et al., "Every us Matters: Achieving Near Speed-of-Light Latency in GPU
+#   Collectives", arXiv:2607.16100 (July 2026), GB200 NVL72 hop measurement:
+#   https://arxiv.org/abs/2607.16100
+#
+# Notes:
+# - Compute peaks: NVIDIA's GB300 NVL72 table reports FP4 as sparse | dense
+#   (1,440 | 1,080 PFLOPS rack; 20 | 15 PFLOPS per GPU) and FP8/FP6, INT8, FP16/BF16 and
+#   TF32 sparse-only, with Footnote 1 stating all Tensor Core specifications are with
+#   sparsity unless otherwise noted. Halving the sparse figures gives dense per-GPU peaks
+#   of 15 PFLOPS FP4, 5 PFLOPS FP8, 165 TOPS INT8 (330 TOPS sparse per GPU in the
+#   Blackwell Ultra datasheet; 72 x 330 TOPS = 23.76 POPS, the table's rounded 24 POPS),
+#   2.5 PFLOPS BF16/FP16 and 1.25 PFLOPS TF32, plus 80 TFLOPS FP32 (72 x 80 = 5,760
+#   TFLOPS; the table rounds this to 6 PFLOPS). Blackwell Ultra cuts INT8 and FP64 hard
+#   against Blackwell: INT8 dense falls from 5 POPS to 165 TOPS per GPU. Compute
+#   efficiencies are Lamport defaults until calibrated, as in machines/gh200.yaml.
+# - HBM3e: 288 GB per Blackwell Ultra GPU (72 x 288 GB = 20.736 TB; NVIDIA's table rounds
+#   the rack total to 20 TB) at up to 576 TB/s per rack = 8 TB/s per GPU.
+# - NVLink 5 domain: all 72 GPUs connect through rear blind-mate cable cartridges to 9
+#   NVLink Switch trays in a flat 72x1 switched domain (130 TB/s rack bidirectional total;
+#   1.8 TB/s bidirectional = 900 GB/s per direction per GPU). No GB300 hop latency is
+#   published, so hop_ns carries the 792 ns one-way remote-store latency Shen et al.
+#   measured on GB200 NVL72 (the same NVLink 5 switch generation) and the topology block
+#   is marked assumed for that figure alone.
+# - Coherent Grace LPDDR5X: each Grace Blackwell Ultra Superchip pairs 2 Blackwell Ultra
+#   GPUs with 1 Grace CPU over 900 GB/s bidirectional (450 GB/s per direction) coherent
+#   NVLink-C2C. As in machines/gb200-nvl72.yaml, Grace LPDDR5X is modelled as an lpddr
+#   placement tier usable for weights and KV (decode_from_host: true). NVIDIA lists 17 TB
+#   LPDDR5X at 14 TB/s per rack (36 Grace CPUs x 480 GB = 17,280 GB; 14 TB/s / 36 =
+#   388.89 GB/s per Grace CPU, shared by its 2 GPUs).
+# - Networking and storage per compute tray (DGX GB User Guide, Hardware & Networking;
+#   DGX GB300 Specifications): 4 ConnectX-8 single-port 800 Gb/s OSFP NICs (1 per GPU,
+#   72 per rack) for the scale-out compute fabric; 1 dual-port BlueField-3 DPU (18 per
+#   rack, down from 36 on DGX GB200) whose left QSFP port is storagenet and right QSFP
+#   port is dgxnet, each at the 200 Gb/s rate NVIDIA lists for the DGX GB300's
+#   BlueField-3s; 4 x 3.84 TB E1.S NVMe in RAID0 for local data cache and 1 x 1.92 TB
+#   M.2 NVMe boot drive, both scratch/staging only.
+# - Shared nodes: grace_lpddr5x is shared by the 2 GPUs of a Superchip (devices: [0, 1]);
+#   bluefield3_pcie, bluefield3_storage_nic and bluefield3_inband_nic are shared by the
+#   4 GPUs of a compute tray (devices: [0, 1, 2, 3]), because a DGX GB300 tray has one
+#   BlueField-3 where a DGX GB200 tray has two.
+# - Streaming roofline: all device paths omit latency_ns (streaming roofline ceilings
+#   only), matching gb200-nvl72.yaml. None of the scratch/fabric entries alter HBM3e or
+#   Grace LPDDR5X decode predictions.
+# - Not calibrated on hardware: see experiments/gb300/check.py for uncalibrated TPOT
+#   checks fetched at run time from SemiAnalysis InferenceMAX GB300 disaggregated
+#   decode runs.
+schema: machine-v1
+name: gb300-nvl72
+description: "NVIDIA DGX GB300 NVL72 (72x Blackwell Ultra GPUs and 36x Grace CPUs across 18 compute trays), single 72-GPU NVLink 5 domain"
+cost_kind: layerwise
+device_count: 72
+vendor_totals:
+  per: machine
+  tiers:
+    hbm: {capacity_bytes: 20.736TB, read_bytes_per_s: 576TB/s}
+    lpddr5x: {capacity_bytes: 17280GB}
+    nvme: {capacity_bytes: 276.48TB}
+    nvme_boot: {capacity_bytes: 34.56TB}
+  peak_flops_per_s:
+    fp4: 1080e15
+    fp8: 360e15
+    int8: 11.88e15
+    bf16: 180e15
+    fp16: 180e15
+    tf32: 90e15
+    fp32: 5760e12
+  source:
+    ref: "NVIDIA GB300 NVL72 Specifications (https://www.nvidia.com/en-eu/data-center/gb300-nvl72): 72 Blackwell Ultra GPUs with 288 GB HBM3e each (72 x 288 GB = 20.736 TB, rounded to 20 TB in the table), up to 576 TB/s HBM3e bandwidth, dense Tensor Core peaks (1,080 PFLOPS FP4 as published sparse | dense 1,440 | 1,080; 360 PFLOPS FP8, 11.88 POPS INT8, 180 PFLOPS BF16/FP16 and 90 PFLOPS TF32 halved from the sparse 720 PFLOPS, 24 POPS, 360 PFLOPS and 180 PFLOPS per Footnote 1; 5,760 TFLOPS FP32 from 80 TFLOPS per GPU, rounded to 6 PFLOPS in the table), and 36 Grace CPUs x 480 GB = 17,280 GB LPDDR5X (rounded to 17 TB). Local NVMe: 18 compute trays x 4 x 3.84 TB E1.S RAID0 = 276.48 TB data cache and 18 compute trays x 1 x 1.92 TB M.2 NVMe = 34.56 TB boot storage (DGX GB User Guide, https://docs.nvidia.com/dgx/dgxgb200-user-guide/hardware.html)."
+    confidence: vendor_doc
+device:
+  paths:
+    - id: hbm
+      read_bytes_per_s: 8TB/s
+      source:
+        ref: "Up to 576 TB/s HBM3e bandwidth per 72-GPU rack / 72 = 8 TB/s per Blackwell Ultra GPU (https://www.nvidia.com/en-eu/data-center/gb300-nvl72). Streaming roofline ceiling only (latency_ns omitted)."
+        confidence: vendor_doc
+    - id: nvlink_c2c
+      read_bytes_per_s: 450GB/s
+      write_bytes_per_s: 450GB/s
+      duplex: full
+      via: [grace_lpddr5x]
+      source:
+        ref: "900 GB/s bidirectional coherent NVLink-C2C per Blackwell Ultra GPU to its paired Grace CPU = 450 GB/s per direction, as on the GB200 Superchip (DGX GB User Guide, https://docs.nvidia.com/dgx/dgxgb200-user-guide/hardware.html; Grace Blackwell Ultra Superchip pairing in https://www.nvidia.com/en-sg/data-center/dgx-gb300). Streaming roofline ceiling only (latency_ns omitted)."
+        confidence: vendor_doc
+    - id: pcie_storage
+      read_bytes_per_s: 63015384615.38462
+      write_bytes_per_s: 63015384615.38462
+      duplex: full
+      via: [bluefield3_pcie]
+      source:
+        ref: "Per-tray storage path via the tray's single NVIDIA BlueField-3 DPU PCIe Gen5 x16 interface (32 GT/s x 16 lanes x (128/130) / 8 = 63.015 GB/s coded line rate per direction; NVIDIA BlueField-3 Specifications https://docs.nvidia.com/networking/display/bf3dpu/specifications and DGX GB User Guide https://docs.nvidia.com/dgx/dgxgb200-user-guide/hardware.html). Interface streaming ceiling only (latency_ns omitted; sustained NVMe RAID0 rate is lower)."
+        confidence: vendor_doc
+    - id: cx8_ib
+      read_bytes_per_s: 100GB/s
+      write_bytes_per_s: 100GB/s
+      duplex: full
+      source:
+        ref: "Dedicated NVIDIA ConnectX-8 single-port 800 Gb/s OSFP NIC per Blackwell Ultra GPU (4 NICs per 4-GPU compute tray; 72 per rack): 800 Gb/s / 8 = 100 GB/s line rate per direction (NVIDIA DGX GB300 Specifications https://www.nvidia.com/en-sg/data-center/dgx-gb300, '72x OSFP single-port NVIDIA ConnectX-8 VPI with 800 Gb/s NVIDIA InfiniBand'; DGX GB User Guide https://docs.nvidia.com/dgx/dgxgb200-user-guide/hardware.html, 'DGX GB300: 4x NVIDIA ConnectX-8 single port 800G OSFP NIC'). Streaming ceiling only (latency_ns omitted)."
+        confidence: vendor_doc
+    - id: storage_roce
+      read_bytes_per_s: 25GB/s
+      write_bytes_per_s: 25GB/s
+      duplex: full
+      via: [bluefield3_pcie, bluefield3_storage_nic]
+      source:
+        ref: "BlueField-3 DPU storage-fabric port (left QSFP port, 'storagenet'): 200 Gb/s / 8 = 25 GB/s per direction for the compute tray's single DPU (NVIDIA DGX GB300 Specifications https://www.nvidia.com/en-sg/data-center/dgx-gb300, '18x dual-port NVIDIA BlueField-3 VPI with 200 Gb/s NVIDIA InfiniBand and Ethernet'; DGX GB User Guide https://docs.nvidia.com/dgx/dgxgb200-user-guide/networking.html, 'BlueField-3 left port | QSFP | storagenet (Ethernet)'). Bound by bluefield3_storage_nic, shared by the tray's 4 GPUs. Streaming ceiling only (latency_ns omitted)."
+        confidence: vendor_doc
+    - id: inband_roce
+      read_bytes_per_s: 25GB/s
+      write_bytes_per_s: 25GB/s
+      duplex: full
+      via: [bluefield3_pcie, bluefield3_inband_nic]
+      source:
+        ref: "BlueField-3 DPU in-band port (right QSFP port, 'dgxnet'): 200 Gb/s / 8 = 25 GB/s per direction for the compute tray's single DPU (NVIDIA DGX GB300 Specifications https://www.nvidia.com/en-sg/data-center/dgx-gb300, '18x dual-port NVIDIA BlueField-3 VPI with 200 Gb/s NVIDIA InfiniBand and Ethernet'; DGX GB User Guide https://docs.nvidia.com/dgx/dgxgb200-user-guide/networking.html, 'BlueField-3 right port | QSFP | dgxnet (Ethernet)'). In-band management/data path, bound by bluefield3_inband_nic, shared by the tray's 4 GPUs. Streaming ceiling only (latency_ns omitted)."
+        confidence: vendor_doc
+  tiers:
+    - name: hbm
+      kind: hbm
+      path: hbm
+      capacity_bytes: 288GB
+      kv_formats: [bf16, fp16, fp8]
+      uses: [weights, kv, scratch]
+      source:
+        ref: "288 GB HBM3e per Blackwell Ultra GPU (72 x 288 GB = 20.736 TB across the rack, rounded to 20 TB in NVIDIA's table; https://www.nvidia.com/en-eu/data-center/gb300-nvl72, '288 GB of HBM3e')."
+        confidence: vendor_doc
+    - name: lpddr5x
+      kind: lpddr
+      path: nvlink_c2c
+      capacity_bytes: 240GB
+      kv_formats: [bf16, fp16, fp8]
+      uses: [weights, kv]
+      source:
+        ref: "480 GB ECC LPDDR5X per Grace CPU / 2 Blackwell Ultra GPUs per Grace Blackwell Ultra Superchip = 240 GB equal-share upper bound per GPU before OS/runtime reserves (36 x 480 GB = 17,280 GB, rounded to 17 TB LPDDR5X in https://www.nvidia.com/en-eu/data-center/gb300-nvl72). Coherently GPU-addressable over NVLink-C2C for weight and KV offload (as in machines/gb200-nvl72.yaml)."
+        confidence: vendor_doc
+    - name: nvme
+      kind: nvme
+      path: pcie_storage
+      capacity_bytes: 3.84TB
+      uses: [scratch]
+      source:
+        ref: "4 x 3.84 TB E1.S NVMe SSDs in RAID0 per 4-GPU DGX GB300 compute tray = 3.84 TB equal-share upper bound per GPU (276.48 TB across 18 trays; DGX GB User Guide https://docs.nvidia.com/dgx/dgxgb200-user-guide/hardware.html, 'Data cache | 4x 3.84TB E1.S NVMe per compute tray with software RAID 0'). Local staging/data-cache scratch only."
+        confidence: vendor_doc
+    - name: nvme_boot
+      kind: nvme
+      path: pcie_storage
+      capacity_bytes: 480GB
+      read_bytes_per_s: 15753846153.846155
+      write_bytes_per_s: 15753846153.846155
+      uses: [scratch]
+      source:
+        ref: "1 x 1.92 TB M.2 NVMe boot/OS SSD per 4-GPU DGX GB300 compute tray / 4 GPUs = 480 GB equal-share upper bound per GPU (34.56 TB across 18 trays; DGX GB User Guide https://docs.nvidia.com/dgx/dgxgb200-user-guide/hardware.html, 'Boot drive | 1x 1.92TB M.2 NVMe'). Own interface ceiling capped at PCIe Gen5 x4 M.2 M-key coded line rate (32 GT/s x 4 lanes x (128/130) / 8 = 15.754 GB/s per direction). OS/scratch only; sustained drive throughput is lower."
+        confidence: vendor_doc
+  compute:
+    peak_flops_per_s:
+      fp4: 15e15
+      fp8: 5e15
+      int8: 165e12
+      bf16: 2.5e15
+      fp16: 2.5e15
+      tf32: 1.25e15
+      fp32: 80e12
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+    source:
+      ref: "Dense per-GPU peaks from NVIDIA GB300 NVL72 Specifications (https://www.nvidia.com/en-eu/data-center/gb300-nvl72, Footnotes 1-2: FP4 sparse | dense 1,440 | 1,080 PFLOPS rack = 20 | 15 PFLOPS per GPU; FP8/FP6, INT8, FP16/BF16 and TF32 sparse-only, halved here): 15 PFLOPS FP4, 5 PFLOPS FP8, 165 TOPS INT8 (330 TOPS sparse per GPU), 2.5 PFLOPS BF16/FP16, 1.25 PFLOPS TF32, 80 TFLOPS FP32. Efficiencies are Lamport defaults until calibrated, as in machines/gh200.yaml."
+      confidence: vendor_doc
+topology:
+  - level: nvlink
+    devices: 72
+    bytes_per_s: 900GB/s
+    hop_ns: 792
+    shared: false
+    source:
+      ref: "Flat 72-GPU 5th-generation NVLink switched domain via 9 NVLink Switch trays: 130 TB/s rack bidirectional total = 1.8 TB/s bidirectional = 900 GB/s per direction per GPU (https://www.nvidia.com/en-eu/data-center/gb300-nvl72; '9x L1 NVIDIA NVLink Switches' in https://www.nvidia.com/en-sg/data-center/dgx-gb300). Block marked assumed because hop_ns is not published for GB300: 792 ns is the one-way remote-store latency Shen et al. measured on GB200 NVL72 (arXiv:2607.16100, Section VI), the same NVLink 5 switch generation, carried over until a GB300 measurement is published."
+      confidence: assumed
+shared_nodes:
+  - id: grace_lpddr5x
+    bytes_per_s: 388888888888.89
+    devices: [0, 1]
+    source:
+      ref: "Two Blackwell Ultra GPUs on each Grace Blackwell Ultra Superchip share one Grace CPU's LPDDR5X memory subsystem: 14 TB/s rack aggregate across 36 Grace CPUs = 388.89 GB/s per Grace CPU (194.44 GB/s equal share per GPU; https://www.nvidia.com/en-eu/data-center/gb300-nvl72, '17 TB LPDDR5X | 14 TB/s'). Representative Superchip pair [0, 1] enforces the 2-GPU sharing cap for plans of 2..72 GPUs."
+      confidence: vendor_doc
+  - id: bluefield3_pcie
+    bytes_per_s: 63015384615.38462
+    devices: [0, 1, 2, 3]
+    source:
+      ref: "The 4 Blackwell Ultra GPUs of a DGX GB300 compute tray share its single NVIDIA BlueField-3 DPU PCIe Gen5 x16 uplink (32 GT/s x 16 x (128/130) / 8 = 63.015 GB/s coded line rate per direction; 15.754 GB/s equal share per GPU; https://docs.nvidia.com/networking/display/bf3dpu/specifications; one BlueField-3 per tray per https://www.nvidia.com/en-sg/data-center/dgx-gb300, '18x dual-port NVIDIA BlueField-3'). Representative tray [0, 1, 2, 3]."
+      confidence: vendor_doc
+  - id: bluefield3_storage_nic
+    bytes_per_s: 25GB/s
+    devices: [0, 1, 2, 3]
+    source:
+      ref: "The compute tray's single BlueField-3 storage port ('storagenet', left QSFP) runs at the 200 Gb/s rate NVIDIA lists for the DGX GB300's BlueField-3s: 200 Gb/s / 8 = 25 GB/s per direction shared by the 4 GPUs of one compute tray (6.25 GB/s equal share per GPU; https://www.nvidia.com/en-sg/data-center/dgx-gb300; https://docs.nvidia.com/dgx/dgxgb200-user-guide/networking.html). Representative tray [0, 1, 2, 3]."
+      confidence: vendor_doc
+  - id: bluefield3_inband_nic
+    bytes_per_s: 25GB/s
+    devices: [0, 1, 2, 3]
+    source:
+      ref: "The compute tray's single BlueField-3 in-band port ('dgxnet', right QSFP) runs at the 200 Gb/s rate NVIDIA lists for the DGX GB300's BlueField-3s: 200 Gb/s / 8 = 25 GB/s per direction shared by the 4 GPUs of one compute tray (6.25 GB/s equal share per GPU; https://www.nvidia.com/en-sg/data-center/dgx-gb300; https://docs.nvidia.com/dgx/dgxgb200-user-guide/networking.html). Representative tray [0, 1, 2, 3]."
+      confidence: vendor_doc
+capabilities:
+  hal_level: 0
+  # Grace LPDDR5X is GPU-addressable over coherent NVLink-C2C, so decode may read weights and KV from it.
+  decode_from_host: true
+vendor_rules:
+  - rule: "all 72 Blackwell Ultra GPUs share one flat NVLink 5 domain (72x1 topology) for tensor parallelism and wide expert parallelism (e.g., TP4/TP8 dense or DP32+EP32 / DP48+EP48 MoE decode), with Grace LPDDR5X coherently addressable over NVLink-C2C for weight and KV offload"
+    source: "NVIDIA GB300 NVL72 Specifications (https://www.nvidia.com/en-eu/data-center/gb300-nvl72); NVIDIA DGX GB300 Specifications (https://www.nvidia.com/en-sg/data-center/dgx-gb300)"
+source:
+  ref: "NVIDIA GB300 NVL72 Specifications (https://www.nvidia.com/en-eu/data-center/gb300-nvl72), NVIDIA DGX GB300 Specifications (https://www.nvidia.com/en-sg/data-center/dgx-gb300), DGX GB Rack Scale Systems User Guide (https://docs.nvidia.com/dgx/dgxgb200-user-guide/hardware.html & networking.html), BlueField-3 Specifications (https://docs.nvidia.com/networking/display/bf3dpu/specifications), and Shen et al., arXiv:2607.16100 for the carried-over hop latency"
+  confidence: vendor_doc

@@ -351,7 +351,7 @@ def fixture(level: int = 1, machine: str | Path | None = None) -> dict[str, Any]
                   "state": {"contexts": [1024.0]}, "bytes": {"hbm": 2 * 1024**3}},
         "plan": {},
         "step": {"seconds": 0.002},
-        "slow_step": {"seconds": 0.2},
+        "slow_step": {"seconds": 1.0},
     }  # fmt: skip
 
 

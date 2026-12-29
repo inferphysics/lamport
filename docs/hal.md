@@ -115,7 +115,7 @@ A vendor provides a **fixture**, a `module:function` returning:
 - `backend`: an open backend;
 - `piece`, `plan`: something that compiles and runs on it, or that `estimate` accepts;
 - `step`: a valid `run` input;
-- `slow_step` (optional): a `run` input that takes at least about 0.1 s. It lets the suite hold an event pending. Without it, the pending-event checks are reported as **skipped, not passed**.
+- `slow_step` (optional): a `run` input that takes at least about 1 s. It lets the suite hold an event pending while it issues further calls, so it must outlast them on a loaded host (#470). Without it, the pending-event checks are reported as **skipped, not passed**.
 
 `lamport hal-conformance vendor_module:fixture -o results.json` runs 12 checks, in process or, with `--remote`, through the HAL socket (§5). A backend conforms at its level when none fails:
 

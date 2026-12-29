@@ -221,15 +221,15 @@ impl PrefixCache {
                     return bad("hit must not decrease as the cache grows");
                 }
                 let unit = |x: f64| x.is_finite() && x > 0.0 && x <= 1.0;
-                if let Some(w) = &self.watermark {
-                    if !unit(w.trigger) || !unit(w.ratio) {
-                        return bad("watermark trigger and ratio must be in (0, 1]");
-                    }
+                if let Some(w) = &self.watermark
+                    && (!unit(w.trigger) || !unit(w.ratio))
+                {
+                    return bad("watermark trigger and ratio must be in (0, 1]");
                 }
-                if let Some(a) = self.adjusted {
-                    if !(a.is_finite() && (0.0..1.0).contains(&a)) {
-                        return bad("adjusted must be in [0, 1)");
-                    }
+                if let Some(a) = self.adjusted
+                    && !(a.is_finite() && (0.0..1.0).contains(&a))
+                {
+                    return bad("adjusted must be in [0, 1)");
                 }
             }
             _ => {

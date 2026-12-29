@@ -154,6 +154,7 @@ def test_arc_resists_a_scan() -> None:
 def test_arc_never_holds_more_than_its_capacity_and_unbounded_is_ideal() -> None:
     reqs = _forks(400, seed=2)
     c = eviction.make("arc", 25)
+    assert isinstance(c, eviction.ARC)
     for r in reqs:
         b = r["hash_ids"]
         c.touch(b[: c.match(b)])

@@ -48,6 +48,10 @@ fn dense_and_moe_totals_are_exact() {
         ("olmo-2-1124-7b-instruct", 14_597_234_688),
         ("olmo-2-1124-13b-instruct", 27_432_396_800),
         ("olmo-2-0325-32b-instruct", 64_468_559_872),
+        // Phi-3 family (`phi3`): fused QKV and gate/up, no biases; Phi-4-mini ties its head.
+        ("phi-4", 29_319_014_400),
+        ("phi-4-mini-instruct", 7_672_043_520),
+        ("phi-3-mini-4k-instruct", 7_642_159_104),
     ] {
         let s = spec(name).summary();
         assert_eq!(s.total_params, total_size_bytes / 2, "{name}");
@@ -354,6 +358,98 @@ fn smollm3_tied_head_and_nope_windows() {
     assert!(!flags.tied_embeddings);
     assert_eq!(spans(flags), [(0, 2, Some(512)), (2, 4, None)]);
     assert!(with(r#", "no_rope_layers":[1]"#).is_err());
+}
+
+/// Phi-3 / Phi-4: dense GQA with fused, unbiased projections. A positive sliding window
+/// applies to every layer; `partial_rotary_factor` changes neither parameters nor KV.
+#[test]
+fn phi3_family_shapes_windows_and_tying() {
+    use lamport_core::model::Attention;
+    // (name, tied, window, heads, kv_heads, kv elements per token)
+    for (name, tied, window, heads, kv_heads, kv) in [
+        ("phi-4", false, None, 40, 10, 40 * 2 * 10 * 128),
+        (
+            "phi-4-mini-instruct",
+            true,
+            Some(262_144),
+            24,
+            8,
+            32 * 2 * 8 * 128,
+        ),
+        (
+            "phi-3-mini-4k-instruct",
+            false,
+            Some(2047),
+            32,
+            32,
+            32 * 2 * 32 * 96,
+        ),
+    ] {
+        let m = spec(name);
+        assert_eq!(m.tied_embeddings, tied, "{name}");
+        assert_eq!(m.groups.len(), 1, "{name}");
+        let g = &m.groups[0];
+        assert_eq!(g.window, window, "{name}");
+        assert!(
+            matches!(
+                g.attention,
+                Attention::Gqa {
+                    heads: h,
+                    kv_heads: k,
+                    qkv_bias: false,
+                    out_bias: false,
+                    qk_norm: false,
+                    ..
+                } if h == heads && k == kv_heads
+            ),
+            "{name}"
+        );
+        assert!(
+            matches!(
+                g.ffn,
+                Ffn::Dense {
+                    gated: true,
+                    bias: false,
+                    ..
+                }
+            ),
+            "{name}"
+        );
+        assert_eq!(m.summary().kv_elements_per_token, kv, "{name}");
+    }
+
+    let phi3 = |extra: &str| {
+        let text = format!(
+            r#"{{"model_type": "phi3", "architectures": ["Phi3ForCausalLM"],
+            "hidden_size": 64, "vocab_size": 10, "num_hidden_layers": 2,
+            "num_attention_heads": 4, "num_key_value_heads": 2,
+            "intermediate_size": 128{extra}}}"#
+        );
+        ModelSpec::from_hf_config_str("p", &text)
+    };
+    // Untied by default; partial rotary leaves the summary untouched.
+    let plain = phi3("").unwrap();
+    assert!(!plain.tied_embeddings);
+    let partial = phi3(r#", "partial_rotary_factor": 0.75"#).unwrap();
+    assert_eq!(partial.summary(), plain.summary());
+    // The standard Phi-3 auto_map is read as data, never executed; other remote code is refused.
+    assert!(
+        phi3(r#", "auto_map": {"AutoModelForCausalLM": "modeling_phi3.Phi3ForCausalLM"}"#).is_ok()
+    );
+    let remote = phi3(r#", "auto_map": {"AutoModelForCausalLM": "evil.Model"}"#)
+        .unwrap_err()
+        .to_string();
+    assert!(remote.contains("auto_map"), "{remote}");
+    for extra in [
+        r#", "attention_bias": true"#,
+        r#", "mlp_bias": true"#,
+        r#", "lm_head_bias": true"#,
+        r#", "hidden_act": "gelu""#,
+        r#", "partial_rotary_factor": 1.5"#,
+        r#", "full_attn_mod": 4"#,
+    ] {
+        assert!(phi3(extra).is_err(), "{extra}");
+    }
 }
 
 #[test]

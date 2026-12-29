@@ -174,6 +174,60 @@ def _check_minimax_m2(c: dict[str, Any]) -> None:
             raise ValueError(f"{key}: not modelled for MiniMax-M2")
 
 
+_PHI3_AUTO_MAP = {
+    "AutoConfig": "configuration_phi3.Phi3Config",
+    "AutoModel": "modeling_phi3.Phi3Model",
+    "AutoModelForCausalLM": "modeling_phi3.Phi3ForCausalLM",
+    "AutoTokenizer": "Xenova/gpt-4o",
+}
+
+
+def _phi3_config(c: dict[str, Any]) -> dict[str, Any]:
+    """Phi-3 / Phi-4 (`phi3`): dense GQA with fused, unbiased QKV and gate/up projections and a
+    SwiGLU MLP, so the generic dense arithmetic below already counts it. A positive
+    ``sliding_window`` windows every layer (``layers.spans``); ``partial_rotary_factor`` only
+    says how much of each head RoPE rotates and changes neither parameters nor KV.
+
+    The pinned Phi-3/Phi-4-mini configs name remote code in ``auto_map``. It is never executed:
+    the config is read as data, and an entry is accepted only when it names the standard Phi-3
+    classes (or Phi-4-mini's tokenizer). Any other remote code is refused."""
+    if c.get("architectures") is not None and c["architectures"] != ["Phi3ForCausalLM"]:
+        raise ValueError("architectures: expected Phi3ForCausalLM")
+    auto_map = c.get("auto_map")
+    if auto_map is not None and (
+        not isinstance(auto_map, dict)
+        or any(_PHI3_AUTO_MAP.get(k) != v for k, v in auto_map.items())
+    ):
+        raise ValueError(
+            "auto_map: remote code is not executed; only the standard Phi-3 classes are modelled"
+        )
+    for key in ("attention_bias", "mlp_bias", "lm_head_bias"):
+        if c.get(key) is not None and c[key] is not False:
+            raise ValueError(f"{key}: expected False for the Phi-3 decoder")
+    if c.get("hidden_act") is not None and c["hidden_act"] != "silu":
+        raise ValueError("hidden_act: expected silu (the SwiGLU MLP this adapter models)")
+    factor = c.get("partial_rotary_factor")
+    if factor is not None and (
+        isinstance(factor, bool) or not isinstance(factor, (int, float)) or not 0 < factor <= 1
+    ):
+        raise ValueError("partial_rotary_factor: expected a number in (0, 1]")
+    if c.get("full_attn_mod") is not None and c["full_attn_mod"] != 1:
+        raise ValueError("full_attn_mod: only 1 is modelled (every layer windowed alike)")
+    for key in (
+        "text_config",
+        "vision_config",
+        "num_experts",
+        "num_local_experts",
+        "n_routed_experts",
+        "moe_intermediate_size",
+        "mtp_num_hidden_layers",
+        "num_nextn_predict_layers",
+    ):
+        if c.get(key) is not None:
+            raise ValueError(f"{key}: unsupported for the Phi-3 decoder")
+    return dict(c, attention_bias=False, mlp_bias=False)
+
+
 def dense_intermediate(c: dict[str, Any], mt: str) -> int:
     """One MLP branch. Original QWenMLP splits the configured width between w1 and w2."""
     width: int = c["intermediate_size_mlp"] if mt == "llama4" else c["intermediate_size"]
@@ -188,6 +242,8 @@ def text_config(c: dict[str, Any]) -> dict[str, Any]:
         return _qwen_config(c)
     if c.get("model_type") == "minimax_m2":
         _check_minimax_m2(c)
+    if c.get("model_type") == "phi3":
+        return _phi3_config(c)
     if c.get("model_type") == "qwen2_moe":
         # Both the inventory and the summary must include the gated shared path.
         width = c.get("shared_expert_intermediate_size")
@@ -408,6 +464,8 @@ def gqa_bias(c: dict[str, Any], mt: str) -> tuple[bool, bool]:
         return True, False
     if mt == "qwen2_moe":
         return c.get("qkv_bias") is not False, False
+    if mt == "phi3":  # fused QKV and output projections, both unbiased
+        return False, False
     bias = bool(c.get("attention_bias", False))
     return mt == "qwen2" or bias, bias and mt not in ("qwen2", "glm4_moe")
 

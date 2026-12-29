@@ -28,6 +28,9 @@ without network access. Each directory name is the model name used by Lamport.
 | `deepseek-v3` | `deepseek-ai/DeepSeek-V3` | `e815299b0bcbac849fa540c768ef21845365c9eb` | 1,369,062,772,000 |
 | `llama-3.1-405b` | `NousResearch/Hermes-3-Llama-3.1-405B` (fine-tune with Llama-3.1-405B's architecture; Meta's repository is gated) | `b9fe8ede1f5075f171b2c0a235e20ae4aba33767` | 811,706,777,600 |
 | `mistral-7b-v0.1` | `mistralai/Mistral-7B-v0.1` (4,096-token sliding window on every layer) | `27d67f1b5f57dc0953326b2601d68371d40ea8da` | 14,483,464,192 |
+| `phi-4` | `microsoft/phi-4` (`phi3`; dense GQA, 40 query / 10 KV heads, no sliding window, untied head) | `2db69c1c3e91a05d2c64a3185acfbaf36f744e25` | 29,319,014,400 |
+| `phi-4-mini-instruct` | `microsoft/Phi-4-mini-instruct` (`phi3`; 24 query / 8 KV heads, tied embeddings, 262,144-token sliding window on every layer, `partial_rotary_factor` 0.75) | `cfbefacb99257ffa30c83adab238a50856ac3083` | 7,672,043,520 |
+| `phi-3-mini-4k-instruct` | `microsoft/Phi-3-mini-4k-instruct` (`phi3`; multi-head attention, 2,047-token sliding window on every layer, untied head) | `f39ac1d28e925b323eae81227eaba4464caced4e` | 7,642,159,104 |
 | `gpt-oss-20b` | `openai/gpt-oss-20b` (`gpt_oss`; MXFP4 experts, BF16 elsewhere; 128-token windows on alternate layers) | `6cee5e81ee83917806bbde320786a8fb61efebee` | 13,761,264,768 |
 | `gpt-oss-120b` | `openai/gpt-oss-120b` (as above, 128 experts) | `b5c939de8f754692c1647ca79fbf85e8c1e70f8a` | 65,248,815,744 |
 | `deepseek-v3.2` | `deepseek-ai/DeepSeek-V3.2` (`deepseek_v32`; DeepSeek Sparse Attention: V3 plus a lightning indexer) | `a7e62ac04ecb2c0a54d736dc46601c5606cf10a6` | 1,370,793,842,752 |
@@ -67,6 +70,21 @@ length and 35,248-byte header. For sharded checkpoints, `total_size` comes from
 each revision's `model.safetensors.index.json`. The tests in
 `crates/lamport-core/tests/models.rs` check the specs against it exactly. The Llama 4 checkpoints also hold the vision encoder and projector (871,932,416 elements, summed from the safetensors headers), which Lamport does not model; the tests add them to the language model's count. The multimodal Gemma 3 checkpoints hold a SigLIP vision tower (416,866,032 elements) and a projector (`1152 × hidden + 1152`: 2,950,272 for 4B, 6,194,304 for 27B). These are modelled (`vision_params`, #8): with them the checkpoints match exactly, plans count their memory on the first stage, and workloads with `images_per_request` pay for encoding. Llama 4's vision encoder is not yet modelled, so its plans don't reserve its 1.74 GB (BF16) or count image encoding. The multimodal Qwen3.5 checkpoints also hold a dynamic-resolution ViT and 2×2 spatial merger (333,514,240 elements for 4B, 460,730,096 for 27B, 446,571,248 for 35B-A3B, and 456,010,480 for 397B-A17B, summed from the safetensors headers) and store each Gated DeltaNet layer's `A_log` and `norm.weight` in FP32 (Qwen3.6 stores them in BF16, with the same vision elements as the matching Qwen3.5); the tests account for both and match every checkpoint's `total_size` to the byte, while Qwen3.5's dynamic-resolution vision encoder (~0.67–0.92 GB BF16) is not yet modelled.
 
+The Phi-3 family (`phi3`: Phi-3, Phi-4 and Phi-4-mini) is a dense GQA decoder whose Q/K/V and
+gate/up projections are fused along their output dimension (`qkv_proj`, `gate_up_proj`), with no
+attention or MLP biases, a SwiGLU MLP and two RMSNorms per layer, so it counts exactly as the
+unfused dense GQA shape. A positive `sliding_window` windows every layer (Phi-4-mini's 262,144
+exceeds any context it is served at, but the span is still recorded); Phi-4 has none.
+`partial_rotary_factor` (0.75 on Phi-4-mini) only says how much of each head RoPE rotates, so it
+changes neither the parameter count nor the KV cache. The Phi-3-mini and Phi-4-mini configs name
+remote code in `auto_map`; Lamport never executes it — the config is read as data, and only the
+standard Phi-3 classes (and Phi-4-mini's tokenizer) are accepted there, anything else is refused.
+Phi-4-mini also has a published-latency check (`tests/python/test_phi3.py`): the torchao serving
+tutorial's vLLM latency for the unquantized model on H100 (input 256, output 256, batch 1) is
+1.64 s; Lamport's uncalibrated single-device BF16 estimate is 0.766 s, a signed gap of -53.3%
+(the BF16 weight-stream floor alone is 0.584 s), and nothing is fitted to the published number.
+The tutorial does not state the vLLM or driver version, so this is a scale check.
+
 Gemma 4's full-attention layers (`attention_k_eq_v`) ship no value projection: the key is reused as the value. vLLM loads the key weights into both halves of its fused QKV projection and caches K and V separately (`vllm/model_executor/models/gemma4.py`), so Lamport costs those layers as ordinary GQA, counting the duplicated projection (110,100,480 elements for 31B, 14,417,920 for 26B-A4B, 15,728,640 for 12B) and both halves of the cache. The checkpoints also store one `layer_scalar` per layer. With those two terms the language model matches the safetensors headers to the element; the vision tower and multimodal embedders (575,743,536 elements for 31B, 572,794,416 for 26B-A4B, 52,379,904 for 12B) are not modelled.
 
 The GLM-4 MoE checkpoints (`glm4_moe` and `glm4_moe_lite`) report element counts in `model.safetensors.index.json` `total_size` (matching the Hugging Face safetensors totals: all tensors BF16 except each MoE and MTP layer's router `e_score_correction_bias` in FP32). As in DeepSeek-V3, the MTP layer stores its own copies of `embed_tokens` and `shared_head.head` (`2 × vocab × hidden`) that serving engines share with the main model; adding those to `total_params + mtp_params` matches every checkpoint to 0 elements.
@@ -93,7 +111,7 @@ CSA's indexer keys one `index_head_dim`-wide entry per `ratio` tokens on ratio-4
 DeepSeek-V4 also has a published-latency check (`tests/python/test_model.py::test_deepseek_v4_published_latency_trust_check`). It is not an accuracy claim: the test asserts feasibility for every candidate and checks the selected point only, and seven of the 10 published points it lists are outside 20%. The check passes on 1 of 10 (the selected InferenceX SGLang B200 DeepSeek-V4-Pro point at conc 1, public calibration error -19.37%; uncalibrated -80.32%); conc 16 (-16.82%) and conc 32 (-13.83%) stay inside the 20% bound without passing the check. At high concurrency the public calibration is off by -61.21% (Flash, 4 GPUs, conc 1024), -30.90% (Flash, 4 GPUs, conc 4096), +25.54% and +78.63% (Pro, 8 GPUs, conc 1024 and 4096); the uncalibrated datasheet model is 43.60% to 81.68% below the published TPOT except Pro 8 GPUs conc 4096 at +25.04%. Reproduce them by stepping `lamport._core.CostModel` from `DSV4_PUBLISHED_LATENCY` in `tests/python/test_model.py` as that test does (`ctx = 8192 + 1024/2`, `prefill_tokens = 0`, uncalibrated and public calibrations); the per-point errors are listed in the PR body.
 
 The config files are model metadata only (no weights). The models themselves are under their own
-licences (Llama 3.1 and Llama 4 Community Licenses, the Gemma Terms of Use, [Qwen-7B-Chat terms](https://huggingface.co/Qwen/Qwen-7B-Chat/blob/93a65d34827a3cc269b727e67004743b723e2f83/LICENSE) for original Qwen, Apache-2.0 for Granite, Qwen2, Qwen3, Mistral and gpt-oss, the DeepSeek model licence, a modified MIT licence for Kimi-K2, the NVIDIA Open Model License for Nemotron Nano v2, MIT for GLM-4.5/4.7, a modified MIT licence for MiniMax-M2 and M2.5).
+licences (Llama 3.1 and Llama 4 Community Licenses, the Gemma Terms of Use, [Qwen-7B-Chat terms](https://huggingface.co/Qwen/Qwen-7B-Chat/blob/93a65d34827a3cc269b727e67004743b723e2f83/LICENSE) for original Qwen, Apache-2.0 for Granite, Qwen2, Qwen3, Mistral and gpt-oss, the DeepSeek model licence, a modified MIT licence for Kimi-K2, the NVIDIA Open Model License for Nemotron Nano v2, MIT for GLM-4.5/4.7, a modified MIT licence for MiniMax-M2 and M2.5, MIT for Phi-3/Phi-4).
 
 ## GPT-J 6B
 

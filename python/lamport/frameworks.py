@@ -54,7 +54,8 @@ _EXPERT_LAYOUT = {
     "gpt_oss": ("in_out", True), "llama4": ("in_out", False),
 }  # fmt: skip
 _SUPPORTED = (
-    "llama", "mistral", "granite", "qwen2", "qwen3", "smollm3", "gemma2", "gemma3_text", "gemma3",
+    "llama", "mistral", "granite", "phi3", "qwen2", "qwen3", "smollm3", "gemma2", "gemma3_text",
+    "gemma3",
     *_EXPERT_LAYOUT, "llama4_text",
 )  # fmt: skip
 
@@ -133,6 +134,15 @@ def _attention(att: Mapping[str, Any], c: _Ctx, layers: tuple[int, int]) -> list
         c.note(f"k_proj/v_proj are replicated over tp: {kv} KV heads don't divide tp={c.tp} "
                "(vLLM and SGLang replicate KV heads the same way)")  # fmt: skip
     bias = bool(att.get("qkv_bias"))
+    if c.mt == "phi3":
+        # Phi-3 fuses Q/K/V into one qkv_proj whose rows are the Q block then the smaller K
+        # and V blocks; one contiguous tp split would hand ranks uneven mixes of the three,
+        # so it is listed replicated (engines split each block) and o_proj shards as usual.
+        c.note("self_attn.qkv_proj is replicated: its Q, K and V row blocks are concatenated, "
+               "so one contiguous split would separate them unevenly (engines split each "
+               "block); split the tensor in three to shard it")  # fmt: skip
+        out = _linear(f"{a}.qkv_proj", _ATTN, "replicate", layers=layers)
+        return out + _linear(f"{a}.o_proj", _OUT, "rowwise", layers=layers)
     out = _linear(f"{a}.q_proj", _ATTN, "colwise", bias=bias, layers=layers)
     out += _linear(f"{a}.k_proj", _ATTN, kv_style, bias=bias, layers=layers)
     out += _linear(f"{a}.v_proj", _ATTN, kv_style, bias=bias, layers=layers)
@@ -152,6 +162,14 @@ def _check_div(n: int, tp: int, what: str, c: _Ctx) -> None:
 
 def _dense(c: _Ctx, layers: tuple[int, int], prefix: str) -> list[Param]:
     m = f"model.layers.{{i}}.{prefix}"
+    if c.mt == "phi3":
+        # As qkv_proj: gate and up are concatenated halves of gate_up_proj.
+        c.note("mlp.gate_up_proj is replicated: its gate and up halves are concatenated, so "
+               "one contiguous split would separate them (engines split each half); split "
+               "the tensor in two to shard it")  # fmt: skip
+        return _linear(f"{m}.gate_up_proj", _MLP, "replicate", layers=layers) + _linear(
+            f"{m}.down_proj", _MLP, "rowwise", layers=layers
+        )
     return (
         _linear(f"{m}.gate_proj", _MLP, "colwise", layers=layers)
         + _linear(f"{m}.up_proj", _MLP, "colwise", layers=layers)

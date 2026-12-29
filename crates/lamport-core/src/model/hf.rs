@@ -5,7 +5,7 @@
 //!
 //! | Adapter | `model_type` |
 //! |---|---|
-//! | dense GQA | `granite`, `llama`, `mistral`, `olmo2`, `qwen` (MHA), `qwen2`, `qwen3` |
+//! | dense GQA | `granite`, `llama`, `mistral`, `olmo2`, `phi3`, `qwen` (MHA), `qwen2`, `qwen3`, `smollm3` |
 //! | MHA + affine LayerNorm + dense GELU | `bloom`, `gptj` |
 //! | dense GQA + sandwich norms + sliding windows | `gemma2`, `gemma3_text`, `gemma3` (its `text_config`) |
 //! | as Gemma 3, wider global layers, optional parallel MoE | `gemma4`, `gemma4_unified` (their `text_config`), `gemma4_text`, `gemma4_unified_text` |
@@ -60,7 +60,7 @@ pub enum SpecError {
     },
 }
 
-const SUPPORTED: &str = "llama, mistral, granite, bloom, gptj, olmo2, qwen, qwen2, qwen3, gemma2, gemma3, gemma3_text, gemma4, gemma4_unified, gemma4_text, gemma4_unified_text, qwen2_moe, qwen3_moe, mixtral, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_oss, glm4_moe, glm4_moe_lite, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2, kimi_linear, nemotron_h, deepseek_v4, minimax_m2";
+const SUPPORTED: &str = "llama, mistral, granite, bloom, gptj, olmo2, phi3, qwen, qwen2, qwen3, gemma2, gemma3, gemma3_text, gemma4, gemma4_unified, gemma4_text, gemma4_unified_text, qwen2_moe, qwen3_moe, mixtral, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_oss, glm4_moe, glm4_moe_lite, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2, kimi_linear, nemotron_h, deepseek_v4, minimax_m2";
 
 /// The subset of HF config fields the adapters read.
 #[derive(Debug, Default, Deserialize)]
@@ -294,7 +294,7 @@ fn rope_flags(c: &HfConfig, n: u32) -> Result<Vec<bool>, SpecError> {
 }
 
 /// Each decoder layer's attention span. `layer_types` (current HF configs) decides when present;
-/// otherwise Mistral/Mixtral window every layer by `sliding_window`, Qwen2/Qwen3 window layers
+/// otherwise Mistral/Mixtral/Phi-3 window every layer by `sliding_window`, Qwen2/Qwen3 window layers
 /// `>= max_window_layers` only when `use_sliding_window` is set, and Llama 4 chunks the RoPE
 /// layers (`no_rope_layers[i] == 1`; by default all but every `no_rope_layer_interval`-th) by
 /// `attention_chunk_size` when it is set, Gemma 2 windows the even layers, and Gemma 3 windows
@@ -337,7 +337,7 @@ fn spans(c: &HfConfig, mt: &str, n: u32) -> Result<Vec<Span>, SpecError> {
     }
     let all = |w: Option<u32>| vec![win(w); n as usize];
     Ok(match mt {
-        "mistral" | "mixtral" => all(c.sliding_window.filter(|&w| w > 0)),
+        "mistral" | "mixtral" | "phi3" => all(c.sliding_window.filter(|&w| w > 0)),
         "deepseek_v4" => all(c.sliding_window),
         // The legacy Qwen2-MoE FlashAttention path and modern Transformers disagree
         // on the window schedule. Only explicit layer_types disambiguate it.
@@ -762,6 +762,96 @@ fn legacy_mha_config(c: &mut HfConfig, text: &str) -> Result<(), SpecError> {
     Ok(())
 }
 
+/// Phi-3 / Phi-4 (`phi3`): a dense GQA decoder whose Q/K/V and gate/up projections are fused
+/// along their output dimension, which leaves the projection shapes (and so the parameter
+/// count and KV traffic) those of the unfused dense GQA adapter. No projection carries a bias,
+/// the MLP is SwiGLU (`hidden_act` silu), and each layer has two RMSNorms. A positive
+/// `sliding_window` windows every layer (see `spans`); `partial_rotary_factor` only says how
+/// much of each head RoPE rotates, so it changes neither parameters nor the KV cache.
+///
+/// The pinned Phi-3/Phi-4-mini configs name remote code in `auto_map`. Lamport never executes
+/// it: the config is read as data, and an `auto_map` entry is accepted only when it names the
+/// standard Phi-3 classes (or Phi-4-mini's tokenizer), whose shapes this adapter models. Any
+/// other remote code is refused rather than guessed at.
+fn phi3_config(text: &str) -> Result<(), SpecError> {
+    let raw: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| SpecError::Parse(e.to_string()))?;
+    let invalid = |field, message: &str| SpecError::Field {
+        field,
+        message: message.into(),
+    };
+    let arch = &raw["architectures"];
+    if !arch.is_null() && arch != &serde_json::json!(["Phi3ForCausalLM"]) {
+        return Err(invalid("architectures", "expected Phi3ForCausalLM"));
+    }
+    if let Some(auto_map) = raw.get("auto_map").filter(|v| !v.is_null()) {
+        let entries = auto_map
+            .as_object()
+            .ok_or_else(|| invalid("auto_map", "expected an object"))?;
+        for (key, value) in entries {
+            let known = matches!(
+                (key.as_str(), value.as_str()),
+                ("AutoConfig", Some("configuration_phi3.Phi3Config"))
+                    | ("AutoModel", Some("modeling_phi3.Phi3Model"))
+                    | (
+                        "AutoModelForCausalLM",
+                        Some("modeling_phi3.Phi3ForCausalLM")
+                    )
+                    | ("AutoTokenizer", Some("Xenova/gpt-4o"))
+            );
+            if !known {
+                return Err(invalid(
+                    "auto_map",
+                    "remote code is not executed; only the standard Phi-3 classes are modelled",
+                ));
+            }
+        }
+    }
+    for field in ["attention_bias", "mlp_bias", "lm_head_bias"] {
+        if !raw[field].is_null() && raw[field].as_bool() != Some(false) {
+            return Err(invalid(field, "expected false for the Phi-3 decoder"));
+        }
+    }
+    if !raw["hidden_act"].is_null() && raw["hidden_act"].as_str() != Some("silu") {
+        return Err(invalid(
+            "hidden_act",
+            "expected silu (the SwiGLU MLP this adapter models)",
+        ));
+    }
+    if let Some(f) = raw.get("partial_rotary_factor").filter(|v| !v.is_null()) {
+        let ok = f.as_f64().is_some_and(|f| f > 0.0 && f <= 1.0);
+        if !ok {
+            return Err(invalid(
+                "partial_rotary_factor",
+                "expected a number in (0, 1]",
+            ));
+        }
+    }
+    // Phi-4-mini spells a full-attention period of 1: every layer is windowed alike. Any other
+    // period (Phi-3-small's block-sparse schedule) is a different attention pattern.
+    if !raw["full_attn_mod"].is_null() && raw["full_attn_mod"].as_u64() != Some(1) {
+        return Err(invalid(
+            "full_attn_mod",
+            "only 1 is modelled (every layer windowed alike)",
+        ));
+    }
+    for field in [
+        "text_config",
+        "vision_config",
+        "num_experts",
+        "num_local_experts",
+        "n_routed_experts",
+        "moe_intermediate_size",
+        "mtp_num_hidden_layers",
+        "num_nextn_predict_layers",
+    ] {
+        if !raw[field].is_null() {
+            return Err(invalid(field, "unsupported for the Phi-3 decoder"));
+        }
+    }
+    Ok(())
+}
+
 /// Affine LayerNorm at the output, plus the embedding norm on BLOOM.
 fn outer_norm_vectors(mt: &str) -> Option<u32> {
     match mt {
@@ -797,7 +887,9 @@ fn legacy_mha(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bo
 /// Dense GQA decoders. Granite's embedding, attention, residual and logit multipliers
 /// are scalars, so they leave projection shapes, stored parameters and KV traffic unchanged.
 fn dense_gqa(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
-    let bias = c.attention_bias.unwrap_or(false);
+    // Phi-3's fused projections are unbiased; `phi3_config` has already refused a biased
+    // config, so this only pins the adapter's reading of the family.
+    let bias = mt != "phi3" && c.attention_bias.unwrap_or(false);
     let mut attention = match mt {
         "qwen" | "qwen2" => k.gqa(true, false, false)?,
         "qwen3" => k.gqa(bias, bias, true)?,
@@ -806,7 +898,7 @@ fn dense_gqa(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, boo
     if let Attention::Gqa { qk_norm_full, .. } = &mut attention {
         *qk_norm_full = mt == "olmo2";
     }
-    let ffn = dense_ffn(c, c.mlp_bias.unwrap_or(false))?;
+    let ffn = dense_ffn(c, mt != "phi3" && c.mlp_bias.unwrap_or(false))?;
     let layers = (0..k.n_layers).map(|_| (attention, ffn));
     Ok((
         group_layers(layers, LayerRole::Decoder, 0),
@@ -1789,6 +1881,7 @@ fn parse_config(text: &str) -> Result<HfConfig, SpecError> {
     match c.model_type.as_deref() {
         Some("qwen") => original_qwen(&mut c, text)?,
         Some("bloom" | "gptj") => legacy_mha_config(&mut c, text)?,
+        Some("phi3") => phi3_config(text)?,
         _ => {}
     }
     Ok(c)
@@ -1867,9 +1960,8 @@ impl ModelSpec {
             other => other,
         };
         let adapter: Adapter = match mt {
-            "llama" | "mistral" | "granite" | "olmo2" | "qwen" | "qwen2" | "qwen3" | "smollm3" => {
-                dense_gqa
-            }
+            "llama" | "mistral" | "granite" | "olmo2" | "phi3" | "qwen" | "qwen2" | "qwen3"
+            | "smollm3" => dense_gqa,
             "bloom" | "gptj" => legacy_mha,
             "qwen2_moe" | "qwen3_moe" | "mixtral" => moe_gqa,
             "gemma2" | "gemma3_text" => gemma,

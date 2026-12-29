@@ -793,6 +793,60 @@ impl CostModel<'_> {
         }
     }
 
+    // Distribute independent split bounds, not the arithmetic within a bound.
+    // With a fixed device count, equal PP gives equal TP * DP for EP plans.
+    // Otherwise TP controls sharding. Keep each group on one thread to reuse
+    // expert moments. These routing keys are never used as cache keys.
+    fn score_expert_splits(
+        &self,
+        plans: &[Plan],
+        state: &State,
+        space: &SplitSpace,
+        workers: usize,
+        cache: &mut UniformEmaxCache,
+    ) -> Vec<Option<Result<f64, CostError>>> {
+        let mut bounds: Vec<_> = plans.iter().map(|_| None).collect();
+        let mut batches: Vec<Vec<_>> = (0..=workers).map(|_| Vec::new()).collect();
+        let mut lanes = std::collections::HashMap::new();
+        for (plan, slot) in plans.iter().zip(&mut bounds) {
+            let width = if plan.expert_parallel {
+                plan.pp
+            } else {
+                plan.tp
+            };
+            let next = lanes.len() % batches.len();
+            let lane = *lanes.entry((plan.expert_parallel, width)).or_insert(next);
+            batches[lane].push((plan, slot));
+        }
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            // Start helpers first. The caller takes batch zero.
+            for (lane, batch) in batches.into_iter().enumerate().rev() {
+                if batch.is_empty() {
+                    continue;
+                }
+                let score = move || {
+                    let mut local = UniformEmaxCache::new();
+                    for (plan, slot) in batch {
+                        *slot = Some(self.candidate_bound(plan, state, space, &mut local));
+                    }
+                    local
+                };
+                if lane == 0 {
+                    cache.extend(score());
+                } else if let Ok(handle) = std::thread::Builder::new().spawn_scoped(scope, score) {
+                    handles.push(handle);
+                }
+            }
+            for handle in handles {
+                if let Ok(local) = handle.join() {
+                    cache.extend(local);
+                }
+            }
+        });
+        bounds
+    }
+
     /// A lower bound on the TPOT of every plan [`CostModel::search`] can return for `state`
     /// over `space`: the least of the bounds the search prunes by, before any placement (no
     /// MILP). None if no candidate split is valid. A caller choosing among states (a decode
@@ -869,11 +923,43 @@ impl CostModel<'_> {
         tie_band: f64,
         ttft: Option<TtftLimit>,
     ) -> Result<SearchResult, CostError> {
+        // HiGHS maintains a scheduler per thread. Never queue a search
+        // behind another caller or multiply helper pools across callers.
+        static WINDOW: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let cands = candidates(self.model, base, space, state.batch());
+        // Aggregated HAL placements are small independent problems. Let at most
+        // three helpers share the same permit on hosts with spare CPUs. Keep
+        // the original two-neighbour window for whole-layer placements and
+        // for machines that can exceed the five-path aggregation limit.
+        let stage_workers = mode == Mode::Hal && self.mv.num_paths() <= 5;
+        let workers =
+            if cands.len() > 1 && prune && space.stages == Stages::Rebalanced && tie_band > 0.0 {
+                std::thread::available_parallelism()
+                    .map_or(0, |n| (n.get() - 1).min(if stage_workers { 3 } else { 2 }))
+            } else {
+                0
+            };
         let mut emax_cache = UniformEmaxCache::new();
         let mut scored: Vec<(f64, usize, Plan)> = Vec::with_capacity(cands.len());
+        // Scoring and placement borrow the same helper budget in disjoint
+        // scopes. Keep short or dense lists on the ordinary serial path.
+        let mut early = if workers > 0
+            && cands.len() >= 8 * (workers + 1)
+            && cands.iter().any(|p| p.expert_parallel)
+            && let Ok(_permit) = WINDOW.try_lock()
+        {
+            self.score_expert_splits(&cands, state, space, workers, &mut emax_cache)
+        } else {
+            Vec::new()
+        };
+        // Observe invalid plans and errors in the original enumeration order.
+        // Unstarted or interrupted work leaves a slot for the caller to fill.
         for (i, p) in cands.into_iter().enumerate() {
-            match self.candidate_bound(&p, state, space, &mut emax_cache) {
+            match early
+                .get_mut(i)
+                .and_then(Option::take)
+                .unwrap_or_else(|| self.candidate_bound(&p, state, space, &mut emax_cache))
+            {
                 Ok(b) => scored.push((b, i, p)),
                 Err(CostError::Plan(_)) => {}
                 Err(e) => return Err(e),
@@ -881,6 +967,7 @@ impl CostModel<'_> {
         }
         let reuse = (!emax_cache.is_empty()).then_some(&emax_cache);
         let n = scored.len();
+        let workers = if n > 1 { workers } else { 0 };
         scored.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         let (mut best, mut placed, mut pruned): (Option<Placed>, usize, usize) = (None, 0, 0);
         let mut feasible: Vec<Placed> = Vec::new();
@@ -1049,21 +1136,6 @@ impl CostModel<'_> {
                 }
             }
         } else {
-            // HiGHS maintains a scheduler per thread. Never queue a search
-            // behind another caller or multiply helper pools across callers.
-            static WINDOW: std::sync::Mutex<()> = std::sync::Mutex::new(());
-            // Aggregated HAL placements are small independent problems. Let at most
-            // three helpers share the same permit on hosts with spare CPUs. Keep
-            // the original two-neighbour window for whole-layer placements and
-            // for machines that can exceed the five-path aggregation limit.
-            let stage_workers = mode == Mode::Hal && self.mv.num_paths() <= 5;
-            let workers = if n > 1 && prune && space.stages == Stages::Rebalanced && tie_band > 0.0
-            {
-                std::thread::available_parallelism()
-                    .map_or(0, |n| (n.get() - 1).min(if stage_workers { 3 } else { 2 }))
-            } else {
-                0
-            };
             std::thread::scope(|scope| -> Result<(), CostError> {
                 let mut window = Lookahead {
                     reuse,
@@ -1137,14 +1209,25 @@ impl CostModel<'_> {
                     let from_worker = ready.is_some();
                     let mut stage_cache = StageMilpCache::new();
                     let result = if let Some((_, p)) = ready {
+                        // Reuse a vacated slot only while another split is still
+                        // running. Never start a new wave just to wait on it.
+                        if window.pending_limit.is_some()
+                            && window.ready.iter().any(|(_, job)| !job.is_finished())
+                        {
+                            window.fill(
+                                scope,
+                                &WINDOW,
+                                splits.as_slice(),
+                                predicted,
+                                tie_band,
+                                false,
+                            );
+                        }
                         Ok(Some(p))
                     } else {
-                        // Do not chain speculative jobs while the caller only replays
-                        // results. Leave the next placement for the caller to solve
-                        // alongside new work, even on a two-CPU host.
                         if workers > 0 && !splits.as_slice().is_empty() {
-                            // When the first placement spills, save one helper for
-                            // its own stages instead of filling the whole queue.
+                            // Prefer the caller's own stages to another divisible
+                            // job when the first placement spills.
                             let reserve = stage_workers
                                 && workers > 1
                                 && plan.pp > 1
@@ -1353,10 +1436,11 @@ impl<'s> Lookahead<'s, '_> {
         let running = self.ready.iter().filter(|(_, j)| !j.is_finished()).count();
         // Retain at most one extra completed placement. Even if every
         // candidate fits, this queue and the speculative budget stay bounded.
-        let slots = (self.workers - running)
-            .saturating_sub(usize::from(reserve))
-            .min(self.workers + 1 - self.ready.len());
-        let skip = self.ready.back().map_or(0, |(key, _)| rest.len() - key);
+        let slots = (self.workers - running).min(self.workers + 1 - self.ready.len());
+        // On a spill, look one window farther for an indivisible split.
+        // It cannot use stage helpers later. Otherwise leave that last
+        // slot for the caller. Do not expand the general scan.
+        let scan = if reserve { 2 * MAX_SCAN } else { MAX_SCAN };
         if let Some(hint) = self.pending_limit
             && !self.ready.is_empty()
         {
@@ -1367,9 +1451,16 @@ impl<'s> Lookahead<'s, '_> {
         let prefer_single = self.workers == 1 && mode == Mode::Hal && cm.mv.num_paths() <= 5;
         let mut first = None;
         let mut batch = Vec::new();
-        for (i, (lb, _, next)) in rest.iter().enumerate().take(MAX_SCAN).skip(skip) {
+        for (i, (lb, _, next)) in rest.iter().enumerate().take(scan) {
             if batch.len() == slots || *lb >= limit {
                 break;
+            }
+            let key = rest.len() - i - 1;
+            if self.ready.iter().any(|&(k, _)| k == key) {
+                continue;
+            }
+            if reserve && next.pp > 1 && (batch.len() + 1 == slots || i >= MAX_SCAN) {
+                continue;
             }
             let gst = group_state(state, next);
             let Ok(padded) = cm.padded(&gst) else {
@@ -1389,7 +1480,6 @@ impl<'s> Lookahead<'s, '_> {
             if capacity >= limit {
                 continue;
             }
-            let key = rest.len() - i - 1;
             let candidate = (key, next, ctx, sizes, padded, gst, limit, capacity);
             limit = limit.min(capacity * (1.0 + tie_band));
             if prefer_single && next.pp > 1 {
@@ -1428,7 +1518,10 @@ impl<'s> Lookahead<'s, '_> {
             }) else {
                 break;
             };
-            self.ready.push_back((key, job));
+            // A later single stage may already be queued. Fill gaps before
+            // it without changing the order in which advance consumes jobs.
+            let index = self.ready.partition_point(|&(k, _)| k > key);
+            self.ready.insert(index, (key, job));
             if let Some(hint) = &mut self.pending_limit {
                 *hint = limit;
             }
@@ -2004,6 +2097,104 @@ mod tests {
             );
             assert_eq!(expected.plan, actual.plan);
             assert_eq!(expected.step, actual.step);
+            assert!(gate.try_lock().is_ok());
+        });
+    }
+
+    #[test]
+    fn parallel_scores_keep_candidate_order_errors_and_cache() {
+        let m = two_tier_machine(16, 80e9, 1e12, 1e10, 1e3);
+        let spec = crate::model::ModelSpec::from_hf_config_path(
+            repo_root().join("models/kimi-k2/config.json"),
+        )
+        .expect("model");
+        let inv = Inventory::from_spec(&spec);
+        let cm = CostModel::new(&inv, &m, Calib::default());
+        let state = State {
+            contexts: vec![4096.0; 64],
+            ..State::default()
+        };
+        let space = SplitSpace {
+            groups: vec![1, 2, 4],
+            stages: Stages::Rebalanced,
+            ..SplitSpace::new(m.device_count)
+        };
+        let mut plans = candidates(&inv, &Plan::default(), &space, state.batch());
+        assert!(plans.iter().any(|p| p.expert_parallel));
+        plans[1].stage_layers = Some(vec![0]);
+        let mut serial = UniformEmaxCache::new();
+        let bits = |r: Result<f64, CostError>| r.map(f64::to_bits).map_err(|e| e.to_string());
+        let expected: Vec<_> = plans
+            .iter()
+            .map(|p| bits(cm.candidate_bound(p, &state, &space, &mut serial)))
+            .collect();
+        assert!(expected[1].is_err());
+        assert!(expected.iter().any(Result::is_ok));
+        assert!(!serial.is_empty());
+        for workers in 1..=3 {
+            let mut shared = UniformEmaxCache::new();
+            let actual = cm.score_expert_splits(&plans, &state, &space, workers, &mut shared);
+            assert_eq!(actual.len(), expected.len());
+            for (item, want) in actual.into_iter().zip(&expected) {
+                assert_eq!(&bits(item.expect("scored")), want);
+            }
+            assert_eq!(shared, serial);
+        }
+    }
+
+    #[test]
+    fn spill_window_backfills_before_a_distant_single_stage() {
+        let gate = std::sync::Mutex::new(());
+        let m = two_tier_machine(4, 80e9, 1e12, 1e10, 1e3);
+        let inv = homogeneous_inventory(4, 5_000_000_000, 7_500_000, 1_000, true);
+        let cm = CostModel::new(&inv, &m, Calib::default());
+        let state = State {
+            contexts: vec![1.0; 4],
+            ..State::default()
+        };
+        let multi = Plan {
+            dp: 2,
+            pp: 2,
+            weight_format: NumFormat::Bf16,
+            kv_format: NumFormat::Bf16,
+            ..Plan::default()
+        };
+        let single = Plan {
+            dp: 4,
+            pp: 1,
+            ..multi.clone()
+        };
+        let mut rest = vec![(0.0, 0, multi.clone()); 16];
+        rest.push((0.0, 16, single.clone()));
+        std::thread::scope(|scope| {
+            let mut window = Lookahead {
+                reuse: None,
+                cm: &cm,
+                state: &state,
+                mode: Mode::Hal,
+                workers: 2,
+                pending_limit: Some(f64::INFINITY),
+                permit: None,
+                ready: std::collections::VecDeque::new(),
+            };
+            // No indivisible work: keep a helper for the caller's own stages.
+            window.fill(scope, &gate, &rest[..2], f64::INFINITY, 8.0, true);
+            assert_eq!(window.ready.len(), 1);
+            assert!(window.advance(1).is_some());
+            // A long job in the second part of the scan leaves a gap.
+            window.fill(scope, &gate, &rest, f64::INFINITY, 8.0, true);
+            assert_eq!(window.ready.len(), 2);
+            assert!(window.advance(16).is_some());
+            assert_eq!(window.ready.front().unwrap().0, 0);
+            assert!(gate.try_lock().is_err());
+            // Refill the last gap without scheduling that long job again.
+            window.fill(scope, &gate, &rest[15..], f64::INFINITY, 8.0, false);
+            assert_eq!(window.ready.len(), 2);
+            let (_, near) = window.advance(1).expect("earlier split");
+            assert_eq!(near.plan.pp, multi.pp);
+            let (_, far) = window.advance(0).expect("single stage");
+            assert_eq!(far.plan.pp, single.pp);
+            assert!(window.ready.is_empty());
             assert!(gate.try_lock().is_ok());
         });
     }

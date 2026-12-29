@@ -1,9 +1,8 @@
-# Challenge 8, two devices and four layers. Design-specific area ratios.
-# Start from n7-five-plane.yaml (#414), including the wafer and assembly
-# models in #344 and #216. Thanks to #144, #162, #176, #178 and #215 for
-# the sources. See experiments/split_rows/README.md for layout and controls.
+# Challenge 8. Eight equal stacks, with three DRAM planes behind each interface.
+# Revised layout for #455. See experiments/split_rows/README.md for a
+# component ledger and explicit changes from #455 and #460.
 schema: silicon-v1
-description: "A 7 nm BF16 card with 96 shared 1024-pin ports per stack."
+description: "A 7 nm BF16 card with one local KV head per stack."
 currency: USD
 wafer:
   price:
@@ -90,11 +89,11 @@ wafer_bonded:
         https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
       confidence: estimate
   layer_per_area:
-    value: 91091177.263936
+    value: 91300174.24908994
     source:
       ref: >-
         Per-plane capacity density in B/mm2 including the pad fields.
-        96 x 50 x 1240 x 2048 / (11.568 mm)^2. Pin rate, 2 KiB rows
+        24 x 64 x 1292 x 2048 / (6.672 mm)^2. Pin rate, 2 KiB rows
         and data organization follow Li et al., ATLAS, Table 3.
         https://arxiv.org/pdf/2604.08044#page=7
         Model 0.59 Gb/mm2 on SK hynix 1c LPDDR6, the projection in
@@ -104,8 +103,8 @@ wafer_bonded:
         https://www.techinsights.com/blog/micron-technology-mt62f1g64d4am-031xtc-d1b-nm-16-gb-lpddr5-memory-floorplan-analysis
         Transfer shared functions to logic per Wang et al., Secs. 2.1-2.2.
         https://www.mdpi.com/2079-9292/12/5/1077
-        Use 144 x 186 um per bank, two 5 x 5 blocks surrounding a
-        720 x 54 um pad field. One port occupies 720 x 1920 um.
+        Use 138 x 202 um banks in two 8 x 4 blocks around a 1104 x 36 um
+        pad field, one 1104 x 1656 um port including routing margin.
         Add a 24 um rim per edge, allowing for the example 20 um
         seal in Dialog, US20200185337A1, Background.
         https://www.freepatentsonline.com/y2020/0185337.html
@@ -114,25 +113,32 @@ wafer_bonded:
         See README for the density, periphery and pitch controls.
       confidence: estimate
   max_layers:
-    value: 4
+    value: 3
     source:
       ref: >-
-        Li et al., ATLAS, Table 3, four memory layers at 0.5 Gb/s per pin
-        (https://arxiv.org/pdf/2604.08044#page=7). Use this design point
-        with one shared interface. Four full wafers and four bond
-        steps buy more capacity with no increase in bandwidth.
+        Li et al., ATLAS, Table 3 (four 1280-row planes per stack),
+        https://arxiv.org/pdf/2604.08044#page=7 and the layer sweep in
+        Mo et al., DeepStack, Fig. 14, https://arxiv.org/pdf/2604.04750#page=11.
+        Fit the byte ledger on three 1292-row planes by doubling the bank
+        count per port relative to one 32-bank row group. Charge three
+        memory wafers and bonds with no gain in bandwidth.
       confidence: estimate
   test_price:
-    value: 10
-    range: [5, 15]
+    value: 2.11
     source:
       ref: >-
-        Silicon Analysts, CoWoS Cost 2026, section "Test economics - the hidden cost
-        multiplier", KGD testing row: USD 5-15 per chiplet
-        (https://siliconanalysts.com/analysis/cowos-packaging-cost-chiplet-vs-monolithic-2026).
-        The row assigns KGD to a diced 3D stack, the same object AccelStack Eq. 13
-        tests as Ctest before bonding; the midpoint USD 10 per stack is charged once per
-        bonded stack outside the wafer-site division, with no area scaling.
+        Test the bonded stack before attach. Use the same two checks
+        per memory plane and one logic check as #460. Taouil et al.,
+        ATS 2010, Secs. III and IV-A, 3.82 US cents per tester second,
+        six seconds per die at the 50 mm2 reference size.
+        https://pure.tue.nl/ws/portalfiles/portal/114339147/ats10.pdf#page=6
+        Scale test seconds with die area, reserving a full interval
+        per interface for the link check and an extra array pass.
+        Convert the tester rate via the BLS CPI-U annual averages
+        for 2010 and 2025, US city average, all items.
+        https://www.bls.gov/regions/northeast/data/consumerpriceindex_us_table.htm
+        Round up to cents after 7 x 6.672^2 x 6 / 50 x 0.0382 x 321.943 / 218.056.
+        The README checks program length and the alternative flat KGD fee.
       confidence: estimate
   scribe_mm:
     value: 0.08
@@ -145,25 +151,24 @@ wafer_bonded:
         https://www.semiconductors.org/wp-content/uploads/2018/08/2011AP.pdf#page=77
       confidence: estimate
   edge_loss_mm:
-    value: 5
+    value: 3
     source:
       ref: >-
-        AccelStack, ICCAD 2025, parameter.ini [Manufacture]: edge_loss 5 mm (wafer
-        edge unusable for bonded sites), as in #215.
-        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+        DISCO recommends 3 mm edge trimming for oxide bonding, Fig. 8
+        and accompanying text, p. 2. Source via #460. Use that width as
+        the exclusion from matching on every wafer. Keep 5 mm as a control.
+        https://disco.co.jp/eg/solution/technical_review/doc/TR16-09_The%20effects%20of%20edge%20trimming_20160610.pdf#page=2
       confidence: estimate
 area:
   fixed:
-    mm2: 27.238224
+    mm2: 12.628208
     source:
       ref: >-
-        Three groups of 32 ports, each with one non-core allocation
-        per Stratum core. One sequencer for lockstep execution in
-        this design and seven vector units. See the control trace.
-        Li et al., ATLAS, Table 3 and Table 4(a), 7 nm.
-        3 x (800 / 16 - 45.43) + 3.67 + 7 x 1.25 mm2.
-        Also reserve the entire 24 um peripheral rim for this die,
-        11.568^2 - 11.520^2 = 1.108224 mm2. See the seal estimate at
+        Li et al., ATLAS, Tables 3-4 and the Stratum comparison at 7 nm.
+        Reserve the full non-core share for 32 channels even at 24.
+        Add a sequencer and three vector groups, plus a 24 um rim on
+        all sides as on the memory die. See the control and I/O tests.
+        800 / 16 - 45.43 + 3.67 + 3 x 1.25 + (6.672^2 - 6.624^2) mm2.
         https://www.freepatentsonline.com/y2020/0185337.html
         https://arxiv.org/pdf/2604.08044#page=10
       confidence: estimate
@@ -209,28 +214,29 @@ area:
           https://arxiv.org/pdf/2510.06513#page=6
         confidence: paper
     stacked_dram:
-      mm2: 30
-      per: 5760GB/s
+      mm2: 7.5
+      per: 1440GB/s
       source:
         ref: >-
-          Six ATLAS controllers per stack, 16 channels of 1024 bits
-          at 0.5 Gb/s each. Table 3 and Table 4(a), 6 x 5.00 mm2.
+          Tile three banks of eight parallel controllers, using
+          24 x 5 / 16 mm2 per stack. The commands are broadcast.
+          Li et al., ATLAS, Tables 3-4, 5.00 mm2 for 16 x 1024-bit
+          channels at 0.5 Gb/s. The 32-channel Stratum entry uses
+          10.04 mm2. The README checks both that scaling and rounding
+          up to two whole 16-channel controllers.
           https://arxiv.org/pdf/2604.08044#page=10
-          Normalize to the effective bandwidth of this stack only.
-          See README for the independent activation requirement.
         confidence: estimate
   links:
-    mm2: 2.82
-    per: 184.8GB/s
+    mm2: 3.66
+    per: 242.4GB/s
     source:
       ref: >-
         ODSA BoW concept, June 2019, slides 3-6, 12 and 15. Credit to #460.
         https://146a55aca6f00848c565-a7635525d40ac1c70300198708936b4e.ssl.cf1.rackcdn.com/images/19c496c4b550cc30f4bed90fe2f7163ecd8dae0e.pdf
-        Count 0.02 mm2 per signal port on the simultaneous bidirectional
-        proposal. Six 16-wire slices at 16 Gb/s per wire per direction
-        at 90 percent payload. One more for 12 GB/s to the host bridge.
-        0.02 x (7 x 19 + 2 x 4) mm2 per (172.8 + 12) GB/s.
-        Off-port control has to fit the fixed budget.
+        Use the simultaneous bidirectional proposal. Four 16-wire slices in each direction around the
+        ring and a ninth for host control. Budget three sets of
+        auxiliary wires. Charge (9 x 19 + 3 x 4) x 0.02 mm2 per
+        (230.4 + 12) GB/s. See the pad map and timing limits.
       confidence: estimate
 memory:
   hbm:
@@ -273,17 +279,17 @@ packaging:
         (https://people.iiis.tsinghua.edu.cn/~gaomy/pubs/gemini.hpca24.pdf#page=8).
 power:
   static_w:
-    value: 24.68
+    value: 8.96
     source:
       ref: >-
-        Charge idle plus control, vector and fabric on every cycle, as
-        in #454. TPUv4i Table 1 for idle (55 W, die below 400 mm2).
+        Charge idle plus control, vectors and two whole fabric allowances,
+        allowing overlap between those estimates. As in #454, start with
+        TPUv4i Table 1, 55 W for a die below 400 mm2. This is a lower
+        bound on reference idle power density.
         https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf#page=2
-        ATLAS Table 4(b) for one sequencer, seven vector units and
-        one fabric allowance per controller, including possible overlap
-        with idle. https://arxiv.org/pdf/2604.08044#page=10
-        55 x 133.818624 / 400 + .73 + 7 x .38 + 6 x .48 W,
-        rounded up to 0.01 W for the selected device.
+        ATLAS Table 4(b), https://arxiv.org/pdf/2604.08044#page=10.
+        55 x 44.515584 / 400 + 0.73 + 3 x 0.38 + 2 x 0.48 W,
+        rounded up for the selected device.
       confidence: estimate
   pj_per_flop:
     format: bf16
@@ -322,30 +328,30 @@ power:
           https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf#page=3
         confidence: paper
   link_pj_per_bit:
-    value: 1.70
+    value: 1.67
     source:
       ref: >-
-        ODSA BoW concept, slide 6, 14 nm energy below 0.7 pJ/bit.
+        ODSA BoW concept (June 2019), p. 6. Credit to #460.
         https://146a55aca6f00848c565-a7635525d40ac1c70300198708936b4e.ssl.cf1.rackcdn.com/images/19c496c4b550cc30f4bed90fe2f7163ecd8dae0e.pdf
-        At each end bill all seven slices at 512 Gb/s per slice,
-        including both directions and unused host capacity. Divide by
-        modeled throughput and round up. 7 x 512 x 0.7 / (184.8 x 8).
+        Budget 0.7 pJ per raw bit sent or received. Count both
+        directions on nine slices including idle host capacity.
+        Round 9 x 512 x 0.7 / (242.4 x 8) up to the next hundredth.
       confidence: estimate
   cap_w:
-    value: 196.17
+    value: 136.35
     source:
       ref: >-
-        Conditional power ceiling for the selected 133.818624 mm2 device.
-        Use 85 C per Li et al., Fig. 12, https://arxiv.org/pdf/2604.08044#page=9.
-        Budget 25 C inlet and 10 K for nonuniformity. Wei et al., Table 3,
-        lidless jets, 27 mm2 K/W corrected, at 1 L/min per 128 mm2.
-        https://doi.org/10.1016/j.applthermaleng.2019.114535
-        Add four 1.2 mm2 K/W interfaces per Oprins et al., as reported
+        Per-stack limit on a 44.515584 mm2 die. Allow 85 C per
+        Li et al., Fig. 12, https://arxiv.org/pdf/2604.08044#page=9.
+        Reserve 10 K for hot spots above a 25 C inlet. Use the
+        measured 10.8 mm2 K/W from Feng et al., ITherm, 2024 (heater)
+        https://doi.org/10.1109/ITherm55375.2024.10709474
+        with three 1.2 mm2 K/W interfaces per Oprins et al., cited
         in Sec. 2 of https://doi.org/10.3390/electronics14132682
-        and 300 um of 130 W/(m K) silicon per Table I at
+        and 250 um of 130 W/(m K) silicon per Table I at
         https://arxiv.org/pdf/2612.32492#page=3.
-        Floor 50 x 133.818624 / (27 + 4 x 1.2 + 300 / 130) W to .01.
-        The cooler, flux and temperature margins require separate validation.
+        Floor 50 x 44.515584 / (10.8 + 3 x 1.2 + 250 / 130) W to 0.01 W.
+        A higher resistance and changes in inlet temperature are tested.
       confidence: estimate
 chiplets:
   max: 4

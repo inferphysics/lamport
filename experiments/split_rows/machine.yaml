@@ -1,27 +1,27 @@
 # Challenge 8. Hypothetical, not a shipping accelerator.
-# Two stacks with 96 shared 1024-pin ports and four bonded memory planes each.
+# Eight stacks with 24 shared 1024-pin ports and three bonded memory planes each.
 # tests/python/test_split_rows.py rebuilds this from machines/fractile-like.yaml.
 # See README.md here for page order, wire budget and sensitivity to bandwidth.
 schema: machine-v1
 name: n7-split-rows
-description: "TP2 with staggered 48 and 52 KiB row openings across four planes."
+description: "TP8. One KV head per stack, 64 KiB row groups and a two-way ring."
 cost_kind: layerwise
-device_count: 2
+device_count: 8
 source: {ref: "Hypothetical design. See silicon/n7-split-rows.yaml for the price inputs.", confidence: assumed}
 device:
   paths:
-    - {id: sram, read_bytes_per_s: 22528GB/s, latency_ns: 5}
-    - {id: stack, read_bytes_per_s: 5760GB/s, latency_ns: 100}
+    - {id: sram, read_bytes_per_s: 6656GB/s, latency_ns: 5}
+    - {id: stack, read_bytes_per_s: 1440GB/s, latency_ns: 100}
     - {id: host_link, read_bytes_per_s: 12GB/s, write_bytes_per_s: 12GB/s, duplex: full, latency_ns: 1000, via: [host_dram]}
   tiers:
-    - {name: sram, kind: sram, path: sram, capacity_bytes: 11534336, kv_formats: [bf16, fp8], uses: [weights, kv, scratch]}
-    - {name: stacked_dram, kind: stacked_dram, path: stack, capacity_bytes: 48758784000, kv_formats: [bf16, fp8], uses: [weights, kv, scratch]}
+    - {name: sram, kind: sram, path: sram, capacity_bytes: 4718592, kv_formats: [bf16, fp8], uses: [scratch]}
+    - {name: stacked_dram, kind: stacked_dram, path: stack, capacity_bytes: 12192841728, kv_formats: [bf16, fp8], uses: [weights, kv]}
     - {name: host, kind: host, path: host_link, capacity_bytes: 128GB, kv_formats: [bf16, fp8], uses: [weights, kv]}
   compute:
-    peak_flops_per_s: {bf16: 417.792e12}
+    peak_flops_per_s: {bf16: 114.688e12}
     efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
 topology:
-  - {level: card, devices: 2, bytes_per_s: 172.8GB/s, hop_ns: 200}
+  - {level: card, devices: 8, bytes_per_s: 230.4GB/s, hop_ns: 80}
   - {level: node, devices: 1, bytes_per_s: 12GB/s, hop_ns: 1000}
 shared_nodes:
   - {id: host_dram, bytes_per_s: 307.2GB/s, devices: all}

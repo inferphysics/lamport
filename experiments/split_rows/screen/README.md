@@ -1,9 +1,9 @@
-# Testing eight ports at a time
+# Testing eight memory ports at a time
 
 [Design and costing](../README.md) · [Order](order.v) · [Datapath](lane.v) · [Fault cases](screen.py) · [Synthesis](synth.py)
 
-One 6.672 mm stack has 24 independent paths. Their interfaces to
-the three planes share wires vertically. This study parallelizes
+One 5.784 mm stack has 16 independent paths. Their interfaces to
+the four planes share wires vertically. This study parallelizes
 across ports, never across planes on a shared path. Both memory
 passes remain in the program. The price depends on a tester that
 can give the array work this parallelism. The serial control in
@@ -11,34 +11,35 @@ the design note prices the same stack without that saving.
 
 ## Time budget
 
-Use one block of 5.34187008 s per die-sized check as in the
+Use one block of 4.01455872 s per die-sized check as in the
 [serial control](../README.md#test-policy-and-risk). Keep the whole
-logic block, six array blocks at 1/8 time each and a separate
+logic block, eight array blocks at 1/8 time each and a separate
 1/100 block per interface. The last ratio follows the Taouil
 cost model. The blocks are allowances. The following independent
 count checks that the data movement and comparisons can fit.
 
 | Step | Page commands | Refresh sweeps | At 200 ns, s | Reserved, s |
 | --- | ---: | ---: | ---: | ---: |
-| Two passes on two backgrounds | 14,883,840 | 204 | 3.134909 | |
-| Coordinate tags and inverses | 1,488,384 | 24 | 0.316282 | |
-| **Arrays** | **16,372,224** | **228** | **3.451190** | **4.006403** |
-| Serial walking patterns | 294,912 | 72 | 0.114797 | |
-| Wire signatures | 12 | 3 | 0.002328 | |
-| **Interfaces** | **294,924** | **75** | **0.117125** | **0.160256** |
-| **Data total** | **16,667,148** | **303** | **3.568315** | **4.166659** |
-| Logic and external links | | | Unmeasured | 5.341870 |
-| **Total budget** | | | | **9.508529** |
+| Two passes on two backgrounds | 14,888,960 | 208 | 3.219738 | |
+| Coordinate tags and inverses | 1,488,896 | 32 | 0.335002 | |
+| **Arrays** | **16,377,856** | **240** | **3.554739** | **4.014559** |
+| Serial walking patterns | 262,144 | 64 | 0.126874 | |
+| Wire signatures | 16 | 4 | 0.004656 | |
+| **Interfaces** | **262,160** | **68** | **0.131530** | **0.160582** |
+| **Data total** | **16,640,016** | **308** | **3.686269** | **4.175141** |
+| Logic and external links | | | Unmeasured | 4.014559 |
+| **Total budget** | | | | **8.189700** |
 
-A command uses 100 ns for a cold activation and 64 ns for 32 beats
-of 1,024 bits. Allow 36 ns for command distribution, turnaround,
+Run the test in single-edge mode at 500 MHz, half the proposed
+1 Gb/s per pin in service. A command uses 100 ns for a cold open
+and 64 ns for 32 beats of 1,024 bits. Allow 36 ns for distribution,
 completion and compare drain. The time includes a full refresh at
 75,000 commands or the end of a stage, whichever comes first. One
-refresh visits both groups in 1,292 rows on three planes at 100 ns
-each, across all ports in parallel. This takes 775,200 ns. A row
-waits at most 15.7752 ms at the proposed access time, allowing for
+refresh visits both groups in 1,454 rows on four planes at 100 ns
+each, across all ports in parallel. This takes 1,163,200 ns. A row
+waits at most 16.1632 ms at the proposed access time, allowing for
 the sweep itself. At 225 ns both time budgets still hold. At 250 ns
-the data alone take 4.402 s and exceed the 4.167 s allowance. At
+the data alone take 4.518 s and exceed the 4.175 s allowance. At
 either time the refresh interval remains below 32 ms. Extra stalls
 must also respect retention.
 
@@ -63,11 +64,11 @@ provides this port schedule or a price for this device.
 1. Issue a word-oriented March C− sequence on one plane. Write a
    background up, read and invert up, read and restore up, repeat
    those two steps down, finally read up. For each read/write
-   step keep both commands of a pair together. Visit all 41,344
+   step keep both commands of a pair together. Visit all 46,528
    pages per port, including reserves. Each direction orders first
    by local page then by group. Reverse both on the way down.
    Use uniform, alternating, uniform and alternating backgrounds.
-   The total is 119,070,720 individual port accesses.
+   The total is 119,111,680 individual port accesses.
 2. Fill **all planes** with coordinate tags before reading them
    back. Repeat with complemented tags. In each 64-bit word the
    low 32 bits encode port, plane, row, bank pair, beat and slot
@@ -79,30 +80,39 @@ provides this port schedule or a price for this device.
    walking one and zero. This phase runs one port at a time.
 4. Write and read an identification page on each plane and repeat
    inverted, using all ports as in a normal full stripe. Give each
-   wire a different 15-bit index, plus a common zero. Send one bit
-   and its complement in adjacent beats. For any of the 301,977,600
+   wire a different 14-bit index and two common zeros. Send a bit
+   and its complement in adjacent beats. For any of the 134,209,536
    wire pairs, a differing bit gives opposite transitions. The
    common bit gives equal transitions. The second page reverses
    both. This proves the stimulus at the digital outputs. Analog
    settling, shorts and path observability still need physical tests.
 
 The four scans through each plane partition the ports differently.
-Assign each port a slot in the permutation in [screen.py](screen.py).
-Group the slots into eight triples. For triple numbers 1 through 8
-let a and b be their two base-three digits. For position c within
-a triple use groups
+Number ports p in row-major order. Assign p when p < 8 and
+23 − p otherwise. Partition on bit 0 in the first scan and move
+one bit higher each scan. In hex, use the following masks.
 
-~~~text
-c, c+a, c+b, c+a-b       (modulo 3)
-~~~
+| Scan | First group | Second group | Background |
+| --- | --- | --- | --- |
+| 0 | aa55 | 55aa | uniform |
+| 1 | cc33 | 33cc | alternating |
+| 2 | f00f | 0ff0 | uniform |
+| 3 | 00ff | ff00 | alternating |
 
-All groups contain eight ports. Two different slots agree in at
-most two scans. The permutation also gives each of the 68 adjacent
-pairs on the 6 × 4 grid, including diagonals, a shared scan. Four
-partitions into only two groups can encode at most 16 different
-histories. At least two of the 24 ports would always move together.
-Eight is the largest equal group size avoiding that problem for
-these four scans. The sequencer stores 12 masks, three per scan. The C++ reference reconstructs them from the formula.
+The eight stored masks each have eight set bits.
+[order_test.cpp](order_test.cpp) reconstructs them from the rule.
+All 16 histories differ, so every pair is separated at least once.
+Complementary histories are two grid rows apart. All 42 neighboring
+pairs, including diagonals, are also active together at least once.
+For equal disjoint batches of the 16 ports, the only larger width
+is 16. That would move every pair together in every scan.
+
+Switching all ports at once would still check each cell. However,
+it removes the idle-neighbor opportunities in the experiment below.
+Using fewer ports requires longer, but may help if simultaneous
+activation exceeds electrical limits. The time for the data portion
+with four active ports is 7.204 s at 200 ns per command. The
+[card study](../README.md) gives both price sensitivities.
 
 ## What the fault experiment tests
 
@@ -116,12 +126,12 @@ compares the projection to the full order on three addresses.
 
 | Case | Alarms / injected |
 | --- | ---: |
-| Same address on two ports, fixed groups | 9,216 / 13,248 |
-| Same address, rotating groups | 13,248 / 13,248 |
-| Same address, one port at a time | 13,248 / 13,248 |
-| Different addresses in either order, rotating | 26,496 / 26,496 |
-| Stuck and blocked transitions on a four-page model | 768 / 768 |
-| Read, write or two-way aliases on a 96-word model | 27,360 / 27,360 |
+| Same address on two ports, fixed groups | 3,072 / 5,760 |
+| Same address, rotating groups | 5,760 / 5,760 |
+| Same address, one port at a time | 5,760 / 5,760 |
+| Different addresses in either order, rotating | 11,520 / 11,520 |
+| Stuck and blocked transitions on a four-page model | 512 / 512 |
+| Read, write or two-way aliases on a 128-word model | 48,768 / 48,768 |
 | Consistent read and write swaps on that model | 0 / 4 |
 
 These are counts of synthetic cases. There is no population
@@ -142,7 +152,7 @@ starting. Give the selected [lane](lane.v) the burst beat and
 read or write strobe. It forwards normal writes outside test.
 The read path compares 32 chunks and accumulates a sticky error
 per port. Leave a cycle after the final comparison before
-sampling the flags. The host must check all 24 flags and
+sampling the flags. The host must check all 16 flags and
 completion, including timeouts. The simulation delays selected
 acknowledgments to check backpressure. It counts operations,
 not the analog access times assigned above.
@@ -158,25 +168,25 @@ The totals below include those delay cells.
 
 | Cell area including delay cells | µm² |
 | --- | ---: |
-| 64-register controller | 82.989360 |
-| Largest of 24 lanes | 1,011.808260 |
-| Actual sum with controller | 23,680.223640 |
-| Controller and 24 largest lanes | 24,366.387600 |
+| 62-register controller | 77.798880 |
+| Largest of 16 lanes | 1,002.739500 |
+| Actual sum with controller | 15,780.837960 |
+| Controller and 16 largest lanes | 16,121.630880 |
 
 Use the [40% utilization setting for ASAP7 ibex](https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/3dd5892cd1d7559b1c9a1efadd25adde5b6c2820/flow/designs/asap7/ibex/config.mk)
-as a placement allowance. Round 0.060916 mm² up to 0.07 mm².
+as a placement allowance. Round 0.040305 mm² up to 0.05 mm².
 This is a transfer from an academic library and floorplan.
 For the 500 MHz boundary use 2,000 ps between clock edges,
 100/50 ps setup/hold uncertainty, inputs arriving 100–300 ps
 after the edge with 25 ps transition, output delays from −50 to
-300 ps and a 4 fF load. Minimum reported slack over all 25 blocks
+300 ps and a 4 fF load. Minimum reported slack over all 17 blocks
 in ps follows.
 
 | Library corner | Setup | Hold |
 | --- | ---: | ---: |
 | TT | 691.284 | 44.945 |
 | SS | 380.803 | 59.636 |
-| FF | 863.823 | 25.830 |
+| FF | 864.493 | 25.830 |
 
 These are ideal-wire local paths. A sequencer output is a local
 handoff to the existing command distribution. Long wires and
@@ -187,6 +197,10 @@ unverified. Testing must run with compute idle and provisioned
 cooling. The per-stack power model is for inference. The added
 cells share the die's existing static allowance. No switching
 power or simultaneous activation limit has been measured for test.
+A failure that appears only at the faster service rate can escape.
+An at-speed loopback and tests at process and temperature extremes
+would be important before relying on the part. No defective-parts
+per million estimate can be inferred from this schedule.
 
 ## Reproduce
 
@@ -205,9 +219,9 @@ verilator --cc --exe --build -j 2 --top-module screen_order \
 "$work/obj/Vscreen_order"
 ~~~
 
-The lane test expects 55,392 vectors and 40,960 injected data
+The lane test expects 37,952 vectors and 27,306 injected data
 mismatches. The controller test compares every command and
-expects 16,667,148 transfers and 303 refresh sweeps. For
+expects 16,640,016 transfers and 308 refresh sweeps. For
 mapping, set `LIB` to the pinned NLDM directory linked above.
 Files may be plain or gzipped. The FF SIMPLE file uses revision
 250407. The script runs synthesis in a temporary directory and

@@ -8,16 +8,16 @@ module tb;
   reg [4:0] pair_id, beat;
   reg [9:0] walking;
   reg [1023:0] fifo_out;
-  wire [23:0] bad;
-  wire [1023:0] data [0:23];
-  reg [1023:0] reference [0:23];
-  reg [1023:0] observed [0:23];
-  reg [15:0] code [0:24575];
+  wire [15:0] bad;
+  wire [1023:0] data [0:15];
+  reg [1023:0] reference [0:15];
+  reg [1023:0] observed [0:15];
+  reg [15:0] code [0:16383];
   integer p, i, j, n, k, cases=0, injections=0;
   reg [31:0] address_id;
   genvar lane;
   generate
-    for (lane=0;lane<24;lane=lane+1) begin
+    for (lane=0;lane<16;lane=lane+1) begin
       memory_lane #(.PORT(lane)) partial(.clk(clk),.clear(clear),.write_test(write_test),
         .read_test(read_test),.pattern(pattern),.inverse(inverse),.row(row),.pair_id(pair_id),
         .plane(plane),.beat(beat),.walking(walking),.fifo_out(fifo_out),
@@ -35,7 +35,7 @@ module tb;
     begin
       write_test=1; read_test=1;
       #1;
-      for(p=0;p<24;p=p+1) begin
+      for(p=0;p<16;p=p+1) begin
         if(pattern==0) reference[p]=walking[0]?{512{2'b10}}:0;
         if(pattern==1) begin
           for(j=0;j<16;j=j+1) begin
@@ -56,27 +56,27 @@ module tb;
       end
       step;
       if(bad!==0)$fatal(1,"unexpected failure");
-      cases=cases+24;
+      cases=cases+16;
     end
   endtask
   initial begin
     fifo_out={32{32'h29a73f0d}};
     row=0; pair_id=0; plane=0; beat=0; pattern=0; inverse=0; walking=0;
-    for(p=0;p<24;p=p+1)observed[p]=0;
+    for(p=0;p<16;p=p+1)observed[p]=0;
     do_clear;
-    for(p=0;p<24;p=p+1)if(data[p]!==fifo_out)$fatal(1,"passthrough");
+    for(p=0;p<16;p=p+1)if(data[p]!==fifo_out)$fatal(1,"passthrough");
     for(k=0;k<2;k=k+1)begin
       inverse=k;pattern=0;
       for(n=0;n<2;n=n+1) begin walking=n;confirm;end
       pattern=1;
-      for(n=0;n<3;n=n+1) begin
+      for(n=0;n<4;n=n+1) begin
         plane=n;
-        for(i=0;i<32;i=i+1)begin beat=i;row=(i==31)?1291:41*i;pair_id=31-i;confirm;end
+        for(i=0;i<32;i=i+1)begin beat=i;row=(i==31)?1453:41*i;pair_id=31-i;confirm;end
       end
       pattern=2;
       for(i=0;i<32;i=i+1)begin
         beat=i;confirm;
-        for(p=0;p<24;p=p+1) begin
+        for(p=0;p<16;p=p+1) begin
           for(j=0;j<1024;j=j+1) begin
             if(k==0 && i%2==0) code[1024*p+j][i/2]=data[p][j];
             // Every even-to-odd edge is a logical transition.
@@ -89,25 +89,25 @@ module tb;
       pattern=3;
       for(i=0;i<1024;i=i+1)begin walking=i;confirm;end
     end
-    for(i=0;i<24576;i=i+1)
+    for(i=0;i<16384;i=i+1)
       if(code[i]!==i[15:0])$fatal(1,"signature identity");
     write_test=0;read_test=0;step;
     if(bad!==0)$fatal(1,"drain of good reads");
     for(i=0;i<1024;i=i+1) begin
       do_clear;
       pattern=0;inverse=0;walking=0;read_test=1;
-      for(p=0;p<24;p=p+1)begin
+      for(p=0;p<16;p=p+1)begin
         observed[p]=0;
         if(((p+i)%3)!=0)begin observed[p][i]=1;injections=injections+1;end
       end
       step; read_test=0;step;step;
-      for(p=0;p<24;p=p+1)if(bad[p]!==(((p+i)%3)!=0))$fatal(1,"partial error mask");
+      for(p=0;p<16;p=p+1)if(bad[p]!==(((p+i)%3)!=0))$fatal(1,"partial error mask");
       do_clear;
       read_test=1;
-      for(p=0;p<24;p=p+1)begin observed[p]=0;observed[p][i]=1;end
+      for(p=0;p<16;p=p+1)begin observed[p]=0;observed[p][i]=1;end
       step;read_test=0;step;step;
-      if(bad!==24'hffffff)$fatal(1,"missed injected bit");
-      injections=injections+24;
+      if(bad!==16'hffff)$fatal(1,"missed injected bit");
+      injections=injections+16;
     end
     do_clear;
     $display("PASS vectors=%0d comparator errors injected=%0d",cases,injections);$finish;

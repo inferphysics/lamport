@@ -1,8 +1,8 @@
-# Challenge 8. Eight equal stacks, with three DRAM planes behind each interface.
+# Challenge 8. Eight equal stacks, with four DRAM planes behind each interface.
 # Revised layout for #455. See experiments/split_rows/README.md for a
 # component ledger and explicit changes from #455 and #460.
 schema: silicon-v1
-description: "A 7 nm BF16 card with one local KV head per stack."
+description: "A 7 nm FP8 card with one local KV head per stack."
 currency: USD
 wafer:
   price:
@@ -89,11 +89,11 @@ wafer_bonded:
         https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
       confidence: estimate
   layer_per_area:
-    value: 91300174.24908994
+    value: 91146027.86529922
     source:
       ref: >-
         Per-plane capacity density in B/mm2 including the pad fields.
-        24 x 64 x 1292 x 2048 / (6.672 mm)^2. Pin rate, 2 KiB rows
+        16 x 64 x 1454 x 2048 / (5.784 mm)^2. 2 KiB rows
         and data organization follow Li et al., ATLAS, Table 3.
         https://arxiv.org/pdf/2604.08044#page=7
         Model 0.59 Gb/mm2 on SK hynix 1c LPDDR6, the projection in
@@ -103,8 +103,8 @@ wafer_bonded:
         https://www.techinsights.com/blog/micron-technology-mt62f1g64d4am-031xtc-d1b-nm-16-gb-lpddr5-memory-floorplan-analysis
         Transfer shared functions to logic per Wang et al., Secs. 2.1-2.2.
         https://www.mdpi.com/2079-9292/12/5/1077
-        Use 138 x 202 um banks in two 8 x 4 blocks around a 1104 x 36 um
-        pad field, one 1104 x 1656 um port including routing margin.
+        Use 179 x 175 um banks in two 8 x 4 blocks around a 1434 x 30 um
+        pad field, one 1434 x 1434 um port including routing margin.
         Add a 24 um rim per edge, allowing for the example 20 um
         seal in Dialog, US20200185337A1, Background.
         https://www.freepatentsonline.com/y2020/0185337.html
@@ -113,18 +113,18 @@ wafer_bonded:
         See README for the density, periphery and pitch controls.
       confidence: estimate
   max_layers:
-    value: 3
+    value: 4
     source:
       ref: >-
         Li et al., ATLAS, Table 3 (four 1280-row planes per stack),
         https://arxiv.org/pdf/2604.08044#page=7 and the layer sweep in
         Mo et al., DeepStack, Fig. 14, https://arxiv.org/pdf/2604.04750#page=11.
-        Fit the byte ledger on three 1292-row planes by doubling the bank
-        count per port relative to one 32-bank row group. Charge three
+        Fit the byte ledger on four 1454-row planes by doubling the bank
+        count per port relative to one 32-bank row group. Charge four
         memory wafers and bonds with no gain in bandwidth.
       confidence: estimate
   test_price:
-    value: 0.54
+    value: 0.47
     source:
       ref: >-
         USD per diced stack before attach. Scale the example of Taouil
@@ -139,7 +139,7 @@ wafer_bonded:
         https://hsienhsinlee.github.io/MARS/pub/3dic12.pdf#page=4
         Budget one logic interval, two array checks per plane at
         eight ports per command and serial link checks. Round up cents
-        on (1 + 6/8 + 3/100) x 6.672^2 x 6 / 50 x 0.0382 x 321.943 / 218.056.
+        on (1 + 8/8 + 4/100) x 5.784^2 x 6 / 50 x 0.0382 x 321.943 / 218.056.
         The command count in experiments/split_rows/screen checks this
         transfer of tester time. See the separate serial and fixed fees.
       confidence: estimate
@@ -164,17 +164,20 @@ wafer_bonded:
       confidence: estimate
 area:
   fixed:
-    mm2: 12.698208
+    mm2: 13.027980544
     source:
       ref: >-
         Li et al., ATLAS, Tables 3-4 and the Stratum comparison at 7 nm.
-        Reserve the full non-core share for 32 channels even at 24.
+        Reserve the full non-core share for 32 channels even at 16.
         Add a sequencer and three vector groups, plus a 24 um rim on
         all sides as on the memory die. See the control and I/O tests.
-        800 / 16 - 45.43 + 3.67 + 3 x 1.25 + (6.672^2 - 6.624^2) + 0.07 mm2.
-        The last term is the built-in test logic. Map the controller
-        plus 24 copies of the largest lane with ASAP7. Round up
-        24366.3876 um2 / 0.40 to a hundredth of a mm2. See
+        800 / 16 - 45.43 + 3.67 + 3 x 1.25 + (5.784^2 - 5.736^2) + 0.05 mm2.
+        Plus 596736 fixed input alignment stages at 0.2916 um2 each
+        and 40% utilization, 0.435020544 mm2. See the input queues
+        and row offset formula in the study. The 0.05 is built-in
+        test logic. Map the controller
+        plus 16 copies of the largest lane with ASAP7. Round up
+        16121.63088 um2 / 0.40 to a hundredth of a mm2. See
         experiments/split_rows/screen/synth.py and the OpenROAD
         ibex utilization setting for this predictive technology.
         https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/3dd5892cd1d7559b1c9a1efadd25adde5b6c2820/flow/designs/asap7/ibex/config.mk
@@ -191,20 +194,21 @@ area:
         https://www-vlsi.es.kit.ac.jp/thesis/doctor/pdf/yokoyama.pdf#page=111
       confidence: estimate
   compute:
-    format: bf16
-    mm2: 167.8466796875
+    format: fp8
+    mm2: 88.023105
     per: 1e15
     source:
       confidence: estimate
       ref: >-
-        Jouppi et al., ISCA 2021, TPUv4i, Tables 1 and 7, 7 nm,
-        11% of 400 mm2 for four 128 x 128 arrays. Credit to #178.
-        https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf
-        Transfer area per MAC, not per FLOP. Use the D1 operating
-        point for BF16 on TSMC 7 nm (Tesla, Hot Chips 2024, p. 13).
-        https://hc2024.hotchips.org/assets/program/conference/day2/17_HC2024_Tesla_TTPoE_v5.pdf#page=13
-        44 mm2 / (4 x 128 x 128 x 2 x 2 GHz) scaled to 1 PFLOP/s.
-        The combined area and clock have not been demonstrated.
+        Estimate from placed and routed blocks on the predictive ASAP7
+        RVT library at a 500 ps cell clock and 1 ns conversion clock.
+        Each 8.192 TFLOP/s panel uses 512 x 35.424 x 35.640 um2 for
+        two-by-two dot product patches and 64 x 17.712 x 55.08 um2
+        for conversion, plus 128 x 35.424 x 2.70 um2 for steering.
+        Divide by 8192 to obtain mm2 per PFLOP/s.
+        See experiments/split_rows/dot for RTL, simulation, floorplans
+        and timing. Prediction only. https://asap.asu.edu/
+        https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/tree/3dd5892cd1d7559b1c9a1efadd25adde5b6c2820/flow/platforms/asap7
   memory_interface:
     hbm:
       mm2: 12.21
@@ -223,17 +227,21 @@ area:
           https://arxiv.org/pdf/2510.06513#page=6
         confidence: paper
     stacked_dram:
-      mm2: 7.5
-      per: 1440GB/s
+      mm2: 5.25
+      per: 1600GB/s
       source:
         ref: >-
-          Tile three banks of eight parallel controllers, using
-          24 x 5 / 16 mm2 per stack. The commands are broadcast.
-          Li et al., ATLAS, Tables 3-4, 5.00 mm2 for 16 x 1024-bit
-          channels at 0.5 Gb/s. The 32-channel Stratum entry uses
-          10.04 mm2. The README checks both that scaling and rounding
-          up to two whole 16-channel controllers.
+          Li et al., ATLAS, Tables 3-4. 5.00 mm2 for 16 x 1024-bit
+          channels at 0.5 Gb/s. Retain channel count and controller,
+          add a second edge on the external bus. Budget sixteen
+          additional registers per wire at 0.2916 um2 per DFFHQNx1,
+          with a 40% placement target, including both data directions,
+          plus their local steering. Add four more register-equivalents
+          per wire for local steering. Round 0.23887872 up to 0.25 mm2.
+          See README for the explicit gates and full-controller case.
           https://arxiv.org/pdf/2604.08044#page=10
+          https://www-vlsi.stanford.edu/people/alum/pdf/1810_Ha_DRAMEnergy.pdf#page=31
+          https://asap.asu.edu/
         confidence: estimate
   links:
     mm2: 3.66
@@ -288,7 +296,7 @@ packaging:
         (https://people.iiis.tsinghua.edu.cn/~gaomy/pubs/gemini.hpca24.pdf#page=8).
 power:
   static_w:
-    value: 8.96
+    value: 14.72
     source:
       ref: >-
         Charge idle plus control, vectors and two whole fabric allowances,
@@ -297,16 +305,26 @@ power:
         bound on reference idle power density.
         https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf#page=2
         ATLAS Table 4(b), https://arxiv.org/pdf/2604.08044#page=10.
-        55 x 44.515584 / 400 + 0.73 + 3 x 0.38 + 2 x 0.48 W,
-        rounded up for the selected device.
+        55 x 33.454656 / 400 + 0.73 + 3 x 0.38 + 2 x 0.48 W,
+        rounded up to 7.44 W. Add the power of 596736 delay stages
+        at full rate and 262144 interface flip-flops at half rate, 0.159937 mW
+        per 16-bit feed under the fast corner stimulus. Charge it at
+        full duty here. Round the sum up to 14.72 W. See
+        experiments/split_rows/dot and https://asap.asu.edu/.
       confidence: estimate
   pj_per_flop:
-    format: bf16
-    value: 0.204
+    format: fp8
+    value: 0.54
     source:
       ref: >-
-        Li et al., ATLAS, Table 4 (ATLAS row, panel b, p. 10) and Table 3: 3.13 W
-        at 15.36 TFLOP/s, FP16 proxy for BF16. https://arxiv.org/pdf/2604.08044
+        ASAP7 RVT OpenROAD power analysis with extracted parasitics
+        and a switching trace. Use the fast corner and all converters
+        active, (512 x 8.12464 + 64 x 3.61945 + 128 x 0.159937) mW / 8.192 TFLOP/s
+        rounded up to the next 0.01 pJ. See experiments/split_rows/dot.
+        This is a block estimate for an unbuilt device. Include the
+        other two libraries separately in the sensitivity study.
+        https://asap.asu.edu/
+        https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/tree/3dd5892cd1d7559b1c9a1efadd25adde5b6c2820/flow/platforms/asap7
       confidence: estimate
   pj_per_bit:
     hbm:
@@ -347,19 +365,22 @@ power:
         Round 9 x 512 x 0.7 / (242.4 x 8) up to the next hundredth.
       confidence: estimate
   cap_w:
-    value: 136.35
+    value: 117.73
     source:
       ref: >-
-        Per-stack limit on a 44.515584 mm2 die. Allow 85 C per
+        Per-stack ceiling on a 33.454656 mm2 site. Allow 85 C per
         Li et al., Fig. 12, https://arxiv.org/pdf/2604.08044#page=9.
-        Reserve 10 K for hot spots above a 25 C inlet. Use the
-        measured 10.8 mm2 K/W from Feng et al., ITherm, 2024 (heater)
-        https://doi.org/10.1109/ITherm55375.2024.10709474
-        with three 1.2 mm2 K/W interfaces per Oprins et al., cited
+        Use a 25 C inlet and reserve 10 K for hot spots as in #455.
+        Transfer measured 0.071 K/W on a 1 cm2 Si coupon, normalized
+        to 7.1 mm2 K/W, water and 214 kPa design pressure drop.
+        https://doi.org/10.1109/SEMI-THERM.2014.6892207
+        Apply that specific test point separately from our sensitivity
+        to higher resistance. Add the full stack path on top of it,
+        with four 1.2 mm2 K/W interfaces per Oprins et al., cited
         in Sec. 2 of https://doi.org/10.3390/electronics14132682
-        and 250 um of 130 W/(m K) silicon per Table I at
+        and 300 um of 130 W/(m K) silicon per Table I at
         https://arxiv.org/pdf/2612.32492#page=3.
-        Floor 50 x 44.515584 / (10.8 + 3 x 1.2 + 250 / 130) W to 0.01 W.
+        Floor 50 x 33.454656 / (7.1 + 4 x 1.2 + 300 / 130) W to 0.01 W.
         A higher resistance and changes in inlet temperature are tested.
       confidence: estimate
 chiplets:

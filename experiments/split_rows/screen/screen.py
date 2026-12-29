@@ -1,4 +1,4 @@
-"""Test order, resource use and signature checks for the 24-port layout."""
+"""Test order, resource use and signature checks for the 16-port layout."""
 
 from __future__ import annotations
 
@@ -6,22 +6,19 @@ import math
 from collections.abc import Iterator
 from itertools import combinations, permutations, product
 
-PORTS, PLANES, ROWS, PAIRS, WIDTH = 24, 3, 1292, 32, 1024
-# Four vectors of three disjoint 8-port masks.
-# Physical port number increases across each row of the 6 by 4 grid.
-SLOT = (12, 18, 21, 20, 5, 13, 6, 0, 16, 1, 8, 10, 15, 11, 4, 9, 17, 22, 3, 2, 7, 23, 14, 19)
+PORTS, PLANES, ROWS, PAIRS, WIDTH = 16, 4, 1454, 32, 1024
+# Each scan uses one bit of a port's code. Complements are two rows apart.
+# Physical numbers are row-major on the 4 x 4 grid.
+SLOT = (0, 1, 2, 3, 4, 5, 6, 7, 15, 14, 13, 12, 11, 10, 9, 8)
 REFRESH = 2 * PLANES * ROWS * 100
 
 
 def groups(port: int) -> tuple[int, ...]:
-    # 24 ports are eight triples. All four partitions give three groups of 8.
-    triple, p = divmod(SLOT[port], 3)
-    a, b = divmod(triple + 1, 3)
-    return p, (p + a) % 3, (p + b) % 3, (p + a - b) % 3
+    return tuple((SLOT[port] >> scan) & 1 for scan in range(4))
 
 
 def masks(scan: int) -> list[int]:
-    return [sum(1 << p for p in range(24) if groups(p)[scan] == i) for i in range(3)]
+    return [sum(1 << p for p in range(PORTS) if groups(p)[scan] == i) for i in range(2)]
 
 
 def phases(descending: bool, scan: int) -> tuple[int, ...]:
@@ -93,20 +90,20 @@ def checks() -> None:
     assert sorted(SLOT) == list(range(PORTS))
     for k in range(4):
         m = masks(k)
-        assert sum(m) == 2**24 - 1 and all(x.bit_count() == 8 for x in m)
-        assert m[0] | m[1] | m[2] == 2**24 - 1
-        print(k, *(f"{x:06x}" for x in m))
+        assert sum(m) == 2**PORTS - 1 and all(x.bit_count() == 8 for x in m)
+        assert m[0] | m[1] == 2**PORTS - 1
+        print(k, *(f"{x:04x}" for x in m))
     pairs = 0
     for i, j in combinations(range(PORTS), 2):
         overlap = sum(x == y for x, y in zip(groups(i), groups(j), strict=True))
-        assert overlap <= 2
-        if abs(i % 6 - j % 6) <= 1 and abs(i // 6 - j // 6) <= 1:
+        assert overlap <= 3
+        if abs(i % 4 - j % 4) <= 1 and abs(i // 4 - j // 4) <= 1:
             assert overlap >= 1
             pairs += 1
-    assert pairs == 68
+    assert pairs == 42
     dq = [wire_signature(p, j) for p in range(PORTS) for j in range(WIDTH)]
-    assert len(set(dq)) == len(dq) == 24576 and all(x.bit_count() == 16 for x in dq)
-    # Even beats are 15 unique coordinate bits plus a common zero.
+    assert len(set(dq)) == len(dq) == 16384 and all(x.bit_count() == 16 for x in dq)
+    # Even beats are 14 unique coordinate bits plus two common zeros.
     # Odd beats immediately invert. For any pair, select the common zero
     # and any differing bit. Include the second page with both polarities
     # reversed. This gives 00->11, 11->00, 01->10 and 10->01.
@@ -114,10 +111,10 @@ def checks() -> None:
         assert (signature >> 30) == 2
         assert (signature ^ (signature >> 1)) & 0x55555555 == 0x55555555
         assert all(((signature >> (2 * i)) & 1) == ((k >> i) & 1) for i in range(16))
-    assert math.comb(len(dq), 2) == 301_977_600
+    assert math.comb(len(dq), 2) == 134_209_536
     print("wire pairs", math.comb(len(dq), 2))
     print("timing ns", *budget(), sum(budget()))
-    for width in (1, 2, 4, 6, 8, 12, 24):
+    for width in (1, 2, 4, 8, 16):
         print(width, *(f"{sum(budget(width, ns)) * 1e-9:.6f}" for ns in (164, 200, 225, 250)))
     print("port reads/writes", 40 * PLANES * PORTS * PAIRS * ROWS)
 
@@ -200,7 +197,7 @@ def projection_check() -> None:
 
 def coord_check() -> None:
     """All entries in a small stack, including aliases across planes and ports."""
-    sample = list(product(range(8), range(3), range(4)))
+    sample = list(product(range(8), range(4), range(4)))
     values = [word(p, d, r, 0, 0, pos=0) for p, d, r in sample]
     scale = len(values)
     assert len(set(values)) == scale
@@ -273,17 +270,17 @@ def validate() -> None:
     checks()
     projection_check()
     coord_check()
-    assert small_cells() == 768
-    print("bit faults", 768)
+    assert small_cells() == 512
+    print("bit faults", 512)
     fixed = paired_faults([(p // 8,) * 4 for p in range(PORTS)])
     rotated = [groups(p) for p in range(PORTS)]
     changed = paired_faults(rotated)
     serial = paired_faults([(p,) * 4 for p in range(PORTS)])
     distinct = paired_faults(rotated, (-1, 1))
     print("alarms and misses", fixed, changed, serial, distinct)
-    assert serial == changed == (13248, 0)
-    assert fixed == (9216, 4032)
-    assert distinct == (26496, 0)
+    assert serial == changed == (5760, 0)
+    assert fixed == (3072, 2688)
+    assert distinct == (11520, 0)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 {
   "params": [
     "level.card.devices",
-    "peak.bf16"
+    "peak.fp8"
   ],
   "grids": [
     [
@@ -32,8 +32,8 @@
           8.0,
           114688000000000.0
         ],
-        "cost": 242.86805055621215,
-        "tpot_s": 0.009796030331065755,
+        "cost": 228.54160298501404,
+        "tpot_s": 0.009471100589569164,
         "split": {
           "tp": 8,
           "dp": 1,
@@ -41,7 +41,7 @@
           "expert_parallel": false,
           "groups_in_flight": 1
         },
-        "bottleneck": "read:stack",
+        "bottleneck": "compute",
         "ttft_s": null,
         "excluded": null
       },
@@ -50,24 +50,24 @@
           "param": "level.card.devices",
           "direction": "down",
           "value": 4.0,
-          "tpot_s": 0.9384706089777787,
-          "cost_delta": -121.43402527810608,
+          "tpot_s": 0.9382249848707488,
+          "cost_delta": -114.27080149250702,
           "binding": true
         },
         {
-          "param": "peak.bf16",
+          "param": "peak.fp8",
           "direction": "down",
           "value": 106496000000000.0,
-          "tpot_s": 0.010007065592185605,
+          "tpot_s": 0.010051865592185585,
           "cost_delta": 0.0,
           "binding": true
         },
         {
-          "param": "peak.bf16",
+          "param": "peak.fp8",
           "direction": "up",
           "value": 122880000000000.0,
-          "tpot_s": 0.009789050412698407,
-          "cost_delta": 7.347622120804715,
+          "tpot_s": 0.00905315281269841,
+          "cost_delta": 4.256709246942279,
           "binding": false
         }
       ],
@@ -80,20 +80,20 @@
         1.0,
         139264000000000.0
       ],
-      "cost": 33.31955146379295,
+      "cost": 30.388655206338257,
       "tpot_s": null,
       "split": null,
       "bottleneck": null,
       "ttft_s": null,
-      "excluded": null
+      "excluded": "power 121 W exceeds the 118 W cap"
     },
     {
       "values": [
         2.0,
         139264000000000.0
       ],
-      "cost": 66.6391029275859,
-      "tpot_s": 2.8541176526222234,
+      "cost": 60.77731041267651,
+      "tpot_s": 2.854100925639584,
       "split": {
         "tp": 2,
         "dp": 1,
@@ -103,15 +103,15 @@
       },
       "bottleneck": "read:host_link",
       "ttft_s": null,
-      "excluded": null
+      "excluded": "power 121 W exceeds the 118 W cap"
     },
     {
       "values": [
         4.0,
         139264000000000.0
       ],
-      "cost": 133.2782058551718,
-      "tpot_s": 0.9384706089777787,
+      "cost": 121.55462082535303,
+      "tpot_s": 0.9379238362133338,
       "split": {
         "tp": 4,
         "dp": 1,
@@ -121,15 +121,15 @@
       },
       "bottleneck": "read:host_link",
       "ttft_s": null,
-      "excluded": null
+      "excluded": "power 121 W exceeds the 118 W cap"
     },
     {
       "values": [
         8.0,
         139264000000000.0
       ],
-      "cost": 266.5564117103436,
-      "tpot_s": 0.00978253582222222,
+      "cost": 243.10924165070605,
+      "tpot_s": 0.009041656476563957,
       "split": {
         "tp": 8,
         "dp": 1,
@@ -139,15 +139,15 @@
       },
       "bottleneck": "read:stack",
       "ttft_s": null,
-      "excluded": null
+      "excluded": "power 121 W exceeds the 118 W cap"
     },
     {
       "values": [
         8.0,
         81920000000000.0
       ],
-      "cost": 242.86805055621215,
-      "tpot_s": 0.012446278603174613,
+      "cost": 228.54160298501404,
+      "tpot_s": 0.01249107860317462,
       "split": {
         "tp": 8,
         "dp": 1,
@@ -164,8 +164,8 @@
         8.0,
         90112000000000.0
       ],
-      "cost": 242.86805055621215,
-      "tpot_s": 0.011485376507936528,
+      "cost": 228.54160298501404,
+      "tpot_s": 0.011530176507936512,
       "split": {
         "tp": 8,
         "dp": 1,
@@ -182,8 +182,8 @@
         8.0,
         98304000000000.0
       ],
-      "cost": 242.86805055621215,
-      "tpot_s": 0.010684624761904758,
+      "cost": 228.54160298501404,
+      "tpot_s": 0.010729424761904766,
       "split": {
         "tp": 8,
         "dp": 1,
@@ -200,8 +200,8 @@
         8.0,
         106496000000000.0
       ],
-      "cost": 242.86805055621215,
-      "tpot_s": 0.010007065592185605,
+      "cost": 228.54160298501404,
+      "tpot_s": 0.010051865592185585,
       "split": {
         "tp": 8,
         "dp": 1,
@@ -218,8 +218,8 @@
         8.0,
         114688000000000.0
       ],
-      "cost": 242.86805055621215,
-      "tpot_s": 0.009796030331065755,
+      "cost": 228.54160298501404,
+      "tpot_s": 0.009471100589569164,
       "split": {
         "tp": 8,
         "dp": 1,
@@ -227,7 +227,7 @@
         "expert_parallel": false,
         "groups_in_flight": 1
       },
-      "bottleneck": "read:stack",
+      "bottleneck": "compute",
       "ttft_s": null,
       "excluded": null
     },
@@ -236,8 +236,8 @@
         4.0,
         114688000000000.0
       ],
-      "cost": 121.43402527810608,
-      "tpot_s": 0.9384706089777787,
+      "cost": 114.27080149250702,
+      "tpot_s": 0.9382249848707488,
       "split": {
         "tp": 4,
         "dp": 1,
@@ -254,8 +254,8 @@
         8.0,
         122880000000000.0
       ],
-      "cost": 250.21567267701687,
-      "tpot_s": 0.009789050412698407,
+      "cost": 232.79831223195632,
+      "tpot_s": 0.00905315281269841,
       "split": {
         "tp": 8,
         "dp": 1,
@@ -272,5 +272,5 @@
   "ttft_target_s": null,
   "prompt_tokens": null,
   "calibration_sha256": null,
-  "prices_sha256": "0f3c0f47ed3fb817096e8b9fe63cfd1a4cc08d5523b53abb657e6f48b4fa4d0b"
+  "prices_sha256": "1e837441723c29a17b152cd2e40b16e2c7253aab0e2f808051c22e1582387cd3"
 }

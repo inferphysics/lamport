@@ -16,7 +16,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 PRICES = ROOT / "silicon/n7-split-rows.yaml"
 MACHINE = HERE / "machine.yaml"
-PORTS, PLANES, PAIRS, ROWS = 24, 3, 32, 1292
+PORTS, PLANES, PAIRS, ROWS = 16, 4, 32, 1454
 PAGE, LAYERS, BATCH, D = 4096, 80, 32, 8192
 PAGES = PORTS * PLANES * PAIRS * ROWS
 LIMIT = PAGES * 95 // 100
@@ -31,10 +31,10 @@ HEAD_AT = STRIPES * LAYERS
 INPUT_AT = HEAD_AT + math.ceil(TABLE / PORTS)
 META_AT = INPUT_AT + math.ceil(TABLE / PORTS)
 TAIL_AT = META_AT + 2
-PANELS, SLICES, GROUPS = 14, 4, 20
-SIDE = 6.672
-# Half-row groups rotate 0, 2, 1. The other half of a plane is three groups away.
-LOWER, UPPER = (0, 1, 2), (2, 0, 1)
+PANELS, SLICES, GROUPS = 14, 4, 24
+SIDE = 5.784
+# Consecutive 16-pair groups touch different planes, including at wraparound.
+LOWER, UPPER = (0, 1, 2, 3), (2, 3, 0, 1)
 
 
 def locate(page: int) -> tuple[int, int, int, int]:
@@ -77,7 +77,7 @@ def tail(layer: int, request: int, offset: int) -> int:
 def scratch(groups: int = GROUPS, panels: int = PANELS, ports: int = PORTS) -> tuple[int, int, int]:
     """Per phase, count whole 4 KiB pages. Include the current KV in SRAM."""
     # Single-page queue slots, residual, two 64 KiB peer chunks, metadata.
-    common = groups * ports + 128 + 32 + ports
+    common = groups * ports + 128 + 32 + 2 * ports
     tiles = 2 * math.ceil(BATCH * 64 * panels * 4 / PAGE)
     # Dense: normalized input, partial output, SiLU input and double FP32 tiles.
     dense = 128 + 128 + 56 + tiles
@@ -148,20 +148,22 @@ def card(
 def matrix() -> list[tuple[str, float, float, float]]:
     """Fixed layouts, identical screening rules. No test is a subtotal only."""
     rows = []
-    for side, devices, planes in [(SIDE, 8, PLANES), (8.436, 4, 4), (11.568, 2, 4)]:
+    for side, devices, planes in [(SIDE, 8, PLANES), (8.124, 4, 4), (6.672, 8, 3)]:
         normal = fee(side, planes)
         grouped = grouped_fee(side, planes)
+        ports = {5.784: 16, 8.124: 32, 6.672: 24}[side]
+        parallel = grouped_fee(side, planes, width=ports)
         short = fee(side, planes, interface=0.01)
         rows.append(
             [
                 card(side, devices, planes, test=t)
-                for t in (0, grouped, short, normal, 2 * normal, 10)
+                for t in (0, parallel, grouped, short, normal, 2 * normal, 10)
             ]
         )
     return [
         (title, a, b, c)
         for title, (a, b, c) in zip(
-            ["before test", "grouped", "short", "full", "full twice", "flat $10"],
+            ["before test", "all ports", "grouped", "short", "full", "full twice", "flat $10"],
             zip(*rows, strict=True),
             strict=True,
         )
@@ -187,7 +189,7 @@ def footprint(
     density: float = 0.59,
     fraction: float = 0.83,
     pitch: int = 3,
-    groups: int = 280,
+    groups: int = 288,
     rim: int = 24,
     rows: int = ROWS,
 ) -> int:
@@ -201,7 +203,7 @@ def footprint(
         columns = math.ceil(8 * w / pitch)
         strip = math.ceil(groups / ((columns - 2) // 13)) + 2
         height = math.ceil(8 * h / pitch) + strip
-        sizes.append(2 * rim + pitch * max(6 * columns, 4 * height))
+        sizes.append(2 * rim + pitch * max(4 * columns, 4 * height))
     return min(sizes)
 
 
@@ -209,7 +211,7 @@ def step(m: dict[str, Any], context: int = 4096, packed: bool = False) -> dict[s
     model = str(ROOT / "models/llama-3.1-70b/config.json")
     cm = _core.CostModel.from_machine_json(model, json.dumps(m))
     state = json.dumps({"contexts": [float(context)] * 32})
-    formats = {"weight_format": "fp8", "kv_format": "fp8", "compute_format": "bf16"}
+    formats = {"weight_format": "fp8", "kv_format": "fp8", "compute_format": "fp8"}
     if packed:
         plan = dict(formats, tp=8, default_placement={"stacked_dram": 1.0})
         result = json.loads(cm.step(json.dumps(plan), state))
@@ -229,20 +231,20 @@ class Config:
     slices: int = SLICES
     groups: int = GROUPS
     gap: int = 100
-    overlap: int = 64
-    burst: int = 64
+    overlap: int = 0
+    burst: int = 32
     clock: float = 2.0
-    tick: int = 176
-    local: int = 3072
-    score_ops: int = 7
+    tick: int = 200
+    local: int = 4096
+    score_ops: int = 8
     limit: float = 1.0
     interleave: bool = True
     rotation: int = 2
     each_ns: int = 100
     self_token: bool = True
     reread: bool = False
-    delay: int = 12
-    hop: int = 80
+    delay: int = 16
+    hop: int = 100
     ports: int = PORTS
     rows: int = ROWS
 
@@ -266,19 +268,19 @@ class Config:
 
     @property
     def bandwidth(self) -> float:
-        # 96 pages across six activations. One shared vertical bus per port.
-        period = 96 * self.burst + 6 * (self.gap - min(self.overlap, self.gap))
-        return min(60 * self.ports, self.ports * PAGE * 96 / period)
+        # One activation and 16 page reads per 64 KiB group.
+        period = 16 * self.burst + self.gap - min(self.overlap, self.gap)
+        return min(100 * self.ports, self.ports * PAGE * 16 / period)
 
     @property
     def interval(self) -> int:
         # One vector unit for scores, one at half rate for merges.
         return max(
             self.tick,
-            self.delay + math.ceil(256 / self.clock) + math.ceil(70 / self.clock),
+            self.delay + math.ceil((128 + 70 + 7 + 4) / self.clock) + 32 + 16,
             math.ceil(8192 * self.score_ops / 480) + 48,
             math.ceil(16384 / 240) + 39,
-            math.ceil(128 * 2560 / self.local) + 48,
+            math.ceil(128 * 3072 / self.local) + 48,
         )
 
 
@@ -358,20 +360,20 @@ class Stream:
                 self.restarts[len(self.fill)] = self.bus = self.clock
             for _ in range(shape[0] // 64):
                 self.issue(active, math.ceil(64 / (c.limit * c.clock)))
-            self.clock += math.ceil(94 / c.clock) + c.delay
+            self.clock += math.ceil((94 + 7 + 4) / c.clock) + c.delay + 32 + 16
         self.edges.append(self.clock)
 
     def attention(self) -> None:
         c = self.c
         for pair in attention_order(c.self_token):
             read = sum(x is not None and x < 128 for x in pair)
-            ns = math.ceil(256 / c.clock)
+            ns = math.ceil(128 / c.clock)
             if read:
                 self.issue(32 * read, ns)
             else:
                 self.clock += ns
             self.clock += c.interval - ns
-        self.clock += math.ceil(BATCH * 1024 * 6 / c.local) + 64
+        self.clock += math.ceil(BATCH * 1024 * 6 / c.local) + 144
         self.edges.append(self.clock)
 
     def layer(self) -> int:
@@ -402,11 +404,11 @@ def service(phase: int, cfg: Config) -> tuple[int, int]:
 
 
 def simulated(m: dict[str, Any], c: Config) -> dict[str, Any]:
-    d = sizing.vary(m, "peak.bf16", c.panels * 4096 * c.clock * 1e9)
+    d = sizing.vary(m, "peak.fp8", c.panels * 4096 * c.clock * 1e9)
     d = sizing.vary(d, "tier.stacked_dram.read_bytes_per_s", c.bandwidth * 1e9)
     d = sizing.vary(d, "level.card.bytes_per_s", c.link * 1e9)
     d = sizing.vary(d, "tier.stacked_dram.capacity_bytes", c.ports * PLANES * PAIRS * c.rows * PAGE)
-    d = sizing.vary(d, "tier.sram.read_bytes_per_s", (64 * c.ports + 2048 + c.local) * 1e9)
+    d = sizing.vary(d, "tier.sram.read_bytes_per_s", (128 * c.ports + 4096 + c.local) * 1e9)
     d["topology"][0]["hop_ns"] = c.hop
     return step(d, packed=True)
 
@@ -483,8 +485,10 @@ def surplus(steps: int = 2) -> int:
     return batch * 2 * LAYERS * steps - blocks
 
 
-def temperature(power: float, *, cooler: float = 10.8, hotspot: float = 10.0) -> float:
-    return 25 + hotspot + (cooler + PLANES * 1.2 + (100 + 50 * PLANES) / 130) * power / SIDE**2
+def temperature(
+    power: float, *, cooler: float = 7.1, hotspot: float = 10.0, inlet: float = 25.0
+) -> float:
+    return inlet + hotspot + (cooler + PLANES * 1.2 + (100 + 50 * PLANES) / 130) * power / SIDE**2
 
 
 def main() -> None:
@@ -514,31 +518,24 @@ def main() -> None:
         ("13 panels", replace(base, panels=13)),
         ("15 panels", replace(base, panels=15)),
         ("3 slices per side", replace(base, slices=3)),
-        ("4 slices, 100 ns", replace(base, hop=100)),
-        ("4 slices, 200 ns", replace(base, hop=200)),
-        ("5 slices, 200 ns", replace(base, slices=5, hop=200)),
-        ("26 ports, 200 ns", replace(base, ports=26, rows=1193, hop=200)),
-        (
-            "26 ports, 200 ns, RMW, 8 ops",
-            replace(base, ports=26, rows=1193, hop=200, reread=True, score_ops=8),
-        ),
-        ("48 ns lead", replace(base, overlap=48)),
-        ("32 ns lead", replace(base, overlap=32)),
-        ("no lead", replace(base, overlap=0)),
+        ("80 ns hop", replace(base, hop=80)),
+        ("200 ns hop", replace(base, hop=200)),
+        ("200 ns, 15 panels", replace(base, panels=15, hop=200)),
+        ("200 ns, 16 panels", replace(base, panels=16, hop=200)),
+        ("14 groups", replace(base, groups=14)),
         ("longer access", replace(base, gap=120)),
         ("separate refresh", replace(base, interleave=False)),
         ("append RMW", replace(base, reread=True)),
-        ("182 ns ticks", replace(base, tick=182)),
-        ("8 ops", replace(base, score_ops=8)),
-        ("9 ops", replace(base, score_ops=9)),
-        ("70% active issue", replace(base, limit=0.70)),
-        ("65 ns bursts", replace(base, burst=65)),
-        ("66 ns bursts", replace(base, burst=66)),
+        ("208 ns ticks", replace(base, tick=208)),
+        ("10 ops", replace(base, score_ops=10)),
+        ("95% active issue", replace(base, limit=0.95)),
+        ("36 ns bursts", replace(base, burst=36)),
+        ("40 ns bursts", replace(base, burst=40)),
         ("1.90 GHz", replace(base, clock=1.9)),
     ):
         a, b, w, lost = replay(simulated(m, cfg), cfg)
         print(f"{title}: {a:.6f} {b:.6f} {w} {lost}")
-    print("USD, 8 / 4 / 2 stacks")
+    print("USD, new TP8 / TP4 #460 / previous TP8")
     for title, a, b, c in matrix():
         print(f"{title}: {a:.6f} {b:.6f} {c:.6f}")
 

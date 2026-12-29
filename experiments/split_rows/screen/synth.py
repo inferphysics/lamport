@@ -158,7 +158,7 @@ def pad_hold(work: Path, control: bool) -> float:
     pin = "QN" if control else "D"
     pattern = rf"(DFFHQNx1_ASAP7_75t_R \w+ \([^;]*?\.{pin}\()(\w+(?:\[\d+\])?)\)"
     s, n = re.subn(pattern, protect, s)
-    if n != (64 if control else 33):
+    if n != (62 if control else 33):
         raise ValueError(f"Unexpected {pin} pin count {n}")
     if not control:
         s, n = re.subn(r"assign bad = (\w+);", lambda m: f"assign bad = {chain(m[1], 3)};", s)
@@ -204,7 +204,7 @@ def run(root: Path, *, verify: bool = False, lane: int | None = None) -> None:
         libraries(root, work)
         for name in ("lane.v", "order.v"):
             shutil.copyfile(HERE / name, work / name)
-        for port in [lane] if lane is not None else [None, *range(24)]:
+        for port in [lane] if lane is not None else [None, *range(16)]:
             control = port is None
             base = map_rtl(work, abc, port)
             area = base + pad_hold(work, control)
@@ -223,8 +223,8 @@ def run(root: Path, *, verify: bool = False, lane: int | None = None) -> None:
     print(
         "area um^2",
         f"{sum(areas):.6f}",
-        "with 24 worst lanes",
-        f"{areas[0] + 24 * max(areas[1:]):.6f}",
+        "with 16 worst lanes",
+        f"{areas[0] + 16 * max(areas[1:]):.6f}",
     )
     for c, items in results.items():
         print(c, "setup and hold ps", min(x for x, _ in items), min(y for _, y in items))
@@ -233,7 +233,7 @@ def run(root: Path, *, verify: bool = False, lane: int | None = None) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("lib_dir", type=Path)
-    parser.add_argument("--prove", action="store_true", help="Also prove each of the 24 data lanes")
-    parser.add_argument("--lane", type=int, choices=range(24), help="Only this lane")
+    parser.add_argument("--prove", action="store_true", help="Also prove each of the 16 data lanes")
+    parser.add_argument("--lane", type=int, choices=range(16), help="Only this lane")
     options = parser.parse_args()
     run(options.lib_dir, verify=options.prove, lane=options.lane)

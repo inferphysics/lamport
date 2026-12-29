@@ -1,4 +1,4 @@
-// One 1024-bit, 500 MHz port. The normal memory controller performs the
+// One 1024-bit port in 500 MHz single-edge test mode. The normal memory controller performs the
 // actual access. beat is the transfer count within the 4096-byte page.
 // The compare pipeline drains before clear or the next test operation.
 module memory_lane #(
@@ -15,8 +15,8 @@ module memory_lane #(
 );
     localparam [4:0] PORT_ID = PORT;
     wire [27:0] address = {PORT_ID,plane,row,pair_id,beat};
-    // 15 coordinates distinguish every DQ wire across all 24 ports.
-    // A 16th constant gives all-low and all-high beats. Send each bit
+    // 14 coordinate bits distinguish all DQ wires across 16 ports.
+    // A common zero gives all-low and all-high beats. Send each bit
     // immediately followed by its complement. The inverted page reverses
     // all edges, so every pair sees all four simultaneous directions.
     reg [1023:0] identity;

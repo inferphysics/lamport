@@ -74,6 +74,7 @@ def test_stale_download_stops_before_the_first_refit(tmp_path: Path) -> None:
     assert len(loaded) == 3
     with (
         patch.object(public, "load_corpus", return_value=loaded),
+        patch.object(evaluate, "MACHINES", ()),
         patch.object(evaluate, "SGLANG_SHIPPED", {MACHINE}),
         patch.object(evaluate, "evaluate") as refit,
     ):

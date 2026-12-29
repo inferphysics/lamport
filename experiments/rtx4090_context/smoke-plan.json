@@ -1,0 +1,13 @@
+{
+  "cells": [
+    {
+      "batch": 5,
+      "context": 256
+    }
+  ],
+  "steps": 8,
+  "repeats": 1,
+  "warmup": 8,
+  "seed": 409000,
+  "capacity": 2048
+}

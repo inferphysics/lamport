@@ -342,9 +342,10 @@ fn plan_cache_put(key: String, value: Option<&str>) {
     cache.map.insert(key, value.map(str::to_owned));
 }
 
-/// Empty this process's plan cache (`CostModel.plan`); returns how many results it held.
+/// Clear plans and placement stages. Return only the number of complete plans removed.
 #[pyfunction]
 fn clear_plan_cache() -> usize {
+    lamport_core::cost::placement::clear_stage_cache();
     let mut cache = PLAN_CACHE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);

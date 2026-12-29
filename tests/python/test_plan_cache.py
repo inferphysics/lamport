@@ -59,3 +59,26 @@ def test_off_by_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     cm = _core.CostModel(MODEL, MACHINE)
     assert _plan(cm) == _plan(cm)
     assert _core.clear_plan_cache() == 0
+
+
+def test_search_reprices_links_and_replaces_changed_tiers(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Sizing calls search directly. Change one quantity at a time across fresh cost models.
+    _core.clear_plan_cache()
+
+    def search(link: float, hbm: float) -> str:
+        m = json.loads(json.dumps(_machine_json()))
+        m["topology"][0]["bytes_per_s"] = link
+        m["device"]["paths"][0]["read_bytes_per_s"] = hbm
+        cm = _core.CostModel.from_machine_json(MODEL, json.dumps(m))
+        return cm.search("{}", STATE, 8, [1, 2], "hal")
+
+    cases = [(50e9, 3.35e12), (450e9, 3.35e12), (450e9, 1.5e12)]
+    monkeypatch.setenv("LAMPORT_PLAN_CACHE", "0")
+    expected = [search(*args) for args in cases]
+    assert len(set(expected)) == len(cases)
+    monkeypatch.delenv("LAMPORT_PLAN_CACHE")
+    for i in [0, 1, 2, 1, 0]:
+        assert search(*cases[i]) == expected[i]
+    assert _core.clear_plan_cache() == 0  # no full plans
+    assert search(*cases[-1]) == expected[-1]
+    _core.clear_plan_cache()

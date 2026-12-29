@@ -66,7 +66,7 @@ def test_geometry_and_power() -> None:
     assert b.area_mm2(m) == pytest.approx(
         {
             "compute": 14 * 32 * 64 * 44 / (4 * 128 * 128),
-            "fixed": (800 / 16 - 45.43) + 3.67 + 3 * 1.25 + (area - 6.624**2),
+            "fixed": (800 / 16 - 45.43) + 3.67 + 3 * 1.25 + (area - 6.624**2) + 0.07,
             "sram": 4.5 * 2**20 * 0.274e-6,
             "links": (9 * 19 + 12) * 0.02,
             "memory_interface": 24 * 5 / 16,
@@ -83,8 +83,8 @@ def test_geometry_and_power() -> None:
     assert 3 * 6752 <= 26000 and 4 * 6752 <= 33000
     totals = b.breakdown(m)
     assert totals["area_mm2"] == pytest.approx(area)
-    assert b.cost(m) == pytest.approx(R["card"]())
-    assert b.cost(m) < R["card"](street=0.2)
+    assert b.cost(m) == pytest.approx(R["card"](test=R["grouped_fee"]()))
+    assert b.cost(m) < R["card"](street=0.2, test=R["grouped_fee"]())
     assert b.static_w == math.ceil(100 * (area * 55 / 400 + 0.73 + 3 * 0.38 + 2 * 0.48)) / 100
     watts = totals["power_w"]
     assert watts == pytest.approx(
@@ -427,6 +427,7 @@ def test_screening() -> None:
     assert R["fee"](11.568, 4) == 8.16
     matrix = {k: (a, b, c) for k, a, b, c in R["matrix"]()}
     assert matrix["before test"] == pytest.approx((237.238461, 257.555153, 275.919628))
+    assert matrix["grouped"] == pytest.approx((242.868051, 263.237714, 281.820365))
     assert matrix["short"] == pytest.approx((249.957164, 271.503257, 290.496044))
     assert matrix["full"] == pytest.approx((259.235562, 282.466582, 301.946664))
     assert matrix["full twice"] == pytest.approx((281.232664, 307.378011, 327.973701))
@@ -434,6 +435,23 @@ def test_screening() -> None:
     assert R["card"](11.568, 2, 4, test=10, edge=5) == pytest.approx(315.93405)
     assert R["card"](independent=True) > R["card"]()
     assert R["card"](R["footprint"](16 * 1.30 / 37.47) / 1000) < matrix["full"][1]
+
+
+def test_grouped_screen() -> None:
+    sc = runpy.run_path(str(EXP / "screen/screen.py"))
+    interval = 6 * 6.672**2 / 50
+    commands = 3 * (44 * 3 * 32 * 1292 + 24 * 4 * 1024 + 4)
+    assert commands == 16_667_148
+    for ns in (164, 200, 225):
+        a, b, c, d = sc["budget"](8, ns)
+        assert a + b + c + d == commands * ns + 303 * 775_200
+        assert a + b <= 0.75 * interval * 1e9
+        assert c + d <= 0.03 * interval * 1e9
+    assert sum(sc["budget"](8, 250)) > 0.78 * interval * 1e9
+    assert R["grouped_fee"]() == math.ceil(1.78 * interval * 3.82 * 321.943 / 218.056) / 100 == 0.54
+    assert math.ceil(24366.387600 * 1e-6 / 0.4 * 100) / 100 == 0.07
+    assert 43.692894208 + 0.07 < 6.624**2
+    sc["validate"]()
 
 
 def test_extra_ports_for_slower_links() -> None:

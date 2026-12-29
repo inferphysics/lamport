@@ -1,12 +1,18 @@
 # One KV head per stack
 
-[Machine](machine.yaml) · [Prices](../../silicon/n7-split-rows.yaml) · [Search](sizing.json) · [Replay](replay.py) · [Tests](../../tests/python/test_split_rows.py)
+[Machine](machine.yaml) · [Prices](../../silicon/n7-split-rows.yaml) · [Search](sizing.json) · [Replay](replay.py) · [Tests](../../tests/python/test_split_rows.py) · [Memory screen](screen/README.md)
 
-**$259.24 per card at 9.796030 ms/token** for Llama-3.1-70B with
+**$242.87 per card at 9.796030 ms/token** for Llama-3.1-70B with
 32 concurrent requests, 4,096 cached positions, FP8 weights and KV
 and BF16 compute. A separate schedule takes **9.906008 ms** including
 the current position, finite queues, refresh, append and the output
 exchange. The plan has eight devices, TP8, DP1, PP1 and no host spill.
+
+The same card costs **$259.24** with the full serial test time
+used in #460. The $16.37 difference is a tester-time estimate.
+The new [test circuitry](screen/README.md) checks eight memory
+ports at a time and keeps both passes over the arrays. It adds
+0.07 mm² per stack within the existing die size.
 
 The [challenge](../../HACKATHON.md#8-design-the-cheapest-chip) scores a
 hypothetical design. The figures cover recurring silicon, bonding,
@@ -44,26 +50,33 @@ giving $315.93. With the 3 mm exclusion it gives $307.82 at that fee.
 | Logic, DRAM and bonding after yield | 228.25 | 250.37 | 269.16 |
 | Organic substrate and attach | 8.99 | 7.19 | 6.76 |
 | **Subtotal before test** | **237.24** | **257.56** | **275.92** |
-| Short interface check | 249.96 | 271.50 | 290.50 |
-| **Full program as in #460** | **259.24** | **282.47** | **301.95** |
-| Two full programs | 281.23 | 307.38 | 327.97 |
+| **Eight ports at a time** | **242.87** | **263.24** | **281.82** |
+| Short serial interface check | 249.96 | 271.50 | 290.50 |
+| Full serial program as in #460 | 259.24 | 282.47 | 301.95 |
+| Two full serial programs | 281.23 | 307.38 | 327.97 |
 | Flat $10 per stack | 341.49 | 314.95 | **307.82** |
 
-Each of the last four rows is a total under a different test policy.
-Use unrounded values in `matrix()`. Of the **$23.23** saving against
-TP4, **$20.32** is present before test. Smaller sites and one fewer
-bond per stack save $22.12 in fabrication after yield. The extra
-package area costs $1.80. The full test saves another $2.91 after
+Each of the last five rows gives a total under one test policy.
+Use the unrounded numbers in `matrix()`. The TP4 and TP2 numbers
+in the first priced row give those designs the same parallelism,
+without charging them any extra area. Only TP8 has a circuit and
+command trace here. Those comparisons hold site sizes fixed.
+The three prices per stack are $0.54, $0.99 and $1.85. On that
+basis the saving against TP4 is **$20.37**. Of the **$23.23** saved
+under full serial testing, **$20.32** is present before test.
+Smaller sites and one fewer bond per stack save $22.12 in fabrication after yield. The extra
+package area costs $1.80. The serial test saves another $2.91 after
 yield even though twice as many stacks need testing.
 
 The density projections differ. Repacking TP8 at TP4's
 [Micron-based estimate](#changing-the-geometry) gives a 6.870 mm side
-and **$276.44**, leaving $6.02 of the lead (unrounded). At the other extreme,
+and **$258.95** with the parallel program. With serial testing it
+costs **$276.44**, leaving $6.02 of that lead (unrounded). At the other extreme,
 give TP4 the denser memory and remove all avoidable area above its
 reported 70.265204032 mm² of active logic. Keeping the 24 µm rim
 gives a side of at least 8.43043 mm and about **$282.06** under its
-current logic design. Neither comparison assumes the other design
-cannot be improved.
+current logic design and serial testing. These are fixed-layout
+comparisons. All three designs could change.
 
 ## Test policy and risk
 
@@ -78,6 +91,58 @@ parallelism. Convert only the price per second to 2025 USD with
 This is a costing proxy for a proposed program. A vendor may quote
 a fixed fee or require different tests.
 
+### Testing the selected card
+
+[Wang et al., §4.2](https://hsienhsinlee.github.io/MARS/pub/3dic12.pdf#page=4)
+map parallel built-in test to memory layers. This layout instead
+uses the independent ports within a layer. The 24 ports share one
+sequencer. Each gets a local generator and comparator. Compare the
+same two passes per plane with the serial program, dividing only
+array time by eight. Keep all logic time and add serial checks
+of the three interfaces at the 1:100 ratio discussed below.
+
+~~~text
+one interval       6 × 44.515584 / 50 = 5.34187008 s
+total intervals    1 + 2 × 3 / 8 + 3 / 100 = 1.78
+tester time        9.5085287424 s
+USD per second     0.0382 × 321.943 / 218.056 = 0.05639938
+USD per stack      round up 0.536275 to 0.54
+~~~
+
+An independent [controller simulation](screen/README.md) issues
+16,667,148 page commands and 303 refresh sweeps. The array passes
+and a separate address-tag check take an estimated 3.4512 s out
+of 4.0064 s at 200 ns per command. Walking patterns and a separate
+wire signature check use 0.1171 s of 0.1603 s. This leaves 0.5983 s
+of data-test margin plus 5.3419 s for logic and external links.
+All timing figures are budgets or simulations. A slower memory
+interface, limited test power, setup and repair can use the saving.
+
+Keeping the same port groups through the four scans missed 4,032
+of 13,248 synthetic coupling faults between ports. Rotating the
+groups caught all 13,248 in that model. The [fault study](screen/README.md#what-the-fault-experiment-tests)
+also shows cases the scheme misses. These counts do not estimate
+manufacturing yield or the fraction of bad devices shipped.
+
+| TP8 alternative | Test USD per stack | Total USD per card |
+| --- | ---: | ---: |
+| Six ports at a time | 0.62 | 243.70 |
+| Four ports at a time | 0.77 | 245.27 |
+| Eight plus three seconds overhead | 0.71 | 244.64 |
+| Eight plus ten seconds overhead | 1.11 | 248.81 |
+| Two separately billed eight-port runs | 1.08 | 248.50 |
+| Eight plus $1 fixed handling | 1.54 | 253.29 |
+
+Only the eight-port case has mapped logic. For the other group
+sizes reprice the array time with `grouped_fee(width=...)`.
+For extra seconds add time before rounding. Each extra second
+per stack adds $0.588 per card before rounding. Repeating the
+test under different conditions or using a serial run can
+expose other faults. Simply repeating identical stimuli does
+not guarantee a better screen.
+
+### Serial controls
+
 ~~~text
 one interval       6 × 44.515584 / 50 = 5.34187008 s
 full program       1 logic + 3 memory + 3 interfaces = 7 intervals
@@ -86,7 +151,7 @@ USD per second     0.0382 × 321.943 / 218.056 = 0.05639938
 USD per stack      round up 2.108947 to 2.11
 ~~~
 
-For the full program, each interface interval includes a data-path
+For the full serial program, each interface interval includes a data-path
 check and a repeat of the memory test above that interface.
 `probe_budget()` checks the traffic for that choice.
 
@@ -119,18 +184,22 @@ and $8.16 in the full case. Repeating a full program is a time and
 price sensitivity. Extra tests might use different voltages,
 temperatures or patterns.
 
-**No escape rate follows from these times.** The short option saves
-$9.28 per TP8 card. For example, with $500 of extra loss per escaped
-bad card, a 1.86 percentage point increase in escapes would use up
+**No escape rate follows from these times.** The short serial
+option saves $9.28 against the full serial program per TP8 card.
+For example, with $500 of extra loss per escaped bad card, an
+increase of 1.86 percentage points in escapes would use up
 the saving. This is a break-even calculation only. Real escape
 rates would need fault models, coverage and production data.
+For the $16.37 saving with the grouped test the same threshold
+would be 3.27 percentage points.
 
 The [flat-fee control](https://siliconanalysts.com/analysis/cowos-packaging-cost-chiplet-vs-monolithic-2026)
 uses the midpoint of $5–15 per tested chiplet, applied to a stack as
 in the earlier TP2 study. Each extra dollar per stack adds $10.4252
 to TP8 after yield and $5.7400 to TP4. TP4 beats TP8 above **$4.34**
 if a uniform fee replaces the test program, or above **$4.96** if
-handling is added to the full program. A flat fee can favor fewer
+handling is added to the full serial program. For the eight-port
+row the additional handling crossover is $4.35. A flat fee can favor fewer
 stacks regardless of how long the electrical checks take.
 
 ## Wafer and area accounting
@@ -168,6 +237,11 @@ on a 147 mm radius disk. Center a site or a street crossing to get
 within the [26 × 33 mm limit](https://www.asml.com/en/products/euv-lithography-systems/twinscan-nxe-3600d).
 This permits partial shots near the boundary and ignores notch and
 alignment mark losses. Four sites is a small margin.
+
+The following cost tables use the full serial test as a common
+control. For another comparison, use the same eight-port price rule
+on both designs and repack TP8 at 0.55511 Gb/mm². That gives
+$258.95 against TP4's $263.24, a $4.28 difference before rounding.
 
 | Change one assumption at a time | TP8 USD | TP4 USD | TP2 USD |
 | --- | ---: | ---: | ---: |
@@ -252,10 +326,10 @@ None of these repacks proves timing on another technology.
 Why stop at three planes? Hold the logic and raw byte count fixed.
 Even allowing zero bond-strip area, a plane needs at least
 `12192841728 × 8 × 0.83 / (0.59 × 2³⁰ × d)` mm². Take the larger
-of that and 43.692894208 mm² of logic. Add 0.048 mm to the square
+of that and 43.762894208 mm² of logic. Add 0.048 mm to the square
 root and reprice with d bonds and `1 + 2d` test intervals. The
-floors for two, three and four planes are **$289.36, $258.14 and
-$332.70**. Beyond three, logic sets the size while each extra plane
+floors for two, three and four planes are **$289.36, $258.51 and
+$333.18**. Beyond three, logic sets the size while each extra plane
 adds a wafer and a bond. These are bounds for this layout only.
 
 ## Addressing and capacity
@@ -320,9 +394,10 @@ the usable 95%.
 | One non-core allowance | 4.570 | 800 / 16 − 45.43 |
 | 4.5 MiB SRAM | 1.293 | 4.718592 × 0.274 |
 | Nine slices and three auxiliary blocks | 3.660 | 183 × 0.02 |
-| **Active logic / available** | **43.693 / 43.877** | 6.624 mm square |
+| [Memory test circuits](screen/README.md#hardware-boundary) | 0.070 | 24 worst lanes and one controller, rounded up |
+| **Active logic / available** | **43.763 / 43.877** | 6.624 mm square |
 | Rim | 0.638 | 6.672² − 6.624² |
-| **Total / bonded site** | **44.331 / 44.516** | 6.672 mm square |
+| **Total / bonded site** | **44.401 / 44.516** | 6.672 mm square |
 
 The area per MAC is from
 [TPUv4i, Tables 1 and 7](https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf).
@@ -331,7 +406,7 @@ At 2 GHz each 32 × 64 panel has 8.192 TFLOP/s of BF16 throughput.
 The clock is a transfer from [Tesla D1, slide 13](https://hc2024.hotchips.org/assets/program/conference/day2/17_HC2024_Tesla_TTPoE_v5.pdf#page=13).
 TPUv4i runs at 1.05 GHz. Smaller panels, higher clock, steering,
 data conversion, accumulators and wiring must fit together here.
-The available **0.1845 mm²** is about 0.42% of the active square.
+The available **0.1145 mm²** is about 0.26% of the active square.
 It would be easy to spend that margin in routing.
 
 Use [ATLAS, Tables 3 and 4](https://arxiv.org/pdf/2604.08044#page=10)
@@ -339,19 +414,19 @@ for controller, vector, sequencer and fixed fabric inputs. The
 controller scaling is 24/16 of the 5 mm² reference. The 32-channel
 Stratum comparison gives 10.04 mm². At that rate 24 channels need
 7.53 mm² and still fit. Charging two whole 16-channel controllers
-adds 2.50 mm². Common memory functions, test logic and routing
+adds 2.50 mm². Common memory functions, scan logic and routing
 must fit these allowances. With the same panels the following are
 costs of enlarging the site, recomputing test duration and rounding
 the side up to the next µm.
 
 | Logic change | Side, mm | USD/card |
 | --- | ---: | ---: |
-| Double SRAM area | 6.756 | 266.47 |
-| 10% more panel area | 6.803 | 270.52 |
-| 5% more of all active logic | 6.822 | 272.23 |
-| Two full controllers | 6.845 | 274.17 |
-| Another sequencer | 6.931 | 281.96 |
-| Two full controllers plus 10% more panel area | 6.985 | 286.80 |
+| Double SRAM area | 6.761 | 266.86 |
+| 10% more panel area | 6.808 | 270.92 |
+| 5% more of all active logic | 6.827 | 272.63 |
+| Two full controllers | 6.850 | 274.68 |
+| Another sequencer | 6.936 | 282.20 |
+| Two full controllers plus 10% more panel area | 6.990 | 287.25 |
 
 The [power model](../../silicon/n7-split-rows.yaml) gives **56.13 W
 per stack**, 449 W across eight stacks. Charge 8.96 W static including
@@ -672,7 +747,7 @@ bandwidth, clock, panel count, link or device capacity.
 
 Adding slices stresses pad placement. Instead, leave all the link
 hardware unchanged and add **two memory ports** per stack. A
-second sizing run gives **$263.09**, **9.695101 ms** in Lamport
+second sizing run with the serial test gives **$263.09**, **9.695101 ms** in Lamport
 and **9.861168 ms** with the same replay. Even adding a read before
 the append and using eight operations per score together gives
 9.984608 ms. This is a separate sensitivity case.
@@ -702,20 +777,21 @@ the machine and price files, then repeat the same sizing command.
 | Stack capacity and rate | 12,196,773,888 B and 1,560 GB/s |
 | SRAM rate | 6,784 GB/s |
 | Layer density | 90,110,006.565216 B/mm² |
-| Fixed area with adjusted rim | 12.632528 mm² |
+| Fixed area with adjusted rim | 12.702528 mm² |
 | Memory interface | 8.125 mm² per 1,560 GB/s |
 | Static and cap | 9.04 W and 138.20 W |
 | Test | $2.14 |
 
-Peak power is 57.17 W. As with the selected card, the floorplan
-needs physical validation.
+Peak power is 57.17 W. This control carries the same 0.07 mm²
+test allowance and would need a different sequencer and group
+schedule for parallel testing. The floorplan needs validation.
 
 ## Reproduce
 
 I ran the sizing and replay on a Ryzen 7 7800X3D under Ubuntu on WSL2,
 Python 3.11.16, Rust 1.101.0, a release build of Lamport 0.5.0 on
 [332297a](https://github.com/inferphysics/lamport/tree/332297ae82a11eb10b1499893ad4f6b5b676a628)
-with these six files. This is a CPU simulation. No weights, GPU
+with this study. This is a CPU simulation. No weights, GPU
 driver or external inference server are needed.
 
 ~~~sh
@@ -738,11 +814,13 @@ examines them all with explicit engine searches. No plan is returned
 for one device. Two or four need host traffic and miss
 the target. At eight devices 10–13 panels miss and 14–17 pass.
 Panel 15 takes logic past the memory footprint and raises cost
-to $266.23. The full layout and program are for 14 panels.
+to $250.22. The full layout and program are for 14 panels.
 Keeping test cost fixed for the larger losing points is favorable
 to those points.
 
-For the test table use `matrix()`. To check a single change to
+For the test table use `matrix()`. The default `card()` uses the
+full serial control. Call `card(test=grouped_fee())` for the selected
+program. To check a single change to
 test price, copy the price file, replace `wafer_bonded.test_price`
 with the derived budget and its source, and regenerate the sizing
 output. `card()` recomputes cost without the engine. For example,
@@ -750,8 +828,9 @@ from the repository root, after installing the project as above,
 
 ~~~sh
 uv run --no-sync python - <<'PY'
-from experiments.split_rows.replay import card, footprint, probe_budget
+from experiments.split_rows.replay import card, footprint, grouped_fee, probe_budget
 
+print(card(test=grouped_fee()))
 print(probe_budget(24, 32, 3, 1292))
 for args in [(6.672, 8, 3), (8.436, 4, 4), (11.568, 2, 4)]:
     print([card(*args, **kw) for kw in (

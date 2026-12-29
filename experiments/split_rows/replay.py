@@ -100,6 +100,12 @@ def fee(side: float, planes: int, *, interface: float = 1) -> float:
     )
 
 
+def grouped_fee(side: float = SIDE, planes: int = PLANES, *, width: int = 8) -> float:
+    """Two array tests in parallel batches plus serial logic and link checks."""
+    seconds = (1 + 2 * planes / width + planes / 100) * side**2 * 6 / 50
+    return math.ceil(seconds * 3.82 * 321.943 / 218.056) / 100
+
+
 def probe_budget(ports: int, pairs: int, planes: int, rows: int) -> tuple[int, int]:
     """Integer ns. March with two backgrounds and a link check at one boundary."""
 
@@ -144,14 +150,18 @@ def matrix() -> list[tuple[str, float, float, float]]:
     rows = []
     for side, devices, planes in [(SIDE, 8, PLANES), (8.436, 4, 4), (11.568, 2, 4)]:
         normal = fee(side, planes)
+        grouped = grouped_fee(side, planes)
         short = fee(side, planes, interface=0.01)
         rows.append(
-            [card(side, devices, planes, test=t) for t in (0, short, normal, 2 * normal, 10)]
+            [
+                card(side, devices, planes, test=t)
+                for t in (0, grouped, short, normal, 2 * normal, 10)
+            ]
         )
     return [
         (title, a, b, c)
         for title, (a, b, c) in zip(
-            ["before test", "short", "full", "full twice", "flat $10"],
+            ["before test", "grouped", "short", "full", "full twice", "flat $10"],
             zip(*rows, strict=True),
             strict=True,
         )

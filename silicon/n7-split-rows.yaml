@@ -124,21 +124,24 @@ wafer_bonded:
         memory wafers and bonds with no gain in bandwidth.
       confidence: estimate
   test_price:
-    value: 2.11
+    value: 0.54
     source:
       ref: >-
-        Test the bonded stack before attach. Use the same two checks
-        per memory plane and one logic check as #460. Taouil et al.,
-        ATS 2010, Secs. III and IV-A, 3.82 US cents per tester second,
-        six seconds per die at the 50 mm2 reference size.
+        USD per diced stack before attach. Scale the example of Taouil
+        et al., ATS 2010, Secs. III and IV-A, 3.82 US cents per tester
+        second, six seconds per die at 50 mm2, 1:100 interconnect check.
         https://pure.tue.nl/ws/portalfiles/portal/114339147/ats10.pdf#page=6
-        Scale test seconds with die area, reserving a full interval
-        per interface for the link check and an extra array pass.
-        Convert the tester rate via the BLS CPI-U annual averages
-        for 2010 and 2025, US city average, all items.
+        Convert the rate with BLS CPI-U annual averages for 2010
+        and 2025, US city average, all items.
         https://www.bls.gov/regions/northeast/data/consumerpriceindex_us_table.htm
-        Round up to cents after 7 x 6.672^2 x 6 / 50 x 0.0382 x 321.943 / 218.056.
-        The README checks program length and the alternative flat KGD fee.
+        Apply parallel built-in test per Wang et al., Sec. 4.2,
+        here across independent ports on one plane at a time.
+        https://hsienhsinlee.github.io/MARS/pub/3dic12.pdf#page=4
+        Budget one logic interval, two array checks per plane at
+        eight ports per command and serial link checks. Round up cents
+        on (1 + 6/8 + 3/100) x 6.672^2 x 6 / 50 x 0.0382 x 321.943 / 218.056.
+        The command count in experiments/split_rows/screen checks this
+        transfer of tester time. See the separate serial and fixed fees.
       confidence: estimate
   scribe_mm:
     value: 0.08
@@ -161,14 +164,20 @@ wafer_bonded:
       confidence: estimate
 area:
   fixed:
-    mm2: 12.628208
+    mm2: 12.698208
     source:
       ref: >-
         Li et al., ATLAS, Tables 3-4 and the Stratum comparison at 7 nm.
         Reserve the full non-core share for 32 channels even at 24.
         Add a sequencer and three vector groups, plus a 24 um rim on
         all sides as on the memory die. See the control and I/O tests.
-        800 / 16 - 45.43 + 3.67 + 3 x 1.25 + (6.672^2 - 6.624^2) mm2.
+        800 / 16 - 45.43 + 3.67 + 3 x 1.25 + (6.672^2 - 6.624^2) + 0.07 mm2.
+        The last term is the built-in test logic. Map the controller
+        plus 24 copies of the largest lane with ASAP7. Round up
+        24366.3876 um2 / 0.40 to a hundredth of a mm2. See
+        experiments/split_rows/screen/synth.py and the OpenROAD
+        ibex utilization setting for this predictive technology.
+        https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/3dd5892cd1d7559b1c9a1efadd25adde5b6c2820/flow/designs/asap7/ibex/config.mk
         https://www.freepatentsonline.com/y2020/0185337.html
         https://arxiv.org/pdf/2604.08044#page=10
       confidence: estimate

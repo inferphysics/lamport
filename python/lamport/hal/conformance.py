@@ -5,9 +5,12 @@ A **fixture** is a mapping a vendor provides (``module:function`` returning it):
 * ``backend``: an open :class:`~lamport.hal.api.Backend`;
 * ``piece``, ``plan``: something that compiles and runs on it (L1) or that ``estimate`` accepts;
 * ``step``: a valid ``run`` input;
-* ``slow_step`` (optional): a ``run`` input that takes at least ~0.1 s, so the suite can hold an
-  event pending to test cancellation, timeouts, ordering and failure propagation. Without it
-  those checks are reported as skipped, not passed.
+* ``held_step`` and ``release_step`` (optional, together): ``run`` inputs. An event run with
+  ``held_step`` stays pending until a ``release_step`` run is issued after it. The suite uses
+  them to hold an event pending for as long as a check needs, whatever the host's load (#470);
+* ``slow_step`` (optional): a ``run`` input that takes at least about 1 s, used when the fixture
+  has no ``held_step``. Without either, the checks of cancellation, timeouts, ordering and
+  failure propagation are reported as skipped, not passed.
 
 Every check returns ``pass``, ``fail`` (with the violated rule) or ``skip`` (with the reason).
 The backend should be fresh: the suite reserves and releases memory and expects to be able to
@@ -122,11 +125,28 @@ def _teardown(
         b.destroy(exe)
 
 
-def _slow(fx: Fixture) -> Mapping[str, Any]:
+def _hold(fx: Fixture) -> tuple[Mapping[str, Any], Callable[[_Session], None]]:
+    """A step that stays pending, and how to let it finish. ``held_step`` waits for
+    ``release_step``; a timed ``slow_step`` finishes by itself, so its release does nothing."""
+    if "held_step" in fx and "release_step" in fx:
+        release_step: Mapping[str, Any] = fx["release_step"]
+
+        def release(s: _Session) -> None:
+            s.run(release_step).event.wait(30)
+
+        held: Mapping[str, Any] = fx["held_step"]
+        return held, release
     if "slow_step" not in fx:
-        raise CheckSkippedError("the fixture has no slow_step to hold an event pending")
-    step: Mapping[str, Any] = fx["slow_step"]
-    return step
+        raise CheckSkippedError(
+            "the fixture has no held_step or slow_step to hold an event pending"
+        )
+    slow: Mapping[str, Any] = fx["slow_step"]
+    return slow, lambda _: None
+
+
+def _release_quietly(release: Callable[[_Session], None], s: _Session) -> None:
+    with contextlib.suppress(HalError):
+        release(s)
 
 
 class _Session:
@@ -305,45 +325,57 @@ def check_lifetimes(fx: Fixture) -> None:
 
 def check_pending_output(fx: Fixture) -> None:
     _needs_l1(fx)
-    slow = _slow(fx)
+    step, release = _hold(fx)
     s = _Session(fx)
-    out = s.run(slow)
+    out = s.run(step)
     try:
-        _expect(not out.event.poll(), "slow_step must still be running right after run")
+        _expect(not out.event.poll(), "the held or slow step must still be running right after run")
         _raises(Code.INVALID_ARGUMENT, out.result, "result before the event completes")
         _raises(Code.INVALID_ARGUMENT, out.event.destroy, "destroy a pending event")
         _raises(Code.DEADLINE_EXCEEDED, lambda: out.event.wait(0.001), "wait with a timeout")
+        release(s)
         out.event.wait(30)
         _expect(out.event.error() is None and out.event.times() is not None,
                 "a completed step must report no error and its times")  # fmt: skip
     finally:
+        _release_quietly(release, s)
         s.close(out)
 
 
 def check_ordering(fx: Fixture) -> None:
     _needs_l1(fx)
+    try:
+        first, release = _hold(fx)
+    except CheckSkippedError:
+        first, release = fx["step"], lambda _: None
     s = _Session(fx)
-    a = s.run(_slow(fx) if "slow_step" in fx else fx["step"])
+    a = s.run(first)
     c = s.run(fx["step"], [a.event])
     try:
+        release(s)
         c.event.wait(30)
         ta, tc = a.event.times(), c.event.times()
         _expect(ta is not None and tc is not None, "completed events must report their times")
         assert ta is not None and tc is not None
         _expect(tc[0] >= ta[1], f"run started at {tc[0]} before its dependency ended at {ta[1]}")
     finally:
+        _release_quietly(release, s)
         s.close(a, c)
 
 
 def check_failure_propagation(fx: Fixture) -> None:
     _needs_l1(fx)
-    slow = _slow(fx)
+    step, release = _hold(fx)
     s = _Session(fx)
-    a = s.run(slow)
+    a = s.run(step)
     bb = s.run(fx["step"], [a.event])
+    # Cancel before anything else is issued: with a timed slow_step, every further call is
+    # time in which its dependency could finish and the cancel come too late (#470).
+    cancelled = bb.event.cancel()
     c = s.run(fx["step"], [bb.event])
     try:
-        if not bb.event.cancel():
+        if not cancelled:
+            release(s)
             bb.event.wait(30)
             raise CheckSkippedError("cancel of a pending step was refused (allowed: best-effort)")
         _raises(Code.CANCELLED, lambda: bb.event.wait(30), "a cancelled event's wait")
@@ -355,9 +387,11 @@ def check_failure_propagation(fx: Fixture) -> None:
         _expect(err is not None, "an event waiting on a failed event must fail")
         _expect(c.event.times() is None, "a step whose dependency failed must not run")
         _raises(err.code if err else Code.CANCELLED, c.result, "result of a failed step")
+        release(s)
         a.event.wait(30)
         _expect(a.event.error() is None, "cancelling a dependent must not fail its dependency")
     finally:
+        _release_quietly(release, s)
         s.close(a, bb, c)
 
 

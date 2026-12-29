@@ -10,6 +10,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -26,10 +27,65 @@ def _status(fx: Mapping[str, Any]) -> dict[str, str]:
         fx["backend"].close()
 
 
+def _assert_conforms_at_l1(fx: Mapping[str, Any]) -> None:
+    """Every L1 check passes; a failure names each check that didn't, with its reason."""
+    try:
+        results = conformance.run(fx)
+    finally:
+        fx["backend"].close()
+    gates = [r.status for r in results if r.name == "level gates"]
+    assert gates == ["skip"]
+    others = {r.name: f"{r.status}: {r.detail}" for r in results
+              if r.name != "level gates" and r.status != "pass"}  # fmt: skip
+    assert not others, others
+
+
 def test_reference_backend_conforms_at_l1() -> None:
-    st = _status(sim.fixture())
-    assert st.pop("level gates") == "skip"
-    assert set(st.values()) == {"pass"}, st
+    _assert_conforms_at_l1(sim.fixture())
+
+
+def test_held_steps_do_not_depend_on_time() -> None:
+    # Held steps can't finish before the suite releases them, however long the calls take.
+    fx = sim.fixture()
+    fx["held_step"] = {"hold": True, "seconds": 0.0}
+    del fx["slow_step"]
+    backend = fx["backend"]
+    real_run = backend.run
+
+    def slow_calls(*args: Any, **kwargs: Any) -> Any:
+        time.sleep(0.3)  # longer than the old 0.2 s slow step, on every run
+        return real_run(*args, **kwargs)
+
+    backend.run = slow_calls
+    _assert_conforms_at_l1(fx)
+
+
+def test_a_timed_slow_step_still_conforms() -> None:
+    fx = sim.fixture()
+    del fx["held_step"], fx["release_step"]
+    _assert_conforms_at_l1(fx)
+
+
+def test_a_held_step_waits_for_a_release_issued_after_it() -> None:
+    fx = sim.fixture()
+    b = fx["backend"]
+    try:
+        exe = b.compile(fx["piece"], fx["plan"]).executable
+        assert exe is not None
+        regions = [b.reserve(d, t, n, "weights") for (d, t), n in exe.bytes_used.items() if n]
+        loaded = b.load(exe, regions)
+        early = b.run(loaded, {"release": True})
+        early.event.wait(5)
+        held = b.run(loaded, {"hold": True})
+        time.sleep(0.05)
+        assert not held.event.poll()  # an earlier release doesn't count
+        b.run(loaded, {"release": True}).event.wait(5)
+        held.event.wait(5)
+        assert held.event.error() is None
+        with pytest.raises(api.HalError):
+            b.run(loaded, {"hold": True, "release": True})
+    finally:
+        b.close()
 
 
 def test_reference_backend_conforms_at_l0() -> None:
@@ -41,7 +97,7 @@ def test_reference_backend_conforms_at_l0() -> None:
 
 def test_without_a_slow_step_pending_checks_skip_not_pass() -> None:
     fx = sim.fixture()
-    del fx["slow_step"]
+    del fx["slow_step"], fx["held_step"], fx["release_step"]
     st = _status(fx)
     assert st["pending output and timeouts"] == st["failure propagation"] == "skip"
     assert st["ordering"] == "pass"
@@ -126,9 +182,7 @@ def _over_socket(fx: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def test_reference_backend_conforms_at_l1_over_the_socket() -> None:
-    st = _status(_over_socket(sim.fixture()))
-    assert st.pop("level gates") == "skip"
-    assert set(st.values()) == {"pass"}, st
+    _assert_conforms_at_l1(_over_socket(sim.fixture()))
 
 
 def test_reference_backend_conforms_at_l0_over_the_socket() -> None:

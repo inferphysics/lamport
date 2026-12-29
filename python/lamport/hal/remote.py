@@ -349,8 +349,9 @@ class Server:
     """Serves one backend session on ``address`` to clients that present ``token``.
 
     ``fixture`` (optional) is the conformance fixture's data (``piece``, ``plan``, ``step``,
-    ``slow_step``), returned by the ``fixture`` operation. The session ends when a client calls
-    ``close``: the backend is closed and :meth:`serve_forever` returns."""
+    ``held_step``, ``release_step``, ``slow_step``), returned by the ``fixture`` operation. The
+    session ends when a client calls ``close``: the backend is closed and :meth:`serve_forever`
+    returns."""
 
     def __init__(
         self,

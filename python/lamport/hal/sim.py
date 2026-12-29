@@ -7,7 +7,9 @@ Vendors can read it as the executable form of ``docs/hal.md``; the conformance s
 
 Reference piece: ``{"model": HF config path (for estimate), "state": cost-model state,
 "bytes": {tier: bytes per device}, "devices": [[node, index], ...] (default: all)}``.
-Reference step input: ``{"seconds": simulated step time}``.
+Reference step input: ``{"seconds": simulated step time}``; ``{"hold": true}`` stays pending
+until a ``{"release": true}`` step is run (the conformance suite's ``held_step`` and
+``release_step``), or for 60 s at most.
 """
 
 from __future__ import annotations
@@ -132,6 +134,10 @@ class SimOutput:
         return self._result
 
 
+# A held step that is never released finishes after this long, so a suite can't hang on it.
+HOLD_LIMIT_S = 60.0
+
+
 class SimBackend:
     """Reference backend at ``level`` 0 or 1 for the machine in ``machine_path``."""
 
@@ -158,6 +164,9 @@ class SimBackend:
         self._loaded: dict[int, Loaded] = {}
         self._counters = {"reserves": 0, "releases": 0, "compiles": 0, "runs": 0, "run_errors": 0}
         self._closed = False
+        # Held steps wait for a release issued after they were run (#470).
+        self._released = threading.Condition()
+        self._release_gen = 0
 
     # ------------------------------------------------------------------------------------ L0
 
@@ -307,6 +316,15 @@ class SimBackend:
         seconds = step.get("seconds", 0.001)
         if not isinstance(seconds, int | float) or not 0 <= seconds <= 60:
             raise _bad("step seconds must be in [0, 60]")
+        hold, release = step.get("hold") is True, step.get("release") is True
+        if hold and release:
+            raise _bad("a step cannot both hold and release")
+        with self._released:
+            if release:
+                # Released at run, not at start: held steps don't wait behind it.
+                self._release_gen += 1
+                self._released.notify_all()
+            held_until = self._release_gen + 1 if hold else None
         deps = list(wait_for)
         event = SimEvent()
         out = SimOutput(event)
@@ -323,7 +341,11 @@ class SimBackend:
             if not event._start():
                 return
             t0 = time.monotonic()
-            time.sleep(seconds)
+            if held_until is None:
+                time.sleep(seconds)
+            else:
+                with self._released:
+                    self._released.wait_for(lambda: self._release_gen >= held_until, HOLD_LIMIT_S)
             t1 = time.monotonic()
             out._result = {"step_s": t1 - t0}
             with self._lock:
@@ -351,6 +373,8 @@ def fixture(level: int = 1, machine: str | Path | None = None) -> dict[str, Any]
                   "state": {"contexts": [1024.0]}, "bytes": {"hbm": 2 * 1024**3}},
         "plan": {},
         "step": {"seconds": 0.002},
+        "held_step": {"hold": True},
+        "release_step": {"release": True},
         "slow_step": {"seconds": 1.0},
     }  # fmt: skip
 

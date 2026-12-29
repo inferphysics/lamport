@@ -68,8 +68,8 @@ int main() {
     controller.start=1;
     clock_step(false);
     controller.start=0;
-    constexpr U pages=32*1452;
-    for (U plane=0; plane<4; ++plane) {
+    constexpr U pages=32*1168;
+    for (U plane=0; plane<5; ++plane) {
         for(U scan=0; scan<4; ++scan) {
             U masks[2]={grouping(scan,0),grouping(scan,1)};
             for (U pass=0; pass<6; ++pass) {
@@ -83,19 +83,19 @@ int main() {
             flush();
         }
     }
-    for (U v : visits) check(v==40*4*pages);
+    for (U v : visits) check(v==40*5*pages);
     std::cout<<"march "<<transfers<<" refresh "<<refreshes<<"\n";
     for(U flip=0;flip<2;++flip) {
         for (bool write : {true,false}) {
             U scan=flip*2+!write;
             U masks[2]={grouping(scan,0),grouping(scan,1)};
-            for(U plane=0;plane<4;++plane) {
+            for(U plane=0;plane<5;++plane) {
                 for(U i=0;i<pages;++i) for(U m: masks) emit(plane,i,m,1,flip,0,write);
                 flush();
             }
         }
     }
-    for(U plane=0;plane<4;++plane) {
+    for(U plane=0;plane<5;++plane) {
         for(U port=0;port<16;++port) {
             for(U wire=0;wire<1024;++wire)
                 for(U flip=0;flip<2;++flip)
@@ -103,15 +103,15 @@ int main() {
             flush();
         }
     }
-    for(U plane=0;plane<4;++plane) {
+    for(U plane=0;plane<5;++plane) {
         for(U flip=0;flip<2;++flip)
             for(bool write:{true,false}) emit(plane,0,0xffffu,2,flip,0,write);
         flush();
     }
     check(!controller.run && controller.done);
-    check(transfers*200 + refreshes*1161600 == 3681270400u);
+    check(transfers*200 + refreshes*1168000 == 3710868000u);
     std::cout<<"commands "<<transfers<<" refresh "<<refreshes<<" ns "
-             <<transfers*200 + refreshes*1161600<<"\n";
+             <<transfers*200 + refreshes*1168000<<"\n";
     controller.start=1;
     clock_step(false);
     check(controller.run && !controller.done && controller.mask==grouping(0,0));

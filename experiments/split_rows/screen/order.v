@@ -4,12 +4,12 @@
 module screen_order (
     input wire clk, input wire reset, input wire start, input wire complete,
     output reg run, output reg refresh, output reg done,
-    output reg [15:0] mask, output reg [1:0] plane, output wire [10:0] row,
+    output reg [15:0] mask, output reg [2:0] plane, output wire [10:0] row,
     output wire [4:0] pair_id, output wire [1:0] pattern, output reg inverse,
     output reg [9:0] walking, output reg write_page
 );
     localparam [1:0] MARCH=0, TAG=1, WALK=2, SIGNATURE=3;
-    localparam [15:0] LAST=16'd46463;
+    localparam [15:0] LAST=16'd37375;
     reg [1:0] stage;
     reg group_id;
     reg [1:0] scan;
@@ -99,7 +99,7 @@ module screen_order (
                                     sweep<=0;
                                     scan<=scan+1'b1;
                                     if (scan==3) begin
-                                        if (plane==3) begin stage<=TAG; plane<=0; end
+                                        if (plane==4) begin stage<=TAG; plane<=0; end
                                         else plane<=plane+1'b1;
                                     end
                                 end
@@ -113,7 +113,7 @@ module screen_order (
                             if (address!=LAST) address<=address+1'b1;
                             else begin
                                 address<=0;
-                                if (plane!=3) plane<=plane+1'b1;
+                                if (plane!=4) plane<=plane+1'b1;
                                 else begin
                                     plane<=0;
                                     scan<=scan+1'b1;
@@ -130,7 +130,7 @@ module screen_order (
                                 if (port!=15) port<=port+1'b1;
                                 else begin
                                     port<=0;
-                                    if (plane!=3) plane<=plane+1'b1;
+                                    if (plane!=4) plane<=plane+1'b1;
                                     else begin plane<=0; stage<=SIGNATURE; end
                                 end
                             end
@@ -139,7 +139,7 @@ module screen_order (
                     SIGNATURE: begin
                         scan<=scan+1'b1;
                         if (scan==3) begin
-                            if (plane!=3) plane<=plane+1'b1;
+                            if (plane!=4) plane<=plane+1'b1;
                             else last<=1;
                         end
                     end

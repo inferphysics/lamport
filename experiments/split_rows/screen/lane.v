@@ -8,13 +8,13 @@ module memory_lane #(
     input wire write_test, input wire read_test,
     input wire [1:0] pattern, input wire inverse,
     input wire [10:0] row, input wire [4:0] pair_id,
-    input wire [1:0] plane, input wire [4:0] beat,
+    input wire [2:0] plane, input wire [4:0] beat,
     input wire [9:0] walking,
     input wire [1023:0] fifo_out, input wire [1023:0] memory_in,
     output wire [1023:0] bus_out, output reg bad
 );
     localparam [4:0] PORT_ID = PORT;
-    wire [27:0] address = {PORT_ID,plane,row,pair_id,beat};
+    wire [27:0] address = {PORT_ID[3:0],plane,row,pair_id,beat};
     // 14 coordinate bits distinguish all DQ wires across 16 ports.
     // A common zero gives all-low and all-high beats. Send each bit
     // immediately followed by its complement. The inverted page reverses
@@ -36,7 +36,7 @@ module memory_lane #(
             11: identity = {1024{PORT_ID[1]}};
             12: identity = {1024{PORT_ID[2]}};
             13: identity = {1024{PORT_ID[3]}};
-            14: identity = {1024{PORT_ID[4]}};
+            14: identity = {1024{1'b0}};
             default: identity = 0;
         endcase
     end

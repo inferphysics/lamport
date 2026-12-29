@@ -2,7 +2,8 @@
 // A full tagged page and two walking backgrounds are checked on every port.
 module tb;
   reg clk=0, clear=1, write_test=0, read_test=0;
-  reg [1:0] pattern, plane;
+  reg [1:0] pattern;
+  reg [2:0] plane;
   reg inverse;
   reg [10:0] row;
   reg [4:0] pair_id, beat;
@@ -39,7 +40,7 @@ module tb;
         if(pattern==0) reference[p]=walking[0]?{512{2'b10}}:0;
         if(pattern==1) begin
           for(j=0;j<16;j=j+1) begin
-            address_id=((((p*4+plane)*2048+row)*32+pair_id)*32+beat)*16+j;
+            address_id=((((p*8+plane)*2048+row)*32+pair_id)*32+beat)*16+j;
             reference[p][64*j +:32]=address_id;
             reference[p][64*j+32 +:32]=~address_id;
           end
@@ -69,9 +70,9 @@ module tb;
       inverse=k;pattern=0;
       for(n=0;n<2;n=n+1) begin walking=n;confirm;end
       pattern=1;
-      for(n=0;n<4;n=n+1) begin
+      for(n=0;n<5;n=n+1) begin
         plane=n;
-        for(i=0;i<32;i=i+1)begin beat=i;row=(i==31)?1451:41*i;pair_id=31-i;confirm;end
+        for(i=0;i<32;i=i+1)begin beat=i;row=(i==31)?1167:37*i;pair_id=31-i;confirm;end
       end
       pattern=2;
       for(i=0;i<32;i=i+1)begin

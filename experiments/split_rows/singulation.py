@@ -6,11 +6,11 @@ import math
 from dataclasses import dataclass
 from itertools import accumulate, product
 
-SIDE_UM = 5732
-STREET_UM = 10
+SIDE_UM = 5160
+STREET_UM = 15
 EDGE_UM = 2000
 PITCH_UM = SIDE_UM + STREET_UM
-NX, NY = 4, 5
+NX, NY = 5, 6
 # One 90 um monitor strip plus a second cut at each field boundary.
 EXTRA_UM = 90 + STREET_UM
 RADIUS_UM = 150_000 - EDGE_UM
@@ -58,8 +58,8 @@ class Cut:
         return self.common_nm * 10 > self.depth_nm and self.rim_nm >= 20_000
 
 
-def cut(shift_nm: int = 200, error_nm: int = 300, depth_nm: int = 80_000) -> Cut:
-    """Worst through-opening and seal clearance over all four bond offsets.
+def cut(shift_nm: int = 200, error_nm: int = 300, depth_nm: int = 90_000) -> Cut:
+    """Worst through-opening and seal clearance over all five bond offsets.
 
     Consider one axis at a time. The limiting separation is convex in the
     signed offsets, so it attains a maximum on the corners of their box.
@@ -70,7 +70,7 @@ def cut(shift_nm: int = 200, error_nm: int = 300, depth_nm: int = 80_000) -> Cut
         raise ValueError("invalid offset or depth")
     common = STREET_UM * 1000
     intrusion = 0
-    for shifts in product((-shift_nm, shift_nm), repeat=4):
+    for shifts in product((-shift_nm, shift_nm), repeat=5):
         centers = list(accumulate(shifts, initial=0))
         left = max(x - STREET_UM * 500 + error_nm for x in centers)
         right = min(x + STREET_UM * 500 - error_nm for x in centers)
@@ -81,7 +81,7 @@ def cut(shift_nm: int = 200, error_nm: int = 300, depth_nm: int = 80_000) -> Cut
 
 def main() -> None:
     print("field um", NX * PITCH_UM + EXTRA_UM, NY * PITCH_UM + EXTRA_UM)
-    for extra in (0, 100, 150, 200):
+    for extra in (0, 105, 150, 200):
         print("extra um", extra, wafer(extra))
     for shift in (200, 350, 400):
         c = cut(shift)

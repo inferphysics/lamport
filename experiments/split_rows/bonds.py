@@ -1,6 +1,6 @@
 """Paired wafer contacts. Geometry in um, open contacts per net, switched load.
 
-The 4 by 4 port array repeats the same field at each of four interfaces.
+The 4 by 4 port array repeats the same field at each of five interfaces.
 Wire shorts, alignment, parasitic extraction and signal integrity are outside
 this continuity check.
 """
@@ -11,8 +11,8 @@ from collections import Counter
 from collections.abc import Iterator
 from itertools import product
 
-SIDE = 1421
-STRIP = 16
+SIDE = 1278
+STRIP = 18
 PITCH = 2
 RIM = 24
 GROUP = "APBGCPDAGBPCGD"
@@ -20,10 +20,10 @@ SIGNALS = "ABCD"
 COLS = SIDE // PITCH
 ROWS = STRIP // PITCH
 PORTS = 16
-INTERFACES = 4
+INTERFACES = 5
 NETS = 1024 + 32 * INTERFACES
 GROUPS = NETS // len(SIGNALS)
-ACROSS = GROUPS // (ROWS - 2)
+ACROSS = (GROUPS + ROWS - 3) // (ROWS - 2)
 PAD = (COLS - ACROSS * len(GROUP)) // 2
 SPAN = 7 * PITCH
 
@@ -33,7 +33,7 @@ def pads(port: int) -> Iterator[tuple[float, float, str, int]]:
     if not 0 <= port < PORTS:
         raise ValueError(port)
     x0 = RIM + (port % 4) * SIDE + (SIDE - COLS * PITCH) / 2
-    y0 = RIM + (port // 4) * SIDE + (SIDE - STRIP) / 2
+    y0 = RIM + (port // 4) * SIDE + 5 * (SIDE - STRIP) / 8
     for group in range(GROUPS):
         row, col = divmod(group, ACROSS)
         y = y0 + (row + 1.5) * PITCH
@@ -59,12 +59,12 @@ def connected(opens: tuple[int, ...], *, ties: bool) -> bool:
 
 def audit() -> tuple[dict[str, int], int, int]:
     """Check every pad on a boundary and exhaust the topology of one replicated net."""
-    assert ROWS == 8 and COLS == 710
-    assert GROUPS == ACROSS * (ROWS - 2) and PAD >= 1
+    assert ROWS == 9 and COLS == 639
+    assert GROUPS <= ACROSS * (ROWS - 2) and PAD >= 1
     occupied = set()
     count: Counter[str] = Counter()
     for p in range(PORTS):
-        xl, yl = RIM + (p % 4) * SIDE, RIM + (p // 4) * SIDE + (SIDE - STRIP) / 2
+        xl, yl = RIM + (p % 4) * SIDE, RIM + (p // 4) * SIDE + 5 * (SIDE - STRIP) / 8
         signals: dict[int, list[tuple[float, float]]] = {}
         for x, y, k, n in pads(p):
             assert xl + 1.5 * PITCH <= x <= xl + SIDE - 1.5 * PITCH
@@ -77,7 +77,7 @@ def audit() -> tuple[dict[str, int], int, int]:
         assert set(signals) == set(range(NETS))
         for (x1, y1), (x2, y2) in signals.values():
             assert x2 - x1 == SPAN and y1 == y2
-    assert len(occupied) == PORTS * ACROSS * (ROWS - 2) * len(GROUP)
+    assert len(occupied) == PORTS * GROUPS * len(GROUP)
     tied = straight = 0
     for mask in product(range(4), repeat=INTERFACES):
         a = connected(mask, ties=True)
@@ -103,5 +103,5 @@ def switched_w(
 if __name__ == "__main__":
     counts, tied, straight = audit()
     print("One interface per stack", counts)
-    print("Open masks reaching plane 4 of 256, tied and end-only", tied, straight)
+    print("Open masks reaching plane 5 of 1024, tied and end-only", tied, straight)
     print("Extra W, proxy and 4x capacitance", switched_w(), switched_w(12, 0.32, 0.8))

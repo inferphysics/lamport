@@ -1,5 +1,5 @@
 # Challenge 8. Hypothetical, not a shipping accelerator.
-# Eight stacks with 16 shared 1024-pin ports and four bonded memory planes each.
+# Eight stacks with 16 shared 1024-pin ports and five bonded memory planes each.
 # tests/python/test_split_rows.py rebuilds this from machines/fractile-like.yaml.
 # See README.md here for page order, wire budget and sensitivity to bandwidth.
 schema: machine-v1
@@ -15,7 +15,7 @@ device:
     - {id: host_link, read_bytes_per_s: 12GB/s, write_bytes_per_s: 12GB/s, duplex: full, latency_ns: 1000, via: [host_dram]}
   tiers:
     - {name: sram, kind: sram, path: sram, capacity_bytes: 4718592, kv_formats: [bf16, fp8], uses: [scratch]}
-    - {name: stacked_dram, kind: stacked_dram, path: stack, capacity_bytes: 12180258816, kv_formats: [bf16, fp8], uses: [weights, kv]}
+    - {name: stacked_dram, kind: stacked_dram, path: stack, capacity_bytes: 12247367680, kv_formats: [bf16, fp8], uses: [weights, kv]}
     - {name: host, kind: host, path: host_link, capacity_bytes: 128GB, kv_formats: [bf16, fp8], uses: [weights, kv]}
   compute:
     peak_flops_per_s: {fp8: 114.688e12}

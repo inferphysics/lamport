@@ -6,7 +6,7 @@ import math
 from collections.abc import Iterator
 from itertools import combinations, permutations, product
 
-PORTS, PLANES, ROWS, PAIRS, WIDTH = 16, 4, 1452, 32, 1024
+PORTS, PLANES, ROWS, PAIRS, WIDTH = 16, 5, 1168, 32, 1024
 # Each scan uses one bit of a port's code. Complements are two rows apart.
 # Physical numbers are row-major on the 4 x 4 grid.
 SLOT = (0, 1, 2, 3, 4, 5, 6, 7, 15, 14, 13, 12, 11, 10, 9, 8)
@@ -53,7 +53,7 @@ def wire_signature(port: int, wire: int) -> int:
 
 def word(port: int, plane: int, row: int, pair: int, beat: int, *, pos: int) -> int:
     """The word's coordinate and its complement in the upper half."""
-    lo = port << 27 | plane << 25 | row << 14 | pair << 9 | beat << 4 | pos
+    lo = port << 28 | plane << 25 | row << 14 | pair << 9 | beat << 4 | pos
     return lo | ((lo ^ 0xFFFFFFFF) << 32)
 
 
@@ -197,7 +197,7 @@ def projection_check() -> None:
 
 def coord_check() -> None:
     """All entries in a small stack, including aliases across planes and ports."""
-    sample = list(product(range(8), range(4), range(4)))
+    sample = list(product(range(8), range(PLANES), range(4)))
     values = [word(p, d, r, 0, 0, pos=0) for p, d, r in sample]
     scale = len(values)
     assert len(set(values)) == scale
@@ -235,7 +235,7 @@ def coord_check() -> None:
     for p, d, start in sample:
         assert (
             word(p, d, start, 0, 0, pos=0) & 0xFFFFFFFF
-            == ((p * 4 + d) * 2048 + start) * 32 * 32 * 16
+            == ((p * 8 + d) * 2048 + start) * 32 * 32 * 16
         )
 
 

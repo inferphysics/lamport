@@ -52,6 +52,9 @@ fn dense_and_moe_totals_are_exact() {
         ("phi-4", 29_319_014_400),
         ("phi-4-mini-instruct", 7_672_043_520),
         ("phi-3-mini-4k-instruct", 7_642_159_104),
+        ("phi-3-medium-4k-instruct", 27_920_476_160),
+        // Same shapes as Phi-3-mini-4k, but a 262,144-token window and longrope scaling.
+        ("phi-3.5-mini-instruct", 7_642_159_104),
     ] {
         let s = spec(name).summary();
         assert_eq!(s.total_params, total_size_bytes / 2, "{name}");
@@ -380,6 +383,22 @@ fn phi3_family_shapes_windows_and_tying() {
             "phi-3-mini-4k-instruct",
             false,
             Some(2047),
+            32,
+            32,
+            32 * 2 * 32 * 96,
+        ),
+        (
+            "phi-3-medium-4k-instruct",
+            false,
+            Some(2047),
+            40,
+            10,
+            40 * 2 * 10 * 128,
+        ),
+        (
+            "phi-3.5-mini-instruct",
+            false,
+            Some(262_144),
             32,
             32,
             32 * 2 * 32 * 96,

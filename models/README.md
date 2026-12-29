@@ -31,6 +31,8 @@ without network access. Each directory name is the model name used by Lamport.
 | `phi-4` | `microsoft/phi-4` (`phi3`; dense GQA, 40 query / 10 KV heads, no sliding window, untied head) | `2db69c1c3e91a05d2c64a3185acfbaf36f744e25` | 29,319,014,400 |
 | `phi-4-mini-instruct` | `microsoft/Phi-4-mini-instruct` (`phi3`; 24 query / 8 KV heads, tied embeddings, 262,144-token sliding window on every layer, `partial_rotary_factor` 0.75) | `cfbefacb99257ffa30c83adab238a50856ac3083` | 7,672,043,520 |
 | `phi-3-mini-4k-instruct` | `microsoft/Phi-3-mini-4k-instruct` (`phi3`; multi-head attention, 2,047-token sliding window on every layer, untied head) | `f39ac1d28e925b323eae81227eaba4464caced4e` | 7,642,159,104 |
+| `phi-3-medium-4k-instruct` | `microsoft/Phi-3-medium-4k-instruct` (`phi3`; 40 query / 10 KV heads, 2,047-token sliding window on every layer, untied head) | `48d87cd5e0523b430d77e93becd3655cd6897230` | 27,920,476,160 |
+| `phi-3.5-mini-instruct` | `microsoft/Phi-3.5-mini-instruct` (`phi3`; Phi-3-mini-4k's shapes with a 262,144-token sliding window and longrope scaling for 131,072 context, untied head) | `2fe192450127e6a83f7441aef6e3ca586c338b77` | 7,642,159,104 |
 | `gpt-oss-20b` | `openai/gpt-oss-20b` (`gpt_oss`; MXFP4 experts, BF16 elsewhere; 128-token windows on alternate layers) | `6cee5e81ee83917806bbde320786a8fb61efebee` | 13,761,264,768 |
 | `gpt-oss-120b` | `openai/gpt-oss-120b` (as above, 128 experts) | `b5c939de8f754692c1647ca79fbf85e8c1e70f8a` | 65,248,815,744 |
 | `deepseek-v3.2` | `deepseek-ai/DeepSeek-V3.2` (`deepseek_v32`; DeepSeek Sparse Attention: V3 plus a lightning indexer) | `a7e62ac04ecb2c0a54d736dc46601c5606cf10a6` | 1,370,793,842,752 |
@@ -79,11 +81,17 @@ exceeds any context it is served at, but the span is still recorded); Phi-4 has 
 changes neither the parameter count nor the KV cache. The Phi-3-mini and Phi-4-mini configs name
 remote code in `auto_map`; Lamport never executes it — the config is read as data, and only the
 standard Phi-3 classes (and Phi-4-mini's tokenizer) are accepted there, anything else is refused.
-Phi-4-mini also has a published-latency check (`tests/python/test_phi3.py`): the torchao serving
-tutorial's vLLM latency for the unquantized model on H100 (input 256, output 256, batch 1) is
-1.64 s; Lamport's uncalibrated single-device BF16 estimate is 0.766 s, a signed gap of -53.3%
-(the BF16 weight-stream floor alone is 0.584 s), and nothing is fitted to the published number.
-The tutorial does not state the vLLM or driver version, so this is a scale check.
+Five pinned checkpoints match exactly (Phi-4, Phi-4-mini, Phi-3-mini-4k, Phi-3-medium-4k and
+Phi-3.5-mini; the last shares Phi-3-mini-4k's shapes and byte count, differing in window and
+rope scaling). Two published-latency checks (`tests/python/test_phi3.py`) report their gaps
+rather than fitting them. The torchao serving tutorial's vLLM latency for unquantized
+Phi-4-mini on H100 (input 256, output 256) is 1.64 s at batch 1 and 3.1 s at batch 128;
+Lamport's uncalibrated single-device BF16 estimates are 0.766 s (-53.3%) and 2.052 s (-33.8%),
+and with the shipped public H100 vLLM calibration (fitted on other models, no Phi point in its
+corpus) 1.028 s (-37.3%) and 2.487 s (-19.8%). Microsoft's ONNX Runtime FP16 table for
+Phi-3-mini-4k on one A100 80 GB (batch 1/4/16, prompts 16–2,048, first 256 tokens) is
+underestimated by 43–59% uncalibrated at every point. Neither source states every version
+detail, so these are scale checks, not accuracy claims.
 
 Gemma 4's full-attention layers (`attention_k_eq_v`) ship no value projection: the key is reused as the value. vLLM loads the key weights into both halves of its fused QKV projection and caches K and V separately (`vllm/model_executor/models/gemma4.py`), so Lamport costs those layers as ordinary GQA, counting the duplicated projection (110,100,480 elements for 31B, 14,417,920 for 26B-A4B, 15,728,640 for 12B) and both halves of the cache. The checkpoints also store one `layer_scalar` per layer. With those two terms the language model matches the safetensors headers to the element; the vision tower and multimodal embedders (575,743,536 elements for 31B, 572,794,416 for 26B-A4B, 52,379,904 for 12B) are not modelled.
 

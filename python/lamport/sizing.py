@@ -321,7 +321,11 @@ def _build_calibration(c: dict[str, Any], sha: str, m: dict[str, Any],
                                  / float(_level(m, name)["bytes_per_s"]))  # fmt: skip
     eff = {k: min(1.0, max(1e-6, pick(f"efficiency.{k}", f)))
            for k, f in c.get("efficiency", {}).items()}  # fmt: skip
-    calib: dict[str, float] = {}
+    calib: dict[str, Any] = {}
+    # This constructor bypasses calibrate::apply for varied machines. Mirror its
+    # profile gate for point estimates and both types of confidence bounds.
+    if c.get("prefill_profile") is not None and "prefill" not in eff:
+        calib["prefill_profile"] = c["prefill_profile"]
     if c.get("overhead_layer_s"):
         calib["overhead_layer_s"] = max(0.0, pick("overhead_layer_s", c["overhead_layer_s"]))
     if c.get("c0_s") and c.get("c1_s"):

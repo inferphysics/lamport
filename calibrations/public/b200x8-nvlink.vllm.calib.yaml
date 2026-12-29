@@ -28,5 +28,6 @@
       "n": 174
     }
   },
-  "beta_bytes_per_s": {}
+  "beta_bytes_per_s": {},
+  "prefill_profile": "vllm"
 }

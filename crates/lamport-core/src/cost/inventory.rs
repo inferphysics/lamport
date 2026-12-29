@@ -175,6 +175,8 @@ pub struct Layer {
     pub conv_state: u64,
     /// Recurrent FLOPs per token (state update and read-out, convolution).
     pub state_flops: u64,
+    /// Activation stream dimensions for the optional prefill profile.
+    pub prefill: super::PrefillShape,
     /// LoRA target dimensions of this layer, per unit of adapter rank.
     pub lora: LoraDims,
 }
@@ -512,12 +514,20 @@ impl Layer {
             Part::Text => self.clone(),
             Part::Encoder | Part::Attention => Layer {
                 tensors,
+                prefill: super::PrefillShape {
+                    norm_streams: self.prefill.norm_streams,
+                    ..super::PrefillShape::default()
+                },
                 moe: None,
                 lora: LoraDims::default(),
                 ..self.clone()
             },
             Part::Ffn => Layer {
                 tensors,
+                prefill: super::PrefillShape {
+                    norm_streams: 0,
+                    ..self.prefill
+                },
                 kv_elements_per_token: 0,
                 attn_flops_decode: 0,
                 attn_flops_prefill: 0,
@@ -561,6 +571,8 @@ pub struct Inventory {
     pub hidden: u64,
     /// Vocabulary size.
     pub vocab: u64,
+    /// Normalization passes outside decoder blocks, excluding bias vectors.
+    pub outer_norms: u32,
     /// Tied embeddings.
     pub tied: bool,
     /// Decoder layers in order.
@@ -943,6 +955,7 @@ impl Inventory {
                     mtp_layers: Vec::new(),
                     draft: None,
                     lora_targets: Vec::new(),
+                    outer_norms: 0,
                     holds_embedding: true,
                     holds_head: false,
                     ..self.clone()
@@ -959,6 +972,7 @@ impl Inventory {
         let ffn = part == Part::Ffn;
         Inventory {
             vocab: if ffn { 0 } else { self.vocab },
+            outer_norms: if ffn { 0 } else { self.outer_norms },
             tied: self.tied && !ffn,
             layers: self.layers.iter().map(|l| l.part(part)).collect(),
             mtp_layers: self.mtp_layers.iter().map(|l| l.part(part)).collect(),
@@ -1042,6 +1056,7 @@ impl Inventory {
                 };
                 let layer = Layer {
                     index,
+                    prefill: super::PrefillShape::from_group(g),
                     lora,
                     tensors,
                     kv_elements_per_token: kv,
@@ -1068,9 +1083,18 @@ impl Inventory {
                 }
             }
         }
+        // Only the original first block lacks a residual. This travels with the block
+        // through pipeline slicing, including both placement and search.
+        if let Some(first) = layers.first_mut() {
+            first.prefill.norm_streams = first.prefill.norm_streams.saturating_sub(2);
+        }
+        let affine = spec.groups.first().is_some_and(|g| g.norm_bias);
         Self {
             hidden: h,
             vocab: u64::from(spec.vocab),
+            outer_norms: spec
+                .outer_norm_vectors
+                .map_or(1, |n| n / (1 + u32::from(affine))),
             tied: spec.tied_embeddings,
             layers,
             mtp_layers,

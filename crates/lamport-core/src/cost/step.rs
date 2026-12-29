@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use crate::machine::{CostKind, Machine, NumFormat};
 use crate::model::TensorClass;
 
+use super::activation::{OuterNorms, PrefillCost};
 use super::experts;
 use super::inventory::{Inventory, Layer, MoeShape, Shard};
 use super::stats::{expected_max_normal, expected_max_normal_from_groups, touched_probability};
@@ -230,15 +231,41 @@ impl StepLoad {
     }
 }
 
+/// Layers with the same costs can share a cache entry and placement symmetry constraints.
+/// Only prefill distinguishes decoder blocks by their activation streams.
+#[derive(Debug)]
+pub(super) struct LayerGroups {
+    pub(super) ids: Vec<usize>,
+    pub(super) unique: Vec<usize>,
+}
+
+impl LayerGroups {
+    fn new(model: &Inventory, profile: bool) -> Self {
+        let mut unique: Vec<usize> = Vec::new();
+        let mut ids = Vec::with_capacity(model.layers.len());
+        for (idx, layer) in model.layers.iter().enumerate() {
+            let id = unique
+                .iter()
+                .position(|&u| same_layer_structure(&model.layers[u], layer, profile))
+                .unwrap_or_else(|| {
+                    unique.push(idx);
+                    unique.len() - 1
+                });
+            ids.push(id);
+        }
+        Self { ids, unique }
+    }
+}
+
 /// The cost model for one (model, machine) pair.
 #[derive(Debug)]
 pub struct CostModel<'a> {
+    /// Optional activation profile and rate resolved once per machine.
+    prefill_cost: Option<PrefillCost>,
     /// The first tier alone (default placement).
     first_only: Fractions,
-    /// Structural type ID of each decoder layer (identical layers share one ID).
-    layer_types: Vec<usize>,
-    /// Representative decoder layer index for each structural type ID.
-    unique_layers: Vec<usize>,
+    groups: LayerGroups,
+    prefill_groups: Option<LayerGroups>,
     /// Usable capacity bytes per tier, in tier order.
     tier_limits_by_idx: Vec<f64>,
     /// The model.
@@ -271,18 +298,7 @@ impl<'a> CostModel<'a> {
     pub fn new(model: &'a Inventory, machine: &'a Machine, calib: Calib) -> Self {
         let mv = MachineView::new(machine);
         let first_only = [(mv.first_tier().to_owned(), 1.0)].into_iter().collect();
-        let mut unique_layers: Vec<usize> = Vec::new();
-        let mut layer_types = Vec::with_capacity(model.layers.len());
-        for (idx, layer) in model.layers.iter().enumerate() {
-            let id = unique_layers
-                .iter()
-                .position(|&u| same_layer_structure(&model.layers[u], layer))
-                .unwrap_or_else(|| {
-                    unique_layers.push(idx);
-                    unique_layers.len() - 1
-                });
-            layer_types.push(id);
-        }
+        let prefill_cost = PrefillCost::new(calib.prefill_profile, machine);
         let tier_limits_by_idx: Vec<f64> =
             mv.m.device
                 .tiers
@@ -301,9 +317,10 @@ impl<'a> CostModel<'a> {
             .as_deref()
             .map(|d| Box::new(CostModel::new(d, machine, calib.clone())));
         Self {
+            prefill_cost,
             first_only,
-            layer_types,
-            unique_layers,
+            groups: LayerGroups::new(model, false),
+            prefill_groups: prefill_cost.map(|_| LayerGroups::new(model, true)),
             tier_limits_by_idx,
             model,
             mv,
@@ -460,12 +477,17 @@ impl<'a> CostModel<'a> {
         Ok(Some((sum, d.own_head)))
     }
 
-    pub(crate) fn layer_types(&self) -> &[usize] {
-        &self.layer_types
+    fn activation_cost(&self, state: &State) -> Option<PrefillCost> {
+        self.prefill_cost.filter(|profile| profile.applies(state))
     }
 
-    pub(crate) fn unique_layers(&self) -> &[usize] {
-        &self.unique_layers
+    pub(super) fn layer_groups(&self, state: &State) -> &LayerGroups {
+        if self.activation_cost(state).is_some()
+            && let Some(groups) = &self.prefill_groups
+        {
+            return groups;
+        }
+        &self.groups
     }
 
     pub(crate) fn tier_limits_slice(&self) -> &[f64] {
@@ -901,11 +923,7 @@ impl<'a> CostModel<'a> {
             e_stored = f64::from(Self::expert_slots(moe, plan)) * per_e;
         }
         let t_comp = self.compute_time(layer, plan, state, load)?;
-        let overhead = if self.mv.m.cost_kind == CostKind::Dataflow {
-            0.0
-        } else {
-            self.calib.overhead_layer_s
-        };
+        let overhead = self.layer_overhead(layer, plan, state, load);
         let t_const = self.sync_time(layer, plan, state, load)?
             + overhead
             + self.expert_dispatch_time(layer, plan, state, load.ep_tokens)?;
@@ -919,6 +937,30 @@ impl<'a> CostModel<'a> {
             t_comp,
             t_const,
         })
+    }
+
+    pub(super) fn outer_norms(&self, plan: &Plan, state: &State, load: &StepLoad) -> OuterNorms {
+        if load.prefill
+            && let Some(profile) = self.activation_cost(state)
+        {
+            return profile.outer_norms(self.model, plan, state.prefill_tokens);
+        }
+        OuterNorms::default()
+    }
+
+    // The same serial work goes into the step, the placement objective and the search
+    // bounds. Use the actual prefill rank and the final chunk size, never its prefix.
+    fn layer_overhead(&self, layer: &Layer, plan: &Plan, state: &State, load: &StepLoad) -> f64 {
+        if self.mv.m.cost_kind == CostKind::Dataflow {
+            return 0.0;
+        }
+        let fixed = self.calib.overhead_layer_s;
+        if load.prefill
+            && let Some(profile) = self.activation_cost(state)
+        {
+            return fixed + profile.layer(layer, self.model.hidden, plan, state);
+        }
+        fixed
     }
 
     /// Expert dispatch time of one MoE layer (#358): `expert_slot_s` per routed-expert slot on
@@ -1312,11 +1354,7 @@ impl<'a> CostModel<'a> {
             bottleneck = "compute".into();
         }
         let t_sync = self.sync_time(layer, plan, state, load)?;
-        let overhead = if self.mv.m.cost_kind == CostKind::Dataflow {
-            0.0
-        } else {
-            self.calib.overhead_layer_s
-        };
+        let overhead = self.layer_overhead(layer, plan, state, load);
         let t_layer = t_read.max(t_comp)
             + overhead
             + t_cold
@@ -1657,11 +1695,7 @@ impl<'a> CostModel<'a> {
             e_stored = f64::from(Self::expert_slots(moe, plan)) * per_e;
         }
         let t_comp = self.compute_time(layer, plan, state, load)?;
-        let overhead = if self.mv.m.cost_kind == CostKind::Dataflow {
-            0.0
-        } else {
-            self.calib.overhead_layer_s
-        };
+        let overhead = self.layer_overhead(layer, plan, state, load);
         let t_const = self.sync_time(layer, plan, state, load)?
             + overhead
             + self.expert_dispatch_time(layer, plan, state, load.ep_tokens)?;
@@ -1934,6 +1968,8 @@ impl<'a> CostModel<'a> {
         let mut worst_cap = vec![0.0_f64; nt];
         let mut stage_cap = vec![0.0_f64; nt];
         let last_stage = sizes.len() - 1;
+        let norms = self.outer_norms(plan, state, &load);
+        let layer_types = &self.layer_groups(state).ids;
         let vocab_format = if sampled_rows.is_some() {
             plan.act_format
         } else {
@@ -1949,7 +1985,7 @@ impl<'a> CostModel<'a> {
             for offset in 0..n as usize {
                 let li = idx + offset;
                 let layer = &self.model.layers[li];
-                let tid = self.layer_types[li];
+                let tid = layer_types[li];
                 let lp = if has_lp {
                     Self::layer_override(plan, Some(layer.index))
                 } else {
@@ -1985,6 +2021,7 @@ impl<'a> CostModel<'a> {
                 }
             }
             idx += n as usize;
+            total += norms.stage(s == 0, s == last_stage);
             if s == 0 && self.model.holds_embedding {
                 let bytes = emb + self.vision_bytes(plan);
                 for (tier, f) in self.fractions(plan, "embedding", None) {
@@ -2099,9 +2136,10 @@ fn index_prefill_queries(n: f64, c0: f64, layer: &Layer) -> f64 {
     }
 }
 
-fn same_layer_structure(a: &Layer, b: &Layer) -> bool {
+fn same_layer_structure(a: &Layer, b: &Layer, profile: bool) -> bool {
     let Layer {
         index: _,
+        prefill,
         tensors,
         kv_elements_per_token,
         kv_heads,
@@ -2120,7 +2158,8 @@ fn same_layer_structure(a: &Layer, b: &Layer) -> bool {
         state_flops,
         lora,
     } = a;
-    *tensors == b.tensors
+    (!profile || *prefill == b.prefill)
+        && *tensors == b.tensors
         && *kv_elements_per_token == b.kv_elements_per_token
         && *kv_heads == b.kv_heads
         && *attn_flops_decode == b.attn_flops_decode
@@ -2376,6 +2415,7 @@ mod tests {
         let ctx_len = 0.75 * 2.0_f64.powi(-23); // 0.75 * 2^-22 bytes with 1 kv elem in bf16
         let make_layer = |index: u32| Layer {
             index,
+            prefill: crate::cost::PrefillShape::default(),
             tensors: vec![Tensor {
                 class: TensorClass::Mlp,
                 params: w_params,
@@ -2406,6 +2446,7 @@ mod tests {
             vocab: 1,
             hidden: 1,
             tied: true,
+            outer_norms: 0,
             holds_embedding: false,
             holds_head: false,
             vision: None,

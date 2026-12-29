@@ -4,6 +4,7 @@
 //! (`python/lamport/reference/costmodel.py`) is the oracle: `golden/costmodel-v1.json` holds its
 //! outputs, and `tests/golden.rs` requires this module to match them within 1e-9 relative.
 
+mod activation;
 pub mod experts;
 pub mod inventory;
 mod machine_view;
@@ -16,6 +17,7 @@ use std::num::NonZeroU16;
 use serde::{Deserialize, Serialize};
 
 use crate::machine::NumFormat;
+pub use activation::{PrefillProfile, PrefillShape};
 pub use inventory::{Inventory, Layer, Part, Shard, Tensor};
 pub use machine_view::MachineView;
 pub use step::{CostModel, LayerTerms, TierMap};
@@ -29,6 +31,9 @@ pub type Fractions = BTreeMap<String, f64>;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Calib {
+    /// Optional prefill operator profile. Never enabled by launch output settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefill_profile: Option<PrefillProfile>,
     /// Per-layer overhead (launches, synchronisation), seconds.
     pub overhead_layer_s: f64,
     /// Host scheduler time per micro-batch, seconds.
@@ -50,6 +55,7 @@ pub struct Calib {
 impl Default for Calib {
     fn default() -> Self {
         Self {
+            prefill_profile: None,
             overhead_layer_s: 5e-6,
             c0_s: 5e-4,
             c1_s: 5e-6,
@@ -206,6 +212,10 @@ impl Plan {
 pub struct State {
     /// Context length of each request in the group.
     pub contexts: Vec<f64>,
+    /// Engine of an external measurement. A planner leaves this unset. A known source
+    /// can exclude an incompatible prefill profile, but can never turn one on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_engine: Option<String>,
     /// Prefill tokens in this step (chunked prefill).
     pub prefill_tokens: u64,
     /// Context already processed for the prefilling request.

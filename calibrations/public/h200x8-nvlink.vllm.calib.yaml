@@ -34,5 +34,6 @@
       "n": 108
     }
   },
-  "beta_bytes_per_s": {}
+  "beta_bytes_per_s": {},
+  "prefill_profile": "vllm_marlin"
 }

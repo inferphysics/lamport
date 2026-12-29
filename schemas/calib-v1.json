@@ -32,6 +32,21 @@
         "n"
       ],
       "type": "object"
+    },
+    "PrefillProfile": {
+      "description": "Execution assumptions for uncached prompt tokens, explicitly selected by calibration.\nAn end-to-end prefill efficiency supersedes the profile.",
+      "oneOf": [
+        {
+          "const": "vllm",
+          "description": "One activation pass per listed stream. No separate routed-expert buffers assumed.",
+          "type": "string"
+        },
+        {
+          "const": "vllm_marlin",
+          "description": "Also materialize the MXFP4 Marlin expert activation and reduction buffers.",
+          "type": "string"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -124,6 +139,17 @@
         }
       ],
       "description": "Per-layer overhead, seconds."
+    },
+    "prefill_profile": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PrefillProfile"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Optional serial activation estimate. A fitted prefill efficiency takes precedence."
     },
     "schema": {
       "description": "Always `calib-v1`.",

@@ -15,7 +15,7 @@ import json
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 import numpy as np
 import numpy.typing as npt
@@ -67,6 +67,7 @@ class Calib:
     # busiest device. Zero by default: indexed kernels skip idle slots.
     expert_slot_s: float = 0.0
     expert_active_s: float = 0.0
+    prefill_profile: Literal["vllm", "vllm_marlin"] | None = None
 
 
 @dataclass(frozen=True)
@@ -177,6 +178,7 @@ class State:
     spec_k: int = 0
     acceptance: tuple[float, ...] = ()
     expert_popularity: FloatArray | None = None
+    source_engine: str | None = None  # set by a measured workload, absent for ordinary plans
 
     @property
     def batch(self) -> int:
@@ -193,6 +195,7 @@ class State:
             "spec_k": int(self.spec_k),
             "acceptance": [float(a) for a in self.acceptance],
             "expert_popularity": None if pop is None else [float(x) for x in pop],
+            **({"source_engine": self.source_engine} if self.source_engine is not None else {}),
         })  # fmt: skip
 
     def tokens_per_step(self) -> float:
@@ -438,6 +441,7 @@ class CostModel:
         self.model = model
         self.mv = MachineView(machine)
         self.calib = calib or Calib()
+        self.activation_bw = self._activation_bandwidth()
         self.draft_cm = None if model.draft is None else CostModel(model.draft, machine, calib)
 
     # ---- speculative decoding (s5) ----------------------------------------------------------
@@ -906,6 +910,94 @@ class CostModel:
             t += self.calib.expert_active_s * expected_max_normal(mu, var)
         return t
 
+    def _uses_profile(self, state: State) -> bool:
+        return (
+            self.activation_bw > 0
+            and state.prefill_tokens > 0
+            and state.source_engine in (None, "vllm")
+        )
+
+    def _layer_key(self, layer: Layer, state: State) -> Layer:
+        """Share equivalent blocks as before whenever the profile cannot affect this step."""
+        if self._uses_profile(state):
+            return dataclasses.replace(layer, index=0)
+        return dataclasses.replace(layer, index=0, norm_streams=0, dense_width=0)
+
+    def _activation_bandwidth(self) -> float:
+        """The fallback scales the physical path, not the calibrated weight tier."""
+        if self.calib.prefill_profile is None or self.mv.cost_kind != "layerwise":
+            return 0.0
+        tiers = [
+            t
+            for t in self.mv.tiers.values()
+            if t["kind"] in {"hbm", "gddr"} and "weights" in t["uses"]
+        ]
+        if not tiers:
+            return 0.0
+        tier = max(tiers, key=lambda t: t["capacity_bytes"])
+        return 0.54 * float(self.mv.paths[tier["path"]]["read_bytes_per_s"])
+
+    def _outer_norms(self, plan: Plan, state: State) -> tuple[float, float]:
+        """Placement-independent time at the embedding and the head, respectively."""
+        if not self._uses_profile(state):
+            return 0.0, 0.0
+        stream = self.model.hidden * fmt_bytes(plan.act_format) * state.prefill_tokens
+        time = stream / self.activation_bw
+        return (2.0 * time if self.model.embedding_norm else 0.0), 4.0 * time
+
+    def _ffn_streams(self, layer: Layer) -> tuple[int, int]:
+        """Width of the dense/shared path and number of activation input/output streams.
+        Here we can check the gate independently using the inventory's parameter counts
+        with or without affine biases, given the logical width of one branch.
+        """
+        h, moe = self.model.hidden, layer.moe
+        if moe is not None:
+            width, params = moe.intermediate, moe.params_per_expert
+        elif layer.dense_width:
+            width = layer.dense_width
+            params = sum(t.params * t.count for t in layer.tensors if t.cls == "mlp")
+        else:
+            return 0, 0
+        up_down = 2 * width * h
+        streams = 2 if params in (up_down, up_down + width + h) else 3
+        return (moe.shared_params // (streams * h) if moe is not None else width), streams
+
+    def _layer_overhead(self, layer: Layer, plan: Plan, state: State, prefill: bool) -> float:
+        fixed = 0.0 if self.mv.cost_kind == "dataflow" else self.calib.overhead_layer_s
+        if not prefill or not self._uses_profile(state):
+            return fixed
+        n, h, tp = state.prefill_tokens, self.model.hidden, plan.tp
+        ab, kb = fmt_bytes(plan.act_format), fmt_bytes(plan.kv_format)
+        elements = float(h * layer.norm_streams)
+        width = layer.kv_elements_per_token - (layer.index_kv if layer.compressed else 0)
+        kv = width * self._kv_share(layer, plan)
+        inputs = 0.0
+        if layer.kv_heads and kv:
+            q = layer.attn_flops_prefill / (4 * tp)
+            elements += 2 * q + kv
+            inputs += h + q
+        width, streams = self._ffn_streams(layer)
+        if width:
+            elements += streams * width / tp
+            inputs += h + width / tp
+        if (
+            self.calib.prefill_profile == "vllm_marlin"
+            and layer.moe is not None
+            and not plan.expert_parallel
+            and (plan.expert_format or plan.weight_format) == "mxfp4"
+        ):
+            k = layer.moe.top_k
+            elements += k * streams * layer.moe.intermediate / tp + (k + 1) * h
+        pack = 0.0
+        if plan.weight_format in {"fp8", "nvfp4", "mxfp4"}:
+            pack = inputs * (ab + fmt_bytes(plan.weight_format))
+        writes = n * kv
+        if layer.compressed:
+            ratio, _, stored, index = layer.compressed
+            start = state.prefill_context
+            writes += ((start + n) // ratio - start // ratio) * (stored + index)
+        return fixed + (n * (elements * ab + pack) + writes * (ab + kb)) / self.activation_bw
+
     def _layer_cost(
         self, layer: Layer, plan: Plan, state: State, hal: bool
     ) -> tuple[LayerCost, bool]:
@@ -921,7 +1013,7 @@ class CostModel:
         if t_comp > t_read:
             bottleneck = "compute"
         t_sync = self._sync_time(layer, plan, state, t_dev, t_ep)
-        overhead = 0.0 if self.mv.cost_kind == "dataflow" else self.calib.overhead_layer_s
+        overhead = self._layer_overhead(layer, plan, state, prefill)
         t_layer = (max(t_read, t_comp) + overhead + t_cold + t_sync
                    + self._expert_dispatch_time(layer, plan, state, t_ep))  # fmt: skip
         if t_cold > max(t_read, t_comp):
@@ -1143,12 +1235,13 @@ class CostModel:
         engine_ok = True
         cache: dict[tuple[Layer, object], tuple[LayerCost, bool]] = {}
         stage_times: list[float] = []
+        input_norm, output_norm = self._outer_norms(plan, state)
         for s, stage in enumerate(by_stage):
-            total = 0.0
+            total = input_norm if s == 0 else 0.0
             for layer in stage:
                 # Layers with the same structure and the same placement cost the same.
                 lp = plan.layer_placement.get(layer.index)
-                key = (dataclasses.replace(layer, index=0), _freeze(lp))
+                key = (self._layer_key(layer, state), _freeze(lp))
                 if key not in cache:
                     cache[key] = self._layer_cost(layer, plan, state, hal)
                 c, cold_not_ok = cache[key]
@@ -1160,6 +1253,7 @@ class CostModel:
                 engine_ok &= not cold_not_ok
                 total += c.t_layer
             if s == len(by_stage) - 1:
+                total += output_norm
                 total += self._head_time(plan, state, sampled_rows)
                 if sampled_rows is not None:
                     total += self._vocab_sync(plan, state, sampled_rows)

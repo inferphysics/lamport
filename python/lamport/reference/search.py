@@ -87,7 +87,7 @@ def split_bound(cm: CostModel, plan: Plan, state: State) -> float:
     for n in stages:
         total = 0.0
         for layer in cm.model.layers[i : i + n]:
-            key = dataclasses.replace(layer, index=0)
+            key = cm._layer_key(layer, st)
             if key not in cache:
                 lt = layer_terms(cm, layer, plan, st)
                 read = lt.read["kv"] + (
@@ -103,7 +103,9 @@ def split_bound(cm: CostModel, plan: Plan, state: State) -> float:
     head_bytes = 0.0 if cm._weights_bound() else (
         cm.model.vocab * cm.model.hidden * fmt_bytes(plan.weight_format) / plan.tp
     )  # fmt: skip
-    stage_times[-1] += max(head_flops / peak, head_bytes / bw_all)
+    input_norm, output_norm = cm._outer_norms(plan, st)
+    stage_times[0] += input_norm
+    stage_times[-1] += max(head_flops / peak, head_bytes / bw_all) + output_norm
     t_cpu = cm.calib.c0_s + cm.calib.c1_s * st.batch
     hop = 0.0
     if plan.pp > 1:

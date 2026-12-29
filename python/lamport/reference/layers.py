@@ -98,6 +98,9 @@ class Layer:
     # the window, overlapping windows (CSA), the entry width (head_dim) and the indexer key
     # width (index_head_dim on indexer layers, else 0). None = per-token cache.
     compressed: tuple[int, bool, int, int] | None = None
+    # Each normalization normally reads and writes both the hidden and residual streams.
+    norm_streams: int = 8
+    dense_width: int = 0  # one activation branch, separate from the routed expert widths
 
 
 def _compressed_entries(layer: Layer, c: Any) -> Any:
@@ -375,6 +378,7 @@ class ModelLayers:
     # A separate draft model for speculative decoding (``cost-model.md`` s5); without it the
     # drafter is ``mtp_layers``.
     draft: ModelLayers | None = None
+    embedding_norm: bool = False
 
 
 def _attention(
@@ -803,6 +807,8 @@ def from_config(name: str, c: dict[str, Any]) -> ModelLayers:
         layers = tuple(
             dataclasses.replace(
                 _nemotron_h_layer(c, i, k),
+                norm_streams=4 - 2 * (i == 0),
+                dense_width=dense_intermediate(c, mt) if k == "-" else 0,
                 lora=lora_targets(c, mt, k == "M", k == "E", mlp, attention=k == "*"),
             )
             for i, k in enumerate(pattern)
@@ -827,6 +833,8 @@ def from_config(name: str, c: dict[str, Any]) -> ModelLayers:
         dataclasses.replace(
             _layer(c, mt, i, _is_moe(c, mt, i), False, window=sp[i][0], chunk=sp[i][1],
                    linear=is_linear(c, mt, i)),
+            norm_streams=(16 if mt in GEMMA else 8) - 2 * (i == 0),
+            dense_width=0 if _is_moe(c, mt, i) else dense_intermediate(c, mt),
             lora=lora_targets(layer_config(c, mt, i), mt, is_linear(c, mt, i), _is_moe(c, mt, i),
                               mlp),
         )
@@ -846,6 +854,7 @@ def from_config(name: str, c: dict[str, Any]) -> ModelLayers:
         hidden=c["hidden_size"],
         vocab=c["vocab_size"],
         tied=c.get("tie_word_embeddings", mt in TIED_BY_DEFAULT),
+        embedding_norm=mt == "bloom",
         layers=layers,
         mtp_layers=mtp,
         vision=v,

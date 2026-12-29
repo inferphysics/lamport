@@ -3,6 +3,8 @@
 Notable changes per release. Release notes with examples are on the [releases page](https://github.com/inferphysics/lamport/releases). Predictions are uncalibrated by default in every release; public calibrations and their held-out errors are in the [accuracy statement](docs/accuracy.md).
 
 ## Unreleased
+### Upgrade notes
+- **Recheck plans on H100, H200, B200 and MI355X with the shipped vLLM calibrations** (#429). The planner and simulator now include activation traffic during prefill. In the [64-request Llama 3.1 8B example](experiments/public_calibration/README.md#the-same-cost-in-a-plan) on 8× H100, estimated split capacity falls from 287.7 to 203.8 req/s. A fitted prefill efficiency still takes precedence.
 
 ### Changed
 - **Repeated searches are answered from memory** (#461): `CostModel.plan` keeps its results for the life of the process, keyed by a hash of the machine as loaded, the calibration, the model and every search argument. A search's result depends on nothing else, and sizing asks for the same one many times: across batch sizes and instance counts, the rates of a mix, and each new sizer built for the same machine. In two of the slowest test files, 1,021 searches held 540 distinct ones, and the repeats were 71% of the search time. Results are bounded at 4,096 entries and 256 MiB, oldest out first. `LAMPORT_PLAN_CACHE=0` turns it off; `lamport._core.clear_plan_cache()` empties it.

@@ -394,8 +394,9 @@ impl CostModel<'_> {
         let l = self.model.layers.len();
         let bst = self.padded(st)?;
         let load = StepLoad::new(&bst, one);
-        let type_of = self.layer_types();
-        let unique = self.unique_layers();
+        let groups = self.layer_groups(&bst);
+        let type_of = &groups.ids;
+        let unique = &groups.unique;
         let type_terms: Vec<super::LayerTerms> = unique
             .iter()
             .map(|&u| self.layer_terms_with_load(&self.model.layers[u], one, &bst, &load))
@@ -415,6 +416,7 @@ impl CostModel<'_> {
             })
             .collect();
         let head_lb = self.head_bound_with_load(one, &load);
+        let norms = self.outer_norms(one, &bst, &load);
         let forced = self.forced_read_bound_from_terms(&type_terms, one);
         let mut keys: HashMap<(Vec<usize>, bool, bool), usize> = HashMap::new();
         let mut out = StageKeys {
@@ -441,6 +443,7 @@ impl CostModel<'_> {
                 let k = (type_of[i..j].to_vec(), first, last);
                 let id = *keys.entry(k).or_insert_with(|| {
                     let roofline: f64 = type_of[i..j].iter().map(|&t| layer_lb[t]).sum::<f64>()
+                        + norms.stage(first, last)
                         + if last { head_lb } else { 0.0 };
                     let lb = forced
                         .as_ref()
@@ -567,7 +570,11 @@ impl CostModel<'_> {
     ) -> Result<Placed, CostError> {
         for _ in 0..3 {
             let step = &placed.step;
-            let t: Vec<f64> = step.layers.iter().map(|lc| lc.t_layer).collect();
+            let mut t: Vec<f64> = step.layers.iter().map(|lc| lc.t_layer).collect();
+            // The tail below already includes the head norm.
+            if let Some(first) = t.first_mut() {
+                *first += ctx.norms.embedding;
+            }
             #[allow(clippy::cast_possible_truncation)]
             let sizes = placed.plan.stages(t.len() as u32)?;
             let last: usize = sizes[..sizes.len() - 1].iter().map(|&n| n as usize).sum();
@@ -674,8 +681,9 @@ impl CostModel<'_> {
         let sizes = plan.stages(self.model.layers.len() as u32)?;
         let all_bw = self.mv.all_paths_bw();
         let weights_bound = self.mv.weights_bound();
-        let mut type_lb = Vec::with_capacity(self.unique_layers().len());
-        for &u in self.unique_layers() {
+        let groups = self.layer_groups(&st);
+        let mut type_lb = Vec::with_capacity(groups.unique.len());
+        for &u in &groups.unique {
             let lt = self.layer_terms_with_load_cached(
                 &self.model.layers[u],
                 plan,
@@ -691,7 +699,7 @@ impl CostModel<'_> {
                 };
             type_lb.push(lt.t_comp.max(read / all_bw) + lt.t_const);
         }
-        let layer_types = self.layer_types();
+        let layer_types = &groups.ids;
         let mut stage_times = Vec::with_capacity(sizes.len());
         let mut i = 0usize;
         for n in sizes {
@@ -703,8 +711,12 @@ impl CostModel<'_> {
             i += n as usize;
         }
         let head = self.head_bound_with_load(plan, &load);
+        let norms = self.outer_norms(plan, &st, &load);
+        if let Some(first) = stage_times.first_mut() {
+            *first += norms.embedding;
+        }
         if let Some(last) = stage_times.last_mut() {
-            *last += head;
+            *last += head + norms.head;
         }
         Ok((st, stage_times))
     }
@@ -1712,6 +1724,7 @@ mod tests {
         let layers = (0..num_layers)
             .map(|index| Layer {
                 index,
+                prefill: crate::cost::PrefillShape::default(),
                 tensors: vec![Tensor {
                     class: TensorClass::Mlp,
                     params: layer_params,
@@ -1743,6 +1756,7 @@ mod tests {
             vocab,
             hidden,
             tied: false,
+            outer_norms: 0,
             holds_embedding: false,
             holds_head,
             vision: None,
@@ -2277,7 +2291,7 @@ mod tests {
         };
         let cm = CostModel::new(&inv, &m, calib);
         assert_eq!(
-            cm.unique_layers().len(),
+            cm.layer_groups(&State::default()).unique.len(),
             1,
             "must be homogeneous to pin the old best-first guard"
         );
@@ -2380,6 +2394,7 @@ mod tests {
         let layers = (0..4)
             .map(|index| Layer {
                 index,
+                prefill: crate::cost::PrefillShape::default(),
                 tensors: vec![Tensor {
                     class: TensorClass::Norm,
                     params: 5_000_000_000,
@@ -2411,6 +2426,7 @@ mod tests {
             vocab: 1_000_000,
             hidden: 1_000,
             tied: false,
+            outer_norms: 0,
             holds_embedding: false,
             holds_head: true,
             vision: None,

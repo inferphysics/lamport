@@ -113,6 +113,9 @@ pub struct Calibration {
     pub data_sha256: String,
     /// Engine and driver versions.
     pub environment: String,
+    /// Optional serial activation estimate. A fitted prefill efficiency takes precedence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefill_profile: Option<crate::cost::PrefillProfile>,
     /// Read bandwidth per tier, bytes/s.
     pub tier_read_bytes_per_s: BTreeMap<String, Fitted>,
     /// Compute efficiency per kind.
@@ -315,6 +318,7 @@ pub fn fit(m: &Measurements) -> Result<Calibration, CalibError> {
         machine: m.machine.clone(),
         data_sha256: hex::encode(Sha256::digest(&data)),
         environment: m.environment.clone(),
+        prefill_profile: None,
         tier_read_bytes_per_s: tier_bw
             .iter()
             .map(|(k, v)| (k.clone(), mean_ci(v)))
@@ -446,6 +450,9 @@ pub fn apply(
         }
     }
     let mut calib = crate::cost::Calib::default();
+    if !c.efficiency.contains_key("prefill") {
+        calib.prefill_profile = c.prefill_profile;
+    }
     if let Some(o) = c.overhead_layer_s {
         calib.overhead_layer_s = o.value.max(0.0);
     }

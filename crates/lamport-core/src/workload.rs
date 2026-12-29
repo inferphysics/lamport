@@ -120,7 +120,7 @@ pub struct Workload {
 }
 
 /// Prefix reuse (decision 0019). Either a fixed `hit_rate`, or a curve measured on a trace: per
-/// prompt-length bin, the share of its prompt tokens an LRU block cache serves at each cache
+/// prompt-length bin, the share of its prompt tokens a block cache serves at each cache
 /// size. Bins hold equal numbers of prompts in order of length (a prompt at quantile `u` of the
 /// workload's lengths is in bin `floor(u · bins)`), so the curve follows a prompt's rank, not
 /// its length, and survives a fitted length distribution. Sizes are in seconds of the trace's
@@ -146,6 +146,42 @@ pub struct PrefixCache {
     /// non-decreasing in `i`); every row has one entry per bin, shortest prompts first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hit: Option<Vec<Vec<f64>>>,
+    /// The curve's eviction policy (decision 0024); absent = LRU.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eviction: Option<Eviction>,
+    /// The curve's batch eviction, as LMCache runs it; absent = evict only what exceeds the
+    /// cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watermark: Option<Watermark>,
+    /// The most any share was lowered to keep the curve non-decreasing (a policy other than
+    /// LRU can hit less in a bigger cache); absent = none was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adjusted: Option<f64>,
+}
+
+/// A prefix cache's eviction policy (decision 0024).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Eviction {
+    /// Least recently used (vLLM; SGLang's and LMCache's choice when set to it).
+    Lru,
+    /// Least frequently used, leaves only (SGLang `lfu`).
+    Lfu,
+    /// Segmented LRU, leaves only, protected from two uses (SGLang `slru`).
+    Slru,
+    /// Adaptive replacement (LMCache `ARC`).
+    Arc,
+}
+
+/// Batch eviction: once more than `trigger` of the cache is held, `ratio` of what is held is
+/// evicted at once (LMCache's defaults: 0.8 and 0.2).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Watermark {
+    /// Share of the cache held that triggers an eviction, in `(0, 1]`.
+    pub trigger: f64,
+    /// Share of the held blocks evicted then, in `(0, 1]`.
+    pub ratio: f64,
 }
 
 impl PrefixCache {
@@ -156,6 +192,9 @@ impl PrefixCache {
             (Some(h), None, None, None) => {
                 if !share(h) {
                     return bad("hit_rate must be in [0, 1)");
+                }
+                if self.eviction.is_some() || self.watermark.is_some() || self.adjusted.is_some() {
+                    return bad("eviction, watermark and adjusted describe a measured curve");
                 }
             }
             (None, Some(b), Some(sizes), Some(hit)) => {
@@ -180,6 +219,17 @@ impl PrefixCache {
                     .all(|w| w[0].iter().zip(&w[1]).all(|(a, b)| a <= b))
                 {
                     return bad("hit must not decrease as the cache grows");
+                }
+                let unit = |x: f64| x.is_finite() && x > 0.0 && x <= 1.0;
+                if let Some(w) = &self.watermark {
+                    if !unit(w.trigger) || !unit(w.ratio) {
+                        return bad("watermark trigger and ratio must be in (0, 1]");
+                    }
+                }
+                if let Some(a) = self.adjusted {
+                    if !(a.is_finite() && (0.0..1.0).contains(&a)) {
+                        return bad("adjusted must be in [0, 1)");
+                    }
                 }
             }
             _ => {

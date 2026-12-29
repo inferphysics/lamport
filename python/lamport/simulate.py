@@ -72,6 +72,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, NamedTuple
 
 from lamport import bench
+from lamport import eviction as eviction_
 
 Kind = Literal["colocated", "prefill", "decode"]
 
@@ -136,24 +137,38 @@ class Link:
 
 
 class BlockCache:
-    """An LRU cache of prefix blocks: ``capacity`` blocks of ``block_tokens`` tokens. With
-    ``fast`` blocks of it in the KV tier, the most recent ``fast`` blocks are there and the rest
-    in the lower tier (one LRU split by recency: what a cache of ``fast`` blocks alone would
-    hold is exactly the fast part)."""
+    """A cache of prefix blocks: ``capacity`` blocks of ``block_tokens`` tokens. By default
+    LRU; with ``fast`` blocks of it in the KV tier, the most recent ``fast`` blocks are there
+    and the rest in the lower tier (one LRU split by recency: what a cache of ``fast`` blocks
+    alone would hold is exactly the fast part).
 
-    def __init__(self, capacity: int, block_tokens: int, fast: int | None = None) -> None:
+    ``eviction`` and ``watermark`` replay another engine policy (:mod:`lamport.eviction`,
+    decision 0024), as the curve fitted with them does; that cache is one tier."""
+
+    def __init__(self, capacity: int, block_tokens: int, fast: int | None = None, *,
+                 eviction: str = "lru",
+                 watermark: tuple[float, float] | None = None) -> None:  # fmt: skip
         self.capacity, self.block_tokens = capacity, block_tokens
         self.fast_capacity = capacity if fast is None else min(fast, capacity)
         self.fast: OrderedDict[int, None] = OrderedDict()  # most recent last
         self.slow: OrderedDict[int, None] = OrderedDict()
+        self.policy: eviction_.Cache | None = None
+        if eviction != "lru" or watermark is not None:
+            if self.fast_capacity < capacity:
+                raise ValueError("a tiered block cache is LRU; give eviction only for one tier")
+            self.policy = eviction_.make(eviction, capacity, watermark)
 
     @property
     def blocks(self) -> list[int]:
-        """Every cached block, least recent first."""
+        """Every cached block, least recent first (LRU only)."""
+        if self.policy is not None:
+            raise ValueError("blocks lists an LRU cache's order")
         return [*self.slow, *self.fast]
 
     def match(self, blocks: Sequence[int]) -> int:
         """How many of ``blocks``' leading blocks are cached."""
+        if self.policy is not None:
+            return self.policy.match(blocks)
         k = 0
         for b in blocks:
             if b not in self.fast and b not in self.slow:
@@ -165,12 +180,18 @@ class BlockCache:
         """:meth:`match`, and how many of those come from the lower tier; the matched blocks
         become the most recent (those from the lower tier move up into the KV tier)."""
         k = self.match(blocks)
+        if self.policy is not None:
+            self.policy.touch(blocks[:k])
+            return k, 0
         slow = sum(1 for b in blocks[:k] if b in self.slow)
         self._touch(blocks[:k])
         return k, slow
 
     def insert(self, blocks: Sequence[int]) -> None:
-        """Mark every block used, adding the missing ones and evicting the least recent."""
+        """Mark every block used, adding the missing ones and evicting what the policy picks."""
+        if self.policy is not None:
+            self.policy.store(blocks)
+            return
         self._touch(blocks)
 
     def _touch(self, blocks: Sequence[int]) -> None:

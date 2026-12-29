@@ -31,6 +31,8 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from lamport import eviction as _eviction
+
 # Prompt-length bins and cache sizes of a measured curve.
 BINS = 16
 SIZES_PER_DOUBLING = 2
@@ -45,6 +47,10 @@ class PrefixCache:
     cache_s: tuple[float, ...] = ()
     hit: tuple[tuple[float, ...], ...] = ()
     source: str | None = None
+    # How the curve was measured (decision 0024): the cache's eviction policy and LMCache-style
+    # batch eviction (trigger, ratio), if any.
+    eviction: str = "lru"
+    watermark: tuple[float, float] | None = None
 
     @classmethod
     def from_workload(cls, w: dict[str, Any]) -> PrefixCache | None:
@@ -58,7 +64,10 @@ class PrefixCache:
             cache_s=tuple(p.get("cache_s") or ()),
             hit=tuple(tuple(r) for r in p.get("hit") or ()),
             source=p.get("source"),
-        )
+            eviction=p.get("eviction") or "lru",
+            watermark=(None if p.get("watermark") is None
+                       else (p["watermark"]["trigger"], p["watermark"]["ratio"])),
+        )  # fmt: skip
 
     @property
     def fixed(self) -> bool:
@@ -206,20 +215,68 @@ def hit_tokens(distances: Sequence[float], prompt: int, block_tokens: int,
     return max(0, min(prompt - 1, k * block_tokens))
 
 
+def reblock(hash_ids: Sequence[int], prompt: int, hash_tokens: int,
+            block_tokens: int) -> list[int]:  # fmt: skip
+    """A prompt's blocks of ``block_tokens`` from its ``hash_tokens``-token prefix hashes
+    (``block_tokens`` a multiple of ``hash_tokens``). A hash names its whole prefix, so a block
+    is named by the last hash in it; a part block at the end by the prompt's last hash, which
+    no whole block ever ends on (a hash sits at one position in every prompt)."""
+    if block_tokens % hash_tokens:
+        raise ValueError(
+            f"a cache of {block_tokens}-token blocks can't be measured on a trace hashed every "
+            f"{hash_tokens} tokens: a block must be a multiple of the trace's (decision 0024)"
+        )
+    if len(hash_ids) != -(-prompt // hash_tokens):
+        raise ValueError(f"{len(hash_ids)} hashes don't cover a {prompt}-token prompt")
+    g = block_tokens // hash_tokens
+    out = [hash_ids[i] for i in range(g - 1, len(hash_ids), g)]
+    if len(hash_ids) % g:
+        out.append(hash_ids[-1])
+    return out
+
+
+def replay_hits(blocks: Sequence[Sequence[int]], prompts: Sequence[int], block_tokens: int,
+                capacity_blocks: int, *, eviction: str = "lru",
+                watermark: tuple[float, float] | None = None) -> list[int]:  # fmt: skip
+    """Tokens of each prompt (in arrival order) a cache of ``capacity_blocks`` under
+    ``eviction`` serves, replayed request by request: its cached leading blocks are looked
+    up, then all its blocks are stored. For ``lru`` without a watermark this equals
+    :func:`hit_tokens` over :func:`stack_distances`, which is faster."""
+    cache = _eviction.make(eviction, capacity_blocks, watermark)
+    out = []
+    for b, n in zip(blocks, prompts, strict=True):
+        k = cache.match(b)
+        cache.touch(b[:k])
+        cache.store(b)
+        out.append(max(0, min(n - 1, k * block_tokens)))
+    return out
+
+
 def curve_from_trace(requests: Sequence[dict[str, Any]], *, block_tokens: int = 512,
-                     bins: int = BINS, source: str | None = None) -> dict[str, Any]:  # fmt: skip
+                     hash_tokens: int = 512, eviction: str = "lru",
+                     watermark: tuple[float, float] | None = None, bins: int = BINS,
+                     source: str | None = None) -> dict[str, Any]:  # fmt: skip
     """A ``prefix_cache`` curve from trace requests with ``timestamp`` (ms), ``input_length``
-    and ``hash_ids`` (one per ``block_tokens``-token prefix block, as the Mooncake traces give):
-    per bin of ``len / bins`` prompts in order of length (ties in arrival order), the share of
-    its prompt tokens an LRU cache serves at sizes from 1/4 s of the trace's prompt-token traffic
-    up to where every bin stops growing, in steps of a half doubling."""
+    and ``hash_ids`` (one per ``hash_tokens``-token prefix block, as the Mooncake traces give
+    at 512): per bin of ``len / bins`` prompts in order of length (ties in arrival order), the
+    share of its prompt tokens a cache of ``block_tokens``-token blocks under ``eviction``
+    (:mod:`lamport.eviction`) serves, at sizes from 1/4 s of the trace's prompt-token traffic up
+    to where every bin stops growing, in steps of a half doubling.
+
+    LRU is measured in one pass (stack distances). Other policies are replayed at each size;
+    they need not hit more in a bigger cache, so each size's share is taken as the least at it
+    or any bigger size (never more than the policy serves there), which keeps the curve
+    non-decreasing; ``adjusted`` says by how much at most."""
     reqs = sorted(requests, key=lambda r: r["timestamp"])
     prompts = [int(r["input_length"]) for r in reqs]
     span_s = (reqs[-1]["timestamp"] - reqs[0]["timestamp"]) / 1e3
     if span_s <= 0:
         raise ValueError("the trace spans no time")
+    if eviction not in _eviction.POLICIES:
+        raise ValueError(f"unknown eviction policy {eviction!r}")
     rate = sum(prompts) / span_s  # prompt tokens per second
-    dist = stack_distances(r["hash_ids"] for r in reqs)
+    blocks = [reblock(r["hash_ids"], x, hash_tokens, block_tokens) if block_tokens != hash_tokens
+              else list(r["hash_ids"]) for r, x in zip(reqs, prompts, strict=True)]  # fmt: skip
     order = sorted(range(len(prompts)), key=lambda i: prompts[i])
     rows = [0] * len(prompts)
     for pos, i in enumerate(order):
@@ -227,11 +284,23 @@ def curve_from_trace(requests: Sequence[dict[str, Any]], *, block_tokens: int = 
     totals = [0.0] * bins
     for x, j in zip(prompts, rows, strict=True):
         totals[j] += x
+    exact = eviction == "lru" and watermark is None
+    dist = stack_distances(blocks) if exact else None
 
-    def at(blocks: float) -> list[float]:
+    def at(capacity: float) -> list[float]:
         got = [0.0] * len(totals)
-        for d, x, j in zip(dist, prompts, rows, strict=True):
-            got[j] += hit_tokens(d, x, block_tokens, blocks)
+        if dist is not None:
+            hits = [
+                hit_tokens(d, x, block_tokens, capacity) for d, x in zip(dist, prompts, strict=True)
+            ]
+        elif math.isinf(capacity):  # nothing is ever evicted
+            every = len({b for bl in blocks for b in bl})
+            hits = replay_hits(blocks, prompts, block_tokens, every, eviction=eviction)
+        else:
+            hits = replay_hits(blocks, prompts, block_tokens, int(capacity), eviction=eviction,
+                               watermark=watermark)  # fmt: skip
+        for h, j in zip(hits, rows, strict=True):
+            got[j] += h
         return [g / t if t else 0.0 for g, t in zip(got, totals, strict=True)]
 
     ideal = at(math.inf)
@@ -243,7 +312,18 @@ def curve_from_trace(requests: Sequence[dict[str, Any]], *, block_tokens: int = 
         if all(v >= w - 1e-9 for v, w in zip(h, ideal, strict=True)) or s > span_s:
             break
         s *= 2 ** (1 / SIZES_PER_DOUBLING)
+    adjusted = 0.0
+    for i in range(len(hits) - 2, -1, -1):
+        for j, (a, b) in enumerate(zip(hits[i], hits[i + 1], strict=True)):
+            if a > b:
+                adjusted = max(adjusted, a - b)
+                hits[i][j] = b
     out: dict[str, Any] = {"block_tokens": block_tokens, "cache_s": sizes, "hit": hits}
+    if not exact:
+        out["eviction"] = eviction
+        if watermark is not None:
+            out["watermark"] = {"trigger": watermark[0], "ratio": watermark[1]}
+        out["adjusted"] = round(adjusted, 6)
     if source is not None:
         out = {"source": source, **out}
     return out

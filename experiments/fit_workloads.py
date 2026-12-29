@@ -7,10 +7,15 @@ Concurrency is a planning input the operator sets, not a trace property; 64 is u
 with prefix blocks (Mooncake's ``hash_ids``) also get a ``prefix_cache`` curve: per prompt-length
 bin, the share of prompt tokens an LRU block cache serves at each size (``lamport.prefix``,
 decision 0019).
+
+``--eviction``, ``--watermark`` and ``--block-tokens`` fit the curve for another engine's cache
+(decision 0024) and write to ``--out`` instead, so the shipped workloads stay LRU at 512 tokens.
+A block must be a multiple of the trace's 512-token hashes.
 """
 
 from __future__ import annotations
 
+import argparse
 import csv
 import hashlib
 import itertools
@@ -19,7 +24,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from lamport import prefix
+from lamport import eviction, prefix
 
 ROOT = Path(__file__).resolve().parents[1]
 TRACES = ROOT / "data" / "traces"
@@ -86,27 +91,59 @@ def _dist(x: np.ndarray) -> str:
     return f"{{samples: {json.dumps(means, separators=(',', ':'))}}}"
 
 
-def _prefix_cache(path: Path, source: str) -> str:
+def _prefix_cache(path: Path, source: str, args: argparse.Namespace) -> str:
     """The ``prefix_cache`` block of a trace with ``hash_ids``, or "" for one without."""
     if path.suffix != ".jsonl":
         return ""
     recs = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
-    c = prefix.curve_from_trace(recs, source=source)
+    wm = None if args.watermark is None else tuple(args.watermark)
+    c = prefix.curve_from_trace(recs, source=source, block_tokens=args.block_tokens,
+                                eviction=args.eviction, watermark=wm)  # fmt: skip
     rows = "".join(f"    - {json.dumps(r)}\n" for r in c["hit"])
+    extra = "".join(
+        f"  {k}: {json.dumps(c[k])}\n" for k in ("eviction", "watermark", "adjusted") if k in c
+    )
+    if extra or args.block_tokens != 512:
+        head = (
+            "# Prefix reuse: per bin of 1/16 of the prompts in order of length, the share of its\n"
+            f"# tokens a cache of {args.block_tokens}-token blocks serves under the eviction\n"
+            "# below, at cache sizes in seconds of the trace's prompt-token traffic\n"
+            "# (lamport.prefix, decisions 0019 and 0024).\n"
+        )
+    else:
+        head = (
+            "# Prefix reuse: per bin of 1/16 of the prompts in order of length, the share of its\n"
+            "# tokens an LRU cache of 512-token blocks serves, at cache sizes in seconds of the\n"
+            "# trace's prompt-token traffic (lamport.prefix, decision 0019).\n"
+        )
     return (
-        "# Prefix reuse: per bin of 1/16 of the prompts in order of length, the share of its\n"
-        "# tokens an LRU cache of 512-token blocks serves, at cache sizes in seconds of the\n"
-        "# trace's prompt-token traffic (lamport.prefix, decision 0019).\n"
-        "prefix_cache:\n"
+        head + "prefix_cache:\n"
         f'  source: "{c["source"]}"\n'
         f"  block_tokens: {c['block_tokens']}\n"
+        f"{extra}"
         f"  cache_s: {json.dumps(c['cache_s'])}\n"
         f"  hit:\n{rows}"
     )
 
 
 def main() -> int:
-    OUT.mkdir(exist_ok=True)
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--eviction", choices=eviction.POLICIES, default="lru")
+    ap.add_argument("--watermark", type=float, nargs=2, metavar=("TRIGGER", "RATIO"))
+    ap.add_argument("--block-tokens", type=int, default=512)
+    ap.add_argument("--out", type=Path, help="directory to write to (required off the defaults)")
+    args = ap.parse_args()
+    default = args.eviction == "lru" and args.watermark is None and args.block_tokens == 512
+    if not default and args.out is None:
+        ap.error("--out is required with --eviction, --watermark or --block-tokens, so the "
+                 "shipped workloads stay LRU at 512 tokens")  # fmt: skip
+    out = args.out or OUT
+    out.mkdir(parents=True, exist_ok=True)
+    policy = "LRU" if args.eviction == "lru" else args.eviction.upper()
+    if args.watermark is not None:
+        policy += f" {args.watermark[0]:g}/{args.watermark[1]:g} watermark"
+    if args.block_tokens != 512:
+        policy += f", {args.block_tokens}-token blocks"
     for name, file, rev, what, reader in WORKLOADS:
         path = TRACES / file
         sha = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -121,9 +158,9 @@ def main() -> int:
             "concurrency: 64\n"
             f"prompt_tokens: {_dist(prompt)}\n"
             f"output_tokens: {_dist(output)}\n"
-        ) + _prefix_cache(path, f"{rev} {file} (sha256 {sha[:16]}), LRU replay")
-        (OUT / f"{name}.yaml").write_text(text, encoding="utf-8", newline="\n")
-        print(f"wrote workloads/{name}.yaml")
+        ) + _prefix_cache(path, f"{rev} {file} (sha256 {sha[:16]}), {policy} replay", args)
+        (out / f"{name}.yaml").write_text(text, encoding="utf-8", newline="\n")
+        print(f"wrote {out / name}.yaml")
     return 0
 
 

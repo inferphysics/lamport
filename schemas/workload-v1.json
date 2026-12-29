@@ -1,5 +1,30 @@
 {
   "$defs": {
+    "Eviction": {
+      "description": "A prefix cache's eviction policy (decision 0024).",
+      "oneOf": [
+        {
+          "const": "lru",
+          "description": "Least recently used (vLLM; SGLang's and LMCache's choice when set to it).",
+          "type": "string"
+        },
+        {
+          "const": "lfu",
+          "description": "Least frequently used, leaves only (SGLang `lfu`).",
+          "type": "string"
+        },
+        {
+          "const": "slru",
+          "description": "Segmented LRU, leaves only, protected from two uses (SGLang `slru`).",
+          "type": "string"
+        },
+        {
+          "const": "arc",
+          "description": "Adaptive replacement (LMCache `ARC`).",
+          "type": "string"
+        }
+      ]
+    },
     "Lengths": {
       "description": "A length distribution, tokens.",
       "oneOf": [
@@ -70,8 +95,16 @@
     },
     "PrefixCache": {
       "additionalProperties": false,
-      "description": "Prefix reuse (decision 0019). Either a fixed `hit_rate`, or a curve measured on a trace: per\nprompt-length bin, the share of its prompt tokens an LRU block cache serves at each cache\nsize. Bins hold equal numbers of prompts in order of length (a prompt at quantile `u` of the\nworkload's lengths is in bin `floor(u · bins)`), so the curve follows a prompt's rank, not\nits length, and survives a fitted length distribution. Sizes are in seconds of the trace's\nprompt-token traffic (tokens held over tokens arriving per second), so a curve applies at\nany planned rate, assuming more traffic comes from more sessions of the same kind.",
+      "description": "Prefix reuse (decision 0019). Either a fixed `hit_rate`, or a curve measured on a trace: per\nprompt-length bin, the share of its prompt tokens a block cache serves at each cache\nsize. Bins hold equal numbers of prompts in order of length (a prompt at quantile `u` of the\nworkload's lengths is in bin `floor(u · bins)`), so the curve follows a prompt's rank, not\nits length, and survives a fitted length distribution. Sizes are in seconds of the trace's\nprompt-token traffic (tokens held over tokens arriving per second), so a curve applies at\nany planned rate, assuming more traffic comes from more sessions of the same kind.",
       "properties": {
+        "adjusted": {
+          "description": "The most any share was lowered to keep the curve non-decreasing (a policy other than\nLRU can hit less in a bigger cache); absent = none was.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "block_tokens": {
           "description": "The curve's cache block, tokens (512 in the Mooncake traces).",
           "format": "uint32",
@@ -91,6 +124,17 @@
             "array",
             "null"
           ]
+        },
+        "eviction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Eviction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The curve's eviction policy (decision 0024); absent = LRU."
         },
         "hit": {
           "description": "`hit[i][j]`: the share of bin `j`'s prompt tokens served at `cache_s[i]` (in `[0, 1)`,\nnon-decreasing in `i`); every row has one entry per bin, shortest prompts first.",
@@ -120,8 +164,40 @@
             "string",
             "null"
           ]
+        },
+        "watermark": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Watermark"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The curve's batch eviction, as LMCache runs it; absent = evict only what exceeds the\ncache."
         }
       },
+      "type": "object"
+    },
+    "Watermark": {
+      "additionalProperties": false,
+      "description": "Batch eviction: once more than `trigger` of the cache is held, `ratio` of what is held is\nevicted at once (LMCache's defaults: 0.8 and 0.2).",
+      "properties": {
+        "ratio": {
+          "description": "Share of the held blocks evicted then, in `(0, 1]`.",
+          "format": "double",
+          "type": "number"
+        },
+        "trigger": {
+          "description": "Share of the cache held that triggers an eviction, in `(0, 1]`.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "trigger",
+        "ratio"
+      ],
       "type": "object"
     },
     "WorkloadSchema": {

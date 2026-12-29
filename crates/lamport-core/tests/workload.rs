@@ -114,6 +114,8 @@ fn prefix_caches_are_checked() {
         "prefix_cache: {hit_rate: 0.5}",
         "prefix_cache: {hit_rate: 0}",
         "prefix_cache: {source: x, block_tokens: 512, cache_s: [1, 2], hit: [[0.1, 0.2], [0.3, 0.2]]}",
+        "prefix_cache: {block_tokens: 64, cache_s: [1], hit: [[0.1]], eviction: lfu, adjusted: 0.01}",
+        "prefix_cache: {block_tokens: 256, cache_s: [1], hit: [[0.1]], eviction: arc, watermark: {trigger: 0.8, ratio: 0.2}}",
     ] {
         let w = Workload::from_yaml_str(&format!("{base}{ok}\n"));
         assert!(w.is_ok(), "rejected: {ok}: {w:?}");
@@ -133,6 +135,15 @@ fn prefix_caches_are_checked() {
         "prefix_cache: {block_tokens: 512, cache_s: [1, 2], hit: [[0.1, 0.1], [0.2]]}",
         // unknown field
         "prefix_cache: {hit_rate: 0.5, prompt_edges: [1000]}",
+        // a policy nobody runs
+        "prefix_cache: {block_tokens: 512, cache_s: [1], hit: [[0.1]], eviction: fifo}",
+        // a measured curve's settings on a fixed share
+        "prefix_cache: {hit_rate: 0.5, eviction: lru}",
+        // a watermark outside (0, 1]
+        "prefix_cache: {block_tokens: 512, cache_s: [1], hit: [[0.1]], watermark: {trigger: 0, ratio: 0.2}}",
+        "prefix_cache: {block_tokens: 512, cache_s: [1], hit: [[0.1]], watermark: {trigger: 0.8, ratio: 1.5}}",
+        // an adjustment that is not a share
+        "prefix_cache: {block_tokens: 512, cache_s: [1], hit: [[0.1]], adjusted: -0.1}",
     ] {
         assert!(
             Workload::from_yaml_str(&format!("{base}{bad}\n")).is_err(),

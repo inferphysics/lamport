@@ -371,6 +371,7 @@ Median absolute error (median signed error):
 | 8× MI355X | 38 | **7%** (+2%) | 87% (+87%) | 40% (−40%) | 15% (−13%) | 8% (−2%) |
 
 - The scorer averages the six machine medians with equal weight. With the gfx942 update (#434), switching on the fallback in the same 192 runs reduces TTFT error including serving overhead from 22.5% to 18.1% and throughput error from 10.6% to 8.4%. No run was skipped. All 192 uncalibrated predictions match v0.5.0. The 55 calibrated runs on MI300X and MI325X are unchanged because those files already supply a prefill fit.
+- On MI355X the `vllm` profile assumes 54% of peak HBM bandwidth. That fraction comes from [Vidur operator sweeps on A100 and H100](../../experiments/public_calibration/README.md#estimating-bandwidth-independently). Its transfer to MI355X is an assumption. Across the 38 MI355X runs, median absolute TTFT error including serving overhead falls from 20.54% to 14.65%, and median signed error moves from −20.54% to −13.30%.
 - TTFT error fell on 104 runs, stayed fixed on 55 and rose on 33. The largest increases were on long prompts at TP1. With conservative KV admission (#275), a slower prefill can lengthen an already excessive wait for a free slot. On B200 run `imax-40030` the median predicted TTFT before serving overhead rose from 8.53 to 9.70 seconds. Only 50 of the 64 clients could run at once. B200 uses the default prefill efficiency since #214.
 - A TTFT-bound `lamport pd` plan still needs a margin or validation with `lamport bench`.
 

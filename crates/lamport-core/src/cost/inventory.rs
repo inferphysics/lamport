@@ -1086,7 +1086,7 @@ impl Inventory {
         // Only the original first block lacks a residual. This travels with the block
         // through pipeline slicing, including both placement and search.
         if let Some(first) = layers.first_mut() {
-            first.prefill.norm_streams -= 2;
+            first.prefill.norm_streams = first.prefill.norm_streams.saturating_sub(2);
         }
         let affine = spec.groups.first().is_some_and(|g| g.norm_bias);
         Self {

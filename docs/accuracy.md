@@ -77,7 +77,9 @@ Not fitted yet:
 | 8× MI325X | 57% | 24% | 21% | — |
 | 8× MI355X | 54% | 10% | 8% | — |
 
-**Serving under load.** On the same 192 published runs as v0.5.0 (32–256 clients), median absolute throughput error per GPU ranges from 6% to 12% across machines with calibration and 55% to 113% without it. Median absolute TTFT error ranges from 14% to 29% with serving overhead. The [replay](design/public-calibration.md#serving-under-load), `plan`, `size` and `pd` share the same Rust prefill cost. A calibration can select a vLLM activation profile when it has no prefill fit. Validate TTFT-bound plans on the target engine.
+**Serving under load.** On the same 192 published runs as v0.5.0 (32–256 clients), median absolute throughput error per GPU ranges from 6% to 12% across machines with calibration and 55% to 113% without it. With serving overhead, median absolute TTFT error ranges from 14% to 29%. Predicted TTFT is still low by 2–27% on four machines (median signed errors of −2% on H100, −16% on H200, −27% on B200 and −13% on MI355X). MI300X is 1% low and MI325X is 2% high. **TTFT-bound capacity is optimistic.**
+
+Before serving overhead, H100's median absolute TTFT error is 39% and its median signed error is −23%. Individual queues can err in the other direction. In [B200 run `imax-40030`](design/public-calibration.md#serving-under-load), the model predicts 9.70 s before overhead against 0.51 s measured. The [replay](design/public-calibration.md#serving-under-load), `plan`, `size` and `pd` share the same Rust prefill cost. A calibration can select a vLLM activation profile when it has no prefill fit. Validate TTFT-bound plans on the target engine.
 
 **TTFT.** The [prefill fit](design/public-calibration.md#prefill-from-ttft) ships where it beats overhead alone on both holdouts and passes the TPOT guard. This includes MI300X and MI325X with vLLM and B200 with SGLang. On the two vLLM machines, median TTFT error at concurrency ≤ 16 is 12–20% held out by run and 17–18% held out by model, against 64–66% uncalibrated. The public replay adds the fitted per-request serving overhead (19–33 ms for vLLM). The planner leaves it out.
 

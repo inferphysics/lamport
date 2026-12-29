@@ -3,6 +3,8 @@
 Notable changes per release. Release notes with examples are on the [releases page](https://github.com/inferphysics/lamport/releases). Predictions are uncalibrated by default in every release; public calibrations and their held-out errors are in the [accuracy statement](docs/accuracy.md).
 
 ## Unreleased
+### Upgrade notes
+- **Recheck plans on H100, H200, B200 and MI355X with the shipped vLLM calibrations** (#429). The planner and simulator now include activation traffic during prefill. In the [64-request Llama 3.1 8B example](experiments/public_calibration/README.md#the-same-cost-in-a-plan) on 8× H100, estimated split capacity falls from 287.7 to 203.8 req/s. A fitted prefill efficiency still takes precedence.
 
 ## 0.5.0 (2026-12-28)
 

@@ -8,6 +8,11 @@ use super::{Inventory, Layer, Plan, State};
 use crate::machine::{CostKind, Machine, NumFormat, TierKind, Use};
 use crate::model::{Ffn, LayerGroup};
 
+/// Fraction of peak bandwidth from Vidur's A100/H100 Llama 2 70B operator sweeps.
+/// The median across eight GPU/TP pairs is 0.54063. Reproduce from the pinned
+/// measurements with `experiments/public_calibration/activation_bandwidth.py`.
+const VIDUR_ACTIVATION_BW_FRACTION: f64 = 0.54;
+
 /// Execution assumptions for uncached prompt tokens, explicitly selected by calibration.
 /// An end-to-end prefill efficiency supersedes the profile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -91,7 +96,7 @@ impl PrefillCost {
         // The Vidur estimate is a fraction of the physical path's nominal rate. A fitted
         // tier rate describes weight reads and must not be discounted a second time.
         let peak = machine.path(&tier.path)?.read_bytes_per_s.get();
-        let bandwidth = peak * 0.54; // experiments/public_calibration/activation_bandwidth.py
+        let bandwidth = peak * VIDUR_ACTIVATION_BW_FRACTION;
         (bandwidth.is_finite() && bandwidth > 0.0).then_some(Self { profile, bandwidth })
     }
 

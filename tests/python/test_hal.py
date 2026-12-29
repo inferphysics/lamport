@@ -115,6 +115,18 @@ class IgnoresWaitFor(sim.SimBackend):
         return super().run(loaded, step, blocks, ())
 
 
+class IgnoresWaitForLate(sim.SimBackend):
+    """Ignores its dependencies and starts late, as a loaded host can schedule it: by start
+    and end times alone it would look ordered once the dependency is released quickly."""
+
+    def run(self, loaded: api.Loaded, step: api.StepInput, blocks: Any = None,
+            wait_for: Sequence[api.Event] = ()) -> sim.SimOutput:  # fmt: skip
+        if not wait_for:
+            return super().run(loaded, step, blocks, ())
+        timer = super().run(loaded, {"seconds": 0.3}, None, ())
+        return super().run(loaded, step, blocks, [timer.event])
+
+
 class OverBudget(sim.SimBackend):
     def compile(self, piece: api.Piece, plan: api.Plan,
                 budget: api.Budget | None = None) -> api.CompileResult:  # fmt: skip
@@ -144,6 +156,7 @@ class L0WithReserve(sim.SimBackend):
     [
         (ReleasesBound, 1, "lifetimes"),
         (IgnoresWaitFor, 1, "ordering"),
+        (IgnoresWaitForLate, 1, "ordering"),
         (OverBudget, 1, "budget reporting"),
         (LeaksOnRelease, 1, "reserve/release"),
         (UntypedErrors, 1, "typed errors"),

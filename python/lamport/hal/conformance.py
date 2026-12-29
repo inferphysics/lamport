@@ -342,8 +342,14 @@ def check_pending_output(fx: Fixture) -> None:
         s.close(out)
 
 
+# How long the ordering check gives a run behind a held step to finish when it shouldn't. A
+# conforming backend never finishes it, so this is time every conforming suite run waits once.
+ORDERING_GRACE_S = 1.0
+
+
 def check_ordering(fx: Fixture) -> None:
     _needs_l1(fx)
+    held = "held_step" in fx and "release_step" in fx
     try:
         first, release = _hold(fx)
     except CheckSkippedError:
@@ -352,6 +358,17 @@ def check_ordering(fx: Fixture) -> None:
     a = s.run(first)
     c = s.run(fx["step"], [a.event])
     try:
+        if held:
+            # While its dependency is held, the run must not finish. Catch that directly: the
+            # times below can't, if its start is scheduled only after the release (#470).
+            finished = True
+            try:
+                c.event.wait(ORDERING_GRACE_S)
+            except HalError as e:
+                if e.code != Code.DEADLINE_EXCEEDED:
+                    raise
+                finished = False
+            _expect(not finished, "a run finished while its dependency was still pending")
         release(s)
         c.event.wait(30)
         ta, tc = a.event.times(), c.event.times()

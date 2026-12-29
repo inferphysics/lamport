@@ -258,6 +258,101 @@ struct PyCostModel {
     calibration: String,
     /// The draft model's name and config hash (speculative decoding), if any.
     draft: Option<(String, String)>,
+    /// Hash of everything above that a search reads, for the plan cache.
+    fingerprint: String,
+}
+
+/// Hash of a cost model's inputs: the machine as loaded (after calibration), the calibrated
+/// parameters, the model spec and checkpoint facts, the draft model and the calibration file.
+fn cost_model_fingerprint(
+    machine: &Machine,
+    calib: &Calib,
+    spec: &ModelSpec,
+    facts: &lamport_core::model::facts::CheckpointFacts,
+    draft: Option<&(String, String)>,
+    calibration: &str,
+) -> PyResult<String> {
+    let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
+    let text = format!(
+        "{}\u{0}{}\u{0}{}\u{0}{facts:?}\u{0}{draft:?}\u{0}{calibration}",
+        serde_json::to_string(machine).map_err(|e| bad(&e))?,
+        serde_json::to_string(calib).map_err(|e| bad(&e))?,
+        serde_json::to_string(spec).map_err(|e| bad(&e))?,
+    );
+    Ok(hex_sha256(text.as_bytes()))
+}
+
+/// Results of `CostModel.plan` in this process, keyed by the cost model's fingerprint and
+/// every argument (#461). A search's result depends on nothing else (decision 0017), and
+/// sizing asks for the same search many times: across batch sizes and instance counts, rates
+/// of a mix, and each new sizer for the same machine. Errors are not kept. Oldest entries go
+/// first past either bound. `LAMPORT_PLAN_CACHE=0` turns it off.
+struct PlanCache {
+    map: std::collections::HashMap<String, Option<String>>,
+    order: std::collections::VecDeque<String>,
+    bytes: usize,
+}
+
+const PLAN_CACHE_ENTRIES: usize = 4096;
+const PLAN_CACHE_BYTES: usize = 256 << 20;
+
+static PLAN_CACHE: std::sync::LazyLock<std::sync::Mutex<PlanCache>> =
+    std::sync::LazyLock::new(|| {
+        std::sync::Mutex::new(PlanCache {
+            map: std::collections::HashMap::new(),
+            order: std::collections::VecDeque::new(),
+            bytes: 0,
+        })
+    });
+
+fn plan_cache_enabled() -> bool {
+    std::env::var_os("LAMPORT_PLAN_CACHE").is_none_or(|v| v != "0")
+}
+
+// Outer `None`: not cached. Inner `None`: the search found no plan.
+#[allow(clippy::option_option)]
+fn plan_cache_get(key: &str) -> Option<Option<String>> {
+    let cache = PLAN_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache.map.get(key).cloned()
+}
+
+fn plan_cache_put(key: String, value: Option<&str>) {
+    let size = key.len() + value.map_or(0, str::len);
+    if size > PLAN_CACHE_BYTES {
+        return;
+    }
+    let mut cache = PLAN_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if cache.map.contains_key(&key) {
+        return;
+    }
+    while cache.order.len() >= PLAN_CACHE_ENTRIES || cache.bytes + size > PLAN_CACHE_BYTES {
+        let Some(old) = cache.order.pop_front() else {
+            break;
+        };
+        if let Some(v) = cache.map.remove(&old) {
+            cache.bytes -= old.len() + v.as_ref().map_or(0, String::len);
+        }
+    }
+    cache.bytes += size;
+    cache.order.push_back(key.clone());
+    cache.map.insert(key, value.map(str::to_owned));
+}
+
+/// Empty this process's plan cache (`CostModel.plan`); returns how many results it held.
+#[pyfunction]
+fn clear_plan_cache() -> usize {
+    let mut cache = PLAN_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let n = cache.map.len();
+    cache.map.clear();
+    cache.order.clear();
+    cache.bytes = 0;
+    n
 }
 
 /// The model's inventory, with a speculative-decoding draft model when one is given.
@@ -316,12 +411,23 @@ impl PyCostModel {
         }
         let calib: Calib = serde_json::from_str(calib_json).map_err(|e| bad(&e))?;
         let (inv, draft) = inventory_with_draft(&spec, draft_config_path)?;
+        let facts = lamport_core::model::facts::CheckpointFacts::from_hf_config_path(config_path)
+            .map_err(|e| bad(&e))?;
+        let calibration = "uncalibrated".to_owned();
+        let fingerprint = cost_model_fingerprint(
+            &machine,
+            &calib,
+            &spec,
+            &facts,
+            draft.as_ref(),
+            &calibration,
+        )?;
         Ok(Self {
-            calibration: "uncalibrated".into(),
+            calibration,
             inv,
             draft,
-            facts: lamport_core::model::facts::CheckpointFacts::from_hf_config_path(config_path)
-                .map_err(|e| bad(&e))?,
+            facts,
+            fingerprint,
             spec: spec.clone(),
             machine,
             calib,
@@ -375,12 +481,22 @@ impl PyCostModel {
             calibration = hex_sha256(&bytes);
         }
         let (inv, draft) = inventory_with_draft(&spec, draft_config_path)?;
+        let facts = lamport_core::model::facts::CheckpointFacts::from_hf_config_path(config_path)
+            .map_err(|e| bad(&e))?;
+        let fingerprint = cost_model_fingerprint(
+            &machine,
+            &calib,
+            &spec,
+            &facts,
+            draft.as_ref(),
+            &calibration,
+        )?;
         Ok(Self {
             calibration,
             inv,
             draft,
-            facts: lamport_core::model::facts::CheckpointFacts::from_hf_config_path(config_path)
-                .map_err(|e| bad(&e))?,
+            facts,
+            fingerprint,
             spec: spec.clone(),
             machine,
             calib,
@@ -616,6 +732,245 @@ impl PyCostModel {
         exact_pp: bool,
         knobs: Vec<String>,
     ) -> PyResult<Option<String>> {
+        let key = plan_cache_enabled().then(|| {
+            format!(
+                "{}\u{0}{:?}\u{0}{:?}",
+                self.fingerprint,
+                (
+                    base_plan_json,
+                    state_json,
+                    devices,
+                    &groups,
+                    mode,
+                    tpot_target_s,
+                    with_export,
+                    &engines,
+                    max_model_len,
+                ),
+                (
+                    usd_per_device_hour,
+                    &workload_sha256,
+                    &redundant_per_rank,
+                    uneven_pp,
+                    launch_options_json,
+                    images_per_request,
+                    exact_pp,
+                    &knobs,
+                ),
+            )
+        });
+        if let Some(hit) = key.as_deref().and_then(plan_cache_get) {
+            return Ok(hit);
+        }
+        let out = self.plan_uncached(
+            py,
+            base_plan_json,
+            state_json,
+            devices,
+            groups,
+            mode,
+            tpot_target_s,
+            with_export,
+            engines,
+            max_model_len,
+            usd_per_device_hour,
+            workload_sha256,
+            redundant_per_rank,
+            uneven_pp,
+            launch_options_json,
+            images_per_request,
+            exact_pp,
+            knobs,
+        )?;
+        if let Some(key) = key {
+            plan_cache_put(key, out.as_deref());
+        }
+        Ok(out)
+    }
+
+    /// Why `engine` (`"vllm"` or `"sglang"`) refuses the split in `plan_json`, as a JSON list of
+    /// messages (rule id, module, source); `[]` when the engine accepts it, judged by the
+    /// engine's embedded profile (`profile::EngineTarget`).
+    fn engine_refusals(&self, engine: &str, plan_json: &str) -> PyResult<String> {
+        let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
+        let engine = lamport_core::engine::Engine::parse(engine).map_err(|e| bad(&e))?;
+        let plan: Plan = serde_json::from_str(plan_json).map_err(|e| bad(&e))?;
+        let target =
+            lamport_core::profile::EngineTarget::new(engine, &self.spec, self.facts.clone());
+        serde_json::to_string(&target.refusals(&plan)).map_err(|e| bad(&e))
+    }
+
+    /// The model's whole-unit TP dimensions (`Inventory::tp_units`), as JSON
+    /// `[[what, count, replicable, without_ep], ...]`, for parity with the Python reference.
+    fn tp_units(&self) -> String {
+        let units: Vec<_> = self
+            .inv
+            .tp_units
+            .iter()
+            .map(|u| (u.what, u.count, u.replicable, u.without_ep))
+            .collect();
+        serde_json::to_string(&units).unwrap_or_default()
+    }
+
+    /// The same cost model on one half of every layer, for attention-FFN disaggregation:
+    /// `"attention"` (attention, norms, KV, embedding and LM head) or `"ffn"` (dense MLP,
+    /// experts and router). Every method then plans and costs that half alone.
+    fn part(&self, part: &str) -> PyResult<Self> {
+        let p = match part {
+            "attention" => Part::Attention,
+            "ffn" => Part::Ffn,
+            "encoder" => Part::Encoder,
+            "text" => Part::Text,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "part must be \"attention\", \"ffn\", \"encoder\" or \"text\", not \
+                     {other:?}"
+                )));
+            }
+        };
+        Ok(Self {
+            inv: self.inv.part(p),
+            spec: self.spec.clone(),
+            facts: self.facts.clone(),
+            machine: self.machine.clone(),
+            calib: self.calib.clone(),
+            machine_sha256: self.machine_sha256.clone(),
+            model_name: format!("{}#{part}", self.model_name),
+            config_sha256: self.config_sha256.clone(),
+            calibration: self.calibration.clone(),
+            draft: if p == Part::Ffn {
+                None
+            } else {
+                self.draft.clone()
+            },
+            fingerprint: hex_sha256(format!("{}#{part}", self.fingerprint).as_bytes()),
+        })
+    }
+
+    /// The planner state for a `workload-v1` file and this model, as JSON
+    /// `{"state", "sha256", "tpot_target_s"}` (`workload.rs`).
+    ///
+    /// With `kv_probability`, the state carries a `kv_reserve`: KV capacity is sized so a
+    /// batch of independent requests fits on a step with that probability.
+    #[pyo3(signature = (path, kv_probability = None))]
+    fn workload_state(&self, path: &str, kv_probability: Option<f64>) -> PyResult<String> {
+        let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
+        let loaded = lamport_core::workload::Workload::load(path).map_err(|e| bad(&e))?;
+        let moe = self
+            .inv
+            .layers
+            .iter()
+            .find_map(|l| l.moe.as_ref().map(|m| (m.experts, m.top_k)));
+        let mut state = loaded.workload.state(moe).map_err(|e| bad(&e))?;
+        if let Some(p) = kv_probability {
+            state.kv_reserve = Some(loaded.workload.kv_reserve(p).map_err(|e| bad(&e))?);
+        }
+        json(&serde_json::json!({
+            "state": state,
+            "sha256": loaded.sha256,
+            "tpot_target_s": loaded.workload.tpot_target_ms.map(|t| t / 1e3),
+            "images_per_request": loaded.workload.images_per_request.unwrap_or(0.0),
+        }))
+    }
+
+    /// Analysis of one plan at one state (`analysis.rs`): bottleneck breakdown, streaming
+    /// bounds, unloaded TTFT, goodput and cost, as JSON.
+    #[pyo3(signature = (plan_json, state_json, hal = false, tpot_target_s = None,
+                        usd_per_device_hour = None, images_per_request = 0.0))]
+    fn analyse(
+        &self,
+        plan_json: &str,
+        state_json: &str,
+        hal: bool,
+        tpot_target_s: Option<f64>,
+        usd_per_device_hour: Option<f64>,
+        images_per_request: f64,
+    ) -> PyResult<String> {
+        let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
+        let plan: Plan = serde_json::from_str(plan_json).map_err(|e| bad(&e))?;
+        let state: State = serde_json::from_str(state_json).map_err(|e| bad(&e))?;
+        let cm = CostModel::new(&self.inv, &self.machine, self.calib.clone());
+        let step = cm.step(&plan, &state, hal).map_err(|e| bad(&e))?;
+        let a = lamport_core::analysis::Analysis::build(
+            &cm,
+            &plan,
+            &state,
+            &step,
+            hal,
+            lamport_core::analysis::Options {
+                tpot_target_s,
+                usd_per_device_hour,
+                images_per_request,
+            },
+        )
+        .map_err(|e| bad(&e))?;
+        json(&a)
+    }
+
+    /// Pipeline cycle time of one step, seconds (no JSON result: for simulators' inner loops).
+    #[pyo3(signature = (plan_json, state_json, hal = false))]
+    fn cycle(&self, plan_json: &str, state_json: &str, hal: bool) -> PyResult<f64> {
+        let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
+        let plan: Plan = serde_json::from_str(plan_json).map_err(|e| bad(&e))?;
+        let state: State = serde_json::from_str(state_json).map_err(|e| bad(&e))?;
+        let r = CostModel::new(&self.inv, &self.machine, self.calib.clone())
+            .step(&plan, &state, hal)
+            .map_err(|e| bad(&e))?;
+        Ok(r.cycle)
+    }
+}
+
+/// Native core of the `lamport` package.
+#[pymodule]
+#[pyo3(name = "_core")]
+fn core_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("__version__", lamport_core::VERSION)?;
+    m.add_function(wrap_pyfunction!(load_machine, m)?)?;
+    m.add_function(wrap_pyfunction!(check_machine, m)?)?;
+    m.add_function(wrap_pyfunction!(load_workload, m)?)?;
+    m.add_function(wrap_pyfunction!(load_prices, m)?)?;
+    m.add_function(wrap_pyfunction!(validate_deployment, m)?)?;
+    m.add_function(wrap_pyfunction!(clear_plan_cache, m)?)?;
+    m.add_function(wrap_pyfunction!(load_calibration, m)?)?;
+    m.add_function(wrap_pyfunction!(machine_schema, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_quantity, m)?)?;
+    m.add_function(wrap_pyfunction!(model_spec, m)?)?;
+    m.add_function(wrap_pyfunction!(legality, m)?)?;
+    m.add_function(wrap_pyfunction!(step, m)?)?;
+    m.add_class::<PyCostModel>()?;
+    m.add_function(wrap_pyfunction!(calibrate_kit, m)?)?;
+    m.add_function(wrap_pyfunction!(calibrate_fit, m)?)?;
+    m.add_function(wrap_pyfunction!(solve_graph, m)?)?;
+    Ok(())
+}
+
+impl PyCostModel {
+    #[allow(
+        clippy::too_many_arguments,
+        clippy::too_many_lines,
+        clippy::needless_pass_by_value
+    )]
+    fn plan_uncached(
+        &self,
+        py: Python<'_>,
+        base_plan_json: &str,
+        state_json: &str,
+        devices: u32,
+        groups: Vec<u32>,
+        mode: &str,
+        tpot_target_s: Option<f64>,
+        with_export: bool,
+        engines: Vec<String>,
+        max_model_len: Option<u32>,
+        usd_per_device_hour: Option<f64>,
+        workload_sha256: Option<String>,
+        redundant_per_rank: Vec<u32>,
+        uneven_pp: bool,
+        launch_options_json: Option<&str>,
+        images_per_request: f64,
+        exact_pp: bool,
+        knobs: Vec<String>,
+    ) -> PyResult<Option<String>> {
         use lamport_core::plan::{PlanExport, PlanIr, Provenance, Workload};
         let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
         let base: Plan = serde_json::from_str(base_plan_json).map_err(|e| bad(&e))?;
@@ -793,157 +1148,4 @@ impl PyCostModel {
         }))
         .map(Some)
     }
-
-    /// Why `engine` (`"vllm"` or `"sglang"`) refuses the split in `plan_json`, as a JSON list of
-    /// messages (rule id, module, source); `[]` when the engine accepts it, judged by the
-    /// engine's embedded profile (`profile::EngineTarget`).
-    fn engine_refusals(&self, engine: &str, plan_json: &str) -> PyResult<String> {
-        let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
-        let engine = lamport_core::engine::Engine::parse(engine).map_err(|e| bad(&e))?;
-        let plan: Plan = serde_json::from_str(plan_json).map_err(|e| bad(&e))?;
-        let target =
-            lamport_core::profile::EngineTarget::new(engine, &self.spec, self.facts.clone());
-        serde_json::to_string(&target.refusals(&plan)).map_err(|e| bad(&e))
-    }
-
-    /// The model's whole-unit TP dimensions (`Inventory::tp_units`), as JSON
-    /// `[[what, count, replicable, without_ep], ...]`, for parity with the Python reference.
-    fn tp_units(&self) -> String {
-        let units: Vec<_> = self
-            .inv
-            .tp_units
-            .iter()
-            .map(|u| (u.what, u.count, u.replicable, u.without_ep))
-            .collect();
-        serde_json::to_string(&units).unwrap_or_default()
-    }
-
-    /// The same cost model on one half of every layer, for attention-FFN disaggregation:
-    /// `"attention"` (attention, norms, KV, embedding and LM head) or `"ffn"` (dense MLP,
-    /// experts and router). Every method then plans and costs that half alone.
-    fn part(&self, part: &str) -> PyResult<Self> {
-        let p = match part {
-            "attention" => Part::Attention,
-            "ffn" => Part::Ffn,
-            "encoder" => Part::Encoder,
-            "text" => Part::Text,
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "part must be \"attention\", \"ffn\", \"encoder\" or \"text\", not \
-                     {other:?}"
-                )));
-            }
-        };
-        Ok(Self {
-            inv: self.inv.part(p),
-            spec: self.spec.clone(),
-            facts: self.facts.clone(),
-            machine: self.machine.clone(),
-            calib: self.calib.clone(),
-            machine_sha256: self.machine_sha256.clone(),
-            model_name: format!("{}#{part}", self.model_name),
-            config_sha256: self.config_sha256.clone(),
-            calibration: self.calibration.clone(),
-            draft: if p == Part::Ffn {
-                None
-            } else {
-                self.draft.clone()
-            },
-        })
-    }
-
-    /// The planner state for a `workload-v1` file and this model, as JSON
-    /// `{"state", "sha256", "tpot_target_s"}` (`workload.rs`).
-    ///
-    /// With `kv_probability`, the state carries a `kv_reserve`: KV capacity is sized so a
-    /// batch of independent requests fits on a step with that probability.
-    #[pyo3(signature = (path, kv_probability = None))]
-    fn workload_state(&self, path: &str, kv_probability: Option<f64>) -> PyResult<String> {
-        let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
-        let loaded = lamport_core::workload::Workload::load(path).map_err(|e| bad(&e))?;
-        let moe = self
-            .inv
-            .layers
-            .iter()
-            .find_map(|l| l.moe.as_ref().map(|m| (m.experts, m.top_k)));
-        let mut state = loaded.workload.state(moe).map_err(|e| bad(&e))?;
-        if let Some(p) = kv_probability {
-            state.kv_reserve = Some(loaded.workload.kv_reserve(p).map_err(|e| bad(&e))?);
-        }
-        json(&serde_json::json!({
-            "state": state,
-            "sha256": loaded.sha256,
-            "tpot_target_s": loaded.workload.tpot_target_ms.map(|t| t / 1e3),
-            "images_per_request": loaded.workload.images_per_request.unwrap_or(0.0),
-        }))
-    }
-
-    /// Analysis of one plan at one state (`analysis.rs`): bottleneck breakdown, streaming
-    /// bounds, unloaded TTFT, goodput and cost, as JSON.
-    #[pyo3(signature = (plan_json, state_json, hal = false, tpot_target_s = None,
-                        usd_per_device_hour = None, images_per_request = 0.0))]
-    fn analyse(
-        &self,
-        plan_json: &str,
-        state_json: &str,
-        hal: bool,
-        tpot_target_s: Option<f64>,
-        usd_per_device_hour: Option<f64>,
-        images_per_request: f64,
-    ) -> PyResult<String> {
-        let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
-        let plan: Plan = serde_json::from_str(plan_json).map_err(|e| bad(&e))?;
-        let state: State = serde_json::from_str(state_json).map_err(|e| bad(&e))?;
-        let cm = CostModel::new(&self.inv, &self.machine, self.calib.clone());
-        let step = cm.step(&plan, &state, hal).map_err(|e| bad(&e))?;
-        let a = lamport_core::analysis::Analysis::build(
-            &cm,
-            &plan,
-            &state,
-            &step,
-            hal,
-            lamport_core::analysis::Options {
-                tpot_target_s,
-                usd_per_device_hour,
-                images_per_request,
-            },
-        )
-        .map_err(|e| bad(&e))?;
-        json(&a)
-    }
-
-    /// Pipeline cycle time of one step, seconds (no JSON result: for simulators' inner loops).
-    #[pyo3(signature = (plan_json, state_json, hal = false))]
-    fn cycle(&self, plan_json: &str, state_json: &str, hal: bool) -> PyResult<f64> {
-        let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
-        let plan: Plan = serde_json::from_str(plan_json).map_err(|e| bad(&e))?;
-        let state: State = serde_json::from_str(state_json).map_err(|e| bad(&e))?;
-        let r = CostModel::new(&self.inv, &self.machine, self.calib.clone())
-            .step(&plan, &state, hal)
-            .map_err(|e| bad(&e))?;
-        Ok(r.cycle)
-    }
-}
-
-/// Native core of the `lamport` package.
-#[pymodule]
-#[pyo3(name = "_core")]
-fn core_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("__version__", lamport_core::VERSION)?;
-    m.add_function(wrap_pyfunction!(load_machine, m)?)?;
-    m.add_function(wrap_pyfunction!(check_machine, m)?)?;
-    m.add_function(wrap_pyfunction!(load_workload, m)?)?;
-    m.add_function(wrap_pyfunction!(load_prices, m)?)?;
-    m.add_function(wrap_pyfunction!(validate_deployment, m)?)?;
-    m.add_function(wrap_pyfunction!(load_calibration, m)?)?;
-    m.add_function(wrap_pyfunction!(machine_schema, m)?)?;
-    m.add_function(wrap_pyfunction!(parse_quantity, m)?)?;
-    m.add_function(wrap_pyfunction!(model_spec, m)?)?;
-    m.add_function(wrap_pyfunction!(legality, m)?)?;
-    m.add_function(wrap_pyfunction!(step, m)?)?;
-    m.add_class::<PyCostModel>()?;
-    m.add_function(wrap_pyfunction!(calibrate_kit, m)?)?;
-    m.add_function(wrap_pyfunction!(calibrate_fit, m)?)?;
-    m.add_function(wrap_pyfunction!(solve_graph, m)?)?;
-    Ok(())
 }

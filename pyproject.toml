@@ -59,3 +59,6 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests/python"]
+# A test still running after 15 minutes dumps every thread's stack, so a stalled CI job names
+# the test it is stuck in (#461).
+faulthandler_timeout = 900

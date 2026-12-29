@@ -8,6 +8,7 @@ Notable changes per release. Release notes with examples are on the [releases pa
 
 ### Changed
 - **Repeated searches are answered from memory** (#461): `CostModel.plan` keeps its results for the life of the process, keyed by a hash of the machine as loaded, the calibration, the model and every search argument. A search's result depends on nothing else, and sizing asks for the same one many times: across batch sizes and instance counts, the rates of a mix, and each new sizer built for the same machine. In two of the slowest test files, 1,021 searches held 540 distinct ones, and the repeats were 71% of the search time. Results are bounded at 4,096 entries and 256 MiB, oldest out first. `LAMPORT_PLAN_CACHE=0` turns it off; `lamport._core.clear_plan_cache()` empties it.
+- **Searches in the same process now reuse matching placement stage solves** (#473). The cache holds at most 2,048 entries and 32 MiB of key and value data. `LAMPORT_PLAN_CACHE=0` disables this cache too, and `lamport._core.clear_plan_cache()` clears both caches.
 
 ## 0.5.0 (2026-12-28)
 

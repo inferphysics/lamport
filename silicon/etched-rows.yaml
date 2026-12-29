@@ -1,25 +1,30 @@
 # Challenge 8. Eight equal stacks, with four DRAM planes behind each interface.
 # Revised layout for #455. See experiments/split_rows/README.md for a
-# component ledger and explicit changes from #455 and #460.
+# cost breakdown and changes from #455, #460 and #474.
 schema: silicon-v1
-description: "A 7 nm FP8 card with one local KV head per stack."
+description: "SF7 cost study, with aligned singulation streets and one KV head per stack."
 currency: USD
 wafer:
   price:
-    value: 9500
-    range: [8100, 10900]
+    value: 8000
+    range: [7000, 9000]
     source:
       ref: >-
-        N7 midpoint in USD per 300 mm wafer, Silicon Analysts.
-        https://siliconanalysts.com/guide/semiconductor-costs
+        Samsung SF7 at the midpoint of the Silicon Analysts 7/8 nm
+        range for 300 mm wafers. This models a foundry discount.
+        Credit to @sdwous in #474 for this comparison. Keep the
+        7 nm layout and power estimates, including the SRAM and routed
+        block areas. No Samsung library or foundry quote was used.
+        https://siliconanalysts.com/data/wafer-pricing
       confidence: estimate
   diameter_mm: 300
-  edge_exclusion_mm: 3
+  edge_exclusion_mm: 2
   defect_density_per_cm2:
     value: 0.09
     source:
       ref: >-
-        Feng and Ma, Chiplet Actuary, Fig. 2, 7 nm defect density in defects/cm2.
+        Feng and Ma, Chiplet Actuary, Fig. 2, generic 7 nm
+        defect density in defects/cm2. No measured SF7 defect map.
         https://arxiv.org/pdf/2203.12268#page=2
       confidence: paper
   yield_alpha:
@@ -149,23 +154,32 @@ wafer_bonded:
         transfer of tester time. See the separate serial and fixed fees.
       confidence: estimate
   scribe_mm:
-    value: 0.08
-    range: [0.06, 0.10]
+    value: 0.010
     source:
       ref: >-
-        ITRS 2011, Assembly and Packaging, conventional scribe line
-        width 60 to 100 um, midpoint 80 um. Assumes a shared street
-        aligned on all wafers. The README tests 0.2 mm as well.
-        https://www.semiconductors.org/wp-content/uploads/2018/08/2011AP.pdf#page=77
+        Shared 10 um singulation street. IMEC, EP 3 171 399 B1,
+        paragraphs 0012-0018, especially the 10 um example on p. 4,
+        the extension to multiple aligned levels in 0014 and the
+        final etch in 0018. Use dielectric openings on the mating
+        faces and leave the cut free of metal. Fig. 13 of Wafer Dicing
+        Using Dry Etching on Standard Tapes and Frames shows a 10 um
+        cut in 100 um silicon on a single 200 mm test wafer. This
+        design needs a five-wafer process. See the registration budget,
+        process cost and yield limits in the study.
+        https://data.epo.org/publication-server/rest/v1.2/publication-dates/20200603/patents/EP3171399NWB1/document.pdf#page=4
+        https://imapsource.org/api/v1/articles/56056-wafer-dicing-using-dry-etching-on-standard-tapes-and-frames.pdf#page=6
       confidence: estimate
   edge_loss_mm:
-    value: 3
+    value: 2
     source:
       ref: >-
-        DISCO recommends 3 mm edge trimming for oxide bonding, Fig. 8
-        and accompanying text, p. 2. Source via #460. Use that width as
-        the exclusion from matching on every wafer. Keep 5 mm as a control.
-        https://disco.co.jp/eg/solution/technical_review/doc/TR16-09_The%20effects%20of%20edge%20trimming_20160610.pdf#page=2
+        Bensalem and Chabourel (Ebara, with CEA-Leti), pp. 2-4,
+        Figs. 3, 6 and 7. They set a 2 mm exclusion for a trim before
+        bonding, followed by cleaning, bonding and grinding. Use that
+        width on all five wafers. This extends a process example to a
+        stack and requires a matching front-end exclusion. See 3 mm
+        and 5 mm alternatives. Credit to #474 for revisiting the edge.
+        https://nccavs-usergroups.avs.org/wp-content/uploads/2023/01/P26-SBensalem.pdf
       confidence: estimate
 area:
   fixed:
@@ -284,8 +298,8 @@ packaging:
     source:
       confidence: estimate
       ref: >-
-        Zero intercept in the area-based organic recurring-cost law.
-        Substrate and C4 are both proportional to area. See OS.area,
+        Zero intercept for area-based recurring substrate and C4 costs.
+        Use a per-stack allocation. See OS.area,
         OS.cost_raw_package and OS.cost_RE in
         https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/cost_model/package.py.
         Vertical bonds and stack loss at attach are counted in memory.
@@ -295,8 +309,10 @@ packaging:
       confidence: estimate
       ref: >-
         USD per mm2 of footprint. AccelStack [OS] rates for one stack
-        on a shared organic substrate. (4 x 0.005 substrate
-        + 0.005 C4 bump) / 0.99 attach yield, rounded up.
+        on a shared organic substrate at the simple per-stack rate.
+        (4 x 0.005 substrate + 0.005 C4 bump) / 0.99 attach yield,
+        rounded up. See the separate eight-stack scenario with the
+        OS large-package multiplier and loss on any failed attach.
         https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
         and Gemini, HPCA 2024, p. 8, organic substrate USD 0.005/mm2
         (https://people.iiis.tsinghua.edu.cn/~gaomy/pubs/gemini.hpca24.pdf#page=8).

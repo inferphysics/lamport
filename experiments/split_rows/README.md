@@ -1,21 +1,53 @@
 # One KV head per stack
 
-[Machine](machine.yaml) · [Prices](../../silicon/n7-split-rows.yaml) · [Search](sizing.json) · [Replay](replay.py) · [Tests](../../tests/python/test_split_rows.py) · [Memory test](screen/README.md) · [Arithmetic and layout](dot/README.md)
+[Wafer process](PROCESS.md) · [Machine](machine.yaml) · [Prices](../../silicon/etched-rows.yaml) · [Search](sizing.json) · [Replay](replay.py) · [Tests](../../tests/python/test_split_rows.py) · [Memory test](screen/README.md) · [Arithmetic and layout](dot/README.md)
 
-**$187.34 per card at 9.471101 ms/token** with a 99.5% bonding yield
-proxy. With the previous 95% per bond the same layout costs **$224.09**.
+**$173.83 per card at 9.471101 ms/token** with a 99.5% bonding yield
+proxy. With the previous 95% per bond the same layout costs **$207.83**.
 The stock engine selects TP8, DP1, PP1 for Llama-3.1-70B with 32 concurrent
 requests, 4,096 cached positions, FP8 weights, KV and compute, and no host
 spill. A separate schedule gives **9.878848 ms**, including finite queues,
 refresh, the current token, append and vocabulary gathers.
 
+The change from the [$187.34 revision](https://github.com/strongkeep-debug/lamport/tree/a353f4e4c0ac62b3d1f7c0792b6cd9babff364ef/experiments/split_rows)
+is how the wafers are priced, trimmed and cut. Credit to @sdwous
+in [#474](https://github.com/inferphysics/lamport/pull/474) for
+the SF7 comparison and for reconsidering the edge. The same $8,000
+logic wafer with their 2.25 mm exclusion and 80 µm street costs
+**$178.51**. Here a trim before bonding at 2 mm and aligned
+10 µm streets give 1,972 billed sites, up from 1,917. The
+[shot map](singulation.py) fits 1,976 including field-edge
+metrology. The gain would disappear with roughly $1,032 of extra
+processing per wafer set or a 2.72% additional loss of stacks.
+
+| Test, USD per card | This design | #474 |
+| --- | ---: | ---: |
+| Subtotal before testing | 169.71 | 174.39 |
+| Eight ports in rotating groups | 173.83 | 178.51 |
+| Four ports at a time | 175.79 | 180.47 |
+| Full serial allowance | 187.69 | 192.36 |
+
+The [process study](PROCESS.md) covers the sources, limits,
+sensitivity to different logic area and package accounting, and
+the alternatives at 95% bond yield. No test coverage was removed.
+
 I kept [the FP8 panels](dot/README.md) and sixteen 1 Gb/s ports per
-stack. I reduced the port pitch, paired the vertical signal contacts
-and scheduled the work on two vector groups. The new
+stack. The previous revision reduced the port pitch, paired the vertical signal contacts
+and scheduled the work on two vector groups. The
 [contact map](bonds.py) checks which opens the pairs can tolerate.
 That redundancy earns **no** extra yield credit.
 
-The largest change in price comes from a different source for bonding.
+## N7 reference comparisons
+
+The following tables compare the earlier revisions on common
+N7 pricing with 3 mm exclusion and 80 µm streets. This isolates
+changes to the layout and yield. The memory and logic sensitivity
+tables below also use this reference. In these tables “this card”
+denotes the 5.732 mm layout. See [SF7 prices](PROCESS.md) for the
+current process and [reproduction steps](#reproduce) for both.
+
+The largest change in the N7 comparison comes from a different
+source for bonding.
 The table below applies each source to all three designs. At the same
 95% and the same eight-port test rule, geometry saves **$0.36** against
 [#460](https://github.com/inferphysics/lamport/pull/460). The difference
@@ -29,7 +61,7 @@ exclude the board, cooler, power supply, masks, development, software and
 margin. The projected DRAM density, full-chip routing, sustained clock
 and cooling all pose risks. No part of this card has been fabricated.
 
-## What changes the cost
+### What changes the cost
 
 Eight equal stacks sit side by side. Each logic die has four DRAM
 planes above it. Each device owns one KV head and eight query heads.
@@ -146,7 +178,7 @@ none. Even a fixed pair of eight-port groups misses **2,688 of
 The rotating version detects all 5,760. The study also tests
 consistent address exchanges that it cannot detect. At four
 active ports per scan the model charges $0.68 per stack and
-**$189.31** per card. Use that as a power-constrained sensitivity.
+**$175.79** per card ($189.31 with N7 pricing). Use that as a power-constrained sensitivity.
 
 ### Serial controls
 
@@ -166,7 +198,7 @@ of one interval per interface, using the ratio in
 [Taouil et al., Impact of mid-bond testing](https://research.tudelft.nl/en/publications/impact-of-mid-bond-testing-in-3d-stacked-ics/)
 ([interconnect example](https://www.academia.edu/47936104/Impact_of_mid_bond_testing_in_3D_stacked_ICs)).
 It leaves 39.427 ms for the walking check but omits the repeat.
-The price is $1.13 per stack or **$193.33** per card.
+The price is $1.13 per stack or **$179.82** per card ($193.33 with N7 pricing).
 
 The **$13.86** difference between grouped and full serial programs
 buys time for measurements. At-speed, analog, retention and
@@ -185,7 +217,7 @@ cards have eight stacks, so even a large fixed test fee makes little
 difference to their relative position. A four-stack design could
 fare better under such pricing.
 
-## Wafer and area accounting
+## N7 wafer and area accounting
 
 Use [Chiplet Actuary, Fig. 2](https://arxiv.org/pdf/2203.12268#page=2)
 for N7 defects and clustering. Use the
@@ -329,7 +361,7 @@ from the baseline I/O power. Even quadrupling this increment gives
 114.57 W with the raw DRAM stress below. A transient check is still
 needed for edge rate, noise, coupling and a single surviving via.
 
-### Changing the geometry
+### Changing the geometry at N7 prices
 
 Search whole-µm square port widths in `footprint()`. Repack the
 guarded strip and split the remaining height evenly between eight
@@ -500,7 +532,7 @@ Take the square root of the larger active requirement, add 48 µm,
 round up to the next µm and reprice the site and test. Larger
 outlines need a fresh layout and thermal analysis.
 
-| Logic change | Side mm | USD per card |
+| Logic change | Side mm | N7 USD per card |
 | --- | ---: | ---: |
 | Extra 0.25 mm² | 5.732 | 187.34 |
 | 10% more panel area | 5.784 | 191.06 |
@@ -928,11 +960,11 @@ burst even while the engine sees the same bandwidth.
 There is **121 µs** of schedule margin to the nearest µs. A dense
 step at 1.98 GHz already rounds from 32 to 33 ns and gives
 10.042305 ms. At the stock 200 ns hop a 15th panel brings the
-trace under 10 ms. That step costs $1.85 in the grid. As a
+trace under 10 ms. That step costs $1.65 in the grid. As a
 separate sensitivity, scale all alignment area by 15/14 and the
 compute area by the same ratio. With the new rim and rounding up
 to 5.762 mm, the grouped allowance is $0.46 and the card costs
-$189.40. A different layout still needs routing and power checks.
+$175.75. A different layout still needs routing and power checks.
 The 16-panel case in the timing table fails the power check.
 
 ## Reproduce
@@ -947,14 +979,15 @@ driver or external inference server are needed.
 uv sync --locked --python 3.11 --no-install-project
 uv sync --python 3.11 --frozen --no-build-isolation-package lamport
 uv run --no-sync lamport size --model models/llama-3.1-70b \
-  --machine experiments/split_rows/machine.yaml --prices silicon/n7-split-rows.yaml \
+  --machine experiments/split_rows/machine.yaml --prices silicon/etched-rows.yaml \
   --tpot-target-ms 10 --concurrency 32 --context 4096 --weights fp8 --kv fp8 \
   --compute fp8 --mode engine --jobs 1 --vary level.card.devices=1,2,4,8 \
   --vary peak.fp8=81.92e12,90.112e12,98.304e12,106.496e12,114.688e12,122.88e12,131.072e12,139.264e12 \
   -o experiments/split_rows/sizing.json
 uv run --no-sync python experiments/hackathon/score.py chip \
-  experiments/split_rows/sizing.json silicon/n7-split-rows.yaml
+  experiments/split_rows/sizing.json silicon/etched-rows.yaml
 uv run --no-sync python experiments/split_rows/replay.py
+uv run --no-sync python experiments/split_rows/singulation.py
 uv run --no-sync python experiments/split_rows/bonds.py
 uv run --no-sync python experiments/split_rows/dot/attention.py
 uv run --no-sync pytest -q tests/python/test_split_rows.py
@@ -964,13 +997,13 @@ The sizer evaluated 11 of 32 points. `test_full_grid` covers them
 all, including exclusions. The engine prunes the one-device case.
 Two and four devices cannot store the workload locally. At eight
 devices 10–13 panels miss and 14–15 pass. The 16th and 17th
-breach the 115.62 W cap. Lamport charges $187.34 and $189.19 for
+breach the 115.62 W cap. Lamport charges $173.83 and $175.48 for
 the two passing points at the same test price. This study lays
 out and schedules the 14-panel point. The memory test study has
 [separate reproduction steps](screen/README.md#reproduce), as
 does the [arithmetic study](dot/README.md#reproduction).
 
-For cost and timing controls, from the repository root with
+For the earlier N7 cost and timing controls, from the repository root with
 the same environment, run
 
 ~~~sh
@@ -1019,7 +1052,7 @@ and accumulator accounting. The opposite ring streams, BoW reference,
 3 mm edge source, full test program and test workload follow #460.
 I used #460's latest 1,452-row choice, two vector groups and
 normalization budget. The earlier #455 contains the FP8 panels,
-16 lower-rate ports and eight-way rotating test. This revision
+16 lower-rate ports and eight-way rotating test. The paired-contact revision
 changes the bank shape, contact pitch and connectivity, charges
 the landing area and added switching, and tests the new schedule.
 The [previous TP2 study](https://github.com/strongkeep-debug/lamport/tree/bcd6634a2122639e9751c9366c0cac8aa34d1e55/experiments/split_rows)

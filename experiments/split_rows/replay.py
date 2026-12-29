@@ -14,7 +14,7 @@ from lamport.silicon import load_silicon
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-PRICES = ROOT / "silicon/n7-split-rows.yaml"
+PRICES = ROOT / "silicon/etched-rows.yaml"
 MACHINE = HERE / "machine.yaml"
 PORTS, PLANES, PAIRS, ROWS = 16, 4, 32, 1452
 PAGE, LAYERS, BATCH, D = 4096, 80, 32, 8192
@@ -143,6 +143,72 @@ def card(
     cost = (logic + planes * (wafer + 1000)) / sites
     price = fee(side, planes) if test is None else test
     return devices * ((cost + price) / good + area * 0.025253)
+
+
+def etched(
+    side: float = SIDE,
+    *,
+    test: float | None = None,
+    logic: float = 8000,
+    bond: float = 0.995,
+    street: float = 0.010,
+    edge: float = 2,
+    independent: bool = False,
+    extra: float = 0,
+    loss: float = 0,
+) -> float:
+    """Selected process. Extra USD per wafer set, fractional loss on finished stacks."""
+    if not 0 <= loss < 1:
+        raise ValueError("invalid extra loss")
+    base = card(
+        side,
+        test=grouped_fee(side) if test is None else test,
+        logic=logic + extra,
+        street=street,
+        edge=edge,
+        bond=bond,
+        independent=independent,
+    )
+    package = 8 * side**2 * 0.025253
+    return (base - package) / (1 - loss) + package
+
+
+def headroom(other: float, loss: float = 0) -> tuple[float, float]:
+    """Break-even extra wafer-set USD at this loss and extra loss at zero surcharge."""
+    package = 8 * SIDE**2 * 0.025253
+    cost = etched()
+    room = (other - package) * (1 - loss) - (cost - package)
+    return room / (etched(extra=1) - cost), (other - cost) / (other - package)
+
+
+def shared(cost: float) -> float:
+    """Replace the per-device package allocation with a discard-on-failure substrate."""
+    area = 8 * SIDE**2
+    stacks = (cost - area * 0.025253) * 0.99
+    return (stacks + area * (4 * 0.005 * 2 + 0.005)) / 0.99**8
+
+
+def prices() -> None:
+    wide = etched(street=0.08)
+    peer = etched(street=0.08, edge=2.25)
+    print("SF7, 3 mm and 80 um", etched(edge=3, street=0.08))
+    for other in (wide, peer):
+        print("wide", other, "headroom", headroom(other), "at 1%", headroom(other, 0.01)[0])
+    for bond in (0.995, 0.95):
+        for test in (0, grouped_fee(), grouped_fee(width=4), fee(SIDE, PLANES), 10):
+            usd = etched(bond=bond, test=test)
+            alt = etched(bond=bond, test=test, street=0.08, edge=2.25)
+            print("bond, test, USD, peer", bond, test, usd, alt)
+    print("shared substrate", shared(etched()), shared(peer))
+    print("independent", etched(independent=True), etched(independent=True, street=0.08, edge=2.25))
+    print("same N7 quote", etched(logic=9500), etched(logic=9500, edge=2.25, street=0.08))
+    for edge in (2, 2.25, 3, 5):
+        print("edge", edge, [etched(edge=edge, street=s) for s in (0.010, 0.020, 0.080)])
+    for growth in (0.01, 0.02, 0.05, 0.1, 0.2):
+        length = math.ceil((math.sqrt(31.88688461824 * (1 + growth)) + 0.048) * 1000)
+        side = max(SIDE, length / 1000)
+        print("logic growth", growth, side, etched(side))
+    print("surcharge 500, 1% loss", etched(extra=500, loss=0.01))
 
 
 def matrix(bond: float = 0.995) -> list[tuple[str, float, float, float]]:
@@ -503,6 +569,7 @@ def main() -> None:
     book = load_silicon(PRICES)
     p = book.breakdown(m)["power_w"]
     opt = step(m)
+    prices()
     print("card USD, peak W, C", book.cost(m), p, temperature(p))
     print("engine ms and placement", 1e3 * opt["tpot"], opt["capacity_used"])
     print("extra refresh commands", surplus())
@@ -542,7 +609,7 @@ def main() -> None:
         a, b, w, lost = replay(simulated(m, cfg), cfg)
         print(f"{title}: {a:.6f} {b:.6f} {w} {lost}")
     for bond in (0.94, 0.95, 0.97, 0.995):
-        print("USD, this layout / #460 / previous TP8. Bond", bond)
+        print("N7 reference USD, this layout / #460 / previous TP8. Bond", bond)
         for title, a, b, c in matrix(bond):
             print(f"{title}: {a:.6f} {b:.6f} {c:.6f}")
 

@@ -3,11 +3,11 @@
 # tests/python/test_split_rows.py rebuilds this from machines/fractile-like.yaml.
 # See README.md here for page order, wire budget and sensitivity to bandwidth.
 schema: machine-v1
-name: n7-split-rows
+name: etched-rows
 description: "TP8. One KV head per stack, 64 KiB row groups and a two-way ring."
 cost_kind: layerwise
 device_count: 8
-source: {ref: "Hypothetical design. See silicon/n7-split-rows.yaml for the price inputs.", confidence: assumed}
+source: {ref: "Hypothetical design. See silicon/etched-rows.yaml for the price inputs.", confidence: assumed}
 device:
   paths:
     - {id: sram, read_bytes_per_s: 10240GB/s, latency_ns: 5}

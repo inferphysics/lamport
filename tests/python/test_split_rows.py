@@ -15,7 +15,7 @@ from lamport.silicon import load_silicon
 
 ROOT = Path(__file__).resolve().parents[2]
 EXP = ROOT / "experiments/split_rows"
-PRICES = ROOT / "silicon/n7-split-rows.yaml"
+PRICES = ROOT / "silicon/etched-rows.yaml"
 R = runpy.run_path(str(EXP / "replay.py"))
 PEAK = 14 * 32 * 64 * 2 * 2e9
 CAPACITY = 16 * 64 * 4 * 1452 * 2048
@@ -88,12 +88,13 @@ def test_geometry_and_power() -> None:
     assert b.stacked_layers(m) == pytest.approx((4, CAPACITY / 4))
     active = sum(b.area_mm2(m).values()) - (area - 5.684**2)
     assert active < 5.684**2 < active + blocks * 1e-6
-    assert b.bonded_sites(area) == 1897
+    assert b.bonded_sites(area) == 1972
+    assert [R["sites_in_disk"](5732, 2000, 10, cross=x) for x in (False, True)] == [2001, 1984]
     assert [R["sites_in_disk"](5732, 3000, cross=x) for x in (False, True)] == [1901, 1908]
     assert 4 * 5812 <= 26000 and 5 * 5812 <= 33000
     totals = b.breakdown(m)
     assert totals["area_mm2"] == pytest.approx(area)
-    assert b.cost(m) == pytest.approx(R["card"](test=R["grouped_fee"]()))
+    assert b.cost(m) == pytest.approx(R["etched"]())
     assert b.cost(m) < R["card"](street=0.2, test=R["grouped_fee"]())
     idle = math.ceil(100 * (area * 55 / 400 + 0.73 + 2 * 0.38 + 2 * 0.48)) / 100
     transfer = (align + 16 * 1024 * 16 / 2) * 0.159937 / 16 / 1000
@@ -113,6 +114,39 @@ def test_geometry_and_power() -> None:
     assert R["temperature"](watts, cooler=10.8, inlet=17) > 85
     assert R["temperature"](watts, cooler=10.8, inlet=16) < 85
     assert R["temperature"](high + 3 * ties) < 85
+
+
+def test_streets() -> None:
+    process = runpy.run_path(str(EXP / "singulation.py"))
+    wafer, cut = process["wafer"], process["cut"]
+    assert 4 * 5742 + 100 <= 26000 and 5 * 5742 + 100 <= 33000
+    assert wafer(0, 0).count == R["sites_in_disk"](5732, 2000, 10, cross=True)
+    layout = wafer()
+    assert (layout.count, layout.complete, layout.partial) == (1976, 84, 28)
+    assert layout.clearance_um == pytest.approx(253.33253)
+    assert layout.count - 4 == load_silicon(PRICES).bonded_sites(5.732**2)
+    assert wafer(200).count < 1972
+    standard = cut()
+    assert standard.common_nm == 8600 and standard.rim_nm == 22900 and standard.usable
+    assert cut(0, 0).common_nm == 10_000
+    assert cut(349).usable and not cut(350).usable and not cut(depth_nm=86_000).usable
+    assert not cut(1100, 0, 50_000).usable
+
+
+def test_process_cost() -> None:
+    etched = R["etched"]
+    current = etched()
+    peer = etched(street=0.08, edge=2.25)
+    assert current == pytest.approx(173.826755)
+    assert current < etched(test=0.68) < peer < etched(test=2.01)
+    assert etched(edge=3, street=0.08, logic=9500) == pytest.approx(R["card"](test=0.46))
+    assert etched(bond=0.95) < etched(bond=0.95, street=0.08, edge=2.25)
+    assert current < R["shared"](current) < R["shared"](peer)
+    for comparison in [peer, etched(street=0.08)]:
+        for loss in (0.0, 0.01):
+            usd, fraction = R["headroom"](comparison, loss)
+            assert etched(extra=usd, loss=loss) == pytest.approx(comparison)
+            assert etched(loss=fraction) == pytest.approx(comparison)
 
 
 def test_peer_and_host_edges() -> None:

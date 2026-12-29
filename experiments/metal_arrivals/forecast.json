@@ -1,0 +1,30 @@
+{
+  "holdout": {
+    "unfitted": {
+      "held_out_relative_errors": {
+        "cal-02": -0.27579462744914973,
+        "cal-05": 0.6480699206448739,
+        "cal-08": -0.25685202356634773,
+        "cal-11": 0.25911697455256566
+      },
+      "median_absolute_relative_error": 0.2674558010008577
+    },
+    "fitted": {
+      "held_out_relative_errors": {
+        "cal-02": -0.16287199466376112,
+        "cal-05": 0.720322673772309,
+        "cal-08": -0.14508249006577745,
+        "cal-11": 0.34657940004935095
+      },
+      "median_absolute_relative_error": 0.25472569735655604
+    }
+  },
+  "queue": {
+    "hold_s": 0.680582188725637,
+    "finite_gap_rate": 2.923976608187134,
+    "poisson_4_s": 0.029029214006971296,
+    "clock_spread_s": 0.0,
+    "clock_bunched_s": 0.5925299623163418,
+    "clock_interaction_s": 0.5925299623163418
+  }
+}

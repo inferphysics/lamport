@@ -24,7 +24,7 @@ use std::ops::{Bound, RangeBounds};
 use highs::{HighsModelStatus, HighsSolutionStatus, RowProblem, Sense};
 
 use super::inventory::Shard;
-use super::step::{StepLoad, UniformEmaxCache};
+use super::step::{StepLoad, UniformEmaxCache, UniformMemo};
 use super::{CostError, CostModel, Fractions, LayerTerms, Plan, State, StepResult};
 use crate::machine::{TierKind, Use};
 
@@ -407,6 +407,7 @@ pub(crate) type StageMilpCache = HashMap<StageMilpKey, Option<StageSolution>>;
 /// Precomputed placement context for one `(plan_split, padded_state, mode)`, reused across
 /// capacity bounds, LP relaxation, MILP placement, and `rebalance` rounds.
 pub(crate) struct PlacementContext<'c, 'a> {
+    emax_cache: Option<&'c UniformEmaxCache>,
     cm: &'c CostModel<'a>,
     plan: Plan,
     mode: Mode,
@@ -447,7 +448,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
         plan: &Plan,
         padded_state: &State,
         mode: Mode,
-        mut emax_cache: Option<&mut UniformEmaxCache>,
+        emax_cache: Option<&'c UniformEmaxCache>,
     ) -> Result<Self, CostError> {
         let mv = &cm.mv;
         let nt = mv.num_tiers();
@@ -513,7 +514,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
                 plan,
                 padded_state,
                 &load,
-                emax_cache.as_deref_mut(),
+                emax_cache.map(UniformMemo::Reuse),
             )?);
         }
         let (head_bytes, head_comp, max_tokens) = cm.head_terms_with_load(plan, &load);
@@ -525,6 +526,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
 
         Ok(Self {
             cm,
+            emax_cache,
             plan: plan.clone(),
             mode,
             tiers,
@@ -1572,6 +1574,46 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
         })))
     }
 
+    /// Finish the engine symmetry break (decision 0017). Within one type and pair of
+    /// integer tiers, exchanging whole layer assignments preserves every row and time.
+    /// The positional premium can be too small to decide the MILP, so put the cheaper
+    /// assignments first explicitly. Weight and expert terms cancel within a group.
+    fn engine_order(&self, types: &[usize], xs: &[f64], u: &[usize]) -> Vec<usize> {
+        let nt = self.tiers.len();
+        let class = |l: usize, c: usize| &xs[(l * 3 + c) * nt..(l * 3 + c + 1) * nt];
+        let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        let mut cost = Vec::with_capacity(types.len());
+        let np = self.cm.mv.num_paths();
+        for (l, &tid) in types.iter().enumerate() {
+            let tier = |c| class(l, c).iter().position(|&v| v > 0.5);
+            groups.entry((tid, tier(0), tier(1))).or_default().push(l);
+            let read = self.type_terms[tid].read[2];
+            let kv = class(l, 2)
+                .iter()
+                .enumerate()
+                .map(|(t, f)| f * self.canonical_weight(read, 2, t, 0))
+                .sum::<f64>();
+            let paths = u[l * np..(l + 1) * np].iter().map(|&j| xs[j]).sum::<f64>();
+            cost.push(kv + CANON_RANK_US * paths);
+        }
+
+        let mut order: Vec<_> = (0..types.len()).collect();
+        for slots in groups.values() {
+            let mut sources = slots.clone();
+            sources.sort_by(|&a, &b| {
+                cost[a].total_cmp(&cost[b]).then_with(|| {
+                    class(a, 2)
+                        .partial_cmp(class(b, 2))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+            });
+            for (&slot, src) in slots.iter().zip(sources) {
+                order[slot] = src;
+            }
+        }
+        order
+    }
+
     /// Standard per-stage exact MILP (used for `Mode::Engine` and as fallback for `Mode::Hal`
     /// when a machine has more than 5 latency paths).
     #[allow(
@@ -1825,8 +1867,13 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
         let Some((xs, obj_us, gap)) = solve_canonical(&pb, None)? else {
             return Ok(None);
         };
+        let order = if engine {
+            self.engine_order(slice, &xs, &u)
+        } else {
+            (0..nl).collect()
+        };
         let mut layers = Vec::with_capacity(nl);
-        for l in 0..nl {
+        for l in order {
             let get = |c: usize| self.to_fractions(&xs[(l * 3 + c) * nt..(l * 3 + c + 1) * nt]);
             layers.push([get(0), get(1), get(2)]);
         }
@@ -1896,6 +1943,61 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
     ) -> Result<Option<Placed>, CostError> {
         let mut stage_cache = StageMilpCache::new();
         self.place_for_stages_cached(plan_override, eval_state, &mut stage_cache)
+    }
+
+    // Only for an empty cache, before the first placement of a split.
+    // Preflight all stages in order. The caller still owns the first
+    // solve and any errors. A failed helper leaves a cache miss, so the
+    // ordinary placement loop will encounter it in its original order.
+    pub(crate) fn prime_stages(
+        &self,
+        sizes: &[u32],
+        cache: &mut StageMilpCache,
+        slots: usize,
+    ) -> Result<(), CostError> {
+        if slots == 0 || sizes.len() < 2 || !cache.is_empty() {
+            return Ok(());
+        }
+        let types = self.cm.layer_types();
+        let mut start = 0;
+        let mut keys = Vec::new();
+        for (i, &count) in sizes.iter().enumerate() {
+            let layers = &types[start..start + count as usize];
+            start += count as usize;
+            let (has_emb, has_head) = (i == 0, i + 1 == sizes.len());
+            if !self.stage_feasible_precheck(layers, has_emb, has_head) {
+                return Ok(());
+            }
+            if keys.len() <= slots {
+                let key = StageMilpKey {
+                    types: layers.to_vec(),
+                    has_emb,
+                    has_head,
+                };
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+        }
+        let solve = |k: &StageMilpKey| self.solve_stage_milp(&k.types, k.has_emb, k.has_head);
+        std::thread::scope(|scope| {
+            let mut jobs = Vec::new();
+            for key in &keys[1..] {
+                let Ok(job) = std::thread::Builder::new().spawn_scoped(scope, move || solve(key))
+                else {
+                    break;
+                };
+                jobs.push((key, job));
+            }
+            let first = solve(&keys[0]);
+            for (key, job) in jobs {
+                if let Ok(Ok(Some(sol))) = job.join() {
+                    cache.insert(key.clone(), Some(sol));
+                }
+            }
+            cache.insert(keys[0].clone(), first?);
+            Ok(())
+        })
     }
 
     /// Place `plan_override`, reusing solved per-stage MILP results in `stage_cache` across
@@ -1987,7 +2089,12 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             expert_tiers: None,
             ..plan_override.clone()
         };
-        let step = self.cm.step(&placed, eval_state, self.mode == Mode::Hal)?;
+        let step = self.cm.step_with_cache(
+            &placed,
+            eval_state,
+            self.mode == Mode::Hal,
+            self.emax_cache,
+        )?;
         let objective_s = fun / US + self.constant()?;
         Ok(Some(Placed {
             plan: placed,
@@ -3758,6 +3865,7 @@ mod tests {
     fn spilling_cases() -> Vec<(&'static str, &'static str, u32, u32, usize, u32)> {
         vec![
             ("llama-3.1-8b", "corsair-1card", 4, 2, 16, 4096),
+            ("llama-3.1-8b", "sn40l-16", 16, 1, 1, 4132),
             ("gemma-3-1b", "corsair-2card-bridged", 4, 4, 16, 4096),
             ("qwen3.5-4b", "corsair-1card", 2, 2, 8, 8192),
             ("llama-3.1-8b", "rtx4060-1", 1, 1, 8, 4096),
@@ -3776,6 +3884,41 @@ mod tests {
             .expect("machine")
             .machine;
         (Inventory::from_spec(&spec), m)
+    }
+
+    #[test]
+    fn stage_helpers_preserve_boundaries_and_repeated_stage_costs() {
+        let (model, m) = load_case("llama-3.1-8b", "h100x8-nvlink");
+        let cm = CostModel::new(&model, &m, Calib::default());
+        let plan = Plan {
+            tp: 2,
+            pp: 4,
+            ..Plan::default()
+        };
+        let state = State {
+            contexts: vec![2048.0; 8],
+            ..State::default()
+        };
+        let ctx =
+            PlacementContext::new(&cm, &plan, &cm.padded(&state).unwrap(), Mode::Hal).unwrap();
+        let serial = ctx.place_for_stages(&plan, &state).unwrap().unwrap();
+        let sizes = plan.stages(32).unwrap();
+        for (slots, primed) in [(0, 0), (1, 2), (2, 3), (3, 3)] {
+            let mut cache = StageMilpCache::new();
+            for round in 0..2 {
+                ctx.prime_stages(&sizes, &mut cache, slots).unwrap();
+                assert_eq!(cache.len(), if round == 0 { primed } else { 3 });
+                let got = ctx
+                    .place_for_stages_cached(&plan, &state, &mut cache)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(cache.len(), 3); // embedding, common middle stages, head
+                assert_eq!(serial.plan.placement, got.plan.placement);
+                assert_eq!(serial.plan.layer_placement, got.plan.layer_placement);
+                assert_eq!(serial.objective_s.to_bits(), got.objective_s.to_bits());
+                assert_eq!(serial.step.tpot.to_bits(), got.step.tpot.to_bits());
+            }
+        }
     }
 
     #[test]

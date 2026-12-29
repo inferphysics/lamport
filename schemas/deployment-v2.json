@@ -26,6 +26,11 @@
           ],
           "description": "Memory left for the KV cache after weights and LoRA slots."
         },
+        "offloaded_weight_bytes": {
+          "description": "Weight bytes per device outside the first tier on the fullest stage: what an engine\nlaunch offloads (`--cpu-offload-gb`). 0 for a resident plan (#376).",
+          "format": "double",
+          "type": "number"
+        },
         "streaming": {
           "description": "Streaming bounds for every path other than the first tier's.",
           "items": {

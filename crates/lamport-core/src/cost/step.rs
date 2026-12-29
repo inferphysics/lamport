@@ -17,6 +17,19 @@ use super::{Calib, CostError, Fractions, LayerCost, MachineView, Plan, State, St
 
 pub(crate) type UniformEmaxCache = std::collections::HashMap<[(u64, u64, i32); 2], f64>;
 
+// Compute the moments for every plan as usual. When scoring splits the caller owns
+// the table; placement and its workers later share that same search's frozen entries.
+pub(super) enum UniformMemo<'a> {
+    Populate(&'a mut UniformEmaxCache),
+    Reuse(&'a UniformEmaxCache),
+}
+
+#[derive(Clone, Copy)]
+struct LayerInputs<'a> {
+    load: &'a StepLoad,
+    emax: Option<&'a UniformEmaxCache>,
+}
+
 pub(super) fn class_name(c: TensorClass) -> &'static str {
     match c {
         TensorClass::Embedding => "embedding",
@@ -796,7 +809,7 @@ impl<'a> CostModel<'a> {
         state: &State,
         ep_tokens: f64,
         per_expert: f64,
-        cache: Option<&mut UniformEmaxCache>,
+        cache: Option<UniformMemo<'_>>,
     ) -> Result<f64, CostError> {
         let moe = layer.moe.expect("caller checked");
         let ep = Self::ep_size(plan) as usize;
@@ -830,12 +843,11 @@ impl<'a> CostModel<'a> {
                 for (i, &(m, v, cnt)) in groups.iter().enumerate() {
                     key[i] = (m.to_bits(), v.to_bits(), cnt);
                 }
-                if let Some(&hit) = c.get(&key) {
-                    return Ok(hit);
-                }
-                let val = expected_max_normal_from_groups(&groups);
-                c.insert(key, val);
-                return Ok(val);
+                let evaluate = || expected_max_normal_from_groups(&groups);
+                return Ok(match c {
+                    UniformMemo::Populate(map) => *map.entry(key).or_insert_with(evaluate),
+                    UniformMemo::Reuse(map) => map.get(&key).copied().unwrap_or_else(evaluate),
+                });
             }
             return Ok(expected_max_normal_from_groups(&groups));
         }
@@ -852,13 +864,13 @@ impl<'a> CostModel<'a> {
         Ok(expected_max_normal(&mu, &var))
     }
 
-    pub(crate) fn layer_terms_with_load_cached(
+    pub(super) fn layer_terms_with_load_cached(
         &self,
         layer: &Layer,
         plan: &Plan,
         state: &State,
         load: &StepLoad,
-        cache: Option<&mut UniformEmaxCache>,
+        cache: Option<UniformMemo<'_>>,
     ) -> Result<LayerTerms, CostError> {
         #[allow(clippy::cast_precision_loss)]
         let dense: f64 = layer
@@ -948,9 +960,10 @@ impl<'a> CostModel<'a> {
         plan: &Plan,
         lp: Option<&BTreeMap<String, Fractions>>,
         state: &State,
-        ep_tokens: f64,
+        inputs: LayerInputs<'_>,
         reads: &mut IndexedAccum,
     ) -> Result<(f64, bool), CostError> {
+        let ep_tokens = inputs.load.ep_tokens;
         let moe = layer.moe.expect("caller checked");
         let ep = Self::ep_size(plan);
         #[allow(clippy::cast_precision_loss)]
@@ -960,7 +973,14 @@ impl<'a> CostModel<'a> {
         }
         let bound = self.mv.weights_bound();
         let Some(tier_of) = &plan.expert_tiers else {
-            let emax = self.expert_emax_unmasked(layer, plan, state, ep_tokens, per_expert)?;
+            let emax = self.expert_emax_unmasked_cached(
+                layer,
+                plan,
+                state,
+                ep_tokens,
+                per_expert,
+                inputs.emax.map(UniformMemo::Reuse),
+            )?;
             for (tier, f) in self.fractions_with_lp(plan, "expert", lp) {
                 let ti = self.mv.tier_idx(tier)?;
                 if !(bound && ti == 0) {
@@ -1277,14 +1297,14 @@ impl<'a> CostModel<'a> {
         plan: &Plan,
         lp: Option<&BTreeMap<String, Fractions>>,
         state: &State,
-        load: &StepLoad,
+        inputs: LayerInputs<'_>,
         hal: bool,
     ) -> Result<(LayerCost, bool), CostError> {
+        let load = inputs.load;
         let mut reads = self.dense_and_kv_reads(layer, plan, lp, state, load)?;
         let (mut t_cold, mut cold) = (0.0, false);
         if layer.moe.is_some() {
-            (t_cold, cold) =
-                self.expert_reads(layer, plan, lp, state, load.ep_tokens, &mut reads)?;
+            (t_cold, cold) = self.expert_reads(layer, plan, lp, state, inputs, &mut reads)?;
         }
         let (t_read, mut bottleneck) = self.read_time(plan, &reads);
         let t_comp = self.compute_time(layer, plan, state, load)?;
@@ -1734,9 +1754,19 @@ impl<'a> CostModel<'a> {
         for m in d.layers {
             let lp = Self::layer_override(&dplan, Some(m.index));
             per_pass +=
-                d.cm.layer_cost(m, &dplan, lp, &draft, &draft_load, hal)?
-                    .0
-                    .t_layer;
+                d.cm.layer_cost(
+                    m,
+                    &dplan,
+                    lp,
+                    &draft,
+                    LayerInputs {
+                        load: &draft_load,
+                        emax: None,
+                    },
+                    hal,
+                )?
+                .0
+                .t_layer;
         }
         per_pass += d.cm.head_time_with_load(&dplan, &draft_load)?;
         Ok(f64::from(state.spec_k) * per_pass)
@@ -1823,14 +1853,24 @@ impl<'a> CostModel<'a> {
     /// # Errors
     /// [`CostError`] if the plan or state is inconsistent with the model or machine.
     pub fn step(&self, plan: &Plan, state: &State, hal: bool) -> Result<StepResult, CostError> {
+        self.step_with_cache(plan, state, hal, None)
+    }
+
+    pub(super) fn step_with_cache(
+        &self,
+        plan: &Plan,
+        state: &State,
+        hal: bool,
+        emax: Option<&UniformEmaxCache>,
+    ) -> Result<StepResult, CostError> {
         let Some((b, sq)) = self.bucket(state)? else {
-            return self.step_inner(plan, state, hal, None);
+            return self.step_inner(plan, state, hal, None, emax);
         };
         let padded = State {
             contexts: vec![f64::from(sq); b as usize],
             ..state.clone()
         };
-        let mut r = self.step_inner(plan, &padded, hal, None)?;
+        let mut r = self.step_inner(plan, &padded, hal, None, emax)?;
         #[allow(clippy::cast_precision_loss)]
         let real = state.batch() as f64;
         r.throughput = f64::from(plan.groups_in_flight) * real * r.tokens_per_step / r.cycle;
@@ -1861,7 +1901,7 @@ impl<'a> CostModel<'a> {
         }
         #[allow(clippy::cast_precision_loss)]
         let rows = state.contexts.len() as f64 + prompts as f64;
-        self.step_inner(plan, state, false, Some(rows))
+        self.step_inner(plan, state, false, Some(rows), None)
     }
 
     #[allow(clippy::too_many_lines)]
@@ -1871,6 +1911,7 @@ impl<'a> CostModel<'a> {
         state: &State,
         hal: bool,
         sampled_rows: Option<f64>,
+        emax: Option<&UniformEmaxCache>,
     ) -> Result<StepResult, CostError> {
         self.validate_plan(plan)?;
         if plan.devices() > self.mv.m.device_count {
@@ -1920,7 +1961,14 @@ impl<'a> CostModel<'a> {
                 {
                     pos
                 } else {
-                    let (c, not_ok) = self.layer_cost(layer, plan, lp, state, &load, hal)?;
+                    let (c, not_ok) = self.layer_cost(
+                        layer,
+                        plan,
+                        lp,
+                        state,
+                        LayerInputs { load: &load, emax },
+                        hal,
+                    )?;
                     let cap_adds = self.layer_capacity_adds(layer, plan, lp, &load, state);
                     cache.push((tid, lp, c, not_ok, cap_adds));
                     cache.len() - 1
@@ -2149,6 +2197,61 @@ mod tests {
             .and_then(|p| p.parent())
             .expect("workspace root")
             .to_path_buf()
+    }
+
+    #[test]
+    fn frozen_expert_moments_use_exact_groups_and_fall_back_on_a_miss() {
+        let root = repo_root();
+        let spec = ModelSpec::from_hf_config_path(root.join("models/kimi-k2/config.json"))
+            .expect("kimi-k2");
+        let inv = Inventory::from_spec(&spec);
+        let machine = Machine::load(root.join("machines/h100x8-nvlink.yaml"))
+            .expect("h100x8")
+            .machine;
+        let cm = CostModel::new(&inv, &machine, Calib::default());
+        let plan = Plan {
+            tp: 8,
+            expert_parallel: true,
+            weight_format: NumFormat::Fp8,
+            kv_format: NumFormat::Bf16,
+            ..Plan::default()
+        };
+        let index = inv
+            .layers
+            .iter()
+            .position(|l| l.moe.is_some())
+            .expect("MoE");
+        let mut scored = UniformEmaxCache::new();
+        for batch in [256, 19] {
+            let state = State {
+                contexts: vec![4096.0; batch],
+                ..State::default()
+            };
+            let direct = cm.step(&plan, &state, false).expect("direct");
+            let check = |map: &UniformEmaxCache| {
+                let replay = cm
+                    .step_with_cache(&plan, &state, false, Some(map))
+                    .expect("replay");
+                assert_eq!(
+                    replay.layers[index].t_read.to_bits(),
+                    direct.layers[index].t_read.to_bits()
+                );
+                assert_eq!(replay.tpot.to_bits(), direct.tpot.to_bits());
+            };
+            // First an empty table, then a different token count for the same experts.
+            check(&scored);
+            let before = scored.len();
+            cm.layer_terms_with_load_cached(
+                &inv.layers[index],
+                &plan,
+                &state,
+                &StepLoad::new(&state, &plan),
+                Some(UniformMemo::Populate(&mut scored)),
+            )
+            .expect("score");
+            assert_eq!(scored.len(), before + 1);
+            check(&scored);
+        }
     }
 
     #[test]

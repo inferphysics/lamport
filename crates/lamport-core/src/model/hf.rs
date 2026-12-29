@@ -6,6 +6,7 @@
 //! | Adapter | `model_type` |
 //! |---|---|
 //! | dense GQA | `granite`, `llama`, `mistral`, `qwen` (MHA), `qwen2`, `qwen3` |
+//! | MHA + ALiBi + affine LayerNorm + dense GELU | `bloom` |
 //! | dense GQA + sandwich norms + sliding windows | `gemma2`, `gemma3_text`, `gemma3` (its `text_config`) |
 //! | as Gemma 3, wider global layers, optional parallel MoE | `gemma4`, `gemma4_unified` (their `text_config`), `gemma4_text`, `gemma4_unified_text` |
 //! | MoE | `qwen2_moe`, `qwen3_moe`, `mixtral` |
@@ -58,7 +59,7 @@ pub enum SpecError {
     },
 }
 
-const SUPPORTED: &str = "llama, mistral, granite, qwen, qwen2, qwen3, gemma2, gemma3, gemma3_text, gemma4, gemma4_unified, gemma4_text, gemma4_unified_text, qwen2_moe, qwen3_moe, mixtral, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_oss, glm4_moe, glm4_moe_lite, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2, kimi_linear, nemotron_h, deepseek_v4";
+const SUPPORTED: &str = "llama, mistral, granite, bloom, qwen, qwen2, qwen3, gemma2, gemma3, gemma3_text, gemma4, gemma4_unified, gemma4_text, gemma4_unified_text, qwen2_moe, qwen3_moe, mixtral, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_oss, glm4_moe, glm4_moe_lite, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2, kimi_linear, nemotron_h, deepseek_v4";
 
 /// The subset of HF config fields the adapters read.
 #[derive(Debug, Default, Deserialize)]
@@ -262,6 +263,7 @@ fn group_layers(
                 chunk: None,
                 extra_norms: false,
                 single_norm: false,
+                norm_bias: false,
                 compressed: None,
             }),
         }
@@ -396,6 +398,7 @@ fn with_spans(groups: Vec<LayerGroup>, w: &[Span]) -> Vec<LayerGroup> {
                         && p.ffn == g.ffn
                         && p.extra_norms == g.extra_norms
                         && p.single_norm == g.single_norm
+                        && p.norm_bias == g.norm_bias
                         && p.window == window
                         && p.chunk == chunk
                         && p.compressed == g.compressed
@@ -646,6 +649,100 @@ fn original_qwen(c: &mut HfConfig, text: &str) -> Result<(), SpecError> {
     }
     c.intermediate_size = Some(combined / 2);
     Ok(())
+}
+
+/// BLOOM's configs mix the legacy and Transformers names, even within
+/// the same release. Read the short names only here, never as global aliases.
+fn bloom_config(c: &mut HfConfig, text: &str) -> Result<(), SpecError> {
+    let raw: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| SpecError::Parse(e.to_string()))?;
+    let invalid = |field, message: &str| SpecError::Field {
+        field,
+        message: message.into(),
+    };
+    let alias = |field, long: Option<u32>, short: &'static str| {
+        if raw[short].is_null() {
+            return req(long, field);
+        }
+        let n = raw[short].as_u64().and_then(|v| u32::try_from(v).ok());
+        let value = req(n, short)?;
+        if long.is_some_and(|v| v != value) {
+            return Err(invalid(field, &format!("disagrees with {short}")));
+        }
+        Ok(value)
+    };
+    let h = alias("hidden_size", c.hidden_size, "n_embed")?;
+    let q = alias("num_attention_heads", c.num_attention_heads, "n_head")?;
+    let n = alias("num_hidden_layers", c.num_hidden_layers, "n_layer")?;
+    if !h.is_multiple_of(q) {
+        return Err(invalid(
+            "hidden_size",
+            "must divide evenly across BLOOM heads",
+        ));
+    }
+    let width = h
+        .checked_mul(4)
+        .ok_or_else(|| invalid("hidden_size", "4h overflows"))?;
+    let arch = &raw["architectures"];
+    if !arch.is_null() && arch != &serde_json::json!(["BloomForCausalLM"]) {
+        return Err(invalid("architectures", "expected BloomForCausalLM"));
+    }
+    for (field, value) in [
+        ("num_key_value_heads", serde_json::json!(q)),
+        ("head_dim", serde_json::json!(h / q)),
+        ("n_inner", serde_json::json!(width)),
+        ("intermediate_size", serde_json::json!(width)),
+        ("attention_bias", serde_json::Value::Bool(true)),
+        ("qkv_bias", serde_json::Value::Bool(true)),
+        ("mlp_bias", serde_json::Value::Bool(true)),
+        ("use_qk_norm", serde_json::Value::Bool(false)),
+        ("use_sliding_window", serde_json::Value::Bool(false)),
+    ] {
+        if !raw[field].is_null() && raw[field] != value {
+            return Err(invalid(field, &format!("expected {value} for BLOOM")));
+        }
+    }
+    for field in [
+        "text_config",
+        "vision_config",
+        "layer_types",
+        "sliding_window",
+        "quantization_config",
+        "num_experts",
+        "num_local_experts",
+        "n_routed_experts",
+        "mtp_num_hidden_layers",
+        "num_nextn_predict_layers",
+    ] {
+        if !raw[field].is_null() {
+            return Err(invalid(field, "unsupported for the BLOOM decoder"));
+        }
+    }
+    c.hidden_size = Some(h);
+    c.num_attention_heads = Some(q);
+    c.num_hidden_layers = Some(n);
+    c.intermediate_size = Some(width);
+    Ok(())
+}
+
+/// Full multi-head attention with ALiBi (no position embedding table).
+/// Both GELU projections have biases. There is no third gate matrix.
+fn bloom(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
+    let attention = k.gqa(true, true, false)?;
+    let ffn = Ffn::Dense {
+        intermediate: req(c.intermediate_size, "intermediate_size")?,
+        bias: true,
+        gated: false,
+    };
+    let mut groups = group_layers(
+        (0..k.n_layers).map(|_| (attention, ffn)),
+        LayerRole::Decoder,
+        0,
+    );
+    for g in &mut groups {
+        g.norm_bias = true;
+    }
+    Ok((groups, true))
 }
 
 /// Dense GQA decoders. Granite's embedding, attention, residual and logit multipliers
@@ -1549,8 +1646,10 @@ fn parse_config(text: &str) -> Result<HfConfig, SpecError> {
     }
     let mut c: HfConfig =
         serde_json::from_str(text).map_err(|e| SpecError::Parse(e.to_string()))?;
-    if c.model_type.as_deref() == Some("qwen") {
-        original_qwen(&mut c, text)?;
+    match c.model_type.as_deref() {
+        Some("qwen") => original_qwen(&mut c, text)?,
+        Some("bloom") => bloom_config(&mut c, text)?,
+        _ => {}
     }
     Ok(c)
 }
@@ -1629,6 +1728,7 @@ impl ModelSpec {
         };
         let adapter: Adapter = match mt {
             "llama" | "mistral" | "granite" | "qwen" | "qwen2" | "qwen3" | "smollm3" => dense_gqa,
+            "bloom" => bloom,
             "qwen2_moe" | "qwen3_moe" | "mixtral" => moe_gqa,
             "gemma2" | "gemma3_text" => gemma,
             "gemma4_text" => gemma4,
@@ -1652,6 +1752,7 @@ impl ModelSpec {
             hidden,
             vocab,
             tied_embeddings: c.tie_word_embeddings.unwrap_or(tied_default),
+            outer_norm_vectors: (mt == "bloom").then_some(4),
             groups,
             vision,
             v4_extras: if mt == "deepseek_v4" {

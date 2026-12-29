@@ -32,6 +32,7 @@ QUERY = "index,name,memory.total,pcie.link.gen.max,pcie.link.width.max"
 # Theoretical PCIe bandwidth per lane per direction, bytes/s, after line coding.
 PCIE_LANE = {3: 0.985e9, 4: 1.969e9, 5: 3.938e9, 6: 7.563e9}
 PCIE_ACHIEVED = 0.8  # achieved / theoretical, assumed until measured
+DEFAULT_PREFILL_EFFICIENCY = 0.75
 
 
 class DetectError(ValueError):
@@ -413,7 +414,8 @@ def machine(
             ],
             "compute": {
                 "peak_flops_per_s": dict(spec.peak_flops_per_s),
-                "efficiency": {"decode": 0.7, "prefill": 0.75, "attention": 0.6},
+                "efficiency": {"decode": 0.7, "prefill": DEFAULT_PREFILL_EFFICIENCY,
+                               "attention": 0.6},
                 "source": {"ref": f"{spec.source} (dense). Efficiencies are defaults until "
                                   "calibrated", "confidence": "vendor_doc"},
             },

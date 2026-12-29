@@ -153,6 +153,29 @@ pub struct Analysis {
     /// is given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usd_per_mtok: Option<f64>,
+    /// Weight bytes per device outside the first tier on the fullest stage: what an engine
+    /// launch offloads (`--cpu-offload-gb`). 0 for a resident plan (#376).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub offloaded_weight_bytes: f64,
+}
+
+/// Weight bytes per device outside the device's first tier, on the fullest stage: what an
+/// engine launch offloads to host memory. 0 when every weight is resident.
+///
+/// # Errors
+/// If the plan is invalid for the model or machine.
+pub fn offloaded_weight_bytes(cm: &CostModel<'_>, plan: &Plan) -> Result<f64, CostError> {
+    let fast = cm.mv.first_tier();
+    Ok(cm
+        .stage_weight_bytes(plan)?
+        .iter()
+        .map(|t| {
+            t.iter()
+                .filter(|(k, _)| *k != fast)
+                .map(|(_, b)| b)
+                .sum::<f64>()
+        })
+        .fold(0.0, f64::max))
 }
 
 /// What an analysis needs besides the plan and its step.
@@ -212,6 +235,7 @@ impl Analysis {
             kv_room: Some(kv_room(cm, plan)?),
             goodput_tok_s: goodput,
             usd_per_mtok: usd,
+            offloaded_weight_bytes: offloaded_weight_bytes(cm, plan)?,
         })
     }
 }

@@ -527,7 +527,7 @@ def _ffn(  # noqa: PLR0912
     h = c["hidden_size"]
     if not moe:
         i = dense_intermediate(c, mt)
-        mats = 2 if mt == NEMOTRON_H else 3  # Nemotron-H relu²: up and down only
+        mats = 2 if mt in (NEMOTRON_H, "bloom") else 3  # relu² and GELU have no gate
         p = mats * h * i + (((mats - 1) * i + h) if c.get("mlp_bias") else 0)
         return [Tensor("mlp", p, "intermediate")], None
     if mt == KIMI_LINEAR:
@@ -686,7 +686,7 @@ def _layer(
         return _v4_layer(c, i, mtp, window=window)
     at, kv, kvh, dec, pre = _attention(layer_config(c, mt, i) if not mtp else c, mt, linear)
     ft, m = _ffn(c, mt, moe, i)
-    extra = [Tensor("norm", (4 if mt in GEMMA else 2) * h, "replicate")]
+    extra = [Tensor("norm", (4 if mt in (*GEMMA, "bloom") else 2) * h, "replicate")]
     if mtp:
         extra += [Tensor("norm", 3 * h, "replicate"), Tensor("mtp_proj", 2 * h * h, "replicate")]
     ix = _indexer(c)
@@ -780,7 +780,9 @@ def lora_targets(
         out += [(h, gq * d, "col"), (h, nkv * d, "kv"), (h, nkv * d, "kv"), (nh * d, h, "row")]
     if mlp and not moe:
         i = dense_intermediate(c, mt)
-        out += [(h, i, "col"), (h, i, "col"), (i, h, "row")]
+        if mt != "bloom":
+            out.append((h, i, "col"))  # gate
+        out += [(h, i, "col"), (i, h, "row")]
     return tuple(out)
 
 

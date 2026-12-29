@@ -1,0 +1,435 @@
+# Adapted from rlaope, SGLang serving on RTX PRO 6000 Blackwell Max-Q (300 W).
+# https://huggingface.co/datasets/rlaope/rtx-pro-6000-maxq-sglang-serving/tree/49373db0286941c38410ec3376fdbca06eccbbac
+# CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Selected and reformatted.
+# From experiments/public_calibration/maxq.py. See docs/design/public-calibration.md.
+configs:
+  llama-3.1-8b-bf16__flashinfer: &config0
+    source: {url: https://huggingface.co/datasets/rlaope/rtx-pro-6000-maxq-sglang-serving/blob/49373db0286941c38410ec3376fdbca06eccbbac/data/raw/main/bench_raw/llama-3.1-8b-bf16__flashinfer.jsonl, date: '2026-11-25', kind: open-benchmark, evidence: raw-file}
+    engine: sglang
+    engine_version: 8fdaa8787b264d09eee3b7e1dd64edaff1b9674b
+    machine: rtx-pro-6000-maxq-1
+    model: llama-3.1-8b
+    tp: 1
+    weight_format: bf16
+    kv_format: bf16
+  llama-3.1-8b-fp8__flashinfer: &config1
+    source: {url: https://huggingface.co/datasets/rlaope/rtx-pro-6000-maxq-sglang-serving/blob/49373db0286941c38410ec3376fdbca06eccbbac/data/raw/main/bench_raw/llama-3.1-8b-fp8__flashinfer.jsonl, date: '2026-11-25', kind: open-benchmark, evidence: raw-file}
+    engine: sglang
+    engine_version: 8fdaa8787b264d09eee3b7e1dd64edaff1b9674b
+    machine: rtx-pro-6000-maxq-1
+    model: llama-3.1-8b
+    tp: 1
+    weight_format: fp8
+    kv_format: bf16
+  qwen3-30b-a3b-bf16__flashinfer: &config2
+    source: {url: https://huggingface.co/datasets/rlaope/rtx-pro-6000-maxq-sglang-serving/blob/49373db0286941c38410ec3376fdbca06eccbbac/data/raw/main/bench_raw/qwen3-30b-a3b-bf16__flashinfer.jsonl, date: '2026-11-25', kind: open-benchmark, evidence: raw-file}
+    engine: sglang
+    engine_version: 8fdaa8787b264d09eee3b7e1dd64edaff1b9674b
+    machine: rtx-pro-6000-maxq-1
+    model: qwen3-30b-a3b
+    tp: 1
+    weight_format: bf16
+    kv_format: bf16
+  qwen3-30b-a3b-fp8__flashinfer: &config3
+    source: {url: https://huggingface.co/datasets/rlaope/rtx-pro-6000-maxq-sglang-serving/blob/49373db0286941c38410ec3376fdbca06eccbbac/data/raw/main/bench_raw/qwen3-30b-a3b-fp8__flashinfer.jsonl, date: '2026-11-25', kind: open-benchmark, evidence: raw-file}
+    engine: sglang
+    engine_version: 8fdaa8787b264d09eee3b7e1dd64edaff1b9674b
+    machine: rtx-pro-6000-maxq-1
+    model: qwen3-30b-a3b
+    tp: 1
+    weight_format: fp8
+    kv_format: bf16
+  qwen3-32b-fp8__flashinfer: &config4
+    source: {url: https://huggingface.co/datasets/rlaope/rtx-pro-6000-maxq-sglang-serving/blob/49373db0286941c38410ec3376fdbca06eccbbac/data/raw/main/bench_raw/qwen3-32b-fp8__flashinfer.jsonl, date: '2026-11-25', kind: open-benchmark, evidence: raw-file}
+    engine: sglang
+    engine_version: 8fdaa8787b264d09eee3b7e1dd64edaff1b9674b
+    machine: rtx-pro-6000-maxq-1
+    model: qwen3-32b
+    tp: 1
+    weight_format: fp8
+    kv_format: bf16
+points:
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in1024-out128-c1-tpot, isl: 1023, osl: 128, concurrency: 1,
+     metric: tpot, statistic: mean, value: 10.765941566702105, unit: ms, notes: '6 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in1024-out128-c1-ttft, isl: 1023, osl: 128, concurrency: 1,
+     metric: ttft, statistic: median, value: 75.12409053742886, unit: ms, notes: '6 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in1024-out128-c1-throughput, isl: 1023, osl: 128, concurrency: 1,
+     metric: throughput, statistic: mean, value: 88.51594008429497, unit: tok/s, notes: '6 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in1024-out128-c4-tpot, isl: 1023, osl: 128, concurrency: 4,
+     metric: tpot, statistic: mean, value: 11.362581262658313, unit: ms, notes: '16 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in1024-out128-c4-ttft, isl: 1023, osl: 128, concurrency: 4,
+     metric: ttft, statistic: median, value: 243.8321504741907, unit: ms, notes: '16 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in1024-out128-c4-throughput, isl: 1023, osl: 128, concurrency: 4,
+     metric: throughput, statistic: mean, value: 309.76040542284267, unit: tok/s, notes: '16 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in1024-out128-c16-tpot, isl: 1023, osl: 128, concurrency: 16,
+     metric: tpot, statistic: mean, value: 14.830960049733932, unit: ms, notes: '48 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in1024-out128-c16-ttft, isl: 1023, osl: 128, concurrency: 16,
+     metric: ttft, statistic: median, value: 809.6232460811734, unit: ms, notes: '48 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in1024-out128-c16-throughput, isl: 1023, osl: 128, concurrency: 16,
+     metric: throughput, statistic: mean, value: 797.2506848979859, unit: tok/s, notes: '48 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in1024-out128-c64-tpot, isl: 1023, osl: 128, concurrency: 64,
+     metric: tpot, statistic: mean, value: 31.37588591313019, unit: ms, notes: '128 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in1024-out128-c64-ttft, isl: 1023, osl: 128, concurrency: 64,
+     metric: ttft, statistic: median, value: 2268.0857265368104, unit: ms, notes: '128 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in1024-out128-c64-throughput, isl: 1023, osl: 128, concurrency: 64,
+     metric: throughput, statistic: mean, value: 1308.9950862671587, unit: tok/s, notes: '128 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in1024-out128-c256-tpot, isl: 1023, osl: 128, concurrency: 256,
+     metric: tpot, statistic: mean, value: 104.61580241883887, unit: ms, notes: '512 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in1024-out128-c256-ttft, isl: 1023, osl: 128, concurrency: 256,
+     metric: ttft, statistic: median, value: 8025.346857495606, unit: ms, notes: '512 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in1024-out128-c256-throughput, isl: 1023, osl: 128, concurrency: 256,
+     metric: throughput, statistic: mean, value: 1520.1049243449943, unit: tok/s, notes: '512 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in128-out1024-c1-tpot, isl: 127, osl: 1024, concurrency: 1,
+     metric: tpot, statistic: mean, value: 10.790277439669994, unit: ms, notes: '6 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in128-out1024-c1-ttft, isl: 127, osl: 1024, concurrency: 1,
+     metric: ttft, statistic: median, value: 22.89564348757267, unit: ms, notes: '6 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in128-out1024-c1-throughput, isl: 127, osl: 1024, concurrency: 1,
+     metric: throughput, statistic: mean, value: 92.54702518482009, unit: tok/s, notes: '6 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in128-out1024-c4-tpot, isl: 127, osl: 1024, concurrency: 4,
+     metric: tpot, statistic: mean, value: 10.882157726324403, unit: ms, notes: '16 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in128-out1024-c4-ttft, isl: 127, osl: 1024, concurrency: 4,
+     metric: ttft, statistic: median, value: 50.499788485467434, unit: ms, notes: '16 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in128-out1024-c4-throughput, isl: 127, osl: 1024, concurrency: 4,
+     metric: throughput, statistic: mean, value: 366.220369508633, unit: tok/s, notes: '16 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in128-out1024-c16-tpot, isl: 127, osl: 1024, concurrency: 16,
+     metric: tpot, statistic: mean, value: 11.89150206808246, unit: ms, notes: '48 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in128-out1024-c16-ttft, isl: 127, osl: 1024, concurrency: 16,
+     metric: ttft, statistic: median, value: 133.54112952947617, unit: ms, notes: '48 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in128-out1024-c16-throughput, isl: 127, osl: 1024, concurrency: 16,
+     metric: throughput, statistic: mean, value: 1332.534735618041, unit: tok/s, notes: '48 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in128-out1024-c64-tpot, isl: 127, osl: 1024, concurrency: 64,
+     metric: tpot, statistic: mean, value: 15.513735098582451, unit: ms, notes: '128 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in128-out1024-c64-ttft, isl: 127, osl: 1024, concurrency: 64,
+     metric: ttft, statistic: median, value: 486.7987846955657, unit: ms, notes: '128 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in128-out1024-c64-throughput, isl: 127, osl: 1024, concurrency: 64,
+     metric: throughput, statistic: mean, value: 4010.4528535981517, unit: tok/s, notes: '128 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in128-out1024-c256-tpot, isl: 127, osl: 1024, concurrency: 256,
+     metric: tpot, statistic: mean, value: 35.9479463666446, unit: ms, notes: '512 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in128-out1024-c256-ttft, isl: 127, osl: 1024, concurrency: 256,
+     metric: ttft, statistic: median, value: 1352.4326402693987, unit: ms, notes: '512 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in128-out1024-c256-throughput, isl: 127, osl: 1024, concurrency: 256,
+     metric: throughput, statistic: mean, value: 6828.391839183686, unit: tok/s, notes: '512 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in4096-out512-c1-tpot, isl: 4095, osl: 512, concurrency: 1,
+     metric: tpot, statistic: mean, value: 11.097405645303764, unit: ms, notes: '6 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in4096-out512-c1-ttft, isl: 4095, osl: 512, concurrency: 1,
+     metric: ttft, statistic: median, value: 268.87110993266106, unit: ms, notes: '6 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in4096-out512-c1-throughput, isl: 4095, osl: 512, concurrency: 1,
+     metric: throughput, statistic: mean, value: 86.18775213447452, unit: tok/s, notes: '6 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in4096-out512-c4-tpot, isl: 4095, osl: 512, concurrency: 4,
+     metric: tpot, statistic: mean, value: 12.71861961973492, unit: ms, notes: '16 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in4096-out512-c4-ttft, isl: 4095, osl: 512, concurrency: 4,
+     metric: ttft, statistic: median, value: 802.9737938195467, unit: ms, notes: '16 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in4096-out512-c4-throughput, isl: 4095, osl: 512, concurrency: 4,
+     metric: throughput, statistic: mean, value: 283.21432402330043, unit: tok/s, notes: '16 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in4096-out512-c16-tpot, isl: 4095, osl: 512, concurrency: 16,
+     metric: tpot, statistic: mean, value: 20.245791592031342, unit: ms, notes: '48 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in4096-out512-c16-ttft, isl: 4095, osl: 512, concurrency: 16,
+     metric: ttft, statistic: median, value: 2352.9868721961975, unit: ms, notes: '48 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in4096-out512-c16-throughput, isl: 4095, osl: 512, concurrency: 16,
+     metric: throughput, statistic: mean, value: 644.4601477303906, unit: tok/s, notes: '48 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in4096-out512-c64-tpot, isl: 4095, osl: 512, concurrency: 64,
+     metric: tpot, statistic: mean, value: 50.34236425690289, unit: ms, notes: '128 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in4096-out512-c64-ttft, isl: 4095, osl: 512, concurrency: 64,
+     metric: ttft, statistic: median, value: 8700.716467574239, unit: ms, notes: '128 requests, FlashInfer'}
+  - {<<: *config0, id: maxq-llama-3.1-8b-bf16-in4096-out512-c64-throughput, isl: 4095, osl: 512, concurrency: 64,
+     metric: throughput, statistic: mean, value: 950.995504860341, unit: tok/s, notes: '128 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in1024-out128-c1-tpot, isl: 1023, osl: 128, concurrency: 1,
+     metric: tpot, statistic: mean, value: 6.515442973046792, unit: ms, notes: '6 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in1024-out128-c1-ttft, isl: 1023, osl: 128, concurrency: 1,
+     metric: ttft, statistic: median, value: 45.446415431797504, unit: ms, notes: '6 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in1024-out128-c1-throughput, isl: 1023, osl: 128, concurrency: 1,
+     metric: throughput, statistic: mean, value: 146.02576214526943, unit: tok/s, notes: '6 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in1024-out128-c4-tpot, isl: 1023, osl: 128, concurrency: 4,
+     metric: tpot, statistic: mean, value: 7.141683024251614, unit: ms, notes: '16 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in1024-out128-c4-ttft, isl: 1023, osl: 128, concurrency: 4,
+     metric: ttft, statistic: median, value: 148.570803925395, unit: ms, notes: '16 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in1024-out128-c4-throughput, isl: 1023, osl: 128, concurrency: 4,
+     metric: throughput, statistic: mean, value: 492.63273244787706, unit: tok/s, notes: '16 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in1024-out128-c16-tpot, isl: 1023, osl: 128, concurrency: 16,
+     metric: tpot, statistic: mean, value: 9.537274142289705, unit: ms, notes: '48 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in1024-out128-c16-ttft, isl: 1023, osl: 128, concurrency: 16,
+     metric: ttft, statistic: median, value: 450.2334576100111, unit: ms, notes: '48 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in1024-out128-c16-throughput, isl: 1023, osl: 128, concurrency: 16,
+     metric: throughput, statistic: mean, value: 1258.0593839955193, unit: tok/s, notes: '48 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in1024-out128-c64-tpot, isl: 1023, osl: 128, concurrency: 64,
+     metric: tpot, statistic: mean, value: 21.142679505535092, unit: ms, notes: '128 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in1024-out128-c64-ttft, isl: 1023, osl: 128, concurrency: 64,
+     metric: ttft, statistic: median, value: 1358.6224475875497, unit: ms, notes: '128 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in1024-out128-c64-throughput, isl: 1023, osl: 128, concurrency: 64,
+     metric: throughput, statistic: mean, value: 2016.809654224659, unit: tok/s, notes: '128 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in1024-out128-c256-tpot, isl: 1023, osl: 128, concurrency: 256,
+     metric: tpot, statistic: mean, value: 72.7208670546742, unit: ms, notes: '512 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in1024-out128-c256-ttft, isl: 1023, osl: 128, concurrency: 256,
+     metric: ttft, statistic: median, value: 4920.660086907446, unit: ms, notes: '512 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in1024-out128-c256-throughput, isl: 1023, osl: 128, concurrency: 256,
+     metric: throughput, statistic: mean, value: 2304.18360962524, unit: tok/s, notes: '512 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in128-out1024-c1-tpot, isl: 127, osl: 1024, concurrency: 1,
+     metric: tpot, statistic: mean, value: 6.497675973561503, unit: ms, notes: '6 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in128-out1024-c1-ttft, isl: 127, osl: 1024, concurrency: 1,
+     metric: ttft, statistic: median, value: 19.81150358915329, unit: ms, notes: '6 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in128-out1024-c1-throughput, isl: 127, osl: 1024, concurrency: 1,
+     metric: throughput, statistic: mean, value: 153.51999801454969, unit: tok/s, notes: '6 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in128-out1024-c4-tpot, isl: 127, osl: 1024, concurrency: 4,
+     metric: tpot, statistic: mean, value: 6.772948088049744, unit: ms, notes: '16 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in128-out1024-c4-ttft, isl: 127, osl: 1024, concurrency: 4,
+     metric: ttft, statistic: median, value: 36.449287086725235, unit: ms, notes: '16 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in128-out1024-c4-throughput, isl: 127, osl: 1024, concurrency: 4,
+     metric: throughput, statistic: mean, value: 587.6952096826775, unit: tok/s, notes: '16 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in128-out1024-c16-tpot, isl: 127, osl: 1024, concurrency: 16,
+     metric: tpot, statistic: mean, value: 7.504150732373348, unit: ms, notes: '48 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in128-out1024-c16-ttft, isl: 127, osl: 1024, concurrency: 16,
+     metric: ttft, statistic: median, value: 101.66841745376587, unit: ms, notes: '48 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in128-out1024-c16-throughput, isl: 127, osl: 1024, concurrency: 16,
+     metric: throughput, statistic: mean, value: 2103.754664726297, unit: tok/s, notes: '48 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in128-out1024-c64-tpot, isl: 127, osl: 1024, concurrency: 64,
+     metric: tpot, statistic: mean, value: 10.669770509598392, unit: ms, notes: '128 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in128-out1024-c64-ttft, isl: 127, osl: 1024, concurrency: 64,
+     metric: ttft, statistic: median, value: 309.5810953527689, unit: ms, notes: '128 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in128-out1024-c64-throughput, isl: 127, osl: 1024, concurrency: 64,
+     metric: throughput, statistic: mean, value: 5828.909192456921, unit: tok/s, notes: '128 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in128-out1024-c256-tpot, isl: 127, osl: 1024, concurrency: 256,
+     metric: tpot, statistic: mean, value: 27.42031918520512, unit: ms, notes: '512 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in128-out1024-c256-ttft, isl: 127, osl: 1024, concurrency: 256,
+     metric: ttft, statistic: median, value: 806.5607398748398, unit: ms, notes: '512 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in128-out1024-c256-throughput, isl: 127, osl: 1024, concurrency: 256,
+     metric: throughput, statistic: mean, value: 9061.854164522876, unit: tok/s, notes: '512 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in4096-out512-c1-tpot, isl: 4095, osl: 512, concurrency: 1,
+     metric: tpot, statistic: mean, value: 6.782999962072551, unit: ms, notes: '6 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in4096-out512-c1-ttft, isl: 4095, osl: 512, concurrency: 1,
+     metric: ttft, statistic: median, value: 164.80800788849592, unit: ms, notes: '6 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in4096-out512-c1-throughput, isl: 4095, osl: 512, concurrency: 1,
+     metric: throughput, statistic: mean, value: 140.6058211948889, unit: tok/s, notes: '6 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in4096-out512-c4-tpot, isl: 4095, osl: 512, concurrency: 4,
+     metric: tpot, statistic: mean, value: 8.383636014743793, unit: ms, notes: '16 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in4096-out512-c4-ttft, isl: 4095, osl: 512, concurrency: 4,
+     metric: ttft, statistic: median, value: 492.4551611766219, unit: ms, notes: '16 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in4096-out512-c4-throughput, isl: 4095, osl: 512, concurrency: 4,
+     metric: throughput, statistic: mean, value: 432.0507180557828, unit: tok/s, notes: '16 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in4096-out512-c16-tpot, isl: 4095, osl: 512, concurrency: 16,
+     metric: tpot, statistic: mean, value: 14.527627239833036, unit: ms, notes: '48 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in4096-out512-c16-ttft, isl: 4095, osl: 512, concurrency: 16,
+     metric: ttft, statistic: median, value: 1481.4720638096333, unit: ms, notes: '48 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in4096-out512-c16-throughput, isl: 4095, osl: 512, concurrency: 16,
+     metric: throughput, statistic: mean, value: 920.0465454889599, unit: tok/s, notes: '48 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in4096-out512-c64-tpot, isl: 4095, osl: 512, concurrency: 64,
+     metric: tpot, statistic: mean, value: 39.49373469349346, unit: ms, notes: '128 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in4096-out512-c64-ttft, isl: 4095, osl: 512, concurrency: 64,
+     metric: ttft, statistic: median, value: 5409.232160076499, unit: ms, notes: '128 requests, FlashInfer'}
+  - {<<: *config1, id: maxq-llama-3.1-8b-fp8-in4096-out512-c64-throughput, isl: 4095, osl: 512, concurrency: 64,
+     metric: throughput, statistic: mean, value: 1278.5337582190052, unit: tok/s, notes: '128 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in1024-out128-c1-tpot, isl: 1024, osl: 128, concurrency: 1,
+     metric: tpot, statistic: mean, value: 5.656361352564312, unit: ms, notes: '6 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in1024-out128-c1-ttft, isl: 1024, osl: 128, concurrency: 1,
+     metric: ttft, statistic: median, value: 68.90155840665102, unit: ms, notes: '6 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in1024-out128-c1-throughput, isl: 1024, osl: 128, concurrency: 1,
+     metric: throughput, statistic: mean, value: 162.1210028028993, unit: tok/s, notes: '6 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in1024-out128-c4-tpot, isl: 1024, osl: 128, concurrency: 4,
+     metric: tpot, statistic: mean, value: 11.832555433309922, unit: ms, notes: '16 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in1024-out128-c4-ttft, isl: 1024, osl: 128, concurrency: 4,
+     metric: ttft, statistic: median, value: 196.1238281801343, unit: ms, notes: '16 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in1024-out128-c4-throughput, isl: 1024, osl: 128, concurrency: 4,
+     metric: throughput, statistic: mean, value: 305.3296594768826, unit: tok/s, notes: '16 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in1024-out128-c16-tpot, isl: 1024, osl: 128, concurrency: 16,
+     metric: tpot, statistic: mean, value: 21.67337485485199, unit: ms, notes: '48 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in1024-out128-c16-ttft, isl: 1024, osl: 128, concurrency: 16,
+     metric: ttft, statistic: median, value: 586.5506595000625, unit: ms, notes: '48 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in1024-out128-c16-throughput, isl: 1024, osl: 128, concurrency: 16,
+     metric: throughput, statistic: mean, value: 626.112239251335, unit: tok/s, notes: '48 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in1024-out128-c64-tpot, isl: 1024, osl: 128, concurrency: 64,
+     metric: tpot, statistic: mean, value: 44.463451805993856, unit: ms, notes: '128 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in1024-out128-c64-ttft, isl: 1024, osl: 128, concurrency: 64,
+     metric: ttft, statistic: median, value: 1636.0785868018866, unit: ms, notes: '128 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in1024-out128-c64-throughput, isl: 1024, osl: 128, concurrency: 64,
+     metric: throughput, statistic: mean, value: 1115.3316362798569, unit: tok/s, notes: '128 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in128-out1024-c1-tpot, isl: 128, osl: 1024, concurrency: 1,
+     metric: tpot, statistic: mean, value: 5.635228391910325, unit: ms, notes: '6 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in128-out1024-c1-ttft, isl: 128, osl: 1024, concurrency: 1,
+     metric: ttft, statistic: median, value: 34.83826294541359, unit: ms, notes: '6 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in128-out1024-c1-throughput, isl: 128, osl: 1024, concurrency: 1,
+     metric: throughput, statistic: mean, value: 176.45068225426996, unit: tok/s, notes: '6 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in128-out1024-c4-tpot, isl: 128, osl: 1024, concurrency: 4,
+     metric: tpot, statistic: mean, value: 12.117282384806261, unit: ms, notes: '16 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in128-out1024-c4-ttft, isl: 128, osl: 1024, concurrency: 4,
+     metric: ttft, statistic: median, value: 90.90859163552523, unit: ms, notes: '16 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in128-out1024-c4-throughput, isl: 128, osl: 1024, concurrency: 4,
+     metric: throughput, statistic: mean, value: 328.16910483091954, unit: tok/s, notes: '16 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in128-out1024-c16-tpot, isl: 128, osl: 1024, concurrency: 16,
+     metric: tpot, statistic: mean, value: 23.11224216427933, unit: ms, notes: '48 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in128-out1024-c16-ttft, isl: 128, osl: 1024, concurrency: 16,
+     metric: ttft, statistic: median, value: 123.76526463776827, unit: ms, notes: '48 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in128-out1024-c16-throughput, isl: 128, osl: 1024, concurrency: 16,
+     metric: throughput, statistic: mean, value: 688.8592441565315, unit: tok/s, notes: '48 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in128-out1024-c64-tpot, isl: 128, osl: 1024, concurrency: 64,
+     metric: tpot, statistic: mean, value: 36.400275971001484, unit: ms, notes: '128 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in128-out1024-c64-ttft, isl: 128, osl: 1024, concurrency: 64,
+     metric: ttft, statistic: median, value: 341.4845736697316, unit: ms, notes: '128 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in128-out1024-c64-throughput, isl: 128, osl: 1024, concurrency: 64,
+     metric: throughput, statistic: mean, value: 1743.0783548397458, unit: tok/s, notes: '128 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in4096-out512-c1-tpot, isl: 4096, osl: 512, concurrency: 1,
+     metric: tpot, statistic: mean, value: 5.846130088170954, unit: ms, notes: '6 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in4096-out512-c1-ttft, isl: 4096, osl: 512, concurrency: 1,
+     metric: ttft, statistic: median, value: 193.0410275235772, unit: ms, notes: '6 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in4096-out512-c1-throughput, isl: 4096, osl: 512, concurrency: 1,
+     metric: throughput, statistic: mean, value: 160.74338537759937, unit: tok/s, notes: '6 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in4096-out512-c4-tpot, isl: 4096, osl: 512, concurrency: 4,
+     metric: tpot, statistic: mean, value: 12.336136672988447, unit: ms, notes: '16 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in4096-out512-c4-ttft, isl: 4096, osl: 512, concurrency: 4,
+     metric: ttft, statistic: median, value: 578.5712106153369, unit: ms, notes: '16 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in4096-out512-c4-throughput, isl: 4096, osl: 512, concurrency: 4,
+     metric: throughput, statistic: mean, value: 299.5493014573505, unit: tok/s, notes: '16 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in4096-out512-c16-tpot, isl: 4096, osl: 512, concurrency: 16,
+     metric: tpot, statistic: mean, value: 24.006537892002143, unit: ms, notes: '48 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in4096-out512-c16-ttft, isl: 4096, osl: 512, concurrency: 16,
+     metric: ttft, statistic: median, value: 1714.9640815332532, unit: ms, notes: '48 requests, FlashInfer'}
+  - {<<: *config2, id: maxq-qwen3-30b-a3b-bf16-in4096-out512-c16-throughput, isl: 4096, osl: 512, concurrency: 16,
+     metric: throughput, statistic: mean, value: 584.1027086755628, unit: tok/s, notes: '48 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in1024-out128-c1-tpot, isl: 1024, osl: 128, concurrency: 1,
+     metric: tpot, statistic: mean, value: 4.9309241279881455, unit: ms, notes: '6 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in1024-out128-c1-ttft, isl: 1024, osl: 128, concurrency: 1,
+     metric: ttft, statistic: median, value: 39.98485393822193, unit: ms, notes: '6 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in1024-out128-c1-throughput, isl: 1024, osl: 128, concurrency: 1,
+     metric: throughput, statistic: mean, value: 191.02864463628478, unit: tok/s, notes: '6 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in1024-out128-c4-tpot, isl: 1024, osl: 128, concurrency: 4,
+     metric: tpot, statistic: mean, value: 8.491965504839841, unit: ms, notes: '16 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in1024-out128-c4-ttft, isl: 1024, osl: 128, concurrency: 4,
+     metric: ttft, statistic: median, value: 111.48603539913893, unit: ms, notes: '16 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in1024-out128-c4-throughput, isl: 1024, osl: 128, concurrency: 4,
+     metric: throughput, statistic: mean, value: 432.310349571039, unit: tok/s, notes: '16 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in1024-out128-c16-tpot, isl: 1024, osl: 128, concurrency: 16,
+     metric: tpot, statistic: mean, value: 14.142125923482315, unit: ms, notes: '48 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in1024-out128-c16-ttft, isl: 1024, osl: 128, concurrency: 16,
+     metric: ttft, statistic: median, value: 330.6253831833601, unit: ms, notes: '48 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in1024-out128-c16-throughput, isl: 1024, osl: 128, concurrency: 16,
+     metric: throughput, statistic: mean, value: 971.5781616734707, unit: tok/s, notes: '48 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in1024-out128-c64-tpot, isl: 1024, osl: 128, concurrency: 64,
+     metric: tpot, statistic: mean, value: 28.257094984773296, unit: ms, notes: '128 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in1024-out128-c64-ttft, isl: 1024, osl: 128, concurrency: 64,
+     metric: ttft, statistic: median, value: 1027.0291846245527, unit: ms, notes: '128 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in1024-out128-c64-throughput, isl: 1024, osl: 128, concurrency: 64,
+     metric: throughput, statistic: mean, value: 1774.191006604393, unit: tok/s, notes: '128 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in1024-out128-c256-tpot, isl: 1024, osl: 128, concurrency: 256,
+     metric: tpot, statistic: mean, value: 67.38589189815569, unit: ms, notes: '512 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in1024-out128-c256-ttft, isl: 1024, osl: 128, concurrency: 256,
+     metric: ttft, statistic: median, value: 3508.8518112897873, unit: ms, notes: '512 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in1024-out128-c256-throughput, isl: 1024, osl: 128, concurrency: 256,
+     metric: throughput, statistic: mean, value: 2703.2548300235626, unit: tok/s, notes: '512 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in128-out1024-c1-tpot, isl: 128, osl: 1024, concurrency: 1,
+     metric: tpot, statistic: mean, value: 4.9153505131097335, unit: ms, notes: '6 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in128-out1024-c1-ttft, isl: 128, osl: 1024, concurrency: 1,
+     metric: ttft, statistic: median, value: 23.99198431521654, unit: ms, notes: '6 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in128-out1024-c1-throughput, isl: 128, osl: 1024, concurrency: 1,
+     metric: throughput, statistic: mean, value: 202.46861980905166, unit: tok/s, notes: '6 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in128-out1024-c4-tpot, isl: 128, osl: 1024, concurrency: 4,
+     metric: tpot, statistic: mean, value: 8.546444631676906, unit: ms, notes: '16 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in128-out1024-c4-ttft, isl: 128, osl: 1024, concurrency: 4,
+     metric: ttft, statistic: median, value: 49.00230560451746, unit: ms, notes: '16 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in128-out1024-c4-throughput, isl: 128, osl: 1024, concurrency: 4,
+     metric: throughput, statistic: mean, value: 465.7144951640562, unit: tok/s, notes: '16 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in128-out1024-c16-tpot, isl: 128, osl: 1024, concurrency: 16,
+     metric: tpot, statistic: mean, value: 14.265391111952603, unit: ms, notes: '48 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in128-out1024-c16-ttft, isl: 128, osl: 1024, concurrency: 16,
+     metric: ttft, statistic: median, value: 88.40894419699907, unit: ms, notes: '48 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in128-out1024-c16-throughput, isl: 128, osl: 1024, concurrency: 16,
+     metric: throughput, statistic: mean, value: 1115.4289199053733, unit: tok/s, notes: '48 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in128-out1024-c64-tpot, isl: 128, osl: 1024, concurrency: 64,
+     metric: tpot, statistic: mean, value: 22.405316056826475, unit: ms, notes: '128 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in128-out1024-c64-ttft, isl: 128, osl: 1024, concurrency: 64,
+     metric: ttft, statistic: median, value: 223.2167338952422, unit: ms, notes: '128 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in128-out1024-c64-throughput, isl: 128, osl: 1024, concurrency: 64,
+     metric: throughput, statistic: mean, value: 2830.7204329481774, unit: tok/s, notes: '128 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in128-out1024-c256-tpot, isl: 128, osl: 1024, concurrency: 256,
+     metric: tpot, statistic: mean, value: 34.96233460214282, unit: ms, notes: '512 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in128-out1024-c256-ttft, isl: 128, osl: 1024, concurrency: 256,
+     metric: ttft, statistic: median, value: 551.6602145507932, unit: ms, notes: '512 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in128-out1024-c256-throughput, isl: 128, osl: 1024, concurrency: 256,
+     metric: throughput, statistic: mean, value: 7196.776730036439, unit: tok/s, notes: '512 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in4096-out512-c1-tpot, isl: 4096, osl: 512, concurrency: 1,
+     metric: tpot, statistic: mean, value: 5.0966680950235475, unit: ms, notes: '6 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in4096-out512-c1-ttft, isl: 4096, osl: 512, concurrency: 1,
+     metric: ttft, statistic: median, value: 124.15576353669167, unit: ms, notes: '6 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in4096-out512-c1-throughput, isl: 4096, osl: 512, concurrency: 1,
+     metric: throughput, statistic: mean, value: 187.39372244895088, unit: tok/s, notes: '6 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in4096-out512-c4-tpot, isl: 4096, osl: 512, concurrency: 4,
+     metric: tpot, statistic: mean, value: 9.218866569391013, unit: ms, notes: '16 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in4096-out512-c4-ttft, isl: 4096, osl: 512, concurrency: 4,
+     metric: ttft, statistic: median, value: 375.64049009233713, unit: ms, notes: '16 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in4096-out512-c4-throughput, isl: 4096, osl: 512, concurrency: 4,
+     metric: throughput, statistic: mean, value: 404.8583895408648, unit: tok/s, notes: '16 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in4096-out512-c16-tpot, isl: 4096, osl: 512, concurrency: 16,
+     metric: tpot, statistic: mean, value: 16.99029346967489, unit: ms, notes: '48 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in4096-out512-c16-ttft, isl: 4096, osl: 512, concurrency: 16,
+     metric: ttft, statistic: median, value: 1124.7070850804448, unit: ms, notes: '48 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in4096-out512-c16-throughput, isl: 4096, osl: 512, concurrency: 16,
+     metric: throughput, statistic: mean, value: 832.822865570688, unit: tok/s, notes: '48 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in4096-out512-c64-tpot, isl: 4096, osl: 512, concurrency: 64,
+     metric: tpot, statistic: mean, value: 40.608008343145684, unit: ms, notes: '128 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in4096-out512-c64-ttft, isl: 4096, osl: 512, concurrency: 64,
+     metric: ttft, statistic: median, value: 4272.683648392558, unit: ms, notes: '128 requests, FlashInfer'}
+  - {<<: *config3, id: maxq-qwen3-30b-a3b-fp8-in4096-out512-c64-throughput, isl: 4096, osl: 512, concurrency: 64,
+     metric: throughput, statistic: mean, value: 1310.3972825044484, unit: tok/s, notes: '128 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in1024-out128-c1-tpot, isl: 1024, osl: 128, concurrency: 1,
+     metric: tpot, statistic: mean, value: 25.024347498602285, unit: ms, notes: '6 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in1024-out128-c1-ttft, isl: 1024, osl: 128, concurrency: 1,
+     metric: ttft, statistic: median, value: 165.21522495895624, unit: ms, notes: '6 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in1024-out128-c1-throughput, isl: 1024, osl: 128, concurrency: 1,
+     metric: throughput, statistic: mean, value: 38.24824675703659, unit: tok/s, notes: '6 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in1024-out128-c4-tpot, isl: 1024, osl: 128, concurrency: 4,
+     metric: tpot, statistic: mean, value: 26.180667938356557, unit: ms, notes: '16 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in1024-out128-c4-ttft, isl: 1024, osl: 128, concurrency: 4,
+     metric: ttft, statistic: median, value: 661.138080060482, unit: ms, notes: '16 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in1024-out128-c4-throughput, isl: 1024, osl: 128, concurrency: 4,
+     metric: throughput, statistic: mean, value: 132.0400209313608, unit: tok/s, notes: '16 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in1024-out128-c16-tpot, isl: 1024, osl: 128, concurrency: 16,
+     metric: tpot, statistic: mean, value: 34.069800347314654, unit: ms, notes: '48 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in1024-out128-c16-ttft, isl: 1024, osl: 128, concurrency: 16,
+     metric: ttft, statistic: median, value: 2483.4122424945235, unit: ms, notes: '48 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in1024-out128-c16-throughput, isl: 1024, osl: 128, concurrency: 16,
+     metric: throughput, statistic: mean, value: 322.71113284983977, unit: tok/s, notes: '48 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in1024-out128-c64-tpot, isl: 1024, osl: 128, concurrency: 64,
+     metric: tpot, statistic: mean, value: 77.51419805262998, unit: ms, notes: '128 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in1024-out128-c64-ttft, isl: 1024, osl: 128, concurrency: 64,
+     metric: ttft, statistic: median, value: 6709.477781318128, unit: ms, notes: '128 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in1024-out128-c64-throughput, isl: 1024, osl: 128, concurrency: 64,
+     metric: throughput, statistic: mean, value: 502.5594846598008, unit: tok/s, notes: '128 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in128-out1024-c1-tpot, isl: 128, osl: 1024, concurrency: 1,
+     metric: tpot, statistic: mean, value: 24.97591740009003, unit: ms, notes: '6 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in128-out1024-c1-ttft, isl: 128, osl: 1024, concurrency: 1,
+     metric: ttft, statistic: median, value: 44.24921702593565, unit: ms, notes: '6 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in128-out1024-c1-throughput, isl: 128, osl: 1024, concurrency: 1,
+     metric: throughput, statistic: mean, value: 40.00150650165702, unit: tok/s, notes: '6 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in128-out1024-c4-tpot, isl: 128, osl: 1024, concurrency: 4,
+     metric: tpot, statistic: mean, value: 24.94306582297478, unit: ms, notes: '16 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in128-out1024-c4-ttft, isl: 128, osl: 1024, concurrency: 4,
+     metric: ttft, statistic: median, value: 111.05812713503838, unit: ms, notes: '16 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in128-out1024-c4-throughput, isl: 128, osl: 1024, concurrency: 4,
+     metric: throughput, statistic: mean, value: 159.8560110116228, unit: tok/s, notes: '16 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in128-out1024-c16-tpot, isl: 128, osl: 1024, concurrency: 16,
+     metric: tpot, statistic: mean, value: 26.632504323420033, unit: ms, notes: '48 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in128-out1024-c16-ttft, isl: 128, osl: 1024, concurrency: 16,
+     metric: ttft, statistic: median, value: 377.325052395463, unit: ms, notes: '48 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in128-out1024-c16-throughput, isl: 128, osl: 1024, concurrency: 16,
+     metric: throughput, statistic: mean, value: 592.7441621791531, unit: tok/s, notes: '48 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in128-out1024-c64-tpot, isl: 128, osl: 1024, concurrency: 64,
+     metric: tpot, statistic: mean, value: 35.16811851629924, unit: ms, notes: '128 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in128-out1024-c64-ttft, isl: 128, osl: 1024, concurrency: 64,
+     metric: ttft, statistic: median, value: 1302.2623425349593, unit: ms, notes: '128 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in128-out1024-c64-throughput, isl: 128, osl: 1024, concurrency: 64,
+     metric: throughput, statistic: mean, value: 1765.9898918020094, unit: tok/s, notes: '128 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in4096-out512-c1-tpot, isl: 4096, osl: 512, concurrency: 1,
+     metric: tpot, statistic: mean, value: 25.56454097464515, unit: ms, notes: '6 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in4096-out512-c1-ttft, isl: 4096, osl: 512, concurrency: 1,
+     metric: ttft, statistic: median, value: 717.7926795557141, unit: ms, notes: '6 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in4096-out512-c1-throughput, isl: 4096, osl: 512, concurrency: 1,
+     metric: throughput, statistic: mean, value: 37.13618352428921, unit: tok/s, notes: '6 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in4096-out512-c4-tpot, isl: 4096, osl: 512, concurrency: 4,
+     metric: tpot, statistic: mean, value: 29.17327971831912, unit: ms, notes: '16 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in4096-out512-c4-ttft, isl: 4096, osl: 512, concurrency: 4,
+     metric: ttft, statistic: median, value: 2253.4368010237813, unit: ms, notes: '16 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in4096-out512-c4-throughput, isl: 4096, osl: 512, concurrency: 4,
+     metric: throughput, statistic: mean, value: 120.71648902544239, unit: tok/s, notes: '16 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in4096-out512-c16-tpot, isl: 4096, osl: 512, concurrency: 16,
+     metric: tpot, statistic: mean, value: 46.49051457082468, unit: ms, notes: '48 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in4096-out512-c16-ttft, isl: 4096, osl: 512, concurrency: 16,
+     metric: ttft, statistic: median, value: 6873.435004614294, unit: ms, notes: '48 requests, FlashInfer'}
+  - {<<: *config4, id: maxq-qwen3-32b-fp8-in4096-out512-c16-throughput, isl: 4096, osl: 512, concurrency: 16,
+     metric: throughput, statistic: mean, value: 265.91300627740526, unit: tok/s, notes: '48 requests, FlashInfer'}

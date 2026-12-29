@@ -568,17 +568,7 @@ impl EngineLaunch {
         }
 
         // Weight offload: bytes outside the device's first tier on the fullest stage.
-        let fast = cm.mv.first_tier();
-        let offload = cm
-            .stage_weight_bytes(plan)?
-            .iter()
-            .map(|t| {
-                t.iter()
-                    .filter(|(k, _)| *k != fast)
-                    .map(|(_, b)| b)
-                    .sum::<f64>()
-            })
-            .fold(0.0, f64::max);
+        let offload = crate::analysis::offloaded_weight_bytes(cm, plan)?;
         if offload > 0.0 {
             let gib = offload / GIB;
             match engine {

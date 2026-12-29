@@ -1,0 +1,31 @@
+# Public calibration (lamport calibrate public): fitted to published measurements,
+# not to this deployment. See docs/design/public-calibration.md.
+{
+  "schema": "calib-v1",
+  "machine": "rtx-pro-6000-maxq-1",
+  "data_sha256": "acd2631ddc9d2712f3ca655719b2cb7a11c40bc88daf1c513f434f724e2fc59c",
+  "environment": "public calibration: sglang (8fdaa8787b264d09eee3b7e1dd64edaff1b9674b); 64 points from 5 sources",
+  "tier_read_bytes_per_s": {
+    "gddr": {
+      "value": 1502256939916.7786,
+      "lo": 1369686686191.8706,
+      "hi": 1647658501961.9487,
+      "n": 64
+    }
+  },
+  "efficiency": {},
+  "c0_s": {
+    "value": 0.0019239054135607562,
+    "lo": 0.0009174057749336544,
+    "hi": 0.004034650905261705,
+    "n": 64
+  },
+  "c1_s": {
+    "value": 5e-06,
+    "lo": 5e-06,
+    "hi": 5e-06,
+    "n": 0
+  },
+  "alpha_s": {},
+  "beta_bytes_per_s": {}
+}

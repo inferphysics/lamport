@@ -162,25 +162,25 @@
   "mi300x8-xgmi.vllm": {
     "external": [
       {
-        "median_abs": 0.057021798578422045,
+        "median_abs": 0.05847594943076995,
         "points": 32,
         "source": "AMD ROCm blog"
       }
     ],
-    "held_out_model": 0.16468803658115788,
-    "held_out_run": 0.13477013496285128,
+    "held_out_model": 0.14657339511778594,
+    "held_out_run": 0.13362190087674958,
     "points": 112,
     "sources": 5,
     "ttft": {
       "external": [],
-      "held_out_model": 0.18470130419434977,
-      "held_out_run": 0.11645359329271104,
+      "held_out_model": 0.18477312982749228,
+      "held_out_run": 0.11924381269554385,
       "points": 70,
       "prefill_shipped": true,
-      "serving_overhead_s": 0.027150133670117947,
-      "uncalibrated": 0.7128467202562369
+      "serving_overhead_s": 0.026982713145172654,
+      "uncalibrated": 0.659351176653583
     },
-    "uncalibrated": 0.5431927534594074
+    "uncalibrated": 0.5334219188175643
   },
   "mi325x8-xgmi.sglang": {
     "external": [],
@@ -201,20 +201,20 @@
   },
   "mi325x8-xgmi.vllm": {
     "external": [],
-    "held_out_model": 0.2471573808469043,
-    "held_out_run": 0.2604568788382314,
+    "held_out_model": 0.20864741074302268,
+    "held_out_run": 0.24389771531362187,
     "points": 104,
     "sources": 5,
     "ttft": {
       "external": [],
-      "held_out_model": 0.171046275472372,
-      "held_out_run": 0.1971523000668004,
+      "held_out_model": 0.17109184446926512,
+      "held_out_run": 0.1968830641515682,
       "points": 64,
       "prefill_shipped": true,
-      "serving_overhead_s": 0.018567757182083703,
-      "uncalibrated": 0.6860464574700178
+      "serving_overhead_s": 0.018608298895783137,
+      "uncalibrated": 0.6391363547171037
     },
-    "uncalibrated": 0.5772806900222638
+    "uncalibrated": 0.5709444769163982
   },
   "mi355x8-xgmi.sglang": {
     "external": [],
@@ -249,5 +249,22 @@
       "uncalibrated": 0.7810181551085196
     },
     "uncalibrated": 0.5433609812027527
+  },
+  "rtx-pro-6000-maxq-1.sglang": {
+    "external": [],
+    "held_out_model": 0.135129475937234,
+    "held_out_run": 0.1264165889588149,
+    "points": 64,
+    "sources": 5,
+    "ttft": {
+      "external": [],
+      "held_out_model": 0.589658987118213,
+      "held_out_run": 0.6453337783422335,
+      "points": 45,
+      "prefill_shipped": false,
+      "serving_overhead_s": 0.023379834469126993,
+      "uncalibrated": 0.8033685305258356
+    },
+    "uncalibrated": 0.22172582022135762
   }
 }

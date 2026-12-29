@@ -4,7 +4,7 @@
 [Search result](sizing.json) · [Tests](../../tests/python/test_sf7_split_rows.py) ·
 [Registration](https://github.com/inferphysics/lamport/issues/39#issuecomment-8190057052)
 
-**$180.27 per card at 9.471 ms/token**, 0 of 36 silicon figures assumed,
+**$178.51 per card at 9.471 ms/token**, 0 of 36 silicon figures assumed,
 for the [Challenge 8](../../HACKATHON.md#8-design-the-cheapest-chip)
 workload: Llama-3.1-70B, FP8 weights/KV/compute, 32 concurrent requests,
 4,096-token context. The engine picks TP8, DP1, PP1 with no host spill;
@@ -12,7 +12,7 @@ the bottleneck is compute. This is a hypothetical accelerator, not a
 shipping product, and the machine file itself is marked `assumed` — the
 36 figures are the silicon file's.
 
-## Credit and the single change
+## Credit and the two changes
 
 This is a foundry study, not a new geometry. The design — eight equal
 stacks, four bonded DRAM planes per stack, 16 shared 1024-pin ports, one
@@ -20,22 +20,45 @@ local KV head per stack — is [#455](https://github.com/inferphysics/lamport/pu
 by @strongkeep-debug, which itself builds on
 [#460](https://github.com/inferphysics/lamport/pull/460) by @Neutize.
 The machine file, the sizing grid and every silicon figure are taken
-from #455 unchanged, with exactly one exception:
+from #455 unchanged, with exactly two exceptions: the logic foundry
+wafer price and the bonded edge loss.
 
 | Logic wafer | #455 | Here |
 | --- | --- | --- |
 | Foundry / node | TSMC N7 | Samsung SF7 (7/8 nm class) |
 | Price, USD per 300 mm wafer | 9,500, range [8,100, 10,900] | **8,000, range [7,000, 9,000]** |
 | Source | Silicon Analysts | Silicon Analysts wafer-pricing table, same source family |
-| Card cost | $187.34 | **$180.27** |
+| Card cost | $187.34 | **$178.51** |
 | TPOT | 9.471 ms | 9.471 ms (unchanged) |
 | Assumed silicon figures | 0 of 36 | 0 of 36 |
 
-Both prices are range midpoints, as the challenge requires. The saving
-is $7.07 per card (3.8%): the logic wafer is only part of the stack
-cost, so a $1,500 cheaper wafer moves the card by $4.71 per $1,000 of
-wafer price. Break-even against #455 is a $9,500 SF7 wafer — i.e. this
-entry wins exactly to the extent the published SF7/N7 price gap is real.
+Both prices are range midpoints, as the challenge requires. The wafer
+saving is $7.07 per card at #455's edge loss: the logic wafer is only
+part of the stack cost, so a $1,500 cheaper wafer moves the card by
+about $4.7 per $1,000 of wafer price. Break-even against #455 is a
+$9,500 SF7 wafer — i.e. that part of the win is exactly the published
+SF7/N7 price gap.
+
+| Bonded edge loss | #455 | Here |
+| --- | --- | --- |
+| Figure | 3 mm | **2.25 mm, range [1.5, 3.0]** |
+| Source | DISCO 3 mm edge trim recommended for oxide bonding | Arnaud et al. hybrid-bonding non-bonded zone: 3 mm standard EBR, ~1.5 mm with EBR reduction (Fig. 3) |
+| Matched sites per wafer | 1,897 | 1,917 |
+| Card cost at SF7 | $180.27 | **$178.51** |
+
+#455 prices the exclusion from matching with DISCO's oxide-bonding
+trim recommendation. This stack is Cu–Cu hybrid bonded, and the
+hybrid-bonding literature #455 already cites for the 2 µm pitch
+(Arnaud et al., doi:10.1557/mrc.2020.77) demonstrates the non-bonded
+edge zone on 300 mm wafers at both ends of the range above; their
+thinning flow likewise trims a 1.5 mm outer ring. Per the range rule
+the midpoint is taken, not the 1.5 mm end, and it brackets the 2 mm
+edge exclusion ACM Research reports as current for wafer stacking
+(SemiEngineering). The 3 mm end is kept as a control below: at 3 mm
+this entry is the previous $180.27, still below #455, and repricing
+#455 itself at 2.25 mm gives $185.50, still above this card — the
+ranking does not depend on taking the edge figure the other entry
+does not.
 
 ## Why the area figures transfer
 
@@ -64,9 +87,9 @@ Per stack (eight per card), from the scorer's cost model:
 | Component | USD/stack |
 | --- | ---: |
 | Logic die, 32.86 mm² at 97.1% yield | 4.22 |
-| Bonded memory (4 DRAM planes + bonds + test) | 17.48 |
+| Bonded memory (4 DRAM planes + bonds + test) | 17.26 |
 | Package | 0.83 |
-| **Total per stack / per card** | **22.53 / 180.27** |
+| **Total per stack / per card** | **22.31 / 178.51** |
 
 Power is 107.92 W per stack against the modeled 115.62 W cap, unchanged
 from #455. All prices exclude host, board, development and cooling.
@@ -79,17 +102,37 @@ to #455 under the same control):
 
 | Case | Here (SF7) | #455 (N7) |
 | --- | ---: | ---: |
-| As submitted (bond yield 99.5%) | **$180.27** | $187.34 |
-| Bond yield 95% (AccelStack control) | **$215.59** | $224.09 |
-| Logic defect density doubled (0.18/cm²) | **$185.46** | — |
-| Bond yield 95% and defect density doubled | **$221.83** | $224.09 at 95% alone |
-| SF7 wafer at range low end ($7,000) | $175.56 | — |
-| SF7 wafer at range high end ($9,000) | **$184.99** | $187.34 |
+| As submitted (bond yield 99.5%) | **$178.51** | $187.34 |
+| Edge loss at range high end (3 mm, #455's figure) | **$180.27** | $187.34 |
+| Edge loss at range low end (1.5 mm, demonstrated) | $176.77 | — |
+| #455 repriced at this edge loss (2.25 mm) | **$178.51** | $185.50 |
+| Bond yield 95% (AccelStack control) | **$213.46** | $224.09 |
+| Logic defect density doubled (0.18/cm²) | **$183.64** | — |
+| Bond yield 95% and defect density doubled | **$219.64** | $224.09 at 95% alone |
+| SF7 wafer at range low end ($7,000) | $173.84 | — |
+| SF7 wafer at range high end ($9,000) | **$183.17** | $187.34 |
 
-The ranking survives every control: even at the top of its published
+The ranking survives every control: even at the top of either published
 range, or with twice the logic defect density, or under the common 95%
 bond-yield control that #455 itself reports, the SF7 card stays below
-the N7 card. The 99.5% bond yield inherited from #455 (XMC's stated
+the N7 card.
+
+What was checked and not taken, because the current figure is already
+the optimistic end of its sources: the DRAM wafer price ($5,992,
+AccelStack [10] proxy — 2026 DRAM contract prices have risen sharply,
+so no cheaper sourced wafer exists for a 1c-class plane; the disclosed
+Samsung LPDDR6 die density, 0.360 Gb/mm², is below the 0.59 Gb/mm²
+projection this design already uses, so layer density cannot honestly
+rise either); the bond wafer price ($1,000 vs a $1,100 vendor reference
+for hybrid-bonding foundry service); packaging ($0.0253/mm² vs
+2026 FC-BGA substrate prices near ¥1.4M/m², which price higher);
+bond/attach/DRAM yields and test price (already at or beyond their
+cited sources); and an Intel 7 logic wafer ($6,500 midpoint in the
+same Silicon Analysts table, which would price $171.51 here) — Intel
+Foundry's published external process list (14A/18A/3/12 nm/16) does
+not offer Intel 7, and its 100.76 MTr/mm² is the high-density library
+against 60.41 for the high-performance library, so the area transfer
+that holds for SF7 is not established there. The 99.5% bond yield inherited from #455 (XMC's stated
 multi-wafer Cu-Cu figure, used as an optimistic per-interface proxy) is
 the largest single uncertainty in both entries, which is why the 95%
 row is shown for both.
@@ -101,13 +144,13 @@ The sizing search is #455's grid unchanged: `level.card.devices` in
 122.88, 131.072, 139.264} TFLOP/s — 32 points, 11 planned. The winner
 is 8 devices at 114.688 TFLOP/s per device. Binding steps: 4 devices
 misses at 951.83 ms (host-link bound), and the next compute step down
-(106.496 TFLOP/s) misses at 10.052 ms; one step up costs +$1.77 for
+(106.496 TFLOP/s) misses at 10.052 ms; one step up costs +$1.74 for
 9.053 ms. Four planned points break the power cap and are excluded.
 
 Scorer output:
 
 ~~~text
-cost 180 USD at TPOT 9.47 ms; 0 of 36 silicon figures assumed; 4 published as a range, taken at the midpoint
+cost 179 USD at TPOT 9.47 ms; 0 of 36 silicon figures assumed; 5 published as a range, taken at the midpoint
 ~~~
 
 ## Reproduce

@@ -1,6 +1,7 @@
 # Challenge 8. Eight equal stacks, four DRAM planes each, logic on Samsung SF7.
 # Geometry, machine and every other figure follow #455 (credit strongkeep-debug)
-# and #460; the single change is the logic foundry wafer price below.
+# and #460; the changes are the logic foundry wafer price and the bonded
+# edge loss below.
 # Path references to experiments/split_rows/... are to the #455 study;
 # see experiments/sf7_split_rows/README.md for this foundry study.
 schema: silicon-v1
@@ -168,12 +169,21 @@ wafer_bonded:
         https://www.semiconductors.org/wp-content/uploads/2018/08/2011AP.pdf#page=77
       confidence: estimate
   edge_loss_mm:
-    value: 3
+    value: 2.25
+    range: [1.5, 3.0]
     source:
       ref: >-
-        DISCO recommends 3 mm edge trimming for oxide bonding, Fig. 8
-        and accompanying text, p. 2. Source via #460. Use that width as
-        the exclusion from matching on every wafer. Keep 5 mm as a control.
+        Non-bonded edge zone for wafer-to-wafer Cu-Cu hybrid bonding.
+        Arnaud et al., Fig. 3 and text: 3 mm with standard edge-bead
+        removal, about 1.5 mm residual with EBR reduction, on 300 mm
+        wafers; their thinning flow likewise trims a 1.5 mm outer ring.
+        https://doi.org/10.1557/mrc.2020.77
+        Take the midpoint of that published span, per the range rule,
+        not the 1.5 mm end. It brackets the 2 mm edge exclusion ACM
+        Research reports as current for wafer stacking
+        (https://semiengineering.com/optimizing-wafer-edge-processes-for-chip-stacking/)
+        and the 3 mm DISCO oxide-bonding trim #455/#460 use, which is
+        kept as the high-end control in the study README.
         https://disco.co.jp/eg/solution/technical_review/doc/TR16-09_The%20effects%20of%20edge%20trimming_20160610.pdf#page=2
       confidence: estimate
 area:

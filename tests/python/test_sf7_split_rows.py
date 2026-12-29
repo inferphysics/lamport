@@ -15,7 +15,7 @@ from lamport.silicon import load_silicon
 ROOT = Path(__file__).resolve().parents[2]
 EXP = ROOT / "experiments/sf7_split_rows"
 PRICES = ROOT / "silicon/sf7-split-rows.yaml"
-COST = 180.27415667753343
+COST = 178.50552155886604
 TPOT_S = 0.009471100589569164
 
 
@@ -52,6 +52,10 @@ def test_wafer_price_is_the_sf7_midpoint() -> None:
     assert price["range"] == [7000, 9000]
     assert price["value"] == sum(price["range"]) / 2
     assert "siliconanalysts.com/data/wafer-pricing" in price["source"]["ref"]
+    edge = raw["wafer_bonded"]["edge_loss_mm"]
+    assert edge["value"] == 2.25
+    assert edge["range"] == [1.5, 3.0]
+    assert edge["value"] == sum(edge["range"]) / 2
     conf: list[str] = []
     _confidences(raw, conf)
     assert len(conf) == 36
@@ -99,15 +103,23 @@ def test_sizing_grid_winner() -> None:
 def test_sensitivity_controls(tmp_path: Path) -> None:
     # Common 95% bond-yield control: still below #455's $224.09 at 95%.
     assert _variant_cost(tmp_path, ("value: 0.995", "value: 0.95")) == pytest.approx(
-        215.58599487473847
+        213.45767869748425
     )
     # Doubled logic defect density: still below #455's $187.34 as submitted.
     assert _variant_cost(tmp_path, ("value: 0.09", "value: 0.18")) == pytest.approx(
-        185.46194859974437
+        183.64047141491525
     )
-    # Wafer price moves the card by about $4.71 per $1,000.
+    # Wafer price moves the card by about $4.66 per $1,000 at this edge loss.
     dearer = _variant_cost(
         tmp_path, ("value: 8000", "value: 9000"), ("range: [7000, 9000]", "range: [8000, 10000]")
     )
-    assert dearer == pytest.approx(184.9873371747606)
-    assert math.isclose(dearer - COST, 4.71318049722717, rel_tol=1e-9)
+    assert dearer == pytest.approx(183.1695295939417)
+    assert math.isclose(dearer - COST, 4.66400803507566, rel_tol=1e-9)
+    # Edge-loss range ends: the 3 mm DISCO control #455 uses reproduces the
+    # previous $180.27; the 1.5 mm demonstrated end is shown, not taken.
+    assert _variant_cost(
+        tmp_path, ("value: 2.25", "value: 3.0"), ("range: [1.5, 3.0]", "range: [2.0, 4.0]")
+    ) == pytest.approx(180.27415667753343)
+    assert _variant_cost(
+        tmp_path, ("value: 2.25", "value: 1.5"), ("range: [1.5, 3.0]", "range: [1.0, 2.0]")
+    ) == pytest.approx(176.77340962282477)

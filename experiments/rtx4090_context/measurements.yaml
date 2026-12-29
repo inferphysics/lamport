@@ -1,0 +1,39 @@
+machine: rtx4090x4
+environment: 1x RTX 4090, NVIDIA 621.24, llama.cpp 0f8f3d7b93ff CUDA, BF16 weights/KV, FA
+steps:
+- batch: 1
+  seconds: 0.002250315765625
+  predicted_device_seconds: 0.001357641142857143
+- batch: 4
+  seconds: 0.00283564446875
+  predicted_device_seconds: 0.0014122544761904763
+- batch: 8
+  seconds: 0.003270601
+  predicted_device_seconds: 0.0014850722539682538
+- batch: 12
+  seconds: 0.00391096825
+  predicted_device_seconds: 0.0015578900317460317
+- batch: 1
+  seconds: 0.00232245821875
+  predicted_device_seconds: 0.0014013318095238091
+- batch: 4
+  seconds: 0.003527146703125
+  predicted_device_seconds: 0.0015870171428571424
+- batch: 8
+  seconds: 0.004505056671875
+  predicted_device_seconds: 0.0018345975873015879
+- batch: 12
+  seconds: 0.005940634140625
+  predicted_device_seconds: 0.0020821780317460334
+- batch: 1
+  seconds: 0.00242510453125
+  predicted_device_seconds: 0.0014595860317460321
+- batch: 4
+  seconds: 0.0040673014375
+  predicted_device_seconds: 0.0018200340317460321
+- batch: 8
+  seconds: 0.006064278734375
+  predicted_device_seconds: 0.002300631365079366
+- batch: 12
+  seconds: 0.008783768625
+  predicted_device_seconds: 0.0027812286984126985

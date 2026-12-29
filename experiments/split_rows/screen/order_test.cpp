@@ -68,7 +68,7 @@ int main() {
     controller.start=1;
     clock_step(false);
     controller.start=0;
-    constexpr U pages=32*1454;
+    constexpr U pages=32*1452;
     for (U plane=0; plane<4; ++plane) {
         for(U scan=0; scan<4; ++scan) {
             U masks[2]={grouping(scan,0),grouping(scan,1)};
@@ -109,9 +109,9 @@ int main() {
         flush();
     }
     check(!controller.run && controller.done);
-    check(transfers*200 + refreshes*1163200 == 3686268800u);
+    check(transfers*200 + refreshes*1161600 == 3681270400u);
     std::cout<<"commands "<<transfers<<" refresh "<<refreshes<<" ns "
-             <<transfers*200 + refreshes*1163200<<"\n";
+             <<transfers*200 + refreshes*1161600<<"\n";
     controller.start=1;
     clock_step(false);
     check(controller.run && !controller.done && controller.mask==grouping(0,0));

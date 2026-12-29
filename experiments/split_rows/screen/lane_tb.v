@@ -71,7 +71,7 @@ module tb;
       pattern=1;
       for(n=0;n<4;n=n+1) begin
         plane=n;
-        for(i=0;i<32;i=i+1)begin beat=i;row=(i==31)?1453:41*i;pair_id=31-i;confirm;end
+        for(i=0;i<32;i=i+1)begin beat=i;row=(i==31)?1451:41*i;pair_id=31-i;confirm;end
       end
       pattern=2;
       for(i=0;i<32;i=i+1)begin

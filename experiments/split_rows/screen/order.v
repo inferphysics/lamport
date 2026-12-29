@@ -9,7 +9,7 @@ module screen_order (
     output reg [9:0] walking, output reg write_page
 );
     localparam [1:0] MARCH=0, TAG=1, WALK=2, SIGNATURE=3;
-    localparam [15:0] LAST=16'd46527;
+    localparam [15:0] LAST=16'd46463;
     reg [1:0] stage;
     reg group_id;
     reg [1:0] scan;

@@ -16,7 +16,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 PRICES = ROOT / "silicon/n7-split-rows.yaml"
 MACHINE = HERE / "machine.yaml"
-PORTS, PLANES, PAIRS, ROWS = 16, 4, 32, 1454
+PORTS, PLANES, PAIRS, ROWS = 16, 4, 32, 1452
 PAGE, LAYERS, BATCH, D = 4096, 80, 32, 8192
 PAGES = PORTS * PLANES * PAIRS * ROWS
 LIMIT = PAGES * 95 // 100
@@ -32,7 +32,7 @@ INPUT_AT = HEAD_AT + math.ceil(TABLE / PORTS)
 META_AT = INPUT_AT + math.ceil(TABLE / PORTS)
 TAIL_AT = META_AT + 2
 PANELS, SLICES, GROUPS = 14, 4, 24
-SIDE = 5.784
+SIDE = 5.732
 # Consecutive 16-pair groups touch different planes, including at wraparound.
 LOWER, UPPER = (0, 1, 2, 3), (2, 3, 0, 1)
 
@@ -69,9 +69,9 @@ def walk() -> None:
 
 def tail(layer: int, request: int, offset: int) -> int:
     """One 4 KiB page takes 16 positions from one request with one local head each for K and V."""
-    if not (0 <= layer < LAYERS and 0 <= request < BATCH and 0 <= offset < 96):
+    if not (0 <= layer < LAYERS and 0 <= request < BATCH and 0 <= offset < 80):
         raise ValueError((layer, request, offset))
-    return TAIL_AT * PORTS + (layer * 6 + offset // 16) * BATCH + request
+    return TAIL_AT * PORTS + (layer * 5 + offset // 16) * BATCH + request
 
 
 def scratch(groups: int = GROUPS, panels: int = PANELS, ports: int = PORTS) -> tuple[int, int, int]:
@@ -128,7 +128,7 @@ def card(
     test: float | None = None,
     wafer: float = 5992,
     logic: float = 9500,
-    bond: float = 0.95,
+    bond: float = 0.995,
     edge: float = 3,
     street: float = 0.08,
     independent: bool = False,
@@ -145,28 +145,36 @@ def card(
     return devices * ((cost + price) / good + area * 0.025253)
 
 
-def matrix() -> list[tuple[str, float, float, float]]:
-    """Fixed layouts, identical screening rules. No test is a subtotal only."""
+def matrix(bond: float = 0.995) -> list[tuple[str, float, float, float]]:
+    """All TP8 and four planes. Use one common bond yield per comparison."""
     rows = []
-    for side, devices, planes in [(SIDE, 8, PLANES), (8.124, 4, 4), (6.672, 8, 3)]:
-        normal = fee(side, planes)
-        grouped = grouped_fee(side, planes)
-        ports = {5.784: 16, 8.124: 32, 6.672: 24}[side]
-        parallel = grouped_fee(side, planes, width=ports)
-        short = fee(side, planes, interface=0.01)
-        rows.append(
-            [
-                card(side, devices, planes, test=t)
-                for t in (0, parallel, grouped, short, normal, 2 * normal, 10)
-            ]
+    for side, ports, width in [(SIDE, 16, 8), (5.736, 8, 6), (5.784, 16, 8)]:
+        normal = fee(side, PLANES)
+        tests = (
+            0.0,
+            grouped_fee(side, width=ports),
+            grouped_fee(side, width=width),
+            grouped_fee(side),
+            grouped_fee(side, width=4),
+            fee(side, PLANES, interface=0.01),
+            normal,
+            2 * normal,
+            10.0,
         )
+        rows.append([card(side, test=t, bond=bond) for t in tests])
+    names = [
+        "before test",
+        "all ports",
+        "selected",
+        "eight ports",
+        "four ports",
+        "short",
+        "full",
+        "full twice",
+        "flat $10",
+    ]
     return [
-        (title, a, b, c)
-        for title, (a, b, c) in zip(
-            ["before test", "all ports", "grouped", "short", "full", "full twice", "flat $10"],
-            zip(*rows, strict=True),
-            strict=True,
-        )
+        (title, a, b, c) for title, (a, b, c) in zip(names, zip(*rows, strict=True), strict=True)
     ]
 
 
@@ -188,23 +196,21 @@ def sites_in_disk(side_um: int, edge_um: int, street_um: int = 80, *, cross: boo
 def footprint(
     density: float = 0.59,
     fraction: float = 0.83,
-    pitch: int = 3,
+    pitch: int = 2,
     groups: int = 288,
     rim: int = 24,
     rows: int = ROWS,
 ) -> int:
-    """Repack the two 8-by-4 blocks at one port. Bound aspect ratio at two."""
+    """Smallest whole-um square port with room for banks and guarded contact rows."""
     area = rows * 2048 * 8 * fraction * 1e6 / (density * 2**30)
-    sizes = []
-    for w in range(math.floor(math.sqrt(area / 2)), math.ceil(math.sqrt(2 * area)) + 1):
-        h = math.ceil(area / w)
-        if max(w, h) > 2 * min(w, h):
+    for side in range(512, 4097):
+        per_row = (side // pitch - 2) // 14
+        if per_row < 1:
             continue
-        columns = math.ceil(8 * w / pitch)
-        strip = math.ceil(groups / ((columns - 2) // 13)) + 2
-        height = math.ceil(8 * h / pitch) + strip
-        sizes.append(2 * rim + pitch * max(4 * columns, 4 * height))
-    return min(sizes)
+        strip = pitch * (math.ceil(groups / per_row) + 2)
+        if 2 * strip <= side and side * (side - strip) / 64 >= area:
+            return 2 * rim + 4 * side
+    raise ValueError("no port fits")
 
 
 def step(m: dict[str, Any], context: int = 4096, packed: bool = False) -> dict[str, Any]:
@@ -274,12 +280,12 @@ class Config:
 
     @property
     def interval(self) -> int:
-        # One vector unit for scores, one at half rate for merges.
+        # One vector unit for scores, one at half rate for merges and scalar work.
         return max(
             self.tick,
             self.delay + math.ceil((128 + 70 + 7 + 4) / self.clock) + 32 + 16,
             math.ceil(8192 * self.score_ops / 480) + 48,
-            math.ceil(16384 / 240) + 39,
+            math.ceil(16384 / 128) + 39 + math.ceil(64 * BATCH / 240),
             math.ceil(128 * 3072 / self.local) + 48,
         )
 
@@ -379,17 +385,17 @@ class Stream:
     def layer(self) -> int:
         c = self.c
         self.issue(c.ports, 64)
-        self.clock += 440
+        self.clock += 640
         self.dense(QKV)
-        self.clock += 180
+        self.clock += 215
         self.attention()
         self.dense(OUT)
         self.clock += 140
         if c.interleave:
             self.restarts[len(self.fill)] = self.bus = self.clock + c.refresh_time
-        self.clock += c.exchange + 440  # residual and second norm before gate/up
+        self.clock += c.exchange + 640  # residual and second norm before gate/up
         self.dense(GATE)
-        self.clock += 180
+        self.clock += 215
         self.dense(DOWN)
         self.clock += 140
         assert self.cursor == WEIGHTS + KV + c.ports
@@ -500,7 +506,7 @@ def main() -> None:
     print("card USD, peak W, C", book.cost(m), p, temperature(p))
     print("engine ms and placement", 1e3 * opt["tpot"], opt["capacity_used"])
     print("extra refresh commands", surplus())
-    print("stack and scratch pages", TAIL_AT * PORTS + 80 * 6 * 32, scratch())
+    print("stack and scratch pages", TAIL_AT * PORTS + 80 * 5 * 32, scratch())
     print("wave widths", [wave_sizes(s, PANELS) for s in (*DENSE, HEAD)])
     print("case: engine ms, schedule ms, longest body ns, credit wait ns")
     base = Config()
@@ -535,9 +541,10 @@ def main() -> None:
     ):
         a, b, w, lost = replay(simulated(m, cfg), cfg)
         print(f"{title}: {a:.6f} {b:.6f} {w} {lost}")
-    print("USD, new TP8 / TP4 #460 / previous TP8")
-    for title, a, b, c in matrix():
-        print(f"{title}: {a:.6f} {b:.6f} {c:.6f}")
+    for bond in (0.94, 0.95, 0.97, 0.995):
+        print("USD, this layout / #460 / previous TP8. Bond", bond)
+        for title, a, b, c in matrix(bond):
+            print(f"{title}: {a:.6f} {b:.6f} {c:.6f}")
 
 
 if __name__ == "__main__":

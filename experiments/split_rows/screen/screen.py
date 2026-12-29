@@ -6,7 +6,7 @@ import math
 from collections.abc import Iterator
 from itertools import combinations, permutations, product
 
-PORTS, PLANES, ROWS, PAIRS, WIDTH = 16, 4, 1454, 32, 1024
+PORTS, PLANES, ROWS, PAIRS, WIDTH = 16, 4, 1452, 32, 1024
 # Each scan uses one bit of a port's code. Complements are two rows apart.
 # Physical numbers are row-major on the 4 x 4 grid.
 SLOT = (0, 1, 2, 3, 4, 5, 6, 7, 15, 14, 13, 12, 11, 10, 9, 8)

@@ -6,6 +6,7 @@ import math
 import statistics
 import tempfile
 from collections import defaultdict
+from itertools import chain
 from pathlib import Path
 
 import yaml
@@ -105,6 +106,42 @@ def verify_fit():
     require(_core.calibrate_fit(str(path)).encode() == (HERE / CAL).read_bytes(), "fit mismatch")
 
 
+TRACE_REV = "13e4d1ccc7ce1f2dc10ea3fdb16adb9b324089d4"
+FIT_SHA = "9ac61969a29706bee42507fbcb14dcbf4a99a6423b489a4c066dda132881e236"
+
+
+def check_split(train, test):
+    for axis in (0, 1):
+        require({key[axis] for key in train}.isdisjoint(key[axis] for key in test), "split leak")
+    require(len(test) == 8 and len(train) == 12, "incomplete grid")
+
+
+def report():
+    require(digest(HERE / CAL) == FIT_SHA, "calibration changed after freeze")
+    test = blocks("heldout")
+    check_split(blocks("fit"), test)
+    heldout = HERE / "heldout.yaml"
+    require(corpus(test, "heldout", TRACE_REV) == heldout.read_bytes(), "held-out point mismatch")
+    print("ISL  B    observed ms [min, max]     default    fitted    signed error")
+    errors = defaultdict(list)
+    for p in public.load_corpus(heldout):
+        values = test[p.isl, p.concurrency]
+        default = stage(p)[1]
+        prediction = stage(p, str(HERE / CAL))[1]
+        delta = prediction / p.value - 1
+        print(
+            f"{p.isl:4d} {p.concurrency:2d}   {1e3 * p.value:6.3f} "
+            f"[{1e3 * min(values):6.3f}, {1e3 * max(values):6.3f}]"
+            f"    {1e3 * default:6.3f}    {1e3 * prediction:6.3f}    {delta:+7.2%}"
+        )
+        errors[p.isl].append(delta)
+    for name, group in [*errors.items(), ("all", list(chain.from_iterable(errors.values())))]:
+        print(
+            f"{name}: median signed {statistics.median(group):+.2%}, "
+            f"median absolute {statistics.median(map(abs, group)):.2%}"
+        )
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--measurements", type=Path, help="write only the training inputs")
@@ -115,3 +152,4 @@ if __name__ == "__main__":
     else:
         verify_fit()
         print("Step fit reproduced byte for byte.")
+        report()

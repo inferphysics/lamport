@@ -2,7 +2,7 @@
 // the 16th local stage and drive the other 15 pipeline registers explicitly.
 module quadrant_test (
     input wire clk, input wire reset, input wire prepare, input wire start,
-    input wire epoch_reset, input wire odd, input wire [10:0] row_base,
+    input wire epoch_reset, input wire [3:0] phase, input wire [10:0] row_base,
     input wire [13:0] writer_pc, input wire [13:0] reader_pc,
     input wire [63:0] writer_word, input wire [63:0] reader_word,
     output wire [13:0] wa, output wire [13:0] ra,
@@ -13,7 +13,7 @@ module quadrant_test (
     output wire consume, output wire [8:0] source,
     output wire [6:0] pages, output wire [3:0] unit_id,
     output wire [11:0] packet, output wire [6:0] clocks,
-    output wire fault, output wire [16:0] stamp, output wire finished,
+    output wire fault, output wire [17:0] stamp, output wire finished,
     output wire [3:0] activate, output wire [3:0] refresh,
     output wire [3:0] receive_data, output wire [3:0] send_data,
     output wire [2:0] tier, output wire [10:0] line,

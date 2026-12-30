@@ -3,7 +3,7 @@
 One panel performs 2,048 FP8 multiply-accumulates every 500 ps during
 issue. This directory tests the arithmetic, moves results off **all**
 32 rows, and bounds local area, timing and power. The whole panel
-amounts to 0.72108527616 mm² at the block outlines below. The
+amounts to 0.57414500352 mm² at the block outlines below. The
 [card study](../README.md) charges 14 of these panels per stack.
 
 There are three different checks.
@@ -97,7 +97,7 @@ The [replay](../replay.py) gives dense waves
 `ceil((94 + 7 + 4)/2) + 32 + 16 = 101 ns` beyond the injection span,
 then allows 16 ns for delivery. For attention the 128 issue edges
 and tail take under 153 ns together, plus 16 ns of steering in
-a 200 ns slot. It leaves room for reads and destination registers.
+a 192 ns slot. It leaves room for reads and destination registers.
 The 64 columns finish in staggered groups, overlapping for up to
 32 ns. Size the receiver for 64 binary32 values per ns per panel.
 Arrange the scratch banks by panel and column, with even and odd
@@ -105,13 +105,21 @@ beats interleaved in pairs.
 
 ## Physical blocks
 
+This revision shortens the patch by 5.4 µm and narrows it by
+2.592 µm. It also reduces the outline of the final converter.
+The cell logic stays fixed. Move both drain windows, the power
+stripes and the clock and operand pins to fit. Two converter
+widths still span exactly one patch. Net area per panel falls
+20.38% at unchanged arithmetic throughput. The limiting setup
+and hold margins below are both under 5 ps.
+
 | Block | Width × height in µm | Instances per panel | Registers per instance | Final cell area, µm² |
 | --- | --- | ---: | ---: | ---: |
-| patch | 35.424 × 35.640 | 512 | 1,036 | 633 |
-| feed | 35.424 × 2.700 | 128 | 16 | 12 |
-| finish_dot | 17.712 × 55.080 | 64 | 1,032 | 536 |
+| patch | 32.832 × 30.240 | 512 | 1,036 | 631 |
+| feed | 32.832 × 2.700 | 128 | 16 | 12 |
+| finish_dot | 16.416 × 51.840 | 64 | 1,032 | 535 |
 
-The panel is 1,133.568 × 636.12 µm. The area charge is the full
+The panel is 1,050.624 × 546.48 µm. The area charge is the full
 rectangle including rails and whitespace. There are 32 × 64 lanes.
 Counting multiplication and addition separately gives
 `2048 × 2 × 2 GHz = 8.192 TFLOP/s` for continuous operands. The
@@ -139,12 +147,12 @@ setup / hold. Positive is within the specific constraints below.
 
 | Library | patch | feed | finish_dot |
 | --- | ---: | ---: | ---: |
-| SS, 0.63 V, 100 °C | 0.768 / 16.704 | 21.182 / 16.594 | 34.997 / 21.986 |
-| TT, 0.70 V, 25 °C | 64.613 / 26.541 | 84.265 / 35.474 | 45.591 / 36.017 |
-| FF, 0.77 V, 0 °C | 73.353 / 13.659 | 91.881 / 5.548 | 56.984 / 18.046 |
+| SS, 0.63 V, 100 °C | 4.695 / 16.713 | 24.251 / 17.751 | 32.540 / 21.666 |
+| TT, 0.70 V, 25 °C | 50.806 / 25.068 | 84.901 / 36.306 | 48.929 / 38.092 |
+| FF, 0.77 V, 0 °C | 63.611 / 14.936 | 93.469 / 4.827 | 58.605 / 19.799 |
 
 Use 25 / 12.5 ps setup / hold uncertainty on the patch, 25 / 18
-on the selector and 50 / 25 on the converter. The 0.768 ps path
+on the selector and 50 / 25 on the converter. The 4.695 ps path
 ends at an east output under a budget of 110 ps after that port.
 It leaves little room for error. The place and route run warns
 about unachieved repair targets before final routing. Check the
@@ -163,20 +171,20 @@ calculation. The driver supplies that delay.
 
 | From → to | Minimum setup across corners, ps | Minimum hold, ps |
 | --- | ---: | ---: |
-| patch → patch | 59.524 | 27.056 |
-| patch → feed | 56.847 | 66.527 |
-| feed → patch | 100.025 | 29.005 |
-| patch → finish_dot | 41.673 | 51.640 |
+| patch → patch | 43.891 | 31.232 |
+| patch → feed | 63.668 | 70.530 |
+| feed → patch | 83.527 | 28.978 |
+| patch → finish_dot | 50.533 | 55.954 |
 
 Bracket input slew at 0.1 and 150 ps and outgoing load at 0.01
 and 3.5 fF on the first two blocks. The largest receiver data pin
-is 2.1716 fF. A 2.7 µm wire through a feed adds 0.444 fF at the
+is 2.3802 fF. A 2.7 µm wire through a feed adds 0.444 fF at the
 platform's M5 value of 0.164264 fF/µm. The largest internal interface
-output slew is 100.006 ps rounded up. This assumes one receiver,
+output slew is 104.419 ps rounded up. This assumes one receiver,
 short joins and a common parent clock within budget. It excludes
 the long external operand and scale networks. Set the selector
 before a wave. Provide a receiver for each rounder output with
-5 fF load allowing 252 ps slew in the slow library, 250 ps of
+5 fF load allowing 248 ps slew in the slow library, 250 ps of
 external setup cost and 60 ps of external hold.
 
 All three detailed routing reports were empty and local VDD and VSS
@@ -197,15 +205,15 @@ continuously active arithmetic. The unselected vertical inputs also
 vary. The converter sees random pairs with scale zero, and the
 selector changes mode every 128 clocks. Import the VCD into a
 separate timing run. The annotated / unannotated pin counts are
-16,912 / 99 for patch, 352 / 0 for feed and 9,959 / 36 for the
+16,913 / 84 for patch, 348 / 0 for feed and 9,952 / 35 for the
 converter. The tool estimates remaining activity. Include internal,
 switching and leakage power.
 
 | Library | patch mW | feed mW | finish_dot mW | Panel W | pJ/FLOP |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| SS | 4.94612 | 0.0983608 | 2.19311 | 2.68536 | 0.32780 |
-| TT | 6.28095 | 0.124403 | 2.78395 | 3.40994 | 0.41625 |
-| FF | 8.12464 | 0.159937 | 3.61945 | 4.41193 | 0.53857 |
+| SS | 4.86476 | 0.0979942 | 2.22618 | 2.64578 | 0.32297 |
+| TT | 6.17508 | 0.123953 | 2.82480 | 3.35829 | 0.40995 |
+| FF | 7.99232 | 0.159318 | 3.66836 | 4.34724 | 0.53067 |
 
 Divide `512 × patch + 128 × feed + 64 × finish_dot` in mW by
 8,192 to get pJ/FLOP. Use the largest value rounded up to 0.54.

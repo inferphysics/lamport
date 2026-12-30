@@ -59,7 +59,7 @@ for BLOCK in stream_issue row_group; do (
 mkdir "$BLOCK"
 cd "$BLOCK"
 period=500
-registers=445
+registers=450
 if [[ "$BLOCK" == row_group ]]; then registers=54; fi
 cp "../$BLOCK.v" lane.v
 printf '%s\n' 'set_driving_cell BUFx4_ASAP7_75t_R' 'set_load 2' > constraint

@@ -10,7 +10,7 @@ from itertools import pairwise
 from pathlib import Path
 
 PATCH, FEED, END = "patch", "feed", "finish_dot"
-SIZES = {PATCH: (35424, 35640), FEED: (35424, 2700), END: (17712, 55080)}
+SIZES = {PATCH: (32832, 30240), FEED: (32832, 2700), END: (16416, 51840)}
 CORNERS = ("ss", "ff", "tt")
 SLACK = re.compile(r"(-?[\d.]+)\s+slack \((?:VIOLATED|MET)\)")
 
@@ -41,12 +41,12 @@ def wiring() -> None:
         for i in range(n):
             layer, x, y = p[f"{left}[{i}]"]
             assert layer == "M4" and x == 42
-            assert p[f"{right}[{i}]"] == (layer, 35424 - x, y)
+            assert p[f"{right}[{i}]"] == (layer, 32832 - x, y)
 
     def pair(lo: str, hi: str, j: int) -> int:
         layer, x, y = p[f"{lo}[{j}]"]
         assert layer == "M5" and y == 42
-        assert p[f"{hi}[{j}]"] == (layer, x, 35640 - y)
+        assert p[f"{hi}[{j}]"] == (layer, x, 30240 - y)
         return x
 
     occupied = set()
@@ -56,7 +56,7 @@ def wiring() -> None:
         assert f[f"x[{i}]"] == ("M5", x, 2700 - 42)
         assert f[f"z[{i}]"] == ("M5", x, 42)
         assert f[f"y[{i}]"] == ("M5", x + 1440, 2700 - 42)
-        assert e[f"scale[{i % 8}]"] == ("M5", x + 1440 - (i // 8) * 17712, 55080 - 42)
+        assert e[f"scale[{i % 8}]"] == ("M5", x + 1440 - (i // 8) * 16416, 51840 - 42)
         occupied.update([x, x + 1440])
     drains = set()
     assert len(occupied) == 32
@@ -64,8 +64,8 @@ def wiring() -> None:
         for suffix, width, off in (("a", 50, 0), ("b", 49, 1)):
             for i in range(width):
                 x = pair("row_" + suffix, "drain_" + suffix, col * width + i)
-                local = x - 17712 * col
-                assert e[f"{suffix}[{i + off}]"] == ("M5", local, 55080 - 42)
+                local = x - 16416 * col
+                assert e[f"{suffix}[{i + off}]"] == ("M5", local, 51840 - 42)
                 assert x not in occupied
                 occupied.add(x)
                 drains.add(x)
@@ -75,7 +75,7 @@ def wiring() -> None:
     assert min(b - a for a, b in pairwise(order)) == 96
     # Check both reserved tracks and actual routes, including power and vias.
     text = (Path(FEED) / "lane.def").read_text()
-    for low, high in ((3312, 12744), (21024, 30456)):
+    for low, high in ((3024, 12456), (19440, 28872)):
         assert f"LAYER M5 RECT ( {low} 0 ) ( {high} 2700 )" in text
         wires = [x for x in drains if low + 12 <= x <= high - 12]
         assert len(wires) == 99 and all(x % 48 == 12 for x in wires)

@@ -2,8 +2,8 @@
 
 [Design and costing](../README.md) · [Order](order.v) · [Datapath](lane.v) · [Fault cases](screen.py) · [Synthesis](synth.py)
 
-One 5.160 mm stack has 16 independent paths. Their interfaces to
-the five planes share wires vertically. This study parallelizes
+One 4.388 mm stack has 16 independent paths. Their interfaces to
+the seven planes share wires vertically. This study parallelizes
 across ports, never across planes on a shared path. Both memory
 passes remain in the program. The price depends on a tester that
 can give the array work this parallelism. The serial control in
@@ -15,35 +15,36 @@ same patterns and receive a single pass/fail result.
 
 ## Time budget
 
-One block lasts 3.195072 s at six seconds per 50 mm² as in the
-[serial control](../README.md#test-policy-and-risk). Keep the whole
-logic block and ten array blocks at 1/8 time each. The 1/100
-allowance for each interface in the Taouil example would allow
-0.159754 seconds. At the 200 ns command interval below the link
-work takes longer than that. Increase it to 1.2% per interface.
+One interval is 2.31054528 s at six seconds per 50 mm². Keep
+one full logic interval and fourteen array intervals at one-eighth
+time. Allow 1.8% per boundary for the separate interconnect
+program, since the original 1% on each of seven planes would give
+only 0.161738 s in total. Use the same 200 ns command model as
+the [previous design](https://github.com/strongkeep-debug/lamport/tree/e534ed4bc629380349e01ad874328aaa990c28d6/experiments/split_rows/screen).
+Round the complete tester bill up to $0.38 per stack.
 
-| Step | Page commands | Refresh sweeps | At 200 ns, s | Reserved, s |
+| Step | Page commands | Refresh sweeps | Measured count × 200 ns plus refresh, s | Allowed, s |
 | --- | ---: | ---: | ---: | ---: |
-| Two passes on two backgrounds | 14,950,400 | 200 | 3.223680 | |
-| Coordinate tags and inverses | 1,495,040 | 20 | 0.322368 | |
-| **Arrays** | **16,445,440** | **220** | **3.546048** | **3.993840** |
-| Serial walking patterns | 327,680 | 80 | 0.158976 | |
-| Wire signatures | 20 | 5 | 0.005844 | |
-| **Interfaces** | **327,700** | **85** | **0.164820** | **0.191704** |
-| **Data total** | **16,773,140** | **305** | **3.710868** | **4.185544** |
-| Logic and external links | | | Unmeasured | 3.195072 |
-| **Total budget** | | | | **7.380616** |
+| Two passes on two backgrounds | 14,909,440 | 224 | 3.242803 | |
+| Coordinate tags and inverses | 1,490,944 | 28 | 0.330803 | |
+| **Arrays** | **16,400,384** | **252** | **3.573606** | **4.043454** |
+| Serial walking patterns | 458,752 | 112 | 0.222208 | |
+| Wire signatures | 28 | 7 | 0.008159 | |
+| **Interfaces** | **458,780** | **119** | **0.230367** | **0.291129** |
+| **Data total** | **16,859,164** | **371** | **3.803974** | **4.334583** |
+| Logic, external links and setup | | | Unmeasured | 2.310545 |
+| **Total budget** | | | | **6.645128** |
 
 Run the test in single-edge mode at 500 MHz, half the proposed
 1 Gb/s per pin in service. A command uses 100 ns for a cold open
 and 64 ns for 32 beats of 1,024 bits. Allow 36 ns for distribution,
 completion and compare drain. Schedule a full refresh after
 75,000 commands or at the end of a stage, whichever comes first.
-One sweep visits both groups in 1,168 rows on five planes at
-100 ns each across all ports in parallel. That takes 1,168,000 ns.
-With the same refresh order a row waits up to 16.168 ms. At
-225 ns per command both budgets still hold. At 230 ns the arrays
-alone take 4.039411 s and exceed 3.993840 s even though the link
+One sweep visits both groups in 832 rows on seven planes at
+100 ns each across all ports in parallel. That takes 1,164,800 ns.
+With the same refresh order a row waits up to 16.1648 ms. At
+228 ns per command both budgets still hold. At 229 ns the arrays
+alone take 4.049217536 s and exceed 4.043454 s even though the link
 time fits. Additional stalls must respect retention too.
 
 This is a command schedule on the normal 4 KiB transfer path. A
@@ -67,11 +68,11 @@ provides this port schedule or a price for this device.
 1. Issue a word-oriented March C− sequence on one plane. Write a
    background up, read and invert up, read and restore up, repeat
    those two steps down, finally read up. For each read/write
-   step keep both commands of a pair together. Visit all 37,376
+   step keep both commands of a pair together. Visit all 26,624
    pages per port, including reserves. Each direction orders first
    by local page then by group. Reverse both on the way down.
    Use uniform, alternating, uniform and alternating backgrounds.
-   The total is 119,603,200 individual port accesses.
+   The total is 119,275,520 individual port accesses.
 2. Fill **all planes** with coordinate tags before reading them
    back. Repeat with complemented tags. In each 64-bit word the
    low 32 bits encode port, plane, row, bank pair, beat and slot
@@ -114,7 +115,7 @@ Switching all ports at once would still check each cell. However,
 it removes the idle-neighbor opportunities in the experiment below.
 Using fewer ports requires longer, but may help if simultaneous
 activation exceeds electrical limits. The time for the data portion
-with four active ports is 7.257 s at 200 ns per command. The
+with four active ports is 7.345 s at 200 ns per command. The
 [card study](../README.md) gives both price sensitivities.
 
 ## What the fault experiment tests
@@ -134,7 +135,7 @@ compares the projection to the full order on three addresses.
 | Same address, one port at a time | 5,760 / 5,760 |
 | Different addresses in either order, rotating | 11,520 / 11,520 |
 | Stuck and blocked transitions on a four-page model | 512 / 512 |
-| Read, write or two-way aliases on a 160-word model | 76,320 / 76,320 |
+| Read, write or two-way aliases on a 224-word model | 149,856 / 149,856 |
 | Consistent read and write swaps on that model | 0 / 4 |
 
 These are counts of synthetic cases. There is no population
@@ -170,13 +171,13 @@ The totals below include those delay cells.
 
 | Cell area including delay cells | µm² |
 | --- | ---: |
-| 63-register controller | 77.317740 |
+| 63-register controller | 78.250860 |
 | Largest of 16 lanes | 1,009.504620 |
-| Actual sum with controller | 15,808.816980 |
-| Controller and 16 largest lanes | 16,229.391660 |
+| Actual sum with controller | 15,809.750100 |
+| Controller and 16 largest lanes | 16,230.324780 |
 
 Use the [40% utilization setting for ASAP7 ibex](https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/3dd5892cd1d7559b1c9a1efadd25adde5b6c2820/flow/designs/asap7/ibex/config.mk)
-as a placement allowance. Round 0.040574 mm² up to 0.05 mm².
+as a placement allowance. Round 0.040576 mm² up to 0.05 mm².
 This is a transfer from an academic library and floorplan.
 For the 500 MHz boundary use 2,000 ps between clock edges,
 100/50 ps setup/hold uncertainty, inputs arriving 100–300 ps
@@ -221,9 +222,9 @@ verilator --cc --exe --build -j 2 --top-module screen_order \
 "$work/obj/Vscreen_order"
 ~~~
 
-The lane test expects 38,976 vectors and 27,306 injected data
+The lane test expects 41,024 vectors and 27,306 injected data
 mismatches. The controller test compares every command and
-expects 16,773,140 transfers and 305 refresh sweeps. For
+expects 16,859,164 transfers and 371 refresh sweeps. For
 mapping, set `LIB` to the pinned NLDM directory linked above.
 Files may be plain or gzipped. The FF SIMPLE file uses revision
 250407. The script runs synthesis in a temporary directory and

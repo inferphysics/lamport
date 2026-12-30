@@ -22,9 +22,9 @@ class Command:
     args: tuple[int, ...]
 
     def encode(self, widths: tuple[int, ...], last: bool) -> int:
-        """Time occupies 17 bits. Pack every argument at its own fixed width."""
-        assert 0 <= self.time < 0x1FFFF and sum(widths) <= 46
-        word = (int(last) << 63) | (self.time << 46)
+        """Time occupies 18 bits. Pack every argument at its own fixed width."""
+        assert 0 <= self.time < 0x3FFFF and sum(widths) <= 45
+        word = (int(last) << 63) | (self.time << 45)
         shift = 0
         for n, bits in zip(self.args, widths, strict=True):
             assert 0 <= n < 1 << bits
@@ -39,7 +39,7 @@ READ = (9, 7, 4, 12, 7)
 
 def gather(width: int) -> int:
     """Charge the 7 rounds on the timeline, including at the last wave."""
-    return 7 * (100 + math.ceil(4096 * width / 230.4)) + 128
+    return 7 * (75 + math.ceil(4096 * width / 172.8)) + 128
 
 
 def program(head: bool) -> tuple[int, list[Command], list[Command]]:
@@ -74,7 +74,7 @@ def program(head: bool) -> tuple[int, list[Command], list[Command]]:
         else:
             extra = 0
             # Header, QKV, attention, output, gate/up, down.
-            unit = sum(i >= j for j in (1, 257, 387, 547, 1571))
+            unit = sum(i >= j for j in (1, 257, 513, 673, 1697))
         reader.append(Command(begin + extra, (a % 384, b - a, unit, i, end - begin)))
 
     if head:
@@ -119,9 +119,12 @@ def check_run(index: int, pr: tuple[int, list[Command], list[Command]]) -> None:
             occupied_until = event.time + 100
             last_open = None
             continue
-        row = start // 160 + y + int(bool(index % 2 and q & 16))
-        pair = q ^ (16 * (index % 2))
-        assert row < 1168 and d < 5
+        assert d < 7
+        turn = 7 * (q // 16) + d + ((135 * index) % 14)
+        row = start // 224 + y + turn // 14
+        pair = q % 16 + 16 * ((turn // 7) % 2)
+        d = turn % 7
+        assert row < 832
         for port in range(16):
             page = R["inverse"](port, d, pair, row)
             assert R["locate"](page) == (port, d, pair, row)
@@ -151,7 +154,7 @@ def check_run(index: int, pr: tuple[int, list[Command], list[Command]]) -> None:
         a, b, t, stop = original
         assert (a, b, stop - t) == (cur, cur + n, clocks) and num == i
         assert off == cur % 384 and until <= event.time and clocks in (32, 64)
-        assert n * 4096 <= clocks * 4096 and unit <= 6
+        assert n * 4096 <= clocks * 2048 and unit <= 6
         until = event.time + clocks
         for k in range(a // 16, (b - 1) // 16 + 1):
             assert fills[k] + 32 + 16 + 2 <= event.time

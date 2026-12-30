@@ -70,9 +70,9 @@ module tb;
       inverse=k;pattern=0;
       for(n=0;n<2;n=n+1) begin walking=n;confirm;end
       pattern=1;
-      for(n=0;n<5;n=n+1) begin
+      for(n=0;n<7;n=n+1) begin
         plane=n;
-        for(i=0;i<32;i=i+1)begin beat=i;row=(i==31)?1167:37*i;pair_id=31-i;confirm;end
+        for(i=0;i<32;i=i+1)begin beat=i;row=(i==31)?831:27*i;pair_id=31-i;confirm;end
       end
       pattern=2;
       for(i=0;i<32;i=i+1)begin
@@ -111,6 +111,7 @@ module tb;
       injections=injections+16;
     end
     do_clear;
+    if(cases!=41024 || injections!=27306)$fatal(1,"short comparator test");
     $display("PASS vectors=%0d comparator errors injected=%0d",cases,injections);$finish;
   end
 endmodule

@@ -1,4 +1,4 @@
-"""Whole sites, reticle fields and street registration. Dimensions are in um or nm."""
+"""Physical wafer fields at the exact card pitch. Coordinates in micrometres."""
 
 from __future__ import annotations
 
@@ -6,12 +6,12 @@ import math
 from dataclasses import dataclass
 from itertools import accumulate, product
 
-SIDE_UM = 5160
-STREET_UM = 15
+SIDE_UM = 4388
+STREET_NM = 12_500
+STREET_UM = STREET_NM / 1000
 EDGE_UM = 2000
 PITCH_UM = SIDE_UM + STREET_UM
-NX, NY = 5, 6
-# One 90 um monitor strip plus a second cut at each field boundary.
+NX, NY = 5, 7
 EXTRA_UM = 90 + STREET_UM
 RADIUS_UM = 150_000 - EDGE_UM
 
@@ -24,27 +24,54 @@ class Map:
     clearance_um: float
 
 
-def wafer(extra_um: int = EXTRA_UM, margin_um: int = 100) -> Map:
-    """Center a field crossing, then keep whole pitch squares in the usable disk."""
-    if extra_um < 0 or not 0 <= margin_um < RADIUS_UM:
+def wafer(
+    extra_um: float = EXTRA_UM,
+    margin_um: int = 100,
+    *,
+    street_nm: int = STREET_NM,
+    across: float = 0,
+    x0: int = 0,
+    y0: int = 13900,
+) -> Map:
+    """Count full pitch cells. Offset the field boundary from the wafer center.
+
+    Each new horizontal strip has two cuts and a 90 um monitor band.
+    By default a vertical field boundary uses the same cut as an internal one.
+    Permit extra clearance on both axes for sensitivity cases.
+    """
+    if min(across, extra_um, margin_um, street_nm) < 0 or margin_um >= RADIUS_UM:
         raise ValueError("invalid street allowance or radial margin")
+    pitch_nm = SIDE_UM * 1000 + street_nm
+    fx = NX * pitch_nm / 1000 + across
+    fy = NY * pitch_nm / 1000 + extra_um
+    if fx > 26000 or fy > 33000 or not 0 <= x0 < fx or not 0 <= y0 < fy:
+        raise ValueError("field or offset outside allowed range")
 
-    # Use double distances so the half-cut at each edge is charged exactly.
-    def far(i: int, n: int) -> int:
-        return (abs(2 * i + 1) + 1) * PITCH_UM + abs(2 * (i // n) + 1) * extra_um
+    def corners(n: int, extra: float, offset: int) -> list[tuple[int, int]]:
+        # Integer nm. Include a half-street on all four edges.
+        if extra * 500 != int(extra * 500):
+            raise ValueError("half-width must be a whole number of nm")
+        pitch = pitch_nm
+        half = int(extra * 500)
+        stop = RADIUS_UM * 1000 // pitch + n + 2
+        result = []
+        for i in range(-stop, stop + 1):
+            lo = i * pitch + (2 * (i // n) + 1) * half - 1000 * offset
+            hi = lo + pitch
+            result.append((i // n, max(abs(lo), abs(hi)) ** 2))
+        return result
 
-    stop = RADIUS_UM // PITCH_UM + 1
-    limit = (2 * (RADIUS_UM - margin_um)) ** 2
+    xs = corners(NX, across, x0)
+    ys = corners(NY, extra_um, y0)
+    limit = (1000 * (RADIUS_UM - margin_um)) ** 2
     counts: dict[tuple[int, int], int] = {}
     outer = 0
-    for i, j in product(range(-stop, stop), repeat=2):
-        d2 = far(i, NX) ** 2 + far(j, NY) ** 2
-        if d2 <= limit:
-            outer = max(outer, d2)
-            field = i // NX, j // NY
-            counts[field] = counts.get(field, 0) + 1
+    for (i, x2), (j, y2) in product(xs, ys):
+        if x2 + y2 <= limit:
+            outer = max(outer, x2 + y2)
+            counts[i, j] = counts.get((i, j), 0) + 1
     full = sum(n == NX * NY for n in counts.values())
-    return Map(sum(counts.values()), full, len(counts) - full, RADIUS_UM - math.sqrt(outer) / 2)
+    return Map(sum(counts.values()), full, len(counts) - full, RADIUS_UM - math.sqrt(outer) / 1000)
 
 
 @dataclass(frozen=True)
@@ -58,34 +85,45 @@ class Cut:
         return self.common_nm * 10 > self.depth_nm and self.rim_nm >= 20_000
 
 
-def cut(shift_nm: int = 200, error_nm: int = 300, depth_nm: int = 90_000) -> Cut:
-    """Worst through-opening and seal clearance over all five bond offsets.
+def cut(
+    shift_nm: int = 200,
+    error_nm: int = 300,
+    depth_nm: int = 100_000,
+    *,
+    street_nm: int = STREET_NM,
+) -> Cut:
+    """Worst through-opening and seal clearance over all seven bond offsets.
 
     Consider one axis at a time. The limiting separation is convex in the
     signed offsets, so it attains a maximum on the corners of their box.
     Each edge may move independently by error_nm. Bound inward errors for
     the opening and outward errors for the nearest seal separately.
     """
-    if min(shift_nm, error_nm) < 0 or depth_nm <= 0:
+    if min(shift_nm, error_nm, street_nm) < 0 or depth_nm <= 0:
         raise ValueError("invalid offset or depth")
-    common = STREET_UM * 1000
+    common = street_nm
     intrusion = 0
-    for shifts in product((-shift_nm, shift_nm), repeat=5):
+    if street_nm % 2:
+        raise ValueError("half-street must be a whole number of nm")
+    for shifts in product((-shift_nm, shift_nm), repeat=7):
         centers = list(accumulate(shifts, initial=0))
-        left = max(x - STREET_UM * 500 + error_nm for x in centers)
-        right = min(x + STREET_UM * 500 - error_nm for x in centers)
+        left = max(x - street_nm // 2 + error_nm for x in centers)
+        right = min(x + street_nm // 2 - error_nm for x in centers)
         common = min(common, right - left)
         intrusion = max(intrusion, max(centers) - min(centers) + error_nm)
     return Cut(common, 24_000 - intrusion, depth_nm)
 
 
 def main() -> None:
-    print("field um", NX * PITCH_UM + EXTRA_UM, NY * PITCH_UM + EXTRA_UM)
-    for extra in (0, 105, 150, 200):
+    print("field um", NX * PITCH_UM, NY * PITCH_UM + EXTRA_UM)
+    for extra in (0, EXTRA_UM, 150, 200):
         print("extra um", extra, wafer(extra))
-    for shift in (200, 350, 400):
+    print("two strips", wafer(across=EXTRA_UM))
+    for shift in (200, 270, 280):
         c = cut(shift)
         print("shift nm", shift, c, c.usable)
+    print("wider cut", cut(depth_nm=110_000, street_nm=15_000))
+    print("wider map", wafer(105, 200, street_nm=15_000, y0=725))
 
 
 if __name__ == "__main__":

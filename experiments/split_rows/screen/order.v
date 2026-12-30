@@ -9,7 +9,7 @@ module screen_order (
     output reg [9:0] walking, output reg write_page
 );
     localparam [1:0] MARCH=0, TAG=1, WALK=2, SIGNATURE=3;
-    localparam [15:0] LAST=16'd37375;
+    localparam [15:0] LAST=16'd26623;
     reg [1:0] stage;
     reg group_id;
     reg [1:0] scan;
@@ -99,7 +99,7 @@ module screen_order (
                                     sweep<=0;
                                     scan<=scan+1'b1;
                                     if (scan==3) begin
-                                        if (plane==4) begin stage<=TAG; plane<=0; end
+                                        if (plane==6) begin stage<=TAG; plane<=0; end
                                         else plane<=plane+1'b1;
                                     end
                                 end
@@ -113,7 +113,7 @@ module screen_order (
                             if (address!=LAST) address<=address+1'b1;
                             else begin
                                 address<=0;
-                                if (plane!=4) plane<=plane+1'b1;
+                                if (plane!=6) plane<=plane+1'b1;
                                 else begin
                                     plane<=0;
                                     scan<=scan+1'b1;
@@ -130,7 +130,7 @@ module screen_order (
                                 if (port!=15) port<=port+1'b1;
                                 else begin
                                     port<=0;
-                                    if (plane!=4) plane<=plane+1'b1;
+                                    if (plane!=6) plane<=plane+1'b1;
                                     else begin plane<=0; stage<=SIGNATURE; end
                                 end
                             end
@@ -139,7 +139,7 @@ module screen_order (
                     SIGNATURE: begin
                         scan<=scan+1'b1;
                         if (scan==3) begin
-                            if (plane!=4) plane<=plane+1'b1;
+                            if (plane!=6) plane<=plane+1'b1;
                             else last<=1;
                         end
                     end

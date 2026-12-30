@@ -34,7 +34,7 @@ module row_group (
         if (op != 0) begin
             // Never queue, drop or retime part of the static trace on a hazard.
             // Collision invalidates the run. Reset is needed after an error.
-            if (busy != 0 || enable != 15 || plane > 4 || row > 1167) begin
+            if (busy != 0 || enable != 15 || plane > 6 || row > 831) begin
                 collision <= 1;
             end else if (op == 1 || op == 3) begin
                 line <= row;

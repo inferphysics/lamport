@@ -112,7 +112,7 @@ static void step() {
     ++simulated;
     check(!dut.fault);
 }
-static U at(D word) { return (word>>46)&131071u; }
+static U at(D word) { return (word>>45)&262143u; }
 
 struct Entry { U span, wp, rp; };
 static Entry programs[2];
@@ -127,8 +127,9 @@ static void trace(U i) {
     reader.setup(r,end);
     dut.writer_pc=w;
     dut.reader_pc=r;
-    dut.row_base=i*135/10;
-    dut.odd=i&1u;
+    dut.row_base=i*135/14;
+    U base=(i*135)%14;
+    dut.phase=(base/7)*8+base%7;
     dut.prepare=1;
     step();
     dut.prepare=0;
@@ -150,15 +151,15 @@ static void trace(U i) {
             ++writes;
             check(dut.op==(word&7u) && dut.write_mask==65535u);
             if (dut.op==3) {
-                check(!head && dut.row==(fresh/10)%1168);
-                check(dut.plane==(fresh/2)%5 && dut.pair_no==(fresh%2)*16);
+                check(!head && dut.row==(fresh/14)%832);
+                check(dut.plane==(fresh/2)%7 && dut.pair_no==(fresh%2)*16);
                 ++fresh;
                 ++refr;
             } else {
                 U pos=i*2160+count+append;
                 U group=pos/16;
-                check(dut.row==group/10 && dut.plane==group%5);
-                check(dut.pair_no==pos%16+16*((group/5)%2));
+                check(dut.row==group/14 && dut.plane==group%7);
+                check(dut.pair_no==pos%16+16*((group/7)%2));
                 check(dut.destination==((word>>22)&31u));
                 if(dut.op==2) {
                     check(dut.destination==count%24);
@@ -174,14 +175,14 @@ static void trace(U i) {
             ++reads;
             check(dut.source==pages%384 && dut.packet==issued);
             check(dut.pages==((word>>9)&127u) && dut.clocks==((word>>32)&127u));
-            U fn=head?6:(issued>=1)+(issued>=257)+(issued>=387)+(issued>=547)+(issued>=1571);
+            U fn=head?6:(issued>=1)+(issued>=257)+(issued>=513)+(issued>=673)+(issued>=1697);
             check(dut.unit_id==fn);
             ++issued;
             pages+=dut.pages;
         }
     }
     check(w==a.rp && r==end && dut.finished);
-    check(issued==(head?2304:2131) && count==(head?2008:2145));
+    check(issued==(head?2304:2257) && count==(head?2008:2145));
     check(append==(head?0:2) && refr==(head?0:74));
     check(pages==16*count);
     for (U k=0;k<16;++k) step();
@@ -197,7 +198,7 @@ int main() {
     for(U k=0;k<2;k++) {
         auto [span,w,r]=programs[k];
         U end=k?n:programs[1].wp;
-        check(w<r && r<end && end<=n && span<131071);
+        check(w<r && r<end && end<=n && span<262143);
         for(U i=w;i<r;i++) writer.add(i);
         for(U i=r;i<end;i++) reader.add(i);
     }
@@ -209,9 +210,9 @@ int main() {
     for(U token=0;token<2;token++)
         for(U i=0;i<=80;i++) trace(i);
     check(fresh==11840);
-    check(reads==2*(80*2131+2304) && writes==2*(80*2359+2134));
+    check(reads==2*(80*2257+2304) && writes==2*(80*2359+2134));
     check(beats==2*32*(80*2147+2008));
     std::cout<<"PASS clocks "<<simulated<<" writes "<<writes<<" reads "<<reads
-        <<" refresh "<<fresh<<" groups "<<11680<<" beats "<<beats<<"\n";
+        <<" refresh "<<fresh<<" groups "<<11648<<" beats "<<beats<<"\n";
     dut.final();
 }

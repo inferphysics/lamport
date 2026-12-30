@@ -123,13 +123,13 @@ if {$mode eq "power"} {
 if {$mode ne "layout"} {error "unknown mode"}
 switch $top {
   patch {
-    initialize_floorplan -die_area {0 0 35.424 35.64} -core_area {0.216 0.270 35.208 35.37} -site asap7sc7p5t
+    initialize_floorplan -die_area {0 0 32.832 30.240} -core_area {0.216 0.270 32.616 29.970} -site asap7sc7p5t
   }
   feed {
-    initialize_floorplan -die_area {0 0 35.424 2.70} -core_area {0.216 0.270 35.208 2.43} -site asap7sc7p5t
+    initialize_floorplan -die_area {0 0 32.832 2.70} -core_area {0.216 0.270 32.616 2.43} -site asap7sc7p5t
   }
   finish_dot {
-    initialize_floorplan -die_area {0 0 17.712 55.08} -core_area {0.216 0.270 17.496 54.81} -site asap7sc7p5t
+    initialize_floorplan -die_area {0 0 16.416 51.840} -core_area {0.216 0.270 16.200 51.570} -site asap7sc7p5t
   }
   default {error "unknown block"}
 }
@@ -149,7 +149,7 @@ if {$top eq "feed"} {
   foreach m {M1 M2} {
     add_pdn_stripe -grid top -layer $m -width 0.018 -pitch 0.54 -offset 0 -followpins
   }
-  add_pdn_stripe -grid top -layer M5 -width 0.12 -spacing 0.072 -pitch 17.712 -offset 1.260
+  add_pdn_stripe -grid top -layer M5 -width 0.12 -spacing 0.072 -pitch 16.416 -offset 1.260
   add_pdn_stripe -grid top -layer M6 -width 0.288 -spacing 0.096 -pitch 5.4 -offset 0.513
   foreach pair {{M1 M2} {M2 M5} {M5 M6}} { add_pdn_connect -grid top -layers $pair }
 } else {
@@ -162,7 +162,7 @@ proc put_io {name x y metal} {
   set size [expr {$metal == "M5" ? "0.024 0.084" : "0.084 0.024"}]
   place_pin -pin_name $name -location [list $x $y] -layer $metal -pin_size $size -force_to_die_boundary
 }
-proc top_x {col bit} { return [expr {(3324+17712*$col+96*$bit)*0.001}] }
+proc top_x {col bit} { return [expr {(3036+16416*$col+96*$bit)*0.001}] }
 proc pin {a n} { return [format {%s[%d]} $a $n] }
 switch $top {
   patch {
@@ -171,20 +171,20 @@ switch $top {
         for {set i 0} {$i < $n} {incr i} {
           set k [expr {$n*$col+$i}]
           set x [top_x $col [expr {$i+$s}]]
-          put_io [pin $a $k] $x 35.598 M5
+          put_io [pin $a $k] $x 30.198 M5
           put_io [pin $b $k] $x 0.042 M5
         }
       }
       foreach {a b n s} {left right 8 0 first next_first 1 8 shift next_shift 1 9} {
         for {set i 0} {$i < $n} {incr i} {
           set k [expr {$n*$col+$i}]
-          set y [expr {(8220+17808*$col+144*($i+$s))*0.001}]
+          set y [expr {(6924+15120*$col+144*($i+$s))*0.001}]
           put_io [pin $a $k] 0.042 $y M4
-          put_io [pin $b $k] 35.382 $y M4
+          put_io [pin $b $k] 32.790 $y M4
         }
       }
     }
-    put_io clk 0.042 17.820 M4
+    put_io clk 0.042 15.120 M4
   }
   feed {
     for {set col 0} {$col<2} {incr col} {
@@ -196,17 +196,17 @@ switch $top {
         put_io [pin y $ix] [expr {$x+1.44}] 2.658 M5
       }
     }
-    create_obstruction -layer M5 -region {3.312 0 12.744 2.700}
-    create_obstruction -layer M5 -region {21.024 0 30.456 2.700}
+    create_obstruction -layer M5 -region {3.024 0 12.456 2.700}
+    create_obstruction -layer M5 -region {19.440 0 28.872 2.700}
     put_io clk 0.042 1.260 M4
-    put_io paths 35.382 1.644 M4
+    put_io paths 32.790 1.644 M4
   }
   finish_dot {
     foreach {a n s lo} {a 50 0 0 b 49 50 1 scale 8 99 0} {
       for {set i 0} {$i < $n} {incr i} {
         set x [top_x 0 [expr {$i+$s}]]
         if {$a eq "scale"} {set x [expr {$x+1.44}]}
-        put_io [pin $a [expr {$i+$lo}]] $x 55.038 M5
+        put_io [pin $a [expr {$i+$lo}]] $x 51.798 M5
       }
     }
     for {set i 0} {$i < 32} {incr i} {
@@ -216,7 +216,7 @@ switch $top {
   }
   default {error "unknown block"}
 }
-set density [expr {$top eq "finish_dot" ? 0.63 : 0.60}]
+set density [expr {$top eq "finish_dot" ? 0.75 : ($top eq "patch" ? 0.73 : 0.60)}]
 global_placement -density $density
 estimate_parasitics -placement
 remove_buffers

@@ -16,7 +16,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 PRICES = ROOT / "silicon/etched-rows.yaml"
 MACHINE = HERE / "machine.yaml"
-PORTS, PLANES, PAIRS, ROWS = 16, 5, 32, 1168
+PORTS, PLANES, PAIRS, ROWS = 16, 7, 32, 832
 PAGE, LAYERS, BATCH, D = 4096, 80, 32, 8192
 PAGES = PORTS * PLANES * PAIRS * ROWS
 LIMIT = PAGES * 95 // 100
@@ -32,8 +32,9 @@ HEAD_AT = STRIDE * LAYERS
 INPUT_AT = HEAD_AT + math.ceil(TABLE / PORTS)
 META_AT = INPUT_AT + math.ceil(TABLE / PORTS)
 END_AT = META_AT + 2
-PANELS, SLICES, GROUPS = 14, 4, 24
-SIDE = 5.160
+PANELS, SLICES, GROUPS = 14, 3, 24
+SIDE = 4.388
+PEER = math.sqrt(16 * 64 * 1148 * 2048 / 91959675.087517)  # #474 at a0abbaff
 # Consecutive 16-pair groups touch different planes, including at wraparound.
 
 
@@ -55,7 +56,7 @@ def inverse(port: int, plane: int, bank: int, row: int) -> int:
     ):
         raise ValueError((port, plane, bank, row))
     pair = bank % PAIRS
-    band = row * 10 + plane + 5 * (pair // 16)
+    band = row * (2 * PLANES) + plane + PLANES * (pair // 16)
     return (band * 16 + pair % 16) * PORTS + port
 
 
@@ -104,7 +105,10 @@ def fee(side: float, planes: int, *, interface: float = 1) -> float:
 def grouped_fee(side: float = SIDE, planes: int = PLANES, *, width: int = 8) -> float:
     """Two array tests in parallel batches plus serial logic and link checks."""
     seconds = (
-        (1 + 2 * planes / width + (0.012 if planes == 5 else 0.01) * planes) * side**2 * 6 / 50
+        (1 + 2 * planes / width + ({5: 0.012, 6: 0.016, 7: 0.018}.get(planes, 0.01)) * planes)
+        * side**2
+        * 6
+        / 50
     )
     return math.ceil(seconds * 3.82 * 321.943 / 218.056) / 100
 
@@ -154,7 +158,7 @@ def etched(
     test: float | None = None,
     logic: float = 8000,
     bond: float = 0.995,
-    street: float = 0.015,
+    street: float = 0.0125,
     edge: float = 2,
     independent: bool = False,
     extra: float = 0,
@@ -198,12 +202,12 @@ def comparison(
     logic: float = 8000,
     wafer: float = 5992,
 ) -> list[tuple[str, float, float, float]]:
-    """Five planes, previous four and #474. Set each design's own area-based times."""
+    """Seven planes, previous five and #474. Set each design's own area-based times."""
     rows = []
     for planes, side, edge, street in [
-        (5, SIDE, 2.0, 0.015),
-        (4, 5.732, 2.0, 0.010),
-        (4, 5.732, 2.25, 0.080),
+        (7, SIDE, 2.0, 0.0125),
+        (5, 5.160, 2.0, 0.015),
+        (5, PEER, 2.0, 0.0125),
     ]:
         full = fee(side, planes)
         tests = (
@@ -211,7 +215,7 @@ def comparison(
             grouped_fee(side, planes, width=16),
             grouped_fee(side, planes),
             grouped_fee(side, planes, width=4),
-            fee(side, planes, interface=0.012 if planes == 5 else 0.01),
+            fee(side, planes, interface={5: 0.012, 6: 0.016, 7: 0.018}.get(planes, 0.01)),
             full,
             2 * full,
             10.0,
@@ -235,7 +239,7 @@ def comparison(
     names = (
         "before test",
         "all ports",
-        "selected",
+        "eight ports",
         "four ports",
         "short",
         "full",
@@ -247,37 +251,70 @@ def comparison(
     ]
 
 
+def parity(*, competing: bool = False) -> float:
+    """Break-even join yield against the prior card or the 16-port comparison."""
+    lo, hi = 0.90, 1.0
+    for _ in range(50):
+        mid = (lo + hi) / 2
+        rows = comparison(mid)
+        other = rows[1][3] if competing else rows[2][2]
+        if rows[2][1] > other:
+            lo = mid
+        else:
+            hi = mid
+    return (lo + hi) / 2
+
+
 def prices() -> None:
     _, current, previous, peer = comparison()[2]
-    print("selected, previous and #474", current, previous, peer)
-    for other in (previous, peer):
+    print("eight ports each", current, previous, peer)
+    print("#474 at sixteen ports", comparison()[1][3])
+    print("break-even vs prior, #474", parity(), parity(competing=True))
+    for bond in (0.95, 0.97, 0.98, 0.99, 0.995, 1.0):
+        _, seven, five, _ = comparison(bond)[2]
+        print(
+            "max extra cooler USD vs prior, #474",
+            bond,
+            five - seven,
+            comparison(bond)[1][3] - seven,
+        )
+    package = 8 * SIDE**2 * 0.025253
+    sites = math.floor(math.pi * (148 / (SIDE + 0.0125)) * (148 / (SIDE + 0.0125) - math.sqrt(2)))
+    print(
+        "perfect card yield",
+        8 * ((8000 + PLANES * (5992 + 1000)) / sites + grouped_fee()) + package,
+    )
+    for other in (previous, peer, comparison()[1][3]):
         print("headroom", other, headroom(other), "at 1%", headroom(other, 0.01)[0])
     for edge in (2, 2.25, 3, 5):
-        print("edge", edge, [etched(edge=edge, street=s) for s in (0.015, 0.020, 0.080)])
+        print("edge", edge, [etched(edge=edge, street=s) for s in (0.0125, 0.015, 0.020, 0.080)])
     print("extra USD 500, 1% loss", etched(extra=500, loss=0.01))
-    print("shared substrate", shared(current), shared(previous, 5.732), shared(peer, 5.732))
-    print("independent", comparison(independent=True)[2])
+    print("shared substrate", shared(current), shared(previous, 5.160), shared(peer, PEER))
+    print("independent, eight active", comparison(independent=True)[2])
+    print("independent, sixteen active", comparison(independent=True)[1])
+    print("test prices", [grouped_fee(width=n) for n in (16, 8, 4)], fee(SIDE, PLANES))
     print("N7 quote", comparison(logic=9500)[2])
     print("higher DRAM wafer", comparison(wafer=6992)[2])
-    print("perfect yield", 8 * (42960 / 2442 + 0.42 + SIDE**2 * 0.025253))
     # Increase logic area or restore controller allowances. This is a price
     # sensitivity with square cover, not a repaired floorplan.
-    active = 25.43243512960
-    for extra in (0.2, 0.7, 1, 2.75, 3.75, 6.50):
+    active = 18.70075119808
+    for extra in (0.20, 0.46, 0.625, 1.085, 2.84842616, 3.93342616, 4.375):
         side = max(SIDE, math.ceil(1000 * (math.sqrt(active + extra) + 0.048)) / 1000)
         print("mm2 added", extra, side, etched(side))
-    for side_um in [5152, 5240, 5244, 5308, 5400]:
+    for side_um in [4372, 4444, 4480, 4500, 5160]:
         print("um side", side_um, etched(side_um / 1000))
 
 
-def sites_in_disk(side_um: int, edge_um: int, street_um: int = 80, *, cross: bool) -> int:
+def sites_in_disk(side_um: int, edge_um: int, street_um: float = 80, *, cross: bool) -> int:
     """Fit full square sites including half the street on each side.
 
     Place either a die center or the crossing of two streets at wafer center.
     Test every corner with integer squared distances. No partial sites.
     """
-    radius = 150_000 - edge_um
-    pitch = side_um + street_um
+    radius = (150_000 - edge_um) * 1000
+    pitch = int(1000 * (side_um + street_um))
+    if pitch != 1000 * (side_um + street_um):
+        raise ValueError("pitch must be whole nm")
     if pitch <= 0 or side_um <= 0 or street_um < 0 or not 0 <= edge_um <= 150_000:
         raise ValueError("invalid geometry")
     stop = radius // pitch + 2
@@ -289,7 +326,7 @@ def footprint(
     density: float = 0.59,
     fraction: float = 0.83,
     pitch: int = 2,
-    groups: int = 296,
+    groups: int = 312,
     rim: int = 24,
     rows: int = ROWS,
 ) -> int:
@@ -332,7 +369,7 @@ class Config:
     overlap: int = 0
     burst: int = 32
     clock: float = 2.0
-    tick: int = 200
+    tick: int = 192
     local: int = 4096
     score_ops: int = 8
     limit: float = 1.0
@@ -343,7 +380,7 @@ class Config:
     reread: bool = False
     delay: int = 16
     receive: int = 16
-    hop: int = 100
+    hop: int = 75
     ports: int = PORTS
     rows: int = ROWS
 
@@ -376,6 +413,7 @@ class Config:
         # One vector unit for scores, one at half rate for merges and scalar work.
         return max(
             self.tick,
+            2 * math.ceil(128 / self.clock),
             self.delay + math.ceil((128 + 70 + 7 + 4) / self.clock) + 32 + 16,
             math.ceil(8192 * self.score_ops / 480) + 48,
             math.ceil(16384 / 128) + 39 + math.ceil(64 * BATCH / 240),
@@ -465,13 +503,15 @@ class Stream:
     def attention(self) -> None:
         c = self.c
         for pair in attention_order(c.self_token):
-            read = sum(x is not None and x < 128 for x in pair)
             ns = math.ceil(128 / c.clock)
-            if read:
-                self.issue(32 * read, ns)
-            else:
-                self.clock += ns
-            self.clock += c.interval - ns
+            # Read one 32-page operand per half. Start PV and its merge one half later.
+            for operand in pair:
+                if operand is not None and operand < 128:
+                    self.issue(32, ns)
+                else:
+                    self.clock += ns
+            self.clock += c.interval - 2 * ns
+        self.clock += math.ceil(128 / c.clock)  # final merge has the same offset
         self.clock += math.ceil(BATCH * 1024 * 6 / (c.local - 16)) + 144
         self.edges.append(self.clock)
 
@@ -507,7 +547,7 @@ def simulated(m: dict[str, Any], c: Config) -> dict[str, Any]:
     d = sizing.vary(d, "tier.stacked_dram.read_bytes_per_s", c.bandwidth * 1e9)
     d = sizing.vary(d, "level.card.bytes_per_s", c.link * 1e9)
     d = sizing.vary(d, "tier.stacked_dram.capacity_bytes", c.ports * PLANES * PAIRS * c.rows * PAGE)
-    d = sizing.vary(d, "tier.sram.read_bytes_per_s", (128 * c.ports + 4096 + c.local) * 1e9)
+    d = sizing.vary(d, "tier.sram.read_bytes_per_s", (128 * c.ports + 2048 + c.local) * 1e9)
     d["topology"][0]["hop_ns"] = c.hop
     return step(d, packed=True)
 
@@ -589,12 +629,13 @@ def surplus(steps: int = 2) -> int:
 def temperature(
     power: float,
     *,
-    cooler: float = 7.1,
+    cooler: float = 3.8,
     hotspot: float = 10.0,
     inlet: float = 17.0,
-    silicon: float = 60,
+    silicon: float = 80,
+    interface: float = 0.82,
 ) -> float:
-    return inlet + hotspot + (cooler + PLANES * 1.2 + silicon / 130) * power / SIDE**2
+    return inlet + hotspot + (cooler + PLANES * interface + silicon / 130) * power / SIDE**2
 
 
 def main() -> None:
@@ -607,8 +648,10 @@ def main() -> None:
     print("card USD, peak W, C", book.cost(m), p, temperature(p))
     for label, args in [
         ("warm water", {"inlet": 25.0}),
+        ("1.2 interfaces", {"interface": 1.2}),
+        ("0.90 interfaces", {"interface": 0.90}),
         ("thick stack", {"silicon": 350.0}),
-        ("warmer plate", {"cooler": 10.8}),
+        ("warmer plate", {"cooler": 7.1}),
     ]:
         print(label, temperature(p, **args))
     print("engine ms and placement", 1e3 * opt["tpot"], opt["capacity_used"])
@@ -630,8 +673,10 @@ def main() -> None:
         ("selected", base),
         ("13 panels", replace(base, panels=13)),
         ("15 panels", replace(base, panels=15)),
-        ("3 slices per side", replace(base, slices=3)),
-        ("80 ns hop", replace(base, hop=80)),
+        ("2 slices per side", replace(base, slices=2)),
+        ("85 ns hop", replace(base, hop=85)),
+        ("90 ns hop", replace(base, hop=90)),
+        ("100 ns hop", replace(base, hop=100)),
         ("200 ns hop", replace(base, hop=200)),
         ("200 ns, 15 panels", replace(base, panels=15, hop=200)),
         ("200 ns, 16 panels", replace(base, panels=16, hop=200)),
@@ -640,6 +685,8 @@ def main() -> None:
         ("longer return", replace(base, receive=32)),
         ("separate refresh", replace(base, interleave=False)),
         ("append RMW", replace(base, reread=True)),
+        ("194 ns ticks", replace(base, tick=194)),
+        ("196 ns ticks", replace(base, tick=196)),
         ("208 ns ticks", replace(base, tick=208)),
         ("10 ops", replace(base, score_ops=10)),
         ("95% active issue", replace(base, limit=0.95)),

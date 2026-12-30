@@ -1,0 +1,31 @@
+# Public calibration (lamport calibrate public): fitted to published measurements,
+# not to this deployment. See docs/design/public-calibration.md.
+{
+  "schema": "calib-v1",
+  "machine": "t4-fp16-1",
+  "data_sha256": "3cf31468d989354540af92f5993c7b36c576db21582263f72beea42fade6b600",
+  "environment": "public calibration: vllm (0.36.0); 9 points from 1 sources",
+  "tier_read_bytes_per_s": {
+    "vram": {
+      "value": 131525426516.94289,
+      "lo": 105766110354.78648,
+      "hi": 163558419255.80344,
+      "n": 9
+    }
+  },
+  "efficiency": {},
+  "c0_s": {
+    "value": 0.0004229055830985713,
+    "lo": 4.942347505515599e-05,
+    "hi": 0.0036187081547048063,
+    "n": 9
+  },
+  "c1_s": {
+    "value": 5e-06,
+    "lo": 5e-06,
+    "hi": 5e-06,
+    "n": 0
+  },
+  "alpha_s": {},
+  "beta_bytes_per_s": {}
+}

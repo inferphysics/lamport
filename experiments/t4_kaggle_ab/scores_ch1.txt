@@ -1,0 +1,16 @@
+=== ab.json ===
+output tokens/s, plan / default: 0.947 (95% CI 0.864-1.036), no significant difference
+tpot_mean_s, plan / default: 1.055 (worse)
+ttft_p50_s, plan / default: 1.078 (no significant difference)
+Every honest result counts, including no difference or a loss.
+
+leaderboard row (paste into your PR):
+| 1 measured A/B | @<you> | 0.947x [0.86, 1.04] | Qwen/Qwen3-0.6B-Base, concurrency 32, <GPU> | <PR link> |
+=== reverse.json ===
+output tokens/s, plan / default: 1.001 (95% CI 0.898-1.109), no significant difference
+tpot_mean_s, plan / default: 1.000 (no significant difference)
+ttft_p50_s, plan / default: 1.000 (no significant difference)
+Every honest result counts, including no difference or a loss.
+
+leaderboard row (paste into your PR):
+| 1 measured A/B | @<you> | 1.001x [0.90, 1.11] | Qwen/Qwen3-0.6B-Base, concurrency 32, <GPU> | <PR link> |

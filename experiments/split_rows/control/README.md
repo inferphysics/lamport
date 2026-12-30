@@ -11,7 +11,7 @@ receive the same instructions. Hardware test uses its own
 
 This study implements the command paths for the 80 transformer layers
 and the vocabulary projection. It checks command timing, mapping of
-each word into two SRAM banks, distribution delay and burst order.
+each command word into two SRAM banks, distribution delay and burst order.
 It leaves the DRAM devices and analog I/O, SRAM macros, arbitration
 with the test path, vector operations, collectives and signal routing
 between blocks as requirements. It assumes **no unplanned stalls**.
@@ -215,8 +215,11 @@ It issues the cached K packet and the older V packet 64 clocks
 apart. Each takes all 16 ports for two successive 32-clock reads.
 No routing of operands, actual multiply or SRAM data is simulated
 in this test. The separate [terminal check](../ARRAY.md#queue-banks)
-replays each page at both single-port banks, including periods
-when an incoming burst overlaps the outgoing packet.
+replays every slice in its two single-port banks, including
+periods when an incoming burst overlaps a packet. The
+[delivery check](../dot/README.md#operand-delivery) verifies the
+permutation and delay of the top input. It treats global wires
+as ideal delays.
 
 1. [image.py](image.py) rebuilds the program from the schedule and
    checks all physical pages for **every** layer base. Test FIFO
@@ -254,7 +257,7 @@ directions. Beat count applies to each enabled port.
 
 ## Local implementation
 
-Use the [same tools and platform as the dot study](../dot/README.md#reproduction).
+The three command blocks use 35.424 × 35.64 µm each, including whitespace.
 Each block gets a 35.424 × 35.64 µm outline, including whitespace.
 Map with TT sequential, simple and buffer cells and a 500 ps ABC
 target. Run OpenROAD with a 1,000 ps clock, 50 ps setup and 25 ps
@@ -269,7 +272,9 @@ empty. The power grid check excludes pad terminals.
 | Issue | 450 | 222.899 | 297 | 1,262.511 |
 | Four-port group | 54 | 33.796 | 52 | 1,262.511 |
 | Redirect | 303 | 216.892 | 240 | 1,262.511 |
-| Test monitor | 42 | 19.202 | 36 | 1,262.511 |
+| Test monitor | 42 | 19.202 | 29 | 99.261 |
+| Return timer | 14 | 9.462 | 14 | 74.650 |
+| 128-bit comparison | 9 | 15.090 | 17 | 59.720 |
 
 | Corner | Issue setup / hold ps | Group setup / hold ps | Redirect setup / hold ps |
 | --- | ---: | ---: | ---: |
@@ -277,9 +282,10 @@ empty. The power grid check excludes pad terminals.
 | TT | 190.966 / 42.618 | 199.900 / 52.876 | 212.048 / 53.214 |
 | FF | 284.744 / 23.235 | 298.046 / 29.984 | 306.395 / 28.585 |
 
-The fourth block is the [service-rate test monitor](../screen/README.md#service-rate-burst).
-Four copies count under built-in test. The six command outlines
-comprise one issue block, one redirect and four groups.
+The last three blocks are [service-rate monitors](../screen/README.md#service-rate-burst).
+Four flag latches, four return timers and 128 comparisons
+count under built-in test. The six command outlines comprise
+one issue block, one redirect and four groups.
 Charge all six local outlines separately. Grouping the four
 destinations into two control domains leaves 0.625 mm² for
 higher-level programming and shared DRAM control. One setup core
@@ -315,6 +321,6 @@ For the physical flow, point `PDK7` at the pinned ASAP7 platform
 directory, ensure Yosys, yosys-abc, Verilator and OpenROAD are on
 the path and run `bash run.sh "$work/physical"`. This run includes
 the RTL test. Use [speed.sh](../screen/speed.sh) for the joint
-monitor and codec simulation. Each block directory contains map.log, layout.log,
+monitor, queue and codec simulation. Each block directory contains map.log, layout.log,
 lane.drc, lane.spef and match.log. Library versions and placement
 choices can change the timing result.

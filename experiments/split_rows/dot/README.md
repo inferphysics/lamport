@@ -17,7 +17,7 @@ There are three different checks.
 3. Check boundary pins and one-hop timing separately. This allows a
    tighter estimate than cell area divided by an assumed utilization.
    It leaves global clocks, the power distribution above the blocks,
-   SRAM, input steering, other logic and the routes between blocks to
+   SRAM, global steering, other logic and the routes between blocks to
    a future full design. No inference workload or foundry sign-off
    has been run on a physical device.
 
@@ -103,15 +103,72 @@ The 64 columns finish in staggered groups, overlapping for up to
 Arrange the scratch banks by panel and column, with even and odd
 beats interleaved in pairs.
 
+## Operand delivery
+
+The old approach delayed the top operand by c half-ns clocks
+for column c, replicated over 32 paths. The 516,096 register
+positions alone overstate the number of paths in simultaneous
+use, yet say little about the wiring. Make the first part of
+the delay a [choice of SRAM read time](../ARRAY.md#queue-banks).
+Use the following stages for the **top** operand. Keep row delay
+registers on the left.
+
+* Split each 128-byte queue beat into eight 16-byte slices. In
+  slice s pack columns 8s through 8s+7 of two successive rows
+  of the operand, low row first. Read slice s at t + 4s ns.
+  In a 4 KiB page, beat b supplies rows 2b and 2b+1 of the
+  64 × 64 product input. For attention, concatenate two pages
+  to cover a 128-long reduction on each path.
+* Align ports to panels with [rotate_ports.v](rotate_ports.v).
+  Use 128 identical copies for the 16 bytes of eight slices,
+  each rotating one byte across 16 ports in four registered
+  steps at 1 GHz. For page origin f, lane d takes port
+  (f + d) mod 16. Increment the source slot for ports that
+  wrap. Pass the next bits of f along with each stage. Each
+  slice takes its own delayed start. A new first page may be
+  issued every 32 ns.
+* Dense panels 0 through 14 use the same-numbered lanes, with
+  inactive receivers gated. For attention use panels h = 0…3
+  for K and 4…7 for V. Path j = 0…3 of panel h takes lane
+  (h + 4j) mod 16. Request 2(h mod 4) + floor(j/2) gets two paths.
+  Cache layout uses this permutation and an aligned page origin.
+  The first eight paths at j = 0 share the dense connections.
+  This gives **39** destinations and at most three taps per lane.
+  For the last four packets supply the current K and V locally,
+  with zero padding as in the [attention workload](../README.md#sharing-the-read-path).
+  Gate unused rows or columns. There is no 32-page read from
+  the queue for one locally stored token.
+* [stagger.v](stagger.v) holds the last 0–7 clocks at 2 GHz.
+  Each path gets eight blocks, one per slice. Select the low
+  half on the first edge, then the high half. Unused inputs
+  become zeros. Hold both data and enable for both edges.
+  The lower byte for column 0 enters the local register at
+  15.5 ns and reaches the first feed at 16 ns. Column 8 waits
+  another 4 ns for its SRAM access. In half-ns ticks, byte i of
+  beat b and slice s reaches the feed at
+  `32 + 2b + floor(i/8) + 8s + i mod 8` relative to the start.
+  [distribution.py](../distribution.py) checks all byte offsets
+  then composes the mapping with every packet in both programs.
+
+Budget 5 ns for address, SRAM and capture, 4 ns for rotation,
+4 ns of transport on the 16 lanes, 2 ns on the 39 branches and
+1 ns at the receiver. This is the existing 16 ns operand delay.
+Keep 4 × 16 × 1,024 plus 2 × 39 × 1,024 transport bits and
+two more 16,384-bit register equivalents for retiming and control.
+With 86,400 left operand stages this gives 264,576 registers,
+in addition to the two kinds of routed block. A 0.2916 µm²
+register and 40% utilization give 0.192875904 mm². Charge
+0.08026325 mm² for rotation and 0.12169378 mm² for staggering.
+This budget assumes pipelined SRAM and replication where needed.
+It leaves the macro connections, local bypass, large-scale fanout,
+clock phases, select generation and all long wires unverified.
+Queue timing depends on fixed latency.
+
 ## Physical blocks
 
-This revision shortens the patch by 5.4 µm and narrows it by
-2.592 µm. It also reduces the outline of the final converter.
-The cell logic stays fixed. Move both drain windows, the power
-stripes and the clock and operand pins to fit. Two converter
-widths still span exactly one patch. Net area per panel falls
-20.38% at unchanged arithmetic throughput. The limiting setup
-and hold margins below are both under 5 ps.
+The [arithmetic layout](https://github.com/strongkeep-debug/lamport/tree/18f982aea0ebe6940eb95a6b25df36f1fb9a4ca5/experiments/split_rows/dot)
+is unchanged. Two converter widths span one patch. The
+limiting local setup and hold margins are both under 5 ps.
 
 | Block | Width × height in µm | Instances per panel | Registers per instance | Final cell area, µm² |
 | --- | --- | ---: | ---: | ---: |
@@ -139,6 +196,18 @@ scale and clock pins are checked for the intended offsets.
 The through wires are reserved, with an estimated joining load.
 They have not been routed and extracted at panel level.
 
+| Delivery block | Width × height in µm | Instances per stack | Registers | Final cells, µm² |
+| --- | ---: | ---: | ---: | ---: |
+| rotate_ports | 24.192 × 25.920 | 128 | 518 | 339 |
+| stagger | 131.328 × 2.970 | 312 | 288 | 162 |
+
+One stagger spans four feeds. Reserve room on M5 for vertical
+connections across it. The pin check covers 64 outputs and
+856 through tracks. Four stagger rows in addition to the four feed
+rows raise the tallest panel to 558.36 µm. The sum of areas counts
+the delivery blocks under fixed logic even when the panel count
+changes.
+
 ### Timing
 
 Slack in ps after extraction for each block in isolation.
@@ -150,6 +219,19 @@ setup / hold. Positive is within the specific constraints below.
 | SS, 0.63 V, 100 °C | 4.695 / 16.713 | 24.251 / 17.751 | 32.540 / 21.666 |
 | TT, 0.70 V, 25 °C | 50.806 / 25.068 | 84.901 / 36.306 | 48.929 / 38.092 |
 | FF, 0.77 V, 0 °C | 63.611 / 14.936 | 93.469 / 4.827 | 58.605 / 19.799 |
+
+| Library | rotate_ports | stagger |
+| --- | ---: | ---: |
+| SS | 4.622 / 35.269 | 20.484 / 25.472 |
+| TT | 210.649 / 51.089 | 87.647 / 57.211 |
+| FF | 324.216 / 28.227 | 128.689 / 39.403 |
+
+The 1 ns rotator uses 50 / 25 ps setup / hold uncertainty,
+140–350 ps input delay, 5–100 ps input slew and 0.1–5 fF output
+load. The 500 ps stagger uses 25 / 15 ps, 135–212 ps, 1–100 ps
+and 0.01–3.5 fF respectively. External drivers must meet these
+budgets. In particular, the 4.18 fF rotator input and long
+distribution wires need buffered segments.
 
 Use 25 / 12.5 ps setup / hold uncertainty on the patch, 25 / 18
 on the selector and 50 / 25 on the converter. The 4.695 ps path
@@ -175,19 +257,20 @@ calculation. The driver supplies that delay.
 | patch → feed | 63.668 | 70.530 |
 | feed → patch | 83.527 | 28.978 |
 | patch → finish_dot | 50.533 | 55.954 |
+| stagger → feed | 84.107 | 73.352 |
 
 Bracket input slew at 0.1 and 150 ps and outgoing load at 0.01
-and 3.5 fF on the first two blocks. The largest receiver data pin
-is 2.3802 fF. A 2.7 µm wire through a feed adds 0.444 fF at the
-platform's M5 value of 0.164264 fF/µm. The largest internal interface
-output slew is 104.419 ps rounded up. This assumes one receiver,
+and 3.5 fF for the short joins. The largest data input on
+these joins is 2.3802 fF. A 5.67 µm wire through a feed and
+stagger adds 0.932 fF at 0.164264 fF/µm on M5. The largest
+short-join output slew is 104.419 ps rounded up. This assumes one receiver,
 short joins and a common parent clock within budget. It excludes
 the long external operand and scale networks. Set the selector
 before a wave. Provide a receiver for each rounder output with
 5 fF load allowing 248 ps slew in the slow library, 250 ps of
 external setup cost and 60 ps of external hold.
 
-All three detailed routing reports were empty and local VDD and VSS
+All five detailed routing reports were empty and local VDD and VSS
 shapes were connected with terminal checks disabled. Keep the logs.
 OpenROAD reports 36 LEF grid roundings, output-port timing groups,
 unused macro grids and a physical tap cell without a timing model.
@@ -222,6 +305,15 @@ delay stages are charged separately in fixed power. The traces
 omit glitch power and cannot bound peak activity or predict an
 inference average.
 
+For the new delivery blocks [moving.v](moving.v) checks 4,128
+input clocks including walking inputs, the rotation offsets,
+idle alignment slots and 2,048 clocks of switching activity.
+The VCD gives 8,413 / 20 annotated / unannotated pins for
+rotation and 3,379 / 2 for stagger. Charge 128 × 2.42303 mW
+plus 312 × 2.29805 mW, or 1.027139 W, at FF under fixed
+power. The SS figures are 1.48330 and 1.40763 mW. TT gives
+1.87733 and 1.78529 mW.
+
 ## Reproduction
 
 From this directory on Linux, use Python 3.11, Verilator 5.032,
@@ -243,7 +335,11 @@ binary32 using IEEE rounding to nearest with ties to even.
 one strip to the next on the following tick. It checks **24,576**
 values from 12 full-panel products including long dense reductions,
 128-position attention, a single valid token and randomized stalls.
-No later strip feeds back to an earlier strip.
+No later strip feeds back to an earlier strip. Each top operand passes
+through a simulated rotator and stagger block before the strip. The
+test reuses each block in time. It exercises wrapped dense origins
+and both attention routes. It models fixed transport and SRAM
+delays and supplies the data directly.
 
 For physical checks add Icarus 12.0, Yosys and yosys-abc 0.52,
 [OpenROAD version 26Q4-5064-g53b84b1bfd](https://github.com/The-OpenROAD-Project/OpenROAD/releases/tag/26Q4-5064-g53b84b1bfd)
@@ -273,6 +369,7 @@ identical arbitrary register contents on both sides. This checks
 logic preservation through placement, sizing and clock insertion
 under ideal edges and two-state data. The final test repeats
 the arithmetic simulation with the **routed patch and rounder**.
-The standalone lane and full strip are still RTL. The selector
-has its own 1,088-cycle gate test. RTL to mapped correctness
-is supported by simulation only.
+A separate full-strip simulation repeats all 24,576 output checks
+using routed rotation and stagger with the RTL strip. The standalone
+lane and strip remain RTL. The selector has its own 1,088-cycle gate
+test. RTL to mapped correctness is supported by simulation only.

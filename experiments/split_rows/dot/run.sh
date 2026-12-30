@@ -16,7 +16,25 @@ build() {
     "obj_$top/V$top"
 }
 build dot_check lane.v patch.v finish.v dot_check.v dot_test.cpp
-build strip pair.v lane.v patch.v finish.v strip.v strip_test.cpp
+# Use separate simulator models so each strip need only run once
+# per column pair while the byte interconnect is folded in time.
+panel() {
+    local folder=$1 turn=$2 align=$3
+    local u
+    for u in rotate_ports stagger; do
+        local srcfile=$turn
+        if [[ $u == stagger ]]; then srcfile=$align; fi
+        verilator --cc --build -j 2 --top-module "$u" --Mdir "${folder}_$u" "$srcfile" \
+            >"${folder}_$u.build" 2>&1 || { tail -16 "${folder}_$u.build"; exit 1; }
+    done
+    verilator --cc --exe --build -j 2 --top-module strip --Mdir "${folder}_strip" \
+        -CFLAGS "-I../${folder}_rotate_ports -I../${folder}_stagger" \
+        -LDFLAGS "../${folder}_rotate_ports/Vrotate_ports__ALL.a ../${folder}_stagger/Vstagger__ALL.a" \
+        pair.v lane.v patch.v finish.v strip.v strip_test.cpp \
+        >"${folder}_strip.build" 2>&1 || { tail -16 "${folder}_strip.build"; exit 1; }
+    "${folder}_strip/Vstrip"
+}
+panel plain rotate_ports.v stagger.v
 if [[ -z "${PDK7:-}" ]]; then exit 0; fi
 
 # PDK7 is a local ASAP7 platform as supplied by OpenROAD-flow-scripts.
@@ -56,17 +74,26 @@ yosys -Q -T -s model.ys > model.log
 echo 'module TAPCELL_ASAP7_75t_R(); endmodule' >> cells.v
 
 run_ord() {
-    MODE="$1" openroad -no_splash -no_init -threads 3 -exit ../physical.tcl \
+    MODE="$1" openroad -no_splash -no_init -threads "$threads" -exit ../physical.tcl \
         > "$1.log" 2>&1 || { tail -20 "$1.log"; exit 1; }
 }
-for BLOCK in patch feed finish_dot; do (
+for BLOCK in patch feed finish_dot rotate_ports stagger; do (
     export BLOCK
     mkdir "$BLOCK"
     cd "$BLOCK"
     period=300
     top=switching
+    threads=3
+    flatten=()
     extra=()
     case "$BLOCK" in
+        rotate_ports|stagger)
+            cp "../$BLOCK.v" lane.v
+            top=moving
+            threads=2
+            flatten=(-flatten)
+            if [[ $BLOCK == stagger ]]; then extra=(-DALIGN); else period=500; fi
+            ;;
         patch) cat ../lane.v ../patch.v > lane.v ;;
         feed) cp ../pair.v lane.v; top=move_bits ;;
         finish_dot) cp ../finish.v lane.v; period=620; extra=(-DROUND) ;;
@@ -75,7 +102,7 @@ for BLOCK in patch feed finish_dot; do (
     cat > lane.ys <<EOF
 read_verilog -sv lane.v
 hierarchy -check -top $BLOCK
-synth -top $BLOCK -noabc
+synth -top $BLOCK ${flatten[*]} -noabc
 check -assert
 dfflibmap -liberty ../lib/$seq
 abc -D $period -constr constraint -exe yosys-abc -liberty ../lib/$simple -liberty ../lib/$buf
@@ -92,7 +119,7 @@ EOF
     python3 ../match.py
     run_ord boundary
     iverilog -g2012 "${extra[@]}" -s "$top" -o toggle ../cells.v routed.v \
-        ../switch.v ../feed_check.v
+        ../switch.v ../feed_check.v ../moving.v
     vvp toggle
     run_ord power
     echo "$BLOCK"
@@ -100,6 +127,22 @@ EOF
     grep '^Total ' power.log
 ); done
 python3 boundaries.py
+# Reuse the same numeric workload with the routed steering gates.
+for unit in rotate_ports stagger; do
+    cat > steer.ys <<EOF
+read_verilog -sv cells.v $unit/routed.v
+hierarchy -check -top $unit
+proc
+flatten
+opt_clean
+splitnets
+check -assert
+scc -expect 0
+write_verilog -noattr -simple-lhs $unit-gates.v
+EOF
+    yosys -Q -T -s steer.ys > "$unit.join" 2>&1 || { tail -12 "$unit.join"; exit 1; }
+done
+panel routed rotate_ports-gates.v stagger-gates.v
 # Convert library functions to logic. Reject connectivity errors and combinational cycles.
 cat > join.ys <<'EOF'
 read_verilog -sv cells.v lane.v finish_dot/routed.v patch/routed.v dot_check.v

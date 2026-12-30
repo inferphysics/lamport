@@ -8,6 +8,16 @@ using U = std::uint32_t;
 static Vscreen_order controller;
 static std::uint64_t transfers, refreshes;
 static U block;
+
+// Derive the fast option independently from the previous accepted
+// command. Never keep a row across a refresh, new page or enabled mask.
+struct OpenPage {
+    U plane=0, row=0, pair=0, mask=0;
+    bool open=false, prev_write=false;
+    std::uint64_t hits[2]{};
+    void check_hint(U, U, U, U, bool);
+};
+static OpenPage recent;
 static std::array<U, 16> visits{};
 
 static void check(bool condition) {
@@ -21,6 +31,12 @@ static void clock_step(bool acknowledge) {
     controller.eval();
     controller.clk=1;
     controller.eval();
+}
+
+void OpenPage::check_hint(U tier, U index, U select, U op, bool wr) {
+    bool can_keep=open && op==0 && wr && plane==tier && row==(index>>5) &&
+                  pair==(index&31) && mask==select;
+    check(controller.reuse_row==can_keep);
 }
 
 // After the last tag write, acknowledge the refresh only after two
@@ -112,7 +128,8 @@ struct Retention {
 static Retention retention;
 
 static void refresh() {
-    check(controller.run && controller.refresh && !controller.done);
+    check(controller.run && controller.refresh && !controller.done && !controller.reuse_row);
+    recent.open=false;
     if ((refreshes%11)==0) {
         clock_step(false);
         check(controller.refresh);
@@ -131,9 +148,17 @@ static void emit(U plane, U index, U mask, U mode, U inv, U walking, bool write)
         check(controller.plane==plane && controller.row==(index>>5) && controller.pair_id==(index & 31));
         check(controller.mask==mask && controller.write_page==write);
         check(controller.pattern==mode && controller.inverse==inv && controller.walking==walking);
+        recent.check_hint(plane,index,mask,mode,write);
         if (transfers%37!=0 || delay==2) break;
         clock_step(false);
     }
+    if (controller.reuse_row) ++recent.hits[recent.prev_write];
+    recent.plane=plane;
+    recent.row=index>>5;
+    recent.pair=index&31;
+    recent.mask=mask;
+    recent.open=(mode==0);
+    recent.prev_write=write;
     retention.issue();
     if(mode==0) {
         for (U bits=mask; bits; bits&=bits-1) ++visits[__builtin_ctz(bits)];
@@ -151,7 +176,12 @@ static U grouping(U scan, U id) {
     check(__builtin_popcount(bits)==8);
     return bits;
 }
-int main() {
+static void run(bool extended) {
+    transfers=refreshes=block=0;
+    visits.fill(0);
+    retention=Retention{};
+    recent=OpenPage{};
+    controller.extended=extended;
     controller.reset=1;
     clock_step(false);
     controller.reset=0;
@@ -159,6 +189,7 @@ int main() {
     controller.start=1;
     clock_step(false);
     controller.start=0;
+    controller.extended=!extended; // pin may change after the start pulse
     constexpr U pages=32*976;
     for (U plane=0; plane<6; ++plane) {
         for(U scan=0; scan<4; ++scan) {
@@ -168,13 +199,15 @@ int main() {
                     U slot=(pass==3 || pass==4) ? pages*2-1-n:n;
                     U bg=pass==2 || pass==4;
                     if(pass!=0) emit(plane,slot/2,masks[slot%2],0,bg,scan%2,false);
+                    if(extended && pass!=0 && pass!=5)
+                        emit(plane,slot/2,masks[slot%2],0,bg,scan%2,true);
                     if(pass!=5) emit(plane,slot/2,masks[slot%2],0,pass%2,scan%2,true);
                 }
             }
             flush();
         }
     }
-    for (U v : visits) check(v==40*6*pages);
+    for (U v : visits) check(v==(extended ? 56 : 40)*6*pages);
     std::cout<<"march "<<transfers<<" refresh "<<refreshes<<"\n";
     for(U flip=0;flip<2;++flip) {
         for (bool write : {true,false}) {
@@ -200,9 +233,17 @@ int main() {
             for(bool write:{true,false}) emit(plane,0,0xffffu,2,flip,0,write);
         flush();
     }
-    check(!controller.run && controller.done);
-    check(transfers==16888344 && refreshes==342);
-    check(transfers*200 + refreshes*1171200 + 2*dwell == 3842219200u);
+    check(!controller.run && controller.done && !controller.reuse_row);
+    check(recent.hits[0]==5996544 && recent.hits[1]==(extended ? 5996304 : 0));
+    auto fast=transfers*200 + refreshes*1171200 + 2*dwell
+               - 100*(recent.hits[0]+recent.hits[1]);
+    check(fast==(extended ? 3926569600ULL : 3242564800ULL));
+    std::cout<<"after read "<<recent.hits[0]<<" after write "<<recent.hits[1]
+             <<" raw with reuse ns "<<fast<<"\n";
+    check(transfers==(extended ? 22884888 : 16888344));
+    check(refreshes==(extended ? 414 : 342));
+    check(transfers*200 + refreshes*1171200 + 2*dwell ==
+          (extended ? 5125854400ULL : 3842219200ULL));
     std::cout<<"commands "<<transfers<<" requests "<<refreshes<<" sweeps "<<refreshes+retention.holds<<" ns "
              <<transfers*200 + refreshes*1171200 + 2*dwell<<"\n";
     controller.start=1;
@@ -211,5 +252,9 @@ int main() {
     controller.reset=1;
     clock_step(true);
     check(!controller.run && !controller.done && !controller.refresh);
+}
+int main() {
+    run(false);
+    run(true);
     controller.final();
 }

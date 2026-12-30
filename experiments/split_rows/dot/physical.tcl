@@ -23,6 +23,13 @@ if {$mode eq "boundary"} {
     create_clock -period 1000 [get_ports clk]
     set inputs [get_ports {a* b* scale*}]
     set load 5
+  } elseif {$top eq "rotate_ports"} {
+    create_clock -period 1000 [get_ports clk]
+    set inputs [get_ports {data* start*}]
+    set load 5
+  } elseif {$top eq "stagger"} {
+    create_clock -period 500 [get_ports clk]
+    set inputs [get_ports {both* odd used}]
   } else {
     create_clock -period 500 [get_ports clk]
     if {$top eq "feed"} {
@@ -105,6 +112,36 @@ switch $top {
     set_output_delay -clock clk -min -60 [all_outputs]
     set_load 5 [all_outputs]
   }
+  rotate_ports {
+    create_clock -period 1000 [get_ports clk]
+    set_clock_uncertainty -setup 50 [get_clocks clk]
+    set_clock_uncertainty -hold 25 [get_clocks clk]
+    set inputs [get_ports {data* start*}]
+    set_input_transition -max 100 $inputs
+    set_input_transition -min 5 $inputs
+    set_input_delay -clock clk -max 350 $inputs
+    set_input_delay -clock clk -min 140 $inputs
+    set_output_delay -clock clk -max 400 [all_outputs]
+    set_output_delay -clock clk -min -75 [all_outputs]
+    set_load -max 5 [all_outputs]
+    set_load -min 0.1 [all_outputs]
+    set_max_transition 100 [all_outputs]
+  }
+  stagger {
+    create_clock -period 500 [get_ports clk]
+    set_clock_uncertainty -setup 25 [get_clocks clk]
+    set_clock_uncertainty -hold 15 [get_clocks clk]
+    set inputs [get_ports {odd used both*}]
+    set_input_transition -max 100 $inputs
+    set_input_transition -min 1 $inputs
+    set_input_delay -clock clk -max 212 $inputs
+    set_input_delay -clock clk -min 135 $inputs
+    set_output_delay -clock clk -max 90 [all_outputs]
+    set_output_delay -clock clk -min -73 [all_outputs]
+    set_load -max 3.5 [all_outputs]
+    set_load -min 0.01 [all_outputs]
+    set_max_transition 100 [all_outputs]
+  }
   default {error "unknown block"}
 }
 
@@ -113,6 +150,8 @@ if {$mode eq "power"} {
   foreach c {ss ff tt} { read_spef -scene $c lane.spef }
   if {$top eq "feed"} {
     read_vcd -scope move_bits/uut switch.vcd
+  } elseif {$top in {rotate_ports stagger}} {
+    read_vcd -scope moving/uut switch.vcd
   } else {
     read_vcd -scope switching/uut switch.vcd
   }
@@ -131,6 +170,12 @@ switch $top {
   finish_dot {
     initialize_floorplan -die_area {0 0 16.416 51.840} -core_area {0.216 0.270 16.200 51.570} -site asap7sc7p5t
   }
+  rotate_ports {
+    initialize_floorplan -die_area {0 0 24.192 25.920} -core_area {0.216 0.270 23.976 25.650} -site asap7sc7p5t
+  }
+  stagger {
+    initialize_floorplan -die_area {0 0 131.328 2.970} -core_area {0.216 0.270 131.112 2.700} -site asap7sc7p5t
+  }
   default {error "unknown block"}
 }
 source "$P/make_tracks.tcl"
@@ -139,8 +184,8 @@ set ::env(TAP_CELL_NAME) TAPCELL_ASAP7_75t_R
 set ::env(MACRO_ROWS_HALO_X) 0
 set ::env(MACRO_ROWS_HALO_Y) 0
 source "$P/tapcell.tcl"
-if {$top eq "feed"} {
-  # Leave the two drain windows clear on M5. All M1/M2 rails continue through.
+if {$top in {feed stagger}} {
+  # Leave the vertical M5 windows clear of power for the panel wires.
   add_global_connection -net VDD -inst_pattern {.*} -pin_pattern {^VDD$} -power
   add_global_connection -net VSS -inst_pattern {.*} -pin_pattern {^VSS$} -ground
   global_connect
@@ -214,12 +259,34 @@ switch $top {
     }
     put_io clk 0.042 25.884 M4
   }
+  rotate_ports {
+    place_pins -hor_layers M4 -ver_layers M5
+  }
+  stagger {
+    # Leave 99 drain and eight operand tracks clear in each column.
+    for {set c 0} {$c<8} {incr c} {
+      set low [expr {16.416*$c+3.024}]
+      set high [expr {16.416*$c+13.224}]
+      create_obstruction -layer M5 -region [list $low 0 $high 2.970]
+      for {set j 0} {$j<8} {incr j} {
+          set k [expr {$c*8+$j}]
+          put_io [pin aligned $k] [top_x $c [expr {114+$j}]] 0.042 M5
+          put_io [pin both $k] [top_x $c [expr {122+$j}]] 2.928 M5
+          put_io [pin both [expr {64+$k}]] [top_x $c [expr {130+$j}]] 2.928 M5
+      }
+    }
+    put_io clk 65.676 2.928 M5
+    put_io odd 65.868 2.928 M5
+    put_io used 66.060 2.928 M5
+  }
   default {error "unknown block"}
 }
 set density [expr {$top eq "finish_dot" ? 0.75 : ($top eq "patch" ? 0.73 : 0.60)}]
+if {$top in {rotate_ports stagger}} { set density 0.58 }
 global_placement -density $density
 estimate_parasitics -placement
 remove_buffers
+if {$top eq "stagger"} { buffer_ports -inputs }
 repair_design -slew_margin 20 -cap_margin 20
 detailed_placement
 check_placement -verbose
@@ -240,6 +307,9 @@ switch $top {
   }
   finish_dot {
     repair_timing -hold -allow_setup_violations -hold_margin 22 -max_buffer_percent 55
+  }
+  rotate_ports - stagger {
+    repair_timing -hold -hold_margin 30 -max_buffer_percent 80
   }
   default {error "unknown block"}
 }

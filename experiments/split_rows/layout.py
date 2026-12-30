@@ -16,7 +16,7 @@ HOME = Path(__file__).resolve().parent
 IM = runpy.run_path(str(HOME / "control/image.py"))
 R = IM["R"]
 NX, NY = 64, 65
-WIDTH, HEIGHT = 1152, 1004
+WIDTH, HEIGHT = 1133, 1004
 COLS, LINES = 512, 488
 CHECK = 6
 WIRE = 2 * (COLS + CHECK)
@@ -27,6 +27,33 @@ X = math.sqrt(CELL * 37.9 / 33.1)
 Y = CELL / X
 PORT = WIDTH * HEIGHT
 ROWS = int(R["ROWS"])
+
+
+def mat_lines(x: int, *, checks: int = 16) -> int:
+    """Data and check bitlines for one vertical column including the paired ends."""
+    if not 0 <= x < NX:
+        raise ValueError(x)
+    return COLS + (checks if (x % 32 // 2) % 3 == 0 else 0)
+
+
+def packing() -> tuple[int, int, int]:
+    """Account for every used bitline at one local wordline. All LINES repeat it."""
+    start = unused = 0
+    for x in range(NX):
+        n = mat_lines(x)
+        for y in range(NY):
+            for bit in range(n):
+                if (y == 0 and bit % 2 == 0) or (y == NY - 1 and bit % 2 == 1):
+                    unused += 1
+                    continue
+                assert cell(*address(x, y, 0, bit)) == (x, y, 0, bit)
+        # Physical bitlines have the same coordinates in all rows of a column.
+        # Charge the unused half rows, 16 repair and four dummy positions.
+        start += n + 20
+    assert start == 24 * 548 + 40 * 532
+    assert unused == start - 20 * NX
+    assert unused * (NY - 1) * LINES == 64 * ROWS * 16 * WIRE
+    return start, unused, start * NY * (LINES + 12)
 
 
 def stripe(bank: int, row: int) -> int:
@@ -53,7 +80,7 @@ def cell(bank: int, row: int, beat: int, wire: int) -> tuple[int, int, int, int]
 
 
 def address(x: int, y: int, line: int, bit: int) -> tuple[int, int, int, int]:
-    if not (0 <= x < NX and 0 <= y < NY and 0 <= line < LINES and 0 <= bit < 528):
+    if not (0 <= x < NX and 0 <= y < NY and 0 <= line < LINES and 0 <= bit < mat_lines(x)):
         raise ValueError((x, y, line, bit))
     if (y == 0 and bit % 2 == 0) or (y == 64 and bit % 2 == 1):
         raise ValueError("unused half of edge mat")
@@ -74,7 +101,7 @@ def burst_check() -> tuple[int, int]:
     """All starting offsets in each used row type, including the half-occupied ends."""
     windows = worst = 0
     for x, y in product(range(32), (0, 1, 64)):
-        n = 528 if (x // 2) % 3 == 0 else 512
+        n = mat_lines(x)
         beats: list[int | None] = []
         for bit in range(n):
             if y in (0, 64) and bit % 2 == (y == 64):
@@ -132,7 +159,7 @@ def array_check() -> int:
 def fifo(
     head: bool, slip: int = 0, panels: int = 14, frequent: bool = False
 ) -> tuple[int, int, int]:
-    """Replay a whole template at single-port SRAM terminals, one 128-byte beat at a time.
+    """Undelayed control. For the actual staggered reads see distribution.py.
 
     Slot and beat identify the address. Track the page tag separately to detect
     stale reads and early overwrites, including partial-stripe handoffs.
@@ -194,12 +221,14 @@ def size(
     sideband: int = 16,
     mats: int = NY,
 ) -> float:
-    return NX * mats * (COLS + spare_col + 4 + sideband) * (LINES + 8 + 4) * cell_area / fill
+    lines = sum(mat_lines(x, checks=sideband) + spare_col + 4 for x in range(NX))
+    return lines * mats * (LINES + 8 + 4) * cell_area / fill
 
 
 def pitch_budget() -> tuple[float, float]:
     """Band width per local word driver and height per sensing strip."""
-    return (WIDTH - NX * 548 * X) / (NX + 1), (HEIGHT - NY * 500 * Y) / (NY - 1)
+    extent = sum(mat_lines(x) + 20 for x in range(NX))
+    return (WIDTH - extent * X) / (NX + 1), (HEIGHT - NY * 500 * Y) / (NY - 1)
 
 
 def sell(need: float) -> tuple[float, float]:
@@ -213,6 +242,13 @@ def density_check(fraction: float, density: float = DENSITY) -> float:
     return 64 * ROWS * 2048 * 8 * fraction * (WIRE / 1024) * 1e6 / (density * 2**30)
 
 
+def cross_check(fraction: float = 0.83, *, uniform: bool = False) -> float:
+    """Count every physical site here, but only data and ECC cells in the DDR5 reference."""
+    raw = NY * 500 * sum(548 if uniform else mat_lines(x) + 20 for x in range(NX))
+    ddr = 16 * 2**30 * (136 / 128)
+    return 36 * 1e6 * fraction * (raw / ddr) / (1.30 * 1.25)
+
+
 def pad_map() -> dict[tuple[int, int], str]:
     """Map external signal sites from the top. Opposite sides reverse clockwise order."""
     result: dict[tuple[int, int], str] = {}
@@ -220,7 +256,7 @@ def pad_map() -> dict[tuple[int, int], str]:
     wires += [f"D{i}" for i in range(8, 16)] + ["FEC"]
 
     def add(x: int, y: int, name: str) -> None:
-        assert 0 <= x < 52 and 0 <= y < 44 and (x, y) not in result
+        assert 0 <= x < 51 and 0 <= y < 44 and (x, y) not in result
         result[x, y] = name
 
     for right, lane, lower in product(range(2), range(3), range(2)):
@@ -229,7 +265,7 @@ def pad_map() -> dict[tuple[int, int], str]:
         for k, wire in enumerate(wires):
             depth = 3 * lane + 2 * (k % 2)
             add(
-                51 - depth if right else depth,
+                50 - depth if right else depth,
                 10 + 10 * lower + k // 2,
                 f"{end}{lane}_{direction}_{wire}",
             )
@@ -241,7 +277,7 @@ def pad_map() -> dict[tuple[int, int], str]:
         add(13 + i, 43, f"C{i}")
     assert len(set(result.values())) == len(result)
     extra = 0
-    for x, y in product(range(52), range(44)):
+    for x, y in product(range(51), range(44)):
         if (x, y) not in result:
             add(x, y, "P" if extra % 2 else "G")
             extra += 1
@@ -263,6 +299,7 @@ def opens(panels: int = 14, frequent: bool = False) -> tuple[int, int]:
 
 
 def main() -> None:
+    print("physical bitlines across port, half-row slots, cells", packing())
     print("bytes per port", array_check(), "um between mats", pitch_budget())
     print("16-cell windows, failing 17-cell controls", burst_check())
     print("max cell um2", CELL * PORT / size(), "min fill", size(fill=1) / PORT)
@@ -271,13 +308,16 @@ def main() -> None:
         ("selected", size()),
         ("24 spares", size(spare_col=24)),
         ("extra mat row", size(mats=66)),
-        ("32 additional positions per mat", size(sideband=32)),
+        ("32 check positions on wired mats", size(sideband=32)),
         ("82% cell fill", size(fill=0.82)),
         ("850 nm2", size(0.00085)),
         ("900 nm2", size(0.0009)),
         ("1000 nm2", size(0.001)),
         ("D1c at 0.59, 83/100 bank fraction", density_check(0.83, 0.59)),
-        ("D1d 83/100 bank fraction", density_check(0.83)),
+        ("LPDDR comparison at 83%", density_check(0.83)),
+        ("DDR5 comparison at 83%, only wired checks", cross_check()),
+        ("DDR5 uniform mats", cross_check(uniform=True)),
+        ("DDR5 comparison at 85%", cross_check(0.85)),
     ):
         print(case, need, sell(need))
     print("C4", Counter(k if k in ("P", "G") else "signal" for k in pad_map().values()))
@@ -285,7 +325,7 @@ def main() -> None:
         print(
             panels,
             head,
-            "beats, overlaps, conflicts",
+            "undelayed control, beats, overlaps, conflicts",
             fifo(head, 0, panels),
             "one ns slip",
             fifo(head, 1, panels),

@@ -3,7 +3,9 @@
 // stable until that pulse. Reset and start are synchronous.
 module screen_order (
     input wire clk, input wire reset, input wire start, input wire complete,
+    input wire extended, // sample at start, add a same-value write before each flip
     output reg run, output reg refresh, output reg done,
+    output wire reuse_row, // optional hint, same open page on the preceding command
     output reg [15:0] mask, output reg [2:0] plane, output wire [10:0] row,
     output wire [4:0] pair_id, output wire [1:0] pattern, output reg inverse,
     output reg [10:0] walking, output reg write_page
@@ -17,7 +19,7 @@ module screen_order (
     reg [15:0] address;
     reg [3:0] port;
     reg [16:0] elapsed;
-    reg write_back;
+    reg write_back, rewrite, extra;
     reg [10:0] index;
     reg last;
     wire descending = sweep==3 || sweep==4;
@@ -29,6 +31,12 @@ module screen_order (
     wire boundary = stage==MARCH ? scan_done :
                     stage==TAG ? address==LAST && group_id==1 :
                     stage==WALK ? scan==3 && walking==1035 : scan==3;
+    // A triplet is read, optional same-value write, then inverted write.
+    // Keep all reads cold. A refresh between commands closes the page,
+    // leaving elapsed at zero for exactly the first page command after it.
+    // Only use the hint if the physical row is open and the test allows it.
+    assign reuse_row=run && !refresh && stage==MARCH && paired &&
+                     (rewrite || write_back) && (elapsed!=0);
     assign row=address[15:5];
     assign pair_id=address[4:0];
     assign pattern = stage==WALK ? 3 : stage==SIGNATURE ? 2 : stage;
@@ -49,7 +57,7 @@ module screen_order (
         if (stage==WALK) mask=16'b1 << port;
         if (stage==SIGNATURE) mask=16'hffff;
         if (stage==MARCH) begin
-            write_page=sweep==0 || write_back;
+            write_page=sweep==0 || rewrite || write_back;
             inverse=(sweep==2 || sweep==4) ^ write_back;
             walking={10'b0,scan[0]};
         end else begin
@@ -65,6 +73,7 @@ module screen_order (
             done<=0; refresh<=0; last<=0;
             stage<=MARCH; sweep<=0; scan<=0;
             plane<=0; address<=0; group_id<=0;
+            extra<=!reset && extended; rewrite<=0;
             index<=0; write_back<=0; port<=0; elapsed<=0;
         end else if (run && complete) begin
             if (refresh) begin
@@ -83,7 +92,10 @@ module screen_order (
                 case(stage)
                     MARCH: begin
                         if (!advance) begin
-                            write_back<=1;
+                            // In extended mode first repeat the word just read.
+                            // The next write still uses the opposite value.
+                            rewrite<=extra && !rewrite;
+                            write_back<=!extra || rewrite;
                         end else begin
                             write_back<=0;
                             if (!edge_group) group_id<=descending ? group_id-1'b1 : group_id+1'b1;

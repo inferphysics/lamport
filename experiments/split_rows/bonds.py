@@ -11,7 +11,7 @@ from collections import Counter
 from collections.abc import Iterator
 from itertools import product
 
-WIDTH, HEIGHT = 1176, 1004
+WIDTH, HEIGHT = 1157, 1004
 STRIP = 24
 PITCH = 2
 RIM = 24

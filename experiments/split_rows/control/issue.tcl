@@ -16,7 +16,11 @@ report_units
 create_clock -period 1000 [get_ports clk]
 set_clock_uncertainty -setup 50 [get_clocks clk]
 set_clock_uncertainty -hold 25 [get_clocks clk]
-if {$top eq {observe}} {
+if {$top eq {return_window}} {
+ set inputs [get_ports {clear opened valid* inverse select_page}]
+} elseif {$top eq {return_check}} {
+ set inputs [get_ports {phase left right payload* clear valid}]
+} elseif {$top eq {observe}} {
  set inputs [get_ports {clear receive_data* corrected* poison*}]
 } elseif {$top eq {stream_issue}} {
  set inputs [get_ports {reset prepare start epoch_reset phase* row_base* writer_pc* reader_pc* writer_word* reader_word*}]
@@ -33,7 +37,15 @@ set_output_delay -clock clk -max 400 [all_outputs]
 set_output_delay -clock clk -min -75 [all_outputs]
 set_load -max 5 [all_outputs]
 set_load -min 0.1 [all_outputs]
-initialize_floorplan -die_area {0 0 35.424 35.64} -core_area {0.216 0.270 35.208 35.37} -site asap7sc7p5t
+if {$top eq {return_window}} {
+ initialize_floorplan -die_area {0 0 8.640 8.640} -core_area {0.216 0.270 8.424 8.370} -site asap7sc7p5t
+} elseif {$top eq {return_check}} {
+ initialize_floorplan -die_area {0 0 6.912 8.640} -core_area {0.216 0.270 6.696 8.370} -site asap7sc7p5t
+} elseif {$top eq {observe}} {
+ initialize_floorplan -die_area {0 0 9.936 9.990} -core_area {0.216 0.270 9.720 9.720} -site asap7sc7p5t
+} else {
+ initialize_floorplan -die_area {0 0 35.424 35.64} -core_area {0.216 0.270 35.208 35.37} -site asap7sc7p5t
+}
 source "$P/make_tracks.tcl"
 source "$P/setRC.tcl"
 set ::env(TAP_CELL_NAME) TAPCELL_ASAP7_75t_R

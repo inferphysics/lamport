@@ -26,7 +26,9 @@ def phases(descending: bool, scan: int) -> tuple[int, ...]:
     return order[::-1] if descending else order
 
 
-def march(length: int, scan: int) -> Iterator[tuple[int, int, bool, int]]:
+def march(
+    length: int, scan: int, *, extended: bool = False
+) -> Iterator[tuple[int, int, bool, int]]:
     """Yield address, port mask, write and invert for one plane and background."""
     up, down = range(length), range(length - 1, -1, -1)
     forward = phases(False, scan)
@@ -39,6 +41,8 @@ def march(length: int, scan: int) -> Iterator[tuple[int, int, bool, int]]:
             for addr in addresses:
                 for ports in order:
                     yield addr, ports, False, inverse
+                    if extended:
+                        yield addr, ports, True, inverse
                     yield addr, ports, True, 1 - inverse
     for addr in up:
         for ports in forward:
@@ -57,7 +61,9 @@ def word(port: int, plane: int, row: int, pair: int, beat: int, *, pos: int) -> 
     return lo | ((lo ^ 0xFFFFFFFF) << 32)
 
 
-def budget(width: int = 8, access_ns: int = 200) -> tuple[int, int, int, int]:
+def budget(
+    width: int = 8, access_ns: int = 200, *, extended: bool = False
+) -> tuple[int, int, int, int]:
     """Raw commands and refresh requests in ns, before optional hold time."""
     if (
         not 1 <= width <= PORTS
@@ -76,7 +82,7 @@ def budget(width: int = 8, access_ns: int = 200) -> tuple[int, int, int, int]:
     groups = PORTS // width
     sweep = groups * PAIRS * ROWS
     # Two traversals with uniform and alternating backgrounds on each plane.
-    scans = 4 * PLANES * duration(10 * sweep)
+    scans = 4 * PLANES * duration((14 if extended else 10) * sweep)
     # Write all planes, read all planes. Repeat complemented.
     tags = 4 * PLANES * duration(sweep)
     # Test paths one at a time. Keep every walking polarity.
@@ -161,7 +167,14 @@ def checks() -> None:
 
 
 def projected(
-    a: tuple[int, ...], b: tuple[int, ...], parity: int, other: int, offset: int = 0
+    a: tuple[int, ...],
+    b: tuple[int, ...],
+    parity: int,
+    other: int,
+    offset: int = 0,
+    *,
+    extended: bool = False,
+    style: str = "split",
 ) -> Iterator[tuple[int, bool, int, int]]:
     """Remove commands to cells outside a pair for a two-cell fault model.
 
@@ -174,31 +187,24 @@ def projected(
         first = (0, ag)
         second = (offset, vg)
         seq = (3,) if first == second else (1, 2) if first < second else (2, 1)
-        for mask in seq:
+        # Two faster controls. "ends" coalesces only setup and final read.
+        # "read" also coalesces reads within pairs before the split writes.
+        ends = (3,) if style != "split" and offset == 0 else seq
+        for mask in ends:
             yield mask, True, bg_a, bg_b
         for order in (seq, seq[::-1]):
             for inverse in (0, 1):
+                together = style == "read" and offset == 0
+                if together:
+                    yield 3, False, bg_a ^ inverse, bg_b ^ inverse
                 for mask in order:
-                    yield mask, False, bg_a ^ inverse, bg_b ^ inverse
+                    if not together:
+                        yield mask, False, bg_a ^ inverse, bg_b ^ inverse
+                    if extended:
+                        yield mask, True, bg_a ^ inverse, bg_b ^ inverse
                     yield mask, True, bg_a ^ inverse ^ 1, bg_b ^ inverse ^ 1
-        for mask in seq:
+        for mask in ends:
             yield mask, False, bg_a, bg_b
-
-
-def inject_pair(trace: tuple[tuple[int, bool, int, int], ...], edge: int, mode: int) -> bool:
-    """A transitioning while B is idle forces B low, high or inverted."""
-    x = y = 0
-    for mask, write, a, b in trace:
-        if write:
-            if mask & 1:
-                if mask == 1 and x != a and a == edge:
-                    y = (1 - y) if mode == 2 else mode
-                x = a
-            if mask & 2:
-                y = b
-        elif (mask & 1 and x != a) or (mask & 2 and y != b):
-            return True
-    return False
 
 
 def paired_faults(code: list[tuple[int, ...]], offsets: tuple[int, ...] = (0,)) -> tuple[int, int]:
@@ -207,14 +213,14 @@ def paired_faults(code: list[tuple[int, ...]], offsets: tuple[int, ...] = (0,)) 
         for i, j, z in product((0, 1), (0, 1), offsets):
             trace = tuple(projected(code[p], code[q], i, j, z))
             for edge, mode in product((0, 1), (0, 1, 2)):
-                if inject_pair(trace, edge, mode):
+                if disturb(trace, 0, edge, mode):
                     alarms += 1
                 else:
                     misses += 1
     return alarms, misses
 
 
-def projection_check() -> None:
+def projection_check(extended: bool = False) -> None:
     """Check the reduced traces directly against the generator on 3 addresses."""
     for p, q in combinations(range(PORTS), 2):
         for delta in (-1, 0, 1):
@@ -225,7 +231,7 @@ def projection_check() -> None:
             mask = left | right
             projected_ops = []
             for scan in range(4):
-                for addr, ports, write, inv in march(3, scan):
+                for addr, ports, write, inv in march(3, scan, extended=extended):
                     if not ports & mask:
                         continue
                     selects = int(addr == a and bool(ports & left)) + 2 * int(
@@ -233,7 +239,8 @@ def projection_check() -> None:
                     )
                     if selects:
                         projected_ops.append((selects, write, inv, inv ^ (scan & 1)))
-            assert list(projected(groups(p), groups(q), 0, 1, delta)) == projected_ops
+            t = projected(groups(p), groups(q), 0, 1, delta, extended=extended)
+            assert list(t) == projected_ops
 
 
 def coord_check() -> None:
@@ -280,17 +287,17 @@ def coord_check() -> None:
         )
 
 
-def small_cells() -> int:
+def small_cells(extended: bool = False) -> int:
     """Inject a stuck bit and a blocked transition for each direction."""
     errors = 0
     for p in range(PORTS):
         for index, parity in product(range(4), (0, 1)):
             trace = []
             for scan in range(4):
-                for addr, ports, write, inv in march(4, scan):
+                for addr, ports, write, inv in march(4, scan, extended=extended):
                     if ports & (1 << p) and addr == index:
                         trace.append((write, (scan & parity) ^ inv))
-            assert len(trace) == 40
+            assert len(trace) == (56 if extended else 40)
             for kind, level in product(("stuck", "blocked"), (0, 1)):
                 state = 0
                 for write, val in trace:
@@ -307,11 +314,140 @@ def small_cells() -> int:
     return errors
 
 
+def page_hits(extended: bool) -> tuple[int, int]:
+    """Writes immediately following a read or write of the same open page.
+
+    One scan. Groups are contiguous within each paired sweep. A refresh
+    splits the pair or triplet if a page command starts on a divider tick.
+    Count the splits by their absolute offsets from the start of the scan.
+    """
+    size = 2 * ROWS * PAIRS
+    span = 3 if extended else 2
+    after_read, after_write = 4 * size, 4 * size if extended else 0
+    for boundary in range(75_000, (4 * span + 1) * size, 75_000):
+        if boundary < size:
+            continue
+        position = (boundary - size) % span
+        after_read -= int(position == 1)
+        after_write -= int(position == 2)
+    return after_read * 4 * PLANES, after_write * 4 * PLANES
+
+
+def extended_budget(
+    width: int = 8,
+    access_ns: int = 200,
+    *,
+    extended: bool = False,
+    rate: int = 512,
+    control_ns: int = 4000,
+    setup_ns: int = 1_000_000,
+    area: float = 4.676 * 4.064,
+    hit_ns: int | None = None,
+    close_after_write: bool = False,
+) -> tuple[int, int, int]:
+    """Array and link schedules in ns and price in cents for a complete stack.
+
+    Reserve the larger of the reference allowance and the explicit schedule
+    in each bucket. Rates in decimal MB/s. Assumes a continuous local clock.
+    """
+    if min(rate, area) <= 0 or min(control_ns, setup_ns) < 0:
+        raise ValueError("invalid tester parameters")
+    march_ns, tag_ns, walk_ns, sig_ns = budget(width, access_ns, extended=extended)
+    groups = (921 + 16) * 2 * PLANES
+    trips = 4 * groups
+    # Two images resident in SRAM. Read status after each complete return.
+    local_bytes = 2 * 2**20 + 8192 + 64 * trips
+    local_ns = trips * (2048 + control_ns) + PLANES * setup_ns
+    array = march_ns + tag_ns + 64_000_000 + local_ns + math.ceil(1000 * local_bytes / rate)
+    link_bytes = PLANES * (2 * 2**20 + 512)
+    interface = walk_ns + sig_ns + PLANES * (1600 + setup_ns) + math.ceil(1000 * link_bytes / rate)
+    interval = area * 6 / 50
+    limit = (14 / width) * interval * ((15 / 11) if extended else 1)
+    if hit_ns is not None:
+        if width != 8 or not extended or not 64 <= hit_ns <= access_ns:
+            raise ValueError("require the extended eight-port schedule and a complete burst")
+        # All reads reopen the row. Reduce the allowance only in proportion
+        # to the array page time saved, keeping at least the original 14/8.
+        reads, writes = page_hits(extended)
+        discount = (access_ns - hit_ns) * (reads + (0 if close_after_write else writes))
+        array -= discount
+        original = 44 * PLANES * 2 * PAIRS * ROWS * access_ns
+        limit = 14 / width * interval * max(1, 15 / 11 - discount / original)
+    sec = interval + max(array * 1e-9, limit) + max(interface * 1e-9, 0.108 * interval)
+    return array, interface, math.ceil(sec * 3.82 * 321.943 / 218.056)
+
+
+def disturb(
+    trace: tuple[tuple[int, bool, int, int], ...],
+    action: int,
+    level: int,
+    effect: int,
+    initial: int = 0,
+) -> bool:
+    """An event on A while B is idle disturbs B. Check the complete repeated trace.
+
+    Event 0 changes A to level. Event 1 rewrites that level. Event 2 reads it.
+    Event 3 writes it regardless of the original value. Disturbance may be
+    overwritten, or two inversions may cancel before the next observation.
+    """
+    x, y = divmod(initial, 2)
+    for mask, write, a, b in trace:
+        if not write and ((mask & 1 and x != a) or (mask & 2 and y != b)):
+            return True
+        triggered = (write and action in (int(x == a), 3)) or (not write and action == 2)
+        if mask == 1 and a == level and triggered:
+            y = 1 - y if effect == 2 else effect
+        if write:
+            if mask & 1:
+                x = a
+            if mask & 2:
+                y = b
+    return False
+
+
+def sensitivity(
+    *, extended: bool, offsets: tuple[int, ...] = (0,), style: str = "split", initial: int = 0
+) -> list[int]:
+    counts = [0] * 4
+    for p, q in permutations(range(PORTS), 2):
+        for i, j, z in product((0, 1), (0, 1), offsets):
+            t = tuple(projected(groups(p), groups(q), i, j, z, extended=extended, style=style))
+            for event, level, effect in product(range(4), (0, 1), range(3)):
+                counts[event] += disturb(t, event, level, effect, initial)
+    return counts
+
+
+def compare_screens() -> None:
+    for extra in (False, True):
+        print("same-address detections", extra, sensitivity(extended=extra))
+        print("offset detections", extra, sensitivity(extended=extra, offsets=(-1, 1)))
+        for w in (16, 8, 4):
+            print("width", w, extra, "array ns, link ns, cents", extended_budget(w, extended=extra))
+        for rate in (512, 256, 20):
+            print("MB/s", rate, extra, extended_budget(extended=extra, rate=rate))
+    assert sensitivity(extended=False) == [5760, 1005, 5760, 5760]
+    assert sensitivity(extended=False, style="ends") == [5760, 0, 5760, 5760]
+    assert sensitivity(extended=False, style="read")[0] == 4416
+    assert extended_budget(16) == (2_169_451_248, 229_623_600, 27)
+    assert extended_budget(8) == (3_930_936_048, 229_623_600, 37)
+    assert extended_budget(8, extended=True) == (5_214_571_248, 229_623_600, 45)
+    assert page_hits(False) == (5_996_544, 0)
+    assert page_hits(True) == (5_996_544, 5_996_304)
+    for target in (100, 102, 120, 200):
+        for close in (False, True):
+            row = extended_budget(extended=True, hit_ns=target, close_after_write=close)
+            print("write ns", target, "close after write", close, row)
+    for state in range(4):
+        assert sensitivity(extended=True, offsets=(-1, 0, 1), initial=state) == [17280] * 4
+
+
 def validate() -> None:
     checks()
     projection_check()
+    projection_check(True)
     coord_check()
-    assert small_cells() == 512
+    assert small_cells() == small_cells(True) == 512
+    compare_screens()
     print("bit faults", 512)
     fixed = paired_faults([(p // 8,) * 4 for p in range(PORTS)])
     rotated = [groups(p) for p in range(PORTS)]

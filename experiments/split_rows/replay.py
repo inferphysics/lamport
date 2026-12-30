@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import runpy
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
@@ -14,6 +15,7 @@ from lamport.silicon import load_silicon
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+SCREEN = runpy.run_path(str(HERE / "screen/screen.py"))
 PRICES = ROOT / "silicon/etched-rows.yaml"
 MACHINE = HERE / "machine.yaml"
 PORTS, PLANES, PAIRS, ROWS = 16, 6, 32, 976
@@ -33,7 +35,7 @@ INPUT_AT = HEAD_AT + math.ceil(TABLE / PORTS)
 META_AT = INPUT_AT + math.ceil(TABLE / PORTS)
 END_AT = META_AT + 2
 PANELS, SLICES, GROUPS = 14, 3, 24
-DX, DY = 4.752, 4.064
+DX, DY = 4.676, 4.064
 SIDE = math.sqrt(DX * DY)  # Lamport uses the square root of die area.
 PRIOR = math.sqrt(4.848 * 3.768)  # #455 at 5706156a
 PEER = math.sqrt(4.388 * 4.349856)  # #474 at 8b05b3e4
@@ -106,12 +108,12 @@ def fee(side: float, planes: int, *, interface: float = 1) -> float:
 
 
 def grouped_fee(side: float = SIDE, planes: int = PLANES, *, width: int = 8) -> float:
-    """Two array tests in parallel batches plus serial logic and link checks."""
-    # Do not shrink the array budget just because the plane count fell.
-    # Keep the seven-plane allowance for the same total capacity class.
-    serial = {5: 0.012, 6: 0.018, 7: 0.018}.get(planes, 0.01)
-    passes = 14 if planes == 6 else 2 * planes
-    seconds = (1 + passes / width + planes * serial) * side**2 * 6 / 50
+    """Test with independent arrays and a minimum time for all scheduled commands."""
+    if planes == 6:
+        # The full-rate screen does not scale with raw March parallelism.
+        return SCREEN["extended_budget"](width, area=side**2)[2] / 100
+    serial = {5: 0.012, 7: 0.018}.get(planes, 0.01)
+    seconds = (1 + 2 * planes / width + planes * serial) * side**2 * 6 / 50
     return math.ceil(seconds * 3.82 * 321.943 / 218.056) / 100
 
 
@@ -299,7 +301,7 @@ def prices() -> None:
     )
     for other in (previous, peer, comparison()[1][3]):
         print("headroom", other, headroom(other), "at 1%", headroom(other, 0.01)[0])
-    print("order-dependent breakdown, remove plane, grow die, reprice test")
+    print("order-dependent breakdown, remove plane, grow site, reprice test")
     print(
         card(PRIOR, test=0.36, logic=8000, edge=2, street=0.0125),
         etched(test=0.36),
@@ -320,12 +322,25 @@ def prices() -> None:
             print("independent", scenario, comparison(independent=scenario)[i])
     print("rerun one full screen on every stack", etched(test=2 * grouped_fee()))
     print("test prices", [grouped_fee(width=n) for n in (16, 8, 4)], fee(SIDE, PLANES))
+    for w, ext, speed, ns in (
+        (16, False, 512, 200),
+        (8, False, 512, 200),
+        (8, True, 512, 200),
+        (4, False, 512, 200),
+        (8, False, 256, 200),
+        (8, False, 20, 200),
+        (8, True, 20, 200),
+        (8, False, 512, 216),
+        (8, True, 512, 216),
+    ):
+        ar, io, cents = SCREEN["extended_budget"](w, ns, extended=ext, rate=speed, area=SIDE**2)
+        print("test", w, ext, speed, ns, ar, io, cents, etched(test=cents / 100))
     print("N7 quote", comparison(logic=9500)[2])
     for price in (4988, 5239, 5490, 5992, 6992):
         row = comparison(wafer=price)
         print("DRAM wafer, selected test widths", price, row[2][1], row[2][2], row[1][3])
     # Fixed blocks retained, other areas extrapolated at constant aspect ratio.
-    for extra in (0.20, 0.46, 0.625, 0.8, 1.085, 2.8433384704, 4.375):
+    for extra in (0.20, 0.46, 0.625, 0.8, 1.085, 2.8712352128, 4.375):
         print("mm2 added", extra, area_control(extra=extra))
     for ctrl in (0.35, 0.50):
         print("SRAM mm2/MB", ctrl, area_control(ctrl=ctrl))
@@ -334,8 +349,8 @@ def prices() -> None:
 def area_control(*, extra: float = 0, ctrl: float = 0.274) -> tuple[float, float]:
     """Increase the active area. Keep the old non-core area and interface budgets."""
     width, height = DX - 0.048, DY - 0.048
-    # Include the 15th panel and all alignment registers in the stress case.
-    occupied = 18.64534823424
+    # Include all 15 panels and the steering blocks in the stress case.
+    occupied = 18.57306483968
     need = occupied + extra + (ctrl - 0.274) * 4.25 * 2**20 * 1e-6
     factor = max(1.0, math.sqrt(need / (width * height)))
     area = (factor * width + 0.048) * (factor * height + 0.048)

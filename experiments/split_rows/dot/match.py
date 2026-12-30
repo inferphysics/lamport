@@ -78,4 +78,5 @@ sat -verify -prove trigger 0 compare
 
 if __name__ == "__main__":
     name = Path.cwd().name
-    prove(name, {"patch": 1036, "feed": 16, "finish_dot": 1032}[name])
+    counts = {"patch": 1036, "feed": 16, "finish_dot": 1032, "rotate_ports": 518, "stagger": 288}
+    prove(name, counts[name])

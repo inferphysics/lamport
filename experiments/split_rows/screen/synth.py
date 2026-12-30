@@ -54,7 +54,7 @@ def libraries(root: Path, work: Path) -> None:
 def state(control: bool) -> str:
     top = "screen_order" if control else "memory_lane"
     names = (
-        "stage group_id scan sweep address port elapsed write_back index last"
+        "stage group_id scan sweep address port elapsed write_back rewrite extra index last"
         if control
         else "part"
     )
@@ -158,7 +158,7 @@ def pad_hold(work: Path, control: bool) -> float:
     pin = "QN" if control else "D"
     pattern = rf"(DFFHQNx1_ASAP7_75t_R \w+ \([^;]*?\.{pin}\()(\w+(?:\[\d+\])?)\)"
     s, n = re.subn(pattern, protect, s)
-    if n != (64 if control else 34):
+    if n != (66 if control else 34):
         raise ValueError(f"Unexpected {pin} pin count {n}")
     if not control:
         s, n = re.subn(r"assign bad = (\w+);", lambda m: f"assign bad = {chain(m[1], 3)};", s)
@@ -171,12 +171,12 @@ def pad_hold(work: Path, control: bool) -> float:
 def timing(work: Path, control: bool, corner: str) -> tuple[float, float]:
     top = "screen_order" if control else "memory_lane"
     inputs = (
-        "reset start complete"
+        "reset start complete extended"
         if control
         else "clear write_test read_test pattern* inverse row* "
         "pair_id* plane* beat* walking* fifo_out* memory_in*"
     )
-    count = 3 if control else 2113
+    count = 4 if control else 2113
     header = (
         f"foreach lib [glob *_{corner}.lib] {{ read_liberty $lib }}\n"
         f"read_verilog post.v\nlink_design {top}\n"

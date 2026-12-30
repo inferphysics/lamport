@@ -10,7 +10,7 @@ for panels in 14 15; do
     python3 image.py --panels "$panels" --emit > "$work/program$panels"
     python3 image.py --panels "$panels" --frequent --emit > "$work/fast$panels"
 done
-cp ../screen/observe.v stream_issue.v row_group.v redirect.v quadrant_test.v stream_test.cpp issue.tcl ../dot/match.py "$work/"
+cp ../screen/observe.v ../screen/return_check.v ../screen/return_window.v stream_issue.v row_group.v redirect.v quadrant_test.v stream_test.cpp issue.tcl ../dot/match.py "$work/"
 cd "$work"
 run_test() {
     local build="$1"
@@ -61,7 +61,7 @@ echo 'write_verilog -noattr cells.v' >> model.ys
 yosys -Q -T -s model.ys > model.log
 echo 'module TAPCELL_ASAP7_75t_R(); endmodule' >> cells.v
 
-for BLOCK in stream_issue row_group redirect observe; do (
+for BLOCK in stream_issue row_group redirect observe return_check return_window; do (
 mkdir "$BLOCK"
 cd "$BLOCK"
 period=500
@@ -69,6 +69,8 @@ registers=450
 if [[ "$BLOCK" == row_group ]]; then registers=54; fi
 if [[ "$BLOCK" == redirect ]]; then registers=303; fi
 if [[ "$BLOCK" == observe ]]; then registers=42; fi
+if [[ "$BLOCK" == return_check ]]; then registers=9; fi
+if [[ "$BLOCK" == return_window ]]; then registers=14; fi
 cp "../$BLOCK.v" lane.v
 printf '%s\n' 'set_driving_cell BUFx4_ASAP7_75t_R' 'set_load 2' > constraint
 cat > lane.ys <<EOF

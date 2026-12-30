@@ -99,16 +99,16 @@ wafer_bonded:
         https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
       confidence: estimate
   layer_per_area:
-    value: 105986266.86815664
+    value: 107708883.69492735
     source:
       ref: >-
-        Usable B/mm2 per plane. 16 x 64 x 976 x 2048 / (4.752 x 4.064).
-        Use 16 ports of 1152 x 1004 um plus 24 x 1004 um pad fields.
-        Count 64 by 65 mats, 500 x 548 cells per mat, including 16
-        columns reserved on every mat for check bits (12 of 32 mats
-        per side wired), spare and dummy lines and both half-used ends.
+        Usable B/mm2 per plane. 16 x 64 x 976 x 2048 / (4.676 x 4.064).
+        Use 16 ports of 1133 x 1004 um plus 24 x 1004 um pad fields.
+        Count 65 rows of mats, each 500 cells high. Allow 548 bitlines
+        in 24 columns with checks and 532 in the other 40. Charge all
+        spare and dummy lines, checks and both half-used ends.
         At 0.0008 um2 per cell and 71/83 local array efficiency, this
-        needs 1,065,991.2 um2 of 1,156,608 per port. See ARRAY.md and
+        needs 1,046,538.82 um2 of 1,137,532 per port. See ARRAY.md and
         layout.py for a separate whole-die density cross-check.
         Take the D1d projection from J. Choe, TechInsights, 2024,
         https://www.linkedin.com/posts/jeongdong-choe-98563631_three-leading-dram-chip-manufacturing-companies-activity-7204520057102630913-VN_b
@@ -143,7 +143,7 @@ wafer_bonded:
         wafers at these pitches with this DRAM process or yield.
       confidence: estimate
   test_price:
-    value: 0.38
+    value: 0.37
     source:
       ref: >-
         USD per diced stack before attach. Scale the example of Taouil
@@ -166,16 +166,19 @@ wafer_bonded:
         The target gap is the 32 ms comparison from ISSI Table 4.21,
         not a measured specification for this stack.
         https://www.issi.com/WW/pdf/43-46LQ16512A.pdf#page=104
-        Total 3.6431872 s. Twelve intervals at one eighth give
-        only 3.47618304 s. Each serial link budget grows from
-        1% to 1.8% to cover the transfer count. Round cents up
-        on (1 + 14/8 + 6 x 0.018) x 19.312128 x 6 / 50 x 0.0382 x 321.943 / 218.056.
+        Total 3.6431872 s. Add 0.287748848 s to check the normal
+        read and write path through the queue at 1 GHz. Twelve
+        intervals at one eighth give only 3.42058752 s. Keep the
+        1.8% link allowance per plane. Round cents up
+        on (1 + 14/8 + 6 x 0.018) x 19.003264 x 6 / 50 x 0.0382 x 321.943 / 218.056.
         The command count in experiments/split_rows/screen checks this
-        transfer of tester time. Of 250.285 ms for interfaces, raw patterns
-        take 199.032 ms. A separate 1 GHz burst on each plane fits the
-        remaining time at 512 MB/s of effective tester traffic and 1 ms
-        setup per plane. Those are interface requirements, not quotes.
-        See the minimum transfer rate and slower-tester cases in screen/.
+        transfer of tester time. Of 246.282 ms for interfaces, raw
+        patterns take 199.032 ms. A separate 1 GHz burst on each
+        plane fits in 30.5916 ms at 512 MB/s effective tester traffic
+        and 1 ms setup per plane. For the array check allow another
+        4 us control per 2048-cycle trip. These are requirements.
+        See screen/ for the optional same-value write pattern,
+        open-row and slower-tester cases. No row reuse in this price.
       confidence: estimate
   scribe_mm:
     value: 0.0125
@@ -208,7 +211,7 @@ wafer_bonded:
       confidence: estimate
 area:
   fixed:
-    mm2: 6.25797042944
+    mm2: 6.18203903488
     source:
       ref: >-
         Li et al., ATLAS, Tables 3-4 and the Stratum comparison at 7 nm.
@@ -220,21 +223,26 @@ area:
         GF22FDX Ariane area reference, a different architecture,
         Zaruba et al. slide 19. Take no credit for node scaling.
         https://riscv.org/wp-content/uploads/2018/05/14.15-14.40-FlorianZaruba_riscv_workshop-1.pdf#page=19
-        (1 - 16 x 45.43 / 800) x 4.704 x 4.016 + 2 x 0.23 + (6 + 16) x 0.00126251136
-        + 2 x 1.25 + (19.312128 - 4.704 x 4.016)
+        (1 - 16 x 45.43 / 800) x 4.628 x 4.016 + 2 x 0.23 + (6 + 16) x 0.00126251136
+        + 2 x 1.25 + (19.003264 - 4.628 x 4.016)
         + 16 x 1.004 x 0.024 + 0.05 mm2. Add 16 entire routed
         114.048 x 113.940 um SECDED blocks, 0.20791406592 mm2.
         Include the 16 routed 35.424 x 35.64 um page selectors above.
         See experiments/split_rows/ecc, https://asap.asu.edu/.
-        Plus 602496 input alignment stages (15-panel capacity) at 0.2916 um2 each
-        and 40% utilization, 0.439219584 mm2. Add 0.04 mm2 for 16 distribution stages
+        Plus 86400 left alignment registers (15 panels) and 178176
+        register equivalents for delivery and control from the SRAM,
+        at 0.2916 um2 each and 40% utilization. Add 128 routed
+        24.192 x 25.920 um rotation units and 312 aligned outputs
+        of 131.328 x 2.970 um (39 streams x 8 blocks), see dot/.
+        Total 0.39483293184 mm2. Add 0.04 mm2 for 16 command stages
         per port, each 192 bits (16 x 16 x 192 x 0.2916 / 0.40
         in um2, rounded up to 0.01 mm2). See the input queues
         and row offset formula in the study. The 0.05 is built-in
         test logic. Map the controller
-        plus 16 copies of the largest lane with ASAP7. Round up
-        (16577.64954 um2 / 0.40 + 4 x 1262.51136 um2 for the routed
-        service-rate monitors) to a hundredth of a mm2. See
+        plus 16 copies of the largest lane with ASAP7. Round
+        (16580.50722 um2 / 0.40 plus 4 x 9.936 x 9.990, 4 x 8.640
+        x 8.640 and 128 x 6.912 x 8.640 um2 for the routed monitors
+        and comparators) up to a hundredth of a mm2. See
         experiments/split_rows/screen/synth.py and the OpenROAD
         ibex utilization setting for this predictive technology.
         https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/3dd5892cd1d7559b1c9a1efadd25adde5b6c2820/flow/designs/asap7/ibex/config.mk
@@ -366,7 +374,7 @@ packaging:
         (https://people.iiis.tsinghua.edu.cn/~gaomy/pubs/gemini.hpca24.pdf#page=8).
 power:
   static_w:
-    value: 14.79
+    value: 12.42
     source:
       ref: >-
         Charge idle plus control, vectors and two whole fabric allowances,
@@ -375,12 +383,15 @@ power:
         bound on reference idle power density.
         https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf#page=2
         ATLAS Table 4(b), https://arxiv.org/pdf/2604.08044#page=10.
-        55 x 19.312128 / 400 + 0.73 + 2 x 0.38 + 2 x 0.48 W,
-        rounded up to 5.11 W. Use 602496 alignment stages, 265216
-        interface registers at half rate and 49152 distribution stages,
-        0.159318 mW per 16-bit feed at full duty using the fast corner
-        stimulus from experiments/split_rows/dot. This adds 7.809132 W.
-        Add 1.077403 W for duplicate paths at 38.08 fF, 1 GHz, 1.2 V
+        55 x 19.003264 / 400 + 0.73 + 2 x 0.38 + 2 x 0.48 W,
+        rounded up to 5.07 W. Use 264576 steering and alignment
+        stages, 265216 interface registers at half rate and 49152
+        command distribution stages at 0.159318 mW per 16-bit feed.
+        Fast corner at full duty in experiments/split_rows/dot.
+        This adds 4.444335 W. From routed activity in the same library
+        add (128 x 2.42303 + 312 x 2.29805) mW for rotation at 1 GHz
+        and output alignment at 2 GHz.
+        Add 1.077402 W for duplicate paths at 38.08 fF, 1 GHz, 1.2 V
         on all 19648 nets per experiments/split_rows/bonds.py.
         Add 0.16896 W for 192 extra check bits at 1 Gb/s and the
         0.88 pJ/bit upper stress for the array. Charge the 16 SECDED
@@ -390,10 +401,11 @@ power:
         https://asap.asu.edu/
         See experiments/split_rows/ecc. Add the highest of the three
         OpenROAD vectorless reports for the row substitution block,
-        1.01505 mW at FF per experiments/split_rows/control. Include four
-        test monitors at 0.0984375 mW each from the same flow. With the
-        5.11 W idle allowance and unrounded products, round the sum
-        of 14.78999798 W up to 14.79 W. See tests/python/test_split_rows.py.
+        1.01505 mW at FF per experiments/split_rows/control. Add
+        4 x (0.0979809 + 0.0480217) + 128 x 0.0301012 mW for the
+        test monitors from that flow. With the 5.07 W idle allowance
+        and unrounded products, round 12.41638447 W up to 12.42 W.
+        See tests/python/test_split_rows.py.
       confidence: estimate
   pj_per_flop:
     format: fp8
@@ -452,12 +464,12 @@ power:
         https://www.prnewswire.com/news-releases/blue-cheetah-demonstrates-industry-leading-silicon-proven-die-to-die-interconnect-solution-for-chiplets-301831103.html
       confidence: estimate
   cap_w:
-    value: 120.98
+    value: 100.71
     source:
       ref: >-
-        Per-stack ceiling on a 19.312128 mm2 site. Allow 85 C per
+        Per-stack ceiling on a 19.003264 mm2 site. Allow 85 C per
         Li et al., Fig. 12, https://arxiv.org/pdf/2604.08044#page=9.
-        Require a 17 C cooler inlet and 10 K for hot spots.
+        Require a 17 C cooler inlet and account for local heating.
         Apply the W17 facility limit as a cold plate target, including
         plumbing and any heat exchanger approach. Facility water would
         need to be colder with any rise to the chip. See ASHRAE's 2021
@@ -485,8 +497,17 @@ power:
         Arnaud et al., https://doi.org/10.1557/mrc.2020.77)
         of 130 W/(m K) silicon per Table I at
         https://arxiv.org/pdf/2612.32492#page=3.
-        Floor 58 x 19.312128 / (3.6 + 0.20 + 6 x 0.82 + 70 / 130) W to 0.01 W.
-        A higher resistance and changes in inlet temperature are tested.
+        An isothermal comparison with 10 K for local heating gives
+        58 x 19.003264 / (3.6 + 0.20 + 6 x 0.82 + 70 / 130) = 119.04 W
+        rounded down. Use the lower spatial estimate instead.
+        At 350 K use 120 W/(m K) per Table I-10 of
+        https://ntrs.nasa.gov/api/citations/19660014513/downloads/19660014513.pdf#page=40
+        and separate the six contacts into pad and rim regions.
+        experiments/split_rows/spreading.py --scale 4 gives 81.3967 C
+        at 95.382816 W. Round up to 81.40 C. For this heat map the
+        85 C limit allows 95.382816 x (85 - 17) / (81.40 - 17) W.
+        Round down to 0.01 W. The 15-panel map has a higher limit.
+        See PROCESS.md for placement, loading and interface risks.
       confidence: estimate
 chiplets:
   max: 4

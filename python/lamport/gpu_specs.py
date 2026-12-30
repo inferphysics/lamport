@@ -47,6 +47,7 @@ class GpuSpec:
 
 _HOPPER_KV = ["bf16", "fp8"]
 _AMPERE_KV = ["bf16"]
+_TURING_KV = ["fp16"]
 
 H100_PAGE = "NVIDIA H100 product page spec table (sparse figures halved per its footnote)"
 H100_DS = "NVIDIA H100 datasheet (2023-02-23) p.1, H100 PCIe column (sparse halved)"
@@ -67,6 +68,10 @@ PRO_BW_WP = (
     "(dense column of the dense/sparse pairs; FP32-accumulate rates)"
 )
 A10_PAGE = "NVIDIA A10 product page (dense|sparse pairs)"
+T4_DS = (
+    "NVIDIA T4 Tensor Core GPU datasheet (t4-tensor-core-datasheet-951643.pdf) p.1 "
+    "(16 GB GDDR6, 300 GB/sec, 65 TFLOPS mixed-precision FP16/FP32)"
+)
 MI300X_DS = "AMD Instinct MI300X data sheet, AI peak theoretical performance (dense row)"
 MI325X_DS = "AMD Instinct MI325X data sheet (dense row)"
 MI350X_DS = "AMD Instinct MI350X GPU data sheet LE-92701-00 (matrix, dense)"
@@ -135,6 +140,8 @@ SPECS: dict[str, GpuSpec] = {
         None, ADA_WP),
     "NVIDIA A10": GpuSpec(
         600 * G, "gddr", {"bf16": 125 * T, "fp16": 125 * T}, _AMPERE_KV, None, A10_PAGE),
+    "Tesla T4": GpuSpec(
+        300 * G, "gddr", {"fp16": 65 * T}, _TURING_KV, None, T4_DS),
     "NVIDIA GeForce RTX 4090": GpuSpec(
         1008 * G, "gddr", {"bf16": 165.2 * T, "fp16": 165.2 * T, "fp8": 330.3 * T}, _HOPPER_KV,
         None, ADA_WP),

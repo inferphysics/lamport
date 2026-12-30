@@ -173,6 +173,9 @@ class Pool:
     tpot_s: float | None = None
     detail: str = ""
     batch: int | None = None  # decode/colocated: the decode batch the plan was searched for
+    # With a prefix cache: the most requests/s the instance keeps up with when no prompt hits
+    # (no latency target). Above it the rate holds only while the cache keeps hitting.
+    all_miss_rate: float | None = None
 
 
 @dataclass(frozen=True)
@@ -203,6 +206,16 @@ class Layout:
     link_bound: bool = False  # the link between machines, not a pool, limits the rate
 
 
+def _all_miss_detail(rate: float, all_miss: float | None) -> str:
+    """A pool's all-miss rate for its detail line, flagged when the rate exceeds it: under
+    greedy FCFS admission with LRU, a rate above the all-miss rate eventually loses its hits
+    and the queue grows (arXiv 2612.29390, Theorem 1), so it holds only for a while (#364)."""
+    if all_miss is None:
+        return ""
+    flag = "; the rate relies on hits, which a burst can lose" if rate > all_miss else ""
+    return f", all-miss {all_miss:.2f} req/s{flag}"
+
+
 def _split(result: dict[str, Any]) -> dict[str, Any]:
     s = result["ir"]["split"]
     return {k: s[k] for k in ("tp", "dp", "pp", "expert_parallel", "groups_in_flight")}
@@ -214,6 +227,8 @@ class Sizer:
     # Decode plan searches per (devices, batch), and their TPOT floors (#365).
     _decode: dict[tuple[int, int], tuple[dict[str, Any], dict[str, Any]] | None]
     _decode_floor: dict[tuple[int, int], float | None]
+    _pre_budget: dict[int, float]
+    _all_miss: dict[int, float]  # prefill instance size: its all-miss rate
 
     def __init__(
         self,
@@ -295,7 +310,7 @@ class Sizer:
         # and per instance key (role, devices, batch) its cache in tokens and solved size.
         self._grid: dict[tuple[Any, int, int], tuple[float, int]] = {}
         self.cache: dict[tuple[str, int, int], tuple[float, float]] = {}
-        self._pre_budget: dict[int, float] = {}
+        self._pre_budget, self._all_miss = {}, {}
         self.m = machine.load(machine_path).data
         self.n = int(self.m["device_count"])
         self.cache_tier = self._check_cache_tier(prefix_cache_tier)
@@ -632,6 +647,9 @@ class Sizer:
         self._pre_times[p] = [t for t, _ in self.cached_runs(key, plan, self.chunk, None, sec)]
         self._restore[p] = _mean(self.restore_s(tiers, sec))
         self._pre_budget[p] = self.ttft_budget
+        miss = [self._grid_run(key, plan, self.chunk, None, i=i, j=0)[0]
+                for i in range(len(self.len.prompts))]  # fmt: skip
+        self._all_miss[p] = len(miss) / sum(miss)
         return self._pre_times[p]
 
     def restore_mean(self, p: int) -> float:
@@ -650,6 +668,10 @@ class Sizer:
             "hit": what, "source": self.prefix.source,
             "router": "prefix-aware (sessions stay on the instance that holds their prefix)",
             "handoff": "the whole prompt's KV goes to decode",
+            "stability": "each cached pool's all_miss_rate is what it keeps up with if nothing "
+                         "hits; a pool planned above it holds only while its cache keeps hitting "
+                         "(under greedy FCFS admission with LRU, such a rate eventually loses "
+                         "its hits, arXiv 2612.29390)",
         }}  # fmt: skip
 
     def _cache_detail(self, key: tuple[str, int, int]) -> str:
@@ -687,7 +709,10 @@ class Sizer:
             rho / es,
             ttft_s=es + wait + xfer + restore,
             detail=f"utilisation {rho:.2f}, mean prefill {es * 1e3:.1f} ms, "
-            f"KV transfer {xfer * 1e3:.1f} ms" + self._cache_detail(("prefill", p, 0)),
+            f"KV transfer {xfer * 1e3:.1f} ms"
+            + self._cache_detail(("prefill", p, 0))
+            + _all_miss_detail(rho / es, self._all_miss.get(p)),
+            all_miss_rate=self._all_miss.get(p),
         )
 
     def prefill_moments(self, p: int) -> tuple[float, float]:
@@ -714,10 +739,12 @@ class Sizer:
         """``N/d`` colocated instances at their best batch and prefill load meeting both
         targets."""
         best: Pool | None = None
+        plans: dict[int, tuple[dict[str, Any], dict[str, Any]]] = {}
         for b in self.batches():
             got = self.decode_plan(d, b)
             if got is None:
                 continue
+            plans[b] = got
             r, plan = got
             if self.prefix is None:
 
@@ -738,8 +765,32 @@ class Sizer:
                 best = pool
         if best is None:
             return None
+        if self.prefix is not None and best.batch is not None:
+            miss = self._coloc_all_miss(d, best.batch, plans[best.batch])
+            best = dataclasses.replace(
+                best, all_miss_rate=miss, detail=best.detail + _all_miss_detail(best.rate, miss)
+            )
         k = self.n // d
         return Layout("colocated", k * best.rate, k * d, {"colocated": k}, {"colocated": best})
+
+    def _coloc_all_miss(self, d: int, b: int,
+                        got: tuple[dict[str, Any], dict[str, Any]]) -> float | None:  # fmt: skip
+        """The most requests/s a colocated instance (batch ``b``) keeps up with when no prompt
+        hits the prefix cache, with no latency target (:meth:`_coloc_pool`, ``saturate``)."""
+        r, plan = got
+        key = ("colocated", d, b)
+        n = len(self.len.prompts)
+
+        def runs(k: int) -> list[tuple[float, float, float]]:
+            room, state = max(1, self.budget - k), self.batch_state(k)
+            out = []
+            for i in range(n):
+                t, steps = self._grid_run((*key, k), plan, room, state, i=i, j=0)
+                out.append((t, float(steps), float(max(1, round(self.len.prompts[i])))))
+            return out
+
+        pool = self._coloc_pool(d, b, r, runs, self._coloc_step(d, b, plan), saturate=True)
+        return None if pool is None else pool.rate
 
     def _coloc_step(self, d: int, b: int,
                     plan: dict[str, Any]) -> Callable[[int], tuple[float, float]]:  # fmt: skip
@@ -789,7 +840,7 @@ class Sizer:
     def _coloc_pool(self, d: int, b: int, r: dict[str, Any],
                     runs: Callable[[int], Sequence[tuple[float, float, float]]],
                     step: Callable[[int], tuple[float, float]], *,
-                    restore: float = 0.0) -> Pool | None:  # fmt: skip
+                    restore: float = 0.0, saturate: bool = False) -> Pool | None:  # fmt: skip
         """One colocated instance with ``b`` batch slots at the largest arrival rate meeting both
         targets (#357). ``runs(k)`` gives each prompt's prefill seconds and steps beside ``k``
         decodes, ``step(k)`` the pure decode step's seconds per output token and tokens per step;
@@ -804,7 +855,10 @@ class Sizer:
         pure decode step stretched by the share of time prefill work takes. A request holds its
         slot while it prefills and decodes, ``E[S_c] + E[output] · TPOT`` seconds; with ``b``
         slots it waits for one as in an M/G/c queue (:func:`slot_wait`). It then queues for the
-        prefill server only among the admitted, so TTFT takes the larger of the two waits."""
+        prefill server only among the admitted, so TTFT takes the larger of the two waits.
+
+        With ``saturate``, the latency targets are dropped: the rate is the most the instance
+        keeps up with at all (prefill server, decode time and slots each below saturation)."""
         ks = sorted({b, *(1 << i for i in range(b.bit_length()) if 1 << i < b)})
         out, out_m2 = self.len.output_mean, self.len.output_m2
         memo: dict[int, tuple[float, ...]] = {}
@@ -868,7 +922,10 @@ class Sizer:
             # slots bind, few prompts queue behind them, so the larger wait governs.
             queue = mg1_wait(rho, es, es2)
             ttft = alone + max(queue, wait) + restore
-            good = ttft <= self.ttft_budget and (self.tpot is None or t <= self.tpot)
+            if saturate:
+                good = rho < 1 and math.isfinite(t) and lam * hold < b
+            else:
+                good = ttft <= self.ttft_budget and (self.tpot is None or t <= self.tpot)
             return good, n, ttft, t, rho, wait
 
         fast = min(grid(k)[0] for k in ks)

@@ -244,3 +244,29 @@ def test_a_block_cache_replay_matches_the_curve() -> None:
         predicted = sum(prefix.cached_tokens(r.prompt, pc.share(rank[i], seconds))
                         for i, r in enumerate(sim)) / sum(r.prompt for r in sim)  # fmt: skip
         assert predicted == pytest.approx(replay, abs=0.05)
+
+
+def test_the_all_miss_rate_bounds_what_a_plan_holds_without_hits(tmp_path: Path) -> None:
+    """#364: a cached pool records the most it keeps up with when nothing hits. It is the same
+    whatever the hit rate, the plain-prefill saturation rate, and a plan above it is flagged."""
+    got = {}
+    for h in (0.0, 0.5, 0.8):
+        w = _with(tmp_path, CODE, {"hit_rate": h}, f"m{h}")
+        s = disagg.Sizer(LLAMA8, H100, w, ttft_target_s=2.0, tpot_target_s=0.05)
+        pre, lay = s.prefill_pool(1, 1), s.colocated(1)
+        assert pre is not None and lay is not None
+        got[h] = (pre, lay.pools["colocated"])
+        if h == 0.0:
+            assert pre.all_miss_rate == pytest.approx(1 / s.prefill_moments(1)[0], rel=1e-12)
+    for h, (pre, col) in got.items():
+        for p, base in ((pre, got[0.0][0]), (col, got[0.0][1])):
+            assert p.all_miss_rate == pytest.approx(base.all_miss_rate, rel=1e-6)
+            flagged = "relies on hits" in p.detail
+            assert flagged == (p.rate > (p.all_miss_rate or 0)), (h, p.detail)
+    # No hits: the latency target binds below saturation. Most of each prompt cached: the
+    # plan's rate is above what the instance keeps up with if the cache stops hitting.
+    assert all(p.rate < (p.all_miss_rate or 0) for p in got[0.0])
+    assert all(p.rate > (p.all_miss_rate or 0) for p in got[0.8])
+    plain = disagg.Sizer(LLAMA8, H100, CODE, ttft_target_s=2.0, tpot_target_s=0.05,
+                         prefix_cache=False)  # fmt: skip
+    assert (pool := plain.prefill_pool(1, 1)) is not None and pool.all_miss_rate is None

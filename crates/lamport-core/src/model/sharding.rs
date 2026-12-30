@@ -66,9 +66,10 @@ impl Block {
     fn of(module: &str) -> Self {
         match module
             .strip_prefix("model.layers.*.")
+            .or_else(|| module.strip_prefix("gpt_neox.layers.*."))
             .and_then(|m| m.split('.').next())
         {
-            Some("self_attn" | "linear_attn" | "mixer") => Self::Attention,
+            Some("self_attn" | "linear_attn" | "attention" | "mixer") => Self::Attention,
             Some("mlp") => Self::Ffn,
             _ => Self::Other,
         }
@@ -164,7 +165,20 @@ pub fn descriptors(spec: &ModelSpec, facts: &CheckpointFacts) -> Vec<Descriptor>
             LayerRole::Decoder => Role::Decoder,
             LayerRole::Mtp => Role::Mtp,
         };
-        let at = |m: &str| format!("model.layers.*.{m}");
+        let at = |m: &str| {
+            if g.neox.is_some() {
+                let path = match m {
+                    "self_attn.qkv_proj" => "attention.query_key_value",
+                    "self_attn.o_proj" => "attention.dense",
+                    "mlp.up_proj" => "mlp.dense_h_to_4h",
+                    "mlp.down_proj" => "mlp.dense_4h_to_h",
+                    other => other,
+                };
+                format!("gpt_neox.layers.*.{path}")
+            } else {
+                format!("model.layers.*.{m}")
+            }
+        };
         let gi = Some(i);
         match g.attention {
             Attention::Gqa {
@@ -501,9 +515,14 @@ pub fn descriptors(spec: &ModelSpec, facts: &CheckpointFacts) -> Vec<Descriptor>
     }
     let v = u64::from(spec.vocab);
     let dec = Role::Decoder;
-    b.push(None, "model.embed_tokens", Vocab, &[v], h, none, 0, dec);
+    let (embedding, head) = if spec.groups.first().is_some_and(|g| g.neox.is_some()) {
+        ("gpt_neox.embed_in", "embed_out")
+    } else {
+        ("model.embed_tokens", "lm_head")
+    };
+    b.push(None, embedding, Vocab, &[v], h, none, 0, dec);
     if !spec.tied_embeddings {
-        b.push(None, "lm_head", Vocab, &[v], h, none, 0, dec);
+        b.push(None, head, Vocab, &[v], h, none, 0, dec);
     }
     if let Some(vf) = facts.vision {
         let (vh, vi) = (u64::from(vf.hidden), u64::from(vf.intermediate));

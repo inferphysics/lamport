@@ -24,6 +24,7 @@ import numpy as np
 
 from lamport.reference.model import (
     GEMMA,
+    GPT_NEOX,
     KIMI_LINEAR,
     MODEL_TYPE_ALIASES,
     NEMOTRON_H,
@@ -534,6 +535,12 @@ def _ffn(  # noqa: PLR0912
     h = c["hidden_size"]
     if not moe:
         i = dense_intermediate(c, mt)
+        if mt == GPT_NEOX:
+            # The two weight matrices and up bias shard by intermediate width.
+            return [
+                Tensor("mlp", h, "replicate"),
+                Tensor("mlp", (2 * h + 1) * i, "intermediate"),
+            ], None
         mats = 2 if mt in (NEMOTRON_H, "bloom") else 3  # relu² and GELU have no gate
         p = mats * h * i + (((mats - 1) * i + h) if c.get("mlp_bias") else 0)
         return [Tensor("mlp", p, "intermediate")], None
@@ -693,7 +700,9 @@ def _layer(
         return _v4_layer(c, i, mtp, window=window)
     at, kv, kvh, dec, pre = _attention(layer_config(c, mt, i) if not mtp else c, mt, linear)
     ft, m = _ffn(c, mt, moe, i)
-    extra = [Tensor("norm", (4 if mt in (*GEMMA, "bloom") else 2) * h, "replicate")]
+    extra = [Tensor("norm", (4 if mt in (*GEMMA, "bloom", GPT_NEOX) else 2) * h, "replicate")]
+    if mt == GPT_NEOX and i == c["num_hidden_layers"] - 1:
+        extra.append(Tensor("norm", 2 * h, "replicate"))  # final LayerNorm
     if mtp:
         extra += [Tensor("norm", 3 * h, "replicate"), Tensor("mtp_proj", 2 * h * h, "replicate")]
     ix = _indexer(c)
@@ -757,6 +766,9 @@ def lora_targets(
     h = c["hidden_size"]
     nh = c["num_attention_heads"]
     out: list[tuple[int, int, str]] = []
+    if mt == GPT_NEOX:
+        i = c["intermediate_size"]
+        return ((h, 3 * h, "col"), (h, h, "row"), (h, i, "col"), (i, h, "row"))
     if mt == NEMOTRON_H:  # attention layers: no MLP; MLP layers: no attention (up, down)
         if attention:
             nkv = c.get("num_key_value_heads") or nh

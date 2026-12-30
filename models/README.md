@@ -28,6 +28,10 @@ without network access. Each directory name is the model name used by Lamport.
 | `mistral-7b-v0.1` | `mistralai/Mistral-7B-v0.1` (4,096-token sliding window on every layer) | `27d67f1b5f57dc0953326b2601d68371d40ea8da` | 14,483,464,192 |
 | `gpt-oss-20b` | `openai/gpt-oss-20b` (`gpt_oss`; MXFP4 experts, BF16 elsewhere; 128-token windows on alternate layers) | `6cee5e81ee83917806bbde320786a8fb61efebee` | 13,761,264,768 |
 | `gpt-oss-120b` | `openai/gpt-oss-120b` (as above, 128 experts) | `b5c939de8f754692c1647ca79fbf85e8c1e70f8a` | 65,248,815,744 |
+| `gpt-neox-20b` | `EleutherAI/gpt-neox-20b` | `c292233c833e336628618a88a648727eb3dff0a7` | [41,293,685,880](https://huggingface.co/EleutherAI/gpt-neox-20b/blob/c292233c833e336628618a88a648727eb3dff0a7/model.safetensors.index.json) (index) |
+| `pythia-14m` | `EleutherAI/pythia-14m` | `cf967c0a9a04383db6f7b1108d86b2962634b4ac` | [28,135,424](https://huggingface.co/EleutherAI/pythia-14m/blob/cf967c0a9a04383db6f7b1108d86b2962634b4ac/model.safetensors) (sum of header ranges) |
+| `pythia-2.8b` | `EleutherAI/pythia-2.8b` | `2a259cdd96a4beb1cdf467512e3904197345f6a9` | [5,684,636,352](https://huggingface.co/EleutherAI/pythia-2.8b/blob/2a259cdd96a4beb1cdf467512e3904197345f6a9/model.safetensors) (sum of header ranges) |
+| `pythia-6.9b` | `EleutherAI/pythia-6.9b` | `c0e3eee36dc47af0c49f361c74cfe459c09f7f23` | [13,848,822,848](https://huggingface.co/EleutherAI/pythia-6.9b/blob/c0e3eee36dc47af0c49f361c74cfe459c09f7f23/model.safetensors.index.json) (index) |
 | `deepseek-v3.2` | `deepseek-ai/DeepSeek-V3.2` (`deepseek_v32`; DeepSeek Sparse Attention: V3 plus a lightning indexer) | `a7e62ac04ecb2c0a54d736dc46601c5606cf10a6` | 1,370,793,842,752 |
 | `llama-4-scout` | `unsloth/Llama-4-Scout-17B-16E-Instruct` (mirror of `meta-llama/Llama-4-Scout-17B-16E-Instruct`, gated; `llama4`, 16 experts, 8,192-token chunked attention on 3 of 4 layers) | `afd8e498c87bda51c7ea8ec68ea2f7c066e6340b` | 217,283,587,072 |
 | `llama-4-maverick` | `unsloth/Llama-4-Maverick-17B-128E-Instruct` (mirror of `meta-llama/Llama-4-Maverick-17B-128E-Instruct`, gated; 128 experts on alternate layers) | `86c5ecb6f2fbddf604c60120125fb202e09f2556` | 803,167,562,752 |
@@ -201,6 +205,94 @@ The table cannot separate the effect of the GPU variant from serving overhead.
 No coefficients were fitted to these timings.
 
 Reproduce offline with `python -m pytest -q -s tests/python/test_model.py -k granite_published`.
+
+## GPT-NeoX and Pythia
+
+The four EleutherAI releases above use `GPTNeoXForCausalLM` (Apache-2.0).
+With hidden size H, vocabulary V, MLP width I and N layers, these untied models have
+`2VH + 2H + N(4H² + 2HI + 9H + I)` trainable elements. The linear terms per layer
+are two affine LayerNorms (4H), the attention biases (4H) and both MLP biases (I + H).
+[Transformers](https://github.com/huggingface/transformers/blob/f49b28caecaa62d8ada68f639d06aad8b2aea7b6/src/transformers/models/gpt_neox/modeling_gpt_neox.py#L170-L273) packs Q, K and V by head.
+The [config defaults](https://github.com/huggingface/transformers/blob/f49b28caecaa62d8ada68f639d06aad8b2aea7b6/src/transformers/models/gpt_neox/configuration_gpt_neox.py#L46-L99) enable attention biases
+and parallel residuals and leave the two vocabulary tables untied. With a tied head,
+subtract VH from storage and keep the output projection in each decode step.
+With `attention_bias=false`, subtract 4H per layer. Both MLP biases remain.
+
+Each group's `neox` field retains the residual schedule (`use_parallel_residual`)
+and rotary width. The latter is the integer part of head width times
+`rope_parameters.partial_rotary_factor`, falling back to `rotary_pct`, then 0.25.
+[vLLM 0.34.0](https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/vllm/model_executor/models/registry.py#L782-L791)
+selects its Transformers backend. The [cost model](../docs/design/cost-model.md#14-interpretations-fixed-by-the-reference-implementation-v01)
+prices the two row-parallel reductions separately for both schedules. The legality
+tests check sharding constraints only. Engine startup, multi-GPU timings and
+LoRA launches are unverified.
+
+The JAX Shardy and PyTorch DTensor exports target Transformers 5.27.0.
+Each shard gets whole QKV heads, with the QKV and MLP up biases split like the
+output rows. The two row-parallel projections keep their output biases replicated.
+The checkpoint's `embed_out.weight` becomes `lm_head.weight` under the
+[Transformers name conversion](https://github.com/huggingface/transformers/blob/v5.27.0/src/transformers/conversion_mapping.py#L495-L497).
+The loading tests use shape-only models.
+
+### Reconciling the weight files
+
+| Model | Shards | Tensors | Trainable elements | Buffer bytes | Rotary width / head width |
+|---|---:|---:|---:|---:|---:|
+| GPT-NeoX-20B | 46 | 664 | 20,554,567,680 | 184,550,520 | 24 / 96 |
+| Pythia-14M | 1 | 76 | 14,067,712 | 0 | 8 / 32 |
+| Pythia-2.8B | 1 | 484 | 2,775,208,960 | 134,218,432 | 20 / 80 |
+| Pythia-6.9B | 2 | 484 | 6,857,302,016 | 134,218,816 | 32 / 128 |
+
+Sum `end - start` over the `data_offsets` in each safetensors header. For every row
+this equals twice the trainable count plus the buffer bytes. It excludes file headers
+and equals the index's `total_size` where available. In the three older releases
+each layer stores a [U8 causal mask and a scalar FP16 masked bias](https://github.com/huggingface/transformers/blob/v4.24.0/src/transformers/models/gpt_neox/modeling_gpt_neox.py#L83-L99)
+and an [FP16 inverse-frequency vector](https://github.com/huggingface/transformers/blob/v4.24.0/src/transformers/models/gpt_neox/modeling_gpt_neox.py#L241-L248).
+For rotary width R these take `2048² + 2 + R` bytes per layer. Shape `[]` holds
+one element. Dropping the scalars alone loses 88 bytes for GPT-NeoX-20B.
+Pythia-14M stores only trainable tensors. The planner uses full-width KV for all four
+models and excludes the legacy buffers from inference weights.
+
+### Published decode latency
+
+Jin, Yu and Chen report single-request inference on one RTX 5090 with PyTorch 2.9.1
+and CUDA 13.1 in [ClusterFusion++, Appendix B, Tables 4 and 7](https://arxiv.org/pdf/2604.23553v1#page=6).
+We compare the complete Hugging Face baseline columns. Their
+[2.8B script](https://github.com/superk668/ClusterFusionPlus/blob/d020c217cc372bdb5be97984b7fa546f8c5f4a61/tests/benchmark_full.py#L176-L221) and
+[6.9B script](https://github.com/superk668/ClusterFusionPlus/blob/d020c217cc372bdb5be97984b7fa546f8c5f4a61/tests/benchmark_decode_6b9.py#L208-L235) use FP16 and time the
+remaining N−1 forwards after prefill produces the first of N outputs. The prompt
+“The meaning of life is” gives IDs `[510, 4495, 273, 1495, 310]` with both pinned
+tokenizers. The paper omits the model revisions and driver version.
+
+The uncalibrated Lamport estimate averages `step_time` over contexts 6 through
+5 + N−1 inclusive, with FP16 weights, activations and KV. The machine comes from
+`lamport.detect` with the shipped [RTX 5090](https://www.nvidia.com/en-us/geforce/news/rtx-50-series-graphics-cards-gpu-laptop-announcements/)
+spec (1,792 GB/s). We assume 32 GiB usable and PCIe 5 ×16. All weights and KV fit
+on the GPU. Table 4 gives ms per token. Table 7 gives total decode seconds rounded
+to 0.001 s, converted here as `1000 × seconds / (N−1)`.
+
+| Outputs | 2.8B observed ms | Predicted ms | Error | 6.9B observed s | Converted ms | Predicted ms | Error |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 16 | 5.69 | 3.6402 | −36.0% | 0.156 | 10.4000 | 8.1107 | −22.0% |
+| 32 | 5.70 | 3.6416 | −36.1% | 0.323 | 10.4194 | 8.1130 | −22.1% |
+| 64 | 5.84 | 3.6446 | −37.6% | 0.657 | 10.4286 | 8.1177 | −22.2% |
+| 128 | 5.76 | 3.6504 | −36.6% | 1.338 | 10.5354 | 8.1271 | −22.9% |
+| 256 | 5.82 | 3.6621 | −37.1% | 2.718 | 10.6588 | 8.1458 | −23.6% |
+| 512 | 5.98 | 3.6855 | −38.4% | 5.562 | 10.8845 | 8.1833 | −24.8% |
+| 1,024 | 6.23 | 3.7323 | −40.1% | 11.453 | 11.1955 | 8.2582 | −26.2% |
+| 2,048 | 6.60 | — | — | 24.065 | 11.7562 | — | — |
+
+The last row reaches context 2,052, beyond both configs' 2,048 positions.
+Lamport underestimates all 14 in-range timings. From 16 to 1,024 outputs the
+observed averages rise by 0.54 and 0.80 ms per token. Lamport predicts increases
+of 0.09 and 0.15 ms. A constant per-token overhead alone cannot explain the gap.
+The test checks feasibility and the cost of one read of active weights at peak
+bandwidth. It prints the signed errors without fitting a tolerance to them.
+
+```sh
+cargo test --locked -p lamport-core --test models gpt_neox -- --nocapture
+uv run --no-sync pytest -q -s tests/python/test_gpt_neox.py
+```
 
 ## First-generation Qwen
 

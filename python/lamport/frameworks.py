@@ -55,7 +55,7 @@ _EXPERT_LAYOUT = {
 }  # fmt: skip
 _SUPPORTED = (
     "llama", "mistral", "granite", "qwen2", "qwen3", "smollm3", "gemma2", "gemma3_text", "gemma3",
-    *_EXPERT_LAYOUT, "llama4_text",
+    *_EXPERT_LAYOUT, "llama4_text", "gpt_neox",
 )  # fmt: skip
 
 
@@ -150,6 +150,21 @@ def _check_div(n: int, tp: int, what: str, c: _Ctx) -> None:
         c.note(f"{n} {what} don't divide tp={tp}: shards are uneven")
 
 
+def _neox(g: Mapping[str, Any], c: _Ctx, layers: tuple[int, int]) -> list[Param]:
+    # Each contiguous QKV shard must contain whole [head, 3, head_dim] blocks.
+    att = g["attention"]
+    if att["heads"] % c.tp:
+        raise ExportError("GPT-NeoX tensor parallelism must split whole attention heads")
+    a = "gpt_neox.layers.{i}.attention"
+    m = "gpt_neox.layers.{i}.mlp"
+    return (
+        _linear(f"{a}.query_key_value", _ATTN, "colwise", bias=att["qkv_bias"], layers=layers)
+        + _linear(f"{a}.dense", _OUT, "rowwise", bias=att["out_bias"], layers=layers)
+        + _linear(f"{m}.dense_h_to_4h", _MLP, "colwise", bias=True, layers=layers)
+        + _linear(f"{m}.dense_4h_to_h", _MLP, "rowwise", bias=True, layers=layers)
+    )
+
+
 def _dense(c: _Ctx, layers: tuple[int, int], prefix: str) -> list[Param]:
     m = f"model.layers.{{i}}.{prefix}"
     return (
@@ -220,6 +235,9 @@ def _params(spec: Mapping[str, Any], c: _Ctx) -> list[Param]:
             c.note("MTP layers aren't exported (engines load them separately)")
             continue
         layers = (int(g["start"]), int(g["end"]))
+        if c.mt == "gpt_neox":
+            out += _neox(g, c, layers)
+            continue
         out += _attention(g["attention"], c, layers)
         ffn = g["ffn"]
         if ffn["kind"] == "moe":
@@ -228,8 +246,8 @@ def _params(spec: Mapping[str, Any], c: _Ctx) -> list[Param]:
             out += _dense(c, layers, "feed_forward" if c.mt == "llama4" else "mlp")
     vocab = int(spec["vocab"])
     _check_div(vocab, c.tp, "vocabulary rows", c)
-    out.append(Param("model.embed_tokens.weight", _COL, "embedding", None,
-                     "model.embed_tokens", "vocab"))  # fmt: skip
+    embedding = "gpt_neox.embed_in" if c.mt == "gpt_neox" else "model.embed_tokens"
+    out.append(Param(f"{embedding}.weight", _COL, "embedding", None, embedding, "vocab"))
     if spec.get("tied_embeddings"):
         c.note("lm_head shares the embedding's weight (tied): it takes the embedding's sharding")
     else:

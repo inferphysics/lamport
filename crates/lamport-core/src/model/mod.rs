@@ -269,13 +269,13 @@ impl Indexer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Ffn {
-    /// Dense gated MLP.
+    /// Dense MLP, gated by default.
     Dense {
         /// Intermediate size.
         intermediate: u32,
-        /// Biases on the three projections.
+        /// Biases on all projections.
         bias: bool,
-        /// Gated (gate, up, down); false = up and down only (Nemotron-H relu²).
+        /// Gated (gate, up, down); false = up and down only (GPT-NeoX GELU, Nemotron-H relu²).
         #[serde(default = "default_true", skip_serializing_if = "is_true")]
         gated: bool,
     },
@@ -335,6 +335,16 @@ pub enum LayerRole {
     Mtp,
 }
 
+/// GPT-NeoX fuses QKV by head and uses two affine LayerNorms per block.
+/// Both residual schedules keep separate attention and MLP normalizations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NeoX {
+    /// Width of the rotary prefix within each full-size Q and K head.
+    pub rotary_dim: u32,
+    /// The MLP sees the same input as attention instead of the post-attention residual.
+    pub parallel_residual: bool,
+}
+
 /// Consecutive identical layers `[start, end)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LayerGroup {
@@ -365,9 +375,12 @@ pub struct LayerGroup {
     /// mixer, Mamba-2, attention or MLP, behind one pre-norm).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub single_norm: bool,
-    /// Affine LayerNorm stores a bias beside each scale (BLOOM).
+    /// Affine LayerNorm stores a bias beside each scale (BLOOM and GPT-NeoX).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub norm_bias: bool,
+    /// GPT-NeoX block layout, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neox: Option<NeoX>,
     /// Compressed cache entries (DeepSeek-V4 `csa` / `hca`): `ratio` tokens pooled into one entry
     /// per layer. `None` = none (the layer's KV is the MLA latent or GQA heads, read per token).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -406,6 +419,7 @@ pub struct ModelSpec {
     pub v4_extras: Option<V4Extras>,
     /// Hidden-size norm vectors outside the blocks. Normally just the final scale.
     /// BLOOM has a scale and bias after the embedding and at the output.
+    /// GPT-NeoX has a scale and bias only at the output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outer_norm_vectors: Option<u32>,
     /// Provenance.
@@ -1025,6 +1039,16 @@ impl ModelSpec {
     /// Main-model groups (MTP excluded).
     pub fn decoder_groups(&self) -> impl Iterator<Item = &LayerGroup> {
         self.groups.iter().filter(|g| g.role == LayerRole::Decoder)
+    }
+
+    /// The final affine LayerNorm belongs to the last GPT-NeoX decoder layer,
+    /// even when the same decoder is represented by several layer groups.
+    pub(crate) fn affine_norm_layer(&self) -> Option<u32> {
+        self.groups
+            .iter()
+            .rfind(|g| g.role == LayerRole::Decoder)
+            .filter(|g| g.neox.is_some())
+            .and_then(|g| g.end.checked_sub(1))
     }
 
     /// Parameters per class over the main model. O(groups).

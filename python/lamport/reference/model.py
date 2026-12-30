@@ -24,6 +24,8 @@ GEMMA = ("gemma2", "gemma3_text", "gemma4_text")
 QWEN3_HYBRID = ("qwen3_next", "qwen3_5_text", "qwen3_5_moe_text")
 """Gated DeltaNet + gated full-attention hybrid architectures (Qwen3-Next and Qwen3.5)."""
 
+GPT_NEOX = "gpt_neox"
+
 KIMI_LINEAR = "kimi_linear"
 """Kimi Linear: a 3:1 hybrid of KDA linear attention and NoPE MLA full attention."""
 
@@ -138,10 +140,96 @@ def dense_intermediate(c: dict[str, Any], mt: str) -> int:
     return width // 2 if mt == "qwen" else width
 
 
+def _neox_rotary_dim(c: dict[str, Any], d: int) -> int:
+    """Transformers 5 uses nested rope_parameters, older configs set rotary_pct."""
+    rope = c.get("rope_parameters")
+    if rope is not None and not isinstance(rope, dict):
+        raise ValueError("rope_parameters must be an object")
+    pct = (rope or {}).get("partial_rotary_factor")
+    if pct is None:
+        pct = c["rotary_pct"] if c.get("rotary_pct") is not None else 0.25
+    if type(pct) not in (int, float) or not 0 <= pct <= 1 or int(d * pct) % 2:
+        raise ValueError("rotary_pct must give an even width within the head")
+    return int(d * pct)
+
+
+def _neox_dense_only(c: dict[str, Any]) -> None:
+    for field in (
+        "sliding_window",
+        "mtp_num_hidden_layers",
+        "num_nextn_predict_layers",
+        "num_experts",
+        "n_routed_experts",
+        "num_local_experts",
+    ):
+        if c.get(field) is not None and (type(c[field]) is not int or c[field] != 0):
+            raise ValueError(f"{field} is unsupported for GPT-NeoX")
+    for flag in ("use_qk_norm", "use_sliding_window"):
+        if c.get(flag) is not None and c[flag] is not False:
+            raise ValueError(f"{flag} is unsupported for GPT-NeoX")
+
+
+def _neox_config(c: dict[str, Any]) -> dict[str, Any]:
+    """Resolve GPTNeoXForCausalLM defaults, keeping the checkpoint dictionary unchanged."""
+    if c.get("architectures") not in (None, ["GPTNeoXForCausalLM"]):
+        raise ValueError("architectures: expected GPTNeoXForCausalLM")
+    required = (
+        "hidden_size",
+        "num_hidden_layers",
+        "num_attention_heads",
+        "intermediate_size",
+        "vocab_size",
+    )
+    for field in (*required, "num_key_value_heads", "head_dim"):
+        value = c.get(field)
+        if (field in required or value is not None) and (
+            type(value) is not int or not 0 < value < 2**32
+        ):
+            raise ValueError(f"{field} must be a positive u32")
+    flags = (
+        "attention_bias",
+        "mlp_bias",
+        "qkv_bias",
+        "use_parallel_residual",
+        "tie_word_embeddings",
+    )
+    for field in flags:
+        if c.get(field) is not None and not isinstance(c[field], bool):
+            raise ValueError(f"{field} must be boolean")
+    nh = c["num_attention_heads"]
+    d, remainder = divmod(c["hidden_size"], nh)
+    if remainder or c.get("head_dim") not in (None, d):
+        raise ValueError("head_dim must be hidden_size / num_attention_heads")
+    if c.get("num_key_value_heads") not in (None, nh):
+        raise ValueError("num_key_value_heads must equal num_attention_heads")
+    bias = c.get("attention_bias") is not False
+    if c.get("qkv_bias") not in (None, bias):
+        raise ValueError("qkv_bias conflicts with attention_bias")
+    if c.get("mlp_bias") is False:
+        raise ValueError("mlp_bias: GPT-NeoX has two biased projections")
+    kinds = c.get("layer_types")
+    if kinds is not None and (
+        not isinstance(kinds, list)
+        or len(kinds) != c["num_hidden_layers"]
+        or any(t != "full_attention" for t in kinds)
+    ):
+        raise ValueError("layer_types must describe full attention at every layer")
+    _neox_dense_only(c)
+    return {
+        **c,
+        "attention_bias": bias,
+        "mlp_bias": True,
+        "rotary_dim": _neox_rotary_dim(c, d),
+        "use_parallel_residual": c.get("use_parallel_residual") is not False,
+    }
+
+
 def text_config(c: dict[str, Any]) -> dict[str, Any]:
     """Extract the language config and normalise family-specific dimensions."""
     if c.get("model_type") == "bloom":
         return _bloom_config(c)
+    if c.get("model_type") == GPT_NEOX:
+        return _neox_config(c)
     if c.get("model_type") == "qwen":
         return _qwen_config(c)
     if c.get("model_type") == "qwen2_moe":
@@ -461,7 +549,7 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[Counter[str], int]:
     p: Counter[str] = Counter()
     if not moe:
         i = dense_intermediate(c, mt)
-        mats = 2 if mt in (NEMOTRON_H, "bloom") else 3  # relu² and GELU have no gate
+        mats = 2 if mt in (NEMOTRON_H, "bloom", GPT_NEOX) else 3  # relu² and GELU have no gate
         p["mlp"] += mats * h * i
         if c.get("mlp_bias"):
             p["mlp"] += (mats - 1) * i + h
@@ -597,8 +685,9 @@ def summary(c: dict[str, Any]) -> dict[str, Any]:
     mt = MODEL_TYPE_ALIASES.get(c["model_type"], c["model_type"])
     h, v, n = c["hidden_size"], c["vocab_size"], c["num_hidden_layers"]
     tied = c.get("tie_word_embeddings", mt in TIED_BY_DEFAULT)
-    # BLOOM normalises both the embedding and output, each with scale and bias.
-    total: Counter[str] = Counter({"embedding": v * h, "norm": 4 * h if mt == "bloom" else h})
+    # BLOOM has two affine outer norms. NeoX has just the final affine norm.
+    outer = {"bloom": 4, GPT_NEOX: 2}.get(mt, 1)
+    total: Counter[str] = Counter({"embedding": v * h, "norm": outer * h})
     if not tied:
         total["lm_head"] += v * h
     active, kv, ssm, conv = v * h, 0, 0, 0
@@ -624,7 +713,8 @@ def summary(c: dict[str, Any]) -> dict[str, Any]:
         linear = is_linear(c, mt, i)
         ap, kvl, amm = _attention(layer_config(c, mt, i), mt, linear)
         fp, fa = _ffn(c, mt, _is_moe(c, mt, i))
-        total += ap + fp + Counter({"norm": (4 if mt in (*GEMMA, "bloom") else 2) * h})
+        # Four vectors in Gemma, or two scale/bias pairs in BLOOM and NeoX.
+        total += ap + fp + Counter({"norm": (4 if mt in (*GEMMA, "bloom", GPT_NEOX) else 2) * h})
         active += amm + fa
         kv += kvl
         if linear:

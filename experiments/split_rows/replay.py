@@ -33,8 +33,11 @@ INPUT_AT = HEAD_AT + math.ceil(TABLE / PORTS)
 META_AT = INPUT_AT + math.ceil(TABLE / PORTS)
 END_AT = META_AT + 2
 PANELS, SLICES, GROUPS = 14, 3, 24
-SIDE = 4.388
-PEER = math.sqrt(16 * 64 * 1148 * 2048 / 91959675.087517)  # #474 at a0abbaff
+DX, DY = 4.848, 3.768
+SIDE = math.sqrt(DX * DY)  # Lamport uses the square root of die area.
+PRIOR = 4.388  # #455 at 61be8811
+PEER = math.sqrt(4.388 * 4.349856)  # #474 at 8b05b3e4
+
 # Consecutive 16-pair groups touch different planes, including at wraparound.
 
 
@@ -156,6 +159,7 @@ def etched(
     side: float = SIDE,
     *,
     test: float | None = None,
+    wafer: float = 5992,
     logic: float = 8000,
     bond: float = 0.995,
     street: float = 0.0125,
@@ -171,6 +175,7 @@ def etched(
         side,
         test=grouped_fee(side) if test is None else test,
         logic=logic + extra,
+        wafer=wafer,
         street=street,
         edge=edge,
         bond=bond,
@@ -202,12 +207,12 @@ def comparison(
     logic: float = 8000,
     wafer: float = 5992,
 ) -> list[tuple[str, float, float, float]]:
-    """Seven planes, previous five and #474. Set each design's own area-based times."""
+    """Use the same rates on all three geometries. Keep each tester convention."""
     rows = []
     for planes, side, edge, street in [
         (7, SIDE, 2.0, 0.0125),
-        (5, 5.160, 2.0, 0.015),
-        (5, PEER, 2.0, 0.0125),
+        (7, PRIOR, 2.0, 0.0125),
+        (7, PEER, 2.0, 0.0125),
     ]:
         full = fee(side, planes)
         tests = (
@@ -251,32 +256,17 @@ def comparison(
     ]
 
 
-def parity(*, competing: bool = False) -> float:
-    """Break-even join yield against the prior card or the 16-port comparison."""
-    lo, hi = 0.90, 1.0
-    for _ in range(50):
-        mid = (lo + hi) / 2
-        rows = comparison(mid)
-        other = rows[1][3] if competing else rows[2][2]
-        if rows[2][1] > other:
-            lo = mid
-        else:
-            hi = mid
-    return (lo + hi) / 2
-
-
 def prices() -> None:
     _, current, previous, peer = comparison()[2]
     print("eight ports each", current, previous, peer)
     print("#474 at sixteen ports", comparison()[1][3])
-    print("break-even vs prior, #474", parity(), parity(competing=True))
     for bond in (0.95, 0.97, 0.98, 0.99, 0.995, 1.0):
-        _, seven, five, _ = comparison(bond)[2]
+        _, new, old, _ = comparison(bond)[2]
         print(
-            "max extra cooler USD vs prior, #474",
+            "max extra USD vs prior, #474",
             bond,
-            five - seven,
-            comparison(bond)[1][3] - seven,
+            old - new,
+            comparison(bond)[1][3] - new,
         )
     package = 8 * SIDE**2 * 0.025253
     sites = math.floor(math.pi * (148 / (SIDE + 0.0125)) * (148 / (SIDE + 0.0125) - math.sqrt(2)))
@@ -289,24 +279,33 @@ def prices() -> None:
     for edge in (2, 2.25, 3, 5):
         print("edge", edge, [etched(edge=edge, street=s) for s in (0.0125, 0.015, 0.020, 0.080)])
     print("extra USD 500, 1% loss", etched(extra=500, loss=0.01))
-    print("shared substrate", shared(current), shared(previous, 5.160), shared(peer, PEER))
-    print("independent, eight active", comparison(independent=True)[2])
-    print("independent, sixteen active", comparison(independent=True)[1])
+    print("shared substrate", shared(current), shared(previous, PRIOR), shared(peer, PEER))
+    for scenario in (False, True):
+        for i in (1, 2):
+            print("independent", scenario, comparison(independent=scenario)[i])
     print("test prices", [grouped_fee(width=n) for n in (16, 8, 4)], fee(SIDE, PLANES))
     print("N7 quote", comparison(logic=9500)[2])
-    print("higher DRAM wafer", comparison(wafer=6992)[2])
-    # Increase logic area or restore controller allowances. This is a price
-    # sensitivity with square cover, not a repaired floorplan.
-    active = 18.70075119808
-    for extra in (0.20, 0.46, 0.625, 1.085, 2.84842616, 3.93342616, 4.375):
-        side = max(SIDE, math.ceil(1000 * (math.sqrt(active + extra) + 0.048)) / 1000)
-        print("mm2 added", extra, side, etched(side))
-    for side_um in [4372, 4444, 4480, 4500, 5160]:
-        print("um side", side_um, etched(side_um / 1000))
+    for price in (4988, 5239, 5490, 5992, 6992):
+        row = comparison(wafer=price)
+        print("DRAM wafer, selected test widths", price, row[2][1], row[2][2], row[1][3])
+    # Fixed blocks retained, other areas extrapolated at constant aspect ratio.
+    for extra in (0.20, 0.46, 0.625, 0.8, 1.085, 2.938, 3.933, 4.375):
+        print("mm2 added", extra, area_control(extra=extra))
 
 
-def sites_in_disk(side_um: int, edge_um: int, street_um: float = 80, *, cross: bool) -> int:
-    """Fit full square sites including half the street on each side.
+def area_control(*, extra: float = 0, ctrl: float = 0.274) -> tuple[float, float]:
+    """Increase the active area. Keep the old non-core area and interface budgets."""
+    occupied = 18.12585230208 - (DX * DY - 4.8 * 3.72)
+    need = occupied + extra + (ctrl - 0.274) * 4.25 * 2**20 * 1e-6
+    factor = max(1.0, math.sqrt(need / (4.8 * 3.72)))
+    area = (factor * 4.8 + 0.048) * (factor * 3.72 + 0.048)
+    return area, etched(math.sqrt(area))
+
+
+def sites_in_disk(
+    side_um: int, edge_um: int, street_um: float = 80, *, cross: bool, height_um: int | None = None
+) -> int:
+    """Fit full rectangular sites including half the street on each side.
 
     Place either a die center or the crossing of two streets at wafer center.
     Test every corner with integer squared distances. No partial sites.
@@ -317,9 +316,16 @@ def sites_in_disk(side_um: int, edge_um: int, street_um: float = 80, *, cross: b
         raise ValueError("pitch must be whole nm")
     if pitch <= 0 or side_um <= 0 or street_um < 0 or not 0 <= edge_um <= 150_000:
         raise ValueError("invalid geometry")
-    stop = radius // pitch + 2
-    far = [(abs(2 * i + int(cross)) + 1) * pitch for i in range(-stop, stop + 1)]
-    return sum(x * x + y * y <= (2 * radius) ** 2 for x in far for y in far)
+
+    def far(dim: int) -> list[int]:
+        if dim <= 0:
+            raise ValueError("invalid die dimension")
+        step = pitch + (dim - side_um) * 1000
+        stop = radius // step + 2
+        return [(abs(2 * i + int(cross)) + 1) * step for i in range(-stop, stop + 1)]
+
+    xs, ys = far(side_um), far(side_um if height_um is None else height_um)
+    return sum(x * x + y * y <= (2 * radius) ** 2 for x in xs for y in ys)
 
 
 def footprint(
@@ -330,7 +336,7 @@ def footprint(
     rim: int = 24,
     rows: int = ROWS,
 ) -> int:
-    """Smallest whole-um square port with room for banks and guarded contact rows."""
+    """Earlier square bank model, for comparison with the mat count in layout.py."""
     area = rows * 2048 * 8 * fraction * 1e6 / (density * 2**30)
     for side in range(512, 4097):
         per_row = (side // pitch - 2) // 14
@@ -467,6 +473,9 @@ class Stream:
         credit = 0 if prior < 0 else self.free[prior]
         assert credit >= 0
         start = max(self.bus - early, credit) + gap
+        # At the FIFO, begin fills on even ticks and reads on odd ticks.
+        # Beat parity then separates the two streams in single-port memories.
+        start += (-start - c.receive) % 2
         self.stalls += max(0, credit - (self.bus - early))
         self.fill.append(start)
         self.free.append(-1)
@@ -481,6 +490,7 @@ class Stream:
             self.fetch()
         # Wait for the last credit crossing, SRAM and the steering network.
         t = max(self.clock, self.bus + c.receive + 2 + c.delay)
+        t += 1 - (t - c.delay) % 2
         self.clock = t + duration
         self.events.append((self.cursor, end, t - c.delay, self.clock - c.delay))
         for j in range(first, last + 1):
@@ -521,6 +531,7 @@ class Stream:
         self.clock += 640
         self.dense(QKV)
         self.clock += 215
+        self.clock += 1 - (self.clock - c.delay) % 2
         self.attention()
         self.dense(OUT)
         self.clock += 140
@@ -580,7 +591,8 @@ def replay(r: dict[str, Any], c: Config) -> tuple[float, float, int, int]:
     )
     total += max(0, out.clock - hfloor)
     for n in wave_sizes(HEAD, c.panels):
-        total += 7 * (c.hop + math.ceil(BATCH * n * 64 * 2 / c.link)) + 128
+        gather = 7 * (c.hop + math.ceil(BATCH * n * 64 * 2 / c.link)) + 128
+        total += gather + gather % 2  # maintain launch parity in the head program
     if c.interleave:
         # First refresh uses the stream barrier. Second starts with the final exchange.
         total += LAYERS * max(0, c.refresh_time - c.exchange)

@@ -51,8 +51,8 @@ Pack fields least significant first. Zero unused bits.
 
 | Program | Span ns | Writer words | Reader words | SRAM start words |
 | --- | ---: | ---: | ---: | ---: |
-| Layer | 109,180 | 2,359 | 2,257 | 0 and 2,359 |
-| Vocabulary | 135,379 | 2,134 | 2,304 | 4,616 and 6,750 |
+| Layer | 109,204 | 2,359 | 2,257 | 0 and 2,359 |
+| Vocabulary | 135,414 | 2,134 | 2,304 | 4,616 and 6,750 |
 
 The 9,054 words use 72,432 bytes. Reserve two banks of 8,192
 64-bit words (128 KiB total) in local SRAM. Use low 13 address bits,
@@ -102,7 +102,9 @@ panel set and data layout. The reader consumes at most 2,048 B/ns.
 It issues the cached K packet and the older V packet 64 clocks
 apart. Each takes all 16 ports for two successive 32-clock reads.
 No routing of operands, actual multiply or SRAM data is simulated
-in this test.
+in this test. The separate [terminal check](../ARRAY.md#queue-banks)
+replays each page at both single-port banks, including periods
+when an incoming burst overlaps the outgoing packet.
 
 1. [image.py](image.py) rebuilds the program from the schedule and
    checks all physical pages for **every** layer base. Test FIFO
@@ -124,7 +126,7 @@ in this test.
 Both passes gave the same counts over two 80-layer sequences.
 
 ~~~text
-PASS clocks 17743934 writes 381708 reads 365728 refresh 11840 groups 11648 beats 11121152
+PASS clocks 17747844 writes 381708 reads 365728 refresh 11840 groups 11648 beats 11121152
 ~~~
 
 The clock count includes two reset edges, the 162 launches and the

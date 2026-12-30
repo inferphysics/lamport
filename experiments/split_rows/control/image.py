@@ -39,7 +39,8 @@ READ = (9, 7, 4, 12, 7)
 
 def gather(width: int) -> int:
     """Charge the 7 rounds on the timeline, including at the last wave."""
-    return 7 * (75 + math.ceil(4096 * width / 172.8)) + 128
+    cost = 7 * (75 + math.ceil(4096 * width / 172.8)) + 128
+    return cost + cost % 2
 
 
 def program(head: bool) -> tuple[int, list[Command], list[Command]]:
@@ -63,6 +64,7 @@ def program(head: bool) -> tuple[int, list[Command], list[Command]]:
         t = ready
         if head:
             t += sum(costs[: sum(x <= k for x in stops)])
+        assert (t + cfg.receive) % 2 == 0
         if k % 16 == 0 or k in s.restarts:
             put(t - 100, 1, k, k % 24)
         put(t, 2, k, k % 24)
@@ -75,6 +77,7 @@ def program(head: bool) -> tuple[int, list[Command], list[Command]]:
             extra = 0
             # Header, QKV, attention, output, gate/up, down.
             unit = sum(i >= j for j in (1, 257, 513, 673, 1697))
+        assert (begin + extra) % 2 == 1
         reader.append(Command(begin + extra, (a % 384, b - a, unit, i, end - begin)))
 
     if head:

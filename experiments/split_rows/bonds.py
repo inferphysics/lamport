@@ -11,13 +11,13 @@ from collections import Counter
 from collections.abc import Iterator
 from itertools import product
 
-SIDE = 1085
-STRIP = 22
+WIDTH, HEIGHT = 1200, 930
+STRIP = 24
 PITCH = 2
 RIM = 24
 GROUP = "APBGCPDAGBPCGD"
 SIGNALS = "ABCD"
-COLS = SIDE // PITCH
+COLS = HEIGHT // PITCH
 ROWS = STRIP // PITCH
 PORTS = 16
 INTERFACES = 7
@@ -32,13 +32,13 @@ def pads(port: int) -> Iterator[tuple[float, float, str, int]]:
     """Contact centers in chip coordinates, kind (S/P/G), net index local to port."""
     if not 0 <= port < PORTS:
         raise ValueError(port)
-    x0 = RIM + (port % 4) * SIDE + (SIDE - COLS * PITCH) / 2
-    y0 = RIM + (port // 4) * SIDE + 5 * (SIDE - STRIP) / 8
+    x0 = RIM + (port % 4) * WIDTH + WIDTH - STRIP
+    y0 = RIM + (port // 4) * HEIGHT + (HEIGHT - COLS * PITCH) / 2
     for group in range(GROUPS):
         row, col = divmod(group, ACROSS)
-        y = y0 + (row + 1.5) * PITCH
+        x = x0 + (row + 1.5) * PITCH
         for slot, k in enumerate(GROUP):
-            x = x0 + (PAD + col * len(GROUP) + slot + 0.5) * PITCH
+            y = y0 + (PAD + col * len(GROUP) + slot + 0.5) * PITCH
             if k in SIGNALS:
                 yield x, y, "S", group * 4 + SIGNALS.index(k)
             else:
@@ -59,16 +59,16 @@ def connected(opens: tuple[int, ...], *, ties: bool) -> bool:
 
 def audit() -> tuple[dict[str, int], int, int]:
     """Check every pad on a boundary and exhaust the topology of one replicated net."""
-    assert ROWS == 11 and COLS == 542
+    assert ROWS == 12 and COLS == 465
     assert GROUPS <= ACROSS * (ROWS - 2) and PAD >= 1
     occupied = set()
     count: Counter[str] = Counter()
     for p in range(PORTS):
-        xl, yl = RIM + (p % 4) * SIDE, RIM + (p // 4) * SIDE + 5 * (SIDE - STRIP) / 8
+        xl, yl = RIM + (p % 4) * WIDTH + WIDTH - STRIP, RIM + (p // 4) * HEIGHT
         signals: dict[int, list[tuple[float, float]]] = {}
         for x, y, k, n in pads(p):
-            assert xl + 1.5 * PITCH <= x <= xl + SIDE - 1.5 * PITCH
-            assert yl + 1.5 * PITCH <= y <= yl + STRIP - 1.5 * PITCH
+            assert xl + 1.5 * PITCH <= x <= xl + STRIP - 1.5 * PITCH
+            assert yl + 1.5 * PITCH <= y <= yl + HEIGHT - 1.5 * PITCH
             assert (x, y) not in occupied
             occupied.add((x, y))
             count[k] += 1
@@ -76,7 +76,7 @@ def audit() -> tuple[dict[str, int], int, int]:
                 signals.setdefault(n, []).append((x, y))
         assert set(signals) == set(range(NETS))
         for (x1, y1), (x2, y2) in signals.values():
-            assert x2 - x1 == SPAN and y1 == y2
+            assert y2 - y1 == SPAN and x1 == x2
     assert len(occupied) == PORTS * GROUPS * len(GROUP)
     tied = straight = 0
     for mask in product(range(4), repeat=INTERFACES):

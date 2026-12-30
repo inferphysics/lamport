@@ -2,7 +2,7 @@
 
 [Design and costing](../README.md) · [Order](order.v) · [Datapath](lane.v) · [Fault cases](screen.py) · [Synthesis](synth.py)
 
-One 4.388 mm stack has 16 independent paths. Their interfaces to
+One 4.848 × 3.768 mm stack has 16 independent paths. Their interfaces to
 the seven planes share wires vertically. This study parallelizes
 across ports, never across planes on a shared path. Both memory
 passes remain in the program. The price depends on a tester that
@@ -15,25 +15,25 @@ same patterns and receive a single pass/fail result.
 
 ## Time budget
 
-One interval is 2.31054528 s at six seconds per 50 mm². Keep
+One interval is 2.19207168 s at six seconds per 50 mm². Keep
 one full logic interval and fourteen array intervals at one-eighth
 time. Allow 1.8% per boundary for the separate interconnect
 program, since the original 1% on each of seven planes would give
-only 0.161738 s in total. Use the same 200 ns command model as
+only 0.153445 s in total. Use the same 200 ns command model as
 the [previous design](https://github.com/strongkeep-debug/lamport/tree/e534ed4bc629380349e01ad874328aaa990c28d6/experiments/split_rows/screen).
-Round the complete tester bill up to $0.38 per stack.
+Round the complete tester bill up to $0.36 per stack.
 
 | Step | Page commands | Refresh sweeps | Measured count × 200 ns plus refresh, s | Allowed, s |
 | --- | ---: | ---: | ---: | ---: |
 | Two passes on two backgrounds | 14,909,440 | 224 | 3.242803 | |
 | Coordinate tags and inverses | 1,490,944 | 28 | 0.330803 | |
-| **Arrays** | **16,400,384** | **252** | **3.573606** | **4.043454** |
+| **Arrays** | **16,400,384** | **252** | **3.573606** | **3.836125** |
 | Serial walking patterns | 458,752 | 112 | 0.222208 | |
 | Wire signatures | 28 | 7 | 0.008159 | |
-| **Interfaces** | **458,780** | **119** | **0.230367** | **0.291129** |
-| **Data total** | **16,859,164** | **371** | **3.803974** | **4.334583** |
-| Logic, external links and setup | | | Unmeasured | 2.310545 |
-| **Total budget** | | | | **6.645128** |
+| **Interfaces** | **458,780** | **119** | **0.230367** | **0.276201** |
+| **Data total** | **16,859,164** | **371** | **3.803974** | **4.112326** |
+| Logic, external links and setup | | | Unmeasured | 2.192072 |
+| **Total budget** | | | | **6.304398** |
 
 Run the test in single-edge mode at 500 MHz, half the proposed
 1 Gb/s per pin in service. A command uses 100 ns for a cold open
@@ -43,8 +43,8 @@ completion and compare drain. Schedule a full refresh after
 One sweep visits both groups in 832 rows on seven planes at
 100 ns each across all ports in parallel. That takes 1,164,800 ns.
 With the same refresh order a row waits up to 16.1648 ms. At
-228 ns per command both budgets still hold. At 229 ns the arrays
-alone take 4.049217536 s and exceed 4.043454 s even though the link
+216 ns per command both budgets still hold. At 217 ns the arrays
+alone take 3.852412928 s and exceed 3.836125 s even though the link
 time fits. Additional stalls must respect retention too.
 
 This is a command schedule on the normal 4 KiB transfer path. A
@@ -130,6 +130,7 @@ compares the projection to the full order on three addresses.
 
 | Case | Alarms / injected |
 | --- | ---: |
+| Same address, all ports active | 0 / 5,760 |
 | Same address on two ports, fixed groups | 3,072 / 5,760 |
 | Same address, rotating groups | 5,760 / 5,760 |
 | Same address, one port at a time | 5,760 / 5,760 |
@@ -138,7 +139,11 @@ compares the projection to the full order on three addresses.
 | Read, write or two-way aliases on a 224-word model | 149,856 / 149,856 |
 | Consistent read and write swaps on that model | 0 / 4 |
 
-These are counts of synthetic cases. There is no population
+These are counts of synthetic cases. This model deliberately
+requires an idle victim. At the same address an all-active
+March scan cannot trigger this particular fault. The counts
+say nothing about other fault classes, later test phases or
+the frequency of any of these faults. There is no population
 weighting. The two-cell model excludes simultaneous analog
 disturbances, intra-word interactions, retention defects,
 multiple faults and faults in the tester. A bit that fails

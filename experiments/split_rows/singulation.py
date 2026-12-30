@@ -6,12 +6,12 @@ import math
 from dataclasses import dataclass
 from itertools import accumulate, product
 
-SIDE_UM = 4388
+X_UM, Y_UM = 4848, 3768
 STREET_NM = 12_500
 STREET_UM = STREET_NM / 1000
 EDGE_UM = 2000
-PITCH_UM = SIDE_UM + STREET_UM
-NX, NY = 5, 7
+PX_UM, PY_UM = X_UM + STREET_UM, Y_UM + STREET_UM
+NX, NY = 5, 8
 EXTRA_UM = 90 + STREET_UM
 RADIUS_UM = 150_000 - EDGE_UM
 
@@ -26,12 +26,12 @@ class Map:
 
 def wafer(
     extra_um: float = EXTRA_UM,
-    margin_um: int = 100,
+    margin_um: int = 200,
     *,
     street_nm: int = STREET_NM,
     across: float = 0,
     x0: int = 0,
-    y0: int = 13900,
+    y0: int = 4300,
 ) -> Map:
     """Count full pitch cells. Offset the field boundary from the wafer center.
 
@@ -41,17 +41,16 @@ def wafer(
     """
     if min(across, extra_um, margin_um, street_nm) < 0 or margin_um >= RADIUS_UM:
         raise ValueError("invalid street allowance or radial margin")
-    pitch_nm = SIDE_UM * 1000 + street_nm
-    fx = NX * pitch_nm / 1000 + across
-    fy = NY * pitch_nm / 1000 + extra_um
+    px, py = X_UM * 1000 + street_nm, Y_UM * 1000 + street_nm
+    fx = NX * px / 1000 + across
+    fy = NY * py / 1000 + extra_um
     if fx > 26000 or fy > 33000 or not 0 <= x0 < fx or not 0 <= y0 < fy:
         raise ValueError("field or offset outside allowed range")
 
-    def corners(n: int, extra: float, offset: int) -> list[tuple[int, int]]:
+    def corners(n: int, extra: float, offset: int, pitch: int) -> list[tuple[int, int]]:
         # Integer nm. Include a half-street on all four edges.
         if extra * 500 != int(extra * 500):
             raise ValueError("half-width must be a whole number of nm")
-        pitch = pitch_nm
         half = int(extra * 500)
         stop = RADIUS_UM * 1000 // pitch + n + 2
         result = []
@@ -61,8 +60,8 @@ def wafer(
             result.append((i // n, max(abs(lo), abs(hi)) ** 2))
         return result
 
-    xs = corners(NX, across, x0)
-    ys = corners(NY, extra_um, y0)
+    xs = corners(NX, across, x0, px)
+    ys = corners(NY, extra_um, y0, py)
     limit = (1000 * (RADIUS_UM - margin_um)) ** 2
     counts: dict[tuple[int, int], int] = {}
     outer = 0
@@ -115,7 +114,7 @@ def cut(
 
 
 def main() -> None:
-    print("field um", NX * PITCH_UM, NY * PITCH_UM + EXTRA_UM)
+    print("field um", NX * PX_UM, NY * PY_UM + EXTRA_UM)
     for extra in (0, EXTRA_UM, 150, 200):
         print("extra um", extra, wafer(extra))
     print("two strips", wafer(across=EXTRA_UM))
@@ -123,7 +122,7 @@ def main() -> None:
         c = cut(shift)
         print("shift nm", shift, c, c.usable)
     print("wider cut", cut(depth_nm=110_000, street_nm=15_000))
-    print("wider map", wafer(105, 200, street_nm=15_000, y0=725))
+    print("wider map", wafer(105, 200, street_nm=15_000, y0=10_900))
 
 
 if __name__ == "__main__":

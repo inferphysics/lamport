@@ -28,8 +28,14 @@ def test_rx9070xt_machine_checks_and_has_no_unsourced_block() -> None:
 
 
 def test_rx9070xt_replay_prints_the_measured_lines() -> None:
-    out = subprocess.run([sys.executable, str(REPLAY)], cwd=ROOT,
-                         capture_output=True, text=True, timeout=60, check=False)
+    out = subprocess.run(
+        [sys.executable, str(REPLAY)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
     assert out.returncode == 0, out.stderr
     assert "read GB/s:" in out.stdout
     assert "idle W:" in out.stdout

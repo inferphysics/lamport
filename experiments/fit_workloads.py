@@ -33,6 +33,7 @@ OUT = ROOT / "workloads"
 AZURE_REV = "Azure/AzurePublicDataset@77ed9f007086c68a9780a2091a1259523fef508d"
 MOONCAKE_REV = "kvcache-ai/Mooncake@2e4f2c8fbf63d78d2f9594e59e4504b3d5f488af"
 BURSTGPT_REV = "HPMLL/BurstGPT@d895a53bb7b8ec137d0d2fe203b335835a78c10a"
+BURSTGPT_V2_REV = "HPMLL/BurstGPT@v2.0"
 
 
 def _lengths(path: Path) -> tuple[np.ndarray, np.ndarray]:
@@ -76,6 +77,8 @@ WORKLOADS = [
      "Mooncake (Kimi) tool and agent trace, FAST'25", _lengths),
     ("burstgpt-1", "BurstGPT_1.csv", BURSTGPT_REV,
      "BurstGPT, ChatGPT and GPT-4 (first two months)", _burstgpt_lengths),
+    ("burstgpt-2", "BurstGPT_2.csv", BURSTGPT_V2_REV,
+     "BurstGPT, ChatGPT and GPT-4 (second two months)", _burstgpt_lengths),
 ]  # fmt: skip
 
 

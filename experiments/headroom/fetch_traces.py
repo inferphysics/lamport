@@ -14,6 +14,7 @@ MOON = "https://raw.githubusercontent.com/kvcache-ai/Mooncake/2e4f2c8fbf63d78d2f
 BURSTGPT = (
     "https://raw.githubusercontent.com/HPMLL/BurstGPT/d895a53bb7b8ec137d0d2fe203b335835a78c10a/"
 )
+BURSTGPT_V2 = "https://github.com/HPMLL/BurstGPT/releases/download/v2.0/"
 FILES = {
     "AzureLLMInferenceTrace_conv.csv": (
         AZURE + "AzureLLMInferenceTrace_conv.csv",
@@ -38,6 +39,10 @@ FILES = {
     "BurstGPT_1.csv": (
         BURSTGPT + "data/BurstGPT_1.csv",
         "46fc9480ef0b748ecb2b51d512ff08c196b031782cbe6f78e28044d768e86d5a",
+    ),
+    "BurstGPT_2.csv": (
+        BURSTGPT_V2 + "BurstGPT_2.csv",
+        "44bf5942b03fca42c01a226a545ad3a750ec62688faecd67b6831c56a8928bf7",
     ),
 }
 

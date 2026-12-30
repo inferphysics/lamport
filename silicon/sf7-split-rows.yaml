@@ -1,9 +1,9 @@
 # Challenge 8. Eight equal stacks, five DRAM planes each, logic on Samsung SF7.
-# LOCAL IMPROVER CANDIDATE (not pushed): five-plane geometry from #455
-# (credit strongkeep-debug), SF7 pricing from #474 (this entry).
-# Geometry, machine and every other figure follow #455 (credit strongkeep-debug)
-# and #460; the changes are the logic foundry wafer price and the bonded
-# edge loss below.
+# LOCAL CANDIDATE (not pushed): five-plane geometry from #455
+# (credit strongkeep-debug), SF7 pricing from #474 (this entry), planes
+# sized at 1148 rows instead of 1168 (see experiments/sf7_split_rows).
+# Geometry and every other figure follow #455 (credit strongkeep-debug)
+# and #460 except the row count, test broadcast and rates in the study README.
 # Path references to experiments/split_rows/... are to the #455 study;
 # see experiments/sf7_split_rows/README.md for this foundry study.
 schema: silicon-v1
@@ -106,11 +106,11 @@ wafer_bonded:
         https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
       confidence: estimate
   layer_per_area:
-    value: 91996932.87663001
+    value: 91959675.087517
     source:
       ref: >-
         Per-plane capacity density in B/mm2 including the pad fields.
-        16 x 64 x 1168 x 2048 / (5.160 mm)^2. 2 KiB rows
+        16 x 64 x 1148 x 2048 / (5.160 x 5.073699 mm2). 2 KiB rows
         and data organization follow Li et al., ATLAS, Table 3.
         https://arxiv.org/pdf/2604.08044#page=7
         Model 0.59 Gb/mm2 on SK hynix 1c LPDDR6, the projection in
@@ -120,8 +120,16 @@ wafer_bonded:
         https://www.techinsights.com/blog/micron-technology-mt62f1g64d4am-031xtc-d1b-nm-16-gb-lpddr5-memory-floorplan-analysis
         Transfer shared functions to logic per Wang et al., Secs. 2.1-2.2.
         https://www.mdpi.com/2079-9292/12/5/1077
-        Use 159.75 x 157.5 um banks in 8 x 5 and 8 x 3 blocks around a
-        1278 x 18 um pad field. Each port is 1278 x 1278 um.
+        Use 159.75 um wide banks in 8 x 5 and 8 x 3 blocks around a
+        1278 x 18 um pad field. Bank height scales with row count at the
+        #455 pitch: 157.5 um x 1148/1168 = 154.803 um, so each port is
+        1278 x 1256.425 um and the plane is 5.160 x 5.073699 mm with the
+        rim below. 1148 rows hold the byte ledger in the study README:
+        weights 8,820,359,168 B plus KV 2,684,354,560 B per stack is
+        11,504,713,728 B; five planes hold 12,037,652,480 B, a 4.63%
+        reserve for FP8 scales and fragmentation. The planner spills to
+        host at 1141 rows and fits at 1142; 1148 keeps 62,914,560 B
+        above that cliff, over the 43,019,744 B scale estimate there.
         Add a 24 um rim per edge, allowing for the example 20 um
         seal in Dialog, US20200185337A1, Background.
         https://www.freepatentsonline.com/y2020/0185337.html
@@ -136,12 +144,12 @@ wafer_bonded:
         Li et al., ATLAS, Table 3 (four 1280-row planes per stack),
         https://arxiv.org/pdf/2604.08044#page=7 and the layer sweep in
         Mo et al., DeepStack, Fig. 14, https://arxiv.org/pdf/2604.04750#page=11.
-        Fit the byte ledger on five 1168-row planes by doubling the bank
+        Fit the byte ledger on five 1148-row planes by doubling the bank
         count per port relative to a 32-bank design. Charge five
         memory wafers and bonds with no gain in bandwidth.
       confidence: estimate
   test_price:
-    value: 0.42
+    value: 0.30
     source:
       ref: >-
         USD per diced stack before attach. Scale the example of Taouil
@@ -152,14 +160,18 @@ wafer_bonded:
         and 2025, US city average, all items.
         https://www.bls.gov/regions/northeast/data/consumerpriceindex_us_table.htm
         Apply parallel built-in test per Wang et al., Sec. 4.2,
-        here across independent ports on one plane at a time.
+        here across all 16 independent ports on one plane at a time:
+        one broadcast command, a comparator per port, results read out
+        over the serial link. Wang et al. parallelize across stacked
+        layers as well; this budget keeps the planes serial.
         https://hsienhsinlee.github.io/MARS/pub/3dic12.pdf#page=4
         Budget one logic interval, two array checks per plane at
-        eight ports per command. Each serial link budget grows from
+        sixteen ports per command. Each serial link budget grows from
         1% to 1.2% to cover the transfer count. Round cents up
-        on (1 + 10/8 + 5 x 0.012) x 5.160^2 x 6 / 50 x 0.0382 x 321.943 / 218.056.
-        The command count in experiments/split_rows/screen checks this
-        transfer of tester time. See the separate serial and fixed fees.
+        on (1 + 10/16 + 5 x 0.012) x 26.180285 x 6 / 50 x 0.0382 x 321.943 / 218.056.
+        At #455's eight ports per command the same formula gives $0.41
+        and the card is $162.40; see the study README sensitivity.
+        See the separate serial and fixed fees.
       confidence: estimate
   scribe_mm:
     value: 0.0125
@@ -196,7 +208,7 @@ wafer_bonded:
       confidence: estimate
 area:
   fixed:
-    mm2: 9.37740305536
+    mm2: 9.3732605896
     source:
       ref: >-
         Li et al., ATLAS, Tables 3-4 and the Stratum comparison at 7 nm.
@@ -207,7 +219,7 @@ area:
         Ariane area reference each with no node-scaling credit
         (Zaruba et al. slide 19).
         800 / 16 - 45.43 + 4 x 0.23 + 0.00126251136
-        + 2 x 1.25 + (5.160^2 - 5.112^2)
+        + 2 x 1.25 + (5.160 x 5.073699 - 5.112 x 5.025699)
         + 16 x 1.278 x 0.018 + 0.05 mm2.
         Plus 596736 fixed input alignment stages at 0.2916 um2 each
         and 40% utilization, 0.435020544 mm2. Add 0.04 mm2 for 16
@@ -338,7 +350,7 @@ packaging:
         (https://people.iiis.tsinghua.edu.cn/~gaomy/pubs/gemini.hpca24.pdf#page=8).
 power:
   static_w:
-    value: 14.77
+    value: 14.70
     source:
       ref: >-
         Charge idle plus control, vectors and two whole fabric allowances,
@@ -347,15 +359,15 @@ power:
         bound on reference idle power density.
         https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf#page=2
         ATLAS Table 4(b), https://arxiv.org/pdf/2604.08044#page=10.
-        55 x 26.625600 / 400 + 0.73 + 2 x 0.38 + 2 x 0.48 W,
-        rounded up to 6.12 W. Add the power of 596736 delay stages
+        55 x 26.180285 / 400 + 0.73 + 2 x 0.38 + 2 x 0.48 W,
+        rounded up to 6.05 W. Add the power of 596736 delay stages
         at full rate and 262144 interface flip-flops at half rate, 0.159937 mW
         per 16-bit feed under the fast corner stimulus. Charge it at
         full duty here. See experiments/split_rows/dot and https://asap.asu.edu/.
         Add 0.879 W for duplicate paths using 32.20 fF at 1 GHz and
         1.2 V on all 18944 nets, per #455. Allow 49152 more
         distribution stages at the same full rate (0.49133 W).
-        Round the sum up to 14.77 W.
+        Round the sum up to 14.70 W.
       confidence: estimate
   pj_per_flop:
     format: fp8
@@ -410,15 +422,16 @@ power:
         Round 9 x 512 x 0.7 / (242.4 x 8) up to the next hundredth.
       confidence: estimate
   cap_w:
-    value: 113.87
+    value: 111.96
     source:
       ref: >-
-        Per-stack ceiling on a 26.625600 mm2 site. Allow 85 C per
+        Per-stack ceiling on a 26.180285 mm2 site. Allow 85 C per
         Li et al., Fig. 12, https://arxiv.org/pdf/2604.08044#page=9.
-        Require a 17 C cooler inlet and 10 K for hot spots, per #455:
-        the W17 facility limit as a cold plate target (ASHRAE 2021
-        liquid cooling table); facility water would need to be colder
-        with any rise to the chip. A 25 C inlet fails at this power.
+        Price the cap at a 17 C cooler inlet and 10 K for hot spots,
+        per #455: the W17 facility limit as a cold plate target
+        (ASHRAE 2021 liquid cooling table). At this design's 94.69 W
+        the same formula also passes a 25 C inlet (cap 96.52 W);
+        see the study README.
         Transfer measured 0.071 K/W on a 1 cm2 Si coupon, normalized
         to 7.1 mm2 K/W, water and 214 kPa design pressure drop.
         https://doi.org/10.1109/SEMI-THERM.2014.6892207
@@ -427,7 +440,7 @@ power:
         https://doi.org/10.3390/electronics14132682
         and 60 um (six levels of 10 um) of 130 W/(m K) silicon per
         Table I at https://arxiv.org/pdf/2612.32492#page=3.
-        Floor 58 x 26.625600 / (7.1 + 5 x 1.2 + 60 / 130) W to 0.01 W.
+        Floor 58 x 26.180285 / (7.1 + 5 x 1.2 + 60 / 130) W to 0.01 W.
       confidence: estimate
 chiplets:
   max: 4

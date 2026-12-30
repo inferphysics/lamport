@@ -1,7 +1,7 @@
 # Challenge 8. Hypothetical, not a shipping accelerator.
 # Eight stacks with 16 shared 1024-pin ports and five bonded memory planes each.
-# Identical to the #455 machine (credit strongkeep-debug); see README.md here.
-# Five-plane geometry from #455; SF7 pricing from #474. Local improver candidate, not pushed.
+# Five-plane geometry from #455 (credit strongkeep-debug), SF7 pricing from #474;
+# planes sized at 1148 rows (see README.md here). Local candidate, not pushed.
 schema: machine-v1
 name: sf7-split-rows
 description: "TP8. One KV head per stack, 64 KiB row groups and a two-way ring."
@@ -10,15 +10,15 @@ device_count: 8
 source: {ref: "Hypothetical design from #455. See silicon/sf7-split-rows.yaml for the price inputs.", confidence: assumed}
 device:
   paths:
-    - {id: sram, read_bytes_per_s: 10240GB/s, latency_ns: 5}
+    - {id: sram, read_bytes_per_s: 4096GB/s, latency_ns: 5}
     - {id: stack, read_bytes_per_s: 1600GB/s, latency_ns: 100}
     - {id: host_link, read_bytes_per_s: 12GB/s, write_bytes_per_s: 12GB/s, duplex: full, latency_ns: 1000, via: [host_dram]}
   tiers:
     - {name: sram, kind: sram, path: sram, capacity_bytes: 4718592, kv_formats: [bf16, fp8], uses: [scratch]}
-    - {name: stacked_dram, kind: stacked_dram, path: stack, capacity_bytes: 12247367680, kv_formats: [bf16, fp8], uses: [weights, kv]}
+    - {name: stacked_dram, kind: stacked_dram, path: stack, capacity_bytes: 12037652480, kv_formats: [bf16, fp8], uses: [weights, kv]}
     - {name: host, kind: host, path: host_link, capacity_bytes: 128GB, kv_formats: [bf16, fp8], uses: [weights, kv]}
   compute:
-    peak_flops_per_s: {fp8: 114.688e12}
+    peak_flops_per_s: {fp8: 110.592e12}
     efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
 topology:
   - {level: card, devices: 8, bytes_per_s: 230.4GB/s, hop_ns: 100}

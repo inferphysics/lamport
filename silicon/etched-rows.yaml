@@ -159,8 +159,15 @@ wafer_bonded:
         Budget one logic interval, two array checks per plane at
         eight ports per command. Keep the longer fourteen array
         intervals from the prior seven-plane stack. At 200 ns per
-        page the raw screen takes 3.5791872 s and 12 intervals at
-        one eighth give only 3.47618304 s. Each serial link budget grows from
+        page the raw array commands and refresh take 3.5791872 s.
+        Add 2 x 32 ms to hold each tag pattern between same-order
+        refresh sweeps per Liu et al., ISCA 2013, Fig. 3.
+        https://pdl.cmu.edu/ftp/NVM/dram-retention_isca13.pdf#page=4
+        The target gap is the 32 ms comparison from ISSI Table 4.21,
+        not a measured specification for this stack.
+        https://www.issi.com/WW/pdf/43-46LQ16512A.pdf#page=104
+        Total 3.6431872 s. Twelve intervals at one eighth give
+        only 3.47618304 s. Each serial link budget grows from
         1% to 1.8% to cover the transfer count. Round cents up
         on (1 + 14/8 + 6 x 0.018) x 19.312128 x 6 / 50 x 0.0382 x 321.943 / 218.056.
         The command count in experiments/split_rows/screen checks this

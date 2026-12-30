@@ -22,7 +22,7 @@ module diagnose_tb;
                 read_test=1;
                 beat=j[4:0];
                 memory_in=0;
-                if (j==flip) memory_in[group_id%1036]=1;
+                if (j==flip) memory_in[group_id%1036]=1'b1;
                 tick;
             end
             // One clock drains the last comparison. Sample at the next
@@ -32,7 +32,7 @@ module diagnose_tb;
             tick;
             if (bad!==(flip>=0)) $fatal(1,"lost or stale flag");
             if (bad) begin
-                reported=(row*2+pair_id[4])*6+plane;
+                reported=(row*2+32'(pair_id[4]))*6+32'(plane);
                 if (reported!=group_id) $fatal(1,"wrong repair group");
                 faulted=faulted+1;
             end
@@ -44,9 +44,9 @@ module diagnose_tb;
     initial begin
         tick;tick;clear=0;
         for(group_id=0;group_id<11712;group_id=group_id+1)begin
-            row=group_id/12;
-            pair_id=16*((group_id/6)%2)+(group_id%16);
-            plane=group_id%6;
+            row=11'(group_id/12);
+            pair_id=5'(16*((group_id/6)%2)+(group_id%16));
+            plane=3'(group_id%6);
             transfer(0);
             transfer(-1);
             transfer(31);

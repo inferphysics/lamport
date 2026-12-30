@@ -13,7 +13,7 @@ module memory_lane #(
     input wire [1035:0] fifo_out, input wire [1035:0] memory_in,
     output wire [1035:0] bus_out, output reg bad
 );
-    localparam [4:0] PORT_ID = PORT;
+    localparam [4:0] PORT_ID = PORT[4:0];
     wire [27:0] address = {PORT_ID[3:0],plane,row,pair_id,beat};
     // 15 coordinate bits distinguish all DQ wires across 16 ports.
     // A common zero gives all-low and all-high beats. Send each bit
@@ -21,7 +21,8 @@ module memory_lane #(
     // all edges, so every pair sees all four simultaneous directions.
     wire [1035:0] identity;
     for (genvar j=0; j<1036; j=j+1) begin : wires
-        localparam [15:0] SERIAL = PORT*2048+j;
+        localparam integer INDEX = PORT*2048+j;
+        localparam [15:0] SERIAL = INDEX[15:0];
         assign identity[j] = SERIAL[beat[4:1]];
     end
 

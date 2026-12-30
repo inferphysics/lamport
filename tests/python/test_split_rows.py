@@ -755,6 +755,28 @@ def test_grouped_screen() -> None:
     sc["validate"]()
 
 
+def test_retention_screen() -> None:
+    sc = runpy.run_path(str(EXP / "screen/screen.py"))
+    hold = sc["retention"]
+    added, bits, alarms = hold()
+    assert added == 64_000_000
+    assert bits == 2_998_272 * 32 * 1036 == 99_398_713_344
+    assert alarms == 2 * 11_712
+    assert hold(16_171_200)[2] == hold(18_000_000)[2] == 0
+    assert hold(18_000_002)[2] == alarms
+    for invalid in (1_171_198, 32_000_001):
+        with pytest.raises(ValueError):
+            hold(invalid)
+    allowance = 1.75 * 6 * 4.752 * 4.064 / 50 * 1e9
+    for ns in (200, 216, 225, 226):
+        total = sum(sc["budget"](8, ns)[:2]) + added
+        assert total == 16_490_496 * ns + 242 * 1_171_200 + 2 * 30_828_800
+        assert (total <= allowance) == (ns <= 225)
+    assert allowance - sum(sc["budget"](8, 225)[:2]) - added == pytest.approx(97_280)
+    assert sum(sc["budget"]()) + added == 3_842_219_200
+    assert sum(sc["budget"](8, 216)[:2]) + added == 3_907_035_136
+
+
 def test_service_rate_screen() -> None:
     # 16 pages on each port, all ports active. No extra SRAM capacity.
     assert 16 * 16 * 4096 == 1 << 20

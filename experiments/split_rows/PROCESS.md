@@ -159,8 +159,12 @@ The smaller 12/8 allowance would miss the raw command budget.
 
 Round up to **$0.38 per stack** before yield. The [eight-port
 controller](screen/README.md) issues 16,888,344 commands with
-342 refresh sweeps. At 200 ns per command the data portion uses
-3.778219 s of 4.305832 s. Each beat carries all 1,036 raw bits.
+342 refresh requests. The tester extends two requests for the
+[retention test](screen/README.md#holding-both-values), giving
+344 sweeps. Each tag polarity gets a 32 ms gap for every group.
+At 200 ns per command these holds bring the raw data portion from
+3.778219 s to 3.842219 s of 4.305832 s. Each beat carries all
+1,036 raw bits.
 The [normal encoder and decoder](ecc/README.md) must be bypassed
 so that a correctable error is still visible to the tester.
 

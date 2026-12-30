@@ -58,7 +58,7 @@ def word(port: int, plane: int, row: int, pair: int, beat: int, *, pos: int) -> 
 
 
 def budget(width: int = 8, access_ns: int = 200) -> tuple[int, int, int, int]:
-    """Time in ns. Each stage refreshes all rows at least once per block."""
+    """Raw commands and refresh requests in ns, before optional hold time."""
     if (
         not 1 <= width <= PORTS
         or PORTS % width
@@ -84,6 +84,41 @@ def budget(width: int = 8, access_ns: int = 200) -> tuple[int, int, int, int]:
     # Exercise all wires together as on a normal burst with a unique pattern.
     identifiers = PLANES * duration(4)
     return scans, tags, walk, identifiers
+
+
+def retention(gap_ns: int = 32_000_000) -> tuple[int, int, int]:
+    """Hold both tag polarities with a matched pair of refresh walks.
+
+    Return extra tester time, locations held per polarity and lost
+    18 ms cases on the single-port sample used by hold_tb.v.
+    """
+    groups = PLANES * ROWS * 2
+    pause = gap_ns - REFRESH
+    if pause < 0 or pause % 2:
+        raise ValueError("Require a nonnegative pause in 500 MHz clocks")
+    bits = 0
+    alarms = 0
+    for group in range(groups):
+        start = 100 * group
+        end = REFRESH + pause + 100 * group
+        assert end - start == gap_ns
+        bits += PORTS * (PAIRS // 2) * 32 * WIDTH
+        # Pick one wire on one beat in a page on port 15. Test the
+        # original and complemented values against both weak states.
+        plane = group % PLANES
+        row, half = divmod(group // PLANES, 2)
+        pair = 16 * half + group % 16
+        wire = group % WIDTH
+        beat = (group // WIDTH + group) % 32
+        if wire < 1024:
+            data = word(15, plane, row, pair, beat, pos=wire // 64)
+            value = (data >> (wire % 64)) & 1
+        else:
+            high = ((row & 3) << 10) | (pair << 5) | beat
+            value = (high >> (wire - 1024)) & 1
+        for initial, weak in product((value, 1 - value), (0, 1)):
+            alarms += initial == weak and end - start > 18_000_000
+    return 2 * gap_ns, bits, alarms
 
 
 def checks() -> None:
@@ -115,7 +150,11 @@ def checks() -> None:
         assert all(((signature >> (2 * i)) & 1) == ((number >> i) & 1) for i in range(16))
     assert math.comb(len(dq), 2) == 137_373_600
     print("wire pairs", math.comb(len(dq), 2))
-    print("timing ns", *budget(), sum(budget()))
+    print("timing ns before holds", *budget(), sum(budget()))
+    holds, bits, alarms = retention()
+    assert (holds, bits, alarms) == (64_000_000, 99_398_713_344, 23_424)
+    print("hold ns, bits per polarity, alarms", holds, bits, alarms)
+    print("timing ns with holds", sum(budget()) + holds)
     for width in (1, 2, 4, 8, 16):
         print(width, *(f"{sum(budget(width, ns)) * 1e-9:.6f}" for ns in (164, 200, 225, 250)))
     print("port reads/writes", 40 * PLANES * PORTS * PAIRS * ROWS)

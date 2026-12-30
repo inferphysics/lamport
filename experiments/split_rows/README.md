@@ -37,7 +37,9 @@ the physical design are conditional.
 All-active would save $1.06. It misses an injected idle-neighbor
 disturbance at equal local addresses. Eight ports per command
 let all 120 pairs separate at least once. Only the eight-port
-program has a supplied sequencer here. A [full-rate burst](screen/README.md#service-rate-burst)
+program has a supplied sequencer here. Two [32 ms holds](screen/README.md#holding-both-values)
+check both values in all 11,712 addressable groups within the
+same tester budget. A [full-rate burst](screen/README.md#service-rate-burst)
 also checks one group per plane with normal error correction
 on. Every corrected bit raises an alarm during this test.
 At 20 MB/s of effective tester traffic per stack the estimate rises to $137.46.

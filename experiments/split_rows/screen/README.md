@@ -18,21 +18,22 @@ same patterns and receive a single pass/fail result.
 One interval is 2.31745536 s at six seconds per 50 mm². Keep
 one full logic interval and fourteen array intervals at one-eighth
 time. Keep the fourteen even on six wafers. A reduction to twelve
-would leave 3.47618304 s for an array program requiring 3.5791872 s.
+would leave 3.47618304 s for a program requiring 3.6431872 s including two holds.
 Allow 1.8% per boundary for the separate interconnect program.
 Using 1% on each of six planes would give only 0.139047 s. Use the same 200 ns command model as
 the [previous design](https://github.com/strongkeep-debug/lamport/tree/e534ed4bc629380349e01ad874328aaa990c28d6/experiments/split_rows/screen).
 Round the complete tester bill up to $0.38 per stack.
 
-| Step | Page commands | Refresh sweeps | Measured count × 200 ns plus refresh, s | Allowed, s |
+| Step | Page commands | Refresh sweeps | Modeled time at 200 ns plus refresh and holds, s | Allowed, s |
 | --- | ---: | ---: | ---: | ---: |
 | Two passes on two backgrounds | 14,991,360 | 216 | 3.251251 | |
 | Coordinate tags and inverses | 1,499,136 | 24 | 0.327936 | |
-| **Arrays** | **16,490,496** | **240** | **3.579187** | **4.055547** |
+| Two retention holds with second sweeps | 0 | 2 | 0.064000 | |
+| **Arrays** | **16,490,496** | **242** | **3.643187** | **4.055547** |
 | Serial walking patterns | 397,824 | 96 | 0.192000 | |
 | Wire signatures | 24 | 6 | 0.007032 | |
 | **Interfaces** | **397,848** | **102** | **0.199032** | **0.250285** |
-| **Data total** | **16,888,344** | **342** | **3.778219** | **4.305832** |
+| **Raw total with holds** | **16,888,344** | **344** | **3.842219** | **4.305832** |
 | Logic, external links and setup | | | Unmeasured | 2.317455 |
 | **Total budget** | | | | **6.623287** |
 
@@ -43,10 +44,12 @@ completion and compare drain. Schedule a full refresh after
 75,000 commands or at the end of a stage, whichever comes first.
 One sweep visits both groups in 976 rows on six planes at
 100 ns each across all ports in parallel. That takes 1,171,200 ns.
-With the same refresh order a row waits up to 16.1712 ms. At
-228 ns per command both budgets still hold. At 229 ns the arrays
-alone take 4.057411584 s and exceed 4.055547 s even though the link
-time fits. Additional stalls must respect retention too.
+Outside the two intentional holds, a row waits up to 16.1712 ms at
+200 ns per command. At 225 ns the array time with holds is
+4.0554496 s, just 97.28 µs within budget. At 226 ns it exceeds
+the allowance at 4.071940096 s. The separate service-rate burst
+below uses the remaining interface time. Stalls must respect both
+the ordinary refresh window and the tester budget.
 These settings require a part qualified for the longer window.
 For a 16 ms requirement, see the alternative below and the
 [service schedule](../control/README.md#refresh-interval).
@@ -126,9 +129,9 @@ is 16. That would move every pair together in every scan.
 Switching all ports at once would still check each cell. However,
 it removes the idle-neighbor opportunities in the experiment below.
 Using fewer ports requires longer, but may help if simultaneous
-activation exceeds electrical limits. The time for the data portion
-with four active ports is 7.329 s at 200 ns per command. The
-[card study](../README.md) gives both price sensitivities.
+activation exceeds electrical limits. With four active ports at
+200 ns per command, the raw data portion takes 7.329 s before
+holds and 7.393 s with them. The [card study](../README.md) gives both price sensitivities.
 
 ## What the fault experiment tests
 
@@ -163,6 +166,68 @@ only with some other ports switching can escape. The tag
 experiment uses deterministic last-write-wins storage for
 colliding writes. Real collisions can have different outcomes.
 
+## Holding both values
+
+The ordinary scan can refresh a group within 16.1712 ms. The
+[service trace](../control/README.md#refresh-interval) can leave it
+for 19.843232 ms, so an 18 ms cell could pass and then lose data.
+Adapt the paired sweeps in [Liu et al., Fig. 3](https://pdl.cmu.edu/ftp/NVM/dram-retention_isca13.pdf#page=4)
+to the coordinate tags, twice per stack. The **32 ms** target uses
+the same ISSI comparison as the service schedule. It is a test
+condition for this study. There is no retention specification for
+the proposed stack.
+
+* Write all tagged pages on all planes without remapping. After
+  the final write to plane 5, the tester extends one refresh request.
+  It visits all 11,712 groups in order, waits 30.8288 ms, visits
+  them again in the same order, then acknowledges the request.
+  No reads, writes or other refreshes may intervene. Keep error
+  correction and automatic background operations off.
+* Read and compare all pages. Repeat with all 1,036 bits inverted
+  on every beat. This also inverts each check position. Fail on a
+  mismatch, a missed sweep, a timing or reporting error or a timeout.
+  The tester must track phase, issue the sweeps, time the interval
+  and check completion independently. The chip supplies the existing
+  stalled request, tag source and comparator.
+* At 100 ns per group, the first visit to group g starts at 100g ns.
+  The second starts at 1,171,200 + 30,828,800 + 100g ns. Each gap
+  is exactly 32 ms between starts in this model. Only **one** of
+  the two sweeps is extra per polarity. The first sweep is
+  already in the count of 342 requests. The two extended requests add 64 ms,
+  leaving 412.36 ms in the array allowance at 200 ns per command.
+
+[The command simulation](order_test.cpp) observes every tag
+descriptor, checks each of 2,998,272 page addresses per polarity
+for one write and one read and holds off acknowledgement for
+16 million extra 500 MHz cycles twice. It checks stable requests
+and a timestamp model of the tester sweeps. This covers the
+schedule for 2,998,272 × 32 × 1,036 = **99,398,713,344 bit
+positions** per polarity, including addressable reserves. It does
+not simulate the charge on those cells or test inaccessible
+spares. The local refresh operation must restore the sensed
+value. A decay to the wrong value must persist to readback.
+
+[The comparator simulation](hold_tb.v) samples one bit on port 15
+in each group, varying beat and wire. Model a cell that flips
+if its sensitive state is held past its limit. Try each possible
+weak state with the tag and its inverse. The 23,424 cases below
+count group and weak state. Each gets two page reads.
+
+| Limit | Gap | Cases that raise an alarm |
+| ---: | ---: | ---: |
+| 18 ms | 16.1712 ms | 0 / 23,424 |
+| 18 ms | 32 ms | 23,424 / 23,424 |
+| 32 ms | 32 ms | 0 / 23,424 |
+
+The test runs 140,544 page reads with 23,424 alarms, 264 on
+check positions. The pass at equality is a convention of the
+threshold model. Real parts need characterization and guard
+time. [Pattern dependence and changing retention times](https://pdl.cmu.edu/ftp/NVM/dram-retention_isca13.pdf#page=9)
+can defeat a one-time pair of patterns. Process and temperature
+corners and the rates of false rejects and escapes are unknown.
+If a lot only supports a 16 ms target, the test needs both a
+shorter ordinary interval and a shorter deliberate gap.
+
 ## Locating an error
 
 An accumulated bad flag alone does not give an address. For
@@ -172,16 +237,17 @@ request, clear them together with reads off and then advance.
 One extra clock drains the compare pipeline, one samples and
 clears it. At 500 MHz these two clocks take 4 ns. Reserve 16 ns
 extra per command for a 216 ns diagnostic trace. Keep 75,000
-commands between sweeps for a maximum
-row wait of 17.3712 ms including refresh. [Recomputing](screen.py)
-gives 3.843035 s on arrays
+commands between ordinary sweeps for a maximum row wait of
+17.3712 ms outside the two holds, including refresh. [Recomputing](screen.py)
+gives 3.907035 s on arrays including the two holds
 and 0.205398 s on interfaces. The two time budgets still hold.
-This uses the existing hardware divider and requires retention
-at the longer interval. A shorter test window is a separate control. For 16 ms including
+This uses the existing hardware divider. A shorter window is
+a separate control. For 16 ms including
 the 1.1712 ms refresh, fit at most 68,651 commands at 216 ns.
 Each 624,640-command scan then needs ten blocks instead of nine.
 The other stages still fit one block each. Adding 24 sweeps
-raises the array time to 3.871144 s, still inside the budget.
+raises the array time to 3.871144 s before intentional holds.
+Using two 16 ms gaps brings that to 3.903144 s, still inside the budget.
 This would require changing the hardware divider and rechecking
 the sequencer. Only the 75,000-command version was synthesized.
 
@@ -215,7 +281,8 @@ tested spares. It does not automatically repair every alarm.
 [order.v](order.v) supplies one stable descriptor per transfer.
 Start after reset. While `run` is high, `refresh` takes priority
 over a page command. Pulse `complete` only after finishing that
-operation. Clear the error flags with reads disabled before
+operation, including both sweeps on an extended request. Clear
+the error flags with reads disabled before
 starting. Give the selected [lane](lane.v) the burst beat and
 read or write strobe. It forwards normal writes outside test.
 The read path compares 32 data chunks plus one check chunk and accumulates a sticky error
@@ -399,8 +466,10 @@ python screen.py
 work=$(mktemp -d)
 iverilog -g2012 -Wall -s tb -o "$work/vectors" lane.v lane_tb.v
 vvp "$work/vectors"
-iverilog -g2012 -Wall -s diagnose_tb -o "$work/report" lane.v diagnose_tb.v
-vvp "$work/report"
+for tb in diagnose_tb hold_tb; do
+    verilator --binary --timing -j 2 --top-module "$tb" --Mdir "$work/$tb" lane.v "$tb.v"
+    "$work/$tb/V$tb"
+done
 verilator --cc --exe --build -j 2 --top-module screen_order \
     --Mdir "$work/obj" order.v "$PWD/order_test.cpp"
 "$work/obj/Vscreen_order"
@@ -408,7 +477,8 @@ verilator --cc --exe --build -j 2 --top-module screen_order \
 
 The lane test expects 42,400 vectors and 27,626 injected data
 mismatches. The controller test compares every command and
-expects 16,888,344 transfers and 342 refresh sweeps. For
+expects 16,888,344 transfers and 342 refresh requests. The tester
+model extends two of them for a total of 344 sweeps. For
 mapping, set `LIB` to the pinned NLDM directory linked above.
 Files may be plain or gzipped. The FF SIMPLE file uses revision
 250407. The script runs synthesis in a temporary directory and

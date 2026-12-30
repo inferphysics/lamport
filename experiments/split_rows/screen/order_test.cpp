@@ -22,12 +22,102 @@ static void clock_step(bool acknowledge) {
     controller.clk=1;
     controller.eval();
 }
+
+// After the last tag write, acknowledge the refresh only after two
+// sweeps starting 32 ms apart. The DUT holds refresh high across both.
+using T = std::uint64_t;
+constexpr U rows=976, groups=6*rows*2, open_ns=100;
+constexpr U sweep_ns=groups*open_ns, dwell=32000000;
+constexpr U page_ns=200, full=65535;
+struct Retention {
+    // Per physical group, one bit for each of 16 pages on each port.
+    using Map = std::array<std::array<U,16>,groups>;
+    Map live{}, read{};
+    std::array<T,groups> last{};
+    U polarity=0, holds=0;
+    T bits=0, now=0, longest=0;
+    bool waiting=false, tag=false, wrap=false;
+    void issue() {
+        tag=controller.pattern==1;
+        if (!tag) return;
+        wrap=(controller.plane==5);
+        const U g=(2*controller.row+(controller.pair_id>>4))*6+controller.plane;
+        check(g<groups);
+        const U bit=1u<<(controller.pair_id%16);
+        check(controller.inverse==polarity);
+        check(controller.write_page==!waiting);
+        for (U p=0; p<16; ++p) {
+            if (!((controller.mask>>p)&1)) continue;
+            U &word=waiting ? read[g][p] : live[g][p];
+            check(!(word & bit));
+            if (waiting) check(live[g][p] & bit);
+            word|=bit;
+        }
+        now+=page_ns;
+    }
+    void sweep(bool timed) {
+        for (U g=0; g<groups; ++g) {
+            if (timed) {
+                check(now-last[g]==dwell);
+                if (now-last[g]>longest) longest=now-last[g];
+            }
+            last[g]=now;
+            now+=open_ns;
+        }
+    }
+    void sync() {
+        // Decide from the last tag transfer, before the sequencer
+        // changes to the next pattern. Check that the plane wrapped.
+        if (!tag) return;
+        sweep(false);
+        if (!wrap) return;
+        check(controller.plane==0);
+        check(controller.row==0 && controller.pair_id==0);
+        if (waiting) {
+            for (auto &ports:read)
+                for (U word:ports) check(word==full);
+            live={};
+            read={};
+            waiting=false;
+            ++polarity;
+            return;
+        }
+        check(controller.pattern==1 && !controller.write_page && controller.inverse==polarity);
+        for (auto &ports:live)
+            for (U word:ports) check(word==full);
+        // Check each 2 ns cycle, including both the idle time and the
+        // additional sweep. Only the original acknowledgement advances.
+        for (U i=0; i<dwell/2; ++i) {
+            clock_step(false);
+            check(controller.run && !controller.done && controller.refresh);
+            check(!controller.write_page && controller.pattern==1);
+            check(controller.inverse==polarity && controller.plane==0);
+            check(!controller.row && !controller.pair_id && !controller.walking);
+            check(controller.mask==(polarity ? 0x00ff : 0xcc33));
+        }
+        now+=dwell-sweep_ns;
+        sweep(true);
+        bits+=T(groups)*16*16*32*1036;
+        ++holds;
+        waiting=true;
+    }
+    void finish() {
+        check(holds==2 && polarity==2 && !waiting);
+        check(now==391936000 && longest==32000000);
+        check(bits==198797426688ULL);
+        std::cout<<"holds "<<holds<<" groups "<<groups<<" bits per polarity "<<bits/2
+                 <<" gap ns "<<longest<<" tag ns "<<now<<"\n";
+    }
+};
+static Retention retention;
+
 static void refresh() {
     check(controller.run && controller.refresh && !controller.done);
     if ((refreshes%11)==0) {
         clock_step(false);
         check(controller.refresh);
     }
+    retention.sync();
     clock_step(true);
     ++refreshes;
     block=0;
@@ -44,6 +134,7 @@ static void emit(U plane, U index, U mask, U mode, U inv, U walking, bool write)
         if (transfers%37!=0 || delay==2) break;
         clock_step(false);
     }
+    retention.issue();
     if(mode==0) {
         for (U bits=mask; bits; bits&=bits-1) ++visits[__builtin_ctz(bits)];
     }
@@ -95,6 +186,7 @@ int main() {
             }
         }
     }
+    retention.finish();
     for(U plane=0;plane<6;++plane) {
         for(U port=0;port<16;++port) {
             for(U wire=0;wire<1036;++wire)
@@ -110,9 +202,9 @@ int main() {
     }
     check(!controller.run && controller.done);
     check(transfers==16888344 && refreshes==342);
-    check(transfers*200 + refreshes*1171200 == 3778219200u);
-    std::cout<<"commands "<<transfers<<" refresh "<<refreshes<<" ns "
-             <<transfers*200 + refreshes*1171200<<"\n";
+    check(transfers*200 + refreshes*1171200 + 2*dwell == 3842219200u);
+    std::cout<<"commands "<<transfers<<" requests "<<refreshes<<" sweeps "<<refreshes+retention.holds<<" ns "
+             <<transfers*200 + refreshes*1171200 + 2*dwell<<"\n";
     controller.start=1;
     clock_step(false);
     check(controller.run && !controller.done && controller.mask==grouping(0,0));

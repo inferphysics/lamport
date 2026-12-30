@@ -16,9 +16,12 @@ HOME = Path(__file__).resolve().parent
 IM = runpy.run_path(str(HOME / "control/image.py"))
 R = IM["R"]
 NX, NY = 64, 65
-WIDTH, HEIGHT = 1176, 930
-COLS, LINES = 512, 416
-CELL = 0.001
+WIDTH, HEIGHT = 1152, 1004
+COLS, LINES = 512, 488
+CHECK = 6
+WIRE = 2 * (COLS + CHECK)
+DENSITY = (16 / 37.47) * 1.30 * 1.25
+CELL = 0.0008
 FILL = 71 / 83
 X = math.sqrt(CELL * 37.9 / 33.1)
 Y = CELL / X
@@ -33,23 +36,60 @@ def stripe(bank: int, row: int) -> int:
 
 def cell(bank: int, row: int, beat: int, wire: int) -> tuple[int, int, int, int]:
     """Return mat (x,y), wordline and bitline for one bit in a bank."""
-    if not (0 <= bank < 64 and 0 <= row < ROWS and 0 <= beat < 16 and 0 <= wire < 1024):
+    if not (0 <= bank < 64 and 0 <= row < ROWS and 0 <= beat < 16 and 0 <= wire < WIRE):
         raise ValueError((bank, row, beat, wire))
     y = stripe(bank, row)
-    x = bank // 32 * 32 + 2 * beat + wire // COLS
-    if y == 0 and wire % 2 == 0:
+    if wire < 1024:
+        half, local = divmod(wire, COLS)
+        mat, group = divmod(local, 32)
+    else:
+        half, k = divmod(wire - 1024, CHECK)
+        mat, group = 3 * k, 32
+    x = bank // 32 * 32 + 2 * mat + half
+    bit = 16 * group + (beat ^ (mat & 1))
+    if y == 0 and bit % 2 == 0:
         y = 64
-    return x, y, row % LINES, wire % COLS
+    return x, y, row % LINES, bit
 
 
 def address(x: int, y: int, line: int, bit: int) -> tuple[int, int, int, int]:
-    if not (0 <= x < NX and 0 <= y < NY and 0 <= line < LINES and 0 <= bit < COLS):
+    if not (0 <= x < NX and 0 <= y < NY and 0 <= line < LINES and 0 <= bit < 528):
         raise ValueError((x, y, line, bit))
     if (y == 0 and bit % 2 == 0) or (y == 64 and bit % 2 == 1):
         raise ValueError("unused half of edge mat")
     k = y % 64
     bank = x // 32 * 32 + k // 2 % 2 * 16 + k // 4
-    return bank, (k % 2) * LINES + line, x // 2 % 16, x % 2 * COLS + bit
+    mat, half = divmod(x % 32, 2)
+    group, tap = divmod(bit, 16)
+    if group < 32:
+        wire = COLS * half + 32 * mat + group
+    elif mat % 3 == 0:
+        wire = 1024 + CHECK * half + mat // 3
+    else:
+        raise ValueError("unused check group")
+    return bank, (k % 2) * LINES + line, tap ^ (mat & 1), wire
+
+
+def burst_check() -> tuple[int, int]:
+    """All starting offsets in each used row type, including the half-occupied ends."""
+    windows = worst = 0
+    for x, y in product(range(32), (0, 1, 64)):
+        n = 528 if (x // 2) % 3 == 0 else 512
+        beats: list[int | None] = []
+        for bit in range(n):
+            if y in (0, 64) and bit % 2 == (y == 64):
+                beats.append(None)
+                continue
+            bank, row, beat, wire = address(x, y, 0, bit)
+            assert cell(bank, row, beat, wire) == (x, y, 0, bit)
+            beats.append(beat)
+        for start in range(n - 15):
+            active = [b for b in beats[start : start + 16] if b is not None]
+            assert len(set(active)) == len(active)
+            windows += 1
+            if y == 1 and start + 16 < n:
+                worst += beats[start] == beats[start + 16]
+    return windows, worst
 
 
 def conflicts(open_rows: list[int]) -> int:
@@ -71,11 +111,11 @@ def array_check() -> int:
     # The beat and wire mapping depends only on the side and on k == 0.
     for bank, row in product((0, 32), (0, LINES)):
         bits = set()
-        for beat, wire in product(range(16), range(1024)):
+        for beat, wire in product(range(16), range(WIRE)):
             c = cell(bank, row, beat, wire)
             assert address(*c) == (bank, row, beat, wire)
             bits.add(c)
-        assert len(bits) == 16384
+        assert len(bits) == WIRE * 16
     group: set[tuple[int, int]] = set()
     for half, row in product(range(2), range(ROWS)):
         banks = [16 * half + i for i in range(16)]
@@ -89,20 +129,22 @@ def array_check() -> int:
     return len(coords) * 2048
 
 
-def fifo(head: bool, slip: int = 0) -> tuple[int, int, int]:
+def fifo(
+    head: bool, slip: int = 0, panels: int = 14, frequent: bool = False
+) -> tuple[int, int, int]:
     """Replay a whole template at single-port SRAM terminals, one 128-byte beat at a time.
 
     Slot and beat identify the address. Track the page tag separately to detect
     stale reads and early overwrites, including partial-stripe handoffs.
     slip=1 retimes data one tick later to test the conflict detector.
     """
-    span, writer, reader = IM["program"](head)
+    span, writer, reader = IM["program"](head, panels, frequent)
     write = [-1] * span
     next_slot = 0
     for desc in writer:
         if desc.args[0] != 2:
             continue
-        at = desc.time + 16 + slip
+        at = desc.time + R["Config"]().receive + slip
         assert desc.args[4] == next_slot % 24
         for i in range(32):
             assert write[at + i] == -1
@@ -148,16 +190,16 @@ def fifo(head: bool, slip: int = 0) -> tuple[int, int, int]:
 def size(
     cell_area: float = CELL,
     fill: float = FILL,
-    spare_col: int = 8,
-    ecc: int = 0,
+    spare_col: int = 16,
+    sideband: int = 16,
     mats: int = NY,
 ) -> float:
-    return NX * mats * (COLS + spare_col + 4 + ecc) * (LINES + 8 + 4) * cell_area / fill
+    return NX * mats * (COLS + spare_col + 4 + sideband) * (LINES + 8 + 4) * cell_area / fill
 
 
 def pitch_budget() -> tuple[float, float]:
     """Band width per local word driver and height per sensing strip."""
-    return (WIDTH - NX * 524 * X) / (NX + 1), (HEIGHT - NY * 428 * Y) / (NY - 1)
+    return (WIDTH - NX * 548 * X) / (NX + 1), (HEIGHT - NY * 500 * Y) / (NY - 1)
 
 
 def sell(need: float) -> tuple[float, float]:
@@ -167,8 +209,8 @@ def sell(need: float) -> tuple[float, float]:
     return area, R["etched"](math.sqrt(area))
 
 
-def density_check(fraction: float) -> float:
-    return 64 * ROWS * 2048 * 8 * fraction * 1e6 / (0.59 * 2**30)
+def density_check(fraction: float, density: float = DENSITY) -> float:
+    return 64 * ROWS * 2048 * 8 * fraction * (WIRE / 1024) * 1e6 / (density * 2**30)
 
 
 def pad_map() -> dict[tuple[int, int], str]:
@@ -178,7 +220,7 @@ def pad_map() -> dict[tuple[int, int], str]:
     wires += [f"D{i}" for i in range(8, 16)] + ["FEC"]
 
     def add(x: int, y: int, name: str) -> None:
-        assert 0 <= x < 53 and 0 <= y < 41 and (x, y) not in result
+        assert 0 <= x < 52 and 0 <= y < 44 and (x, y) not in result
         result[x, y] = name
 
     for right, lane, lower in product(range(2), range(3), range(2)):
@@ -187,7 +229,7 @@ def pad_map() -> dict[tuple[int, int], str]:
         for k, wire in enumerate(wires):
             depth = 3 * lane + 2 * (k % 2)
             add(
-                52 - depth if right else depth,
+                51 - depth if right else depth,
                 10 + 10 * lower + k // 2,
                 f"{end}{lane}_{direction}_{wire}",
             )
@@ -195,22 +237,22 @@ def pad_map() -> dict[tuple[int, int], str]:
         for k, wire in enumerate(wires if i == 0 else reversed(wires)):
             add(16 + 10 * i + k // 2, 2 * (k % 2), f"H_{direction}_{wire}")
     assert len(result) == 14 * 20
-    for i in range(25):
-        add(14 + i, 40, f"C{i}")
+    for i in range(26):
+        add(13 + i, 43, f"C{i}")
     assert len(set(result.values())) == len(result)
     extra = 0
-    for x, y in product(range(53), range(41)):
+    for x, y in product(range(52), range(44)):
         if (x, y) not in result:
             add(x, y, "P" if extra % 2 else "G")
             extra += 1
     return result
 
 
-def opens() -> tuple[int, int]:
+def opens(panels: int = 14, frequent: bool = False) -> tuple[int, int]:
     """Refresh and excess activated 2 KiB bank rows in one step over all ports, per stack."""
     waste = refresh = 0
     for head, repeats in ((False, 80), (True, 1)):
-        _, writer, _ = IM["program"](head)
+        _, writer, _ = IM["program"](head, panels, frequent)
         counts = Counter(c.args[0] for c in writer)
         refresh += counts[3] * 512 * repeats
         waste += repeats * (512 * counts[1] - 32 * (counts[2] + counts[4]))
@@ -222,40 +264,52 @@ def opens() -> tuple[int, int]:
 
 def main() -> None:
     print("bytes per port", array_check(), "um between mats", pitch_budget())
+    print("16-cell windows, failing 17-cell controls", burst_check())
     print("max cell um2", CELL * PORT / size(), "min fill", size(fill=1) / PORT)
     print("port um2, die mm2 and USD per card at fixed rates")
     for case, need in (
         ("selected", size()),
-        ("16 spares", size(spare_col=16)),
+        ("24 spares", size(spare_col=24)),
         ("extra mat row", size(mats=66)),
-        ("32 check bits", size(ecc=32)),
+        ("32 additional positions per mat", size(sideband=32)),
         ("82% cell fill", size(fill=0.82)),
-        ("1025 nm2", size(0.001025)),
-        ("1050 nm2", size(0.00105)),
-        ("1100 nm2", size(0.0011)),
-        ("0.59 with 83/100 x 95/100 bank fraction", density_check(0.83 * 0.95)),
-        ("0.59 with 83/100 bank fraction", density_check(0.83)),
+        ("850 nm2", size(0.00085)),
+        ("900 nm2", size(0.0009)),
+        ("1000 nm2", size(0.001)),
+        ("D1c at 0.59, 83/100 bank fraction", density_check(0.83, 0.59)),
+        ("D1d 83/100 bank fraction", density_check(0.83)),
     ):
         print(case, need, sell(need))
     print("C4", Counter(k if k in ("P", "G") else "signal" for k in pad_map().values()))
-    for head in (False, True):
-        print("head", head, "beats, overlaps, conflicts", fifo(head), "one ns slip", fifo(head, 1))
-    counts = opens()
-    m = R["machine"].load(R["MACHINE"]).data
-    _, ms, _, _ = R["replay"](R["step"](m), R["Config"]())
-    peak = R["load_silicon"](R["PRICES"]).breakdown(m)["power_w"]
-    upper = peak + 8 * (2.048 * 0.88 - 1.6 * 0.77)
-    print("ms", ms, "W", peak, upper, "refresh rows, excess rows", counts)
-    for nj in (1.8, 6.0):
-        rr, wr = [n * nj * 1e-6 / ms for n in counts]
+    for panels, head in product((14, 15), (False, True)):
         print(
-            "nJ, W refresh, excess, total, C",
-            nj,
-            rr,
-            wr,
-            upper + rr + wr,
-            R["temperature"](upper + rr + wr),
+            panels,
+            head,
+            "beats, overlaps, conflicts",
+            fifo(head, 0, panels),
+            "one ns slip",
+            fifo(head, 1, panels),
         )
+    m = R["machine"].load(R["MACHINE"]).data
+    power = R["load_silicon"](R["PRICES"]).breakdown(m)["power_w"]
+    for panels in (14, 15):
+        counts = opens(panels)
+        print("short retention, refresh and excess rows", opens(panels, True))
+        c = R["Config"](panels=panels)
+        _, ms, _, _ = R["replay"](R["simulated"](m, c), c)
+        nominal = power + (panels - 14) * 8.192 * 0.54
+        upper = nominal + 8 * (2.048 * 0.88 - 1.6 * 0.77)
+        print("ms", ms, "W", nominal, upper, "refresh rows, excess rows", counts)
+        for nj in (1.8, 6.0):
+            rr, wr = [n * nj * 1e-6 / ms for n in counts]
+            print(
+                "nJ, W refresh, excess, total, C",
+                nj,
+                rr,
+                wr,
+                upper + rr + wr,
+                R["temperature"](upper + rr + wr),
+            )
 
 
 if __name__ == "__main__":

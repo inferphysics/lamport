@@ -1,6 +1,6 @@
 """Paired wafer contacts. Geometry in um, open contacts per net, switched load.
 
-The 4 by 4 port array repeats the same field at each of seven interfaces.
+The 4 by 4 port array repeats the same field at each of six interfaces.
 Wire shorts, alignment, parasitic extraction and signal integrity are outside
 this continuity check.
 """
@@ -11,7 +11,7 @@ from collections import Counter
 from collections.abc import Iterator
 from itertools import product
 
-WIDTH, HEIGHT = 1200, 930
+WIDTH, HEIGHT = 1176, 1004
 STRIP = 24
 PITCH = 2
 RIM = 24
@@ -20,8 +20,8 @@ SIGNALS = "ABCD"
 COLS = HEIGHT // PITCH
 ROWS = STRIP // PITCH
 PORTS = 16
-INTERFACES = 7
-NETS = 1024 + 32 * INTERFACES
+INTERFACES = 6
+NETS = 1024 + 12 + 32 * INTERFACES
 GROUPS = NETS // len(SIGNALS)
 ACROSS = (GROUPS + ROWS - 3) // (ROWS - 2)
 PAD = (COLS - ACROSS * len(GROUP)) // 2
@@ -59,7 +59,7 @@ def connected(opens: tuple[int, ...], *, ties: bool) -> bool:
 
 def audit() -> tuple[dict[str, int], int, int]:
     """Check every pad on a boundary and exhaust the topology of one replicated net."""
-    assert ROWS == 12 and COLS == 465
+    assert ROWS == 12 and COLS == 502
     assert GROUPS <= ACROSS * (ROWS - 2) and PAD >= 1
     occupied = set()
     count: Counter[str] = Counter()
@@ -103,5 +103,5 @@ def switched_w(
 if __name__ == "__main__":
     counts, tied, straight = audit()
     print("One interface per stack", counts)
-    print("Open masks reaching plane 7 of 16384, tied and end-only", tied, straight)
+    print("Open masks reaching plane 6 of 4096, tied and end-only", tied, straight)
     print("Extra W, proxy and 4x capacitance", switched_w(), switched_w(12, 0.32, 0.8))

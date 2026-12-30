@@ -18,6 +18,8 @@ set_clock_uncertainty -setup 50 [get_clocks clk]
 set_clock_uncertainty -hold 25 [get_clocks clk]
 if {$top eq {stream_issue}} {
  set inputs [get_ports {reset prepare start epoch_reset phase* row_base* writer_pc* reader_pc* writer_word* reader_word*}]
+} elseif {$top eq {redirect}} {
+ set inputs [get_ports {reset load lock entry* op* plane* half row*}]
 } else {
  set inputs [get_ports {reset op* plane* row* pair_no* destination* enable*}]
 }

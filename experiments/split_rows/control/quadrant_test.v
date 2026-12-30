@@ -1,5 +1,5 @@
-// Test harness for a single quadrant. Mirror the upper command stream into
-// the 16th local stage and drive the other 15 pipeline registers explicitly.
+// One central redirect and the branch to one quadrant. Pass the original
+// row down a separate 16-stage path for use in the page key.
 module quadrant_test (
     input wire clk, input wire reset, input wire prepare, input wire start,
     input wire epoch_reset, input wire [3:0] phase, input wire [10:0] row_base,
@@ -19,10 +19,18 @@ module quadrant_test (
     output wire [2:0] tier, output wire [10:0] line,
     output wire [5:0] bank, output wire [4:0] slot,
     output wire [3:0] column, output wire collision,
+    input wire load, input wire lock, input wire [14:0] entry,
+    output wire [14:0] readback, output wire locked, output wire error,
+    output reg [10:0] intended, output wire replaced,
     output wire [39:0] delivered
 );
     stream_issue src(.*);
+    wire [10:0] physical;
+    redirect remap(.clk(clk),.reset(reset),.load(load),.lock(lock),.entry(entry),
+        .readback(readback),.locked(locked),.error(error),.op(op),.plane(plane),
+        .half(pair_no[4]),.row(row),.physical(physical),.replaced(replaced));
     reg [30:0] cmds [0:14];
+    reg [10:0] selected [3:14];
     reg [39:0] packets [0:15];
     integer k;
     always @(posedge clk) begin
@@ -30,6 +38,9 @@ module quadrant_test (
         packets[0] <= {consume, source, pages, unit_id, packet, clocks};
         for (k=1; k<15; k=k+1)
             cmds[k] <= cmds[k-1];
+        selected[3] <= physical;
+        for (k=4; k<15; k=k+1) selected[k] <= selected[k-1];
+        if (cmds[14][30:28] != 0) intended <= cmds[14][24:14];
         for (k=1; k<16; k=k+1)
             packets[k] <= packets[k-1];
         if (reset) begin
@@ -40,7 +51,7 @@ module quadrant_test (
     assign delivered = packets[15];
     row_group dst(
         .clk(clk), .reset(reset), .op(cmds[14][30:28]),
-        .plane(cmds[14][27:25]), .row(cmds[14][24:14]),
+        .plane(cmds[14][27:25]), .row(selected[14]),
         .pair_no(cmds[14][13:9]), .destination(cmds[14][8:4]), .enable(cmds[14][3:0]),
         .activate(activate), .refresh(refresh), .receive_data(receive_data),
         .send_data(send_data), .tier(tier), .line(line), .bank(bank),

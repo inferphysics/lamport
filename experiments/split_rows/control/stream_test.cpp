@@ -13,6 +13,8 @@
 using U = std::uint32_t;
 using D = std::uint64_t;
 static Vquadrant_test dut;
+static bool extra;
+static U refreshes;
 static std::vector<D> image;
 static U index_no, cycle, fresh, reads, writes;
 static D simulated;
@@ -66,17 +68,41 @@ static Record moving;
 static U beat=32;
 static D beats=0;
 
+// Each group covers 16 pairs on each of 16 ports. Include all 12 phases,
+// the append groups in layers 0 and 79 and both ends of the output table.
+static constexpr std::array<U,16> retired{
+    0,1,2,3,4,5,6,7,8,9,10,11,134,10799,10800,10925
+};
+static U corrected_row(const Record& r) {
+    if (!r.op || r.op==3) return r.row;
+    U group=r.row*12+r.tier+(r.pair>=16?6:0);
+    for(U j=0;j<retired.size();++j)
+        if(retired[j]==group) return 960+j;
+    return r.row;
+}
+static U encoding(U i) {
+    U group=retired.at(i);
+    U bits=(group%6)*2048+(group/6%2)*1024+group/12;
+    U parity=0;
+    for(U n=bits;n;n>>=1) parity^=n&1u;
+    return bits+parity*16384;
+}
+static U retired_beats, write_beats, seen;
+
 static void monitor() {
     U position=simulated%16;
     Record rec=history[position];
     U op=rec.op;
-    check(!dut.collision);
+    check(!dut.collision && !dut.error);
+    const auto& incoming=history[(position+13)%16];
+    check(dut.replaced==(corrected_row(incoming)!=incoming.row));
     check(dut.activate==(op==1?15u:0u));
     check(dut.refresh==(op==3?15u:0u));
     check((dut.delivered>>39)==(rec.packet>>39));
     if (rec.packet>>39) check(dut.delivered==rec.packet);
     if (op!=0) {
-        check(beat==32 && dut.tier==rec.tier && dut.line==rec.row);
+        check(beat==32 && dut.tier==rec.tier && dut.intended==rec.row);
+        check(dut.line==corrected_row(rec));
         if (op==1 || op==3) {
             check(dut.bank==(rec.pair&16u));
         } else {
@@ -89,7 +115,13 @@ static void monitor() {
     if (beat<32) {
         check(dut.bank==moving.pair+(beat/16)*32);
         check(dut.column==beat%16 && dut.slot==moving.slot);
-        check(dut.tier==moving.tier && dut.line==moving.row);
+        check(dut.tier==moving.tier && dut.intended==moving.row);
+        check(dut.line==corrected_row(moving));
+        if(dut.line!=moving.row) {
+            seen|=1u<<(dut.line-960);
+            ++retired_beats;
+            if (moving.op==4) ++write_beats;
+        }
         ++beat;
         ++beats;
     }
@@ -127,9 +159,9 @@ static void trace(U i) {
     reader.setup(r,end);
     dut.writer_pc=w;
     dut.reader_pc=r;
-    dut.row_base=i*135/14;
-    U base=(i*135)%14;
-    dut.phase=(base/7)*8+base%7;
+    dut.row_base=i*135/12;
+    U base=(i*135)%12;
+    dut.phase=(base/6)*8+base%6;
     dut.prepare=1;
     step();
     dut.prepare=0;
@@ -151,15 +183,15 @@ static void trace(U i) {
             ++writes;
             check(dut.op==(word&7u) && dut.write_mask==65535u);
             if (dut.op==3) {
-                check(!head && dut.row==(fresh/14)%832);
-                check(dut.plane==(fresh/2)%7 && dut.pair_no==(fresh%2)*16);
+                check(!head && dut.row==(fresh/12)%976);
+                check(dut.plane==(fresh/2)%6 && dut.pair_no==(fresh%2)*16);
                 ++fresh;
                 ++refr;
             } else {
                 U pos=i*2160+count+append;
                 U group=pos/16;
-                check(dut.row==group/14 && dut.plane==group%7);
-                check(dut.pair_no==pos%16+16*((group/7)%2));
+                check(dut.row==group/12 && dut.plane==group%6);
+                check(dut.pair_no==pos%16+16*((group/6)%2));
                 check(dut.destination==((word>>22)&31u));
                 if(dut.op==2) {
                     check(dut.destination==count%24);
@@ -175,21 +207,26 @@ static void trace(U i) {
             ++reads;
             check(dut.source==pages%384 && dut.packet==issued);
             check(dut.pages==((word>>9)&127u) && dut.clocks==((word>>32)&127u));
-            U fn=head?6:(issued>=1)+(issued>=257)+(issued>=513)+(issued>=673)+(issued>=1697);
+            U stop=extra?657:673;
+            U fn=head?6:(issued>=1)+(issued>=257)+(issued>=513)+(issued>=stop)+(issued>=stop+1024);
             check(dut.unit_id==fn);
             ++issued;
             pages+=dut.pages;
         }
     }
     check(w==a.rp && r==end && dut.finished);
-    check(issued==(head?2304:2257) && count==(head?2008:2145));
-    check(append==(head?0:2) && refr==(head?0:74));
+    check(issued==(head?(extra?2176:2304):(extra?2185:2257)) && count==(head?2008:2145));
+    check(append==(head?0:2) && refr==(head?0:2*refreshes));
     check(pages==16*count);
     for (U k=0;k<16;++k) step();
     check(beat==32);
 }
 
-int main() {
+int main(int argc, char** argv) {
+    check(argc==3 && (std::string(argv[1])=="14" || std::string(argv[1])=="15"));
+    extra=std::string(argv[1])=="15";
+    refreshes=std::stoul(argv[2]);
+    check(refreshes==37 || refreshes==48);
     U n;
     check(bool(std::cin>>n) && n<=16384 && n>0);
     image.resize(n);
@@ -204,15 +241,35 @@ int main() {
     }
     dut.reset=1;
     dut.epoch_reset=1;
+    dut.lock=dut.load=dut.entry=0;
     step();step();
     dut.reset=0;
     dut.epoch_reset=0;
+    dut.load=1;
+    for(U pass=0;pass<2;++pass) {
+        for(U i=0;i<16;++i) {
+            if(pass) check(dut.readback==encoding(i));
+            dut.entry=encoding(i);
+            step();
+        }
+    }
+    check(!dut.locked);
+    dut.load=0;
+    dut.lock=1;
+    step();
+    dut.lock=0;
+    step();
+    check(dut.locked && !dut.error);
+    D setup=simulated;
     for(U token=0;token<2;token++)
         for(U i=0;i<=80;i++) trace(i);
-    check(fresh==11840);
-    check(reads==2*(80*2257+2304) && writes==2*(80*2359+2134));
+    check(fresh==320*refreshes);
+    check(reads==2*(extra?(80*2185+2176):(80*2257+2304)));
+    check(writes==2*(80*(2285+2*refreshes)+(extra?2144:2134)));
     check(beats==2*32*(80*2147+2008));
-    std::cout<<"PASS clocks "<<simulated<<" writes "<<writes<<" reads "<<reads
-        <<" refresh "<<fresh<<" groups "<<11648<<" beats "<<beats<<"\n";
+    check(seen==65535 && write_beats==2*32*4);
+    check(retired_beats==2*32*(12*16+2*3+16+8));
+    std::cout<<"PASS setup "<<setup<<" clocks "<<(simulated-setup)<<" writes "<<writes<<" reads "<<reads
+        <<" refresh "<<fresh<<" groups "<<11712<<" beats "<<beats<<" redirected "<<retired_beats<<"\n";
     dut.final();
 }

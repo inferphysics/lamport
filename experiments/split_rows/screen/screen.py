@@ -6,7 +6,7 @@ import math
 from collections.abc import Iterator
 from itertools import combinations, permutations, product
 
-PORTS, PLANES, ROWS, PAIRS, WIDTH = 16, 7, 832, 32, 1024
+PORTS, PLANES, ROWS, PAIRS, WIDTH = 16, 6, 976, 32, 1036
 # Each scan uses one bit of a port's code. Complements are two rows apart.
 # Physical numbers are row-major on the 4 x 4 grid.
 SLOT = (0, 1, 2, 3, 4, 5, 6, 7, 15, 14, 13, 12, 11, 10, 9, 8)
@@ -47,7 +47,7 @@ def march(length: int, scan: int) -> Iterator[tuple[int, int, bool, int]]:
 
 def wire_signature(port: int, wire: int) -> int:
     """The 32 beat values at one DQ position in the identification page."""
-    raw = (port << 10) | wire
+    raw = (port << 11) | wire
     return sum((1 if raw & (1 << i) else 2) << (2 * i) for i in range(16))
 
 
@@ -102,16 +102,18 @@ def checks() -> None:
             pairs += 1
     assert pairs == 42
     dq = [wire_signature(p, j) for p in range(PORTS) for j in range(WIDTH)]
-    assert len(set(dq)) == len(dq) == 16384 and all(x.bit_count() == 16 for x in dq)
-    # Even beats are 14 unique coordinate bits plus two common zeros.
+    assert len(set(dq)) == len(dq) == 16576 and all(x.bit_count() == 16 for x in dq)
+    # Even beats are 15 unique coordinate bits plus a common zero.
     # Odd beats immediately invert. For any pair, select the common zero
     # and any differing bit. Include the second page with both polarities
     # reversed. This gives 00->11, 11->00, 01->10 and 10->01.
     for k, signature in enumerate(dq):
         assert (signature >> 30) == 2
         assert (signature ^ (signature >> 1)) & 0x55555555 == 0x55555555
-        assert all(((signature >> (2 * i)) & 1) == ((k >> i) & 1) for i in range(16))
-    assert math.comb(len(dq), 2) == 134_209_536
+        p, wire = divmod(k, WIDTH)
+        number = p * 2048 + wire
+        assert all(((signature >> (2 * i)) & 1) == ((number >> i) & 1) for i in range(16))
+    assert math.comb(len(dq), 2) == 137_373_600
     print("wire pairs", math.comb(len(dq), 2))
     print("timing ns", *budget(), sum(budget()))
     for width in (1, 2, 4, 8, 16):

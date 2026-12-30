@@ -6,17 +6,23 @@ mkdir -- "$1"
 work=$(cd -- "$1" && pwd -P)
 src=$(cd -- "$(dirname -- "$0")" && pwd -P)
 cd "$src"
-python3 image.py --emit > "$work/program"
-cp stream_issue.v row_group.v quadrant_test.v stream_test.cpp issue.tcl ../dot/match.py "$work/"
+for panels in 14 15; do
+    python3 image.py --panels "$panels" --emit > "$work/program$panels"
+    python3 image.py --panels "$panels" --frequent --emit > "$work/fast$panels"
+done
+cp stream_issue.v row_group.v redirect.v quadrant_test.v stream_test.cpp issue.tcl ../dot/match.py "$work/"
 cd "$work"
 run_test() {
     local build="$1"
     shift
     verilator --cc --exe --build -j 2 --top-module quadrant_test --Mdir "$build" --sv "$@" \
         "$work/stream_test.cpp" > "$build.log" 2>&1 || { tail -16 "$build.log"; exit 1; }
-    "$build/Vquadrant_test" < program
+    for panels in 14 15; do
+        "$build/Vquadrant_test" "$panels" 37 < "program$panels"
+        "$build/Vquadrant_test" "$panels" 48 < "fast$panels"
+    done
 }
-run_test rtl quadrant_test.v stream_issue.v row_group.v
+run_test rtl quadrant_test.v stream_issue.v row_group.v redirect.v
 if [[ -z "${PDK7:-}" ]]; then exit 0; fi
 
 # PDK7 is a local ASAP7 platform as supplied by OpenROAD-flow-scripts.
@@ -55,12 +61,13 @@ echo 'write_verilog -noattr cells.v' >> model.ys
 yosys -Q -T -s model.ys > model.log
 echo 'module TAPCELL_ASAP7_75t_R(); endmodule' >> cells.v
 
-for BLOCK in stream_issue row_group; do (
+for BLOCK in stream_issue row_group redirect; do (
 mkdir "$BLOCK"
 cd "$BLOCK"
 period=500
 registers=450
 if [[ "$BLOCK" == row_group ]]; then registers=54; fi
+if [[ "$BLOCK" == redirect ]]; then registers=303; fi
 cp "../$BLOCK.v" lane.v
 printf '%s\n' 'set_driving_cell BUFx4_ASAP7_75t_R' 'set_load 2' > constraint
 cat > lane.ys <<EOF
@@ -91,7 +98,7 @@ python3 -c 'import sys; sys.path.insert(0, ".."); import match; match.prove(sys.
     "$BLOCK" "$registers"
 ); done
 cat > join.ys <<'EOF'
-read_verilog -sv cells.v stream_issue/routed.v row_group/routed.v quadrant_test.v
+read_verilog -sv cells.v stream_issue/routed.v row_group/routed.v redirect/routed.v quadrant_test.v
 hierarchy -check -top quadrant_test
 proc
 flatten

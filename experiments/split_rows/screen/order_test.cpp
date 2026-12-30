@@ -68,8 +68,8 @@ int main() {
     controller.start=1;
     clock_step(false);
     controller.start=0;
-    constexpr U pages=32*832;
-    for (U plane=0; plane<7; ++plane) {
+    constexpr U pages=32*976;
+    for (U plane=0; plane<6; ++plane) {
         for(U scan=0; scan<4; ++scan) {
             U masks[2]={grouping(scan,0),grouping(scan,1)};
             for (U pass=0; pass<6; ++pass) {
@@ -83,36 +83,36 @@ int main() {
             flush();
         }
     }
-    for (U v : visits) check(v==40*7*pages);
+    for (U v : visits) check(v==40*6*pages);
     std::cout<<"march "<<transfers<<" refresh "<<refreshes<<"\n";
     for(U flip=0;flip<2;++flip) {
         for (bool write : {true,false}) {
             U scan=flip*2+!write;
             U masks[2]={grouping(scan,0),grouping(scan,1)};
-            for(U plane=0;plane<7;++plane) {
+            for(U plane=0;plane<6;++plane) {
                 for(U i=0;i<pages;++i) for(U m: masks) emit(plane,i,m,1,flip,0,write);
                 flush();
             }
         }
     }
-    for(U plane=0;plane<7;++plane) {
+    for(U plane=0;plane<6;++plane) {
         for(U port=0;port<16;++port) {
-            for(U wire=0;wire<1024;++wire)
+            for(U wire=0;wire<1036;++wire)
                 for(U flip=0;flip<2;++flip)
                     for(bool write:{true,false}) emit(plane,0,1u<<port,3,flip,wire,write);
             flush();
         }
     }
-    for(U plane=0;plane<7;++plane) {
+    for(U plane=0;plane<6;++plane) {
         for(U flip=0;flip<2;++flip)
             for(bool write:{true,false}) emit(plane,0,0xffffu,2,flip,0,write);
         flush();
     }
     check(!controller.run && controller.done);
-    check(transfers==16859164 && refreshes==371);
-    check(transfers*200 + refreshes*1164800 == 3803973600u);
+    check(transfers==16888344 && refreshes==342);
+    check(transfers*200 + refreshes*1171200 == 3778219200u);
     std::cout<<"commands "<<transfers<<" refresh "<<refreshes<<" ns "
-             <<transfers*200 + refreshes*1164800<<"\n";
+             <<transfers*200 + refreshes*1171200<<"\n";
     controller.start=1;
     clock_step(false);
     check(controller.run && !controller.done && controller.mask==grouping(0,0));

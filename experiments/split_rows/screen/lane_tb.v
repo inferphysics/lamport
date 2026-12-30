@@ -7,13 +7,13 @@ module tb;
   reg inverse;
   reg [10:0] row;
   reg [4:0] pair_id, beat;
-  reg [9:0] walking;
-  reg [1023:0] fifo_out;
+  reg [10:0] walking;
+  reg [1035:0] fifo_out;
   wire [15:0] bad;
-  wire [1023:0] data [0:15];
-  reg [1023:0] reference [0:15];
-  reg [1023:0] observed [0:15];
-  reg [15:0] code [0:16383];
+  wire [1035:0] data [0:15];
+  reg [1035:0] reference [0:15];
+  reg [1035:0] observed [0:15];
+  reg [15:0] code [0:16575];
   integer p, i, j, n, k, cases=0, injections=0;
   reg [31:0] address_id;
   genvar lane;
@@ -37,8 +37,16 @@ module tb;
       write_test=1; read_test=1;
       #1;
       for(p=0;p<16;p=p+1) begin
-        if(pattern==0) reference[p]=walking[0]?{512{2'b10}}:0;
+        if(pattern==0) begin
+          reference[p]=0;
+          if(walking[0]) for(j=0;j<1036;j=j+1) begin
+            // Data wire j uses group j%32, check wires use group 32.
+            // bit 5 selects the data mat parity. Check taps use every third mat.
+            reference[p][j]=(j<1024 ? j[5] : j[0]) ^ i[0] ^ row[0];
+          end
+        end
         if(pattern==1) begin
+          reference[p][1035:1024]={row[1:0],pair_id,beat};
           for(j=0;j<16;j=j+1) begin
             address_id=((((p*8+plane)*2048+row)*32+pair_id)*32+beat)*16+j;
             reference[p][64*j +:32]=address_id;
@@ -46,8 +54,8 @@ module tb;
           end
         end
         if(pattern==2) begin
-          for(j=0;j<1024;j=j+1) begin
-            reference[p][j]=(((p*1024+j)>>(beat/2))&1)^(beat%2);
+          for(j=0;j<1036;j=j+1) begin
+            reference[p][j]=(((p*2048+j)>>(beat/2))&1)^(beat%2);
           end
         end
         if(pattern==3) begin reference[p]=0;reference[p][walking]=1;end
@@ -61,40 +69,44 @@ module tb;
     end
   endtask
   initial begin
-    fifo_out={32{32'h29a73f0d}};
+    fifo_out={12'h1cd,{32{32'h29a73f0d}}};
     row=0; pair_id=0; plane=0; beat=0; pattern=0; inverse=0; walking=0;
     for(p=0;p<16;p=p+1)observed[p]=0;
     do_clear;
     for(p=0;p<16;p=p+1)if(data[p]!==fifo_out)$fatal(1,"passthrough");
     for(k=0;k<2;k=k+1)begin
       inverse=k;pattern=0;
-      for(n=0;n<2;n=n+1) begin walking=n;confirm;end
+      walking=0;confirm;
+      walking=1;
+      for(i=0;i<32;i=i+1) for(n=0;n<2;n=n+1) begin
+        beat=i;row=974+n;confirm;
+      end
       pattern=1;
-      for(n=0;n<7;n=n+1) begin
+      for(n=0;n<6;n=n+1) begin
         plane=n;
-        for(i=0;i<32;i=i+1)begin beat=i;row=(i==31)?831:27*i;pair_id=31-i;confirm;end
+        for(i=0;i<32;i=i+1)begin beat=i;row=(i==31)?975:31*i;pair_id=31-i;confirm;end
       end
       pattern=2;
       for(i=0;i<32;i=i+1)begin
         beat=i;confirm;
         for(p=0;p<16;p=p+1) begin
-          for(j=0;j<1024;j=j+1) begin
-            if(k==0 && i%2==0) code[1024*p+j][i/2]=data[p][j];
+          for(j=0;j<1036;j=j+1) begin
+            if(k==0 && i%2==0) code[1036*p+j][i/2]=data[p][j];
             // Every even-to-odd edge is a logical transition.
             // Repeating with inverse set sends the opposite edge.
-            if((code[1024*p+j][i/2] ^ k[0] ^ i[0])!==data[p][j])
+            if((code[1036*p+j][i/2] ^ k[0] ^ i[0])!==data[p][j])
               $fatal(1,"signature polarity");
           end
         end
       end
       pattern=3;
-      for(i=0;i<1024;i=i+1)begin walking=i;confirm;end
+      for(i=0;i<1036;i=i+1)begin walking=i;confirm;end
     end
-    for(i=0;i<16384;i=i+1)
-      if(code[i]!==i[15:0])$fatal(1,"signature identity");
+    for(i=0;i<16576;i=i+1)
+      if(code[i]!==((i/1036)*2048+i%1036))$fatal(1,"signature identity");
     write_test=0;read_test=0;step;
     if(bad!==0)$fatal(1,"drain of good reads");
-    for(i=0;i<1024;i=i+1) begin
+    for(i=0;i<1036;i=i+1) begin
       do_clear;
       pattern=0;inverse=0;walking=0;read_test=1;
       for(p=0;p<16;p=p+1)begin
@@ -111,7 +123,7 @@ module tb;
       injections=injections+16;
     end
     do_clear;
-    if(cases!=41024 || injections!=27306)$fatal(1,"short comparator test");
+    if(cases!=42400 || injections!=27626)$fatal(1,"short comparator test");
     $display("PASS vectors=%0d comparator errors injected=%0d",cases,injections);$finish;
   end
 endmodule

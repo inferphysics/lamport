@@ -16,7 +16,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 PRICES = ROOT / "silicon/etched-rows.yaml"
 MACHINE = HERE / "machine.yaml"
-PORTS, PLANES, PAIRS, ROWS = 16, 7, 32, 832
+PORTS, PLANES, PAIRS, ROWS = 16, 6, 32, 976
 PAGE, LAYERS, BATCH, D = 4096, 80, 32, 8192
 PAGES = PORTS * PLANES * PAIRS * ROWS
 LIMIT = PAGES * 95 // 100
@@ -33,9 +33,9 @@ INPUT_AT = HEAD_AT + math.ceil(TABLE / PORTS)
 META_AT = INPUT_AT + math.ceil(TABLE / PORTS)
 END_AT = META_AT + 2
 PANELS, SLICES, GROUPS = 14, 3, 24
-DX, DY = 4.848, 3.768
+DX, DY = 4.752, 4.064
 SIDE = math.sqrt(DX * DY)  # Lamport uses the square root of die area.
-PRIOR = 4.388  # #455 at 61be8811
+PRIOR = math.sqrt(4.848 * 3.768)  # #455 at 5706156a
 PEER = math.sqrt(4.388 * 4.349856)  # #474 at 8b05b3e4
 
 # Consecutive 16-pair groups touch different planes, including at wraparound.
@@ -107,12 +107,11 @@ def fee(side: float, planes: int, *, interface: float = 1) -> float:
 
 def grouped_fee(side: float = SIDE, planes: int = PLANES, *, width: int = 8) -> float:
     """Two array tests in parallel batches plus serial logic and link checks."""
-    seconds = (
-        (1 + 2 * planes / width + ({5: 0.012, 6: 0.016, 7: 0.018}.get(planes, 0.01)) * planes)
-        * side**2
-        * 6
-        / 50
-    )
+    # Do not shrink the array budget just because the plane count fell.
+    # Keep the seven-plane allowance for the same total capacity class.
+    serial = {5: 0.012, 6: 0.018, 7: 0.018}.get(planes, 0.01)
+    passes = 14 if planes == 6 else 2 * planes
+    seconds = (1 + passes / width + planes * serial) * side**2 * 6 / 50
     return math.ceil(seconds * 3.82 * 321.943 / 218.056) / 100
 
 
@@ -126,7 +125,7 @@ def probe_budget(ports: int, pairs: int, planes: int, rows: int) -> tuple[int, i
         return count * 164 + math.ceil(count / commands) * visits * 100
 
     march = elapsed(ports * pairs * rows * 20)
-    walking = elapsed(ports * 1024 * 2 * 2)
+    walking = elapsed(ports * 1036 * 2 * 2)
     return march, walking
 
 
@@ -210,7 +209,7 @@ def comparison(
     """Use the same rates on all three geometries. Keep each tester convention."""
     rows = []
     for planes, side, edge, street in [
-        (7, SIDE, 2.0, 0.0125),
+        (6, SIDE, 2.0, 0.0125),
         (7, PRIOR, 2.0, 0.0125),
         (7, PEER, 2.0, 0.0125),
     ]:
@@ -220,7 +219,7 @@ def comparison(
             grouped_fee(side, planes, width=16),
             grouped_fee(side, planes),
             grouped_fee(side, planes, width=4),
-            fee(side, planes, interface={5: 0.012, 6: 0.016, 7: 0.018}.get(planes, 0.01)),
+            fee(side, planes, interface={5: 0.012, 6: 0.018, 7: 0.018}.get(planes, 0.01)),
             full,
             2 * full,
             10.0,
@@ -256,6 +255,30 @@ def comparison(
     ]
 
 
+def stack_count(m: dict[str, Any], devices: int) -> tuple[float, float, float]:
+    """Ideal local sharing. Merge active rectangles and keep one 24 µm outer rim."""
+    if devices not in (8, 4, 2):
+        raise ValueError(devices)
+    replicas = 8 // devices
+    width = (DX - 0.048) * min(replicas, 2) + 0.048
+    height = (DY - 0.048) * max(replicas // 2, 1) + 0.048
+    side = math.sqrt(width * height)
+    # Keep 172.8 GB/s per ring edge and count no savings in control or scratch.
+    for key, value in (
+        ("level.card.devices", devices),
+        ("tier.sram.capacity_bytes", 17 * 2**18 * replicas),
+        ("tier.sram.read_bytes_per_s", 8192e9 * replicas),
+        ("tier.stacked_dram.capacity_bytes", PAGES * PAGE * replicas),
+        ("tier.stacked_dram.read_bytes_per_s", 1600e9 * replicas),
+        ("peak.fp8", PANELS * 8192e9 * replicas),
+    ):
+        m = sizing.vary(m, key, value)
+    result = step(m)
+    assert result["capacity_used"]["host"] == 0
+    price = card(side, devices, test=0.0, logic=8000, street=0.0125, edge=2.0)
+    return width * height, price, 1000 * result["tpot"]
+
+
 def prices() -> None:
     _, current, previous, peer = comparison()[2]
     print("eight ports each", current, previous, peer)
@@ -276,6 +299,18 @@ def prices() -> None:
     )
     for other in (previous, peer, comparison()[1][3]):
         print("headroom", other, headroom(other), "at 1%", headroom(other, 0.01)[0])
+    print("order-dependent breakdown, remove plane, grow die, reprice test")
+    print(
+        card(PRIOR, test=0.36, logic=8000, edge=2, street=0.0125),
+        etched(test=0.36),
+        current,
+    )
+    for rate in (0.0, 0.05, 0.10, 0.15, 0.20):
+        print(
+            "premium, cost without and with 1% extra loss",
+            rate,
+            *(etched(wafer=5992 * (1 + rate), loss=loss) for loss in (0, 0.01)),
+        )
     for edge in (2, 2.25, 3, 5):
         print("edge", edge, [etched(edge=edge, street=s) for s in (0.0125, 0.015, 0.020, 0.080)])
     print("extra USD 500, 1% loss", etched(extra=500, loss=0.01))
@@ -283,22 +318,27 @@ def prices() -> None:
     for scenario in (False, True):
         for i in (1, 2):
             print("independent", scenario, comparison(independent=scenario)[i])
+    print("rerun one full screen on every stack", etched(test=2 * grouped_fee()))
     print("test prices", [grouped_fee(width=n) for n in (16, 8, 4)], fee(SIDE, PLANES))
     print("N7 quote", comparison(logic=9500)[2])
     for price in (4988, 5239, 5490, 5992, 6992):
         row = comparison(wafer=price)
         print("DRAM wafer, selected test widths", price, row[2][1], row[2][2], row[1][3])
     # Fixed blocks retained, other areas extrapolated at constant aspect ratio.
-    for extra in (0.20, 0.46, 0.625, 0.8, 1.085, 2.938, 3.933, 4.375):
+    for extra in (0.20, 0.46, 0.625, 0.8, 1.085, 2.8433384704, 4.375):
         print("mm2 added", extra, area_control(extra=extra))
+    for ctrl in (0.35, 0.50):
+        print("SRAM mm2/MB", ctrl, area_control(ctrl=ctrl))
 
 
 def area_control(*, extra: float = 0, ctrl: float = 0.274) -> tuple[float, float]:
     """Increase the active area. Keep the old non-core area and interface budgets."""
-    occupied = 18.12585230208 - (DX * DY - 4.8 * 3.72)
+    width, height = DX - 0.048, DY - 0.048
+    # Include the 15th panel and all alignment registers in the stress case.
+    occupied = 18.64534823424
     need = occupied + extra + (ctrl - 0.274) * 4.25 * 2**20 * 1e-6
-    factor = max(1.0, math.sqrt(need / (4.8 * 3.72)))
-    area = (factor * 4.8 + 0.048) * (factor * 3.72 + 0.048)
+    factor = max(1.0, math.sqrt(need / (width * height)))
+    area = (factor * width + 0.048) * (factor * height + 0.048)
     return area, etched(math.sqrt(area))
 
 
@@ -332,7 +372,7 @@ def footprint(
     density: float = 0.59,
     fraction: float = 0.83,
     pitch: int = 2,
-    groups: int = 312,
+    groups: int = 307,
     rim: int = 24,
     rows: int = ROWS,
 ) -> int:
@@ -381,11 +421,13 @@ class Config:
     limit: float = 1.0
     interleave: bool = True
     rotation: int = 2
+    frequent: bool = False
     each_ns: int = 100
     self_token: bool = True
     reread: bool = False
     delay: int = 16
-    receive: int = 16
+    receive: int = 24
+    encode: int = 8
     hop: int = 75
     ports: int = PORTS
     rows: int = ROWS
@@ -403,10 +445,14 @@ class Config:
         return 14 * (self.hop + math.ceil(BATCH * D * 2 / 8 / self.link)) + 96
 
     @property
+    def refreshes(self) -> int:
+        # Two barriers per layer. The alternate image covers this die in 122 layers.
+        layers = min(122, LAYERS * self.rotation) if self.frequent else LAYERS * self.rotation
+        return math.ceil(PLANES * self.rows / layers)
+
+    @property
     def refresh_time(self) -> int:
-        # Half at each of two barriers per layer. Cover reserved rows as well.
-        steps = 2 * LAYERS * self.rotation
-        return max(self.each_ns, self.gap) * math.ceil(2 * PLANES * self.rows / steps)
+        return max(self.each_ns, self.gap) * self.refreshes
 
     @property
     def bandwidth(self) -> float:
@@ -577,7 +623,7 @@ def replay(r: dict[str, Any], c: Config) -> tuple[float, float, int, int]:
     # Serialize even the append to the separate tail. A read-modify-write
     # stress case pays another row opening and page on every layer.
     one = c.gap + c.burst
-    total += LAYERS * 2 * ((1 + int(c.reread)) * one + 2 * c.delay)
+    total += LAYERS * 2 * (one + 2 * c.delay + c.encode + int(c.reread) * (one + c.receive))
     # Embedding lookup, input exchange, two table-scale stripes and final norm.
     total += 32 * (one + c.delay + c.receive) + c.exchange + 2 * (one + c.receive) + 1024
     out = Stream(LAYERS * (math.ceil(c.stripes / 16) * 16), c)
@@ -644,7 +690,7 @@ def temperature(
     cooler: float = 3.8,
     hotspot: float = 10.0,
     inlet: float = 17.0,
-    silicon: float = 80,
+    silicon: float = 70,
     interface: float = 0.82,
 ) -> float:
     return inlet + hotspot + (cooler + PLANES * interface + silicon / 130) * power / SIDE**2
@@ -657,6 +703,8 @@ def main() -> None:
     p = book.breakdown(m)["power_w"]
     opt = step(m)
     prices()
+    for devices in (8, 4, 2):
+        print("stacks, mm2, USD before test, engine ms", devices, *stack_count(m, devices))
     print("card USD, peak W, C", book.cost(m), p, temperature(p))
     for label, args in [
         ("warm water", {"inlet": 25.0}),
@@ -684,14 +732,28 @@ def main() -> None:
     for title, cfg in (
         ("selected", base),
         ("13 panels", replace(base, panels=13)),
+        ("short retention", replace(base, frequent=True)),
+        ("short retention, 15 panels", replace(base, panels=15, frequent=True)),
         ("15 panels", replace(base, panels=15)),
         ("2 slices per side", replace(base, slices=2)),
-        ("85 ns hop", replace(base, hop=85)),
         ("90 ns hop", replace(base, hop=90)),
+        ("150 ns hop", replace(base, hop=150)),
         ("100 ns hop", replace(base, hop=100)),
         ("200 ns hop", replace(base, hop=200)),
-        ("200 ns, 15 panels", replace(base, panels=15, hop=200)),
+        ("85 ns hop", replace(base, hop=85)),
         ("200 ns, 16 panels", replace(base, panels=16, hop=200)),
+        ("15 panels, slower access", replace(base, panels=15, gap=120)),
+        ("15 panels, slower burst", replace(base, panels=15, burst=34)),
+        ("15 panels, 1.90 GHz", replace(base, panels=15, clock=1.90)),
+        ("15 panels, 100 ns", replace(base, panels=15, hop=100)),
+        ("15 panels, 150 ns", replace(base, panels=15, hop=150)),
+        ("15 panels, 200 ns", replace(base, panels=15, hop=200)),
+        ("15 panels, RMW", replace(base, panels=15, reread=True)),
+        ("15 panels, combined", replace(base, panels=15, gap=120, hop=100, reread=True)),
+        (
+            "15 panels, combined plus burst",
+            replace(base, panels=15, gap=120, hop=100, reread=True, burst=34),
+        ),
         ("14 groups", replace(base, groups=14)),
         ("longer access", replace(base, gap=120)),
         ("longer return", replace(base, receive=32)),
@@ -702,6 +764,7 @@ def main() -> None:
         ("208 ns ticks", replace(base, tick=208)),
         ("10 ops", replace(base, score_ops=10)),
         ("95% active issue", replace(base, limit=0.95)),
+        ("34 ns bursts", replace(base, burst=34)),
         ("36 ns bursts", replace(base, burst=36)),
         ("40 ns bursts", replace(base, burst=40)),
         ("1.90 GHz", replace(base, clock=1.9)),

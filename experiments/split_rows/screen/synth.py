@@ -158,7 +158,7 @@ def pad_hold(work: Path, control: bool) -> float:
     pin = "QN" if control else "D"
     pattern = rf"(DFFHQNx1_ASAP7_75t_R \w+ \([^;]*?\.{pin}\()(\w+(?:\[\d+\])?)\)"
     s, n = re.subn(pattern, protect, s)
-    if n != (63 if control else 33):
+    if n != (64 if control else 34):
         raise ValueError(f"Unexpected {pin} pin count {n}")
     if not control:
         s, n = re.subn(r"assign bad = (\w+);", lambda m: f"assign bad = {chain(m[1], 3)};", s)
@@ -176,7 +176,7 @@ def timing(work: Path, control: bool, corner: str) -> tuple[float, float]:
         else "clear write_test read_test pattern* inverse row* "
         "pair_id* plane* beat* walking* fifo_out* memory_in*"
     )
-    count = 3 if control else 2088
+    count = 3 if control else 2113
     header = (
         f"foreach lib [glob *_{corner}.lib] {{ read_liberty $lib }}\n"
         f"read_verilog post.v\nlink_design {top}\n"

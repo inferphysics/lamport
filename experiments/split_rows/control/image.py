@@ -43,9 +43,12 @@ def gather(width: int) -> int:
     return cost + cost % 2
 
 
-def program(head: bool) -> tuple[int, list[Command], list[Command]]:
+def program(
+    head: bool, panels: int = 14, frequent: bool = False
+) -> tuple[int, list[Command], list[Command]]:
     """One layer relative to stripe zero, or one head. Each layer is aligned to 16 stripes."""
-    cfg = R["Config"]()
+    assert panels in (14, 15)
+    cfg = R["Config"](panels=panels, frequent=frequent)
     s = R["Stream"](R["HEAD_AT"] if head else 0, cfg)
     if head:
         s.dense(R["HEAD"])
@@ -76,7 +79,8 @@ def program(head: bool) -> tuple[int, list[Command], list[Command]]:
         else:
             extra = 0
             # Header, QKV, attention, output, gate/up, down.
-            unit = sum(i >= j for j in (1, 257, 513, 673, 1697))
+            stop = 513 + 16 * math.ceil(128 / panels)
+            unit = sum(i >= j for j in (1, 257, 513, stop, stop + 1024))
         assert (begin + extra) % 2 == 1
         reader.append(Command(begin + extra, (a % 384, b - a, unit, i, end - begin)))
 
@@ -85,13 +89,13 @@ def program(head: bool) -> tuple[int, list[Command], list[Command]]:
     else:
         span = s.clock + cfg.exchange
         for at in (s.edges[2] + 140, s.clock):
-            for j in range(37):
+            for j in range(cfg.refreshes):
                 writer.append(Command(at + j * 100, (3, 0, 0, 0, 0, 65535)))
         # Two writes to the first fresh KV stripes. Serialize them after the last exchange.
         for i in range(2):
-            put(span + 16, 1, 2145 + i, i)
-            put(span + 116, 4, 2145 + i, i)
-            span += 164
+            put(span + 16 + cfg.encode, 1, 2145 + i, i)
+            put(span + 116 + cfg.encode, 4, 2145 + i, i)
+            span += 164 + cfg.encode
     return span, sorted(writer), reader
 
 
@@ -100,11 +104,13 @@ def pack(cmds: list[Command], widths: tuple[int, ...]) -> list[int]:
     return [c.encode(widths, i + 1 == len(cmds)) for i, c in enumerate(cmds)]
 
 
-def check_run(index: int, pr: tuple[int, list[Command], list[Command]]) -> None:
+def check_run(
+    index: int, pr: tuple[int, list[Command], list[Command]], panels: int, frequent: bool
+) -> None:
     head = index == 80
     span, writer, reader = pr
     start = index * 2160
-    s = R["Stream"](start, R["Config"]())
+    s = R["Stream"](start, R["Config"](panels=panels, frequent=frequent))
     if head:
         s.dense(R["HEAD"])
     else:
@@ -122,12 +128,12 @@ def check_run(index: int, pr: tuple[int, list[Command], list[Command]]) -> None:
             occupied_until = event.time + 100
             last_open = None
             continue
-        assert d < 7
-        turn = 7 * (q // 16) + d + ((135 * index) % 14)
-        row = start // 224 + y + turn // 14
-        pair = q % 16 + 16 * ((turn // 7) % 2)
-        d = turn % 7
-        assert row < 832
+        assert d < 6
+        turn = 6 * (q // 16) + d + ((135 * index) % 12)
+        row = start // 192 + y + turn // 12
+        pair = q % 16 + 16 * ((turn // 6) % 2)
+        d = turn % 6
+        assert row < 976
         for port in range(16):
             page = R["inverse"](port, d, pair, row)
             assert R["locate"](page) == (port, d, pair, row)
@@ -148,7 +154,7 @@ def check_run(index: int, pr: tuple[int, list[Command], list[Command]]) -> None:
                 append += 1
             occupied_until = event.time + 32
     assert occupied_until <= span
-    assert (refresh, append) == ((0, 0) if head else (74, 2))
+    assert (refresh, append) == ((0, 0) if head else (2 * s.c.refreshes, 2))
     assert len(fills) == len(s.fill)
     release = [0] * len(fills)
     cur = until = 0
@@ -160,7 +166,7 @@ def check_run(index: int, pr: tuple[int, list[Command], list[Command]]) -> None:
         assert n * 4096 <= clocks * 2048 and unit <= 6
         until = event.time + clocks
         for k in range(a // 16, (b - 1) // 16 + 1):
-            assert fills[k] + 32 + 16 + 2 <= event.time
+            assert fills[k] + 32 + s.c.receive + 2 <= event.time
             release[k] = until + 18
             assert (a % 384 + (k - a // 16) * 16) // 16 % 24 == k % 24
         cur += n
@@ -171,11 +177,30 @@ def check_run(index: int, pr: tuple[int, list[Command], list[Command]]) -> None:
             assert release[k - 24] <= t - early
 
 
-def audit() -> tuple[list[int], list[tuple[int, int, int]]]:
+def retention(panels: int, frequent: bool) -> tuple[int, int, int]:
+    """Worst interval in a repeating 10 ms step. Allow at most two complete gaps."""
+    cfg = R["Config"](panels=panels, frequent=frequent)
+    span, wr, _ = program(False, panels, frequent)
+    local = [event.time for event in wr if event.args[0] == 3]
+    layer = span + 27
+    extra = 10_000_000 - 80 * layer
+    assert len(local) == 2 * cfg.refreshes and extra > 0
+    # A command from a given slot may appear on any layer relative to step end.
+    # The worst phase of the cursor has at most ceil(distance/80) long gaps.
+    groups = 2 * R["ROWS"] * R["PLANES"]
+    worst = 0
+    for i, start in enumerate(local):
+        distance, j = divmod(i + groups, len(local))
+        cost = distance * layer + local[j] - start + math.ceil(distance / 80) * extra
+        worst = max(worst, cost)
+    return layer, len(local) * 80, worst
+
+
+def audit(panels: int = 14, frequent: bool = False) -> tuple[list[int], list[tuple[int, int, int]]]:
     image: list[int] = []
     entry = []
     for head in (False, True):
-        pr = program(head)
+        pr = program(head, panels, frequent)
         span, wr, rd = pr
         wp = len(image)
         image.extend(pack(wr, WRITE))
@@ -184,7 +209,7 @@ def audit() -> tuple[list[int], list[tuple[int, int, int]]]:
         entry.append((span, wp, rp))
         # Valid at all 80 row bases, plus the different vocabulary schedule.
         for i in [80] if head else range(80):
-            check_run(i, pr)
+            check_run(i, pr, panels, frequent)
     assert len(image) <= 16384
     return image, entry
 
@@ -192,8 +217,10 @@ def audit() -> tuple[list[int], list[tuple[int, int, int]]]:
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--emit", action="store_true")
+    p.add_argument("--panels", type=int, default=14, choices=(14, 15))
+    p.add_argument("--frequent", action="store_true", help="refresh 48 groups per barrier")
     opts = p.parse_args()
-    words, entries = audit()
+    words, entries = audit(opts.panels, opts.frequent)
     if opts.emit:
         print(len(words))
         for word in words:
@@ -202,3 +229,4 @@ if __name__ == "__main__":
             print(*desc)
     else:
         print("words", len(words), "bytes", 8 * len(words), "entries", entries)
+        print("layer ns, refreshes, longest gap ns", retention(opts.panels, opts.frequent))

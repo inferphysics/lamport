@@ -2,41 +2,43 @@
 
 [Design and costing](../README.md) · [Order](order.v) · [Datapath](lane.v) · [Fault cases](screen.py) · [Synthesis](synth.py)
 
-One 4.676 × 4.064 mm stack has 16 independent paths. Their interfaces to
+One 4.476 × 4.064 mm stack has 16 independent paths. Their interfaces to
 the six planes share wires vertically. This study parallelizes
 across ports, never across planes on a shared path. Both memory
 passes remain in the program. The price depends on a tester that
 can give the array work this parallelism. The serial control in
 the design note prices the same stack without that saving.
 The [parallel contacts](../README.md#two-paths-per-signal) connect
-to one logical net. A logic test can miss an open on one member
-when the other member still conducts. The paired paths carry the
-same patterns and receive a single pass/fail result.
+to one logical net. The test can miss an open on one member
+when the other still conducts. The [bank-selective program](paired/README.md)
+adds distinct closed-bank and cross-plane cases. Its controller
+area is included. Its time is shown separately.
 
 ## Time budget
 
-One interval is 2.28039168 s at six seconds per 50 mm². Reserve
-one logic interval and fourteen array intervals at one-eighth
-time. Twelve would leave only 3.42058752 s. Keep 1.8% per boundary
+One interval is 2.18285568 s at six seconds per 50 mm². Reserve
+one logic interval and a floor of fourteen array intervals at
+one-eighth time. Twelve would give just 3.27428352 s. Charge
+the longer actual array program below. Keep 1.8% per boundary
 for the interconnect program. Using 1% on each of six planes
-would give only 0.136824 s. Use the 200 ns raw page model of the
-[previous design](https://github.com/strongkeep-debug/lamport/tree/18f982aea0ebe6940eb95a6b25df36f1fb9a4ca5/experiments/split_rows/screen).
-Round the tester bill up to $0.37 per stack. The [pricing note](../PROCESS.md#test-time)
-also gives prices for slower equipment and extra test patterns.
+would give only 0.130971 s. Keep the 200 ns raw page model of
+the [previous design](https://github.com/strongkeep-debug/lamport/tree/1a5672d99ac7f8924b38e347de4685278e9bbdfd/experiments/split_rows/screen).
+Round the tester bill up to $0.36 per stack. See
+[pricing](../PROCESS.md#test-time) for slower equipment and extra patterns.
 
-| Step | Raw commands | Refresh sweeps | Modeled seconds | Allowed seconds |
+| Step | Raw commands | Refresh sweeps | Modeled seconds | Charged seconds |
 | --- | ---: | ---: | ---: | ---: |
 | Two passes on two backgrounds | 14,991,360 | 216 | 3.251251 | |
 | Coordinate tags and inverses | 1,499,136 | 24 | 0.327936 | |
 | Two retention holds with second sweeps | 0 | 2 | 0.064000 | |
 | Normal path through all usable groups | | | 0.287749 | |
-| **Arrays** | **16,490,496** | **242** | **3.930936** | **3.990685** |
+| **Arrays** | **16,490,496** | **242** | **3.930936** | **3.930936** |
 | Serial walking patterns | 397,824 | 96 | 0.192000 | |
 | Wire signatures | 24 | 6 | 0.007032 | |
 | Six full-rate interface bursts | | | 0.030592 | |
-| **Interfaces** | **397,848** | **102** | **0.229624** | **0.246282** |
-| Logic, external links and setup | | | Unmeasured | 2.280392 |
-| **Total budget** | | | | **6.517359** |
+| **Interfaces** | **397,848** | **102** | **0.229624** | **0.235748** |
+| Logic, external links and setup | | | Unmeasured | 2.182856 |
+| **Total budget** | | | | **6.349540** |
 
 Run the test in single-edge mode at 500 MHz, half the proposed
 1 Gb/s per pin in service. A command uses 100 ns for a cold open
@@ -46,11 +48,10 @@ completion and compare drain. Schedule a full refresh after
 One sweep visits both groups in 976 rows on six planes at
 100 ns each across all ports in parallel. That takes 1,171,200 ns.
 Outside the two intentional holds, a row waits up to 16.1712 ms at
-200 ns per command. Including the full-rate check leaves 59.749 ms
-in the array budget. At 203 ns per command 10.278 ms remains.
-At 204 ns the array schedule exceeds the allowance by 6.213 ms.
-Charge any excess at the same tester rate. Stalls must also
-respect the ordinary refresh window.
+200 ns per command. With the full-rate check the array needs
+110.939 ms more than the 3.81999744 s floor. At 193 ns it takes
+3.815503 s. At 194 ns it takes 3.831993 s. Charge all excess at
+the same tester rate. Stalls must respect the refresh window.
 These settings require a part qualified for the longer window.
 For a 16 ms requirement, see the alternative below and the
 [service schedule](../control/README.md#refresh-interval).
@@ -205,9 +206,9 @@ exercise the proposed trigger.
 The extended controller issues 22,884,888 commands with
 414 refresh requests and 416 sweeps. At a cold open on
 every command this takes 5.1258544 s including holds. The array
-bucket with full-rate work is 5.214571248 s. Scale its allowance
-by the 60/44 raw array page count ratio, to 5.44184378 s.
-Leave logic and link time intact. This gives **$0.45 per stack**.
+time including full-rate work is 5.214571248 s. Scale its floor
+by the 60/44 raw page count ratio to 5.209087418 s. Charge
+the longer time. Leave logic and link time intact for **$0.44 per stack**.
 
 There is a faster conditional option. Reuse a page **only** for
 a paired write at the same plane, row, pair and mask. Every
@@ -234,22 +235,22 @@ For time savings D on raw page commands, multiply the original
 array allowance by max(1, 60/44 − D/(16,490,496 × 200 ns)).
 Charge the larger of that and actual scheduled array time.
 The 100 ns case needs **4.015286448 s** in this bucket, above
-the scaled allowance. Its rounded price happens to match the
-standard program. Charge the standard cold program in the entry.
+the scaled allowance. This costs one cent more per stack.
+Charge the standard cold program in the entry.
 
 | Extended option | Array work with service check, s | USD/stack | USD/card |
 | --- | ---: | ---: | ---: |
-| All qualifying writes at 100 ns | 4.015286 | 0.37 | 134.82 |
-| 102 ns | 4.039272 | 0.38 | 134.91 |
-| 120 ns | 4.255143 | 0.39 | 135.00 |
-| 100 ns only immediately after reads | 4.614917 | 0.41 | 135.18 |
-| No reuse | 5.214571 | 0.45 | 135.53 |
+| All qualifying writes at 100 ns | 4.015286 | 0.37 | 128.93 |
+| 102 ns | 4.039272 | 0.37 | 128.93 |
+| 120 ns | 4.255143 | 0.38 | 129.02 |
+| 100 ns only immediately after reads | 4.614917 | 0.40 | 129.19 |
+| No reuse | 5.214571 | 0.44 | 129.54 |
 
 ## Holding both values
 
 The ordinary scan can refresh a group within 16.1712 ms. The
 [service trace](../control/README.md#refresh-interval) can leave it
-for 19.843232 ms, so an 18 ms cell could pass and then lose data.
+for 19.844480 ms, so an 18 ms cell could pass and then lose data.
 Adapt the paired sweeps in [Liu et al., Fig. 3](https://pdl.cmu.edu/ftp/NVM/dram-retention_isca13.pdf#page=4)
 to the coordinate tags, twice per stack. The **32 ms** target uses
 the same ISSI comparison as the service schedule. It is a test
@@ -273,7 +274,7 @@ the proposed stack.
   is exactly 32 ms between starts in this model. Only **one** of
   the two sweeps is extra per polarity. The first sweep is
   already in the count of 342 requests. The two extended requests add 64 ms,
-  leaving 347.498 ms before the full-rate check at 200 ns per command.
+  leaving 176.810 ms before the full-rate check at 200 ns per command.
 
 [The command simulation](order_test.cpp) observes every tag
 descriptor, checks each of 2,998,272 page addresses per polarity
@@ -320,7 +321,7 @@ commands between ordinary sweeps for a maximum row wait of
 17.3712 ms outside the two holds, including refresh. [Recomputing](screen.py)
 gives 3.907035 s on arrays including the two holds
 and 0.205398 s on interfaces. With the full-rate checks, charge
-$0.38 for this diagnostic program, or $134.91 per card.
+$0.38 for this diagnostic program, or $129.02 per card.
 This uses the existing hardware divider. A shorter window is
 a separate control. For 16 ms including
 the 1.1712 ms refresh, fit at most 68,651 commands at 216 ns.
@@ -388,8 +389,9 @@ The totals below include those delay cells.
 | Controller and 16 largest lanes | 16,580.507220 |
 
 Use the [40% utilization setting for ASAP7 ibex](https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/3dd5892cd1d7559b1c9a1efadd25adde5b6c2820/flow/designs/asap7/ibex/config.mk)
-as a placement allowance. Start with 0.04145126805 mm². Include the
-three kinds of service-rate monitor below, then round up to 0.05 mm².
+as a placement allowance. Start with 0.04145126805 mm². With the
+three kinds of monitor below this fits in 0.05 mm². Charge 0.06 mm²
+instead to cover the [optional controller](paired/README.md#implementation-boundary).
 This is a transfer from an academic library and floorplan.
 For the 500 MHz boundary use 2,000 ps between clock edges,
 100/50 ps setup/hold uncertainty, inputs arriving 100–300 ps
@@ -450,8 +452,8 @@ port, 1 MiB in all. The checks are destructive.
    Start draining the queue 65 clocks after the first read starts
    at the local controller. This gives time for a whole page and
    keeps reads and fills on opposite banks. Reserve 256 source and
-   256 destination pages in scratch, plus 384 queue and 32 command
-   pages, 928 in all. The local buffers need 2,048 B/ns
+   256 destination pages in scratch, plus 256 queue and 32 command
+   pages, 800 in all. The local buffers need 2,048 B/ns
    for each stream in its active phase.
 4. Read back and compare all payload bits off chip. Reject any
    correction, uncorrectable error, mismatch, lost status, timeout,
@@ -511,8 +513,8 @@ For each of 11,244 groups make four destructive trips. Load two
 command times as the interface bursts but check payloads **after**
 the FIFO with [return_check.v](return_check.v). The test drains
 all slices together. Reuse the two images across all groups.
-The two templates, 384 queue pages, 32 command pages and two
-extra pages use 930 of 1,033 allowed pages.
+The two templates, 256 queue pages, 32 command pages and two
+extra pages use 802 of 912 allowed pages.
 
 * Within a group let p be the port and n the beat 0–511. Start
   A with bytes 55 hex if n XOR p is even, AA otherwise. In
@@ -608,9 +610,10 @@ each program and **512 MB/s** effective tester payload.
 The interface program sends two 1 MiB images plus 512 bytes
 of commands and status per plane, 12,585,984 bytes total.
 At 1,600 ns per local run, the six runs, setup and transfers
-add 30.5916 ms to 199.032 ms raw. The 246.28230144 ms allowance
-requires at least 266.43 MB/s at zero setup or **305.19 MB/s**
-with setup, rounded up. A 256 MB/s tester exceeds that time.
+add 30.5916 ms to 199.032 ms raw. The 235.74841344 ms allowance
+requires at least 342.88 MB/s at zero setup or **409.88 MB/s**
+with setup, rounded up. A 256 MB/s tester costs the same rounded
+price after charging its longer program.
 
 The array program uses two images plus 8,192 bytes for commands
 and tables and 64 bytes per trip. Fit 128 slice flags and
@@ -627,7 +630,7 @@ Allow 4 µs of local control overhead per trip. In total,
 
 At 20 MB/s these schedules take 4.170392 s and 0.834341 s
 including raw commands and holds. At the same rate per hour
-this gives $0.42 per stack or **$135.27 per card**. Speed may
+this gives $0.41 per stack or **$129.28 per card**. Speed may
 also affect the hourly price. Neither control latency nor
 effective rate follows from the 12 GB/s host link on a card.
 

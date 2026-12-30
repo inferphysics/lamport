@@ -48,13 +48,13 @@ Pack fields least significant first. Zero unused bits.
 | Stream | Low fields, in bits | Highest used payload bit |
 | --- | --- | ---: |
 | Writer | op 3, plane code 3, relative row 11, pair 5, slot 5, port mask 16 | 42 |
-| Reader | first page modulo 384 in 9, count 7, unit 4, packet 12, duration 7 | 38 |
+| Reader | first page modulo 256 in 9, count 7, unit 4, packet 12, duration 7 | 38 |
 
 | Program | Span ns | Writer words | Reader words | SRAM start words |
 | --- | ---: | ---: | ---: | ---: |
-| 14, layer | 109,236 | 2,359 | 2,257 | 0 and 2,359 |
+| 14, layer | 108,500 | 2,359 | 2,257 | 0 and 2,359 |
 | 14, vocabulary | 135,558 | 2,134 | 2,304 | 4,616 and 6,750 |
-| 15, layer | 106,696 | 2,359 | 2,185 | 0 and 2,359 |
+| 15, layer | 105,960 | 2,359 | 2,185 | 0 and 2,359 |
 | 15, vocabulary | 134,794 | 2,144 | 2,176 | 4,544 and 6,688 |
 
 Load one image at a time. The 9,054 or 8,864 words use 72,432 or
@@ -110,10 +110,10 @@ the proposed stack above the 85 °C thermal limit.
 
 | Panels | Visits at each barrier | Visits per step | Longest gap, ms |
 | ---: | ---: | ---: | ---: |
-| 14 | 37 | 5,920 | 19.840062 |
-| 15 | 37 | 5,920 | 19.843232 |
-| 14 | 48 | 7,680 | 15.848006 |
-| 15 | 48 | 7,680 | 15.944526 |
+| 14 | 37 | 5,920 | 19.841310 |
+| 15 | 37 | 5,920 | 19.844480 |
+| 14 | 48 | 7,680 | 15.875974 |
+| 15 | 48 | 7,680 | 15.972494 |
 
 Make each step take 10 ms. Run 80 identical layer schedules
 back to back with 27 ns startup on each, and put all remaining
@@ -243,10 +243,10 @@ RTL and routed gates gave the same counts. Each line covers two
 per barrier followed by 48 in a separate run.
 
 ~~~text
-PASS setup 36 clocks 17753250 writes 381708 reads 365728 refresh 11840 groups 11712 beats 11121152 redirected 14208
-PASS setup 36 clocks 17753250 writes 385228 reads 365728 refresh 15360 groups 11712 beats 11121152 redirected 14208
-PASS setup 36 clocks 17345322 writes 381728 reads 353952 refresh 11840 groups 11712 beats 11121152 redirected 14208
-PASS setup 36 clocks 17345322 writes 385248 reads 353952 refresh 15360 groups 11712 beats 11121152 redirected 14208
+PASS setup 36 clocks 17635490 writes 381708 reads 365728 refresh 11840 groups 11712 beats 11121152 redirected 14208
+PASS setup 36 clocks 17635490 writes 385228 reads 365728 refresh 15360 groups 11712 beats 11121152 redirected 14208
+PASS setup 36 clocks 17227562 writes 381728 reads 353952 refresh 11840 groups 11712 beats 11121152 redirected 14208
+PASS setup 36 clocks 17227562 writes 385248 reads 353952 refresh 15360 groups 11712 beats 11121152 redirected 14208
 ~~~
 
 Setup counts two resets and 34 table clocks. The remaining count
@@ -257,7 +257,6 @@ directions. Beat count applies to each enabled port.
 
 ## Local implementation
 
-The three command blocks use 35.424 × 35.64 µm each, including whitespace.
 Each block gets a 35.424 × 35.64 µm outline, including whitespace.
 Map with TT sequential, simple and buffer cells and a 500 ps ABC
 target. Run OpenROAD with a 1,000 ps clock, 50 ps setup and 25 ps

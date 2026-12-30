@@ -11,18 +11,18 @@ for the previous seven-plane rectangle. The sizer uses an equal-area square.
 The [independent map](singulation.py) below uses rectangles.
 
 ~~~text
-A = 4.676 × 4.064 = 19.003264 mm²
+A = 4.476 × 4.064 = 18.190464 mm²
 r = (150 − 2) / (√A + 0.0125)
-N = floor(π r (r − √2)) = 3,450 gross sites
+N = floor(π r (r − √2)) = 3,607 gross sites
 W = 8000 + 6 × (5992 + 1000) = 49,952 USD
 G = 0.975 × 0.99 × 0.995⁶ × (1 + 0.09 A/1000)⁻¹⁰ × (1 + 0.08 A/1000)⁻¹⁰
-  = 0.9069002703
-P = 8 × 0.025253 × A = 3.839115 USD
-C = 8 × (W/N + 0.37) / G + P = 134.824548 USD
+  = 0.9081522677
+P = 8 × 0.025253 × A = 3.674910 USD
+C = 8 × (W/N + 0.36) / G + P = 128.840067 USD
 ~~~
 
 At fixed area, rates and test duration, perfect yield gives
-**$122.63**. Only the recurring items in the [cost model](../../docs/design/silicon-cost.md)
+**$117.34**. Only the recurring items in the [cost model](../../docs/design/silicon-cost.md)
 are included. A board, power supply, cooling hardware, masks,
 licenses, software, labor beyond the unit rates and margin are
 outside that price. The wafer prices are process proxies.
@@ -37,16 +37,16 @@ use 4.388 × 4.349856 mm². This reproduces $153.195151 with
 
 | USD per card | Six planes | Seven-plane #455 | #474 |
 | --- | ---: | ---: | ---: |
-| Before test | 131.56 | 144.10 | 150.89 |
-| All 16 ports active | 133.94 | 146.31 | **153.20** |
-| Eight rotating ports | **134.82** | **147.29** | 154.26 |
-| Four active ports | 136.85 | 149.24 | 156.21 |
-| Full serial allowance | 146.38 | 160.57 | 168.09 |
-| $10 per stack | 219.77 | 232.65 | 239.56 |
-| 95% per join, eight active | 176.75 | 202.23 | 211.80 |
-| Independent DRAM loss per plane, eight active | 164.23 | 186.15 | 195.72 |
-| Independent DRAM loss per plane, all active | 163.15 | 184.91 | 194.36 |
-| Shared package risk and doubled substrate rate, eight active | 147.95 | 161.19 | 168.81 |
+| Before test | 125.67 | 144.10 | 150.89 |
+| All 16 ports active | 127.96 | 146.31 | **153.20** |
+| Eight rotating ports | **128.84** | **147.29** | 154.26 |
+| Four active ports | 130.69 | 149.24 | 156.21 |
+| Full serial allowance | 139.85 | 160.57 | 168.09 |
+| $10 per stack | 213.76 | 232.65 | 239.56 |
+| 95% per join, eight active | 168.90 | 202.23 | 211.80 |
+| Independent DRAM loss per plane, eight active | 156.44 | 186.15 | 195.72 |
+| Independent DRAM loss per plane, all active | 155.37 | 184.91 | 194.36 |
+| Shared package risk and doubled substrate rate, eight active | 141.38 | 161.19 | 168.81 |
 
 The stock rule applies memory yield once. The independent
 alternative raises the full DRAM term, including 0.975, to the
@@ -54,19 +54,17 @@ sixth power here and seventh for the two older designs. The [shared substrate al
 puts assembly at risk on any of eight failed attachments and
 charges 0.010 USD per mm² of organic substrate plus bumps.
 
-Starting at the seven-plane price of $147.29, keep 3,591 sites and
-a $0.36 test. Removing a wafer and bond gives $129.42, but the
-remaining planes cannot store the workload at that pitch. Growing
-to the new six-plane rectangle gives $134.74. The $0.37 test
-brings it to $134.82. These differences depend on substitution order.
+At the seven-plane #455 footprint and $0.36 test, removing one
+wafer and bond takes the price from $147.29 to $129.42 before
+resolving capacity. Change to six wider-mat planes and 3,607
+sites per wafer and it falls to $128.84. The order matters.
 
-The [first six-plane layout](https://github.com/strongkeep-debug/lamport/blob/18f982aea0ebe6940eb95a6b25df36f1fb9a4ca5/experiments/split_rows/PROCESS.md)
-was $137.19 at 3,393 gross sites. Keeping **its** $0.38 test on
-the new layout gives $134.91. Cutting a cent from the test on
-each stack accounts for only $0.0882 of this change. The new
-test actually does more work. It uses some of the previous allowance
-for full-rate reads, writes and comparisons. No repair recovery
-or field-error reduction enters G.
+Against [the previous six-plane version](https://github.com/strongkeep-debug/lamport/blob/1a5672d99ac7f8924b38e347de4685278e9bbdfd/experiments/split_rows/PROCESS.md),
+keep its $0.37 test and change only the footprint. That takes
+the card from $134.82 to $128.93. The final cent per stack saves
+$0.0881 a card after yield. The actual array and service checks
+take the same time. The logic and link allowances scale with area.
+Neither repair nor a reduction in field failures enters G.
 
 ### Fewer, larger stacks
 
@@ -79,13 +77,13 @@ fixed and exclude test charges throughout.
 
 | Stacks | Site mm × mm | Gross sites | USD before test | Engine ms/token |
 | ---: | ---: | ---: | ---: | ---: |
-| 8 | 4.676 × 4.064 | 3,450 | 131.56 | 9.627486 |
-| 4 | 9.304 × 4.064 | 1,705 | 137.23 | 9.410123 |
-| 2 | 9.304 × 8.080 | 836 | 148.72 | 9.107397 |
+| 8 | 4.476 × 4.064 | 3,607 | 125.67 | 9.627486 |
+| 4 | 8.904 × 4.064 | 1,784 | 130.80 | 9.410123 |
+| 2 | 8.904 × 8.080 | 876 | 141.18 | 9.107397 |
 
 The four-stack option saves 0.217 ms per token in the engine,
-but gross sites per card fall from 431.25 to 426.25 and G falls
-from 90.69% to 87.84%. The larger options cost more even with
+but gross sites per card fall from 450.875 to 446 and G falls
+from 90.82% to 88.09%. The larger options cost more even with
 free local traffic among joined blocks. They have no physical
 link layout, thermal analysis or detailed schedule here.
 
@@ -111,11 +109,11 @@ The right column also discards another 1% of finished stacks.
 
 | Premium on 1d | USD per card | With 1% extra stack loss |
 | ---: | ---: | ---: |
-| 0% | 134.82 | 136.15 |
-| 5% | 139.42 | 140.79 |
-| 10% | 144.02 | 145.43 |
-| 15% | 148.61 | 150.08 |
-| 20% | 153.21 | 154.72 |
+| 0% | 128.84 | 130.10 |
+| 5% | 133.23 | 134.54 |
+| 10% | 137.62 | 138.97 |
+| 15% | 142.01 | 143.41 |
+| 20% | 146.40 | 147.84 |
 
 ## How much can the process and cooler cost?
 
@@ -127,12 +125,12 @@ submitted test widths and an unchanged rate per wafer.
 
 | Yield per join | Remaining USD vs prior | Remaining USD vs #474 |
 | ---: | ---: | ---: |
-| 95% | 25.48 | 33.58 |
-| 97% | 18.86 | 25.88 |
-| 98% | 16.07 | 22.63 |
-| 99% | 13.60 | 19.71 |
-| 99.5% | 12.46 | 18.37 |
-| 100% | 11.39 | 17.10 |
+| 95% | 33.33 | 41.43 |
+| 97% | 25.80 | 32.83 |
+| 98% | 22.61 | 29.17 |
+| 99% | 19.76 | 25.87 |
+| 99.5% | 18.45 | 24.36 |
+| 100% | 17.20 | 22.91 |
 
 Let x be extra USD per wafer set specific to this design and
 f an additional probability of losing a completed stack. Replace
@@ -143,29 +141,29 @@ the dollar differences above directly.
 
 | Reference | Extra USD/set at f = 0 | At f = 1% | f at x = 0 |
 | --- | ---: | ---: | ---: |
-| Seven-plane #455 | 4,874.41 | 4,313.38 | 8.69% |
-| #474 at 16 ports | 7,184.76 | 6,600.62 | 12.30% |
+| Seven-plane #455 | 7,553.69 | 6,965.64 | 12.85% |
+| #474 at 16 ports | 9,972.51 | 9,360.28 | 16.29% |
 
-At zero extra loss those amounts give $6,804.40 and $7,189.46
+At zero extra loss those amounts give $7,250.95 and $7,654.08
 per DRAM wafer. Neither is a price prediction.
 
 ## Test time
 
 Use [the earlier tester rate](https://github.com/strongkeep-debug/lamport/blob/e534ed4bc629380349e01ad874328aaa990c28d6/experiments/split_rows/README.md#testing-the-selected-card)
 of 0.0382 × 321.943 / 218.056 dollars per second. At six seconds
-per 50 mm², one interval on this die is 2.28039168 s.
+per 50 mm², one interval on this die is 2.18285568 s.
 Reserve one logic interval plus 1.8% per interface. Keep the
 seven-plane array allowance of 14 intervals divided by eight.
-Twelve would pay for only 3.42058752 s. For each bucket charge
-the larger of that allowance and the enumerated work.
+Charge the larger of each allowance and its enumerated work.
 
 ~~~text
-1 + 14/8 + 6 × 0.018 = 2.858 intervals
-2.858 × 2.28039168 = 6.51735942144 seconds
-6.51735942144 × 0.0382 × 321.943 / 218.056 = 0.367575... USD
+Array = max(14 × 2.18285568 / 8, 3.930936048) = 3.930936048 s
+Links = max(6 × 0.018 × 2.18285568, 0.2296236) = 0.23574841344 s
+Total = 2.18285568 + 3.930936048 + 0.23574841344 = 6.34954014144 s
+6.34954014144 × 0.0382 × 321.943 / 218.056 = 0.358110... USD
 ~~~
 
-Round up to **$0.37 per stack** before yield. The [raw
+Round up to **$0.36 per stack** before yield. The [raw
 controller](screen/README.md) issues 16,888,344 commands with
 342 refresh requests. The tester extends two requests for the
 [retention test](screen/README.md#holding-both-values), giving
@@ -178,46 +176,52 @@ per 2,048 ns program, 1 ms of setup per plane and 512 MB/s
 effective transfer. This adds 0.287748848 s for the array program.
 The separate interface test takes 0.199032 s raw and 0.0305916 s at
 full rate. At 20 MB/s charge the extra time in both buckets, which
-gives $0.42 per stack or $135.27 per card at the same tester rate.
+gives $0.41 per stack or $129.28 per card at the same tester rate.
 
 | Policy | USD per stack | USD per card |
 | --- | ---: | ---: |
-| All ports together | 0.27 | 133.94 |
-| Eight rotating, every command opens the page | 0.37 | 134.82 |
-| Eight, add same-value writes, reuse open page for writes at 100 ns | 0.37 | 134.82 |
-| Same, reopen after each write | 0.41 | 135.18 |
-| Eight, add same-value writes, open for every command | 0.45 | 135.53 |
-| Four at a time | 0.60 | 136.85 |
-| Repeat the selected test in full | 0.74 | 138.09 |
-| Serial allowance, 13 intervals | 1.68 | 146.38 |
+| All ports together | 0.26 | 127.96 |
+| Eight rotating, every command opens the page | 0.36 | 128.84 |
+| Eight, add same-value writes, reuse open page for writes at 100 ns | 0.37 | 128.93 |
+| Same, reopen after each write | 0.40 | 129.19 |
+| Eight, add same-value writes, open for every command | 0.44 | 129.54 |
+| Eight, bank-selective, 80 ns internal reads | 0.36 | 128.84 |
+| Same, 100 ns internal reads | 0.38 | 129.02 |
+| Same, open for every command | 0.52 | 130.25 |
+| Four at a time | 0.57 | 130.69 |
+| Repeat the selected test in full | 0.72 | 132.01 |
+| Serial allowance, 13 intervals | 1.61 | 139.85 |
 
-The all-active control saves $0.8821. Its tester time includes the
+The all-active control saves $0.8809. Its tester time includes the
 full-rate work, but its March passes cannot expose disturbances
 that require a different port to be idle at the same address.
 The eight-port sequencer has two programs. The [extended one](screen/README.md#same-value-writes)
 also checks repeated writes of the original value. It costs
-$0.7057 more if every command opens the row. Quicker cases require
+$0.7047 more if every command opens the row. Quicker cases require
 an open row, an actual intermediate write and sufficient recovery
-time. The scored schedule takes no credit for that shortcut. Four
-active ports may help with current limits. Only the eight-port
-versions have RTL. The historical serial allowance uses one
-interval each for logic, six wafers and six joins. It is a price
-control without a command program.
+time. The [bank-selective option](screen/paired/README.md)
+also gates half the bank pairs in selected passes and changes
+global order across planes. Its shortest setting also depends
+on preserving a row across eight accesses. The scored program
+pays for every opening. Four ports may help with current limits.
+Only the eight-port versions have RTL. The serial allowance is
+one interval each for logic, six wafers and six joins.
 
 For a stack with an alarm, [diagnostics](screen/README.md#locating-an-error)
 can identify a suspect group. Reject the stack under the scored
 policy. A separate recovery option would inspect the fault, qualify
 a spare, program the [lookup](control/README.md#replacing-damaged-groups)
 and retest. At a repeat fraction f the extra test alone costs
-8 × $0.37 × f / G per card. The cost of diagnosis, supplying the
+8 × $0.36 × f / G per card. The cost of diagnosis, supplying the
 map, confirmation, recovery yield and any warranty benefit are unknown.
 No recovery assumption enters either price comparison.
 
 As an illustration, at $150 of incremental cost per failed card,
 the rotating test pays for itself over the all-active case if it
-avoids 5.88 incidents per 1,000 cards. The longer cold test needs
-another 4.70 per 1,000 to cover its incremental cost. These thresholds
-ignore extra scrap and repair costs. The simulations give no field
+avoids 5.87 incidents per 1,000 cards. Compared with the rotating
+test, the extended test with cold opens needs another 4.70 per
+1,000 and the selective test with cold opens needs 9.40 per 1,000.
+Those thresholds ignore scrap and repair costs. The simulations give no field
 failure probabilities. More screening can reduce the fraction shipped
 by finding failures the factory cannot repair. Choosing a production
 policy needs lot data, returns and costs per failure.
@@ -239,43 +243,46 @@ widths described by [Lishan and Lazerand](https://imapsource.org/api/v1/articles
 Apply the [imec aligned-openings concept, paragraphs 12–18](https://data.epo.org/publication-server/rest/v1.2/publication-dates/20200603/patents/EP3171399NWB1/document.pdf#page=4)
 to a seven-wafer cut. That extrapolation needs demonstration.
 
-At 4.6885 × 4.0765 mm pitch, a five-by-eight field occupies
-23.4425 × 32.7145 mm, within a [26 × 33 mm reticle](https://www.asml.com/en/products/euv-lithography-systems/twinscan-nxe-3600d).
-Use x₀ = 65 and y₀ = 1,530 µm in the map. This centers
-the inter-field strip at y = −1,530 µm. Require
+At 4.4885 × 4.0765 mm pitch, a five-by-eight field occupies
+22.4425 × 32.7145 mm, within a [26 × 33 mm reticle](https://www.asml.com/en/products/euv-lithography-systems/twinscan-nxe-3600d).
+Use x₀ = 1,860 and y₀ = 13,050 µm in the map. Require
 all four corners of each site, including its adjacent half streets,
 to lie at least 200 µm inside a 148 mm usable radius. Count
 only complete sites on partial shots. With ordinary cuts in x
-and 102.5 µm extra per field in y, there are 70 full shots and
-38 partial shots, 3,456 usable sites and a minimum additional
-clearance of 200.417 µm. The scorer charges 3,450.
+and 102.5 µm extra per field in y, there are 73 full shots and
+34 partial shots, 3,612 usable sites and minimum clearance
+of 203.258 µm. The scorer charges 3,607.
 
 | Extra x / y per field, µm | Whole sites at this offset |
 | --- | ---: |
-| 0 / 0 | 3,459 |
-| 0 / 102.5 | 3,456 |
-| 0 / 150 | 3,448 |
-| 0 / 200 | 3,437 |
-| 102.5 / 102.5 | 3,437 |
+| 0 / 0 | 3,619 |
+| 0 / 102.5 | 3,612 |
+| 0 / 150 | 3,604 |
+| 0 / 200 | 3,597 |
+| 102.5 / 102.5 | 3,591 |
 
 Wider marks on both axes would fall short at this origin. No
 extra sites from the map are credited in the price.
 
-Allow 70 µm of silicon plus up to 30 µm of other depth in the
-pre-opened cut corridor. The 30 µm is a process requirement.
-The full stack thickness has not been measured. Six signed offsets of
-0.20 µm and two inward errors of 0.30 µm leave at least 10.7 µm
-of common opening and 22.5 µm of rim. Exhaust all 64 sign
-patterns independently per axis. Depth to opening is at most
-9.346 under these bounds. At 107 µm depth or 317 nm per-join
-offset the strict 10:1 target fails. A 15 µm street gives
-13.2 µm of opening and prices at $134.97, assuming the same
-yield. At this width, a separate map with 105 µm extra per field,
-x₀ = 0 µm and y₀ = 5,700 µm fits 3,452 sites with a
-200 µm margin, six above the 3,446 charged. At a
-3 mm edge with 12.5 µm streets the price is $136.63. At 5 mm
-it is $140.31. Bow, residual films, transfer and edge damage
-remain unmodeled.
+Reserve up to 30 µm for films and other depth in the pre-opened
+cut. Six signed offsets of 0.20 µm and two inward errors of
+0.30 µm leave at least 10.7 µm common opening and 22.5 µm of
+rim. Exhaust all 64 sign patterns per axis. A strict ratio below
+10:1 requires depth below 107 µm. Leave 2 µm for variation,
+then allocate 60 µm to six memory layers, 30 µm as above, and
+**15 µm to logic**. This adds 5 µm of silicon for spreading over
+the previous version. See [Jourdain et al., p. 1](https://www.set-sas.fr/wp-content/uploads/electricallyyieldingcollectivehybridbondingfor3dstackingofics.pdf)
+for thinning context on a different process. The 105 µm depth
+is a design requirement. It gives a ratio of 9.813 at 200 nm
+offset. At 233 nm the common opening is 10.502 µm. At 234 nm
+the target fails.
+
+A 15 µm street gives 13.2 µm of opening and costs **$129.01**
+at unchanged yield. With 105 µm extra per field, x₀ = 1,920 µm
+and y₀ = 7,500 µm there are 3,605 sites at 200 µm margin, three
+above the 3,602 charged. With 12.5 µm streets and a 3 mm edge
+the price is $130.55. At 5 mm it is $134.06. Bow, residual films,
+transfer and edge damage require physical verification.
 
 ## Cooler
 
@@ -309,10 +316,10 @@ illustrate electrically isolated pads. Patterning over an array
 without interfering with its interconnect or causing unacceptable
 stress is a requirement for this design.
 
-Reserve a pitch along the edges of the bank region at each port.
-At 1.75 µm this leaves 645 columns and 571 rows of pitch
-cells per port. Across 16 ports those cells cover 94.965% of
-the die. Allow 94% effective area. Treat the face as parallel
+Reserve edge space for the thermal grid at each port. Use 618
+columns and 571 rows at 1.75 µm pitch. Across 16 ports those
+5,646,048 pitch cells cover 95.055% of the die. Allow 94%
+effective area. Treat the face as parallel
 conductances between isothermal surfaces.
 
 ~~~text
@@ -335,12 +342,12 @@ The simple 10 K allowance misses the hottest columns in a spatial
 check. [spreading.py](spreading.py) solves a steady conduction
 problem at the same nominal power without assuming that the
 power is uniform. Keep the cooler, plate joint, pitch and 17 °C
-inlet above. The 14-panel case gives **81.40 °C** rounded up
-at 95.382816 W, leaving **3.60 K** of margin. With the same
+inlet above. The 14-panel case gives **81.31 °C** rounded up
+at 95.092816 W, leaving **3.69 K** of margin. With the same
 heat pattern, constant material properties and linear transfer,
-the limit is 95.382816 × 68 / 64.40 = **100.71 W** rounded down.
-Use this in the price file. Fifteen panels at 99.806496 W give
-81.45 °C rounded up and a higher proportional limit. The common
+the limit is 95.092816 × 68 / 64.31 = **100.54 W** rounded down.
+Use this in the price file. Fifteen panels at 99.516496 W give
+81.37 °C rounded up and a higher proportional limit. The common
 cap is a screen for the sizer. Neither limit guarantees operation
 under a different distribution of power.
 
@@ -350,7 +357,7 @@ It is a bulk reference. Doping, thin layers, temperature gradients
 and interconnect can all change the result. Also check 130 as in
 the simple model and 100 as a stress value. The filled region
 uses either 0.80 or 0.88 mm² K/W, with 1.2 elsewhere. Scale the
-rectangular pad coverage down from 94.965% to 94%.
+rectangular pad coverage down from 95.055% to 94%.
 
 Use the [panel dimensions and fast corner power ratios](dot/README.md#switching-power).
 Place one centered panel per active port. Leave port 0 empty for
@@ -372,7 +379,7 @@ default, distributing the latter across the six planes. This
 split is uncertain. Place the entire term on logic in a separate
 control. **Stress** keeps all panel and logic loads, 2.048 TB/s
 at 0.88 pJ/bit and the [48-refresh program at 6 nJ per extra
-row](ARRAY.md#row-energy). It draws 102.42 or 106.90 W. Both
+row](ARRAY.md#row-energy). It draws 102.14 or 106.62 W. Both
 exceed the common power screen. They are off-design checks.
 The counts include extra opens averaged over a step. This
 combines sustained raw traffic with the overhead of the actual
@@ -380,39 +387,42 @@ schedule. It is not a command-by-command power trace.
 
 | 14 panels, °C | Nominal | Stress | Stress, memory heat on logic | Stress, moved bands |
 | --- | ---: | ---: | ---: | ---: |
-| 130 W/(m K), 0.80 | 80.61 | 83.51 | 84.90 | 82.80 |
-| **120 W/(m K), 0.80** | **81.40** | **84.32** | **85.71** | **83.63** |
-| 120 W/(m K), 0.88 | 84.54 | 87.59 | 89.11 | 86.86 |
-| Same, 28 µm logic and 7 µm memory | 81.17 | 84.17 | 85.67 | 83.32 |
-| Same, 40 µm logic and 10 µm memory | 79.60 | 82.64 | 84.16 | 81.62 |
-| 100 W/(m K), 0.88, 40 µm logic and 10 µm memory | 81.44 | 84.52 | 86.06 | 83.55 |
+| 130 W/(m K), 0.80 | 80.56 | 83.60 | 85.05 | 82.79 |
+| **120 W/(m K), 0.80** | **81.31** | **84.36** | **85.82** | **83.59** |
+| 120 W/(m K), 0.88 | 84.43 | 87.62 | 89.21 | 86.79 |
+| 120 W/(m K), 0.80, 10 µm logic | 82.28 | 85.34 | 86.80 | 84.62 |
+| 120 W/(m K), 0.88, 25 µm logic | 82.73 | 85.92 | 87.51 | 84.97 |
+| 120 W/(m K), 0.88, 40 µm logic | 80.90 | 84.08 | 85.67 | 83.02 |
+| 100 W/(m K), 0.88, 40 µm logic | 82.66 | 85.87 | 87.48 | 84.87 |
 
-At 15 panels, the 120 W/(m K), 0.80 case gives 81.44 °C
-nominal and 84.39 °C under stress. Raising the filled region
-to 0.88 gives 84.59 and 87.66 °C. At 25 °C inlet **add 8 °C**
+At 15 panels, the 120 W/(m K), 0.80 case gives 81.37 °C
+nominal and 84.45 °C under stress. Raising the filled region
+to 0.88 gives 84.50 and 87.71 °C. At 25 °C inlet **add 8 °C**
 to every peak in this model. Even the nominal points fail there.
 
 The last column moves one eighth of the band area and power
 per vacant port into its unused panel space. Longer paths need
 timing and power checks. The thickness alternatives keep the
 active logic at the first bond, adding lateral conduction on its
-back side. At 28 + 6 × 7 µm the silicon still totals 70 µm.
+back side. Keep 10 µm on each memory wafer throughout.
 [Thinning trials on older DRAM](https://doi.org/10.1109/ECTC32696.2021.00185)
 found a process-dependent standby current penalty at 4 µm.
 A different final thickness needs its own leakage, retention,
 via and stress checks. At 40 + 6 × 10 µm plus 30 µm of other
 depth, 130 µm exceeds the cut limit at the selected street.
 The [15 µm alternative](#field-and-cut-checks) gives a 13.2 µm
-opening and a ratio of 9.85. Its $134.97 price excludes any
-extra thinning, via or transfer costs. Neither change is used
-for the submitted design.
+opening and a ratio of 9.85. That option prices at $129.01
+excluding changes in thinning, via or transfer cost. At 120 W/(m K)
+it brings the 0.88 stress peak down from 87.62 to 84.08 °C.
+It needs a new power qualification. Neither the wider street nor
+the 40 µm thickness is in the submitted design.
 
 ### Conduction check
 
 Use zero flux on the four edges and the back of logic. Apply
 the cooler and joint resistance at the top face. Model each
 memory plane as a 10 µm slab with its devices on the lower face
-unless changing thickness explicitly. Logic is 10 µm by default.
+unless changing thickness explicitly. Logic is 15 µm by default.
 Resolve both faces of each memory plane and one logic surface.
 
 The cell-centered lateral Laplacian has cosine eigenvectors.

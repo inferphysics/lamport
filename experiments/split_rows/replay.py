@@ -34,8 +34,8 @@ HEAD_AT = STRIDE * LAYERS
 INPUT_AT = HEAD_AT + math.ceil(TABLE / PORTS)
 META_AT = INPUT_AT + math.ceil(TABLE / PORTS)
 END_AT = META_AT + 2
-PANELS, SLICES, GROUPS = 14, 3, 24
-DX, DY = 4.676, 4.064
+PANELS, SLICES, GROUPS = 14, 3, 16
+DX, DY = 4.476, 4.064
 SIDE = math.sqrt(DX * DY)  # Lamport uses the square root of die area.
 PRIOR = math.sqrt(4.848 * 3.768)  # #455 at 5706156a
 PEER = math.sqrt(4.388 * 4.349856)  # #474 at 8b05b3e4
@@ -87,7 +87,7 @@ def scratch(groups: int = GROUPS, panels: int = PANELS, ports: int = PORTS) -> t
     common = groups * ports + 128 + 32 + 2 * ports + 32  # 128 KiB control store
     tiles = 2 * math.ceil(BATCH * 64 * panels * 4 / PAGE)
     # Dense: normalized input, partial output, SiLU input and double FP32 tiles.
-    dense = 128 + 128 + 56 + tiles
+    dense = 128 + 128 + 56 + tiles + 2  # Keep fresh K/V until the append.
     # Q, normalized input, numerator, stats, double QK, P and PV, new KV, output.
     attention = 16 + 128 + 32 + 4 + 16 + 8 + 16 + 2 + 16
     # Gather one local stripe from each rank. Consume then recycle before next wave.
@@ -268,7 +268,7 @@ def stack_count(m: dict[str, Any], devices: int) -> tuple[float, float, float]:
     # Keep 172.8 GB/s per ring edge and count no savings in control or scratch.
     for key, value in (
         ("level.card.devices", devices),
-        ("tier.sram.capacity_bytes", 17 * 2**18 * replicas),
+        ("tier.sram.capacity_bytes", 15 * 2**18 * replicas),
         ("tier.sram.read_bytes_per_s", 8192e9 * replicas),
         ("tier.stacked_dram.capacity_bytes", PAGES * PAGE * replicas),
         ("tier.stacked_dram.read_bytes_per_s", 1600e9 * replicas),
@@ -340,7 +340,7 @@ def prices() -> None:
         row = comparison(wafer=price)
         print("DRAM wafer, selected test widths", price, row[2][1], row[2][2], row[1][3])
     # Fixed blocks retained, other areas extrapolated at constant aspect ratio.
-    for extra in (0.20, 0.46, 0.625, 0.8, 1.085, 2.8712352128, 4.375):
+    for extra in (0.20, 0.46, 0.625, 0.8, 1.085, 2.9446476928, 4.375):
         print("mm2 added", extra, area_control(extra=extra))
     for ctrl in (0.35, 0.50):
         print("SRAM mm2/MB", ctrl, area_control(ctrl=ctrl))
@@ -350,8 +350,8 @@ def area_control(*, extra: float = 0, ctrl: float = 0.274) -> tuple[float, float
     """Increase the active area. Keep the old non-core area and interface budgets."""
     width, height = DX - 0.048, DY - 0.048
     # Include all 15 panels and the steering blocks in the stress case.
-    occupied = 18.57306483968
-    need = occupied + extra + (ctrl - 0.274) * 4.25 * 2**20 * 1e-6
+    occupied = 17.75386944768
+    need = occupied + extra + (ctrl - 0.274) * 3.75 * 2**20 * 1e-6
     factor = max(1.0, math.sqrt(need / (width * height)))
     area = (factor * width + 0.048) * (factor * height + 0.048)
     return area, etched(math.sqrt(area))
@@ -432,6 +432,7 @@ class Config:
     clock: float = 2.0
     tick: int = 192
     local: int = 4096
+    norm: int = 128
     score_ops: int = 8
     limit: float = 1.0
     interleave: bool = True
@@ -483,7 +484,7 @@ class Config:
             2 * math.ceil(128 / self.clock),
             self.delay + math.ceil((128 + 70 + 7 + 4) / self.clock) + 32 + 16,
             math.ceil(8192 * self.score_ops / 480) + 48,
-            math.ceil(16384 / 128) + 39 + math.ceil(64 * BATCH / 240),
+            math.ceil(16384 / 128) + 39 + math.ceil(64 * BATCH / 130),
             math.ceil(128 * 3072 / self.local) + 48,
         )
 
@@ -589,7 +590,7 @@ class Stream:
     def layer(self) -> int:
         c = self.c
         self.issue(c.ports, 64)
-        self.clock += 640
+        self.clock += c.norm
         self.dense(QKV)
         self.clock += 215
         self.clock += 1 - (self.clock - c.delay) % 2
@@ -598,7 +599,7 @@ class Stream:
         self.clock += 140
         if c.interleave:
             self.restarts[len(self.fill)] = self.bus = self.clock + c.refresh_time
-        self.clock += c.exchange + 640  # residual and second norm before gate/up
+        self.clock += c.exchange + c.norm  # residual and second norm before gate/up
         self.dense(GATE)
         self.clock += 215
         self.dense(DOWN)
@@ -705,7 +706,7 @@ def temperature(
     cooler: float = 3.8,
     hotspot: float = 10.0,
     inlet: float = 17.0,
-    silicon: float = 70,
+    silicon: float = 75,
     interface: float = 0.82,
 ) -> float:
     return inlet + hotspot + (cooler + PLANES * interface + silicon / 130) * power / SIDE**2

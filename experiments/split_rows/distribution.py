@@ -2,7 +2,7 @@
 
 Times are ns at the read terminals. The service screen drains the slices
 together. For inference slice s leaves 4s ticks later. Both schedules use
-the same 384 by 128-bit single-port banks. Run from the design directory.
+the same 256 by 128-bit single-port banks. Run from the design directory.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from pathlib import Path
 
 IM = runpy.run_path(str(Path(__file__).resolve().parent / "control/image.py"))
 R = IM["R"]
-DEPTH, PORTS, BEATS = 24, 16, 32
+DEPTH, PORTS, BEATS = 16, 16, 32
 DELAYS = tuple(range(0, 32, 4))
 
 
@@ -131,7 +131,9 @@ def schedule(head: bool, panels: int, frequent: bool) -> tuple[int, int, int]:
     for m in out:
         # Unit 0 delivers a metadata stripe to its own receiver.
         if m.unit == 0:
-            assert m.first == 0 and m.pages == PORTS and out[1].at - m.at >= 640
+            assert m.first == 0 and m.pages == PORTS
+            assert BEATS + max(DELAYS) + ns <= 64 + ns
+            assert out[1].at >= m.at + 64 + R["Config"]().norm
         base = m.first if m.first >= 0 else 0
         parts = (m.pages + PORTS - 1) // PORTS
         for s, wait in enumerate(DELAYS):
@@ -190,7 +192,7 @@ def banks(
 
     Ordered full stripes supply one page per port. Within a slot each burst
     is consecutive, so the timestamp differences also apply to its last beat.
-    The next fill to the same slot is 24 stripes later.
+    The next fill to the same slot is 16 stripes later.
     """
     span, fill, out = moves(head, panels, frequent)
     fill = [t + slip for t in fill]

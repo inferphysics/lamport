@@ -15,11 +15,11 @@ from pathlib import Path
 HOME = Path(__file__).resolve().parent
 IM = runpy.run_path(str(HOME / "control/image.py"))
 R = IM["R"]
-NX, NY = 64, 65
-WIDTH, HEIGHT = 1133, 1004
-COLS, LINES = 512, 488
-CHECK = 6
-WIRE = 2 * (COLS + CHECK)
+NX, NY = 32, 65
+WIDTH, HEIGHT = 1085, 1004
+COLS, LINES = 1024, 488
+CHECK, REPAIR, DUMMY = 12, 32, 4
+WIRE = COLS + CHECK
 DENSITY = (16 / 37.47) * 1.30 * 1.25
 CELL = 0.0008
 FILL = 71 / 83
@@ -33,7 +33,7 @@ def mat_lines(x: int, *, checks: int = 16) -> int:
     """Data and check bitlines for one vertical column including the paired ends."""
     if not 0 <= x < NX:
         raise ValueError(x)
-    return COLS + (checks if (x % 32 // 2) % 3 == 0 else 0)
+    return COLS + (checks if x % 16 < CHECK else 0)
 
 
 def packing() -> tuple[int, int, int]:
@@ -48,10 +48,10 @@ def packing() -> tuple[int, int, int]:
                     continue
                 assert cell(*address(x, y, 0, bit)) == (x, y, 0, bit)
         # Physical bitlines have the same coordinates in all rows of a column.
-        # Charge the unused half rows, 16 repair and four dummy positions.
-        start += n + 20
-    assert start == 24 * 548 + 40 * 532
-    assert unused == start - 20 * NX
+        # Charge both end halves and all spare and dummy bitlines.
+        start += n + REPAIR + DUMMY
+    assert start == 24 * 1076 + 8 * 1060
+    assert unused == start - (REPAIR + DUMMY) * NX
     assert unused * (NY - 1) * LINES == 64 * ROWS * 16 * WIRE
     return start, unused, start * NY * (LINES + 12)
 
@@ -66,13 +66,13 @@ def cell(bank: int, row: int, beat: int, wire: int) -> tuple[int, int, int, int]
     if not (0 <= bank < 64 and 0 <= row < ROWS and 0 <= beat < 16 and 0 <= wire < WIRE):
         raise ValueError((bank, row, beat, wire))
     y = stripe(bank, row)
-    if wire < 1024:
-        half, local = divmod(wire, COLS)
+    if wire < COLS:
+        upper, local = divmod(wire, 512)
         mat, group = divmod(local, 32)
+        group += 32 * upper
     else:
-        half, k = divmod(wire - 1024, CHECK)
-        mat, group = 3 * k, 32
-    x = bank // 32 * 32 + 2 * mat + half
+        mat, group = wire - COLS, 64
+    x = bank // 32 * 16 + mat
     bit = 16 * group + (beat ^ (mat & 1))
     if y == 0 and bit % 2 == 0:
         y = 64
@@ -85,22 +85,22 @@ def address(x: int, y: int, line: int, bit: int) -> tuple[int, int, int, int]:
     if (y == 0 and bit % 2 == 0) or (y == 64 and bit % 2 == 1):
         raise ValueError("unused half of edge mat")
     k = y % 64
-    bank = x // 32 * 32 + k // 2 % 2 * 16 + k // 4
-    mat, half = divmod(x % 32, 2)
+    side, mat = divmod(x, 16)
+    bank = side * 32 + k // 2 % 2 * 16 + k // 4
     group, tap = divmod(bit, 16)
-    if group < 32:
-        wire = COLS * half + 32 * mat + group
-    elif mat % 3 == 0:
-        wire = 1024 + CHECK * half + mat // 3
+    if group < 64:
+        upper, low = divmod(group, 32)
+        wire = 512 * upper + 32 * mat + low
     else:
-        raise ValueError("unused check group")
+        assert mat < CHECK and group == 64
+        wire = COLS + mat
     return bank, (k % 2) * LINES + line, tap ^ (mat & 1), wire
 
 
 def burst_check() -> tuple[int, int]:
     """All starting offsets in each used row type, including the half-occupied ends."""
     windows = worst = 0
-    for x, y in product(range(32), (0, 1, 64)):
+    for x, y in product(range(16), (0, 1, 64)):
         n = mat_lines(x)
         beats: list[int | None] = []
         for bit in range(n):
@@ -117,6 +117,35 @@ def burst_check() -> tuple[int, int]:
             if y == 1 and start + 16 < n:
                 worst += beats[start] == beats[start + 16]
     return windows, worst
+
+
+def repair_check(*, guard: int = DUMMY) -> tuple[int, int]:
+    """Check a sufficient column-repair rule, including across mat boundaries.
+
+    A select can replace a line only with the same tap in a spare group
+    on that mat. Include *every* spare and primary in the check. Disabling
+    unused lines, replaced originals or an end half only removes terms.
+    """
+    assert REPAIR == 2 * 16 and guard >= 0
+    beats: list[int | None] = []
+    for x in range(16):
+        n = mat_lines(x)
+        assert n % 16 == 0
+        for bit in range(n + REPAIR):
+            tap = bit % 16
+            if bit < n:
+                _, _, j, _ = address(x, 1, 0, bit)
+                assert j == tap ^ (x & 1)
+                for spare in (n + tap, n + 16 + tap):
+                    assert (bit - spare) % 16 == 0
+            beats.append(tap ^ (x & 1))
+        beats.extend([None] * guard)
+    windows = failures = 0
+    for start in range(len(beats) - 15):
+        occupied = [j for j in beats[start : start + 16] if j is not None]
+        failures += len(occupied) != len(set(occupied))
+        windows += 1
+    return windows, failures
 
 
 def conflicts(open_rows: list[int]) -> int:
@@ -172,7 +201,7 @@ def fifo(
         if desc.args[0] != 2:
             continue
         at = desc.time + R["Config"]().receive + slip
-        assert desc.args[4] == next_slot % 24
+        assert desc.args[4] == next_slot % 16
         for i in range(32):
             assert write[at + i] == -1
             write[at + i] = 32 * next_slot + i
@@ -181,7 +210,7 @@ def fifo(
     read = [(-1, 0)] * span
     for desc in reader:
         slot, count, _, _, length = desc.args
-        assert slot == seen % 384 and 32 * math.ceil(count / 16) <= length
+        assert slot == seen % 256 and 32 * math.ceil(count / 16) <= length
         for j in range(0, count, 16):
             for i in range(32):
                 t = desc.time + 32 * (j // 16) + i
@@ -190,7 +219,7 @@ def fifo(
         seen += count
     assert seen == next_slot * 16
     # Every port is written together. A tag is retired on its only read.
-    tags = [[-1] * (24 * 32) for _ in range(16)]
+    tags = [[-1] * (16 * 32) for _ in range(16)]
     overlap = collisions = moved = 0
     for w, (r, n) in zip(write, read, strict=True):
         if w >= 0 and n:
@@ -199,15 +228,15 @@ def fifo(
                 collisions += n
         if w >= 0:
             for bank in tags:
-                assert bank[w % 768] == -1
-                bank[w % 768] = w
+                assert bank[w % 512] == -1
+                bank[w % 512] = w
         if n:
             base, beat = divmod(r, 32)
             for p in range(base, base + n):
                 tag = p // 16 * 32 + beat
                 bank = tags[p % 16]
-                assert bank[tag % 768] == tag
-                bank[tag % 768] = -1
+                assert bank[tag % 512] == tag
+                bank[tag % 512] = -1
                 moved += 1
     assert all(max(bank) == -1 for bank in tags)
     assert moved == seen * 32
@@ -217,7 +246,7 @@ def fifo(
 def size(
     cell_area: float = CELL,
     fill: float = FILL,
-    spare_col: int = 16,
+    spare_col: int = REPAIR,
     sideband: int = 16,
     mats: int = NY,
 ) -> float:
@@ -227,14 +256,14 @@ def size(
 
 def pitch_budget() -> tuple[float, float]:
     """Band width per local word driver and height per sensing strip."""
-    extent = sum(mat_lines(x) + 20 for x in range(NX))
+    extent = sum(mat_lines(x) + REPAIR + DUMMY for x in range(NX))
     return (WIDTH - extent * X) / (NX + 1), (HEIGHT - NY * 500 * Y) / (NY - 1)
 
 
 def sell(need: float) -> tuple[float, float]:
     """Isotropically grow the core with unchanged strip and rim, fixed process and test rule."""
     k = max(1.0, math.sqrt(need / PORT))
-    area = (4 * (WIDTH * k + 24) + 48) * (4 * HEIGHT * k + 48) * 1e-6
+    area = (4 * (WIDTH * k + 22) + 48) * (4 * HEIGHT * k + 48) * 1e-6
     return area, R["etched"](math.sqrt(area))
 
 
@@ -242,11 +271,17 @@ def density_check(fraction: float, density: float = DENSITY) -> float:
     return 64 * ROWS * 2048 * 8 * fraction * (WIRE / 1024) * 1e6 / (density * 2**30)
 
 
-def cross_check(fraction: float = 0.83, *, uniform: bool = False) -> float:
-    """Count every physical site here, but only data and ECC cells in the DDR5 reference."""
-    raw = NY * 500 * sum(548 if uniform else mat_lines(x) + 20 for x in range(NX))
-    ddr = 16 * 2**30 * (136 / 128)
-    return 36 * 1e6 * fraction * (raw / ddr) / (1.30 * 1.25)
+def cross_check(
+    fraction: float = 0.83,
+    *,
+    uniform: bool = False,
+    spare: tuple[int, int] = (0, 0),
+    die: float = 36.0,
+) -> float:
+    """DDR5 comparison. 'spare' adds row and column repairs per 512 to the reference."""
+    raw = NY * 500 * sum(1076 if uniform else mat_lines(x) + REPAIR + DUMMY for x in range(NX))
+    ddr = 16 * 2**30 * (136 / 128) * math.prod(1 + x / 512 for x in spare)
+    return die * 1e6 * fraction * (raw / ddr) / (1.30 * 1.25)
 
 
 def pad_map() -> dict[tuple[int, int], str]:
@@ -256,7 +291,7 @@ def pad_map() -> dict[tuple[int, int], str]:
     wires += [f"D{i}" for i in range(8, 16)] + ["FEC"]
 
     def add(x: int, y: int, name: str) -> None:
-        assert 0 <= x < 51 and 0 <= y < 44 and (x, y) not in result
+        assert 0 <= x < 49 and 0 <= y < 44 and (x, y) not in result
         result[x, y] = name
 
     for right, lane, lower in product(range(2), range(3), range(2)):
@@ -265,19 +300,19 @@ def pad_map() -> dict[tuple[int, int], str]:
         for k, wire in enumerate(wires):
             depth = 3 * lane + 2 * (k % 2)
             add(
-                50 - depth if right else depth,
+                48 - depth if right else depth,
                 10 + 10 * lower + k // 2,
                 f"{end}{lane}_{direction}_{wire}",
             )
     for i, direction in enumerate(("TX", "RX")):
         for k, wire in enumerate(wires if i == 0 else reversed(wires)):
-            add(16 + 10 * i + k // 2, 2 * (k % 2), f"H_{direction}_{wire}")
+            add(14 + 10 * i + k // 2, 2 * (k % 2), f"H_{direction}_{wire}")
     assert len(result) == 14 * 20
     for i in range(26):
-        add(13 + i, 43, f"C{i}")
+        add(11 + i, 43, f"C{i}")
     assert len(set(result.values())) == len(result)
     extra = 0
-    for x, y in product(range(51), range(44)):
+    for x, y in product(range(49), range(44)):
         if (x, y) not in result:
             add(x, y, "P" if extra % 2 else "G")
             extra += 1
@@ -302,11 +337,12 @@ def main() -> None:
     print("physical bitlines across port, half-row slots, cells", packing())
     print("bytes per port", array_check(), "um between mats", pitch_budget())
     print("16-cell windows, failing 17-cell controls", burst_check())
+    print("repair envelope, violations, no guard", repair_check(), repair_check(guard=0))
     print("max cell um2", CELL * PORT / size(), "min fill", size(fill=1) / PORT)
     print("port um2, die mm2 and USD per card at fixed rates")
     for case, need in (
         ("selected", size()),
-        ("24 spares", size(spare_col=24)),
+        ("48 spares", size(spare_col=48)),
         ("extra mat row", size(mats=66)),
         ("32 check positions on wired mats", size(sideband=32)),
         ("82% cell fill", size(fill=0.82)),
@@ -316,6 +352,9 @@ def main() -> None:
         ("D1c at 0.59, 83/100 bank fraction", density_check(0.83, 0.59)),
         ("LPDDR comparison at 83%", density_check(0.83)),
         ("DDR5 comparison at 83%, only wired checks", cross_check()),
+        ("DDR5 with redundant columns", cross_check(spare=(0, 16))),
+        ("DDR5 with redundant lines", cross_check(spare=(8, 16))),
+        ("DDR5 at 32 Gb, seals", cross_check(die=70.35 / 2)),
         ("DDR5 uniform mats", cross_check(uniform=True)),
         ("DDR5 comparison at 85%", cross_check(0.85)),
     ):

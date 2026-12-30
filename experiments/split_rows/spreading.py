@@ -15,11 +15,13 @@ from pathlib import Path
 import numpy as np
 from scipy.fft import dctn, idctn
 
-WIDTH, HEIGHT = 4.676, 4.064
+W, H, S = 1.085, 1.004, 0.022
+M = 3.75
+WIDTH, HEIGHT = 4.476, 4.064
 AREA = WIDTH * HEIGHT
 COOLER = 3.8
 PANEL_W = 8.192 * 0.54
-FIXED_W = 12.42 + 8 * (8.192 * 0.143 + 0.1848 * 1.22)
+FIXED_W = 12.13 + 8 * (8.192 * 0.143 + 0.1848 * 1.22)
 MEMORY_W = 8 * 2.048 * 0.88
 SILICON = 0.010
 PLANES = 6
@@ -30,7 +32,7 @@ Array = np.ndarray
 def extra(panels: int) -> float:
     layout = runpy.run_path(str(Path(__file__).with_name("layout.py")))
     restored = sum(layout["opens"](panels, True))
-    return restored * 6e-6 / (9.972514 if panels == 14 else 9.761702)
+    return restored * 6e-6 / (9.913633 if panels == 14 else 9.702821)
 
 
 class Mesh:
@@ -52,15 +54,17 @@ class Mesh:
         self.banks = np.zeros(self.shape)
         self.strips = np.zeros(self.shape)
         self.pad = np.zeros(self.shape)
-        self.origins = [(0.024 + i % 4 * 1.157, 0.024 + i // 4 * 1.004) for i in range(16)]
+        self.origins = [(0.024 + i % 4 * (W + S), 0.024 + i // 4 * H) for i in range(16)]
         for x, y in self.origins:
-            self.banks += self.box(x, y, 1.133, 1.004)
-            self.strips += self.box(x + 1.133, y, 0.024, 1.004)
-            a, b = 0.00175 * 645, 0.00175 * 571
-            self.pad += self.box(x + (1.133 - a) / 2, y + (1.004 - b) / 2, a, b)
+            self.banks += self.box(x, y, W, H)
+            self.strips += self.box(x + W, y, S, H)
+            a, b = 0.00175 * (int(W / 0.00175) - 2), 0.00175 * (int(H / 0.00175) - 2)
+            self.pad += self.box(x + (W - a) / 2, y + (H - b) / 2, a, b)
         self.pad *= 0.94 / self.pad.mean()
         assert self.pad.max() <= 1
-        assert math.isclose(self.integrate(self.banks + self.strips), 4.628 * 4.016)
+        assert math.isclose(
+            self.integrate(self.banks + self.strips), (WIDTH - 0.048) * (HEIGHT - 0.048)
+        )
 
     def box(self, x: float, y: float, width: float, height: float) -> Array:
         assert min(x, y) >= 0 and x + width <= WIDTH and y + height <= HEIGHT
@@ -102,7 +106,7 @@ def heat(
     # density, with an optional relocation to the unoccupied panel sites.
     reg = 0.2916e-6 / 0.4
     delivery = reg * 264576 + 128 * 0.024192 * 0.02592
-    sram = 4.25 * 2**20 * 0.274e-6
+    sram = M * 2**20 * 0.274e-6
     macro_area = sram + delivery + 0.25
     frac = len(vacant) / 8 if move else 0.0
     panel_width = 1.050624
@@ -111,9 +115,9 @@ def heat(
     for i, (x, y) in enumerate(mesh.origins):
         place("ecc", x, y, 0.114048, 0.11394)
         place("select", x, y + 0.11394, 0.035424, 0.03564)
-        width = 1.133 - 0.114048
+        width = W - 0.114048
         depth = macro_area * (1 - frac) / (32 * width)
-        for pos in (y, y + 1.004 - depth):
+        for pos in (y, y + H - depth):
             place("bands", x + 0.114048, pos, width, depth)
         if i not in (5, 10):
             place("links", x + 0.114048, y + depth, width, 0.15 / width)
@@ -123,8 +127,8 @@ def heat(
             continue
         # Four groups of eight rows feeding one converter strip.
         # Only the attention panels need all four rows of stagger blocks.
-        left = x + (1.133 - panel_width) / 2
-        top = y + (1.004 - 0.55836) / 2
+        left = x + (W - panel_width) / 2
+        top = y + (H - 0.55836) / 2
         for j in range(4):
             if not j or index < 8:
                 place("stagger", left, top, panel_width, 0.00297)
@@ -142,13 +146,13 @@ def heat(
     spare = mesh.banks - sum(forms.values())
     assert spare.min() > -1e-9
     remaining = (
-        2.5
+        1.92
         + 0.625
         + 0.46
         + 0.04
         + 0.007575
-        + 1.698765
-        + 0.05
+        + (1 - 16 * 45.43 / 800) * (WIDTH - 0.048) * (HEIGHT - 0.048)
+        + 0.06
         + (15 - panels) * 0.00297 * panel_width
     )
     assert mesh.integrate(spare) >= remaining
@@ -185,7 +189,7 @@ def solve(
     k: float = 0.13,
     filled: float = 0.8,
     rim: float = 1.2,
-    logic: float = SILICON,
+    logic: float = 0.015,
     memory: float = SILICON,
     plate: float = COOLER,
 ) -> Array:
@@ -278,10 +282,12 @@ def main() -> None:
         print("panels", n, "W", mesh.integrate(nominal), mesh.integrate(high))
         print("W/mK filled R, um logic DRAM, nominal stress all-at-logic relocated")
         for k, contact, logic, dram in (
-            (130, 0.8, 10, 10),
+            (130, 0.8, 15, 10),
+            (120, 0.8, 15, 10),
+            (120, 0.88, 15, 10),
             (120, 0.8, 10, 10),
             (120, 0.88, 10, 10),
-            (120, 0.88, 28, 7),
+            (120, 0.88, 25, 10),
             (120, 0.88, 40, 10),
             (100, 0.88, 40, 10),
         ):

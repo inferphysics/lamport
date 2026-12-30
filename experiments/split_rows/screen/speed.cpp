@@ -472,14 +472,14 @@ static void gaps() {
     std::printf("rejected %u damaged valid sequences\n", faults);
 }
 
-// Slots 0..15 of a 24-page circular queue on one port. Store the exact
+// Slots 0..15 of a 16-page circular queue on one port. Store the exact
 // result and its index at the specified single-port SRAM bank address.
 struct Queue {
     struct Cell {
         U tag = beats;
         Payload payload{};
     };
-    Cell bank[2][24 * 16]{};
+    Cell bank[2][16 * 16]{};
     U front = 0, back = 0, start = beats;
     bool put = false;
 
@@ -499,7 +499,7 @@ struct Queue {
         }
         CHECK(n < beats && n == front++ && n < back);
         CHECK(!put || ((back - 1) & 1) != (n & 1));
-        CHECK(start < 24);
+        CHECK(start < 16);
         Cell &slot = bank[n % 2][16 * start + (n % 32) / 2];
         CHECK(slot.tag == n);
         slot.tag = beats;

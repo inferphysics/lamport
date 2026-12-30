@@ -11,8 +11,8 @@ from collections import Counter
 from collections.abc import Iterator
 from itertools import product
 
-WIDTH, HEIGHT = 1157, 1004
-STRIP = 24
+WIDTH, HEIGHT = 1107, 1004
+STRIP = 22
 PITCH = 2
 RIM = 24
 GROUP = "APBGCPDAGBPCGD"
@@ -59,7 +59,7 @@ def connected(opens: tuple[int, ...], *, ties: bool) -> bool:
 
 def audit() -> tuple[dict[str, int], int, int]:
     """Check every pad on a boundary and exhaust the topology of one replicated net."""
-    assert ROWS == 12 and COLS == 502
+    assert ROWS == 11 and COLS == 502
     assert GROUPS <= ACROSS * (ROWS - 2) and PAD >= 1
     occupied = set()
     count: Counter[str] = Counter()

@@ -69,8 +69,8 @@ def program(
             t += sum(costs[: sum(x <= k for x in stops)])
         assert (t + cfg.receive) % 2 == 0
         if k % 16 == 0 or k in s.restarts:
-            put(t - 100, 1, k, k % 24)
-        put(t, 2, k, k % 24)
+            put(t - 100, 1, k, k % 16)
+        put(t, 2, k, k % 16)
 
     for i, (a, b, begin, end) in enumerate(s.events):
         if head:
@@ -82,7 +82,7 @@ def program(
             stop = 513 + 16 * math.ceil(128 / panels)
             unit = sum(i >= j for j in (1, 257, 513, stop, stop + 1024))
         assert (begin + extra) % 2 == 1
-        reader.append(Command(begin + extra, (a % 384, b - a, unit, i, end - begin)))
+        reader.append(Command(begin + extra, (a % 256, b - a, unit, i, end - begin)))
 
     if head:
         span = s.clock + sum(costs)
@@ -147,7 +147,7 @@ def check_run(
         else:
             assert last_open == (d, row, pair // 16)
             if op == 2:
-                assert dst == len(fills) % 24
+                assert dst == len(fills) % 16
                 fills.append(event.time)
             else:
                 assert op == 4 and dst == append
@@ -162,19 +162,19 @@ def check_run(
         off, n, unit, num, clocks = event.args
         a, b, t, stop = original
         assert (a, b, stop - t) == (cur, cur + n, clocks) and num == i
-        assert off == cur % 384 and until <= event.time and clocks in (32, 64)
+        assert off == cur % 256 and until <= event.time and clocks in (32, 64)
         assert n * 4096 <= clocks * 2048 and unit <= 6
         until = event.time + clocks
         for k in range(a // 16, (b - 1) // 16 + 1):
             assert fills[k] + 32 + s.c.receive + 2 <= event.time
             release[k] = until + 18
-            assert (a % 384 + (k - a // 16) * 16) // 16 % 24 == k % 24
+            assert (a % 256 + (k - a // 16) * 16) // 16 % 16 == k % 16
         cur += n
     assert cur == s.cursor and until <= span and all(release)
     for k, t in enumerate(fills):
-        if k >= 24:
+        if k >= 16:
             early = 100 if k % 16 == 0 or k in s.restarts else 0
-            assert release[k - 24] <= t - early
+            assert release[k - 16] <= t - early
 
 
 def retention(panels: int, frequent: bool) -> tuple[int, int, int]:

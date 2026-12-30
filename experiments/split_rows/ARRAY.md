@@ -8,29 +8,33 @@ for a future process. Neither is a floorplan from a DRAM vendor.
 
 ## Counting cells
 
-Each memory port gets a 1,133 × 1,004 µm array and a 24 × 1,004 µm
-connection strip. Use 64 columns of mats, each with 512 data bitlines
-and 488 logical wordlines. Of 65 mat rows, the two end rows supply
-half a row each. The 64 × 64 × 512 × 488 useful bits give 122 MiB
+Each memory port gets a 1,085 × 1,004 µm array and a 22 × 1,004 µm
+connection strip. Use 32 columns of mats, each with 1,024 data
+bitlines and 488 logical wordlines. Of 65 mat rows, the two
+ends supply half a row each. This gives 32 × 64 × 1,024 × 488 bits, or 122 MiB
 per port. Keep the [2 KiB row](https://arxiv.org/pdf/2604.08044#page=7)
 across 64 banks of 976 logical rows.
 
 | Dimension | Payload | Check reserve | Repair | Dummy | Physical |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Bitlines, 24 columns of mats | 512 | 16 | 16 | 4 | 548 |
-| Bitlines, 40 columns of mats | 512 | 0 | 16 | 4 | 532 |
+| Bitlines, 24 columns of mats | 1,024 | 16 | 32 | 4 | 1,076 |
+| Bitlines, 8 columns of mats | 1,024 | 0 | 32 | 4 | 1,060 |
 | Wordlines | 488 | 0 | 8 | 4 | 500 |
 
-[Ha, §3.3 and Fig. 3.6](https://www-vlsi.stanford.edu/people/alum/pdf/1810_Ha_DRAMEnergy.pdf#page=43)
+[REGA, Fig. 3](https://comsec-files.ethz.ch/papers/rega_sp23.pdf#page=5)
+and [Beamer et al., p. 2](https://www.csl.cornell.edu/~cbatten/pdfs/beamer-pidram-isca2010.pdf#page=2)
+give examples with 512 wordlines and 1,024 bitlines. This change
+from 512 data bitlines halves the number of driver bands across the port.
+[Ha, §3.3 and Fig. 3.6](https://www-vlsi.stanford.edu/people/alum/pdf/1810_Ha_DRAMEnergy.pdf#page=44)
 describes eight redundant wordlines and sixteen redundant bitlines
-in a typical 512 × 512 mat. Keep both allowances. Use four dummies
+in a typical 512 × 512 mat. Keep eight rows and double the
+redundant bitlines for twice the data width. Allow four dummies
 as in the bitline example of [WO 97/28532, p. 31](https://patentimages.storage.googleapis.com/23/fb/40/50d7383a49c8cb/WO1997028532A1.pdf#page=31)
 and allow the same number of dummy wordlines. Allocate a check
 group only in a column connected to a check wire. The [mapping](#open-bitlines)
-uses twelve of the 32 columns on each side for this. Earlier
-versions paid for the same extra 16 positions on every column.
+uses twelve of the sixteen columns on each side for this.
 Carry each width continuously through the 65 mat rows. This
-leaves 33,152 data and check bitlines plus 1,280 repair and
+leaves 33,152 data and check bitlines plus 1,152 repair and
 dummy lines. Mat widths vary by whole mux groups, with the
 same cell pitch internally. This requires two array tile shapes,
 compatible edge circuits and a decoder that reaches both.
@@ -52,22 +56,24 @@ global control to logic. Transferring those fractions across
 vendors, generations, mat shapes and bond processes is a risk.
 
 ~~~text
-(24 × 548 + 40 × 532) / 64 = 538 physical bitlines per mat on average
-64 × 65 × 500 × 538 = 1,119,040,000 cells
-1,119,040,000 × 0.0008 × 83/71 = 1,046,538.82 µm² required
-1,133 × 1,004 = 1,137,532 µm² available
-Largest cell at this fill = 869.56 nm²
-Minimum fill at 800 nm² = 78.70%
+24 × 1,076 + 8 × 1,060 = 34,304 physical bitlines across a port
+34,304 × 65 × 500 = 1,114,880,000 cells
+1,114,880,000 × 0.0008 × 83/71 = 1,042,648.34 µm² required
+1,085 × 1,004 = 1,089,340 µm² available
+Largest cell at this fill = 835.83 nm²
+Minimum fill at 800 nm² = 81.88%
 ~~~
 
-Cell rectangles occupy 1,042.11 × 859.06 µm. Dividing the remaining
-width among 65 driver bands gives 1.398 µm per band. This is the
-first whole µm of width to preserve the 1.393 µm budget of the
-[uniform version](https://github.com/strongkeep-debug/lamport/blob/18f982aea0ebe6940eb95a6b25df36f1fb9a4ca5/experiments/split_rows/ARRAY.md).
-The remaining height allows 2.265 µm for each of 64 sensing strips. The strips
-must also support local decode, column selection, repair, power
-and routing. None of the timing, noise and area constraints on those
-circuits has been verified on the proposed process.
+The cells occupy 1,038.23 × 859.06 µm. Divide the remaining
+width among 33 driver bands for 1.417 µm each, up from
+[1.398 µm](https://github.com/strongkeep-debug/lamport/blob/1a5672d99ac7f8924b38e347de4685278e9bbdfd/experiments/split_rows/ARRAY.md).
+Height still allows 2.265 µm per sensing strip. Both budgets
+include local decode, selection, repair, power and routing.
+A wider mat increases the load on a local wordline. In a uniform
+distributed RC approximation the wire term scales as length squared.
+Doubling length could quadruple that component. It does not quadruple
+the entire cycle. The cited widths give no timing guarantee here.
+See the [access sensitivity](README.md#timing-limits) for a 120 ns open.
 
 ## Open bitlines
 
@@ -79,7 +85,7 @@ describes nonadjacent stripes that can be open concurrently.
 The particular 16-way grouping below is a proposal.
 
 One 4 KiB page takes banks b and b + 32, with b in 0–31.
-Use the left 32 mat columns for b and the right 32 for b + 32.
+Use the left 16 mat columns for b and the right 16 for b + 32.
 A 100 ns opening selects a half (pairs 0–15 or 16–31) and row
 r in 0–975. Activate both sides of the same wordlines.
 
@@ -93,27 +99,27 @@ For k = 1 through 63, activate mat row k. Its even bitlines
 use the preceding strip and its odd bitlines use the following
 strip. For k = 0, activate row 0 on odd bitlines and row 64
 on even bitlines. Their other halves are dummies. The two ends
-supply one 512-bit data row per mat column together. No extra capacity
+supply one 1,024-bit data row per mat column together. No extra capacity
 is claimed. For one opening k has one residue modulo four.
 This gives 16 disjoint pairs of strips, including at wraparound.
 Grouping adjacent codes 0–15 instead creates 15 conflicts.
 
 Each bank supplies 16 beats. Take bank b first, then b + 32.
-Let j be the beat within one bank. On its side divide 32 mat
-columns into 16 pairs. Assign one wire to every group of sixteen
-bitlines. This puts consecutive bitlines on different transfers.
-Logical positions within a mat access all 16 beats. The polarity
-alternates across mat pairs so both ends contribute at every beat.
+Let j be the beat within one bank. Each side has 16 mat columns.
+Assign one wire to every group of sixteen bitlines. Consecutive
+bitlines leave on different transfers. Alternate polarity across
+mat columns so both ends contribute at every beat. The data and
+check patterns in the raw lane keep the same beat parity.
 
 ~~~text
 For data wire w in 0–1023
-    half, local = divmod(w, 512)
-    mat, group  = divmod(local, 32)
+    upper, local = divmod(w, 512)
+    mat, group   = divmod(local, 32)
+    group       += upper × 32
 For check wire w in 1024–1035
-    half, tap   = divmod(w − 1024, 6)
-    mat, group  = 3 × tap, 32
+    mat, group   = w − 1024, 64
 For both
-    column on side = 2 × mat + half
+    column on side = mat
     bitline = 16 × group + (j XOR (mat mod 2))
 ~~~
 
@@ -125,16 +131,25 @@ both sides for interior and end codes, then all concurrent opens.
 It cannot check wordline drive, address noise or sense margin.
 
 [Bit interleaving in SRAM](https://users.ece.cmu.edu/~bgold/papers/avf-asgi07.pdf#page=2)
-motivates a locality test. Over all 48,288 horizontal windows of
+motivates a locality test. Over all 49,008 horizontal windows of
 length 16 in the distinct used row types of one side, no transfer
 sees two live bits in the window. This holds before remapping.
 The [codec](ecc/README.md) can correct one bit in each transfer.
-At length 17, all 16,064 interior start positions put both endpoints
+At length 17, all 16,320 interior start positions put both endpoints
 on the same beat. A two-bit error in that word triggers an alarm.
-Vertical clusters, simultaneous faults elsewhere, coupling across
-mats, remapping and multiple faulty wires need separate analysis.
-Repair must preserve the sensing topology. A replacement that
-changes the beat order also needs a new burst analysis.
+
+For column repair, route to a spare in the **same mat at the
+same tap modulo 16**. This preserves the beat and the sensing
+polarity. Place the four dummy lines between mats, after the
+two spare groups. The [repair check](layout.py) includes every
+spare and primary at once on one side. All 17,137 windows of
+length 16 pass, including those between neighboring mats. Disabling
+unused spares, replaced lines and end halves can only remove bits.
+Deleting all four dummy lines gives 120 violations. Both sides
+use identical geometry and different beats. This is a sufficient
+constraint on repair, with no assumption that every fault can be
+repaired. Vertical clusters, coupling, arbitrary remapping and
+multiple faulty wires are outside this check.
 
 ## How sensitive is the area?
 
@@ -145,19 +160,21 @@ routing and timing analysis.
 
 | Variation | Die mm² | USD per card |
 | --- | ---: | ---: |
-| Selected | 19.003 | 134.82 |
-| 24 repair columns | 19.003 | 134.82 |
-| One additional mat row | 19.003 | 134.82 |
-| 32 check positions on each wired mat | 19.003 | 134.82 |
-| 82% local cell fill | 19.003 | 134.82 |
-| 850 nm² cell | 19.003 | 134.82 |
-| 900 nm² cell | 19.654 | 139.77 |
-| 1,000 nm² cell | 21.791 | 155.79 |
-| 0.59 Gb/mm², 83% bank fraction | 22.581 | 161.71 |
-| LPDDR5 comparison below | 19.263 | 136.83 |
-| DDR5 comparison below | 19.003 | 134.82 |
-| DDR5 with 548 lines on every mat | 19.178 | 136.18 |
-| DDR5 with 85% bank fraction | 19.279 | 136.95 |
+| Selected | 18.190 | 128.84 |
+| 48 repair columns | 18.190 | 128.84 |
+| One additional mat row | 18.190 | 128.84 |
+| 32 check positions on each wired mat | 18.190 | 128.84 |
+| 82% local cell fill | 18.190 | 128.84 |
+| 850 nm² cell | 18.492 | 131.12 |
+| 900 nm² cell | 19.557 | 138.96 |
+| 1,000 nm² cell | 21.685 | 154.92 |
+| 0.59 Gb/mm², 83% bank fraction | 22.553 | 161.48 |
+| LPDDR5 comparison below | 19.238 | 136.63 |
+| DDR5 comparison below | 18.742 | 132.93 |
+| DDR5 including the reference column spares | 18.190 | 128.84 |
+| DDR5, 32 Gb reference at seals | 18.321 | 129.81 |
+| DDR5, 1,076 lines on every mat | 18.810 | 133.42 |
+| DDR5 with 85% bank fraction | 19.184 | 136.26 |
 
 These are area sensitivities. A passing area does not establish
 driver pitch or the ability to route a larger number of lines.
@@ -176,13 +193,22 @@ dummies in the reference denominator. Use the 83% bank fraction
 from Y52P. The DDR5 die could have a different fraction.
 
 ~~~text
-A = 36.00 × 10⁶ × 0.83 × 1,119,040,000
+A = 36.00 × 10⁶ × 0.83 × 1,114,880,000
     / (16 × 2³⁰ × (136/128) × 1.30 × 1.25)
-  = 1,127,259.87 µm² per port
+  = 1,123,069.31 µm² per port
 ~~~
 
-That leaves 0.90%. Restoring the unconnected check groups
-needs 1,148,213 µm² on this calculation. The older comparison
+That exceeds the available area by **3.10%**. The denominator
+counts zero redundant lines, even though the numerator charges
+them. If the reference has 16 redundant columns per 512, divide
+again by 528/512 for 1,089,037 µm². This fits by just 303 µm².
+Including eight extra rows per 512 as well gives 1,072,282 µm².
+The reference repair counts are unknown. A
+[32 Gb DDR5 die at 70.35 mm²](https://www.icviews.cn/news/9127/7)
+measured at the seals gives 1,097,332 µm² when again ignoring all
+reference redundancy. A production layout requires better data.
+
+The older comparison
 starts with [37.47 mm² for an LPDDR5X die](https://www.techinsights.com/blog/micron-d1b-lpddr5x-dram-transistor-characterization-report).
 It counts useful capacity plus 12/1,024 for checks and applies
 the same area fraction and node gains. It needs **1,153,448 µm²**
@@ -193,11 +219,11 @@ also loses the price advantage. See [wafer price risk](PROCESS.md#the-risk-of-a-
 
 ## Queue banks
 
-Give each of 16 ports 24 whole-page slots. Split each 128-byte
+Give each of 16 ports 16 whole-page slots. Split each 128-byte
 beat into eight independently addressed 16-byte slices. Write
 all eight together. For beat b select bank b mod 2 in each slice
 and word 16 × slot + floor(b/2). The queue occupies
-16 × 2 × 8 × 384 × 16 = 1,572,864 bytes using single-port banks.
+16 × 2 × 8 × 256 × 16 = 1,048,576 bytes using single-port banks.
 
 With the 24 ns receive delay each fill starts on an even local tick.
 A read descriptor starts on an odd tick t. In slice s, read beat b of
@@ -217,19 +243,19 @@ either refresh program.
 
 | Program | 16-byte reads | Overlap | Same bank | Same bank with writes one clock late |
 | --- | ---: | ---: | ---: | ---: |
-| 14 panels, layer | 8,785,920 | 6,161,476 | 0 | 6,157,970 |
+| 14 panels, layer | 8,785,920 | 6,168,242 | 0 | 6,164,754 |
 | 14 panels, vocabulary | 8,224,768 | 6,722,094 | 0 | 6,725,292 |
-| 15 panels, layer | 8,785,920 | 6,327,274 | 0 | 6,324,560 |
+| 15 panels, layer | 8,785,920 | 6,331,324 | 0 | 6,328,572 |
 | 15 panels, vocabulary | 8,224,768 | 6,858,456 | 0 | 6,872,112 |
 
 A read is at least 35 ns after the same word's fill. The schedule
 can release a page credit before the final slice leaves. Even so,
 the next fill of a word is at least 47 ns after its last read in
-the layer and at least 657 or 741 ns later in the two vocabulary
+the layer and at least 337 or 417 ns later in the two vocabulary
 programs. The columns at 4s replace most of the long register
 chains for the [arithmetic panels](dot/README.md#operand-delivery).
 Metadata also leaves in slices. Its last read starts at t + 59
-and can settle at t + 75 within a 640 ns gap. For the full-rate
+and can settle at t + 75 before the first vector input read at t + 96. For the full-rate
 test drain all slices at once and keep the odd start.
 [layout.py](layout.py) retains the undelayed control.
 A one-clock error in burst arrival puts every overlap on the same
@@ -241,7 +267,7 @@ uses 4,096 GB/s for the SRAM term based on peak local traffic.
 At that total across all three paths, a 14-panel drain of
 3,584 B/ns plus a 2,048 B/ns fill would exceed it even without
 an outgoing read. Our 8,192 GB/s includes all three. The rest of
-the 4.25 MiB scratch budget after the queue is 704 pages before
+the 3.75 MiB scratch budget after the queue is 704 pages before
 reserve. Two 8 KiB FP32 tiles per panel consume 56 pages
 at 14 panels and 60 pages at 15. Each writing panel needs 256 bytes per tick at peak. Four
 32 × 512-bit slices per tile can take one such word on each tick.
@@ -256,8 +282,8 @@ reports a 7 nm 4096 × 64 SRAM, 512 rows by 512 columns,
 to all traffic. Our banks are wider and shallower. At 1 GHz,
 cycle time including recovery must fit 1 ns. The publication
 does not demonstrate that for these shapes. At 0.35 instead of
-0.274 mm² per decimal MB the 15-panel area estimate rises to $137.31.
-At 0.50 it reaches $142.35. Restoring the earlier 0.219 pJ
+0.274 mm² per decimal MB the 15-panel area estimate rises to $130.93.
+At 0.50 it reaches $135.26. Restoring the earlier 0.219 pJ
 per bit adds 4.98 W.
 
 ## Row energy
@@ -282,14 +308,14 @@ unused = 512 × (138 × 80 + 126 + 34)
 
 | Panels | nJ per additional row | Refresh W | Extra opens W | Raw memory case + overhead W | °C |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 14 | 1.8 | 0.547 | 0.031 | 100.52 | 75.98 |
-| 14 | 6 | 1.824 | 0.105 | 101.87 | 76.63 |
-| 15 | 1.8 | 0.559 | 0.033 | 104.96 | 78.14 |
-| 15 | 6 | 1.863 | 0.110 | 106.34 | 78.81 |
+| 14 | 1.8 | 0.550 | 0.032 | 100.24 | 78.23 |
+| 14 | 6 | 1.834 | 0.105 | 101.59 | 78.92 |
+| 15 | 1.8 | 0.562 | 0.033 | 104.67 | 80.50 |
+| 15 | 6 | 1.874 | 0.111 | 106.06 | 81.21 |
 
-These increments are averages over 9.972514 ms at fourteen
+These increments are averages over 9.913634 ms at fourteen
 panels. The 15-panel program uses 136 head opens for 178,816
-extra rows and 9.761702 ms. Keep the row energy proxy per
+extra rows and 9.702822 ms. Keep the row energy proxy per
 2 KiB row, including the same command activity. A proportional
 1036/1024 uplift to row overhead would add at most 0.024 W
 to these four cases for the extra columns. At 1.8 nJ the
@@ -299,13 +325,12 @@ droop and the 100 ns row-to-row spacing need circuit analysis.
 
 The [shorter retention schedule](control/README.md#refresh-interval)
 raises visits from 5,920 to 7,680 per step. That restores 3,932,160
-rows, an extra 901,120. At 6 nJ each, this adds 0.542 W at fourteen
-panels and 0.554 W at fifteen, at the same step times. Stack
-averages under the raw case reach 102.42 W and 106.90 W. The
-simpler 10 K allowance with a 25 °C inlet then gives 84.90 °C
-and 87.08 °C. At 0.90 mm² K/W per interface both exceed 85 °C
-at that inlet. Both powers exceed the [100.71 W limit](PROCESS.md#local-heating)
-from the separate spatial check.
+rows, an extra 901,120. At 6 nJ each, this adds 0.545 W at fourteen
+panels and 0.557 W at fifteen, at the same step times. Stack
+averages under the raw case reach 102.14 W and 106.62 W.
+Both exceed the [100.54 W limit](PROCESS.md#local-heating)
+for the nominal power map. Recompute the temperature with the
+extra power in the memory planes for this stress test.
 
 ## External connections
 
@@ -326,7 +351,7 @@ energy = 14 × 16 × 16 × 0.5 / (184.8 × 8) = 1.2121 pJ per accounted bit
 ~~~
 
 Round up to 1.22. Using 0.7 pJ/physical bit adds 0.71 W.
-The [pad check](layout.py) uses a 51 × 44 grid at 90 µm.
+The [pad check](layout.py) uses a 49 × 44 grid at 90 µm.
 From the die in dead-bug view, put three TX and three RX slices
 on each of the left and right edges. Each slice takes ten
 positions along the edge and three in depth. Use the outer
@@ -336,21 +361,21 @@ TX and in reverse on RX. On opposing sides use complementary
 directions at identical positions. The top edge takes a pair
 of host slices. Reserve 26 control positions on the bottom.
 
-The grid fits in 4,628 × 4,016 µm. Its 306 signal positions
-leave 969 power and 969 ground. [Kyocera's substrate roadmap](https://sweden.kyocera.com/uploads/eu/DB_SC_FCBGA_organic_substrates_A4_2024_web.pdf#page=1)
+The grid fits in 4,428 × 4,016 µm. Its 306 signal positions
+leave 925 power and 925 ground. [Kyocera's substrate roadmap](https://sweden.kyocera.com/uploads/eu/DB_SC_FCBGA_organic_substrates_A4_2024_web.pdf#page=1)
 lists a 90/50 µm Sendai sample pitch/diameter. A [Cu pillar
 electromigration study, Table 4](https://imapsource.org/article/57291.pdf#page=7)
 projects lifetime for different connections at 200 mA and 105 °C.
-At the 100.71 W limit and a single 0.63 V rail, the mean
-would be 165 mA per supply position. A 22% current imbalance
+At the 100.54 W limit and a single 0.63 V rail, the mean
+would be 172.53 mA per supply position. A 16% current imbalance
 would bring the most heavily loaded sites above 200 mA. These
 figures do not qualify our connections. The actual rails,
 regulation, redistribution, current sharing and thermal cycle
 lifetime need verification.
 
-At 1 mm gaps, two rows of four stacks occupy 21.704 × 9.128 mm.
+At 1 mm gaps, two rows of four stacks occupy 20.904 × 9.128 mm.
 A 30 × 19 mm substrate leaves room to turn the two ring ends
-within the 608.10 mm² allowance. For an end turn, 3 mm on
+within the 582.09 mm² allowance. For an end turn, 3 mm on
 each side of the turn plus 5.064 mm between centers and up
 to 1.62 mm for two pad depths leaves over 12 mm before 25 mm.
 Turning the ring may need to swap lane order. The host also

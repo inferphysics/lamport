@@ -194,7 +194,7 @@ static void trace(U i) {
                 check(dut.pair_no==pos%16+16*((group/6)%2));
                 check(dut.destination==((word>>22)&31u));
                 if(dut.op==2) {
-                    check(dut.destination==count%24);
+                    check(dut.destination==count%16);
                     ++count;
                 } else if(dut.op==4) {
                     check(!head && dut.destination==append && count==2145);
@@ -205,7 +205,7 @@ static void trace(U i) {
         if(rd) {
             D word=image[r++];
             ++reads;
-            check(dut.source==pages%384 && dut.packet==issued);
+            check(dut.source==pages%256 && dut.packet==issued);
             check(dut.pages==((word>>9)&127u) && dut.clocks==((word>>32)&127u));
             U stop=extra?657:673;
             U fn=head?6:(issued>=1)+(issued>=257)+(issued>=513)+(issued>=stop)+(issued>=stop+1024);

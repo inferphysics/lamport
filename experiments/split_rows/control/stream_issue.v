@@ -45,7 +45,7 @@ endmodule
 
 // A command is held until its scheduled time, even during a producer stall.
 // Writer opcodes 1 / 2 / 3 / 4 = row open / fill / refresh / write back.
-// Reader fields address the striped 24 x 16 queue. refresh events advance
+// Reader fields address the striped 16 x 16 queue. refresh events advance
 // even between independent invocations. epoch_reset starts the next window.
 // A layer advances by 135 groups, or eleven rows and three groups.
 // Add the start phase modulo twelve. A six-plane half selects one bank group.

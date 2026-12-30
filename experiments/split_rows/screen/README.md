@@ -241,7 +241,8 @@ The totals below include those delay cells.
 | Controller and 16 largest lanes | 16,577.649540 |
 
 Use the [40% utilization setting for ASAP7 ibex](https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/3dd5892cd1d7559b1c9a1efadd25adde5b6c2820/flow/designs/asap7/ibex/config.mk)
-as a placement allowance. Round 0.041444 mm² up to 0.05 mm².
+as a placement allowance. Add the four monitor outlines below to
+0.041444 mm² and round up to 0.05 mm².
 This is a transfer from an academic library and floorplan.
 For the 500 MHz boundary use 2,000 ps between clock edges,
 100/50 ps setup/hold uncertainty, inputs arriving 100–300 ps
@@ -264,10 +265,127 @@ unverified. Testing must run with compute idle and provisioned
 cooling. The per-stack power model is for inference. The added
 cells share the die's existing static allowance. No switching
 power or simultaneous activation limit has been measured for test.
-A failure that appears only at the faster service rate can escape.
-An at-speed loopback and tests at process and temperature extremes
-would be important before relying on the part. No defective-parts
+The following burst checks an additional class of failures.
+Tests at process and temperature extremes still need actual parts. No defective-parts
 per million estimate can be inferred from this schedule.
+
+## Service-rate burst
+
+The raw test compares the assigned data and check cells at 500 MHz. It can miss a
+signal that arrives late only at the normal transfer rate. Follow
+it with a short test using the [normal sequencer](../control/README.md)
+and the [normal codec](../ecc/README.md) at 1 GHz. Run it on the
+stack before inference. All 16 ports move together here. Each
+plane gets one group of 16 pages per port, just **1 MiB** out
+of 1,952 MiB on that plane. This checks all data and check wires
+but only samples the array.
+
+### Program and data
+
+1. Load one 1 MiB pattern and 50 command words. Start with empty
+   queues and no replacements. Use the word order in [speed.cpp](speed.cpp),
+   with the standard C++ mt19937 engine seeded with 3417. Reuse
+   the data across all six planes. The normal encoder generates
+   different checks for their addresses.
+2. Select rows 0, 1, 487, 488, 919 and 920 respectively. On even
+   planes use pairs 0–15 and on odd planes use pairs 16–31. Use
+   logical stack ID 3 in test mode on each stack. Each direction
+   transfers 512 beats without a gap. Issue one group open at
+   tick 0, then 16 writes starting at tick 100 spaced by 32 ticks.
+   Repeat at 820 and 920 for reads. There are 34 commands and
+   16 queue reads. Keep other stages idle. No other DRAM data
+   needs to survive this test.
+3. Supply each intended beat address two ticks before its data
+   reaches the codec. Write data enters eight clocks before launch.
+   Return data takes 16 transport clocks and eight codec edges.
+   Start draining the queue 65 clocks after the first read starts
+   at the local controller. This gives time for a whole page and
+   keeps reads and fills on opposite banks. Reserve 256 source and
+   256 destination pages in scratch, plus 384 queue and 32 command
+   pages, 928 in all. The local buffers need 2,048 B/ns
+   for each stream in its active phase.
+4. Read back and compare all payload bits off chip. Reject any
+   correction, uncorrectable error, mismatch, lost status, timeout,
+   collision or incomplete burst. Require the expected completion
+   time. The [local monitor](observe.v) keeps one correction and
+   one fatal flag per port through readout. Each group has four
+   ports, a completion flag and a protocol flag. Clock it from
+   the previous registered receive strobes and codec results.
+   Sample the result on edge 24 after the transfer edge. Ignore
+   inactive pipeline outputs. Clear only with the pipeline empty.
+
+### Simulation and limits
+
+Use the same launch times for all 16 ports. Simulate their data
+separately with a behavioral store. The test checks the real
+sequencer, group controller, address selector, codec and monitor.
+The code drives SRAM returns, transport delay, data steering,
+expected results and flag readout. The C++ model verifies queue
+requests but omits the SRAM circuits, off-chip comparison link,
+supervisor and analog channel.
+
+* At each of the 511 boundaries a wire can stay low, rise, fall or stay
+  high. For each plane, check that every one of the 137,373,600
+  unordered wire pairs sees all 16 combinations, including pairs
+  involving check bits. This counts digital patterns on a clean
+  channel. It does not show that a receiver will see each transition.
+* For each of 16,576 wires hold its previous value on one rise and
+  one fall, on writes and returns separately. Inject at most one
+  held bit per port per beat. Test all six planes. Every one of
+  the 397,824 substituted bits was corrected and flagged. A
+  payload-only comparison would miss those faults. This is an
+  isolated one-beat delay model. Multiple concurrent failures,
+  defects inside a strobe and persistent timing shifts can behave
+  differently.
+* Both simulations give 1,663,200 clocks for 1,056 runs, with
+  540,672 beats in each direction. These include ten injected
+  runs per port and plane as well as a clean run. A separate
+  check applies each single flag on each of 512 beats and every
+  port of one monitor, 4,096 cases. It also checks four partial
+  masks, a missing final transfer and an extra transfer.
+
+The [control flow](../control/run.sh) routes one 42-register
+monitor in 35.424 × 35.64 µm. Mapping gives 19.201860 µm² and
+the routed cells occupy 36 µm². The final local DRC report is
+empty. Local setup / hold margins are 106.641 / 32.453 ps at SS,
+259.846 / 54.278 ps at TT and 343.477 / 29.464 ps at FF.
+The worst vectorless estimate is 0.0984375 mW per group. The
+four outlines add 0.00505004544 mm² to the 0.04144412385 mm²
+raw test budget, within 0.05 mm². The transition check matches
+the mapped and routed monitor. Inter-block wires and clock skew
+still need sign-off.
+
+### Tester time
+
+One production pass runs **only the clean program** on all ports
+in parallel, once per plane. Allow 1,575 ns per plane including
+reset, mapping setup, issue, distribution and drain. Each plane
+gets two 1 MiB transfers to and from the tester plus 512 bytes
+for command words, disabled table entries and status, 12,585,984
+bytes per stack. Budget one additional millisecond per plane
+for setup. This is a condition for the equipment, not a measured
+setup time. The test does not wait for the external link between
+the write and read bursts.
+
+| Per stack | Time |
+| --- | ---: |
+| Raw interface test at 200 ns per page | 199.032 ms |
+| Six local programs | 0.00945 ms |
+| Setup allowance | 6.000 ms |
+| Tester transfers at 512 MB/s effective | 24.582 ms |
+| Total | 229.62345 ms |
+| Interface allowance | 250.28518 ms |
+
+The required sustained tester payload rate is 245.62 MB/s with
+zero extra setup or **278.19 MB/s** with the setup allowance,
+both rounded up. A 256 MB/s interface exceeds the
+time budget. At 20 MB/s the interface program would take 834.34 ms.
+Charging the excess at the same tester rate and rounding the
+stack price up again gives $0.41 per stack or **$137.46 per
+card**. This sensitivity assumes no change in the hourly tester
+rate. Higher speed can change the equipment price too. The proposed
+12 GB/s host link on the card gives no guarantee about a tester's
+contacts, firmware, buffer path or rate on an unpackaged stack.
 
 ## Reproduce
 
@@ -301,7 +419,7 @@ python synth.py "$LIB"
 python synth.py "$LIB" --prove
 ~~~
 
-The first command proves the controller and times all blocks.
+The first synthesis command proves the controller and times all blocks.
 The second also proves the data lanes. Use `--lane 0 --prove`
 for one lane. These checks compare the gate functions after
 buffer insertion with the register-transfer code. They expose
@@ -310,3 +428,25 @@ for a lane) establishes equality and that equality implies
 equality after an arbitrary next input. They are two-state
 logic checks at active clock edges. They do not establish
 the quality of the memory or a physical timing guarantee.
+
+For the service-rate experiment use the [control](../control/README.md#reproduce)
+and [ECC](../ecc/README.md#reproduce) tool versions and a C++17
+compiler. Give [speed.sh](speed.sh) both build directories and
+an unused output directory. From here run
+
+~~~sh
+work=$(mktemp -d)
+bash ../control/run.sh "$work/control"
+bash ../ecc/run.sh "$work/ecc"
+bash speed.sh "$work/control" "$work/ecc" "$work/burst"
+~~~
+
+Without `PDK7` this uses RTL only. With the same `PDK7` exported
+for both builds, the last step also runs the routed gates and
+compares both reports. The outputs include six lines with
+137,373,600 pairs and 2,197,977,600 combinations per plane,
+followed by
+
+~~~text
+PASS 1663200 clocks, 1056 runs, 540672 writes, 540672 reads, 397824 corrections
+~~~

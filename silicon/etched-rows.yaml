@@ -164,7 +164,11 @@ wafer_bonded:
         1% to 1.8% to cover the transfer count. Round cents up
         on (1 + 14/8 + 6 x 0.018) x 19.312128 x 6 / 50 x 0.0382 x 321.943 / 218.056.
         The command count in experiments/split_rows/screen checks this
-        transfer of tester time. See the separate serial and fixed fees.
+        transfer of tester time. Of 250.285 ms for interfaces, raw patterns
+        take 199.032 ms. A separate 1 GHz burst on each plane fits the
+        remaining time at 512 MB/s of effective tester traffic and 1 ms
+        setup per plane. Those are interface requirements, not quotes.
+        See the minimum transfer rate and slower-tester cases in screen/.
       confidence: estimate
   scribe_mm:
     value: 0.0125
@@ -222,7 +226,8 @@ area:
         and row offset formula in the study. The 0.05 is built-in
         test logic. Map the controller
         plus 16 copies of the largest lane with ASAP7. Round up
-        16577.64954 um2 / 0.40 to a hundredth of a mm2. See
+        (16577.64954 um2 / 0.40 + 4 x 1262.51136 um2 for the routed
+        service-rate monitors) to a hundredth of a mm2. See
         experiments/split_rows/screen/synth.py and the OpenROAD
         ibex utilization setting for this predictive technology.
         https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/3dd5892cd1d7559b1c9a1efadd25adde5b6c2820/flow/designs/asap7/ibex/config.mk
@@ -378,7 +383,10 @@ power:
         https://asap.asu.edu/
         See experiments/split_rows/ecc. Add the highest of the three
         OpenROAD vectorless reports for the row substitution block,
-        1.01505 mW at FF per experiments/split_rows/control. Round up to 14.79 W.
+        1.01505 mW at FF per experiments/split_rows/control. Include four
+        test monitors at 0.0984375 mW each from the same flow. With the
+        5.11 W idle allowance and unrounded products, round the sum
+        of 14.78999798 W up to 14.79 W. See tests/python/test_split_rows.py.
       confidence: estimate
   pj_per_flop:
     format: fp8

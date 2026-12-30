@@ -261,7 +261,7 @@ target. Run OpenROAD with a 1,000 ps clock, 50 ps setup and 25 ps
 hold uncertainty. Allow 140–400 ps input delays with 5–100 ps slew,
 −75 and 400 ps output delays with 0.1–5 fF loads. Use two threads,
 clock tree synthesis, setup and hold repair, detailed routing and
-one SPEF for three library corners. All three local DRC reports are
+one SPEF for three library corners. The local DRC reports are
 empty. The power grid check excludes pad terminals.
 
 | Block | Registers | Mapped µm² | Final cells µm² | Charged outline µm² |
@@ -269,6 +269,7 @@ empty. The power grid check excludes pad terminals.
 | Issue | 450 | 222.899 | 297 | 1,262.511 |
 | Four-port group | 54 | 33.796 | 52 | 1,262.511 |
 | Redirect | 303 | 216.892 | 240 | 1,262.511 |
+| Test monitor | 42 | 19.202 | 36 | 1,262.511 |
 
 | Corner | Issue setup / hold ps | Group setup / hold ps | Redirect setup / hold ps |
 | --- | ---: | ---: | ---: |
@@ -276,6 +277,9 @@ empty. The power grid check excludes pad terminals.
 | TT | 190.966 / 42.618 | 199.900 / 52.876 | 212.048 / 53.214 |
 | FF | 284.744 / 23.235 | 298.046 / 29.984 | 306.395 / 28.585 |
 
+The fourth block is the [service-rate test monitor](../screen/README.md#service-rate-burst).
+Four copies count under built-in test. The six command outlines
+comprise one issue block, one redirect and four groups.
 Charge all six local outlines separately. Grouping the four
 destinations into two control domains leaves 0.625 mm² for
 higher-level programming and shared DRAM control. One setup core
@@ -310,6 +314,7 @@ env -u PDK7 bash run.sh "$work/rtl"
 For the physical flow, point `PDK7` at the pinned ASAP7 platform
 directory, ensure Yosys, yosys-abc, Verilator and OpenROAD are on
 the path and run `bash run.sh "$work/physical"`. This run includes
-the RTL test. Each block directory contains map.log, layout.log,
+the RTL test. Use [speed.sh](../screen/speed.sh) for the joint
+monitor and codec simulation. Each block directory contains map.log, layout.log,
 lane.drc, lane.spef and match.log. Library versions and placement
 choices can change the timing result.

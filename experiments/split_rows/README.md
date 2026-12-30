@@ -37,7 +37,11 @@ the physical design are conditional.
 All-active would save $1.06. It misses an injected idle-neighbor
 disturbance at equal local addresses. Eight ports per command
 let all 120 pairs separate at least once. Only the eight-port
-program has a supplied sequencer here. For the test controls,
+program has a supplied sequencer here. A [full-rate burst](screen/README.md#service-rate-burst)
+also checks one group per plane with normal error correction
+on. Every corrected bit raises an alarm during this test.
+At 20 MB/s of effective tester traffic per stack the estimate rises to $137.46.
+For the test controls,
 yield assumptions and sensitivity to wafer prices, see
 [Process](PROCESS.md). No shipped defect rate or repair benefit
 has been assumed.
@@ -308,10 +312,11 @@ a new rim. They do not establish complete floorplans.
 ## Thermal limits
 
 Charge 5.11 W for [idle and ancillary work](https://github.com/strongkeep-debug/lamport/blob/e534ed4bc629380349e01ad874328aaa990c28d6/experiments/split_rows/README.md#peak-estimate-and-cooling),
-7.809132 W for steering and registers, 1.077403 W for duplicate
-paths, 0.16896 W for extra check bits, 0.623097 W for
-[protection logic](ecc/README.md) and 0.001016 W for row
-substitution. Round up to 14.79 W. These
+7.809131 W for steering and registers, 1.077402 W for duplicate
+paths, 0.16896 W for extra check bits, 0.62309608 W for
+[protection logic](ecc/README.md), 0.00101505 W for row
+substitution and 0.00039375 W for four burst monitors.
+Using unrounded products gives 14.789998 W. Round up to 14.79 W. These
 fixed charges include switching estimates at full duty. Count
 transmit and receive on all fourteen slices.
 

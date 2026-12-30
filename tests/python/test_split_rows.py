@@ -120,7 +120,10 @@ def test_power() -> None:
     checks = 16 * 12 * 0.88e-3
     protect = 16 * (38.6184 + 0.325105) / 1000
     remap = 1.01505e-3
-    assert b.static_w == math.ceil(100 * (idle + transfer + ties + checks + protect + remap)) / 100
+    monitors = 4 * 0.0984375e-3
+    fixed = idle + transfer + ties + checks + protect + remap + monitors
+    assert fixed == pytest.approx(14.7899979776, abs=1e-10)
+    assert b.static_w == math.ceil(100 * fixed) / 100
     full = 512 * 7.99232 + 64 * 3.66836 + 128 * 0.159318
     assert math.ceil(100 * full / 8192) == 54
     watts = totals["power_w"]
@@ -747,8 +750,41 @@ def test_grouped_screen() -> None:
     assert (
         R["grouped_fee"]() == math.ceil(2.858 * interval * 3.82 * 321.943 / 218.056) / 100 == 0.38
     )
-    assert math.ceil(16577.64954 * 1e-6 / 0.4 * 100) / 100 == 0.05
+    bist = 16577.64954 * 1e-6 / 0.4 + 4 * 35.424 * 35.64 * 1e-6
+    assert math.ceil(bist * 100) / 100 == 0.05
     sc["validate"]()
+
+
+def test_service_rate_screen() -> None:
+    # 16 pages on each port, all ports active. No extra SRAM capacity.
+    assert 16 * 16 * 4096 == 1 << 20
+    assert math.floor(4.25 * 256 * 0.95) > 2 * 256 + 384 + 32
+    assert math.comb(16 * 1036, 2) == 137_373_600
+    assert 6 * 16 * 1036 * 2 * 2 == 397_824
+    assert 6 * 16 * 11 * 1575 == 1_663_200
+    assert 50 * 8 + 8 + 32 * 2 <= 512  # program, status and disabled repair table
+    size = 6 * (2 * (1 << 20) + 512)
+    assert size == 12_585_984
+    interval = 6 * 4.752 * 4.064 / 50
+    allowance = 0.108 * interval
+    budget = runpy.run_path(str(EXP / "screen/screen.py"))["budget"]
+    raw = sum(budget(8, 200)[2:]) / 1e9
+    assert raw == 0.199032
+    core = 6 * 1575 / 1e9
+    assert math.ceil(size / (allowance - raw - core)) == 245_610_230
+    assert math.ceil(size / (allowance - raw - core - 0.006)) == 278_181_846
+
+    def charge(mbps: int) -> tuple[float, float]:
+        duration = raw + core + 0.006 + size / (mbps * 1e6)
+        seconds = interval * 2.858 + max(0, duration - allowance)
+        cost = math.ceil(seconds * 3.82 * 321.943 / 218.056) / 100
+        return duration, R["etched"](test=cost)
+
+    assert charge(512) == pytest.approx((0.22962345, 137.190644))
+    assert charge(256)[0] > allowance
+    assert charge(20) == pytest.approx((0.83434065, 137.455421))
+    assert charge(512)[0] + (228 - 200) * 397848 * 1e-9 < allowance
+    assert 0.04144412385 + 4 * 0.00126251136 < 0.05
 
 
 def test_repair() -> None:

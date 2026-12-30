@@ -164,6 +164,15 @@ controller](screen/README.md) issues 16,888,344 commands with
 The [normal encoder and decoder](ecc/README.md) must be bypassed
 so that a correctable error is still visible to the tester.
 
+Use part of the remaining 51.253 ms of interface time for a
+[service-rate burst](screen/README.md#service-rate-burst). With
+512 MB/s of effective tester traffic and 1 ms setup per plane
+the six programs need 30.591 ms in total. At 20 MB/s, charging
+the excess beyond the original interface allowance at the same
+tester rate gives $0.41 per stack or $137.46 per card. These are
+conditions for the extra check. The raw test is the same in both
+cases. No other test time is removed.
+
 | Policy | Allowed USD per stack | USD per card |
 | --- | ---: | ---: |
 | All ports together | 0.26 | 136.13 |

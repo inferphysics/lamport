@@ -270,3 +270,119 @@ def test_the_all_miss_rate_bounds_what_a_plan_holds_without_hits(tmp_path: Path)
     plain = disagg.Sizer(LLAMA8, H100, CODE, ttft_target_s=2.0, tpot_target_s=0.05,
                          prefix_cache=False)  # fmt: skip
     assert (pool := plain.prefill_pool(1, 1)) is not None and pool.all_miss_rate is None
+
+
+def _session_trace(n: int, seed: int) -> list[dict[str, Any]]:
+    """Sessions whose turns extend their own prefix, sharing a few system prompts, with
+    overlapping requests and think gaps."""
+    rng = random.Random(seed)
+    out: list[dict[str, Any]] = []
+    sessions: list[dict[str, Any]] = []
+    nxt, t = 100, 0.0
+    for _ in range(n):
+        t += rng.expovariate(2.0)
+        if not sessions or rng.random() < 0.3:
+            sessions.append({"blocks": [rng.randrange(3)], "turn": 0, "free_at": t})
+        s = rng.choice(sessions)
+        start = max(t, s["free_at"] + rng.expovariate(1.0))
+        grow = [nxt + i for i in range(rng.randrange(1, 4))]
+        nxt += len(grow)
+        s["blocks"] = s["blocks"] + grow
+        done = start + rng.uniform(0.1, 2.0)
+        out.append({"start_s": start, "complete_s": done, "turn": s["turn"],
+                    "blocks": list(s["blocks"])})  # fmt: skip
+        s["turn"] += 1
+        s["free_at"] = done
+    return out
+
+
+def _brute_free_list(reqs: list[dict[str, Any]], capacity: int, wait: float, *,
+                     take: bool = False) -> list[int]:  # fmt: skip
+    """Cached leading blocks per request in an LRU of ``capacity`` freed blocks, evicting its
+    least recently freed; a block in use stays in it (``take``: leaves it, as an engine's
+    free list does)."""
+    ev = []
+    for i, r in enumerate(reqs):
+        shift = (r["turn"] + 1) * wait
+        ev += [(r["start_s"] + shift, 0, i), (r["complete_s"] + shift, 1, i)]
+    free: OrderedDict[int, None] = OrderedDict()
+    held: dict[int, int] = {}
+    got = [0] * len(reqs)
+    for _, kind, i in sorted(ev):
+        b = reqs[i]["blocks"]
+        if kind == 0:
+            k = 0
+            while k < len(b) and (b[k] in free or held.get(b[k])):
+                k += 1
+            got[i] = k
+            for h in b:
+                if take:
+                    free.pop(h, None)
+                held[h] = held.get(h, 0) + 1
+        else:
+            for h in reversed(b):
+                held[h] -= 1
+                if not held[h]:
+                    del held[h]
+                    free.pop(h, None)
+                    free[h] = None
+                    if len(free) > capacity:
+                        free.popitem(last=False)
+    return got
+
+
+@pytest.mark.parametrize("wait", [0.0, 0.7])
+def test_session_distances_give_an_engine_free_lists_hits(wait: float) -> None:
+    """#364: one pass gives the cached prefix at every free-list size, with each turn's wait
+    carried into every later turn of its session."""
+    reqs = _session_trace(300, seed=3)
+    dist = prefix.session_distances(reqs, wait)
+    for c in (1, 3, 8, 20, 60, 10**6):
+        want = _brute_free_list(reqs, c, wait)
+        got = [prefix.hit_tokens(d, 10**6, 1, c) for d in dist]
+        assert got == want, c
+        # An engine's free list, which in-use blocks leave, serves at least as much.
+        engine = _brute_free_list(reqs, c, wait, take=True)
+        assert sum(engine) >= sum(got), c
+
+
+def test_waiting_costs_a_small_cache_its_session_hits() -> None:
+    reqs = _session_trace(400, seed=4)
+    hits = []
+    for w in (0.0, 1.0, 4.0):
+        dist = prefix.session_distances(reqs, w)
+        hits.append(sum(prefix.hit_tokens(d, 10**6, 1, 10) for d in dist))
+    assert hits[0] > hits[1] > hits[2]
+
+
+def _delayed(cut: float) -> dict[str, object]:
+    """A two-size session curve whose hits fall by ``cut`` of themselves per second waited."""
+    sizes, base = [1.0, 64.0], [[0.3] * 4, [0.6] * 4]
+    delays = [0.5, 1.0, 2.0]
+    grids = [[[round(max(0.0, v * (1 - cut * d)), 6) for v in row] for row in base]
+             for d in delays]  # fmt: skip
+    return {"block_tokens": 512, "cache_s": sizes, "hit": base, "sessions": True,
+            "delay_s": delays, "hit_delayed": grids}  # fmt: skip
+
+
+def test_a_pools_own_wait_costs_it_hits(tmp_path: Path) -> None:
+    """#364: with a curve measured with sessions, each pool's hit rate is read at the wait its
+    own queue gives. Hits that fall with waiting lower the rate; the wait recorded is the one
+    the pool's rate gives (the TTFT slack for a prefill pool)."""
+    flat = _with(tmp_path, CODE, _delayed(0.0), "flat")
+    steep = _with(tmp_path, CODE, _delayed(0.4), "steep")
+    got = {}
+    for name, w in (("flat", flat), ("steep", steep)):
+        s = disagg.Sizer(LLAMA8, H100, w, ttft_target_s=2.0, tpot_target_s=0.05)
+        pre, lay = s.prefill_pool(1, 1), s.colocated(1)
+        assert pre is not None and lay is not None
+        got[name] = (s, pre, lay.pools["colocated"])
+    s, pre, col = got["steep"]
+    w = s.waits[("prefill", 1, 0)]
+    es = s.prefill_moments(1)[0]
+    assert w > 0 and w == pytest.approx(s.ttft_budget - es - s.restore_mean(1), abs=2e-3)
+    assert col.wait_s is not None and col.wait_s > 0
+    assert s.waits[("colocated", 1, col.batch or 0)] == pytest.approx(col.wait_s, abs=2e-3)
+    # The same curve with no loss to waiting plans as before; a steep loss plans less.
+    assert pre.rate < got["flat"][1].rate and col.rate < got["flat"][2].rate
+    assert "ms wait" in pre.detail

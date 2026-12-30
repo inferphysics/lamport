@@ -176,6 +176,9 @@ class Pool:
     # With a prefix cache: the most requests/s the instance keeps up with when no prompt hits
     # (no latency target). Above it the rate holds only while the cache keeps hitting.
     all_miss_rate: float | None = None
+    # With a curve measured with sessions: the mean wait before prefill that the hit rate was
+    # read at, as the requests of the pool's own queue wait (#364).
+    wait_s: float | None = None
 
 
 @dataclass(frozen=True)
@@ -229,6 +232,7 @@ class Sizer:
     _decode_floor: dict[tuple[int, int], float | None]
     _pre_budget: dict[int, float]
     _all_miss: dict[int, float]  # prefill instance size: its all-miss rate
+    waits: dict[tuple[str, int, int], float]  # instance key: the wait its hit rate was read at
 
     def __init__(
         self,
@@ -310,7 +314,7 @@ class Sizer:
         # and per instance key (role, devices, batch) its cache in tokens and solved size.
         self._grid: dict[tuple[Any, int, int], tuple[float, int]] = {}
         self.cache: dict[tuple[str, int, int], tuple[float, float]] = {}
-        self._pre_budget, self._all_miss = {}, {}
+        self._pre_budget, self._all_miss, self.waits = {}, {}, {}
         self.m = machine.load(machine_path).data
         self.n = int(self.m["device_count"])
         self.cache_tier = self._check_cache_tier(prefix_cache_tier)
@@ -517,7 +521,7 @@ class Sizer:
         c = self.cache_capacity(plan, state)
         return c.fast + c.slow
 
-    def restore_s(self, tiers: CacheTiers, seconds: float) -> list[float]:
+    def restore_s(self, tiers: CacheTiers, seconds: float, wait_s: float = 0.0) -> list[float]:
         """Seconds each prompt quantile waits for its cached KV from the lower tier, with a
         cache of ``seconds`` over both tiers. An LRU cache is a stack, so the KV tier holds
         exactly what a cache of its own size would: the hits beyond that share come from the
@@ -530,8 +534,8 @@ class Sizer:
         out = []
         for i, x in enumerate(xs):
             u = (i + 0.5) / q
-            slow = (prefix.cached_tokens(x, self.prefix.share(u, seconds))
-                    - prefix.cached_tokens(x, self.prefix.share(u, fast_s)))  # fmt: skip
+            slow = (prefix.cached_tokens(x, self.prefix.share(u, seconds, wait_s))
+                    - prefix.cached_tokens(x, self.prefix.share(u, fast_s, wait_s)))  # fmt: skip
             out.append(max(0, slow) * tiers.bytes_per_token / tiers.read_bytes_per_s)
         return out
 
@@ -546,13 +550,15 @@ class Sizer:
         return self._grid[k]
 
     def cached_runs(self, key: Any, plan: dict[str, Any], room: int, state: dict[str, Any] | None,
-                    seconds: float) -> list[tuple[float, float]]:  # fmt: skip
-        """Prefill seconds and steps of each prompt quantile with a cache of ``seconds``: the
-        share cached from the workload's curve, the run interpolated between the nearest of
-        ``CACHE_GRID`` shares (computed once per ``key``)."""
+                    seconds: float, *,
+                    wait_s: float = 0.0) -> list[tuple[float, float]]:  # fmt: skip
+        """Prefill seconds and steps of each prompt quantile with a cache of ``seconds``, each
+        request waiting ``wait_s`` (a curve measured with sessions; #364): the share cached from
+        the workload's curve, the run interpolated between the nearest of ``CACHE_GRID`` shares
+        (computed once per ``key``)."""
         assert self.prefix is not None
         out: list[tuple[float, float]] = []
-        for i, h in enumerate(self.prefix.shares(len(self.len.prompts), seconds)):
+        for i, h in enumerate(self.prefix.shares(len(self.len.prompts), seconds, wait_s)):
             g = h * CACHE_GRID
             j = min(int(g), CACHE_GRID)
             f = g - j
@@ -564,12 +570,13 @@ class Sizer:
             out.append((a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f))
         return out
 
-    def hit_share(self, seconds: float) -> float:
-        """The share of the workload's prompt tokens a cache of ``seconds`` serves."""
+    def hit_share(self, seconds: float, wait_s: float = 0.0) -> float:
+        """The share of the workload's prompt tokens a cache of ``seconds`` serves, each request
+        waiting ``wait_s``."""
         if self.prefix is None:
             return 0.0
         xs = self.len.prompts
-        hs = self.prefix.shares(len(xs), seconds)
+        hs = self.prefix.shares(len(xs), seconds, wait_s)
         return sum(prefix.cached_tokens(x, h) for x, h in zip(xs, hs, strict=True)) / sum(xs)
 
     def prefix_fn(self, key: tuple[str, int, int],
@@ -582,8 +589,10 @@ class Sizer:
         cap, s = self.cache[key]
         if rate is not None and not self.prefix.fixed:
             s = cap / (rate * self.len.prompt_mean) if rate > 0 else math.inf
-        cache, sec = self.prefix, s
-        return lambda prompt: prefix.cached_tokens(prompt, cache.share(self.quantile(prompt), sec))
+        cache, sec, w = self.prefix, s, self.waits.get(key, 0.0)
+        return lambda prompt: prefix.cached_tokens(
+            prompt, cache.share(self.quantile(prompt), sec, w)
+        )
 
     def restore_fn(self, key: tuple[str, int, int],
                    rate: float | None = None) -> Callable[[int], float] | None:  # fmt: skip
@@ -595,13 +604,13 @@ class Sizer:
         cap, s = self.cache[key]
         if rate is not None:
             s = cap / (rate * self.len.prompt_mean) if rate > 0 else math.inf
-        cache, sec = self.prefix, s
+        cache, sec, w = self.prefix, s, self.waits.get(key, 0.0)
         fast_s = sec * tiers.fast / cap
 
         def wait(prompt: int) -> float:
             u = self.quantile(prompt)
-            slow = (prefix.cached_tokens(prompt, cache.share(u, sec))
-                    - prefix.cached_tokens(prompt, cache.share(u, fast_s)))  # fmt: skip
+            slow = (prefix.cached_tokens(prompt, cache.share(u, sec, w))
+                    - prefix.cached_tokens(prompt, cache.share(u, fast_s, w)))  # fmt: skip
             return max(0, slow) * tiers.bytes_per_token / tiers.read_bytes_per_s
 
         return wait
@@ -638,19 +647,54 @@ class Sizer:
         tiers = self.cache_capacity(plan, {"contexts": [float(self.len.prompt_mean)]})
         cap = tiers.fast + tiers.slow
 
-        def at(sec: float) -> Any:
-            times = [t for t, _ in self.cached_runs(key, plan, self.chunk, None, sec)]
-            return self._prefill_capacity(times, _mean(self.restore_s(tiers, sec)))
+        cache = self.prefix
 
-        _, sec = prefix.solve_rate(cap, self.len.prompt_mean, at, self.prefix)
-        self.cache[key], self.tiers[key] = (cap, sec), tiers
-        self._pre_times[p] = [t for t, _ in self.cached_runs(key, plan, self.chunk, None, sec)]
-        self._restore[p] = _mean(self.restore_s(tiers, sec))
+        def solve(w: float) -> tuple[float, float]:
+            """The solved cache size with every request waiting ``w``, and the wait that rate
+            gives: at the TTFT-bound rate the M/G/1 wait is the slack (``_prefill_capacity``)."""
+
+            def at(sec: float) -> Any:
+                times = [t for t, _ in self.cached_runs(key, plan, self.chunk, None, sec, wait_s=w)]
+                return self._prefill_capacity(times, _mean(self.restore_s(tiers, sec, w)))
+
+            _, sec = prefix.solve_rate(cap, self.len.prompt_mean, at, cache)
+            times = [t for t, _ in self.cached_runs(key, plan, self.chunk, None, sec, wait_s=w)]
+            slack = self.ttft_budget - _mean(times) - _mean(self.restore_s(tiers, sec, w))
+            return sec, max(0.0, slack)
+
+        w, sec = self._settle_wait(solve)
+        self.cache[key], self.tiers[key], self.waits[key] = (cap, sec), tiers, w
+        runs = self.cached_runs(key, plan, self.chunk, None, sec, wait_s=w)
+        self._pre_times[p] = [t for t, _ in runs]
+        self._restore[p] = _mean(self.restore_s(tiers, sec, w))
         self._pre_budget[p] = self.ttft_budget
         miss = [self._grid_run(key, plan, self.chunk, None, i=i, j=0)[0]
                 for i in range(len(self.len.prompts))]  # fmt: skip
         self._all_miss[p] = len(miss) / sum(miss)
         return self._pre_times[p]
+
+    def _settle_wait(self, solve: Callable[[float], tuple[float, float]]) -> tuple[float, float]:
+        """The wait an instance's own queue gives when its hit rate is read at that wait (#364):
+        ``solve(w)`` is the cache size solved with every request waiting ``w`` and the mean wait
+        the resulting rate gives. Waiting longer costs hits and so time, which leaves less
+        room to wait, so ``w - wait(w)`` rises and its root is found by bisection in ``[0, TTFT
+        budget]`` (to 1 ms). It is unique when the wait falls as ``w`` grows, as it does at a
+        TTFT-bound rate in one tier; with a lower tier, fewer hits also mean less to restore,
+        which can break that, and bisection then finds one root of several. This is the
+        queue's steady state; the collapse a burst can start above the all-miss rate is not
+        (``Pool.all_miss_rate``). Without a curve measured with sessions the wait is 0."""
+        sec, got = solve(0.0)
+        if self.prefix is None or not self.prefix.delayed or got <= 1e-3:
+            return 0.0, sec
+        lo, hi, best = 0.0, max(got, 1e-3), (0.0, sec)
+        while hi - lo > 1e-3:
+            mid = (lo + hi) / 2
+            s, got = solve(mid)
+            if got > mid:
+                lo, best = mid, (mid, s)
+            else:
+                hi = mid
+        return best
 
     def restore_mean(self, p: int) -> float:
         """Mean seconds a request to a ``p``-device prefill instance waits for its cached KV
@@ -678,10 +722,13 @@ class Sizer:
         if self.prefix is None or key not in self.cache:
             return ""
         cap, sec = self.cache[key]
-        out = f", prefix cache {cap / 1e6:.2f}M tokens, hit {self.hit_share(sec):.0%}"
+        w = self.waits.get(key, 0.0)
+        out = f", prefix cache {cap / 1e6:.2f}M tokens, hit {self.hit_share(sec, w):.0%}"
+        if self.prefix.delayed:
+            out += f" at a {w * 1e3:.0f} ms wait (0 ms: {self.hit_share(sec):.0%})"
         tiers = self.tiers.get(key)
         if tiers is not None and tiers.slow > 0 and self.cache_tier is not None:
-            restore = _mean(self.restore_s(tiers, sec))
+            restore = _mean(self.restore_s(tiers, sec, w))
             out += (f" ({tiers.slow / cap:.0%} of it in {self.cache_tier[0]}, mean restore "
                     f"{restore * 1e3:.1f} ms)")  # fmt: skip
         return out
@@ -816,23 +863,31 @@ class Sizer:
         tiers = self.cache_capacity(plan, self.batch_state(b))
         cap = tiers.fast + tiers.slow
         step = self._coloc_step(d, b, plan)
+        cache = self.prefix
 
-        def at(sec: float) -> Pool | None:
+        def at(sec: float, w: float = 0.0) -> Pool | None:
             assert self.prefix is not None
             xs = self.len.prompts
+            hs = self.prefix.shares(len(xs), sec, w)
             todo = [float(max(1, round(x)) - min(prefix.cached_tokens(x, h), max(1, round(x)) - 1))
-                    for x, h in zip(xs, self.prefix.shares(len(xs), sec), strict=True)]  # fmt: skip
+                    for x, h in zip(xs, hs, strict=True)]  # fmt: skip
 
             def runs(k: int) -> list[tuple[float, float, float]]:
                 got = self.cached_runs((*key, k), plan, max(1, self.budget - k),
-                                       self.batch_state(k), sec)  # fmt: skip
+                                       self.batch_state(k), sec, wait_s=w)  # fmt: skip
                 return [(t, n, x) for (t, n), x in zip(got, todo, strict=True)]
 
-            return self._coloc_pool(d, b, r, runs, step, restore=_mean(self.restore_s(tiers, sec)))
+            return self._coloc_pool(d, b, r, runs, step,
+                                    restore=_mean(self.restore_s(tiers, sec, w)))  # fmt: skip
 
-        got_pool, sec = prefix.solve_rate(cap, self.len.prompt_mean, at, self.prefix)
-        self.cache[key], self.tiers[key] = (cap, sec), tiers
-        pool: Pool | None = got_pool
+        def solve(w: float) -> tuple[float, float]:
+            got, sec = prefix.solve_rate(cap, self.len.prompt_mean, lambda s: at(s, w),
+                                         cache)  # fmt: skip
+            return sec, 0.0 if got is None or got.wait_s is None else got.wait_s
+
+        w, sec = self._settle_wait(solve)
+        self.cache[key], self.tiers[key], self.waits[key] = (cap, sec), tiers, w
+        pool: Pool | None = at(sec, w)
         if pool is None:
             return None
         return dataclasses.replace(pool, detail=pool.detail + self._cache_detail(key))
@@ -938,7 +993,7 @@ class Sizer:
             mid = (lo + hi) / 2
             lo, hi = (mid, hi) if judge(mid)[0] else (lo, mid)
         _, n, ttft, t, rho, wait = judge(lo)
-        _, _, work, t_dec, tps, _ = at(n)
+        _, _, work, t_dec, tps, alone = at(n)
         return Pool(
             d,
             _split(r),
@@ -946,6 +1001,7 @@ class Sizer:
             batch=b,
             ttft_s=ttft,
             tpot_s=t,
+            wait_s=max(0.0, ttft - alone - restore),
             detail=f"batch {b} ({n:.1f} decoding on average), prefill utilisation {rho:.2f}, "
             f"prefill work {lo * work:.0%} of the time, decode step {t_dec * tps * 1e3:.1f} ms"
             + (f", slot wait {wait * 1e3:.0f} ms" if wait >= 5e-4 else ""),

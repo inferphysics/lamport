@@ -116,6 +116,8 @@ fn prefix_caches_are_checked() {
         "prefix_cache: {source: x, block_tokens: 512, cache_s: [1, 2], hit: [[0.1, 0.2], [0.3, 0.2]]}",
         "prefix_cache: {block_tokens: 64, cache_s: [1], hit: [[0.1]], eviction: lfu, adjusted: 0.01}",
         "prefix_cache: {block_tokens: 256, cache_s: [1], hit: [[0.1]], eviction: arc, watermark: {trigger: 0.8, ratio: 0.2}}",
+        "prefix_cache: {block_tokens: 512, cache_s: [1, 2], hit: [[0.2], [0.4]], sessions: true}",
+        "prefix_cache: {block_tokens: 512, cache_s: [1, 2], hit: [[0.2], [0.4]], sessions: true, delay_s: [1, 2], hit_delayed: [[[0.1], [0.3]], [[0.1], [0.2]]]}",
     ] {
         let w = Workload::from_yaml_str(&format!("{base}{ok}\n"));
         assert!(w.is_ok(), "rejected: {ok}: {w:?}");
@@ -144,6 +146,18 @@ fn prefix_caches_are_checked() {
         "prefix_cache: {block_tokens: 512, cache_s: [1], hit: [[0.1]], watermark: {trigger: 0.8, ratio: 1.5}}",
         // an adjustment that is not a share
         "prefix_cache: {block_tokens: 512, cache_s: [1], hit: [[0.1]], adjusted: -0.1}",
+        // delays on a fixed share, or on a curve measured without sessions
+        "prefix_cache: {hit_rate: 0.5, sessions: true}",
+        "prefix_cache: {block_tokens: 512, cache_s: [1], hit: [[0.2]], delay_s: [1], hit_delayed: [[[0.1]]]}",
+        // delays without their curves, or curves of the wrong shape
+        "prefix_cache: {block_tokens: 512, cache_s: [1], hit: [[0.2]], sessions: true, delay_s: [1]}",
+        "prefix_cache: {block_tokens: 512, cache_s: [1, 2], hit: [[0.2], [0.4]], sessions: true, delay_s: [1], hit_delayed: [[[0.1]]]}",
+        // delays not increasing
+        "prefix_cache: {block_tokens: 512, cache_s: [1], hit: [[0.2]], sessions: true, delay_s: [2, 1], hit_delayed: [[[0.1]], [[0.1]]]}",
+        // waiting longer hits more
+        "prefix_cache: {block_tokens: 512, cache_s: [1], hit: [[0.2]], sessions: true, delay_s: [1], hit_delayed: [[[0.3]]]}",
+        // a delayed curve that falls as the cache grows
+        "prefix_cache: {block_tokens: 512, cache_s: [1, 2], hit: [[0.2], [0.4]], sessions: true, delay_s: [1], hit_delayed: [[[0.2], [0.1]]]}",
     ] {
         assert!(
             Workload::from_yaml_str(&format!("{base}{bad}\n")).is_err(),

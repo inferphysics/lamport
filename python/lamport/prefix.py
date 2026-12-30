@@ -51,6 +51,10 @@ class PrefixCache:
     # batch eviction (trigger, ratio), if any.
     eviction: str = "lru"
     watermark: tuple[float, float] | None = None
+    # Measured with sessions (#364): the same curve with every request waiting delay_s[k]
+    # longer than in the trace, as hit_delayed[k].
+    delay_s: tuple[float, ...] = ()
+    hit_delayed: tuple[tuple[tuple[float, ...], ...], ...] = ()
 
     @classmethod
     def from_workload(cls, w: dict[str, Any]) -> PrefixCache | None:
@@ -67,6 +71,8 @@ class PrefixCache:
             eviction=p.get("eviction") or "lru",
             watermark=(None if p.get("watermark") is None
                        else (p["watermark"]["trigger"], p["watermark"]["ratio"])),
+            delay_s=tuple(p.get("delay_s") or ()),
+            hit_delayed=tuple(tuple(tuple(r) for r in g) for g in p.get("hit_delayed") or ()),
         )  # fmt: skip
 
     @property
@@ -74,29 +80,48 @@ class PrefixCache:
         """Whether the share is the same at every cache size (``hit_rate``)."""
         return self.hit_rate is not None
 
-    def share(self, quantile: float, seconds: float) -> float:
+    @property
+    def delayed(self) -> bool:
+        """Whether the curve says how waiting longer costs hits (#364)."""
+        return bool(self.delay_s)
+
+    def share(self, quantile: float, seconds: float, wait_s: float = 0.0) -> float:
         """The share of a prompt at ``quantile`` of the workload's lengths (in ``[0, 1)``) served
-        from a cache of ``seconds``. Between measured sizes, linear in log size; below the
-        smallest, linear down to 0 at size 0; above the largest, the largest's."""
+        from a cache of ``seconds``, each request waiting ``wait_s`` longer than in the trace.
+        Between measured sizes, linear in log size; below the smallest, linear down to 0 at
+        size 0; above the largest, the largest's. Between measured waits, linear in the wait;
+        past the longest, the last two waits' slope carried on, down to no hits. A curve without
+        waits ignores ``wait_s``."""
         if self.hit_rate is not None:
             return self.hit_rate
-        bins = len(self.hit[0])
+        if wait_s <= 0 or not self.delay_s:
+            return self._share(self.hit, quantile, seconds)
+        waits = (0.0, *self.delay_s)
+        grids = (self.hit, *self.hit_delayed)
+        i = min(len(waits) - 1, bisect.bisect_right(waits, wait_s))
+        a = self._share(grids[i - 1], quantile, seconds)
+        b = self._share(grids[i], quantile, seconds)
+        f = (wait_s - waits[i - 1]) / (waits[i] - waits[i - 1])
+        return max(0.0, a + (b - a) * f)
+
+    def _share(self, hit: tuple[tuple[float, ...], ...], quantile: float, seconds: float) -> float:
+        bins = len(hit[0])
         row = min(bins - 1, max(0, int(quantile * bins)))
         s = self.cache_s
         if seconds <= 0:
             return 0.0
         if seconds <= s[0]:
-            return self.hit[0][row] * seconds / s[0]
+            return hit[0][row] * seconds / s[0]
         if seconds >= s[-1]:
-            return self.hit[-1][row]
+            return hit[-1][row]
         i = bisect.bisect_right(s, seconds)
         f = math.log(seconds / s[i - 1]) / math.log(s[i] / s[i - 1])
-        a, b = self.hit[i - 1][row], self.hit[i][row]
+        a, b = hit[i - 1][row], hit[i][row]
         return a + (b - a) * f
 
-    def shares(self, quantiles: int, seconds: float) -> list[float]:
+    def shares(self, quantiles: int, seconds: float, wait_s: float = 0.0) -> list[float]:
         """:meth:`share` at each of ``quantiles`` equal-mass quantiles (their midpoints)."""
-        return [self.share((i + 0.5) / quantiles, seconds) for i in range(quantiles)]
+        return [self.share((i + 0.5) / quantiles, seconds, wait_s) for i in range(quantiles)]
 
     def saturation_s(self) -> float:
         """The size beyond which the curve stops growing (``inf`` for a fixed share)."""
@@ -200,6 +225,74 @@ def stack_distances(blocks: Iterable[Sequence[int]]) -> list[list[float]]:
             tree.add(t, 1)
             t += 1
         out.append(d)
+    return out
+
+
+def session_distances(requests: Sequence[dict[str, Any]], wait_s: float = 0.0,
+                      ) -> list[list[float]]:  # fmt: skip
+    """Stack distance of every block of every request (in the given order) in an engine's
+    LRU of freed blocks, for requests with ``start_s``, ``complete_s``, ``turn`` (0 for a
+    session's first request) and ``blocks``; each request waiting ``wait_s`` more than it did
+    in the trace (#364).
+
+    As vLLM caches: a request looks its prefix up when it starts, and a block another running
+    request holds is shared (distance 0); when it completes it frees its blocks tail first, so
+    they become the most recent and a prefix's head is evicted last. A block is cached in an
+    LRU of ``c`` blocks exactly when its distance is at most ``c``, where ``c`` counts blocks no
+    running request holds: an instance's free KV beside its batch, as the sizers measure the
+    cache (decision 0019). A block in use keeps its place in the LRU until it is freed again:
+    an engine takes it out of the free list, which can only keep older blocks longer, so
+    against a free list of ``c`` blocks this serves at most what the engine does (a bound that
+    keeps the one-pass stack property; the free list itself has none). It is not a bound
+    against a pool of ``c`` blocks in all, which running requests also draw on. One pass gives
+    every size at one wait; each wait needs its own pass. A session sends
+    each turn after the previous one completes, so a wait delays every later turn too: turn
+    ``k`` starts and completes ``(k + 1) · wait_s`` later than in the trace.
+    O(accesses · log accesses)."""
+    ev = []
+    for i, r in enumerate(requests):
+        shift = (int(r["turn"]) + 1) * wait_s
+        ev.append((r["start_s"] + shift, 0, i))
+        ev.append((r["complete_s"] + shift, 1, i))
+    ev.sort()
+    n = sum(len(r["blocks"]) for r in requests)
+    tree, t = _Fenwick(n), 0
+    mark: dict[int, int] = {}  # block -> its position in the LRU's order (last freed)
+    held: dict[int, int] = {}  # block -> running requests holding it
+    out: list[list[float]] = [[] for _ in requests]
+
+    def look(blocks: Sequence[int], d: list[float]) -> None:
+        for h in blocks:
+            p = mark.get(h)
+            if held.get(h):
+                d.append(0.0)
+            elif p is None:
+                d.append(math.inf)
+                break  # a prefix match stops here at every size
+            else:
+                d.append(float(tree.prefix(t) - tree.prefix(p + 1) + 1))
+        for h in blocks:
+            held[h] = held.get(h, 0) + 1
+
+    for _, kind, i in ev:
+        blocks = requests[i]["blocks"]
+        if kind == 0:
+            look(blocks, out[i])
+        else:
+            for h in reversed(blocks):
+                left = held.get(h, 0) - 1
+                if left > 0:
+                    held[h] = left
+                    continue
+                if h not in held:  # a block repeated within one prompt is freed once
+                    continue
+                del held[h]
+                p = mark.get(h)
+                if p is not None:
+                    tree.add(p, -1)
+                mark[h] = t
+                tree.add(t, 1)
+                t += 1
     return out
 
 
@@ -324,6 +417,97 @@ def curve_from_trace(requests: Sequence[dict[str, Any]], *, block_tokens: int = 
         if watermark is not None:
             out["watermark"] = {"trigger": watermark[0], "ratio": watermark[1]}
         out["adjusted"] = round(adjusted, 6)
+    if source is not None:
+        out = {"source": source, **out}
+    return out
+
+
+def _rank_bins(prompts: Sequence[int], bins: int) -> tuple[list[int], list[float]]:
+    """Each prompt's bin (``len / bins`` prompts per bin in order of length, ties in the given
+    order) and each bin's prompt tokens."""
+    order = sorted(range(len(prompts)), key=lambda i: prompts[i])
+    rows = [0] * len(prompts)
+    for pos, i in enumerate(order):
+        rows[i] = pos * bins // len(prompts)
+    totals = [0.0] * bins
+    for x, j in zip(prompts, rows, strict=True):
+        totals[j] += x
+    return rows, totals
+
+
+def _monotone(grids: list[list[list[float]]]) -> float:
+    """Lower each share, in place, to the least at its size or any bigger one and at its delay
+    or any shorter one (``grids[delay][size][bin]``); the most any share moved."""
+    adjusted = 0.0
+    for g, grid in enumerate(grids):
+        for i in range(len(grid) - 1, -1, -1):
+            for j, v in enumerate(grid[i]):
+                cap = min(grid[i + 1][j] if i + 1 < len(grid) else 1.0,
+                          grids[g - 1][i][j] if g else 1.0)  # fmt: skip
+                if v > cap:
+                    adjusted = max(adjusted, v - cap)
+                    grid[i][j] = cap
+    return adjusted
+
+
+def curve_from_sessions(requests: Sequence[dict[str, Any]], *, delays_s: Sequence[float] = (),
+                        block_tokens: int = 512, hash_tokens: int = 16, bins: int = BINS,
+                        source: str | None = None) -> dict[str, Any]:  # fmt: skip
+    """A ``prefix_cache`` curve from a trace with sessions (#364): requests with ``start_s``,
+    ``complete_s``, ``session``, ``input_length`` and ``hash_ids`` (one per ``hash_tokens``
+    tokens, prefix-chained). Blocks are cached as :func:`session_distances` says, binned and
+    sized as :func:`curve_from_trace` does, at sizes in seconds of the trace's prompt-token
+    traffic (first start to last completion). With ``delays_s``, ``hit_delayed`` gives the
+    same curve with every request waiting that much longer than in the trace; each delay's
+    share is taken as the least at it or any shorter delay, and at it or any bigger size, so
+    it neither rises with the wait nor falls with the cache (``adjusted`` says by how much
+    at most)."""
+    reqs = sorted(requests, key=lambda r: (r["start_s"], r["complete_s"]))
+    span_s = max(r["complete_s"] for r in reqs) - reqs[0]["start_s"]
+    if span_s <= 0:
+        raise ValueError("the trace spans no time")
+    if any(d <= 0 for d in delays_s) or list(delays_s) != sorted(set(delays_s)):
+        raise ValueError("delays must be positive and increasing")
+    prompts = [int(r["input_length"]) for r in reqs]
+    rate = sum(prompts) / span_s
+    turns: dict[Any, int] = {}
+    runs = []
+    for r, x in zip(reqs, prompts, strict=True):
+        k = turns.get(r["session"], 0)
+        turns[r["session"]] = k + 1
+        runs.append({"start_s": r["start_s"], "complete_s": r["complete_s"], "turn": k,
+                     "blocks": reblock(r["hash_ids"], x, hash_tokens, block_tokens)})  # fmt: skip
+    rows, totals = _rank_bins(prompts, bins)
+
+    def curve(dist: list[list[float]], capacity: float) -> list[float]:
+        got = [0.0] * bins
+        for d, x, j in zip(dist, prompts, rows, strict=True):
+            got[j] += hit_tokens(d, x, block_tokens, capacity)
+        return [g / t if t else 0.0 for g, t in zip(got, totals, strict=True)]
+
+    dist = session_distances(runs)
+    ideal = curve(dist, math.inf)
+    sizes, s = [], 0.25
+    hits = []
+    while True:
+        h = curve(dist, s * rate / block_tokens)
+        sizes.append(round(s, 6))
+        hits.append(h)
+        if all(v >= w - 1e-9 for v, w in zip(h, ideal, strict=True)) or s > span_s:
+            break
+        s *= 2 ** (1 / SIZES_PER_DOUBLING)
+    grids = [hits]
+    for w in delays_s:
+        dw = session_distances(runs, w)
+        grids.append([curve(dw, c * rate / block_tokens) for c in sizes])
+    adjusted = _monotone(grids)
+    floor = [[[math.floor(v * 1e6) / 1e6 for v in row] for row in grid] for grid in grids]
+    out: dict[str, Any] = {"block_tokens": block_tokens, "cache_s": sizes, "hit": floor[0]}
+    if delays_s:
+        out["delay_s"] = [float(d) for d in delays_s]
+        out["hit_delayed"] = floor[1:]
+    out["sessions"] = True
+    out["adjusted"] = round(adjusted, 6)
     if source is not None:
         out = {"source": source, **out}
     return out

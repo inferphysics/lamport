@@ -157,6 +157,20 @@ pub struct PrefixCache {
     /// LRU can hit less in a bigger cache); absent = none was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adjusted: Option<f64>,
+    /// Measured on a trace with sessions, as an engine caches (#364): a request looks its
+    /// prefix up when it starts and frees its blocks when it completes; absent = each request
+    /// uses its blocks when it arrives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions: Option<bool>,
+    /// Extra waits, seconds (positive, increasing), at which `hit_delayed` is measured: every
+    /// request waiting that much longer than in the trace, which also delays its session's
+    /// later turns. Needs `sessions`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_s: Option<Vec<f64>>,
+    /// `hit_delayed[k]`: `hit` with every request waiting `delay_s[k]` longer; each no more than
+    /// `hit` (or the previous delay's) and non-decreasing as the cache grows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hit_delayed: Option<Vec<Vec<Vec<f64>>>>,
 }
 
 /// A prefix cache's eviction policy (decision 0024).
@@ -193,8 +207,16 @@ impl PrefixCache {
                 if !share(h) {
                     return bad("hit_rate must be in [0, 1)");
                 }
-                if self.eviction.is_some() || self.watermark.is_some() || self.adjusted.is_some() {
-                    return bad("eviction, watermark and adjusted describe a measured curve");
+                if self.eviction.is_some()
+                    || self.watermark.is_some()
+                    || self.adjusted.is_some()
+                    || self.sessions.is_some()
+                    || self.delay_s.is_some()
+                    || self.hit_delayed.is_some()
+                {
+                    return bad(
+                        "eviction, watermark, adjusted, sessions and delays describe a measured curve",
+                    );
                 }
             }
             (None, Some(b), Some(sizes), Some(hit)) => {
@@ -231,10 +253,61 @@ impl PrefixCache {
                 {
                     return bad("adjusted must be in [0, 1)");
                 }
+                self.validate_delayed(hit)
+                    .map_err(|m| WorkloadError::Invalid(format!("prefix_cache: {m}")))?;
             }
             _ => {
                 return bad("give either hit_rate, or block_tokens, cache_s and hit");
             }
+        }
+        Ok(())
+    }
+}
+
+impl PrefixCache {
+    /// `delay_s` and `hit_delayed` against the curve `hit` (#364).
+    fn validate_delayed(&self, hit: &[Vec<f64>]) -> Result<(), &'static str> {
+        let (delays, grids) = match (&self.delay_s, &self.hit_delayed) {
+            (None, None) => return Ok(()),
+            (Some(d), Some(g)) => (d, g),
+            _ => return Err("give delay_s and hit_delayed together"),
+        };
+        if self.sessions != Some(true) {
+            return Err("delays need a curve measured with sessions");
+        }
+        if delays.is_empty()
+            || !delays.iter().all(|d| d.is_finite() && *d > 0.0)
+            || !delays.windows(2).all(|w| w[0] < w[1])
+        {
+            return Err("delay_s must be positive and increasing");
+        }
+        if grids.len() != delays.len()
+            || grids
+                .iter()
+                .any(|g| g.len() != hit.len() || g.iter().zip(hit).any(|(r, h)| r.len() != h.len()))
+        {
+            return Err("hit_delayed must have one curve per delay, each shaped as hit");
+        }
+        let share = |x: f64| x.is_finite() && (0.0..1.0).contains(&x);
+        let mut prev = hit;
+        for g in grids {
+            if !g.iter().flatten().all(|&x| share(x)) {
+                return Err("hit_delayed entries must be in [0, 1)");
+            }
+            if !g
+                .windows(2)
+                .all(|w| w[0].iter().zip(&w[1]).all(|(a, b)| a <= b))
+            {
+                return Err("hit_delayed must not decrease as the cache grows");
+            }
+            if g.iter()
+                .flatten()
+                .zip(prev.iter().flatten())
+                .any(|(a, b)| a > b)
+            {
+                return Err("hit_delayed must not rise as the wait grows");
+            }
+            prev = g;
         }
         Ok(())
     }

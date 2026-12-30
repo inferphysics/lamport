@@ -125,6 +125,17 @@
             "null"
           ]
         },
+        "delay_s": {
+          "description": "Extra waits, seconds (positive, increasing), at which `hit_delayed` is measured: every\nrequest waiting that much longer than in the trace, which also delays its session's\nlater turns. Needs `sessions`.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "eviction": {
           "anyOf": [
             {
@@ -150,11 +161,35 @@
             "null"
           ]
         },
+        "hit_delayed": {
+          "description": "`hit_delayed[k]`: `hit` with every request waiting `delay_s[k]` longer; each no more than\n`hit` (or the previous delay's) and non-decreasing as the cache grows.",
+          "items": {
+            "items": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "hit_rate": {
           "description": "A share of every prompt's tokens served from the cache, whatever its size (`[0, 1)`).\nInstead of the curve.",
           "format": "double",
           "type": [
             "number",
+            "null"
+          ]
+        },
+        "sessions": {
+          "description": "Measured on a trace with sessions, as an engine caches (#364): a request looks its\nprefix up when it starts and frees its blocks when it completes; absent = each request\nuses its blocks when it arrives.",
+          "type": [
+            "boolean",
             "null"
           ]
         },

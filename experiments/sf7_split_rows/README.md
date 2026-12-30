@@ -1,10 +1,10 @@
-# Seven split-row planes on Samsung SF7, banks sized to the density limit
+# Six wide-mat split-row planes on Samsung SF7, no ECC
 
 [Machine](machine.yaml) · [Prices](../../silicon/sf7-split-rows.yaml) ·
 [Search result](sizing.json) · [Tests](../../tests/python/test_sf7_split_rows.py) ·
 [Registration](https://github.com/inferphysics/lamport/issues/39#issuecomment-8190057052)
 
-**$153.20 per card at 9.627 ms/token**, 0 of 36 silicon figures assumed,
+**$126.52 per card at 9.627 ms/token**, 0 of 36 silicon figures assumed,
 for the [Challenge 8](../../HACKATHON.md#8-design-the-cheapest-chip)
 workload: Llama-3.1-70B, FP8 weights/KV/compute, 32 concurrent requests,
 4,096-token context. The engine picks TP8, DP1, PP1 with no host spill;
@@ -16,90 +16,107 @@ shipping product, and the machine file itself is marked `assumed` — the
 
 This entry iterates in the open, as the competing entries have:
 
-- The seven-plane design — 832 rows per bank, narrower FP8 panels,
-  two shared control domains, three BoW slices per neighbor, the
-  thermal path and the page ledger — is
+- The six-plane wide-mat design — 976 rows per bank, 1,024-bitline mats,
+  paired ends, streamed normalization, unequal vector groups, the
+  22 µm contact strip and the thermal path — is
   [#455](https://github.com/inferphysics/lamport/pull/455) by
-  @strongkeep-debug at $155.63, building on
+  @strongkeep-debug at $128.84, building on
   [#460](https://github.com/inferphysics/lamport/pull/460) by @Neutize.
-  Its explicit finite-queue schedule (9.968 ms) is adopted unchanged:
-  peak, topology and capacity are identical, so the schedule carries
-  over; only the test width, bank height and SRAM path rate change.
+  Its explicit finite-queue schedule (9.914 ms at 14 panels) is adopted
+  unchanged in structure: peak, topology, capacity and row count are
+  identical, so the schedule carries over; only the check columns, the
+  test width and the resulting rectangle change. No check-bit traffic
+  is carried, so no schedule term grows.
 - The Samsung SF7 logic wafer ($8,000, range [7,000, 9,000], Silicon
   Analysts midpoint), the 12.5 µm scribe midpoint and the all-active
   test stance came from this entry (#474); #455 adopted the first two
-  with credit. This update applies the third at seven planes and
-  takes two geometry figures #455 tables but does not take.
+  with credit. This update keeps the third and the no-ECC stance of
+  this entry's seven-plane revision.
 
 | Figure | #455 | Here |
 | --- | ---: | ---: |
-| Planes / rows per bank | 7 / 832 | **7 / 832** |
-| Bank size | 135.625 × 132.875 µm | **135.625 × 131.683 µm** |
-| Plane footprint | 4.388 × 4.388 mm | **4.388 × 4.350 mm** |
-| Test program | $0.38 (8 ports/command) | **$0.26 (16 ports/command)** |
-| SRAM path | 8,192 GB/s | **4,096 GB/s** |
-| Power per stack | 102.76 W | **95.59 W** |
-| Card cost | $155.63 | **$153.20** |
+| Planes / rows per bank | 6 / 976 | **6 / 976** |
+| Physical bitlines per port | 34,304 (with SECDED) | **33,920 (no ECC)** |
+| Plane footprint | 4.476 × 4.064 mm | **4.430 × 4.064 mm** |
+| Test program | $0.36 (8 ports/command) | **$0.25 (16 ports/command)** |
+| Power per stack | 95.09 W | **94.24 W** |
+| Card cost | $128.84 | **$126.52** |
 
-### Banks: the density limit #455 tables
+### Wide mats without check columns
 
-#455 sizes each bank at 135.625 × 132.875 µm = 18,021.17 µm² against
-a density requirement of 832 × 2,048 × 8 × 0.83 × 10⁶ / (0.59 × 2³⁰)
-= 17,859.51 µm², a 0.91% margin it flags as sensitive to subarray
-granularity, and tables a "bank area limit only" geometry at
-$154.49 (eight-port test). This design takes that limit in
-rectangular form: bank height 131.683 µm at the same width, port
-1085 × 1075.464 µm, plane 4.388 × 4.349856 mm, `layer_per_area`
-recomputed from that rectangle. The margin is spent, not hidden:
-the minimum effective density is now the full 0.59 Gb/mm²
-projection at the 83% bank fraction, where #455 needs 0.58471.
-At #455's square geometry the identical machine is $154.57, so the
-ranking does not rest on this figure alone. Fixed area follows the
-rectangle (non-core and rim terms), and two rounding allowances in
-#455 are taken at 0.001 mm² instead of 0.01 mm² (test logic
-0.040576 → 0.041, distribution stages 0.035831 → 0.036, interface
-registers 0.238879 → 0.239 mm²); total logic is 19.079 mm² on the
-19.087 mm² site, a 0.04% area margin, stated rather than rounded
-away. There is no full-chip place and route, as in #455.
+#455 counts 32 mat columns per port: 24 carry 1,076 physical bitlines
+(1,024 data + 16 SECDED check + 32 repair + 4 dummy) and 8 carry
+1,060, for 34,304 physical bitlines and a 1,085 × 1,004 µm array.
+Dropping the check columns — no in-service error correction, as in
+this entry's seven-plane revision and #455's prior revision — leaves
+32 × 1,060 = 33,920 bitlines. The cell rectangle narrows from
+1,038.23 µm by 33,920/34,304 to 1,026.608 µm; keeping the same
+46.77 µm of driver bands (33 bands at the width #455 leaves) gives a
+1,073.378 × 1,004 µm array, a 22 µm pad field as in #455, and a
+4.429512 × 4.064 mm plane (18.002 mm²). At 0.0008 µm² per cell and
+71/83 local array efficiency the array needs 1,030,977 µm² of the
+1,077,672 µm² available per port. The factory screen and
+reject-on-failure policy are unchanged, and no yield credit is taken
+for repair or correction. What is given up is exactly the SECDED
+protection #455 proves: a flipped bit in service is not corrected
+or detected by this design.
+
+The whole-die DDR5 cross-check in #455, scaled by the same
+cell-count ratio, needs 1,110,498 µm² per port — 3.04% over the
+available area, the same shortfall #455 discloses for its own
+geometry. Growing the plane to that figure gives $130.51/card here
+against $132.93 for #455 under the same comparison; the older
+LPDDR5X comparison scaled the same way gives $134.12 against
+$136.63. At #455's own checked geometry the identical machine is
+$127.87, so the ranking does not rest on the narrower rectangle
+alone. Fixed area follows the rectangle and the unequal vector
+groups (1.25 + 0.67 mm²) #455 sizes for streamed normalization,
+without its SECDED blocks, page selectors or optional paired-test
+controller; total logic is 17.450 mm² on the 18.002 mm² site, a
+0.552 mm² margin, stated rather than rounded away. There is no
+full-chip place and route, as in #455. Fifteen panels would need
+18.024 mm² and no longer fit inside the footprint, so the grid
+step up costs more here where it is free in #455.
 
 ### Test: broadcast to all sixteen ports
 
-The $0.38 program budgets two array checks per plane at eight
-ports per command in rotating masks, which can exercise an idle
-neighbor. The sixteen ports are identical and independent, each
-with its own comparator in the BIST budget, so one broadcast
-command can run all sixteen — the stance this entry priced at five
-planes, and the all-active row in #455's own table ($154.66 at its
-geometry). Planes stay serial because they share wires vertically.
-Same Taouil et al. tester-second formula:
-(1 + 14/16 + 7 × 0.018) × 19.087169 × 6/50 × 0.0382 × 321.943/218.056
-= $0.2585, rounded up to $0.26. At eight ports per command the
-identical machine is $154.26 (sensitivity table), so the ranking
+The $0.36 program budgets the array checks at eight ports per
+command in rotating masks, which can exercise an idle neighbor, and
+carries the optional bank-selective controller. The sixteen ports
+are identical and independent, each with its own comparator in the
+BIST budget, so one broadcast command can run all sixteen — the
+stance this entry priced at five and seven planes, and the
+all-active row in #455's own table ($127.96 at its geometry).
+Planes stay serial because they share wires vertically. Same
+Taouil et al. tester-second formula:
+(1 + 14/16 + 6 × 0.018) × 18.001537 × 6/50 × 0.0382 × 321.943/218.056
+= $0.2416, rounded up to $0.25. At eight ports per command the
+identical machine is $127.40 (sensitivity table), so the ranking
 does not rest on this figure either. What is lost is exactly what
 #455 says: the idle-neighbor checks. No shipped defect rate is
 inferred.
 
-### SRAM path: sized to the schedule peak
+### SRAM path
 
-#455 reserves 8,192 GB/s (2,048 writes + 2,048 FIFO reads + 4,096
-local) but its own schedule peaks at 3,792 B/ns of local traffic
-including instruction reads. A 4,096 GB/s path covers that peak
-with an 8% margin; the planner's TPOT is unchanged. This changes
-no footprint; it cuts power, which is what moves the thermal
-margin below. If the reserves must all peak simultaneously, the
-8,192 GB/s path costs the same $153.20 and only power rises.
+The 8,192 GB/s path follows the #455 accounting (2,048 fill +
+2,048 FIFO reads + 4,096 local); the narrower right-sizing this
+entry tried at seven planes is not taken, since #455 shows a
+14-panel drain plus fill would exceed a 4,096 GB/s total. Scratch
+capacity stays at this entry's larger 4,456,448 bytes rather than
+the 3.75 MiB #455 now budgets, so the adopted schedule keeps its
+headroom.
 
 ## Thermal constraint
 
-Power is 95.59 W per stack against the modeled 109.01 W cap at a
-17 °C inlet (85 °C limit, 10 K hotspot reserve, thermal path as
-#455 prices it, rescaled to the 19.087 mm² site). The same cap
-formula at a 25 °C inlet gives 93.97 W, so this design still fails
-a standard inlet, by 1.62 W — where #455 at 102.76 W fails it by
-about 12.5 W on its site. Extra cooling cost is outside the score,
-as in #455. Peak stays at 14 panels (114.688 TFLOP/s): 13 panels
-miss the engine target at 10.208 ms and the explicit schedule
-with it, so no half-panel step is taken here.
+Power is 94.24 W per stack against the modeled 99.49 W cap at a
+17 °C inlet (85 °C limit; #455's spatial ceiling of 100.54 W on
+its 18.190 mm² site scaled by area to this 18.002 mm² site — the
+spatial model was not rerun on this rectangle). The same scaling
+at a 25 °C inlet gives about 87.8 W, so this design still fails a
+standard inlet, as #455 does. Extra cooling cost is outside the
+score, as in #455. Peak stays at 14 panels (114.688 TFLOP/s): 13
+panels miss the engine target at 10.208 ms and the explicit
+schedule with it, so no half-panel step is taken here.
 
 ## Cost breakdown
 
@@ -107,10 +124,10 @@ Per stack (eight per card), from the scorer's cost model:
 
 | Component | USD/stack |
 | --- | ---: |
-| Logic die, 19.09 mm² at 98.3% yield | 2.356 |
-| Bonded memory (7 DRAM planes + bonds + test) | 16.312 |
-| Package | 0.482 |
-| **Total per stack / per card** | **19.149 / 153.20** |
+| Logic die, 18.00 mm² at 98.4% yield | 2.217 |
+| Bonded memory (6 DRAM planes + bonds + test) | 13.144 |
+| Package | 0.455 |
+| **Total per stack / per card** | **15.815 / 126.52** |
 
 ## Sensitivity
 
@@ -118,45 +135,42 @@ Each row re-prices the identical machine with one silicon figure changed:
 
 | Case | USD/card |
 | --- | ---: |
-| As submitted (bank-limit rectangle, 16-port test) | **153.20** |
-| Test at #455's eight ports per command ($0.38) | 154.26 |
-| Banks at #455's square geometry | 154.57 |
-| Scribe at 17.5 µm (range [15, 20] midpoint) | 153.54 |
-| Edge loss 3 mm (DISCO control) | 155.24 |
-| Bond yield 95% (AccelStack control) | 210.33 |
-| Logic defect density doubled (0.18/cm²) | 155.78 |
-| SF7 wafer at range high end ($9,000) | 155.78 |
+| As submitted (wide mats, no ECC, 16-port test) | **126.52** |
+| Test at #455's eight ports per command ($0.35) | 127.40 |
+| #455's checked geometry, this test and logic | 127.87 |
+| Scribe at 17.5 µm (range [15, 20] midpoint) | 126.82 |
+| Edge loss 3 mm (DISCO control) | 128.20 |
+| Bond yield 95% (AccelStack control) | 165.85 |
+| Logic defect density doubled (0.18/cm²) | 128.52 |
+| SF7 wafer at range high end ($9,000) | 128.94 |
+| Plane grown to the DDR5 cross-check area | 130.51 |
+| Plane grown to the LPDDR5X comparison area | 134.12 |
 
-Checked and not taken, with the model run for each: six planes
-($157.82 — the footprint grows faster than the wafer bill falls);
-eight or nine planes ($171.99 / $191.06 — the footprint is
-logic-bound, so extra wafers buy no sites); a 20 µm rim at the
-Dialog seal example (would give about $152.74, but #455's rim
-budget carries alignment offsets that leave 22.3 µm, so the
-example point does not transfer); plane-parallel test (the planes
+Checked and not taken: a cheaper logic node, DRAM/bond prices and
+yields (already at or beyond the optimistic end of their sources,
+as in the previous revisions); plane-parallel test (the planes
 share wires vertically, so it is not available on a shared path);
-831 rows (the page ledger would keep only about 300 pages of
-reserve and breaks the multiple-of-32 row addressing); a cheaper
-logic node, DRAM/bond prices and yields (already at or beyond the
-optimistic end of their sources, as in the previous revisions).
-The 99.5% bond yield remains an optimistic proxy, as #455 states;
-at 95% per join every seven-plane design loses to the five-plane
-one, this included.
+the 4,096 GB/s SRAM path (see above). The 99.5% bond yield remains
+an optimistic proxy, as #455 states; at 95% per join the six-plane
+designs lose most of their advantage over the five-plane one, this
+included. The memory process is a projection — a 1d cell at a
+10 nm price proxy with no custom wafer quote — exactly as #455
+flags for its own entry.
 
 ## Grid
 
 `level.card.devices` in {1, 2, 4, 8} × `peak.fp8` in {81.92,
 90.112, 98.304, 106.496, 114.688, 122.88, 131.072, 139.264}
-TFLOP/s (panel steps, as #455) — 32 points, 11 planned. The winner
-is 8 devices at 114.688 TFLOP/s per device. Binding steps: 4
-devices misses at 938.38 ms (host-link bound), and the next
+TFLOP/s (panel steps, as #455) — 32 points. The winner is
+8 devices at 114.688 TFLOP/s per device. Binding steps: 4
+devices misses the target (host-link bound), and the next
 compute step down (106.496 TFLOP/s) misses at 10.208 ms; one step
-up costs +$4.72 because the logic outgrows the memory footprint.
+up outgrows the memory footprint and costs more.
 
 Scorer output:
 
 ~~~text
-cost 153 USD at TPOT 9.63 ms; 0 of 36 silicon figures assumed; 4 published as a range, taken at the midpoint
+cost 127 USD at TPOT 9.63 ms; 0 of 36 silicon figures assumed; 4 published as a range, taken at the midpoint
 ~~~
 
 ## Reproduce

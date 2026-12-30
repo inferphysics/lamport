@@ -1,13 +1,12 @@
-# Challenge 8. Eight equal stacks, seven DRAM planes each, logic on Samsung SF7.
-# Seven-plane geometry, narrower FP8 panels, shared control and thermal path
-# from #455 (credit strongkeep-debug, building on #460); SF7 pricing, scribe
-# midpoint and all-active test stance from this entry (#474). This update
-# sizes the bank height to the density limit #455 tables, broadcasts the
-# array test to all 16 ports, and right-sizes the SRAM path. See
-# experiments/sf7_split_rows/README.md. Path references to
+# Challenge 8. Eight equal stacks, six DRAM planes each, logic on Samsung SF7.
+# Six-plane wide-mat geometry from #455 (credit strongkeep-debug,
+# building on #460), without its SECDED check columns: the no-ECC stance of
+# this entry's seven-plane revision and of #455's prior revision. SF7 pricing,
+# scribe midpoint and all-active test stance from this entry (#474).
+# See experiments/sf7_split_rows/README.md. Path references to
 # experiments/split_rows/... are to the #455 study.
 schema: silicon-v1
-description: "Seven bonded planes on SF7 logic, banks sized to the density limit."
+description: "Six bonded memory planes on SF7 logic. Wide paired mats, no ECC."
 currency: USD
 wafer:
   price:
@@ -51,8 +50,9 @@ wafer_bonded:
     value: 5992
     source:
       ref: >-
-        SK hynix places 16 Gb 1c LPDDR6 in the sixth 10 nm class generation.
-        https://news.skhynix.com/en/1c-lpddr6-development-2026/
+        Tokyo Electron, May 2026 Investors' Guide, generic DRAM
+        roadmap p. 58, 1d at F=10 nm. Pre-production projection.
+        https://www.tel.com/ir/library/investors-guide/hq95qj0000000734-att/InvestorsGuide_E20260511_rev00.pdf#page=58
         Use the single 10 nm process proxy in Bai et al., AccelStack,
         ICCAD 2025, parameter.ini [10] wafer_cost 5992 USD. This is a
         class match, not a measured feature size or a vendor quote.
@@ -74,9 +74,8 @@ wafer_bonded:
         bonding. https://www.xmcwh.com/en/site/3D-IC-platform
         Use their stated 99.5% bonding yield as an optimistic proxy per
         interface. The denominator, pitch and stack depth need not match.
-        Seven applications give 96.552% for the bonds alone. No further
-        credit for parallel contacts. See the 0.95 AccelStack control
-        with identical pricing on all three designs in experiments/split_rows.
+        Six applications give 97.037% for the bonds alone. No further
+        credit for parallel contacts. See the 0.95 AccelStack control in experiments/split_rows (#455).
       confidence: estimate
   dram_wafer_yield:
     value: 0.975
@@ -104,53 +103,76 @@ wafer_bonded:
         https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
       confidence: estimate
   layer_per_area:
-    value: 91413791.76602829
+    value: 113702534.3102085
     source:
       ref: >-
-        Per-plane capacity density in B/mm2 including the pad fields.
-        16 x 64 x 832 x 2048 / (4.388 x 4.349856 mm2). 2 KiB rows
-        and data organization follow Li et al., ATLAS, Table 3.
-        https://arxiv.org/pdf/2604.08044#page=7
-        Model 0.59 Gb/mm2 on SK hynix 1c LPDDR6, the projection in
-        SemiAnalysis, ISSCC 2026 (LPDDR6 section). No die size was disclosed.
-        https://newsletter.semianalysis.com/p/isscc-2026-nvidia-and-broadcom-cpo
-        Use 83% including local array peripherals from TechInsights, Y52P.
+        Usable B/mm2 per plane. 16 x 64 x 976 x 2048 / (4.429512 x 4.064).
+        Six-plane wide-mat geometry from #455 (credit strongkeep-debug):
+        16 ports in a 4 x 4 grid, each port a 1073.378 x 1004 um array
+        plus a 22 x 1004 um pad field, 24 um rim per edge. Count 32 by
+        65 mats, 500 x 1060 cells per mat: 1024 data bitlines plus 32
+        repair and 4 dummy bitlines, 488 logical wordlines plus 8
+        repair and 4 dummy, both half-used end rows. This drops the
+        16 check bitlines that #455 reserves for SECDED in 24 of its
+        32 mat columns, so the physical bitline count falls from
+        34,304 to 33,920 per port; the cell rectangle narrows from
+        1038.23 um by the factor 33920/34304 to 1026.608 um and the
+        array width is that plus the same 46.77 um of driver bands
+        (33 bands) #455 leaves, 1073.378 um. Height, sensing-strip
+        slack and the 22 um contact strip follow #455. No in-service
+        error correction is claimed, as in this entry's seven-plane
+        revision and #455's prior revision; the factory screen and
+        reject-on-failure policy are unchanged, and no yield credit
+        is taken for repair or correction. At 0.0008 um2 per cell and
+        71/83 local array efficiency the array needs 1,030,977 um2 of
+        the 1,077,672 um2 available per port. The whole-die DDR5
+        cross-check in #455, scaled by the same cell-count ratio,
+        needs 1,110,498 um2 per port, 3.04% over the available area
+        (the same shortfall #455 discloses); growing the plane to
+        that figure gives $130.51/card, and the older LPDDR5X
+        comparison scaled the same way gives $134.12/card, against
+        $132.93 and $136.63 for #455 under the same two comparisons,
+        so the ranking does not rest on the primary cell count alone.
+        At #455's own checked geometry this same machine is
+        $127.87/card. Take the D1d projection from
+        J. Choe, TechInsights, 2024,
+        https://www.linkedin.com/posts/jeongdong-choe-98563631_three-leading-dram-chip-manufacturing-companies-activity-7204520057102630913-VN_b
+        and the two area fractions from the Y52P analysis,
         https://www.techinsights.com/blog/micron-technology-mt62f1g64d4am-031xtc-d1b-nm-16-gb-lpddr5-memory-floorplan-analysis
-        Transfer shared functions to logic per Wang et al., Secs. 2.1-2.2.
+        The 2 KiB row follows Li et al., ATLAS, Table 3.
+        https://arxiv.org/pdf/2604.08044#page=7
+        Mat shape per REGA, Sec. III and Fig. 3, redundant columns
+        doubled from the 512 x 512 mat in Ha, Sec. 3.3, both via #455.
+        https://comsec-files.ethz.ch/papers/rega_sp23.pdf#page=5
+        https://www-vlsi.stanford.edu/people/alum/pdf/1810_Ha_DRAMEnergy.pdf#page=44
+        End pairing follows DRAMScope Fig. 9. Share the sensing
+        strips between disjoint activations per WO2020159800A1.
+        https://scale.snu.ac.kr/papers/2024-04-Conference-ISCA-DRAMScope.pdf#page=8
+        https://patents.google.com/patent/WO2020159800A1/en
+        Use shared control on logic and 2 um pitch per Wang et al.
         https://www.mdpi.com/2079-9292/12/5/1077
-        Use 135.625 um wide banks in 8 x 5 and 8 x 3 blocks around a
-        1085 x 22 um pad field, per #455 (credit strongkeep-debug), but
-        size the bank height to the density limit below instead of the
-        square port: a bank needs 832 x 2048 x 8 x 0.83 x 10^6 /
-        (0.59 x 2^30) = 17,859.51 um2, so at 135.625 um wide it is
-        131.683 um high. Each port is 1085 x 1075.464 um and the plane
-        is 4.388 x 4.349856 mm with the rim below. This takes the
-        bank-area-limit geometry #455 tables as a sensitivity
-        (side 4.372 mm, $154.49 at its eight-port test) in rectangular
-        form; the 0.91% bank-area margin in #455 is spent, so the
-        minimum effective density is the full 0.59 Gb/mm2 at the 83%
-        bank fraction. At #455's square geometry this same machine is
-        $154.57, so the ranking does not rest on this figure alone.
-        Add a 24 um rim per edge, allowing for the example 20 um
+        and Arnaud et al. (three wafers), https://doi.org/10.1557/mrc.2020.77
+        Use a 24 um rim per edge, allowing for the example 20 um
         seal in Dialog, US20200185337A1, Background.
         https://www.freepatentsonline.com/y2020/0185337.html
-        For pitch see Wang et al. and Arnaud
-        et al. (three wafers), https://doi.org/10.1557/mrc.2020.77
-        See README for the density, periphery and pitch controls.
       confidence: estimate
   max_layers:
-    value: 7
+    value: 6
     source:
       ref: >-
         Li et al., ATLAS, Table 3 (four 1280-row planes per stack),
         https://arxiv.org/pdf/2604.08044#page=7 and the layer sweep in
         Mo et al., DeepStack, Fig. 14, https://arxiv.org/pdf/2604.04750#page=11.
-        Fit the byte ledger on seven 832-row planes by doubling the bank
-        count per port relative to a 32-bank design. Charge seven
-        memory wafers and bonds with no gain in bandwidth.
+        Fit the byte ledger on six 976-row planes. Charge six memory
+        wafers and bonds with no gain in bandwidth. See Fig. 1, six
+        wafers on a base at 20 um, https://doi.org/10.1109/TED.2020.3010894
+        and a separate demonstration with adhesive,
+        https://www.mdpi.com/2079-9292/11/2/236
+        Different bond processes. No demonstration of six 10 um
+        wafers at these pitches with this DRAM process or yield.
       confidence: estimate
   test_price:
-    value: 0.26
+    value: 0.25
     source:
       ref: >-
         USD per diced stack before attach. Scale the example of Taouil
@@ -164,17 +186,24 @@ wafer_bonded:
         here across independent ports on one plane at a time.
         https://hsienhsinlee.github.io/MARS/pub/3dic12.pdf#page=4
         Budget one logic interval, two array checks per plane at
-        sixteen ports per command: the sixteen ports are identical and
-        independent, each with its own comparator in the BIST budget,
-        so one broadcast command runs all sixteen, as this entry
-        priced at five planes. Planes stay serial because they share
-        wires vertically (#455 screen study). Each serial link budget
-        grows from 1% to 1.8% to cover the transfer count. Round cents
-        up on (1 + 14/16 + 7 x 0.018) x 19.087169 x 6 / 50 x 0.0382 x
-        321.943 / 218.056 = $0.2585. This loses the idle-neighbor
+        sixteen ports per command: the sixteen ports are identical
+        and independent, each with its own comparator in the BIST
+        budget, so one broadcast command runs all sixteen, as this
+        entry priced at five and seven planes. Planes stay serial
+        because they share wires vertically (#455 screen study).
+        Keep the fourteen array intervals #455 budgets (its raw
+        commands, refresh and two 32 ms retention holds fit that
+        allowance at eight ports; at sixteen the same commands take
+        half the array time). Each serial link budget grows from
+        1% to 1.8% to cover the transfer count. Round cents up on
+        (1 + 14/16 + 6 x 0.018) x 18.001537 x 6 / 50 x 0.0382 x
+        321.943 / 218.056 = $0.2416. This loses the idle-neighbor
         checks of #455's rotating eight-port program; at eight ports
-        per command ($0.38) the identical machine is $154.26. See the
-        separate serial and fixed fees.
+        per command ($0.35 by the same formula at this area) the
+        identical machine is $127.40, so the ranking does not rest
+        on this figure either. The comparator checks all raw bits;
+        there is no correction to bypass. See the separate serial
+        and fixed fees in #455.
       confidence: estimate
   scribe_mm:
     value: 0.0125
@@ -188,7 +217,7 @@ wafer_bonded:
         faces and leave the cut free of metal. Use the midpoint of the
         10 to 15 um typical street widths in Lishan and Lazerand,
         Wafer Dicing Using Dry Etching on Standard Tapes and Frames,
-        as in #474. Apply to eight wafers here. See the registration budget,
+        as in #474. Apply to seven wafers here. See the registration budget,
         process cost and yield limits in the study.
         https://data.epo.org/publication-server/rest/v1.2/publication-dates/20200603/patents/EP3171399NWB1/document.pdf#page=4
         https://imapsource.org/api/v1/articles/56056-wafer-dicing-using-dry-etching-on-standard-tapes-and-frames.pdf#page=4
@@ -200,42 +229,54 @@ wafer_bonded:
         Bensalem and Chabourel (Ebara, with CEA-Leti), pp. 2-4,
         Figs. 3, 6 and 7. They set a 2 mm exclusion for a trim before
         bonding, followed by cleaning, bonding and grinding. Use that
-        width on all eight wafers. This extends a process example to a
+        width on all seven wafers. This extends a process example to a
         stack and requires a matching front-end exclusion. See 3 mm
         and 5 mm alternatives. Credit to #474 for revisiting the edge.
         https://nccavs-usergroups.avs.org/wp-content/uploads/2023/01/P26-SBensalem.pdf
       confidence: estimate
 area:
   fixed:
-    mm2: 5.9838092764
+    mm2: 5.226488886348803
     source:
-      ref: >-
+      ref: >
         Li et al., ATLAS, Tables 3-4 and the Stratum comparison at 7 nm.
-        Transfer the non-core fraction, two vector groups, 24 um rim,
-        pad fields on logic and one smaller control complex.
-        Use five 35.424 x 35.64 um blocks (issue and four destinations) from the
-        experiments/split_rows/control study. Add two supervisor
-        budgets, one per half, each sized as a full 0.23 mm2
-        GF22FDX Ariane area reference, a different architecture,
-        Zaruba et al. slide 19. Take no credit for node scaling.
+        Transfer the non-core fraction, unequal vector groups, 24 um rim,
+        pad fields on logic and one smaller control complex, following
+        #455 (credit strongkeep-debug) at the narrower rectangle.
+        Use six 35.424 x 35.64 um blocks (issue, row substitution and
+        four destinations) from the experiments/split_rows/control
+        study in #455. Add two supervisor budgets, one per half, each
+        sized as a full 0.23 mm2 GF22FDX Ariane area reference, a
+        different architecture, Zaruba et al. slide 19. Take no credit
+        for node scaling.
         https://riscv.org/wp-content/uploads/2018/05/14.15-14.40-FlorianZaruba_riscv_workshop-1.pdf#page=19
-        (1 - 16 x 45.43 / 800) x (4.340 x 4.301856) + 2 x 0.23
-        + 5 x 0.00126251136 + 2 x 1.25
-        + (4.388 x 4.349856 - 4.340 x 4.301856)
-        + 16 x 1.085 x 0.022 + 0.041 mm2. The non-core and rim terms
-        follow the rectangular plane above; the test-logic term is
-        the mapped 0.040576 mm2 from #455 rounded up to 0.001 mm2
-        instead of 0.01 mm2.
-        Plus 596736 fixed input alignment stages at 0.2916 um2 each
-        and 40% utilization, 0.435020544 mm2. Add 0.036 mm2 for 16 distribution stages
-        per port, each 192 bits (16 x 16 x 192 x 0.2916 / 0.40
-        in um2, rounded up to 0.001 mm2). See the input queues
-        and row offset formula in the study. The 0.05 is built-in
-        test logic. Map the controller
-        plus 16 copies of the largest lane with ASAP7. Round up
-        16230.32478 um2 / 0.40 to a hundredth of a mm2. See
-        experiments/split_rows/screen/synth.py and the OpenROAD
-        ibex utilization setting for this predictive technology.
+        (1 - 16 x 45.43 / 800) x 4.381512 x 4.016 + 2 x 0.23
+        + 6 x 0.00126251136 + 1.25 + 0.67
+        + (18.001537 - 4.381512 x 4.016)
+        + 16 x 1.004 x 0.022 + 0.041 mm2. One ATLAS vector group and
+        one Stratum vector group, as #455 sizes them for streamed
+        normalization; no SECDED blocks or page selectors, since this
+        design carries no check bits, as in the seven-plane revision
+        of this entry. The test-logic term is the mapped 0.040576 mm2
+        from #455 rounded up to 0.001 mm2 instead of 0.01 mm2; the
+        optional paired-test controller #455 budgets at 0.06 mm2 is
+        not carried, matching the all-active test priced here.
+        Operand delivery follows the staggered queue reads in #455
+        (credit strongkeep-debug): 86,400 left alignment registers
+        and 178,176 register equivalents for delivery and control
+        from the SRAM, at 0.2916 um2 each and 40% utilization, plus
+        128 routed 24.192 x 25.920 um rotation units and 312 aligned
+        outputs of 131.328 x 2.970 um, total 0.39483293184 mm2,
+        counted unchanged even though no check streams are carried.
+        Add 0.036 mm2 for 16 command stages per port, each 192 bits
+        (16 x 16 x 192 x 0.2916 / 0.40 in um2, rounded up to
+        0.001 mm2). See the input queues and row offset formula in
+        #455. Map the controller plus 16 copies of the largest lane
+        with ASAP7. Round up (16577.64954 um2 / 0.40 + 4 x
+        1262.51136 um2 for the routed service-rate monitors) to a
+        hundredth of a mm2. See experiments/split_rows/screen in
+        #455, https://asap.asu.edu/ and the OpenROAD ibex utilization
+        setting for this predictive technology.
         https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/3dd5892cd1d7559b1c9a1efadd25adde5b6c2820/flow/designs/asap7/ibex/config.mk
         https://www.freepatentsonline.com/y2020/0185337.html
         https://arxiv.org/pdf/2604.08044#page=10
@@ -245,8 +286,10 @@ area:
     per: 1MB
     source:
       ref: >-
-        Yokoyama et al., 7 nm high-density SRAM macro. Transfer macro
-        density to many banks. See README for the speed constraint.
+        Yokoyama et al., 7 nm high-density SRAM macro, Table 10.
+        8 / 29.2 Mbit/mm2, rounded up to 0.001 mm2 per decimal MB.
+        Transfer macro density to many banks. See the array study
+        in #455 for the speed and port constraints.
         https://www-vlsi.es.kit.ac.jp/thesis/doctor/pdf/yokoyama.pdf#page=111
       confidence: estimate
   compute:
@@ -262,7 +305,7 @@ area:
         two-by-two dot product patches and 64 x 16.416 x 51.84 um2
         for conversion, plus 128 x 32.832 x 2.70 um2 for steering.
         Divide by 8192 to obtain mm2 per PFLOP/s.
-        See experiments/split_rows/dot for RTL, simulation, floorplans
+        See experiments/split_rows/dot in #455 for RTL, simulation, floorplans
         and timing. Prediction only. https://asap.asu.edu/
         https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/tree/3dd5892cd1d7559b1c9a1efadd25adde5b6c2820/flow/platforms/asap7
   memory_interface:
@@ -291,12 +334,14 @@ area:
           channels at 0.5 Gb/s. Budget two control domains
           in place of 16 controllers. Each drives two four-port units.
           Two full controller budgets, 2 x 5/16 = 0.625 mm2, with
-          separate sequencer and four physical counters under fixed area. Add 0.25 mm2
+          separate sequencer and four physical counters under fixed area. Add 0.239 mm2
           for all 16 data buses, with a second edge. Budget sixteen
           additional registers per wire at 0.2916 um2 per DFFHQNx1,
           with a 40% placement target, including both data directions,
           plus their local steering. Add four more register-equivalents
-          per wire for local steering. Round 0.23887872 up to 0.239 mm2.
+          per wire for local steering. Count 1024 data wires on each
+          of the 16 ports, no check wires. Round 0.23887872 up to
+          0.239 mm2.
           This assumes shared control dominates. See README for the
           additional datapath allowance and full-controller case.
           https://arxiv.org/pdf/2604.08044#page=10
@@ -304,16 +349,20 @@ area:
           https://asap.asu.edu/
         confidence: estimate
   links:
-    mm2: 2.90
+    mm2: 2.10
     per: 184.8GB/s
     source:
       ref: >-
-        ODSA BoW concept, June 2019, slides 3-6, 12 and 15. Credit to #460.
-        https://146a55aca6f00848c565-a7635525d40ac1c70300198708936b4e.ssl.cf1.rackcdn.com/images/19c496c4b550cc30f4bed90fe2f7163ecd8dae0e.pdf
-        Use the simultaneous bidirectional proposal. Three 16-wire slices to each neighbor on the
-        ring and a seventh for host control. Budget three sets of
-        auxiliary wires. Charge (7 x 19 + 3 x 4) x 0.02 mm2 per
-        (172.8 + 12) GB/s. See the pad map and timing limits.
+        Blue Cheetah's BlueLynx announcement, 23 May 2023, 12 nm test
+        chip, also lists 7 nm. Charge the area bound of 0.15 mm2
+        per 16-bit data slice. Six unidirectional slices on each peer
+        edge plus two for host traffic, 14 x 0.15 mm2 per stack.
+        Count 16 Gb/s per wire, 90% payload, 172.8 GB/s one way
+        between both neighbors plus 12 GB/s host. See the pad map
+        in experiments/split_rows in #455 for separate TX and RX. This is
+        a technology transfer with no licensing price.
+        https://www.prnewswire.com/news-releases/blue-cheetah-demonstrates-industry-leading-silicon-proven-die-to-die-interconnect-solution-for-chiplets-301831103.html
+        https://opencomputeproject.github.io/ODSA-BoW/bow_specification.html
       confidence: estimate
 memory:
   hbm:
@@ -358,25 +407,41 @@ packaging:
         (https://people.iiis.tsinghua.edu.cn/~gaomy/pubs/gemini.hpca24.pdf#page=8).
 power:
   static_w:
-    value: 14.11
+    value: 11.28
     source:
-      ref: >-
-        Charge idle plus control, vectors and two whole fabric allowances,
-        allowing overlap between those estimates. As in #454, start with
-        TPUv4i Table 1, 55 W for a die below 400 mm2. This is a lower
-        bound on reference idle power density.
+      ref: >
+        Charge idle plus control, vectors and two whole fabric
+        allowances, allowing overlap between those estimates,
+        following #455 (credit strongkeep-debug) without its
+        check-bit terms. As in #454, start with TPUv4i Table 1,
+        55 W for a die below 400 mm2. This is a lower bound on
+        reference idle power density.
         https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf#page=2
         ATLAS Table 4(b), https://arxiv.org/pdf/2604.08044#page=10.
-        55 x 19.254544 / 400 + 0.73 + 2 x 0.38 + 2 x 0.48 W,
-        rounded up to 5.10 W. Add the power of 596736 delay stages
-        at full rate and 262144 interface flip-flops at half rate, 0.159318 mW
-        per 16-bit feed under the fast corner stimulus. Charge it at
-        full duty here. See experiments/split_rows/dot and https://asap.asu.edu/.
-        Add 1.264023 W for duplicate paths using 43.96 fF at 1 GHz and
-        1.2 V on all 19968 nets. See experiments/split_rows/bonds.py
-        for the geometry and references in the accompanying README.
-        Allow 49152 more distribution stages at the same full rate
-        (0.489425 W). Round the sum up to 14.11 W.
+        55 x 18.001537 / 400 + 0.73 + 0.38 + 0.20 + 2 x 0.48 W,
+        rounded up to 4.75 W; the 0.38 and 0.20 are the unequal
+        ATLAS and Stratum vector groups as #455 charges them. Use
+        264,576 steering and alignment stages from the staggered
+        queue reads in #455, 262,144 interface registers at half
+        rate (16 ports x 1024 data wires, no check wires) and
+        49,152 command distribution stages at 0.159318 mW per
+        16-bit feed, fast corner at full duty in
+        experiments/split_rows/dot in #455. This adds 4.429040 W.
+        From routed activity in the same library add
+        (128 x 2.42303 + 312 x 2.29805) mW for rotation at 1 GHz
+        and output alignment at 2 GHz, counted unchanged without
+        check streams. Add 1.066874 W for duplicate paths at
+        38.08 fF, 1 GHz, 1.2 V on all 19,456 nets (16 ports x 1216
+        data and control nets) per experiments/split_rows/bonds.py
+        in #455. No SECDED blocks, page selectors or check-bit
+        switching: no check bits are carried. Add the highest of
+        the three OpenROAD vectorless reports for the row
+        substitution block, 1.01505 mW at FF per
+        experiments/split_rows/control in #455, and
+        4 x (0.0979809 + 0.0480217) + 128 x 0.0301012 mW for the
+        test monitors from that flow. With the 4.75 W idle
+        allowance and unrounded products, round 11.278506 W up
+        to 11.28 W. https://asap.asu.edu/
       confidence: estimate
   pj_per_flop:
     format: fp8
@@ -386,7 +451,7 @@ power:
         ASAP7 RVT OpenROAD power analysis with extracted parasitics
         and a switching trace. Use the fast corner and all converters
         active, (512 x 7.99232 + 64 x 3.66836 + 128 x 0.159318) mW / 8.192 TFLOP/s
-        rounded up to the next 0.01 pJ. See experiments/split_rows/dot.
+        rounded up to the next 0.01 pJ. See experiments/split_rows/dot in #455.
         This is a block estimate for an unbuilt device. Include the
         other two libraries separately in the sensitivity study.
         https://asap.asu.edu/
@@ -414,29 +479,42 @@ power:
           https://arxiv.org/pdf/2604.08044
         confidence: paper
     sram:
-      value: 0.219
+      value: 0.143
       source:
         ref: >-
-          Jouppi et al., Table 2, 7 nm 1 MB SRAM, 14 pJ per 64 bits.
-          https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf#page=3
-        confidence: paper
+          Yokoyama, Table 10. At 7 nm use the larger of read 5.8 and
+          write 9.1 uW/MHz, corresponding to 9.1 pJ per 64-bit access.
+          Charge 9.1/64 rounded up to 0.001 pJ/bit on all local traffic.
+          This is the same 32 KiB density reference as area.sram.
+          Smaller, wider banks including the FIFO need recharacterization.
+          https://www-vlsi.es.kit.ac.jp/thesis/doctor/pdf/yokoyama.pdf#page=111
+        confidence: estimate
   link_pj_per_bit:
-    value: 1.70
+    value: 1.22
     source:
       ref: >-
-        ODSA BoW concept (June 2019), p. 6. Credit to #460.
-        https://146a55aca6f00848c565-a7635525d40ac1c70300198708936b4e.ssl.cf1.rackcdn.com/images/19c496c4b550cc30f4bed90fe2f7163ecd8dae0e.pdf
-        Budget 0.7 pJ per raw bit sent or received. Count both
-        directions on seven slices including idle host capacity.
-        Round 7 x 512 x 0.7 / (184.8 x 8) up to the next hundredth.
+        BlueLynx as in area.links. Count all 14 simplex slices launched
+        or received at the 0.5 pJ upper bound per bit. Charge 14 x 16 x
+        16 x 0.5 / (184.8 x 8), rounded up to 0.01 pJ. The old 0.7 pJ
+        reference is a separate sensitivity.
+        https://www.prnewswire.com/news-releases/blue-cheetah-demonstrates-industry-leading-silicon-proven-die-to-die-interconnect-solution-for-chiplets-301831103.html
       confidence: estimate
   cap_w:
-    value: 109.01
+    value: 99.49
     source:
       ref: >-
-        Per-stack ceiling on a 19.087169 mm2 site. Allow 85 C per
+        Per-stack ceiling on a 18.001537 mm2 site. Allow 85 C per
         Li et al., Fig. 12, https://arxiv.org/pdf/2604.08044#page=9.
-        Require a 17 C cooler inlet and 10 K for hot spots.
+        Require a 17 C cooler inlet. The uniform-temperature
+        formula below gives 112.30 W, but #455 (credit
+        strongkeep-debug) shows a spatial heat map lowers the
+        ceiling on its 18.190464 mm2 site to 100.54 W; scale that
+        spatial ceiling by site area, 100.54 x 18.001537 /
+        18.190464 = 99.496 W, and floor to 99.49 W. This transfers
+        their placement and thickness study by area only; the
+        spatial model was not rerun on this rectangle, and a 25 C
+        inlet scales the ceiling to about 87.8 W, which this
+        design fails, as #455 fails it too.
         Apply the W17 facility limit as a cold plate target, including
         plumbing and any heat exchanger approach. Facility water would
         need to be colder with any rise to the chip. See ASHRAE's 2021
@@ -452,20 +530,21 @@ power:
         https://arxiv.org/pdf/2601.03106#page=8
         https://engineering.purdue.edu/oxidemems/conferences/mems2008/PDFs/Papers/113_0695.pdf#page=3
         This requires a separate direct bond after singulation.
-        Model seven interfaces at 0.82 mm2 K/W each. Use the 1.75 um
+        Model six interfaces at 0.82 mm2 K/W each. Use the 1.75 um
         pitch, 22% Cu fill result of Oprins et al. at 0.80 mm2 K/W
         over 94% of the face and 1.2 across remaining strips and rim.
         Round the parallel estimate up. See Table 3 and Sec. 2.6 at
         https://www.mdpi.com/2079-9292/14/13/2682
         Thermal-only pads per US20240021488A1, thermal pads 153.
         https://patents.google.com/patent/US20240021488A1/en
-        See experiments/split_rows/PROCESS.md for area and uncertainty.
-        Add 80 um (eight levels at 10 um, transferring the thickness in
-        Arnaud et al., https://doi.org/10.1557/mrc.2020.77)
-        of 130 W/(m K) silicon per Table I at
-        https://arxiv.org/pdf/2612.32492#page=3.
-        Floor 58 x 19.087169 / (3.6 + 0.20 + 7 x 0.82 + 80 / 130) W to 0.01 W.
-        A higher resistance and changes in inlet temperature are tested.
+        See experiments/split_rows/PROCESS.md in #455 for area and uncertainty.
+        Add 75 um of silicon (six 10 um layers following Arnaud
+        et al., https://doi.org/10.1557/mrc.2020.77, and a 15 um
+        base, as #455 now stacks it) of 130 W/(m K) silicon per
+        Table I at https://arxiv.org/pdf/2612.32492#page=3.
+        Floor 58 x 18.001537 / (3.6 + 0.20 + 6 x 0.82 + 75 / 130) W
+        to 0.01 W. A higher resistance and changes in inlet
+        temperature are tested in #455.
       confidence: estimate
 chiplets:
   max: 4

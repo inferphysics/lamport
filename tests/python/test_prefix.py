@@ -372,8 +372,8 @@ def test_a_pools_own_wait_costs_it_hits(tmp_path: Path) -> None:
     flat = _with(tmp_path, CODE, _delayed(0.0), "flat")
     steep = _with(tmp_path, CODE, _delayed(0.4), "steep")
     got = {}
-    for name, w in (("flat", flat), ("steep", steep)):
-        s = disagg.Sizer(LLAMA8, H100, w, ttft_target_s=2.0, tpot_target_s=0.05)
+    for name, path in (("flat", flat), ("steep", steep)):
+        s = disagg.Sizer(LLAMA8, H100, path, ttft_target_s=2.0, tpot_target_s=0.05)
         pre, lay = s.prefill_pool(1, 1), s.colocated(1)
         assert pre is not None and lay is not None
         got[name] = (s, pre, lay.pools["colocated"])

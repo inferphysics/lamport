@@ -726,6 +726,9 @@ class Sizer:
         out = f", prefix cache {cap / 1e6:.2f}M tokens, hit {self.hit_share(sec, w):.0%}"
         if self.prefix.delayed:
             out += f" at a {w * 1e3:.0f} ms wait (0 ms: {self.hit_share(sec):.0%})"
+            if w > self.prefix.delay_s[-1]:
+                out += (f", extrapolated past the curve's longest measured wait "
+                        f"({self.prefix.delay_s[-1]:g} s)")  # fmt: skip
         tiers = self.tiers.get(key)
         if tiers is not None and tiers.slow > 0 and self.cache_tier is not None:
             restore = _mean(self.restore_s(tiers, sec, w))

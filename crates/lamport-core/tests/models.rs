@@ -45,6 +45,8 @@ fn dense_and_moe_totals_are_exact() {
         ("olmo-2-1124-7b-instruct", 14_597_234_688),
         ("olmo-2-1124-13b-instruct", 27_432_396_800),
         ("olmo-2-0325-32b-instruct", 64_468_559_872),
+        ("olmo-3-7b-instruct", 14_596_022_272),
+        ("olmo-3-1125-32b", 64_467_044_352),
     ] {
         let s = spec(name).summary();
         assert_eq!(s.total_params, total_size_bytes / 2, "{name}");
@@ -1609,4 +1611,31 @@ fn olmo2_full_width_qk_norm_and_untied_head() {
     // 16 layers * (q_norm 2048 + k_norm 2048 + post_attn 2048 + post_ffn 2048) + final 2048
     let expected_norm = 16 * (2048 + 2048 + 2048 + 2048) + 2048;
     assert_eq!(s.params_by_class[&TensorClass::Norm], expected_norm);
+}
+
+#[test]
+fn olmo3_full_width_norms_and_interleaved_windows() {
+    for (name, layers, hidden, kv_width) in [
+        ("olmo-3-7b-instruct", 32, 4096, 4096),
+        ("olmo-3-1125-32b", 64, 5120, 1024),
+    ] {
+        let model = spec(name);
+        assert!(!model.tied_embeddings);
+        let s = model.summary();
+        // Two post-sublayer norms, Q and K norms before head splitting, and one final norm.
+        assert_eq!(
+            s.params_by_class[&TensorClass::Norm],
+            layers * (3 * hidden + kv_width) + hidden
+        );
+        assert_eq!(s.kv_elements_per_token, layers * 2 * kv_width);
+        let windows: Vec<_> = model
+            .groups
+            .iter()
+            .flat_map(|g| std::iter::repeat_n(g.window, g.len() as usize))
+            .collect();
+        assert_eq!(
+            windows,
+            [Some(4096), Some(4096), Some(4096), None].repeat(usize::try_from(layers / 4).unwrap())
+        );
+    }
 }

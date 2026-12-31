@@ -427,7 +427,7 @@ def _attention(  # noqa: PLR0915
             mt == "glm4_moe" and c.get("use_qk_norm", False)
         ):
             p["norm"] += 2 * d
-        if mt == "olmo2":
+        if mt in ("olmo2", "olmo3"):
             p["norm"] += (nh + nkv) * d
         if mt == "gpt_oss":
             p["norm"] += nh  # attention sinks, one logit per head

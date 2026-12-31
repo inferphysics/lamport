@@ -454,7 +454,7 @@ def _attention(
         mt == "glm4_moe" and c.get("use_qk_norm", False)
     ):  # not Llama 4
         t.append(Tensor("norm", 2 * d, "replicate"))
-    if mt == "olmo2":
+    if mt in ("olmo2", "olmo3"):
         t.append(Tensor("norm", nh * d, "heads"))
         t.append(Tensor("norm", nkv * d, "kv_heads"))
     if mt == "gpt_oss":
@@ -630,8 +630,8 @@ def _windowed(c: dict[str, Any], mt: str) -> list[bool]:
         return [not rope for rope in _uses_rope(c)]
     if mt == "gemma2":
         return [i % 2 == 0 for i in range(n)]
-    if mt == "gemma3_text":
-        every = c.get("sliding_window_pattern") or 6
+    if mt in ("gemma3_text", "olmo3"):
+        every = 4 if mt == "olmo3" else c.get("sliding_window_pattern") or 6
         return [(i + 1) % every != 0 for i in range(n)]
     return [False] * n
 
@@ -642,7 +642,10 @@ def spans(c: dict[str, Any], mt: str) -> list[tuple[int | None, int | None]]:
     Qwen2/Qwen3 window layers ``>= max_window_layers`` only with ``use_sliding_window``, Gemma 2
     windows the even layers and Gemma 3 all but every ``sliding_window_pattern``-th, and Llama 4
     chunks its RoPE layers by ``attention_chunk_size`` when that is set. SmolLM3 windows its
-    NoPE layers only when sliding-window attention is enabled."""
+    NoPE layers only when sliding-window attention is enabled. OLMo 3 defaults to a 4096-token
+    window on three out of four layers."""
+    if mt == "olmo3" and c.get("sliding_window") is None:
+        c = dict(c, sliding_window=4096)
     types = c.get("layer_types")
     if types is not None:
         return _typed_spans(c, mt, types)

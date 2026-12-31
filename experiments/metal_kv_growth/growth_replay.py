@@ -167,7 +167,11 @@ def dump(path, data):
 
 
 def device_times(raw, host, points):
-    doc = bandwidth(raw, host)
+    return measurement_times(bandwidth(raw, host), points)
+
+
+def measurement_times(doc, points):
+    """Extract the stock model's device term after fitting only the supplied rates."""
     with TemporaryDirectory() as folder:
         bw, cal = (Path(folder) / f for f in ("bw.yaml", "bw.calib.yaml"))
         dump(bw, doc)

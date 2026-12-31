@@ -90,3 +90,54 @@ def test_reject_mutation(field, bad):
 def test_fit_archive():
     samples, _, _ = load(HERE, "fit")
     assert set(samples) == set(grid("fit"))
+
+
+def test_paired():
+    from growth_report import paired
+
+    a = [1000000] * STEPS
+    b = [1000000] * (STEPS - 1) + [65000000]
+    assert paired(b, a) == (0, 64, 1)
+    assert paired(a, b) == (0, -64, -1)
+    with pytest.raises(AssertionError):
+        paired(a[:-1], b)
+
+
+def test_time_shift():
+    from growth_replay import grid, spec
+
+    for split in GRID:
+        points = [spec(split, *k) for k in grid(split)]
+        for w, x in zip(points[::2], points[1::2], strict=True):
+            assert w["concurrency"] == x["concurrency"]
+            assert w["isl"] + 1 == x["isl"]
+            assert (w["isl"] + w["osl"]) % 256 == 0
+
+
+def test_control_capacity():
+    # Validate the intervention on a synthetic row. It must already be extended.
+    from growth_design import fingerprint
+
+    row = dict(
+        batch=12,
+        boundary=768,
+        arm="R",
+        live=705,
+        capacity=[768, 1024, 1024],
+        ns=[1] * 64,
+        tokens_sha256="f" * 64,
+        prompt_sha256=fingerprint(inputs(0, 12, 768, "R")),
+    )
+    validate(row, (12, 768, "R"), 0)
+    with pytest.raises(AssertionError):
+        validate({**row, "capacity": [768, 768, 1024]}, (12, 768, "R"), 0)
+
+
+def test_full_archive():
+    from growth_report import audit
+
+    train, held, fit, test, doc, times, preds = audit()
+    assert len(train) == len(held) == len(preds) == len(times) == 12
+    assert len(fit) == 12 and len(test) == 18 and len(doc["bandwidth"]) == 189
+    assert all(len(g) == BLOCKS for g in test.values())
+    assert set(preds) == {p.id for p in held}

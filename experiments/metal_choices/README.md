@@ -14,6 +14,17 @@ The first of four sets finished about a second sooner, the last about a
 second later. Exporting for sixteen removed that last delay. This last
 observation is a [separately recorded follow-up](EXPLORATION.md).
 
+**What if four slots are all you have?** In a [new test](ORDER-RESULTS.md)
+every choice used a separate call. When people wanted two answers
+to compare, sending two per person in turn took 1.08 s for the mean caller
+versus 1.40 s sending one per person. The last caller still waited
+about 1.4 s either way. For a single preview send one each, and for
+complete sets send four together. The [prediction](ORDER.md) survived
+all twelve blocks on R. On the default and sixteen-slot exports,
+all six ordering differences stayed below 100 ms in magnitude.
+These are fixed-length bursts. Generated answers could differ even
+with matched seeds. The original results below are unchanged.
+
 ## What Lamport actually changed
 
 One resident, tensor-parallel size one, Qwen3-0.6B-Base with BF16 weights and

@@ -1,0 +1,128 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 445" width="1120" height="445" role="img" aria-labelledby="title desc">
+<title id="title">Four callers sharing four slots</title>
+<desc id="desc">Time to receive one, two or four choices per caller. Each row changes the order of the same sixteen requests. Dots mark the average caller. Rings mark the last.</desc>
+<rect width="1120" height="445" fill="white"/>
+<g font-family="system-ui, sans-serif" fill="#192f44">
+<text x="28.0" y="41" font-size="25" text-anchor="start" font-weight="700" fill="#192f44">Four callers sharing four slots</text>
+<circle cx="620.0" cy="34" r="4.5" fill="#007669" stroke="#007669" stroke-width="2.5"/>
+<text x="640.0" y="40" font-size="18" text-anchor="start" font-weight="550" fill="#192f44">Mean caller wait</text>
+<circle cx="846.0" cy="34" r="9" fill="white" stroke="#aa411f" stroke-width="2.5"/>
+<text x="866.0" y="40" font-size="18" text-anchor="start" font-weight="550" fill="#192f44">Last caller ready</text>
+<text x="28.0" y="91" font-size="18" text-anchor="start" font-weight="650" fill="#192f44">Write order</text>
+<text x="28.0" y="165" font-size="18" text-anchor="start" font-weight="650" fill="#192f44">Single</text>
+<text x="28.0" y="190" font-size="14" text-anchor="start" font-weight="650" fill="#192f44">A</text>
+<text x="39.0" y="190" font-size="14" text-anchor="start" font-weight="650" fill="#007669">B</text>
+<text x="50.0" y="190" font-size="14" text-anchor="start" font-weight="650" fill="#4052ad">C</text>
+<text x="61.0" y="190" font-size="14" text-anchor="start" font-weight="650" fill="#aa411f">D</text>
+<text x="77.0" y="190" font-size="14" text-anchor="start" font-weight="650" fill="#192f44">A</text>
+<text x="88.0" y="190" font-size="14" text-anchor="start" font-weight="650" fill="#007669">B</text>
+<text x="99.0" y="190" font-size="14" text-anchor="start" font-weight="650" fill="#4052ad">C</text>
+<text x="110.0" y="190" font-size="14" text-anchor="start" font-weight="650" fill="#aa411f">D</text>
+<text x="126.0" y="190" font-size="14" text-anchor="start" font-weight="650" fill="#192f44">A</text>
+<text x="137.0" y="190" font-size="14" text-anchor="start" font-weight="650" fill="#007669">B</text>
+<text x="148.0" y="190" font-size="14" text-anchor="start" font-weight="650" fill="#4052ad">C</text>
+<text x="159.0" y="190" font-size="14" text-anchor="start" font-weight="650" fill="#aa411f">D</text>
+<text x="175.0" y="190" font-size="14" text-anchor="start" font-weight="650" fill="#192f44">A</text>
+<text x="186.0" y="190" font-size="14" text-anchor="start" font-weight="650" fill="#007669">B</text>
+<text x="197.0" y="190" font-size="14" text-anchor="start" font-weight="650" fill="#4052ad">C</text>
+<text x="208.0" y="190" font-size="14" text-anchor="start" font-weight="650" fill="#aa411f">D</text>
+<text x="28.0" y="251" font-size="18" text-anchor="start" font-weight="650" fill="#192f44">Pair</text>
+<text x="28.0" y="276" font-size="14" text-anchor="start" font-weight="650" fill="#192f44">A</text>
+<text x="39.0" y="276" font-size="14" text-anchor="start" font-weight="650" fill="#192f44">A</text>
+<text x="50.0" y="276" font-size="14" text-anchor="start" font-weight="650" fill="#007669">B</text>
+<text x="61.0" y="276" font-size="14" text-anchor="start" font-weight="650" fill="#007669">B</text>
+<text x="77.0" y="276" font-size="14" text-anchor="start" font-weight="650" fill="#4052ad">C</text>
+<text x="88.0" y="276" font-size="14" text-anchor="start" font-weight="650" fill="#4052ad">C</text>
+<text x="99.0" y="276" font-size="14" text-anchor="start" font-weight="650" fill="#aa411f">D</text>
+<text x="110.0" y="276" font-size="14" text-anchor="start" font-weight="650" fill="#aa411f">D</text>
+<text x="126.0" y="276" font-size="14" text-anchor="start" font-weight="650" fill="#192f44">A</text>
+<text x="137.0" y="276" font-size="14" text-anchor="start" font-weight="650" fill="#192f44">A</text>
+<text x="148.0" y="276" font-size="14" text-anchor="start" font-weight="650" fill="#007669">B</text>
+<text x="159.0" y="276" font-size="14" text-anchor="start" font-weight="650" fill="#007669">B</text>
+<text x="175.0" y="276" font-size="14" text-anchor="start" font-weight="650" fill="#4052ad">C</text>
+<text x="186.0" y="276" font-size="14" text-anchor="start" font-weight="650" fill="#4052ad">C</text>
+<text x="197.0" y="276" font-size="14" text-anchor="start" font-weight="650" fill="#aa411f">D</text>
+<text x="208.0" y="276" font-size="14" text-anchor="start" font-weight="650" fill="#aa411f">D</text>
+<text x="28.0" y="337" font-size="18" text-anchor="start" font-weight="650" fill="#192f44">Full</text>
+<text x="28.0" y="362" font-size="14" text-anchor="start" font-weight="650" fill="#192f44">A</text>
+<text x="39.0" y="362" font-size="14" text-anchor="start" font-weight="650" fill="#192f44">A</text>
+<text x="50.0" y="362" font-size="14" text-anchor="start" font-weight="650" fill="#192f44">A</text>
+<text x="61.0" y="362" font-size="14" text-anchor="start" font-weight="650" fill="#192f44">A</text>
+<text x="77.0" y="362" font-size="14" text-anchor="start" font-weight="650" fill="#007669">B</text>
+<text x="88.0" y="362" font-size="14" text-anchor="start" font-weight="650" fill="#007669">B</text>
+<text x="99.0" y="362" font-size="14" text-anchor="start" font-weight="650" fill="#007669">B</text>
+<text x="110.0" y="362" font-size="14" text-anchor="start" font-weight="650" fill="#007669">B</text>
+<text x="126.0" y="362" font-size="14" text-anchor="start" font-weight="650" fill="#4052ad">C</text>
+<text x="137.0" y="362" font-size="14" text-anchor="start" font-weight="650" fill="#4052ad">C</text>
+<text x="148.0" y="362" font-size="14" text-anchor="start" font-weight="650" fill="#4052ad">C</text>
+<text x="159.0" y="362" font-size="14" text-anchor="start" font-weight="650" fill="#4052ad">C</text>
+<text x="175.0" y="362" font-size="14" text-anchor="start" font-weight="650" fill="#aa411f">D</text>
+<text x="186.0" y="362" font-size="14" text-anchor="start" font-weight="650" fill="#aa411f">D</text>
+<text x="197.0" y="362" font-size="14" text-anchor="start" font-weight="650" fill="#aa411f">D</text>
+<text x="208.0" y="362" font-size="14" text-anchor="start" font-weight="650" fill="#aa411f">D</text>
+<text x="373.0" y="91" font-size="19" text-anchor="middle" font-weight="650" fill="#192f44">1 ready</text>
+<text x="261.0" y="120" font-size="15" text-anchor="middle" font-weight="450" fill="#192f44">0 s</text>
+<path d="M261.0 130v248" stroke="#dbe4ec"/>
+<text x="335.7" y="120" font-size="15" text-anchor="middle" font-weight="450" fill="#192f44">1 s</text>
+<path d="M335.7 130v248" stroke="#dbe4ec"/>
+<text x="410.3" y="120" font-size="15" text-anchor="middle" font-weight="450" fill="#192f44">2 s</text>
+<path d="M410.3 130v248" stroke="#dbe4ec"/>
+<text x="485.0" y="120" font-size="15" text-anchor="middle" font-weight="450" fill="#192f44">3 s</text>
+<path d="M485.0 130v248" stroke="#dbe4ec"/>
+<path d="M313.4 170H314.4" stroke="#95a9b8" stroke-width="3"/>
+<circle cx="314.4" cy="170" r="9" fill="white" stroke="#aa411f" stroke-width="2.5"/>
+<circle cx="313.4" cy="170" r="4.5" fill="#007669" stroke="#007669" stroke-width="2.5"/>
+<text x="313.4" y="200" font-size="16" text-anchor="middle" font-weight="650" fill="#007669">0.70</text>
+<path d="M340.6 256H367.4" stroke="#95a9b8" stroke-width="3"/>
+<circle cx="367.4" cy="256" r="9" fill="white" stroke="#aa411f" stroke-width="2.5"/>
+<circle cx="340.6" cy="256" r="4.5" fill="#007669" stroke="#007669" stroke-width="2.5"/>
+<text x="340.6" y="286" font-size="16" text-anchor="middle" font-weight="650" fill="#007669">1.07</text>
+<path d="M392.0 342H470.2" stroke="#95a9b8" stroke-width="3"/>
+<circle cx="470.2" cy="342" r="9" fill="white" stroke="#aa411f" stroke-width="2.5"/>
+<circle cx="392.0" cy="342" r="4.5" fill="#007669" stroke="#007669" stroke-width="2.5"/>
+<text x="392.0" y="372" font-size="16" text-anchor="middle" font-weight="650" fill="#007669">1.75</text>
+<text x="666.0" y="91" font-size="19" text-anchor="middle" font-weight="650" fill="#192f44">2 ready</text>
+<text x="554.0" y="120" font-size="15" text-anchor="middle" font-weight="450" fill="#192f44">0 s</text>
+<path d="M554.0 130v248" stroke="#dbe4ec"/>
+<text x="628.7" y="120" font-size="15" text-anchor="middle" font-weight="450" fill="#192f44">1 s</text>
+<path d="M628.7 130v248" stroke="#dbe4ec"/>
+<text x="703.3" y="120" font-size="15" text-anchor="middle" font-weight="450" fill="#192f44">2 s</text>
+<path d="M703.3 130v248" stroke="#dbe4ec"/>
+<text x="778.0" y="120" font-size="15" text-anchor="middle" font-weight="450" fill="#192f44">3 s</text>
+<path d="M778.0 130v248" stroke="#dbe4ec"/>
+<path d="M658.4 170H659.5" stroke="#95a9b8" stroke-width="3"/>
+<circle cx="659.5" cy="170" r="9" fill="white" stroke="#aa411f" stroke-width="2.5"/>
+<circle cx="658.4" cy="170" r="4.5" fill="#007669" stroke="#007669" stroke-width="2.5"/>
+<text x="658.4" y="200" font-size="16" text-anchor="middle" font-weight="650" fill="#007669">1.40</text>
+<path d="M634.6 256H661.2" stroke="#95a9b8" stroke-width="3"/>
+<circle cx="661.2" cy="256" r="9" fill="white" stroke="#aa411f" stroke-width="2.5"/>
+<circle cx="634.6" cy="256" r="4.5" fill="#007669" stroke="#007669" stroke-width="2.5"/>
+<text x="634.6" y="286" font-size="16" text-anchor="middle" font-weight="650" fill="#007669">1.08</text>
+<path d="M686.0 342H763.5" stroke="#95a9b8" stroke-width="3"/>
+<circle cx="763.5" cy="342" r="9" fill="white" stroke="#aa411f" stroke-width="2.5"/>
+<circle cx="686.0" cy="342" r="4.5" fill="#007669" stroke="#007669" stroke-width="2.5"/>
+<text x="686.0" y="372" font-size="16" text-anchor="middle" font-weight="650" fill="#007669">1.77</text>
+<text x="959.0" y="91" font-size="19" text-anchor="middle" font-weight="650" fill="#192f44">4 ready</text>
+<text x="847.0" y="120" font-size="15" text-anchor="middle" font-weight="450" fill="#192f44">0 s</text>
+<path d="M847.0 130v248" stroke="#dbe4ec"/>
+<text x="921.7" y="120" font-size="15" text-anchor="middle" font-weight="450" fill="#192f44">1 s</text>
+<path d="M921.7 130v248" stroke="#dbe4ec"/>
+<text x="996.3" y="120" font-size="15" text-anchor="middle" font-weight="450" fill="#192f44">2 s</text>
+<path d="M996.3 130v248" stroke="#dbe4ec"/>
+<text x="1071.0" y="120" font-size="15" text-anchor="middle" font-weight="450" fill="#192f44">3 s</text>
+<path d="M1071.0 130v248" stroke="#dbe4ec"/>
+<path d="M1053.1 170H1053.1" stroke="#95a9b8" stroke-width="3"/>
+<circle cx="1053.1" cy="170" r="9" fill="white" stroke="#aa411f" stroke-width="2.5"/>
+<circle cx="1053.1" cy="170" r="4.5" fill="#007669" stroke="#007669" stroke-width="2.5"/>
+<text x="1053.1" y="200" font-size="16" text-anchor="middle" font-weight="650" fill="#007669">2.76</text>
+<path d="M1030.5 256H1055.2" stroke="#95a9b8" stroke-width="3"/>
+<circle cx="1055.2" cy="256" r="9" fill="white" stroke="#aa411f" stroke-width="2.5"/>
+<circle cx="1030.5" cy="256" r="4.5" fill="#007669" stroke="#007669" stroke-width="2.5"/>
+<text x="1030.5" y="286" font-size="16" text-anchor="middle" font-weight="650" fill="#007669">2.46</text>
+<path d="M979.9 342H1056.5" stroke="#95a9b8" stroke-width="3"/>
+<circle cx="1056.5" cy="342" r="9" fill="white" stroke="#aa411f" stroke-width="2.5"/>
+<circle cx="979.9" cy="342" r="4.5" fill="#007669" stroke="#007669" stroke-width="2.5"/>
+<text x="979.9" y="372" font-size="16" text-anchor="middle" font-weight="650" fill="#007669">1.78</text>
+<text x="560.0" y="418" font-size="16" text-anchor="middle" font-weight="450" fill="#192f44">Seconds from release   /   Labels show mean wait   /   Medians across 12 server launches, 4 waves per order in each</text>
+</g>
+</svg>

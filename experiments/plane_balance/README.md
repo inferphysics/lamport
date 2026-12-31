@@ -1,36 +1,49 @@
-# Five protected memory planes with shared boundary rows
+# Five protected planes with common address pins
 
-[Challenge 8](../../HACKATHON.md#8-design-the-cheapest-chip) · **$119.24 per card**
-in the silicon model, **9.627486 ms/token** in the engine and **9.885053 ms**
-in a separate issue schedule. Llama 3.1 70B with FP8 weights, KV and
-compute, context 4096, 32 simultaneous decodes and eight identical stacks.
-Each stack has one logic die, five bonded memory planes, fourteen compute
-panels and sixteen protected ports.
+[Challenge 8](../../HACKATHON.md#8-design-the-cheapest-chip) · **$117.31 per card** in the silicon model,
+**9.627486 ms/token** in the engine and **9.885053 ms** in an independent
+issue schedule. Llama 3.1 70B with FP8 weights, KV and compute, context
+4096, 32 simultaneous decodes and eight identical stacks. Each stack has
+one logic die, five bonded memory planes, fourteen compute panels and
+sixteen ports. Each beat still carries twelve check bits per 1024 data bits.
 
-The first version of [#505](https://github.com/yonabeya/lamport/tree/81cd65368524d64c7290bde5bd787bb41b7fda25/experiments/plane_balance)
-used six planes and cost $124.24. [#474's later version](https://github.com/sdwous/lamport/tree/741fd5936b9ef6d33f3fc434c9c6e6ecbc65a98e/experiments/sf7_split_rows)
-shares boundaries too, omits in-service ECC and screens all sixteen ports
-together for $121.80. Here I keep correction and eight-port screening.
-A smaller array pitch and one spare mux group per mat move the cost
-minimum to **five**. The sixth plane now runs into a logic area floor.
+The important constraint is that the ports already have to open and restore
+rows together. Broadcast one address and qualify it with one of five
+registered selects. This removes a column of vertical contacts. Repair
+a complete group of four wordlines, including both sides of a shared
+end, if any of the four fails. Retain one such spare group per strip.
 
-[#474's subsequent five-plane estimate](https://github.com/sdwous/lamport/tree/f2cdee39965a41d11e9dc26d2c927602820bb25e/experiments/sf7_split_rows)
-uses the same area and charges $0.26 per stack to screen all sixteen ports.
-Applying just that tester price here gives $118.19 too.
-Removing check bits makes no difference to the footprint in that
-comparison. The two retention holds and the final all-port service test
-do not halve when going from eight ports to sixteen.
+## Where the saving comes from
 
-Other sensitivities relative to the earlier $121.80 design follow.
+The [earlier five-plane version](https://github.com/yonabeya/lamport/tree/62015222542c7383a229bc772a5e2adba0ec5889/experiments/plane_balance)
+cost $119.24. [#474's five-plane estimate](https://github.com/sdwous/lamport/tree/f2cdee39965a41d11e9dc26d2c927602820bb25e/experiments/sf7_split_rows)
+subsequently used the same area and charged $0.26 per stack to screen
+sixteen ports. At the same tester price the protected version also
+costs $118.19. The extra check bits fit in that footprint.
 
-* The 30 nm spacing is a roadmap target. At 30.5 nm this card costs
-  $123.48. A separate DDR5 density check puts it at $132.26.
-* Compared to an otherwise matched design with two spare groups, a
-  1.63% relative loss of good stacks erases the saving. There are no
-  measured fault counts for this design.
-* At 25 °C inlet, the peak thermal estimate is 84.81 °C against an
-  85 °C limit. Just 2 °C more at the inlet fails. No cooler or power
-  delivery equipment is priced in the challenge bill.
+| Protected implementation | Test USD/stack | Model USD/card |
+| --- | ---: | ---: |
+| Separate commands, eight spare rows, eight ports tested at once | 0.38 | 119.24 |
+| Same, sixteen ports tested at once | 0.26 | 118.19 |
+| Share commands only, sixteen ports | 0.26 | 117.97 |
+| Reduce spare rows only, sixteen ports | 0.26 | 117.55 |
+| **Both changes, sixteen ports** | **0.26** | **117.31** |
+| Both, every test page needs a fresh activation | 0.28 | 117.48 |
+| Both, keep the old eight-port charge | 0.38 | 118.36 |
+
+[The new test schedule](FACTORY.md) accounts for the holds, probes and
+service trips that cannot simply be halved. A slower paired write or a
+smaller tester can raise the bill. Whether all ports can be powered at
+once on the fixture is open.
+
+* A **0.5844% relative loss** of good stacks erases the row saving vs
+  eight spares. There are no defect counts for these arrays.
+* At a 25 °C inlet the estimated peak is **84.67 °C**. Leaving two
+  interior positions free of panels cuts that peak by 0.24 °C relative
+  to the earlier corner arrangement on this site. An inlet 2 °C
+  warmer fails. Cooling and power delivery hardware are outside the bill.
+* The 30 nm spacing is a roadmap target. At 30.5 nm the estimate rises
+  to $121.29. A separate DDR5 density control gives $129.99.
 
 ## Reproduce
 
@@ -50,6 +63,7 @@ uv run lamport size --model models/llama-3.1-70b \
 uv run python experiments/hackathon/score.py chip \
   experiments/plane_balance/sizing.json silicon/plane-balance.yaml
 uv run python -m experiments.plane_balance.report
+uv run python -m experiments.plane_balance.replay
 uv run pytest -q tests/python/test_plane_balance.py
 ~~~
 
@@ -89,8 +103,9 @@ queue traffic, and rederive the following changes.
 3. Stage the next block's side and leading matrix reads during one ring
    interval. Use the other for appends. Charge two 500 MHz control cycles
    per opening. Check the new counter, strobes and masks in RTL and gates.
-4. Re-evaluate placement, power, timing, yield sensitivity and thermal
-   behavior. [CHECKS.md](CHECKS.md) includes adverse cases.
+4. Share address wires, time the tester program and check what fewer
+   spare rows cost in repair capacity. Enumerate all 120 pairs of panel
+   vacancies. [CHECKS.md](CHECKS.md) includes adverse cases.
 
 ## Price bridge
 
@@ -103,16 +118,16 @@ its original price bridge are still available in [report.py](report.py).
 | --- | ---: | ---: |
 | First version, six planes, 80 appends, 800 nm² cell | 17.554560 | 124.24 |
 | First version's five-plane alternative, 64 appends | 20.408 | 125.46 |
-| **Five, 64, staggered 30 nm, one spare group, ≥1.8 µm sense** | **19.445184** | **119.24** |
-| Keep 80 appends | 19.584576 | 120.13 |
-| Keep two repair groups | 19.748352 | 121.15 |
-| Keep ≥2 µm sense | 19.689120 | 120.78 |
-| Keep both two groups and ≥2 µm | 19.960320 | 122.57 |
-| Independent ends for every port | 19.689120 | 120.78 |
-| At most 83% cells in a local array | 20.037600 | 123.06 |
-| 30.25 nm pitch | 19.763552 | 121.26 |
-| 30.50 nm pitch | 20.102656 | 123.48 |
-| 31 nm pitch | 20.771008 | 127.78 |
+| **Five, 64, staggered 30 nm, one spare group per axis, ≥1.8 µm sense** | **19.305120** | **117.31** |
+| Keep 80 appends | 19.409472 | 117.97 |
+| Keep two column repair groups | 19.571520 | 119.06 |
+| Keep ≥2 µm sense | 19.513824 | 118.61 |
+| Keep both two column groups and ≥2 µm | 19.783104 | 120.40 |
+| Independent ends for every port | 19.513824 | 118.61 |
+| At most 83% cells in a local array | 19.861664 | 120.88 |
+| 30.25 nm pitch | 19.622400 | 119.38 |
+| 30.50 nm pitch | 19.924992 | 121.29 |
+| 31 nm pitch | 20.590528 | 125.56 |
 
 The sizer varies device count and FP8 peak for a fixed memory geometry.
 At 13 panels the engine takes 10.208 ms. At 15, the area still fits but
@@ -123,11 +138,11 @@ gives the following first-pass costs.
 
 | Planes, 64 appends | Memory mm² | Logic mm² at 14 panels | USD at larger area |
 | --- | ---: | ---: | ---: |
-| 4 | 24.165 | 18.107 | 126.43 |
-| 5 | 19.445 | 17.646 | 119.24 |
-| 6 | 16.719 | 17.389 | 123.06 |
-| 7 | 14.752 | 17.180 | 138.30 |
-| 8 | 13.294 | 17.050 | 154.04 |
+| 4 | 24.061 | 18.095 | 124.55 |
+| 5 | 19.305 | 17.595 | 117.31 |
+| 6 | 16.583 | 17.343 | 121.76 |
+| 7 | 14.620 | 17.138 | 137.09 |
+| 8 | 13.140 | 16.984 | 152.52 |
 
 This holds test policy fixed and ignores refloorplanning costs. Taller
 stacks and longer bitlines would need their own physical checks. There
@@ -136,13 +151,13 @@ is no claim of global optimality.
 ## Card bill
 
 ~~~text
-A = 4.356 × 4.464 = 19.445184 mm²
+A = 4.348 × 4.440 = 19.305120 mm²
 r = 148 / (√A + 0.0125)
-gross = floor(π r (r − √2)) = 3370
+gross = floor(π r (r − √2)) = 3395
 wafer set = 8000 + 5 × (5992 + 1000) = 42960 USD
 G = 0.99 × 0.995⁵ × (1 + 0.09 A / 1000)⁻¹⁰ × 0.975 × (1 + 0.08 A / 1000)⁻¹⁰
-  = 0.91077419
-card = 8 × ((42960 / 3370 + 0.38) / G + 0.025253 A) = 119.239299 USD
+  = 0.91099072
+card = 8 × ((42960 / 3395 + 0.26) / G + 0.025253 A) = 117.305448 USD
 ~~~
 
 The first five-plane write-up transcribed G incorrectly. The formula,
@@ -151,14 +166,15 @@ attach factor. The test now checks both displayed numbers.
 
 | Adverse change | USD/card |
 | --- | ---: |
-| Each join succeeds at 95% | 149.26 |
-| Memory loss on every plane | 139.71 |
-| Eight attaches required on a common substrate | 130.46 |
-| All three together | 190.36 |
-| Repeat full test | 122.58 |
-| Serialize the memory test | 133.38 |
-| Full controller area per port | 135.94 |
-| 10% extra logic or 0.35 mm²/MB SRAM, separately | 119.24 |
+| Each join succeeds at 95% | 146.83 |
+| Memory loss on every plane | 137.38 |
+| Eight attaches required on a common substrate | 128.37 |
+| All three together | 187.19 |
+| Repeat full test | 119.59 |
+| Serialize the old eight-port memory test | 132.41 |
+| Full controller area per port | 134.47 |
+| 10% extra logic | 117.62 |
+| 0.35 mm²/MB SRAM | 117.31 |
 
 The sizer applies the memory factor once. In the independent-loss
 control, raise the entire `0.975 × (1 + 0.08 A / 1000)⁻¹⁰` term to
@@ -170,16 +186,10 @@ No repair or parallel-contact yield uplift is taken. Use the price
 book for the original source of each rate, including the Samsung logic
 price midpoint and 10 nm class proxy for a future DRAM wafer.
 
-Use one logic test interval of 6 A / 50 seconds. Count 1.8% per join
-in addition. For memory, take the longer of 14 intervals divided by
-eight and [#455's 3.930936048 s screen](https://github.com/strongkeep-debug/lamport/tree/cbc8b84b3e0532b9eca5c4fe45999ddc8b734f6c/experiments/split_rows/screen).
-This retains two 32 ms holds, 200 ns raw commands and the service-rate
-queue pass. Test two **complete columns** of four ports together.
-At 44 accesses per physical page address with eight ports, 11,600
-groups require 16,332,800 raw commands vs 16,490,496 in that allowance.
-The area term of 4.083489 s exceeds the 3.930936048 s floor. Use
-2.333422 s for logic and 0.210008 s for five joins. At $0.0382 per
-second × 321.943/218.056 round the sum up to $0.38 per stack. Coverage
-of shared edges and remapped columns needs verification on silicon.
+For the selected test charge, use the two maxima in [factory.py](factory.py)
+plus one logic interval, 4.581090976 s in total. Multiply by $0.0382/s
+and 321.943/218.056. Round up to cents. The first six-plane design
+retains the longer [#455 test](https://github.com/strongkeep-debug/lamport/tree/cbc8b84b3e0532b9eca5c4fe45999ddc8b734f6c/experiments/split_rows/screen)
+or 14/8 logic intervals, whichever takes longer, as its memory allowance.
 All costs here exclude redesign, routing, licensing, masks, host and
 cooling. They are projections for comparison within this model.

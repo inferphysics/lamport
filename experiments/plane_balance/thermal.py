@@ -59,6 +59,7 @@ def screen(
     extra: float = 0,
     concentrated: bool = False,
     overlay: bool = False,
+    vacant: tuple[int, ...] | None = None,
 ) -> Heat:
     """Logic-face temperature rise with an isothermal inlet, insulated sides and back."""
     width, height = site.dimensions_mm
@@ -76,6 +77,10 @@ def screen(
 
     if panels not in (14, 15):
         raise ValueError("only the two populated floorplans are defined")
+    if vacant is None:
+        vacant = (0, 15) if panels == 14 else (0,)
+    if len(set(vacant)) != 16 - panels or not set(vacant).issubset(range(16)):
+        raise ValueError("unused panel sites must match the floorplan")
     total = site.power(panels) + extra
     ram = fraction * (8 * 1.6 * 0.77 + ROW_ALLOWANCE + extra)
     wires = 1.077402
@@ -105,7 +110,7 @@ def screen(
         rectangle(
             left + site.array_x / 1000, top, site.strip / 1000, site.height / 1000, wires / 16
         )
-        if n == 0 or (panels == 14 and n == 15):
+        if n in vacant:
             continue
         x0 = left + (site.array_x / 1000 - 1.050624) / 2
         y0 = top + (site.height / 1000 - 0.54648) / 2

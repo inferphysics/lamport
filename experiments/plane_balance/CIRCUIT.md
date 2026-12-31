@@ -56,6 +56,42 @@ read disturb, cell repair and restoration current need characterization.
 Retire a defective shared group collectively. Never substitute a different
 wordline on just one side. No screening or repair gain enters the yield.
 
+## Shared pins
+
+A single transaction here addresses at most one plane. In each port use a
+common vertical bus and qualify it with a private plane select. The
+controller registers the one-hot select alongside its address and strobes.
+On an idle tick, layer advance, reset or rejected command every select
+is low. An unselected plane ignores the bus. It holds its local open state
+until a qualified close. No new serialized control beat enters the schedule.
+
+| Per port | Pins |
+| --- | ---: |
+| Wordline 10, even mat 7, odd mat 6, phase 2 | 25 |
+| Open, restore, read and write strobes for this port | 4 |
+| Reset and differential clock | 3 |
+| Select, test mode, ready and error for each of five planes | 20 |
+| Payload and checks | 1036 |
+| **Total** | **1088** |
+
+Use the existing plane-local test path for raw data before repair.
+On a partial transfer, the other ports see the select but neither
+I/O strobe. At code zero the neighbors still open and restore together.
+The four-port decoder is tested down to its registered outputs. Local
+strobe gates, the clock tree, test entry and return signals are interface
+requirements. They have no timing model here. Return flags are for
+supervision. The nominal service program has no retries or stalls.
+
+The electrical budget retains the six-plane control's 19,648-net
+allowance for `16 × 1088 = 17408` nets. As a fanout check, charge each
+of the 32 common pins four more loads per port at the full per-net
+38.08 fF. This gives 19,456 equivalent loads within that allowance.
+It leaves little margin for repeaters or longer routes. The timing
+check below stops at a **5 fF logic load** before the output driver.
+The bond capacitance and the receiver setup times need a separate
+driver and extraction study. [The adverse timing cases](CHECKS.md)
+include slower openings and slower bursts.
+
 ## Command checks
 
 A layer begins at main stripe `2144 i`. Its side starts at `175536 + 9 i`.
@@ -101,7 +137,7 @@ vvp "$work/sim"
 ~~~
 
 Both print `PASS 399383 legal commands, 52 invalid + latched cases`.
-Generic synthesis used 361 cells here. For a separate technology mapping,
+Generic synthesis used 373 cells here. For a separate technology mapping,
 point `LIB` at the [ASAP7 NLDM directory](https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/tree/3dd5892cd1d7559b1c9a1efadd25adde5b6c2820/flow/platforms/asap7/lib/NLDM)
 from the pinned revision. The script accepts the original gzip or plain
 library files. No external files are downloaded by the experiment.
@@ -111,11 +147,11 @@ python characterize.py "$LIB"
 python characterize.py "$LIB" --sta
 ~~~
 
-The first command maps the 71 registers and the combinational logic
+The first command maps the 73 registers and the combinational logic
 using the TT RVT libraries. ABC gets a target of 850 ps. It reports
-426 cells with total area 47.53080 µm². A third simulation uses functional
+443 cells with total area 48.95964 µm². A third simulation uses functional
 models read from Liberty. It gives the same result. Four copies at 40%
-utilization need 475.308 µm² compared with the 2,525.02 µm² allocated as
+utilization need 489.5964 µm² compared with the 2,525.02 µm² allocated as
 two controller-sized blocks in [the ledger](layout.py). The ledger also
 retains the original six command/repair blocks and sixteen selectors.
 
@@ -128,9 +164,9 @@ uncertainty. Values below are worst slacks in ps with no wire model.
 
 | Corner | 1 GHz setup | 500 MHz setup | Hold, both | 500 MHz estimated mW |
 | --- | ---: | ---: | ---: | ---: |
-| TT | 130.507 | 1130.507 | 25.862 | 0.0477 |
-| SS | **−212.332** | 787.668 | 30.937 | 0.0380 |
-| FF | 306.156 | 1306.156 | 9.162 | 0.0608 |
+| TT | 169.710 | 1169.710 | 25.862 | 0.0492 |
+| SS | **−139.000** | 861.000 | 30.937 | 0.0392 |
+| FF | 335.004 | 1335.004 | 9.162 | 0.0628 |
 
 An initial full-row counter gave −604.042 ps at 1 GHz under SS.
 The smaller counter helps but still misses the target. Use **500 MHz** for this

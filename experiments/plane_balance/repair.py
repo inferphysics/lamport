@@ -1,16 +1,16 @@
-"""Sufficient column repair scheme for the interleave in #455, and yield limits."""
+"""Repair units compatible with the interleave in #455, and yield limits."""
 
 from __future__ import annotations
 
 import math
 from collections.abc import Iterable
 
-from experiments.plane_balance.economics import bill
+from experiments.plane_balance.economics import full_test
 from experiments.plane_balance.layout import Layout
 
 
 def routes(groups: int, spares: int, failed: Iterable[int]) -> list[int] | None:
-    """Per mat, replace a whole group even for a single bad bitline. Exclude bad spares."""
+    """Replace a whole group even for one fault. Exclude bad spares."""
     bad = set(failed)
     if not bad.issubset(range(groups + spares)):
         raise ValueError("group outside mat")
@@ -18,6 +18,22 @@ def routes(groups: int, spares: int, failed: Iterable[int]) -> list[int] | None:
         return None
     spare = iter(i for i in range(groups, groups + spares) if i not in bad)
     return [next(spare) if i in bad else i for i in range(groups)]
+
+
+def wordlines(site: Layout, failed: Iterable[int]) -> list[int] | None:
+    """Use one map along a horizontal strip, including both halves of a shared row.
+
+    Indices start at the first non-dummy wordline. A failure in any of
+    the 32 horizontal mats affects that entire strip. The trigger is
+    compared before local selection and refresh uses the very same map.
+    """
+    bad = set(failed)
+    if not bad.issubset(range(site.lines + site.row_spares)):
+        raise ValueError("wordline outside strip")
+    groups = routes(site.lines // 4, site.row_spares // 4, (j // 4 for j in bad))
+    if groups is None:
+        return None
+    return [4 * g + offset for g in groups for offset in range(4)]
 
 
 def windows(site: Layout, length: int = 16, dummy: int = 4) -> tuple[int, int]:
@@ -45,30 +61,30 @@ def margin(site: Layout, reference: float) -> float:
     package = 8 * site.area * 0.025253
     if reference <= package:
         raise ValueError("price must cover packaging")
-    return 1 - (bill(site.area, site.planes).card - package) / (reference - package)
+    return 1 - (full_test(site).card - package) / (reference - package)
 
 
-def loss(site: Layout, rate: float) -> float:
-    """Relative loss on moving from two repair groups to one per mat.
+def loss(site: Layout, rate: float, *, rows: bool = False) -> float:
+    """Relative loss on moving from two repair groups to one per domain.
 
     At fixed independent Poisson demand u, the ratio of good fractions per
-    mat is (1 + u)/(1 + u + u²/2). Hold all other yield factors constant.
+    domain is (1 + u)/(1 + u + u²/2). Hold all other yield factors constant.
     """
     if rate < 0:
         raise ValueError("negative fault rate")
-    mats = site.planes * 4 * site.vertical * 32
-    return -math.expm1(-mats * math.log1p(0.5 * rate**2 / (1 + rate)))
+    domains = site.planes * 4 * site.vertical * (1 if rows else 32)
+    return -math.expm1(-domains * math.log1p(0.5 * rate**2 / (1 + rate)))
 
 
-def crossover(site: Layout, reference: float) -> float:
-    """Poisson demand per mat at which the area saving disappears."""
+def crossover(site: Layout, reference: float, *, rows: bool = False) -> float:
+    """Poisson demand per domain at which the area saving disappears."""
     limit = margin(site, reference)
     lo, hi = 0.0, 1.0
-    if not loss(site, lo) < limit < loss(site, hi):
+    if not loss(site, lo, rows=rows) < limit < loss(site, hi, rows=rows):
         raise ValueError("no crossover in [0, 1]")
     for _ in range(60):
         mid = (lo + hi) / 2
-        if loss(site, mid) < limit:
+        if loss(site, mid, rows=rows) < limit:
             lo = mid
         else:
             hi = mid

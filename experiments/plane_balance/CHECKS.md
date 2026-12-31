@@ -78,23 +78,23 @@ The 16 data mux positions on each of 1036 wires give 16,576 data and
 check bits per bank row. Two banks are 33,152 bits. In the 32 columns,
 24 carry one extra group of 16 check bits. Starting with
 [#455's array study](https://github.com/strongkeep-debug/lamport/blob/cbc8b84b3e0532b9eca5c4fe45999ddc8b734f6c/experiments/split_rows/ARRAY.md),
-use 16 spare and four dummy bitlines per column, eight spare and four
+use 16 spare and four dummy bitlines per column, four spare and four
 dummy wordlines per mat, and no extra yield. See [REGA](https://comsec-files.ethz.ch/papers/rega_sp23.pdf#page=5),
 [Ha](https://www-vlsi.stanford.edu/people/alum/pdf/1810_Ha_DRAMEnergy.pdf#page=44) and the [dummy line example](https://patentimages.storage.googleapis.com/23/fb/40/50d7383a49c8cb/WO1997028532A1.pdf#page=31).
 
 ~~~text
 bitlines = 24 × 1060 + 8 × 1044 = 33792
-physical wordlines in one mat = 580 + 8 + 4 = 592
-physical cells per vertical column of four ports = 33792 × 257 × 592
-area per port = 1061 × 1104 µm², 85.526% cells averaged over four ports
+physical wordlines in one mat = 580 + 4 + 4 = 588
+physical cells per vertical column of four ports = 33792 × 257 × 588
+area per port = 1061 × 1098 µm², 85.412% cells averaged over four ports
 ~~~
 
 Budget 1.416 µm per driver and 1.8 µm per sense band as design
 targets. The drivers and cells need `33792 × 0.030 + 33 × 1.416` µm,
 rounded up to 1061. Take the larger of the height needed by the
-cell fraction and `(3952.817 + 256 × 1.8) / 4` µm. Round up for
-2 µm contacts. This leaves 1.432 µm per driver and 1.809 µm on
-each of 256 sense strips. Both are tight. The 592 physical wordlines
+cell fraction and `(3926.109 + 256 × 1.8) / 4` µm. Round up for
+2 µm contacts. This leaves 1.432 µm per driver and 1.820 µm on
+each of 256 sense strips. Both are tight. The 588 physical wordlines
 per mat give longer bitlines than the 496 of the first revision.
 The time checks below include a slower row and a slower burst.
 
@@ -106,13 +106,13 @@ Apply 1.30 and 1.25 bits-per-wafer factors from the
 and the [mid-twenties projection](https://futurumgroup.com/insights/micron-accelerates-3d-dram-from-a-fifth-consecutive-node-of-process-leadership/).
 
 ~~~text
-Aport = 36e6 × 0.83 × 1285312512 / (16 × 2³⁰ × 136/128 × 1.30 × 1.25)
+Aport = 36e6 × 0.83 × 1276627968 / (16 × 2³⁰ × 136/128 × 1.30 × 1.25)
 ~~~
 
 Including all repair and dummy positions here and none in the
-reference, the control takes 10.54% more array area. Scaling the
+reference, the control takes 10.39% more array area. Scaling the
 arrays at fixed aspect with the original contact strips gives
-$132.26 per card.
+$129.99 per card.
 
 ## What one group of redundancy buys
 
@@ -137,53 +137,92 @@ vertical clusters, stuck decoders or a failed spare switch.
 
 For a price P, reference R and packaging charge B = 8 × 0.025253 A,
 an extra loss fraction f of working stacks costs `(P − B)/(1 − f) + B`.
-Price parity occurs at `f = 1 − (P − B)/(R − B)`. At $121.80 this
-gives 2.1724%, or 0.4383% per plane if compounded independently.
-For a matched two-group control at $121.15 those limits shrink to
-1.6300% and 0.3281%. That control fits 3,326 physical sites vs 3,317
-in the cost model at grid origin (3750, 2300) µm.
+Price parity occurs at `f = 1 − (P − B)/(R − B)`. Against $118.18525
+this gives 0.7698%, or 0.1544% per plane if compounded independently.
+For a matched two-column-group control at $119.05907, the limits
+are 1.5228% and 0.3064%. That control fits 3355 physical sites vs
+3348 in the cost model at grid origin (4250, 15825) µm.
 
 As a separate stress test, let demand for distinct replacement groups
 be independent Poisson with mean u per mat. Ignore the small difference
 between 64 and 65 primaries. With `K = 5 × 4 × 257 × 32 = 164480`
 mats in a stack, the good fraction with one group divided by that with
-two is `((1 + u)/(1 + u + u²/2))^K`. The 1.63% limit occurs at
-**0.00044712 demands per mat**. The relative loss is 1.31% at
+two is `((1 + u)/(1 + u + u²/2))^K`. The 1.52% limit occurs at
+**0.00043205 demands per mat**. The relative loss is 1.31% at
 0.0004 and 2.03% at 0.0005. These are thresholds for a conditional
 model. No defect rate is inferred. The price book takes no repair
 credit. Correlations, failure of spare circuitry, fabrication of the
 extra selectors and common wordline failures need process data.
 
+### A separate budget for row failures
+
+[US6314030B1, 256K blocks 30](https://patents.google.com/patent/US6314030B1/en)
+describes four redundant rows alongside 512 primary rows.
+[US5808955A](https://patents.google.com/patent/US5808955A/en)
+describes four sub-wordlines per main wordline. Here a longer strip
+has 580 primary and four spare wordlines. This is a design choice.
+Neither reference characterizes this process. Keep the earlier
+eight-row alternative from [Ha, section 3.3](https://www-vlsi.stanford.edu/people/alum/pdf/1810_Ha_DRAMEnergy.pdf#page=44)
+as a control. Both include four additional dummy wordlines.
+
+Give every horizontal strip of 32 mats one common replacement address.
+A fault on any one wordline in any of those mats consumes the full
+quartet on that strip. Compare the high part of the logical row to
+a programmed index in 0–144. On match select index 145. Keep the two
+low bits, so consecutive addresses in a quartet still select four
+different wordlines in order. Apply this same map during refresh
+and on both halves of every shared edge. Leave the map off for raw
+screening. A bad spare and a fault in any primary quartet together
+exhaust the strip. [The check](repair.py) rejects out-of-range
+addresses. Tests try every single failure and faults in two groups.
+
+There are `5 × 4 × 257 = 5140` such strips. One 8-bit index plus a
+valid bit per strip gives 46,260 logical configuration bits. These must
+fit inside the local repair and decoder budgets. Fuse pitch, compare
+delay and valid-bit reliability need layout data. No packing or speed
+claim depends on the ability to replace just one failing cell.
+
+Against an eight-spare control at $117.97212, the allowable relative
+stack loss is only **0.5844%**. In the independent Poisson model above,
+now applied to strips and demands for row quartets, this occurs at
+0.00151134 demands per strip. Relative loss is 0.2564% at 0.001 and
+1.0207% at 0.002. These limits are separate from column repair.
+If both failure modes change, account for both. The 5% mapping
+reserve is unchanged throughout.
+
 ## Physical packing
 
 [packing.py](packing.py) enumerates every electrical pad of one port.
-Use five groups of 32 command pins together with the 1036 data and
-check signals. Every four nets need two contacts each and six rails.
+Use 32 shared pins and four per plane alongside the 1036 data
+and check signals. See [the bus allocation](CIRCUIT.md#shared-pins).
+Every four nets need two contacts each and six rails.
 Tie the two paths at each level,
 as in [#455's bond study](https://github.com/strongkeep-debug/lamport/blob/cbc8b84b3e0532b9eca5c4fe45999ddc8b734f6c/experiments/split_rows/bonds.py).
 Use the same 38.08 fF extra capacitance bound at 1 GHz and 1.2 V.
 Retain 1.077402 W for 19,648 logical nets as an upper budget for
-the new 19,136. There is no extra yield for redundancy.
+the new 17,408. There is no extra yield for redundancy.
 
-A 16 × 1104 µm strip at 2 µm pitch has eight columns of 552 places,
-39 whole 14-site tiles per column. Only 299 tiles are needed. All
-1196 pairs have a 14 µm span with 897 sites per rail and 230 unused.
+A 14 × 1098 µm strip at 2 µm pitch has seven columns of 549 places,
+39 whole 14-site tiles per column. Only 272 tiles are needed. All
+1088 pairs have a 14 µm span with 816 sites per rail and 35 unused.
+This gives up 81 sites per rail per port vs the earlier 16 µm strip.
+At fixed current, the load per remaining contact increases by 9.93%.
 The earlier six-plane control folds the last tile. Noise, thermal
 pad overlap with circuitry and capacitive loading need extraction.
 
-Use a 47 × 49 external grid at 90 µm, with a 20-position signal budget
+Use a 47 × 48 external grid at 90 µm, with a 20-position signal budget
 per simplex slice under [BoW](https://opencomputeproject.github.io/ODSA-BoW/bow_specification.html).
 Use three TX and three RX slices on each of two peer edges, one
-pair for the host and 26 control sites. At least 998 positions are left
-on each rail. At a single 0.63 V rail and 96.26 W, mean current is
-153 mA per supply. A 31% imbalance exceeds the 200 mA example
+pair for the host and 26 control sites. At least 975 positions are left
+on each rail. At a single 0.63 V rail and 96.46 W, mean current is
+157 mA per supply. A 28% imbalance exceeds the 200 mA example
 in this [pillar study](https://imapsource.org/article/57291.pdf#page=7).
 See the [substrate pitch roadmap](https://sweden.kyocera.com/uploads/eu/DB_SC_FCBGA_organic_substrates_A4_2024_web.pdf#page=1).
 The grid establishes site counts. It does not ensure signal escape,
 timing closure, current sharing, electromigration life or regulation.
 
-The nominal substrate allocation is 622.25 mm² across eight stacks.
-Two rows of four with 1 mm gaps occupy 20.424 × 9.928 mm, inside
+The nominal substrate allocation is 617.76 mm² across eight stacks.
+Two rows of four with 1 mm gaps occupy 20.392 × 9.880 mm, inside
 31 × 20 mm. The ring needs two end turns. Allowing 3 mm out and back,
 one vertical center pitch and two nine-bump pad depths stays below 14 mm before
 routing detours. The [BlueLynx example](https://www.prnewswire.com/news-releases/blue-cheetah-demonstrates-industry-leading-silicon-proven-die-to-die-interconnect-solution-for-chiplets-301831103.html)
@@ -198,11 +237,11 @@ as in [the prior placement study](https://github.com/strongkeep-debug/lamport/bl
 The 5 × 7 shot fits the [26 × 33 mm limit](https://www.asml.com/en/products/euv-lithography-systems/twinscan-nxe-3600d).
 Retain whole sites on partial shots. Include the half-streets,
 2 mm of edge exclusion and a further 200 µm of radial clearance.
-At grid origin (2200, 2050) µm from wafer center the checker gets
-79 full and 36 partial shots, with at least 219.8 µm clearance.
-That yields **3379 sites**, nine more than the sizer uses. Widening
-the monitor lane to 150 µm at this phase yields 3368 sites. Keeping
-102.5 µm on both axes gives 3361. This assumes identical registration
+At grid origin (1400, 1900) µm from wafer center the checker gets
+80 full and 35 partial shots, with at least 204.7 µm clearance.
+That yields **3402 sites**, seven more than the sizer uses. Widening
+the monitor lane to 150 µm at this phase yields 3392 sites. Keeping
+102.5 µm on both axes gives 3374. This assumes identical registration
 across wafers. No extra sites are used for pricing.
 
 For the aligned plasma cut retain #455's six worst-direction offsets
@@ -211,8 +250,8 @@ cut edge. The opening is 10.7 µm. To stay below 10:1, allocate 50 µm of
 memory, 15 µm logic and 30 µm for everything else. The stack is 95 µm.
 The [thinning example](https://www.set-sas.fr/wp-content/uploads/electricallyyieldingcollectivehybridbondingfor3dstackingofics.pdf)
 and [aligned cut concept](https://data.epo.org/publication-server/rest/v1.2/publication-dates/20200603/patents/EP3171399NWB1/document.pdf#page=4) do not demonstrate
-the resulting stack. A 15 µm street gives $119.37. At the original
-street and exclusions of 3 or 5 mm the model gives $120.82 or $124.06.
+the resulting stack. A 15 µm street gives $117.44. At the original
+street and exclusions of 3 or 5 mm the model gives $118.87 or $122.08.
 
 ## Time on the critical path
 
@@ -341,7 +380,7 @@ and the references in the [silicon book](../../silicon/plane-balance.yaml).
   Two 100 nm oxides, two Si/oxide interfaces and one central boundary
   give `0.2 / 1.36 + 2 × 0.0036 + 1/150 = 0.16093` mm² K/W.
   Reserve 0.20. Thickness and voids matter.
-* A thermal pad grid at 1.75 µm pitch fits over 95.58% of the site.
+* A thermal pad grid at 1.75 µm pitch covers about 95.82% of the site.
   Assume 94% effective area. In parallel, 0.80 over 94% and 1.2
   elsewhere give 0.81633 mm² K/W. Round to 0.82 at each join. See
   [the hybrid bonding review, Table 3](https://www.mdpi.com/2079-9292/14/13/2682).
@@ -355,7 +394,7 @@ and the references in the [silicon book](../../silicon/plane-balance.yaml).
   the lower face of each memory slab. The code checks conservation
   and the mean temperature against the one-dimensional network.
 
-For the nominal power figure of 95.962816 W use the high activity
+For the nominal power figure of 95.942816 W use the high activity
 estimate for all 14 panels. Place the face heat in panel rectangles,
 contact strips and the remainder of the active logic in proportion
 to the area of each class. Spread the idle term everywhere. Put half
@@ -363,28 +402,36 @@ the array energy on memory layers. For the scored map, move the
 entire 5.471474 W steering charge into the 14 panel rectangles.
 The 1.050624 × 0.54648 mm hot area per panel omits extra delivery
 height. Charge 1.077402 W on the strips. At 25 °C inlet the 144 × 128
-grid gives a peak of 84.8006 °C. Doubling the grid resolution and the
-four vertical subdivisions gives 84.8147 °C. Quadrupling gives
-84.8141 °C. Take the largest rise, rounded up to five decimal places,
-and floor `95.962816 × 60 / 59.81469` to 10 mW for a 14-panel,
-map-specific cap of **96.26 W**. There is just 0.185 °C of margin.
+grid gives a peak of 84.6576 °C. Doubling the grid resolution and the
+four vertical subdivisions gives 84.6688 °C. Quadrupling gives
+84.6734 °C. Take the largest rise, rounded up to five decimal places,
+and floor `95.942816 × 60 / 59.67344` to 10 mW for a 14-panel,
+map-specific cap of **96.46 W**. There is just 0.326 °C of margin.
 
-At 15 panels the additional panel fits in an unoccupied corner.
-Logic area is 18.220 mm². The map changes as more area is allocated
+For 14 panels, choose the two vacant sites by testing all 120 pairs on
+the coarse grid. In row-major order starting from zero, (5, 10) and
+(6, 9) both give 84.657633 °C to six places. Take (5, 10). The earlier
+(0, 15) arrangement on the same die gives 84.9132 °C at the finest
+resolution. This move changes peak temperature and leaves total power
+and mean temperature unchanged. Wire lengths to the queues need
+physical verification.
+
+At 15 panels place the additional panel at site 10.
+Logic area is 18.169 mm². The map changes as more area is allocated
 to panels and steering is spread across fifteen. Repeating the thermal
-calculation gives 100.386496 W against a separate 100.85 W cap. This
+calculation gives 100.366496 W against a separate 100.74 W cap. This
 alternative trades about 4.42 W for 0.211 ms per step. Only 14 panels
 are admitted under the submitted power budget.
 
 | Local peak °C at 25 °C inlet | 14 panels | 15 panels |
 | --- | ---: | ---: |
-| Steering outside the panel areas | 81.44 | 81.69 |
-| Steering in the panels | 84.81 | 84.72 |
-| Other logic spread over the whole die including panels, distributed steering | 87.71 | 87.71 |
-| Contacts at 0.88 | 86.80 | 86.71 |
-| Silicon at 100 W/m K | 86.71 | 86.59 |
-| All array heat assigned to memory | 85.43 | 85.28 |
-| Raw bandwidth and row stress | 86.21 | 86.16 |
+| Steering outside the panel areas | 81.30 | 81.76 |
+| Steering in the panels | 84.67 | 84.77 |
+| Other logic spread over the whole die including panels, distributed steering | 87.68 | 87.80 |
+| Contacts at 0.88 | 86.64 | 86.76 |
+| Silicon at 100 W/m K | 86.61 | 86.65 |
+| All array heat assigned to memory | 85.30 | 85.33 |
+| Raw bandwidth and row stress | 86.07 | 86.23 |
 
 The static charge includes an allowance for refresh and unconsumed
 rows. With 40 groups refreshed twice per layer, 135 block opens, two

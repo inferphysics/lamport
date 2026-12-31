@@ -16,7 +16,7 @@ module edge_issue (
     output reg [3:0] restore,
     output reg [3:0] read_en,
     output reg [3:0] write_en,
-    output reg [2:0] plane_out,
+    output reg [4:0] select_plane, // private selects qualify the shared address and strobes
     output reg [1:0] phase,     // ACT all physical mats congruent to phase, mod 4
     output reg [9:0] wordline,  // after ordinary row selection, before spare substitution
     output reg [6:0] even_mat,  // relative to each vertical port's base, 64*p
@@ -71,6 +71,7 @@ module edge_issue (
     end
 
     always @(posedge clk) begin
+        select_plane <= 0;
         activate <= 0;
         restore <= 0;
         read_en <= 0;
@@ -84,7 +85,6 @@ module edge_issue (
             base_plane <= 1;
             base_half <= 0;
             base_offset <= 0;
-            plane_out <= 0;
             phase <= 0;
             wordline <= 0;
             even_mat <= 0;
@@ -93,7 +93,7 @@ module edge_issue (
             fault <= 1;
         end else begin
             if (cmd >= 1 && cmd <= 4) begin
-                plane_out <= p;
+                select_plane <= 5'b00001 << p;
                 phase <= code[1:0];
                 wordline <= offset_row[9:0];
                 even_mat <= code == 0 ? 7'd64 : {1'b0,code};

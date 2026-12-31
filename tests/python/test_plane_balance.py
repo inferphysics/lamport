@@ -97,7 +97,7 @@ def test_contact_routing_and_wafer_counts(study: ModuleType) -> None:
     for x, left, top, n in [
         (study.SIX, 2010, 3730, 3746),
         (study.FIVE, 30, 11450, 3214),
-        (study.STUDY, 2200, 2050, 3379),
+        (study.STUDY, 1400, 1900, 3402),
     ]:
         c = study.contacts(x)
         assert c.pairs == x.nets and c.per_rail * 4 == 3 * x.nets
@@ -225,16 +225,14 @@ def test_repair_price_limit(study: ModuleType) -> None:
     x = study.STUDY
     full = study.triangular_site(spares=32)
     assert full.capacity == x.capacity and full.bitlines == x.bitlines + 512
-    assert study.fields(full, 3750, 2300).sites == 3326
-    control = study.bill(full.area, full.planes).card
+    assert study.fields(full, 4250, 15825).sites == 3355
+    control = study.full_test(full).card
     u = study.crossover(x, control)
     assert 0.0004 < u < 0.0005
     per_mat = (1 + u) / (1 + u + u * u / 2)
     retained = per_mat ** (32 * 4 * 257 * 5)
     package = 8 * x.area * 0.025253
-    assert (study.bill(x.area, x.planes).card - package) / retained + package == pytest.approx(
-        control
-    )
+    assert (study.full_test(x).card - package) / retained + package == pytest.approx(control)
     assert study.loss(x, u) == pytest.approx(1 - retained)
     assert study.loss(x, 0) == 0
     assert study.loss(x, 0.0004) < study.margin(x, control) < study.loss(x, 0.0005)
@@ -242,17 +240,22 @@ def test_repair_price_limit(study: ModuleType) -> None:
 
 def test_staggered_geometry_and_thermal_limit(study: ModuleType) -> None:
     x = study.STUDY
-    assert x.bitlines == 33792 and x.array_x == 1061 and x.height == 1104
+    assert x.bitlines == 33792 and x.array_x == 1061 and x.height == 1098
     assert x.driver >= 1.416 and x.band >= 1.8
     assert x.cell == pytest.approx(0.030**2 * np.sqrt(3) / 2)
     assert x.bit_pitch == pytest.approx(0.030)
-    assert x.logic(14) < x.area and x.area == pytest.approx(19.445184)
+    assert x.logic(14) < x.area and x.area == pytest.approx(19.305120)
     assert x.capacity == 12163481600
     assert study.check_seams(x) == (512, 257, 4096)
-    hot = study.screen(x, 14, concentrated=True, scale=2, parts=8)
+    hot = study.screen(x, 14, concentrated=True, scale=4, parts=16, vacant=study.VACANT)
     assert hot.watts == pytest.approx(x.power(14))
-    assert 59.8 < hot.rise < 60
-    assert hot.cap(25) == 96.26
+    assert 59.6 < hot.rise < 60
+    corners = study.screen(x, 14, concentrated=True, scale=4, parts=16)
+    assert corners.average == pytest.approx(hot.average)
+    assert corners.rise - hot.rise > 0.2
+    with pytest.raises(ValueError, match="unused"):
+        study.screen(x, 14, vacant=(5, 5))
+    assert hot.cap(25) == 96.46
     assert hot.cap(27) < x.power(14)
     assert x.power(14) < hot.cap(25) < x.power(15)
     assert hot.cap(25) == yaml.safe_load(PRICES.read_text())["power"]["cap_w"]["value"]
@@ -267,23 +270,99 @@ def test_machine_and_saved_score(study: ModuleType) -> None:
     x = study.STUDY
     w = study.Work(x, 14)
     assert prices.fixed_mm2 == pytest.approx(x.fixed)
-    assert prices.power_cap_w == study.screen(x, 14, concentrated=True, scale=2, parts=8).cap(25)
+    assert prices.power_cap_w == study.screen(
+        x, 14, concentrated=True, scale=4, parts=16, vacant=study.VACANT
+    ).cap(25)
     assert prices.static_w == pytest.approx(x.static)
     raw = yaml.safe_load(PRICES.read_text())
     wb = raw["wafer_bonded"]
     assert wb["layer_per_area"]["value"] * x.area * x.planes == pytest.approx(x.capacity)
-    invoice = study.bill(x.area, x.planes)
+    invoice = study.full_test(x)
     assert wb["test_price"]["value"] == invoice.test
     # Include attachment exactly once, also in the displayed worked example.
     invoice_text = (STUDY / "README.md").read_text().split("## Card bill", 1)[1]
     assert f"  = {invoice.good:.8f}\n" in invoice_text
     assert f"= {invoice.card:.6f} USD" in invoice_text
-    assert study.bill(x.area, x.planes, test=0.26).card == pytest.approx(118.19, abs=0.005)
+    assert invoice.card == pytest.approx(117.31, abs=0.005)
     best = d["results"][0]["best"]
     assert not best["excluded"] and best["values"] == [8, 114688e9]
-    assert best["cost"] == pytest.approx(study.bill(x.area, x.planes).card)
+    assert best["cost"] == pytest.approx(study.full_test(x).card)
     t = study.estimate(w)
     assert best["tpot_s"] * 1000 == pytest.approx(t.engine_ms)
     assert t.scheduled_ms == pytest.approx(9.885053, abs=1e-6)
     score = importlib.import_module("experiments.hackathon.score")
     assert score.chip(STUDY / "sizing.json", PRICES) == 0
+
+
+def test_wordline_replacement(study: ModuleType) -> None:
+    repair = importlib.import_module("experiments.plane_balance.repair")
+    x = study.STUDY
+    assert x.physical_lines == 588 and x.row_spares == 4
+    larger = replace(x, row_spares=8)
+    for j in range(x.lines + x.row_spares):
+        mapping = repair.wordlines(x, [j])
+        assert mapping is not None and len(mapping) == len(set(mapping)) == 580
+        assert j not in mapping and max(mapping) < 584
+        for logical, actual in enumerate(mapping):
+            assert actual == (580 + logical % 4 if j // 4 == logical // 4 else logical)
+        # Multiple faults in one quartet need just one replacement.
+        assert mapping == repair.wordlines(x, [j, j ^ 3])
+        other = (j + 4) % 584
+        assert repair.wordlines(x, [j, other]) is None
+        alt = repair.wordlines(larger, [j, other])
+        assert alt is not None and not {j, other}.intersection(alt)
+    with pytest.raises(ValueError, match="outside"):
+        repair.wordlines(x, [584])
+    ref = study.full_test(larger).card
+    assert study.fields(larger, 1400, 1900).sites >= study.full_test(larger).sites
+    u = study.crossover(x, ref, rows=True)
+    assert 0.0015 < u < 0.0016
+    per_strip = (1 + u) / (1 + u + u * u / 2)
+    assert 1 - per_strip**5140 == pytest.approx(study.margin(x, ref))
+
+
+def test_broadcast_and_controls(study: ModuleType) -> None:
+    x = study.STUDY
+    c = study.contacts(x)
+    assert (x.nets, x.strip, c.free, c.per_rail) == (1088, 14, 35, 816)
+    assert study.supplies(x) == 975
+    # The test policy and physical change can be priced independently.
+    previous = replace(x, common=False, row_spares=8)
+    assert previous.nets == 1196 and previous.strip == 16
+    assert previous.capacity == x.capacity
+    assert study.bill(previous.area, 5).card == pytest.approx(119.24, abs=0.005)
+    assert study.full_test(previous).card == pytest.approx(118.19, abs=0.005)
+    assert study.full_test(x).card < study.full_test(replace(x, common=False)).card
+    assert study.bill(x.area, 5).card > study.full_test(previous).card
+
+
+def test_full_width_screen(study: ModuleType) -> None:
+    factory = importlib.import_module("experiments.plane_balance.factory")
+    x = study.STUDY
+    run = study.program(x)
+    a, link = run.array, run.interface
+    assert (a.holds, a.sweeps, link.holds, link.sweeps) == (2, 168, 0, 85)
+    assert max(a.longest, link.longest) <= 15_000_000
+    assert a.row_hits == 16 * x.groups * 16
+    assert a.raw == 44 * x.groups * 16 + (640 * 8 + 11560 * 2) * 2 * 3
+    assert link.raw == x.planes * (4 * 16 * 1036 + 4)
+    assert a.time == sum(a.parts.values()) == 2_055_981_280
+    assert link.time == sum(link.parts.values()) == 195_671_160
+    assert run.array_charged == pytest.approx(a.time / 1e9)
+    assert run.interface_charged == pytest.approx(run.logic * 0.09)
+    assert run.dollars == 0.26
+    assert study.program(x, paired_ns=148).dollars == 0.26
+    assert study.program(x, paired_ns=150).dollars == 0.27
+    cold = study.program(x, paired_ns=204)
+    assert cold.dollars == 0.28 and cold.array.sweeps > a.sweeps
+    assert study.program(x, rate_mb_s=128).interface.sweeps > link.sweeps
+    with pytest.raises(ValueError, match="transfer"):
+        study.program(x, paired_ns=98)
+    stripes = set()
+    for plane, stripe, masks in factory.probes(x):
+        assert x.address(stripe)[0] == plane and stripe not in stripes
+        stripes.add(stripe)
+        assert set(masks[:2]) == {0xAAAA, 0x5555}
+        assert len(masks) == (8 if x.address(stripe)[2] in (0, 579, 580, 1159) else 2)
+    assert len(stripes) == 11560 + 640 and len({s // 16 for s in stripes}) == 11600
+    assert study.spot_coverage(x) == (640 * 240 * 2 + 11560 * 128 * 2, 1, 4)

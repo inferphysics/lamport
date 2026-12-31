@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from itertools import combinations
 
 from experiments.plane_balance.audit import audit
-from experiments.plane_balance.economics import bill, ddr_area, margins, parity
+from experiments.plane_balance.economics import bill, ddr_area, full_test, margins, parity
+from experiments.plane_balance.factory import program, spot_coverage
 from experiments.plane_balance.layout import (
     LAYERS,
     PRIOR_SENSE,
@@ -22,6 +24,7 @@ from experiments.plane_balance.timeline import Estimate, Work, estimate
 SIX = Layout(6)
 FIVE = Layout(5, 64)
 STUDY = triangular_site()
+VACANT = (5, 10)
 
 
 def extra_rows(w: Work, timing: Estimate) -> int:
@@ -73,6 +76,37 @@ def pricing() -> None:
     print("both axes", fields(SIX, 2010, 3730, extra_x=102.5))
 
 
+def factory() -> None:
+    wide = triangular_site(common=False, row_spares=8)
+    print("separate bus, eight and sixteen ports", bill(wide.area, wide.planes), full_test(wide))
+    print("common bus, eight and sixteen ports", bill(STUDY.area, STUDY.planes), full_test(STUDY))
+    rows = replace(STUDY, row_spares=8)
+    separate = replace(STUDY, common=False)
+    print("4 row spares, separate commands", full_test(separate))
+    print("8 row spares, common commands", full_test(rows), fields(rows, 1400, 1900))
+    print("ns", program(STUDY))
+    print("fault cases, mask separation", spot_coverage(STUDY))
+    for hit, rate in [
+        (140, 512),
+        (148, 512),
+        (150, 512),
+        (160, 512),
+        (204, 512),
+        (140, 256),
+        (140, 128),
+    ]:
+        s = program(STUDY, paired_ns=hit, rate_mb_s=rate)
+        print(
+            "paired ns, MB/s, raw times, test, card",
+            hit,
+            rate,
+            s.array.time,
+            s.interface.time,
+            s.dollars,
+            bill(STUDY.area, STUDY.planes, test=s.dollars).card,
+        )
+
+
 def sweep() -> None:
     print("Staggered pitches. Price screens only. Area is max(memory, logic).")
     print("planes, append, spares, bands, pitch, array, logic, card")
@@ -86,7 +120,7 @@ def sweep() -> None:
         replace(STUDY, target=0.83),
         *(triangular_site(pitch=p / 1000) for p in [30.25, 30.5, 31, 32]),
     ]:
-        quote = bill(max(case.area, case.logic(14)), case.planes)
+        quote = full_test(case, max(case.area, case.logic(14)))
         print(
             case.planes,
             case.append,
@@ -94,7 +128,7 @@ def sweep() -> None:
             case.sense,
             f"{1000 * case.bit_pitch:.3f} {case.area:.6f} {case.logic(14):.6f} {quote.card:.4f}",
         )
-    for key, value in margins(STUDY, 14).items():
+    for key, value in margins(STUDY, 14, wide_test=True).items():
         print(key, f"{value:.3f}")
     print(
         "locality checks, 16, 17, no dummies",
@@ -103,9 +137,16 @@ def sweep() -> None:
         windows(STUDY, dummy=0),
     )
     control = triangular_site(spares=32)
-    print("32-column control", control.dimensions_mm, fields(control, 3750, 2300))
-    larger = bill(control.area, control.planes).card
-    for ref in [larger, 121.80, bill(SIX.area, 6).card]:
+    print("32-column control", control.dimensions_mm, fields(control, 4250, 15825))
+    larger = full_test(control).card
+    prior_rows = full_test(replace(STUDY, row_spares=8)).card
+    for ref in [
+        larger,
+        prior_rows,
+        full_test(triangular_site(common=False, row_spares=8)).card,
+        121.80,
+        bill(SIX.area, 6).card,
+    ]:
         limit = margin(STUDY, ref)
         print(
             "price, loss at parity, per-plane limit",
@@ -114,11 +155,14 @@ def sweep() -> None:
             1 - (1 - limit) ** (1 / STUDY.planes),
         )
     print("one vs two groups, faults/mat at parity", crossover(STUDY, larger))
+    print("one vs two quartets, faults/strip at parity", crossover(STUDY, prior_rows, rows=True))
+    for u in (0.001, 0.002):
+        print("row bundle rate and loss", u, loss(STUDY, u, rows=True))
     for rate in [0.0001, 0.0004, 0.0005, 0.001]:
         print("rate and relative loss", rate, loss(STUDY, rate))
     for gap in (0, 102.5, 150, 200):
-        print("monitor", gap, fields(STUDY, 2200, 2050, monitor=gap))
-    print("both axes", fields(STUDY, 2200, 2050, extra_x=102.5))
+        print("monitor", gap, fields(STUDY, 1400, 1900, monitor=gap))
+    print("both axes", fields(STUDY, 1400, 1900, extra_x=102.5))
 
 
 def evaluate(w: Work, x0: int, y0: int, inlet: float) -> None:
@@ -134,7 +178,11 @@ def evaluate(w: Work, x0: int, y0: int, inlet: float) -> None:
     )
     print("seams", check_seams(site))
     print("bonds, supplies", contacts(site), supplies(site))
-    print("wafer", fields(site, x0, y0), bill(site.area, site.planes))
+    print(
+        "wafer",
+        fields(site, x0, y0),
+        full_test(site) if site == STUDY else bill(site.area, site.planes),
+    )
     baseline = estimate(w)
     print(baseline)
     for head in (False, True):
@@ -174,17 +222,35 @@ def evaluate(w: Work, x0: int, y0: int, inlet: float) -> None:
     )
     print("extra rows", rows, "stress increment", extra)
     print("inlet", inlet, "C. W, average C, peak C, scaled W")
+    gaps = None
+    if site == STUDY:
+        gaps = VACANT[: 16 - p]
+        trials = sorted(
+            (round(screen(site, p, concentrated=True, vacant=v).rise + inlet, 6), v)
+            for v in combinations(range(16), 16 - p)
+        )
+        print("layouts, coldest two, warmest", len(trials), trials[:2], trials[-1])
+        print("corner control", screen(site, p, scale=4, parts=16, concentrated=True))
     for name, case in [
-        ("distributed", screen(site, p, scale=2, parts=8)),
-        ("panels x1", screen(site, p, concentrated=True)),
-        ("panels x2", screen(site, p, concentrated=True, scale=2, parts=8)),
-        ("panels x4", screen(site, p, concentrated=True, scale=4, parts=16)),
-        ("overlay", screen(site, p, scale=2, parts=8, overlay=True)),
-        ("contact", screen(site, p, scale=2, parts=8, concentrated=True, contact=0.88)),
-        ("k=100", screen(site, p, scale=2, parts=8, concentrated=True, k=0.1)),
-        ("all memory", screen(site, p, scale=2, parts=8, concentrated=True, fraction=1)),
-        ("all logic", screen(site, p, scale=2, parts=8, concentrated=True, fraction=0)),
-        ("stress", screen(site, p, scale=2, parts=8, concentrated=True, extra=extra)),
+        ("distributed", screen(site, p, vacant=gaps, scale=2, parts=8)),
+        ("panels x1", screen(site, p, vacant=gaps, concentrated=True)),
+        ("panels x2", screen(site, p, vacant=gaps, concentrated=True, scale=2, parts=8)),
+        ("panels x4", screen(site, p, vacant=gaps, concentrated=True, scale=4, parts=16)),
+        ("overlay", screen(site, p, vacant=gaps, scale=2, parts=8, overlay=True)),
+        (
+            "contact",
+            screen(site, p, vacant=gaps, scale=2, parts=8, concentrated=True, contact=0.88),
+        ),
+        ("k=100", screen(site, p, vacant=gaps, scale=2, parts=8, concentrated=True, k=0.1)),
+        (
+            "all memory",
+            screen(site, p, vacant=gaps, scale=2, parts=8, concentrated=True, fraction=1),
+        ),
+        (
+            "all logic",
+            screen(site, p, vacant=gaps, scale=2, parts=8, concentrated=True, fraction=0),
+        ),
+        ("stress", screen(site, p, vacant=gaps, scale=2, parts=8, concentrated=True, extra=extra)),
     ]:
         print(
             name,
@@ -194,9 +260,10 @@ def evaluate(w: Work, x0: int, y0: int, inlet: float) -> None:
 
 
 if __name__ == "__main__":
+    factory()
     sweep()
-    evaluate(Work(STUDY, 14), 2200, 2050, 25)
-    evaluate(Work(STUDY, 15), 2200, 2050, 25)
+    evaluate(Work(STUDY, 14), 1400, 1900, 25)
+    evaluate(Work(STUDY, 15), 1400, 1900, 25)
     print("Earlier geometry controls")
     pricing()
     evaluate(Work(SIX, 14), 2010, 3730, 17)

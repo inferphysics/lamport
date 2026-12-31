@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from typing import NamedTuple
 
+from experiments.plane_balance.factory import program
 from experiments.plane_balance.layout import RIM, Layout
 
 # Keep the longer 976-row screen as the allowance. See the test ledger.
@@ -58,6 +59,12 @@ def bill(
     return Bill(sites, test, good * 0.99, card)
 
 
+def full_test(site: Layout, area: float | None = None) -> Bill:
+    """The bonded stack using the timed 16-port screen at the chosen site area."""
+    a = site.area if area is None else area
+    return bill(a, site.planes, test=program(site, area=a).dollars)
+
+
 def parity(five: Layout, six: Layout) -> float:
     """Junction success rate at equal cost with the other inputs unchanged."""
     lo, hi = 0.8, 1.0
@@ -91,23 +98,28 @@ def ddr_area(cells: int) -> float:
     return 36e6 * 0.83 * cells / (16 * 2**30 * (136 / 128) * 1.30 * 1.25)
 
 
-def margins(site: Layout, panels: int) -> dict[str, float]:
+def margins(site: Layout, panels: int, *, wide_test: bool = False) -> dict[str, float]:
     """Price only. No claim that larger dice retain the selected clocks or yield."""
     a, n = site.area, site.planes
     control = expanded(site, ddr_area(site.cells))
+
+    def cost(size: float) -> Bill:
+        return full_test(site, size) if wide_test else bill(size, n)
+
+    base = cost(a)
     return {
-        "nominal": bill(a, n).card,
-        "joins 95%": bill(a, n, bond=0.95).card,
-        "memory loss per plane": bill(a, n, independent=True).card,
-        "shared substrate": bill(a, n, shared=True).card,
-        "all three": bill(a, n, bond=0.95, independent=True, shared=True).card,
-        "DDR5 check": bill(control, n).card,
-        "street 15 um": bill(a, n, street=0.015).card,
-        "edge 3 mm": bill(a, n, edge=3).card,
-        "edge 5 mm": bill(a, n, edge=5).card,
+        "nominal": base.card,
+        "joins 95%": bill(a, n, test=base.test, bond=0.95).card,
+        "memory loss per plane": bill(a, n, test=base.test, independent=True).card,
+        "shared substrate": bill(a, n, test=base.test, shared=True).card,
+        "all three": bill(a, n, test=base.test, bond=0.95, independent=True, shared=True).card,
+        "DDR5 check": cost(control).card,
+        "street 15 um": bill(a, n, test=base.test, street=0.015).card,
+        "edge 3 mm": bill(a, n, test=base.test, edge=3).card,
+        "edge 5 mm": bill(a, n, test=base.test, edge=5).card,
         "serial memory test": bill(a, n, test=test_charge(a, n, serial=True)).card,
-        "repeat test": bill(a, n, test=2 * test_charge(a, n)).card,
-        "full controllers": bill(max(a, site.logic(panels) + 5 - 0.625), n).card,
-        "0.35 SRAM": bill(max(a, site.logic(panels) + 3.93216 * (0.35 - 0.274)), n).card,
-        "tenth extra logic": bill(max(a, site.logic(panels) * 1.1), n).card,
+        "repeat test": bill(a, n, test=2 * base.test).card,
+        "full controllers": cost(max(a, site.logic(panels) + 5 - 0.625)).card,
+        "0.35 SRAM": cost(max(a, site.logic(panels) + 3.93216 * (0.35 - 0.274))).card,
+        "tenth extra logic": cost(max(a, site.logic(panels) * 1.1)).card,
     }

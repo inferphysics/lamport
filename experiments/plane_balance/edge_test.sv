@@ -7,7 +7,7 @@ module edge_test;
     reg [10:0] row;
     wire fault;
     wire [3:0] activate, restore, read_en, write_en;
-    wire [2:0] plane_out;
+    wire [4:0] select_plane;
     wire [1:0] phase;
     wire [9:0] wordline;
     wire [6:0] even_mat;
@@ -23,7 +23,7 @@ module edge_test;
             reset=1; cmd=0; mask=0; plane=0; row=0; bank_pair=0;
             side=0; index_in_layer=0;
             tick;
-            if (fault !== 0) $fatal(1,"reset failed");
+            if (fault !== 0 || select_plane !== 0) $fatal(1,"reset failed");
             reset=0;
         end
     endtask
@@ -36,7 +36,7 @@ module edge_test;
             code = 4*(stripe%16) + 2*half + r/580;
             cmd=op; mask=enabled;
             tick;
-            if (fault !== 0 || plane_out !== g%5 || phase !== code%4 ||
+            if (fault !== 0 || select_plane !== (5'd1 << (g%5)) || phase !== code%4 ||
                 wordline !== r%580 || odd_mat !== code ||
                 even_mat !== ((code+63)%64)+1 ||
                 activate !== (op==1 ? 15 : 0) || restore !== (op==4 ? 15 : 0) ||
@@ -48,11 +48,11 @@ module edge_test;
     task reject;
         begin
             tick;
-            if (fault !== 1 || {activate,restore,read_en,write_en} !== 16'b0)
+            if (fault !== 1 || select_plane !== 0 || {activate,restore,read_en,write_en} !== 16'b0)
                 $fatal(1,"accepted illegal operation %0d",cmd);
             cmd=1; mask=15; side=0; row=0; bank_pair=0; plane=0;
             tick;
-            if (fault !== 1 || {activate,restore,read_en,write_en} !== 16'b0)
+            if (fault !== 1 || select_plane !== 0 || {activate,restore,read_en,write_en} !== 16'b0)
                 $fatal(1,"lost sticky failure");
             failures=failures+1;
             restart;
@@ -75,11 +75,14 @@ module edge_test;
             end
             verify(16*group_id+15,4,15);
         end
+        cmd=0; tick;
+        if (fault !== 0 || select_plane !== 0 || {activate,restore,read_en,write_en} !== 16'b0)
+            $fatal(1,"select while idle");
         side=1;
         for (layer=0;layer<80;layer=layer+1) begin
             if (layer>0) begin
                 cmd=5; tick;
-                if (fault !== 0) $fatal(1,"lost layer %0d",layer);
+                if (fault !== 0 || select_plane !== 0) $fatal(1,"lost layer %0d",layer);
             end
             for (k=0;k<9;k=k+1) begin
                 index_in_layer=k;

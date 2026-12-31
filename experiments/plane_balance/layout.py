@@ -49,6 +49,8 @@ class Layout:
     sense: float = 2.0
     triangular: bool = False
     spares: int = 32
+    common: bool = False
+    row_spares: int = 8
 
     def __post_init__(self) -> None:
         if self.planes <= 0 or self.append < 0 or self.domains not in (1, 2, 4):
@@ -56,6 +58,8 @@ class Layout:
         if not 0 < self.target <= LOCAL_FILL or self.cell <= 0 or self.sense <= 0:
             raise ValueError("invalid cells or density target")
 
+        if self.row_spares not in (4, 8):
+            raise ValueError("one or two spare wordline quartets")
         if self.spares not in (16, 32):
             raise ValueError("one or two spare mux groups per mat")
 
@@ -99,7 +103,7 @@ class Layout:
 
     @property
     def lines(self) -> int:
-        # Charge four dummies and eight row spares separately. Each logical
+        # Charge four dummies and the row spares separately. Each logical
         # wordline adds four groups per plane. Round the depth up in fours.
         return 4 * div_up(100 * self.used, 95 * self.planes * 16)
 
@@ -127,13 +131,17 @@ class Layout:
         return 4 * 64 + self.domains
 
     @property
+    def physical_lines(self) -> int:
+        return self.lines + self.row_spares + 4
+
+    @property
     def cells(self) -> int:
         """Average physical cells per port, including repairs and partly used ends."""
-        return self.bitlines * self.vertical * (self.lines + 12) // 4
+        return self.bitlines * self.vertical * self.physical_lines // 4
 
     @property
     def row_depth(self) -> float:
-        return self.vertical * (self.lines + 12) * (self.cell / self.bit_pitch)
+        return self.vertical * self.physical_lines * (self.cell / self.bit_pitch)
 
     @property
     def height(self) -> int:
@@ -151,12 +159,17 @@ class Layout:
 
     @property
     def nets(self) -> int:
+        if self.common:
+            # Same address and strobes, a separate select and three sideband pins per plane.
+            return WIRES + 32 + 4 * self.planes
         return WIRES + 32 * self.planes
 
     @property
     def strip(self) -> int:
         # Two signal paths per net and six rails per four nets. Pack full
         # columns first, then fold the last tiles across the end of the strip.
+        if self.common:
+            return SITE * div_up(div_up(self.nets, 4), self.height // (14 * SITE))
         return SITE * div_up(14 * div_up(self.nets, 4), self.height // SITE)
 
     @property
@@ -201,10 +214,26 @@ class Layout:
 
 
 def triangular_site(
-    planes: int = 5, *, append: int = 64, spares: int = 16, sense: float = 1.8, pitch: float = 0.030
+    planes: int = 5,
+    *,
+    append: int = 64,
+    spares: int = 16,
+    sense: float = 1.8,
+    pitch: float = 0.030,
+    common: bool = True,
+    row_spares: int = 4,
 ) -> Layout:
-    """Same port and ECC wiring. Capacitor centres on staggered rows at the TEL pitch."""
+    """Same page and ECC width. Capacitor centres on staggered rows at the TEL pitch."""
     if pitch <= 0:
         raise ValueError("capacitor pitch must be positive")
     cell = pitch**2 * (math.sqrt(3) / 2)
-    return Layout(planes, append, cell=cell, triangular=True, spares=spares, sense=sense)
+    return Layout(
+        planes,
+        append,
+        cell=cell,
+        triangular=True,
+        spares=spares,
+        sense=sense,
+        common=common,
+        row_spares=row_spares,
+    )

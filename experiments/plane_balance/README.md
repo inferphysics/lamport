@@ -14,7 +14,14 @@ together for $121.80. Here I keep correction and eight-port screening.
 A smaller array pitch and one spare mux group per mat move the cost
 minimum to **five**. The sixth plane now runs into a logic area floor.
 
-Three conditions could readily reverse the ordering.
+[#474's subsequent five-plane estimate](https://github.com/sdwous/lamport/tree/f2cdee39965a41d11e9dc26d2c927602820bb25e/experiments/sf7_split_rows)
+uses the same area and charges $0.26 per stack to screen all sixteen ports.
+Applying just that tester price here gives $118.19 too.
+Removing check bits makes no difference to the footprint in that
+comparison. The two retention holds and the final all-port service test
+do not halve when going from eight ports to sixteen.
+
+Other sensitivities relative to the earlier $121.80 design follow.
 
 * The 30 nm spacing is a roadmap target. At 30.5 nm this card costs
   $123.48. A separate DDR5 density check puts it at $132.26.
@@ -134,9 +141,13 @@ r = 148 / (√A + 0.0125)
 gross = floor(π r (r − √2)) = 3370
 wafer set = 8000 + 5 × (5992 + 1000) = 42960 USD
 G = 0.99 × 0.995⁵ × (1 + 0.09 A / 1000)⁻¹⁰ × 0.975 × (1 + 0.08 A / 1000)⁻¹⁰
-  = 0.90166645
+  = 0.91077419
 card = 8 × ((42960 / 3370 + 0.38) / G + 0.025253 A) = 119.239299 USD
 ~~~
+
+The first five-plane write-up transcribed G incorrectly. The formula,
+calculation in [economics.py](economics.py) and saved cost use one
+attach factor. The test now checks both displayed numbers.
 
 | Adverse change | USD/card |
 | --- | ---: |

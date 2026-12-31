@@ -272,7 +272,13 @@ def test_machine_and_saved_score(study: ModuleType) -> None:
     raw = yaml.safe_load(PRICES.read_text())
     wb = raw["wafer_bonded"]
     assert wb["layer_per_area"]["value"] * x.area * x.planes == pytest.approx(x.capacity)
-    assert wb["test_price"]["value"] == study.bill(x.area, x.planes).test
+    invoice = study.bill(x.area, x.planes)
+    assert wb["test_price"]["value"] == invoice.test
+    # Include attachment exactly once, also in the displayed worked example.
+    invoice_text = (STUDY / "README.md").read_text().split("## Card bill", 1)[1]
+    assert f"  = {invoice.good:.8f}\n" in invoice_text
+    assert f"= {invoice.card:.6f} USD" in invoice_text
+    assert study.bill(x.area, x.planes, test=0.26).card == pytest.approx(118.19, abs=0.005)
     best = d["results"][0]["best"]
     assert not best["excluded"] and best["values"] == [8, 114688e9]
     assert best["cost"] == pytest.approx(study.bill(x.area, x.planes).card)

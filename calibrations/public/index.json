@@ -157,6 +157,16 @@
     },
     "uncalibrated": 0.4368074673635343
   },
+  "l40sx2-pcie.sglang": {
+    "decode_metric": "ITL",
+    "external": [],
+    "held_out_model": 0.020269465091808714,
+    "held_out_run": 0.03886748411728824,
+    "points": 28,
+    "sources": 9,
+    "ttft": null,
+    "uncalibrated": 0.4781733892773913
+  },
   "mi300x8-xgmi.sglang": {
     "external": [],
     "held_out_model": 0.3419434079740806,

@@ -1,0 +1,38 @@
+# Public calibration (lamport calibrate public): fitted to published measurements,
+# not to this deployment. See docs/design/public-calibration.md.
+{
+  "schema": "calib-v1",
+  "machine": "l40sx2-pcie",
+  "data_sha256": "6ae192ef17c41395d03c5973414ad73b1ac79b44380a9700a02e6b6d6a5358b1",
+  "environment": "public calibration: sglang (0.5.20 (setup pin)); 28 points from 9 sources",
+  "tier_read_bytes_per_s": {
+    "hbm": {
+      "value": 648459108879.3986,
+      "lo": 472291937922.9568,
+      "hi": 864000000000.0,
+      "n": 28
+    }
+  },
+  "efficiency": {},
+  "c0_s": {
+    "value": 0.0031524681369955814,
+    "lo": 0.0019848174040199137,
+    "hi": 0.005007037591792844,
+    "n": 28
+  },
+  "c1_s": {
+    "value": 5e-06,
+    "lo": 5e-06,
+    "hi": 5e-06,
+    "n": 0
+  },
+  "alpha_s": {
+    "pcie": {
+      "value": 4.322002354872541e-06,
+      "lo": 6.441638508803441e-07,
+      "hi": 2.8998374140360775e-05,
+      "n": 28
+    }
+  },
+  "beta_bytes_per_s": {}
+}

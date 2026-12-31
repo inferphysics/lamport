@@ -1,0 +1,128 @@
+# See experiments/l40s_sessions for published device, topology and page-size evidence.
+{
+  "schema": "machine-v1",
+  "name": "l40sx2-pcie",
+  "description": "Two NVIDIA L40S, PCIe through the host, no GPU peer access. See experiments/l40s_sessions.",
+  "cost_kind": "layerwise",
+  "device_count": 2,
+  "device": {
+    "paths": [
+      {
+        "id": "hbm",
+        "read_bytes_per_s": 864000000000.0,
+        "latency_ns": 600,
+        "source": {
+          "ref": "NVIDIA L40S product page (dense column); latency assumed",
+          "confidence": "vendor_doc"
+        }
+      },
+      {
+        "id": "pcie",
+        "read_bytes_per_s": 25203200000.0,
+        "write_bytes_per_s": 25203200000.0,
+        "duplex": "full",
+        "latency_ns": 1000,
+        "via": [
+          "host_dram"
+        ],
+        "source": {
+          "ref": "PCIe Gen4 x16 assumed at 80% of line rate. Negotiated link not reported.",
+          "confidence": "assumed"
+        }
+      }
+    ],
+    "tiers": [
+      {
+        "name": "hbm",
+        "kind": "gddr",
+        "path": "hbm",
+        "capacity_bytes": 48305799168,
+        "kv_page_tokens": 1,
+        "kv_formats": [
+          "bf16",
+          "fp8"
+        ],
+        "uses": [
+          "weights",
+          "kv",
+          "scratch"
+        ],
+        "source": {
+          "ref": "46,068 MiB per GPU from both rows of nvidia-smi.txt in the L40S sessions. See experiments/l40s_sessions.",
+          "confidence": "measured"
+        }
+      },
+      {
+        "name": "host",
+        "kind": "host",
+        "path": "pcie",
+        "capacity_bytes": 17179869184,
+        "kv_formats": [
+          "bf16",
+          "fp8"
+        ],
+        "uses": [
+          "weights",
+          "kv"
+        ],
+        "source": {
+          "ref": "50% of host memory unknown; 64 GiB assumed, split over 2 GPUs",
+          "confidence": "assumed"
+        }
+      }
+    ],
+    "compute": {
+      "peak_flops_per_s": {
+        "bf16": 362050000000000.0,
+        "fp16": 362050000000000.0,
+        "fp8": 733000000000000.0
+      },
+      "efficiency": {
+        "decode": 0.7,
+        "prefill": 0.75,
+        "attention": 0.6
+      },
+      "source": {
+        "ref": "NVIDIA L40S product page (dense column) (dense). Efficiencies are defaults until calibrated",
+        "confidence": "vendor_doc"
+      }
+    }
+  },
+  "topology": [
+    {
+      "level": "pcie",
+      "devices": 2,
+      "bytes_per_s": 25203200000.0,
+      "hop_ns": 5000,
+      "source": {
+        "ref": "PHB topology, peer reads unavailable per the source box notes in experiments/l40s_sessions. PCIe Gen4 x16 at 80% and hop time assumed.",
+        "confidence": "assumed"
+      }
+    }
+  ],
+  "shared_nodes": [
+    {
+      "id": "host_dram",
+      "bytes_per_s": 50406400000.0,
+      "devices": "all",
+      "source": {
+        "ref": "host DRAM bandwidth unknown; set to the sum of the GPUs' PCIe links so it doesn't constrain them (calibrate to measure)",
+        "confidence": "assumed"
+      }
+    }
+  ],
+  "capabilities": {
+    "hal_level": 0,
+    "decode_from_host": false
+  },
+  "vendor_rules": [
+    {
+      "rule": "vLLM tensor parallel = 1, KV in GPU memory (common practice)",
+      "source": "vLLM documentation and common deployments"
+    }
+  ],
+  "source": {
+    "ref": "NVIDIA L40S product page (dense column)",
+    "confidence": "vendor_doc"
+  }
+}

@@ -4,7 +4,8 @@ Usage: ``python experiments/public_calibration/evaluate.py``
 
 For each machine with vLLM points across InferenceMAX and ``serveroofline-a100-train.yaml``
 (and each machine with multi-model
-SGLang points across InferenceMAX, ``sglang.yaml``, ``maxq.yaml`` and ``sglang_maxq_tp2.yaml``,
+SGLang points across InferenceMAX, ``sglang.yaml``, ``maxq.yaml``, ``sglang_maxq_tp2.yaml``
+and ``l40s-sessions.yaml``,
 and each machine with TensorRT-LLM points in the InferenceMAX corpus):
 1. fit PARAMS on every usable point and write ``calibrations/public/<machine>.<engine>.calib.yaml``
    for shipped configurations (``SGLANG_SHIPPED`` and ``TRTLLM_SHIPPED`` gate shipping; others
@@ -48,6 +49,7 @@ SGLANG_MACHINES = (
     "mi300x8-xgmi", "mi325x8-xgmi", "mi355x8-xgmi",
     "rtx-pro-6000-maxq-1",
     "rtx-pro-6000-maxq-x2-pcie",
+    "l40sx2-pcie",
 )  # fmt: skip
 # B200 ships since Qwen3-235B-A22B joined its corpus (13 non-DeepSeek TPOT points of 40):
 # held-out-model error 25%, against 55% with only four non-DeepSeek points.
@@ -57,6 +59,7 @@ SGLANG_MACHINES = (
 # MI355X: Qwen3.5 and DeepSeek-R1, 55 TPOT points from 8 runs (22% run, 13% model).
 # Max-Q: five FlashInfer configurations, 64 TPOT points (13% run, 14% model).
 # Max-Q: 82 TP2 median TPOT points, 6 sweeps and 5 models. See experiments/sglang_tp2.
+# L40S: 28 decode-window ITL points on two FP8 Qwen models. See experiments/l40s_sessions.
 SGLANG_SHIPPED = frozenset(
     {
         "b200x8-nvlink",
@@ -66,6 +69,7 @@ SGLANG_SHIPPED = frozenset(
         "mi355x8-xgmi",
         "rtx-pro-6000-maxq-1",
         "rtx-pro-6000-maxq-x2-pcie",
+        "l40sx2-pcie",
     }
 )
 # A100 has one SGLang model (Llama-3.1-70B, one source), so no held-out test: reproducible only. Its
@@ -509,6 +513,7 @@ def evaluate(
         "external_dropped_infeasible": ext_dropped,
         "ttft": ttft,
         "shipped_fit": {
+            **({"decode_metric": "ITL"} if {p.metric for p in cal_pts} == {"itl"} else {}),
             "points": len(cal_pts),
             "sources": f.sources,
             "uncalibrated": _stats(uncal_fit),
@@ -558,6 +563,7 @@ def write_index(rows: Sequence[dict[str, Any]]) -> None:
             ext.append({"source": name, "points": d["calibrated"]["n"],
                         "median_abs": d["calibrated"]["median_abs"]})  # fmt: skip
         index[f"{r['machine']}.{r['engine']}"] = {
+            **({"decode_metric": s["decode_metric"]} if "decode_metric" in s else {}),
             "points": s["points"],
             "sources": s["sources"],
             "held_out_run": s["leave_one_source_out"]["median_abs"],
@@ -618,6 +624,7 @@ def main() -> int:
     sglang_pts = fit_pts + public.load_corpus(CORPUS / "sglang.yaml")
     sglang_pts += public.load_corpus(CORPUS / "maxq.yaml")
     sglang_pts += public.load_corpus(CORPUS / "sglang_maxq_tp2.yaml")
+    sglang_pts += public.load_corpus(CORPUS / "l40s-sessions.yaml")
     # Catch stale downloads before overwriting any vLLM files. Recheck after feasibility filtering.
     for name in sorted(MACHINES):
         _require_models(name, vllm_pts, ENGINE, "vLLM")

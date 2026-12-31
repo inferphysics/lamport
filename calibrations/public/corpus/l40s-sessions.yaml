@@ -1,0 +1,511 @@
+# hoangphu7122002ai/llm-serving-bench-runs, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/).
+# Aggregated from the pinned logs by experiments/l40s_sessions/extract.py.
+# ITL is server time per decode step over a 40-step window, not client latency.
+# ISL is resident KV per sequence at window entry, OSL is window length.
+# FlashInfer, driver 580.178.04, FP8 E4M3 KV, mixed chunk 256, SGLang setup pin.
+# Paths in notes are relative to the session URL. See experiments/l40s_sessions.
+points:
+  - id: l40s-0454-c1-long
+    source: {url: https://huggingface.co/datasets/hoangphu7122002ai/llm-serving-bench-runs/tree/b4d3044243627e101327b3bb75efd7fba77607e2/runs/20261127-0454_session40a_l40s-box-parity, kind: open-benchmark, date: '2026-11-27', evidence: raw-file}
+    engine: sglang
+    engine_version: '0.5.20 (setup pin)'
+    model: qwen3-4b
+    machine: l40sx2-pcie
+    tp: 1
+    weight_format: fp8
+    kv_format: fp8
+    metric: itl
+    statistic: median
+    value: 11.26126483
+    unit: ms
+    concurrency: 1
+    isl: 7242
+    osl: 40
+    single_batch: true
+    notes: validate/server.log, qwen3-4b-instruct-2507-fp8, radix on, 18 windows in 8 stretches. ISL = resident KV/seq, OSL = decode steps.
+  - id: l40s-0454-c1-medium
+    source: {url: https://huggingface.co/datasets/hoangphu7122002ai/llm-serving-bench-runs/tree/b4d3044243627e101327b3bb75efd7fba77607e2/runs/20261127-0454_session40a_l40s-box-parity, kind: open-benchmark, date: '2026-11-27', evidence: raw-file}
+    engine: sglang
+    engine_version: '0.5.20 (setup pin)'
+    model: qwen3-4b
+    machine: l40sx2-pcie
+    tp: 1
+    weight_format: fp8
+    kv_format: fp8
+    metric: itl
+    statistic: median
+    value: 10.60445387
+    unit: ms
+    concurrency: 1
+    isl: 1526
+    osl: 40
+    single_batch: true
+    notes: validate/server.log, qwen3-4b-instruct-2507-fp8, radix on, 87 windows in 52 stretches. ISL = resident KV/seq, OSL = decode steps.
+  - id: l40s-0454-c1-short
+    source: {url: https://huggingface.co/datasets/hoangphu7122002ai/llm-serving-bench-runs/tree/b4d3044243627e101327b3bb75efd7fba77607e2/runs/20261127-0454_session40a_l40s-box-parity, kind: open-benchmark, date: '2026-11-27', evidence: raw-file}
+    engine: sglang
+    engine_version: '0.5.20 (setup pin)'
+    model: qwen3-4b
+    machine: l40sx2-pcie
+    tp: 1
+    weight_format: fp8
+    kv_format: fp8
+    metric: itl
+    statistic: median
+    value: 10.49758556
+    unit: ms
+    concurrency: 1
+    isl: 564
+    osl: 40
+    single_batch: true
+    notes: validate/server.log, qwen3-4b-instruct-2507-fp8, radix on, 61 windows in 35 stretches. ISL = resident KV/seq, OSL = decode steps.
+  - id: l40s-0842-c1-medium
+    source: {url: https://huggingface.co/datasets/hoangphu7122002ai/llm-serving-bench-runs/tree/b4d3044243627e101327b3bb75efd7fba77607e2/runs/20261127-0842_session40c_l40s-box-tp2, kind: open-benchmark, date: '2026-11-27', evidence: raw-file}
+    engine: sglang
+    engine_version: '0.5.20 (setup pin)'
+    model: qwen3-4b
+    machine: l40sx2-pcie
+    tp: 2
+    weight_format: fp8
+    kv_format: fp8
+    metric: itl
+    statistic: median
+    value: 6.96621386
+    unit: ms
+    concurrency: 1
+    isl: 1860
+    osl: 40
+    single_batch: true
+    notes: validate/server.log, qwen3-4b-instruct-2507-fp8, radix on, 11 windows in 8 stretches. ISL = resident KV/seq, OSL = decode steps.
+  - id: l40s-0842-c1-short
+    source: {url: https://huggingface.co/datasets/hoangphu7122002ai/llm-serving-bench-runs/tree/b4d3044243627e101327b3bb75efd7fba77607e2/runs/20261127-0842_session40c_l40s-box-tp2, kind: open-benchmark, date: '2026-11-27', evidence: raw-file}
+    engine: sglang
+    engine_version: '0.5.20 (setup pin)'
+    model: qwen3-4b
+    machine: l40sx2-pcie
+    tp: 2
+    weight_format: fp8
+    kv_format: fp8
+    metric: itl
+    statistic: median
+    value: 6.89988270
+    unit: ms
+    concurrency: 1
+    isl: 791
+    osl: 40
+    single_batch: true
+    notes: validate/server.log, qwen3-4b-instruct-2507-fp8, radix on, 11 windows in 10 stretches. ISL = resident KV/seq, OSL = decode steps.
+  - id: l40s-0908-replica0-c1-long
+    source: {url: https://huggingface.co/datasets/hoangphu7122002ai/llm-serving-bench-runs/tree/b4d3044243627e101327b3bb75efd7fba77607e2/runs/20261127-0908_session40b_l40s-box-length, kind: open-benchmark, date: '2026-11-27', evidence: raw-file}
+    engine: sglang
+    engine_version: '0.5.20 (setup pin)'
+    model: qwen3-4b
+    machine: l40sx2-pcie
+    tp: 1
+    weight_format: fp8
+    kv_format: fp8
+    metric: itl
+    statistic: median
+    value: 11.09077833
+    unit: ms
+    concurrency: 1
+    isl: 4892
+    osl: 40
+    single_batch: true
+    notes: validate/replica0.server.log, qwen3-4b-instruct-2507-fp8, radix on, 72 windows in 53 stretches. ISL = resident KV/seq, OSL = decode steps.
+  - id: l40s-0908-replica0-c1-medium
+    source: {url: https://huggingface.co/datasets/hoangphu7122002ai/llm-serving-bench-runs/tree/b4d3044243627e101327b3bb75efd7fba77607e2/runs/20261127-0908_session40b_l40s-box-length, kind: open-benchmark, date: '2026-11-27', evidence: raw-file}
+    engine: sglang
+    engine_version: '0.5.20 (setup pin)'
+    model: qwen3-4b
+    machine: l40sx2-pcie
+    tp: 1
+    weight_format: fp8
+    kv_format: fp8
+    metric: itl
+    statistic: median
+    value: 10.86071141
+    unit: ms
+    concurrency: 1
+    isl: 3626
+    osl: 40
+    single_batch: true
+    notes: validate/replica0.server.log, qwen3-4b-instruct-2507-fp8, radix on, 74 windows in 47 stretches. ISL = resident KV/seq, OSL = decode steps.
+  - id: l40s-1025-c1-medium
+    source: {url: https://huggingface.co/datasets/hoangphu7122002ai/llm-serving-bench-runs/tree/b4d3044243627e101327b3bb75efd7fba77607e2/runs/20261127-1025_session40c_l40s-box-tp2, kind: open-benchmark, date: '2026-11-27', evidence: raw-file}
+    engine: sglang
+    engine_version: '0.5.20 (setup pin)'
+    model: qwen3-4b
+    machine: l40sx2-pcie
+    tp: 2
+    weight_format: fp8
+    kv_format: fp8
+    metric: itl
+    statistic: median
+    value: 7.01361223
+    unit: ms
+    concurrency: 1
+    isl: 2118
+    osl: 40
+    single_batch: true
+    notes: validate/server.log, qwen3-4b-instruct-2507-fp8, radix on, 16 windows in 12 stretches. ISL = resident KV/seq, OSL = decode steps.
+  - id: l40s-1025-c1-short
+    source: {url: https://huggingface.co/datasets/hoangphu7122002ai/llm-serving-bench-runs/tree/b4d3044243627e101327b3bb75efd7fba77607e2/runs/20261127-1025_session40c_l40s-box-tp2, kind: open-benchmark, date: '2026-11-27', evidence: raw-file}
+    engine: sglang
+    engine_version: '0.5.20 (setup pin)'
+    model: qwen3-4b
+    machine: l40sx2-pcie
+    tp: 2
+    weight_format: fp8
+    kv_format: fp8
+    metric: itl
+    statistic: median
+    value: 6.90035882
+    unit: ms
+    concurrency: 1
+    isl: 699
+    osl: 40
+    single_batch: true
+    notes: validate/server.log, qwen3-4b-instruct-2507-fp8, radix on, 17 windows in 14 stretches. ISL = resident KV/seq, OSL = decode steps.
+  - id: l40s-1319-default-c1-medium
+    source: {url: https://huggingface.co/datasets/hoangphu7122002ai/llm-serving-bench-runs/tree/b4d3044243627e101327b3bb75efd7fba77607e2/runs/20261127-1319_session40i_l40s-box-tp2-pcie, kind: open-benchmark, date: '2026-11-27', evidence: raw-file}
+    engine: sglang
+    engine_version: '0.5.20 (setup pin)'
+    model: qwen3-4b
+    machine: l40sx2-pcie
+    tp: 2
+    weight_format: fp8
+    kv_format: fp8
+    metric: itl
+    statistic: median
+    value: 6.96621386
+    unit: ms
+    concurrency: 1
+    isl: 1851
+    osl: 40
+    single_batch: true
+    notes: validate-default/server.log, qwen3-4b-instruct-2507-fp8, radix on, 17 windows in 14 stretches. ISL = resident KV/seq, OSL = decode steps.
+  - id: l40s-1319-default-c1-short
+    source: {url: https://huggingface.co/datasets/hoangphu7122002ai/llm-serving-bench-runs/tree/b4d3044243627e101327b3bb75efd7fba77607e2/runs/20261127-1319_session40i_l40s-box-tp2-pcie, kind: open-benchmark, date: '2026-11-27', evidence: raw-file}
+    engine: sglang
+    engine_version: '0.5.20 (setup pin)'
+    model: qwen3-4b
+    machine: l40sx2-pcie
+    tp: 2
+    weight_format: fp8
+    kv_format: fp8
+    metric: itl
+    statistic: median
+    value: 6.89322426
+    unit: ms
+    concurrency: 1
+    isl: 738
+    osl: 40
+    single_batch: true
+    notes: validate-default/server.log, qwen3-4b-instruct-2507-fp8, radix on, 18 windows in 11 stretches. ISL = resident KV/seq, OSL = decode steps.
+  - id: l40s-1319-no-custom-ar-c1-medium
+    source: {url: https://huggingface.co/datasets/hoangphu7122002ai/llm-serving-bench-runs/tree/b4d3044243627e101327b3bb75efd7fba77607e2/runs/20261127-1319_session40i_l40s-box-tp2-pcie, kind: open-benchmark, date: '2026-11-27', evidence: raw-file}
+    engine: sglang
+    engine_version: '0.5.20 (setup pin)'
+    model: qwen3-4b
+    machine: l40sx2-pcie
+    tp: 2
+    weight_format: fp8
+    kv_format: fp8
+    metric: itl
+    statistic: median
+    value: 6.95966880
+    unit: ms
+    concurrency: 1
+    isl: 1724
+    osl: 40
+    single_batch: true
+    notes: validate-no-custom-ar/server.log, qwen3-4b-instruct-2507-fp8, radix on, 14 windows in 11 stretches. ISL = resident KV/seq, OSL = decode steps.
+  - id: l40s-1319-no-custom-ar-c1-short
+    source: {url: https://huggingface.co/datasets/hoangphu7122002ai/llm-serving-bench-runs/tree/b4d3044243627e101327b3bb75efd7fba77607e2/runs/20261127-1319_session40i_l40s-box-tp2-pcie, kind: open-benchmark, date: '2026-11-27', evidence: raw-file}
+    engine: sglang
+    engine_version: '0.5.20 (setup pin)'
+    model: qwen3-4b
+    machine: l40sx2-pcie
+    tp: 2
+    weight_format: fp8
+    kv_format: fp8
+    metric: itl
+    statistic: median
+    value: 6.89988270
+    unit: ms
+    concurrency: 1
+    isl: 802
+    osl: 40
+    single_batch: true
+    notes: validate-no-custom-ar/server.log, qwen3-4b-instruct-2507-fp8, radix on, 15 windows in 11 stretches. ISL = resident KV/seq, OSL = decode steps.
+  - id: l40s-9300-radix-off-c2-medium
+    source: {url: https://huggingface.co/datasets/hoangphu7122002ai/llm-serving-bench-runs/tree/b4d3044243627e101327b3bb75efd7fba77607e2/runs/20261128-9300_session41c_l40s-box-prefix-sglang-a, kind: open-benchmark, date: '2026-11-28', evidence: raw-file}
+    engine: sglang
+    engine_version: '0.5.20 (setup pin)'
+    model: qwen3-4b
+    machine: l40sx2-pcie
+    tp: 1
+    weight_format: fp8
+    kv_format: fp8
+    metric: itl
+    statistic: median
+    value: 9.34623850
+    unit: ms
+    concurrency: 2
+    isl: 1724
+    osl: 40
+    single_batch: true
+    notes: validate-radix-off/server.log, qwen3-4b-instruct-2507-fp8, radix off, 12 windows in 12 stretches. ISL = resident KV/seq, OSL = decode steps.
+  - id: l40s-9300-radix-off-c2-short
+    source: {url: https://huggingface.co/datasets/hoangphu7122002ai/llm-serving-bench-runs/tree/b4d3044243627e101327b3bb75efd7fba77607e2/runs/20261128-9300_session41c_l40s-box-prefix-sglang-a, kind: open-benchmark, date: '2026-11-28', evidence: raw-file}
+    engine: sglang
+    engine_version: '0.5.20 (setup pin)'
+    model: qwen3-4b
+    machine: l40sx2-pcie
+    tp: 1
+    weight_format: fp8
+    kv_format: fp8
+    metric: itl
+    statistic: median
+    value: 9.11079995
+    unit: ms
+    concurrency: 2
+    isl: 832
+    osl: 40
+    single_batch: true
+    notes: validate-radix-off/server.log, qwen3-4b-instruct-2507-fp8, radix off, 10 windows in 9 stretches. ISL = resident KV/seq, OSL = decode steps.
+  - id: l40s-9300-radix-off-c3-medium
+    source: {url: https://huggingface.co/datasets/hoangphu7122002ai/llm-serving-bench-runs/tree/b4d3044243627e101327b3bb75efd7fba77607e2/runs/20261128-9300_session41c_l40s-box-prefix-sglang-a, kind: open-benchmark, date: '2026-11-28', evidence: raw-file}
+    engine: sglang
+    engine_version: '0.5.20 (setup pin)'
+    model: qwen3-4b
+    machine: l40sx2-pcie
+    tp: 1
+    weight_format: fp8
+    kv_format: fp8
+    metric: itl
+    statistic: median
+    value: 9.65359949
+    unit: ms
+    concurrency: 3
+    isl: 1848
+    osl: 40
+    single_batch: true
+    notes: validate-radix-off/server.log, qwen3-4b-instruct-2507-fp8, radix off, 32 windows in 28 stretches. ISL = resident KV/seq, OSL = decode steps.
+  - id: l40s-9300-radix-off-c4-medium
+    source: {url: https://huggingface.co/datasets/hoangphu7122002ai/llm-serving-bench-runs/tree/b4d3044243627e101327b3bb75efd7fba77607e2/runs/20261128-9300_session41c_l40s-box-prefix-sglang-a, kind: open-benchmark, date: '2026-11-28', evidence: raw-file}
+    engine: sglang
+    engine_version: '0.5.20 (setup pin)'
+    model: qwen3-4b
+    machine: l40sx2-pcie
+    tp: 1
+    weight_format: fp8
+    kv_format: fp8
+    metric: itl
+    statistic: median
+    value: 9.76526938
+    unit: ms
+    concurrency: 4
+    isl: 1670
+    osl: 40
+    single_batch: true
+    notes: validate-radix-off/server.log, qwen3-4b-instruct-2507-fp8, radix off, 18 windows in 15 stretches. ISL = resident KV/seq, OSL = decode steps.
+  - id: l40s-9300-radix-off-c5-medium
+    source: {url: https://huggingface.co/datasets/hoangphu7122002ai/llm-serving-bench-runs/tree/b4d3044243627e101327b3bb75efd7fba77607e2/runs/20261128-9300_session41c_l40s-box-prefix-sglang-a, kind: open-benchmark, date: '2026-11-28', evidence: raw-file}
+    engine: sglang
+    engine_version: '0.5.20 (setup pin)'
+    model: qwen3-4b
+    machine: l40sx2-pcie
+    tp: 1
+    weight_format: fp8
+    kv_format: fp8
+    metric: itl
+    statistic: median
+    value: 9.90936465
+    unit: ms
+    concurrency: 5
+    isl: 1404
+    osl: 40
+    single_batch: true
+    notes: validate-radix-off/server.log, qwen3-4b-instruct-2507-fp8, radix off, 12 windows in 10 stretches. ISL = resident KV/seq, OSL = decode steps.
+  - id: l40s-9400-radix-off-c3-medium
+    source: {url: https://huggingface.co/datasets/hoangphu7122002ai/llm-serving-bench-runs/tree/b4d3044243627e101327b3bb75efd7fba77607e2/runs/20261128-9400_session41d_l40s-box-prefix-sglang-b, kind: open-benchmark, date: '2026-11-28', evidence: raw-file}
+    engine: sglang
+    engine_version: '0.5.20 (setup pin)'
+    model: qwen3-4b
+    machine: l40sx2-pcie
+    tp: 1
+    weight_format: fp8
+    kv_format: fp8
+    metric: itl
+    statistic: median
+    value: 9.60368782
+    unit: ms
+    concurrency: 3
+    isl: 1471
+    osl: 40
+    single_batch: true
+    notes: validate-radix-off/server.log, qwen3-4b-instruct-2507-fp8, radix off, 25 windows in 21 stretches. ISL = resident KV/seq, OSL = decode steps.
+  - id: l40s-9400-radix-off-c4-medium
+    source: {url: https://huggingface.co/datasets/hoangphu7122002ai/llm-serving-bench-runs/tree/b4d3044243627e101327b3bb75efd7fba77607e2/runs/20261128-9400_session41d_l40s-box-prefix-sglang-b, kind: open-benchmark, date: '2026-11-28', evidence: raw-file}
+    engine: sglang
+    engine_version: '0.5.20 (setup pin)'
+    model: qwen3-4b
+    machine: l40sx2-pcie
+    tp: 1
+    weight_format: fp8
+    kv_format: fp8
+    metric: itl
+    statistic: median
+    value: 9.88557448
+    unit: ms
+    concurrency: 4
+    isl: 1927
+    osl: 40
+    single_batch: true
+    notes: validate-radix-off/server.log, qwen3-4b-instruct-2507-fp8, radix off, 15 windows in 13 stretches. ISL = resident KV/seq, OSL = decode steps.
+  - id: l40s-9400-radix-off-c5-medium
+    source: {url: https://huggingface.co/datasets/hoangphu7122002ai/llm-serving-bench-runs/tree/b4d3044243627e101327b3bb75efd7fba77607e2/runs/20261128-9400_session41d_l40s-box-prefix-sglang-b, kind: open-benchmark, date: '2026-11-28', evidence: raw-file}
+    engine: sglang
+    engine_version: '0.5.20 (setup pin)'
+    model: qwen3-4b
+    machine: l40sx2-pcie
+    tp: 1
+    weight_format: fp8
+    kv_format: fp8
+    metric: itl
+    statistic: median
+    value: 10.04641443
+    unit: ms
+    concurrency: 5
+    isl: 1509
+    osl: 40
+    single_batch: true
+    notes: validate-radix-off/server.log, qwen3-4b-instruct-2507-fp8, radix off, 11 windows in 10 stretches. ISL = resident KV/seq, OSL = decode steps.
+  - id: l40s-9700-c1-long
+    source: {url: https://huggingface.co/datasets/hoangphu7122002ai/llm-serving-bench-runs/tree/b4d3044243627e101327b3bb75efd7fba77607e2/runs/20261129-9700_session44a_l40s-box-moe-tp2, kind: open-benchmark, date: '2026-11-29', evidence: raw-file}
+    engine: sglang
+    engine_version: '0.5.20 (setup pin)'
+    model: qwen3-30b-a3b
+    machine: l40sx2-pcie
+    tp: 2
+    weight_format: fp8
+    kv_format: fp8
+    metric: itl
+    statistic: median
+    value: 6.28476364
+    unit: ms
+    concurrency: 1
+    isl: 5125
+    osl: 40
+    single_batch: true
+    notes: validate/server.log, qwen3-30b-a3b-instruct-2507-fp8, radix on, 46 windows in 21 stretches. ISL = resident KV/seq, OSL = decode steps.
+  - id: l40s-9700-c1-medium
+    source: {url: https://huggingface.co/datasets/hoangphu7122002ai/llm-serving-bench-runs/tree/b4d3044243627e101327b3bb75efd7fba77607e2/runs/20261129-9700_session44a_l40s-box-moe-tp2, kind: open-benchmark, date: '2026-11-29', evidence: raw-file}
+    engine: sglang
+    engine_version: '0.5.20 (setup pin)'
+    model: qwen3-30b-a3b
+    machine: l40sx2-pcie
+    tp: 2
+    weight_format: fp8
+    kv_format: fp8
+    metric: itl
+    statistic: median
+    value: 6.14099730
+    unit: ms
+    concurrency: 1
+    isl: 1623
+    osl: 40
+    single_batch: true
+    notes: validate/server.log, qwen3-30b-a3b-instruct-2507-fp8, radix on, 430 windows in 183 stretches. ISL = resident KV/seq, OSL = decode steps.
+  - id: l40s-9700-c1-short
+    source: {url: https://huggingface.co/datasets/hoangphu7122002ai/llm-serving-bench-runs/tree/b4d3044243627e101327b3bb75efd7fba77607e2/runs/20261129-9700_session44a_l40s-box-moe-tp2, kind: open-benchmark, date: '2026-11-29', evidence: raw-file}
+    engine: sglang
+    engine_version: '0.5.20 (setup pin)'
+    model: qwen3-30b-a3b
+    machine: l40sx2-pcie
+    tp: 2
+    weight_format: fp8
+    kv_format: fp8
+    metric: itl
+    statistic: median
+    value: 6.09384522
+    unit: ms
+    concurrency: 1
+    isl: 646
+    osl: 40
+    single_batch: true
+    notes: validate/server.log, qwen3-30b-a3b-instruct-2507-fp8, radix on, 308 windows in 129 stretches. ISL = resident KV/seq, OSL = decode steps.
+  - id: l40s-9800-replica0-c1-long
+    source: {url: https://huggingface.co/datasets/hoangphu7122002ai/llm-serving-bench-runs/tree/b4d3044243627e101327b3bb75efd7fba77607e2/runs/20261129-9800_session44b_l40s-box-moe-length, kind: open-benchmark, date: '2026-11-29', evidence: raw-file}
+    engine: sglang
+    engine_version: '0.5.20 (setup pin)'
+    model: qwen3-30b-a3b
+    machine: l40sx2-pcie
+    tp: 1
+    weight_format: fp8
+    kv_format: fp8
+    metric: itl
+    statistic: median
+    value: 8.50774205
+    unit: ms
+    concurrency: 1
+    isl: 5214
+    osl: 40
+    single_batch: true
+    notes: validate/replica0.server.log, qwen3-30b-a3b-instruct-2507-fp8, radix on, 357 windows in 124 stretches. ISL = resident KV/seq, OSL = decode steps.
+  - id: l40s-9800-replica0-c1-medium
+    source: {url: https://huggingface.co/datasets/hoangphu7122002ai/llm-serving-bench-runs/tree/b4d3044243627e101327b3bb75efd7fba77607e2/runs/20261129-9800_session44b_l40s-box-moe-length, kind: open-benchmark, date: '2026-11-29', evidence: raw-file}
+    engine: sglang
+    engine_version: '0.5.20 (setup pin)'
+    model: qwen3-30b-a3b
+    machine: l40sx2-pcie
+    tp: 1
+    weight_format: fp8
+    kv_format: fp8
+    metric: itl
+    statistic: median
+    value: 8.35666236
+    unit: ms
+    concurrency: 1
+    isl: 3396
+    osl: 40
+    single_batch: true
+    notes: validate/replica0.server.log, qwen3-30b-a3b-instruct-2507-fp8, radix on, 256 windows in 87 stretches. ISL = resident KV/seq, OSL = decode steps.
+  - id: l40s-9800-replica1-c1-medium
+    source: {url: https://huggingface.co/datasets/hoangphu7122002ai/llm-serving-bench-runs/tree/b4d3044243627e101327b3bb75efd7fba77607e2/runs/20261129-9800_session44b_l40s-box-moe-length, kind: open-benchmark, date: '2026-11-29', evidence: raw-file}
+    engine: sglang
+    engine_version: '0.5.20 (setup pin)'
+    model: qwen3-30b-a3b
+    machine: l40sx2-pcie
+    tp: 1
+    weight_format: fp8
+    kv_format: fp8
+    metric: itl
+    statistic: median
+    value: 8.22503701
+    unit: ms
+    concurrency: 1
+    isl: 1551
+    osl: 40
+    single_batch: true
+    notes: validate/replica1.server.log, qwen3-30b-a3b-instruct-2507-fp8, radix on, 69 windows in 39 stretches. ISL = resident KV/seq, OSL = decode steps.
+  - id: l40s-9800-replica1-c1-short
+    source: {url: https://huggingface.co/datasets/hoangphu7122002ai/llm-serving-bench-runs/tree/b4d3044243627e101327b3bb75efd7fba77607e2/runs/20261129-9800_session44b_l40s-box-moe-length, kind: open-benchmark, date: '2026-11-29', evidence: raw-file}
+    engine: sglang
+    engine_version: '0.5.20 (setup pin)'
+    model: qwen3-30b-a3b
+    machine: l40sx2-pcie
+    tp: 1
+    weight_format: fp8
+    kv_format: fp8
+    metric: itl
+    statistic: median
+    value: 8.13008130
+    unit: ms
+    concurrency: 1
+    isl: 632
+    osl: 40
+    single_batch: true
+    notes: validate/replica1.server.log, qwen3-30b-a3b-instruct-2507-fp8, radix on, 51 windows in 28 stretches. ISL = resident KV/seq, OSL = decode steps.

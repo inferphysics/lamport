@@ -1165,7 +1165,8 @@ class Resolved:
             parts.append(f"{100 * a['held_out_model']:.0f}% on a held-out model")
         for e in a.get("external", []):
             parts.append(f"{100 * e['median_abs']:.0f}% against {e['source']} (never fitted)")
-        text = (f"{head}: TPOT median error " + ", ".join(parts).removeprefix("median error ")
+        metric = a.get("decode_metric", "TPOT")
+        text = (f"{head}: {metric} median error " + ", ".join(parts).removeprefix("median error ")
                 + "; fitted to published results, not your deployment")  # fmt: skip
         t = a.get("ttft")
         if t and t.get("prefill_shipped"):

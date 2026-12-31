@@ -55,6 +55,22 @@ def paired(blocks):
     print(f"Delivery criterion: {passed}/5 batches, pass={passed >= 4}")
 
 
+def inspect_means(values, split):
+    """Post hoc diagnostic. Include every P window in collection order."""
+    print("P observed ms/step, batch mean max-window | means of consecutive five-launch groups")
+    for b in BATCHES[split]:
+        columns = [series for (batch, _, p), series in values.items() if batch == b and p == "P"]
+        by_pair = [mean(pair) / WIDTH / 1e6 for pair in zip(*columns, strict=True)]
+        worst = max(map(max, columns)) / WIDTH / 1e6
+        print(
+            b,
+            f"{mean(by_pair):.3f}",
+            f"{worst:.3f}",
+            "|",
+            *(f"{mean(by_pair[i : i + 10]):.3f}" for i in range(0, 2 * BLOCKS, 10)),
+        )
+
+
 def audit(archive, out, split):
     launches = read(archive / f"{split}.json")
     date = validate(archive, split, launches)
@@ -74,6 +90,7 @@ def audit(archive, out, split):
         f"peak MLX bytes {peak}, min free {free}%, swapouts {sum(swaps)} "
         f"in {sum(bool(s) for s in swaps)} launches"
     )
+    inspect_means(values, split)
     return launches, points
 
 

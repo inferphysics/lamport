@@ -3,7 +3,10 @@
 **Challenge 2** · Apple M5 Ultra 80-core · Qwen3-0.6B-Base BF16 · MLX-LM · TP 1
 
 The [Challenge 5 hardware check](HARDWARE.md) uses the same machine file
-and a separate native Metal program. No numbers from that check enter this fit.
+and a separate native Metal program. No numbers from that check enter the
+cache-growth fit. The [short streaming experiment](STREAMING.md) uses
+those native reads and new runs. With no cache growth, the choice of
+when to read tokens changes both timings and calibration error.
 
 The stock calibration cuts median absolute relative error from **31.94% to
 6.94%** on 12 unseen windows. Its worst error is **40.02%**. It also misses a

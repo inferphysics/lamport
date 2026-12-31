@@ -1,6 +1,6 @@
 # Shared edges and command admission
 
-The six-plane design can give up independent ACT commands. Every normal
+The five-plane design can give up independent ACT commands. Every normal
 transfer selects the same plane, bank half and row on all ports. Four
 vertically adjacent ports can therefore use the **same physical wordline**
 at each of their three internal boundaries. All four must also refresh
@@ -29,12 +29,12 @@ sense strips      0 ... 63      64 ... 127    128 ... 191   192 ... 255
 shared mat                 64             128            192
 ~~~
 
-With bank pair b from 0 to 31 and row r from 0 to 967,
+With bank pair b from 0 to 31 and row r from 0 to 1159,
 
 ~~~text
-phase = 2 floor(b / 16) + floor(r / 484)
+phase = 2 floor(b / 16) + floor(r / 580)
 code  = 4 (b mod 16) + phase
-local wordline = r mod 484
+local wordline = r mod 580
 ~~~
 
 On port p, the odd half is in mat `64p + code` and uses the following
@@ -58,16 +58,25 @@ wordline on just one side. No screening or repair gain enters the yield.
 
 ## Command checks
 
-A layer begins at main stripe `2144 i`. Its side starts at `175536 + 11 i`.
-The side sequencer increments by 11 when idle, carries into the plane
-counter and wraps plane 5 into the other bank half. A second small adder
-selects one of 11 stripes for that layer. Slot zero contains metadata.
+A layer begins at main stripe `2144 i`. Its side starts at `175536 + 9 i`.
+The side sequencer increments by 9 when idle, carries into the plane
+counter and wraps plane 4 into the other bank half. A second small adder
+selects one of nine stripes for that layer. Slot zero contains metadata.
 For a new KV token t, use slots `1 + 2 floor(t / 16)` and the next one.
 A group crossing requires a new ACT. The two final model scale stripes
 use the ordinary address path.
 
-The bench opens all 11,616 groups, reads and writes all 185,856 stripes
-and exercises every side stripe on the counter path. A second calculation
+Side stripes end at `175536 + 80 × 9 − 1 = 176255`. Dividing by 160
+gives rows 1097 through 1101, always in the upper half. Store only a
+three-bit displacement from row 1097. Add it to 517 for the local
+wordline. Compare both possible side groups to the open group before
+selecting on the low address carry. This keeps the carry off the
+full-width row subtractor. The invariant assumes reset and the checked
+layer and slot ranges. Counter upset protection is outside this RTL.
+
+The bench opens all 11,600 groups, reads and writes all 185,600 stripes
+and exercises every side stripe on the counter path, crossing
+between direct and side commands in both directions. A second calculation
 divides the stripe number to check the selected address. It also tries
 partial opens and closes, out-of-range and mismatched addresses, a zero
 data mask, advancing a live or exhausted layer counter and data without
@@ -91,8 +100,8 @@ iverilog -g2012 -s edge_test -o "$work/sim" "$work/net.v" edge_test.sv
 vvp "$work/sim"
 ~~~
 
-Both print `PASS 398405 legal commands, 44 invalid + latched cases`.
-Generic synthesis used 364 cells here. For a separate technology mapping,
+Both print `PASS 399383 legal commands, 52 invalid + latched cases`.
+Generic synthesis used 361 cells here. For a separate technology mapping,
 point `LIB` at the [ASAP7 NLDM directory](https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/tree/3dd5892cd1d7559b1c9a1efadd25adde5b6c2820/flow/platforms/asap7/lib/NLDM)
 from the pinned revision. The script accepts the original gzip or plain
 library files. No external files are downloaded by the experiment.
@@ -102,11 +111,11 @@ python characterize.py "$LIB"
 python characterize.py "$LIB" --sta
 ~~~
 
-The first command maps the 76 registers and the combinational logic
+The first command maps the 71 registers and the combinational logic
 using the TT RVT libraries. ABC gets a target of 850 ps. It reports
-478 cells with total area 52.86708 µm². A third simulation uses functional
+426 cells with total area 47.53080 µm². A third simulation uses functional
 models read from Liberty. It gives the same result. Four copies at 40%
-utilization need 528.67 µm² compared with the 2,525.02 µm² allocated as
+utilization need 475.308 µm² compared with the 2,525.02 µm² allocated as
 two controller-sized blocks in [the ledger](layout.py). The ledger also
 retains the original six command/repair blocks and sixteen selectors.
 
@@ -119,11 +128,12 @@ uncertainty. Values below are worst slacks in ps with no wire model.
 
 | Corner | 1 GHz setup | 500 MHz setup | Hold, both | 500 MHz estimated mW |
 | --- | ---: | ---: | ---: | ---: |
-| TT | 131.635 | 1131.635 | 26.964 | 0.0521 |
-| SS | **−231.691** | 768.309 | 28.831 | 0.0415 |
-| FF | 318.952 | 1318.952 | 10.361 | 0.0665 |
+| TT | 130.507 | 1130.507 | 25.862 | 0.0477 |
+| SS | **−212.332** | 787.668 | 30.937 | 0.0380 |
+| FF | 306.156 | 1306.156 | 9.162 | 0.0608 |
 
-The side index path fails at 1 GHz under SS. Use **500 MHz** for this
+An initial full-row counter gave −604.042 ps at 1 GHz under SS.
+The smaller counter helps but still misses the target. Use **500 MHz** for this
 controller. Two control ticks add 4 ns to the 100 ns row interval. A
 32 ns data burst spans 16 controller ticks. The payload, checking and
 FIFO clocks are unchanged. [audit.py](audit.py) checks strobe spacing

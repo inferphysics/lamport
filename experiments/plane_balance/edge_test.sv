@@ -4,12 +4,12 @@ module edge_test;
     reg [2:0] cmd, plane;
     reg [3:0] mask, index_in_layer;
     reg [4:0] bank_pair;
-    reg [9:0] row;
+    reg [10:0] row;
     wire fault;
     wire [3:0] activate, restore, read_en, write_en;
     wire [2:0] plane_out;
     wire [1:0] phase;
-    wire [8:0] wordline;
+    wire [9:0] wordline;
     wire [6:0] even_mat;
     wire [5:0] odd_mat;
     edge_issue dut(.*);
@@ -31,13 +31,13 @@ module edge_test;
         integer g, r, half, code;
         begin
             g = stripe / 16;
-            r = g / 12;
-            half = (g % 12) / 6;
-            code = 4*(stripe%16) + 2*half + r/484;
+            r = g / 10;
+            half = (g % 10) / 5;
+            code = 4*(stripe%16) + 2*half + r/580;
             cmd=op; mask=enabled;
             tick;
-            if (fault !== 0 || plane_out !== g%6 || phase !== code%4 ||
-                wordline !== r%484 || odd_mat !== code ||
+            if (fault !== 0 || plane_out !== g%5 || phase !== code%4 ||
+                wordline !== r%580 || odd_mat !== code ||
                 even_mat !== ((code+63)%64)+1 ||
                 activate !== (op==1 ? 15 : 0) || restore !== (op==4 ? 15 : 0) ||
                 read_en !== (op==2 ? enabled : 0) || write_en !== (op==3 ? enabled : 0))
@@ -62,10 +62,10 @@ module edge_test;
         clk=0; count=0; failures=0;
         restart;
         // Invert the physical row traversal to compare against a stripe oracle.
-        for (group_id=0; group_id<11616; group_id=group_id+1) begin
-            row=group_id/12;
-            plane=group_id%6;
-            bank_pair=16*((group_id/6)%2);
+        for (group_id=0; group_id<11600; group_id=group_id+1) begin
+            row=group_id/10;
+            plane=group_id%5;
+            bank_pair=16*((group_id/5)%2);
             verify(16*group_id,1,15);
             for (slot=0;slot<16;slot=slot+1) begin
                 bank_pair[3:0]=slot;
@@ -81,19 +81,33 @@ module edge_test;
                 cmd=5; tick;
                 if (fault !== 0) $fatal(1,"lost layer %0d",layer);
             end
-            for (k=0;k<11;k=k+1) begin
+            for (k=0;k<9;k=k+1) begin
                 index_in_layer=k;
-                addr=175536 + 11*layer+k;
+                addr=175536 + 9*layer+k;
                 verify(addr,1,15);
                 verify(addr,2,15);
                 if (k!=0) verify(addr,3,15);
+                // Close via the ordinary address. Then cross in the
+                // reverse direction. Both keys must refer to one group.
+                side=0;
+                row=addr/160;
+                plane=(addr/16)%5;
+                bank_pair=16*((addr/80)%2)+addr%16;
+                verify(addr,4,15);
+                verify(addr,1,15);
+                side=1;
+                verify(addr,2,15);
                 verify(addr,4,15);
             end
         end
         cmd=5; reject;  // layer 80
-        side=1; index_in_layer=11; mask=15; cmd=1; reject;
-        plane=6; mask=15; cmd=1; reject;
-        row=968; mask=15; cmd=1; reject;
+        for (k=9;k<16;k=k+1) begin
+            side=1; index_in_layer=k; mask=15; cmd=1; reject;
+        end
+        side=1; verify(175536,1,15); side=0; cmd=2; reject;
+        verify(0,1,15); side=1; cmd=3; reject;
+        plane=5; mask=15; cmd=1; reject;
+        row=1160; mask=15; cmd=1; reject;
         mask=15; cmd=2; reject;
         mask=15; cmd=3; reject;
         mask=15; cmd=4; reject;

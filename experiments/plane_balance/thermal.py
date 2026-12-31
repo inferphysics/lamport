@@ -8,7 +8,7 @@ from typing import NamedTuple
 import numpy as np
 from scipy.fft import dctn, idctn  # type: ignore[import-untyped]
 
-from experiments.plane_balance.layout import ARRAY_X, RIM, ROW_ALLOWANCE, Layout
+from experiments.plane_balance.layout import RIM, ROW_ALLOWANCE, Layout
 
 
 class Heat(NamedTuple):
@@ -87,7 +87,7 @@ def screen(
     idle = site.area * 55 / 400
     other = total - ram - wires - compute - idle
     panel_area = 1.050624 * 0.54648
-    free_area = 16 * ARRAY_X * site.height / 1e6 - panels * panel_area
+    free_area = 16 * site.array_x * site.height / 1e6 - panels * panel_area
     assert other >= 0 and free_area > 0
     flux.fill((idle + (other if overlay else 0)) / site.area)
     density = 0.0 if overlay else other / free_area
@@ -96,12 +96,18 @@ def screen(
         left = (RIM + col * site.width) / 1000
         top = (RIM + row * site.height) / 1000
         rectangle(
-            left, top, ARRAY_X / 1000, site.height / 1000, density * ARRAY_X * site.height / 1e6
+            left,
+            top,
+            site.array_x / 1000,
+            site.height / 1000,
+            density * site.array_x * site.height / 1e6,
         )
-        rectangle(left + ARRAY_X / 1000, top, site.strip / 1000, site.height / 1000, wires / 16)
+        rectangle(
+            left + site.array_x / 1000, top, site.strip / 1000, site.height / 1000, wires / 16
+        )
         if n == 0 or (panels == 14 and n == 15):
             continue
-        x0 = left + (ARRAY_X / 1000 - 1.050624) / 2
+        x0 = left + (site.array_x / 1000 - 1.050624) / 2
         y0 = top + (site.height / 1000 - 0.54648) / 2
         rectangle(x0, y0, 1.050624, 0.54648, compute / panels - density * panel_area)
     assert math.isclose(float(flux.sum()) * dx * dy + ram, total, rel_tol=1e-10)

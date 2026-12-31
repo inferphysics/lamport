@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from typing import NamedTuple
 
-from experiments.plane_balance.layout import ARRAY_X, RIM, Layout
+from experiments.plane_balance.layout import RIM, Layout
 
 # Keep the longer 976-row screen as the allowance. See the test ledger.
 SCREEN = 3.930936048
@@ -80,8 +80,8 @@ def parity(five: Layout, six: Layout) -> float:
 
 def expanded(site: Layout, array_um2: float) -> float:
     """Grow the array only, at fixed aspect. Retain the original wider pad strip."""
-    gain = max(1.0, math.sqrt(array_um2 / (ARRAY_X * site.height)))
-    x = 4 * (ARRAY_X * gain + site.strip) + 2 * RIM
+    gain = max(1.0, math.sqrt(array_um2 / (site.array_x * site.height)))
+    x = 4 * (site.array_x * gain + site.strip) + 2 * RIM
     y = 4 * site.height * gain + 2 * RIM
     return x * y / 1e6
 

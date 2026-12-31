@@ -3,7 +3,7 @@
 # and KV streams omit scales and appends, which share their own packed region.
 schema: machine-v1
 name: plane-balance
-description: "Eight 6-plane stacks with separate metadata stripes, protected ports and one local KV head."
+description: "Eight 5-plane stacks with separate metadata stripes, protected ports and one local KV head."
 cost_kind: layerwise
 device_count: 8
 source: {ref: "Proposed accelerator. See experiments/plane_balance/README.md and silicon/plane-balance.yaml.", confidence: assumed}
@@ -14,7 +14,7 @@ device:
     - {id: host_link, read_bytes_per_s: 12GB/s, write_bytes_per_s: 12GB/s, duplex: full, latency_ns: 1000, via: [host_dram]}
   tiers:
     - {name: sram, kind: sram, path: sram, capacity_bytes: 3932160, kv_formats: [bf16, fp8], uses: [scratch]}
-    - {name: stacked_dram, kind: stacked_dram, path: stack, capacity_bytes: 12180258816, kv_formats: [bf16, fp8], uses: [weights, kv, scratch]}
+    - {name: stacked_dram, kind: stacked_dram, path: stack, capacity_bytes: 12163481600, kv_formats: [bf16, fp8], uses: [weights, kv, scratch]}
     - {name: host, kind: host, path: host_link, capacity_bytes: 128GB, kv_formats: [bf16, fp8], uses: [weights, kv]}
   compute:
     peak_flops_per_s: {fp8: 114.688e12}

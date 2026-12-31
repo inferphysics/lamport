@@ -1,10 +1,10 @@
 schema: silicon-v1
-description: Six-plane TP8 projection using a shared side region and protected transfers.
+description: Five-plane TP8 with staggered capacitor rows, protected transfers and shared perimeter mats.
 currency: USD
 # Price and process references build on the work of @strongkeep-debug and @sdwous.
 # https://github.com/strongkeep-debug/lamport/tree/cbc8b84b3e0532b9eca5c4fe45999ddc8b734f6c/experiments/split_rows
 # https://github.com/sdwous/lamport/tree/11a52df2d9fb67d804647daab4310158412d822a/experiments/sf7_split_rows
-# Assumptions behind estimates and five-plane control in experiments/plane_balance/README.md.
+# Assumptions behind estimates and six-plane control in experiments/plane_balance/README.md.
 
 wafer:
   diameter_mm: 300
@@ -50,9 +50,9 @@ wafer_bonded:
       confidence: estimate
       ref: >-
         Match 1d to the projected 10 nm generation in Tokyo
-        Electron's Investors' Guide, p. 58. Apply AccelStack [10]
+        Electron's Investors' Guide, p. 65. Apply AccelStack [10]
         wafer_cost as a process-class proxy in USD. No DRAM quote.
-        https://www.tel.com/ir/library/investors-guide/hq95qj0000000734-att/InvestorsGuide_E20260511_rev00.pdf#page=58
+        https://www.tel.com/ir/library/investors-guide/hq95qj0000000734-att/InvestorsGuide_E20261109_rev02.pdf#page=65
         https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
   bond_wafer_price:
     value: 1000
@@ -67,7 +67,7 @@ wafer_bonded:
       confidence: estimate
       ref: >-
         Optimistic transfer of the M-Stacking bonding yield
-        from XMC to one junction. Compound six times. Contact pitch,
+        from XMC to one junction. Compound five times. Contact pitch,
         depth and sampling unit are uncertain. Include a separate
         calculation at AccelStack [WoW] 0.95.
         https://www.xmcwh.com/en/site/3D-IC-platform
@@ -98,28 +98,29 @@ wafer_bonded:
         The alternative all-eight package is costed separately.
         https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
   layer_per_area:
-    value: 115641926.42823291
+    value: 125105338.1649667
     source:
       confidence: estimate
       ref: >-
         Net B/mm² for one plane. In experiments/plane_balance/layout.py,
-        16 ports x 64 banks x 968 lines x 2048 B / (4.460 x 3.936 mm²).
-        Start from #455 with physical repair and check bits. Allocate
-        distinct side stripes to the 80 blocks and share their activation
-        groups. Four ports in a column share the three internal edges.
-        Count 34304 x 257 x 496 cells per column, including dummy wires.
-        Use the D1d projection (800 nm² per cell), the Y52P reference
-        cell fraction 71/83 and the FMS 2025 1b example for aspect
-        ratio. Require at least 2 µm per sensing strip as a design
-        constraint. Include the comparison at #455's strip width.
-        Reserve 307 groups of fourteen electrical sites at 2 µm pitch.
-        https://files.futurememorystorage.com/proceedings/2025/20250807_DRAM-304-1_Jeongdong-Choe_Short-version.pdf#page=7
-        Array 1085 x 972 µm. Strip 18 µm. Border 24 µm on each edge.
-        See README for the whole-die control and packing limitations.
-        Choe, 1d projection, and TechInsights Y52P.
-        https://www.linkedin.com/posts/jeongdong-choe-98563631_three-leading-dram-chip-manufacturing-companies-activity-7204520057102630913-VN_b
+        16 ports x 64 banks x 1160 lines x 2048 B / (4.356 x 4.464 mm²).
+        Use 33792 x 257 x 592 cells per vertical group of four ports.
+        All 12 check wires per 1024 retained. One local 16-column
+        repair group per mat rather than the two in #455. Charge all
+        four dummy columns. No yield gain for spare use.
+        On the TEL generic 1d roadmap (November 2026, p.65), take
+        the 30 nm capacitor spacing. Project a triangular lattice,
+        30 x 25.981 nm² per cell. See the hexagonal layout example
+        in Fig. 1 of the lithography note. Limit local cell fraction
+        to the Y52P reference 71/83, sense bands to at least 1.8 µm
+        and drivers to at least 1.416 µm. These are design targets. Compare
+        to the 800 nm², two-group control in CHECKS.md.
+        https://www.tel.com/ir/library/investors-guide/hq95qj0000000734-att/InvestorsGuide_E20261109_rev02.pdf#page=65
+        https://semiwiki.com/lithography/323357-application-specific-lithography-sub-0-0013-um2-dram-storage-node-patterning/
+        Array 1061 x 1104 µm. Strip 16 µm. Border 24 µm per edge.
+        Charge 299 groups of fourteen electrical sites at 2 µm pitch.
         https://www.techinsights.com/blog/micron-technology-mt62f1g64d4am-031xtc-d1b-nm-16-gb-lpddr5-memory-floorplan-analysis
-        REGA Fig. 3, Ha `3.3, and ATLAS Table 3 for mat, redundancy
+        REGA Fig. 3, Ha section 3.3, and ATLAS Table 3 for mat, redundancy
         and 2 KiB bank references. DRAMScope Fig. 9 for the end pairing.
         https://comsec-files.ethz.ch/papers/rega_sp23.pdf#page=5
         https://www-vlsi.stanford.edu/people/alum/pdf/1810_Ha_DRAMEnergy.pdf#page=44
@@ -132,11 +133,11 @@ wafer_bonded:
         https://www.freepatentsonline.com/y2020/0185337.html
         Predecessor layout https://github.com/strongkeep-debug/lamport/blob/cbc8b84b3e0532b9eca5c4fe45999ddc8b734f6c/experiments/split_rows/ARRAY.md
   max_layers:
-    value: 6
+    value: 5
     source:
       confidence: estimate
       ref: >-
-        Select the six-plane point in the capacity, logic-area
+        Select the five-plane point in the capacity, logic-area
         and price sweep. Compare ATLAS Table 3 and DeepStack
         Fig. 14. Six-wafer precedents use other thicknesses or
         bonding methods. Require new validation on this stack.
@@ -145,19 +146,19 @@ wafer_bonded:
         https://doi.org/10.1109/TED.2020.3010894
         https://www.mdpi.com/2079-9292/11/2/236
   test_price:
-    value: 0.36
+    value: 0.38
     source:
       confidence: estimate
       ref: >-
         Round each stack bill up to cents. Use one logic interval
-        of 6 x 17.55456 / 50 s, 1.8% of that per join, and the
+        of 6 x 19.445184 / 50 s, 1.8% of that per join, and the
         larger of 14/8 logic intervals and 3.930936048 s. Keep the
-        longer 976-row two-background screen in #455 as an allowance
+        longer 6 x 976-row two-background screen in #455 as an allowance
         at eight active ports, 200 ns commands and two 32 ms holds.
         https://github.com/strongkeep-debug/lamport/tree/cbc8b84b3e0532b9eca5c4fe45999ddc8b734f6c/experiments/split_rows/screen
         Transfer Taouil et al. tester example ($0.0382/s, ATS 2010)
         at CPI-U 321.943 / 218.056. For parallelism and retention
-        see Wang et al. `4.2, Liu et al. Fig. 3 and ISSI Table 4.21.
+        see Wang et al. section 4.2, Liu et al. Fig. 3 and ISSI Table 4.21.
         https://pure.tue.nl/ws/portalfiles/portal/114339147/ats10.pdf#page=6
         https://www.bls.gov/regions/northeast/data/consumerpriceindex_us_table.htm
         https://hsienhsinlee.github.io/MARS/pub/3dic12.pdf#page=4
@@ -186,13 +187,13 @@ wafer_bonded:
 
 area:
   fixed:
-    mm2: 5.3615497088
+    mm2: 5.5555325696
     source:
       confidence: estimate
       ref: >-
         Area ledger in experiments/plane_balance/layout.py.
         Use ATLAS and Stratum, Tables 3-4, for uncore fraction
-        (1 - 16 x 45.43/800) on 4.412 x 3.888 mm and vector
+        (1 - 16 x 45.43/800) on 4.308 x 4.416 mm and vector
         units (1.25 + 0.67 mm²). Count the rim and all 16 landing
         strips separately. Two Ariane-sized 0.23 mm² supervisors
         at original area (Zaruba slide 19).
@@ -260,7 +261,7 @@ area:
         two host. BlueLynx area bound of 0.15 mm² a slice,
         16 Gb/s per signal, 90% peer payload. Count 172.8 GB/s
         of one-way ring traffic plus 12 GB/s host. Use BoW
-        slices (`8) for signal positions. Technology transfer.
+        slices (section 8) for signal positions. Technology transfer.
         https://www.prnewswire.com/news-releases/blue-cheetah-demonstrates-industry-leading-silicon-proven-die-to-die-interconnect-solution-for-chiplets-301831103.html
         https://opencomputeproject.github.io/ODSA-BoW/bow_specification.html
 
@@ -288,20 +289,20 @@ packaging:
 
 power:
   static_w:
-    value: 12.74
+    value: 13.00
     source:
       confidence: estimate
       ref: >-
         Include variable overheads here to charge them even
         at low activity. TPUv4i idle-density lower bound (Jouppi
         Table 1) and ATLAS Table 4 allowances for vectors and
-        fabric give ceil to cents of 55 x 17.55456 / 400 + 0.73
+        fabric give ceil to cents of 55 x 19.445184 / 400 + 0.73
         + 0.38 + 0.20 + 2 x 0.48 W.
         https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf#page=2
         https://arxiv.org/pdf/2604.08044#page=10
         Add the #455 alignment and rotation estimates (4.444335
         and 1.027139 W), duplicate wiring at 38.08 fF per net
-        (1.077402 W), check traffic at the upper energy (0.16896 W)
+        (keep 1.077402 W from six planes as an upper budget), check traffic at the upper energy (0.16896 W)
         and 16 protected selectors (0.62309608 W). Include test
         (4.437 mW) and triple the row-substitution allowance of
         1.01505 mW for it and both new sequencers. Round up to 10 mW.
@@ -333,7 +334,7 @@ power:
       source:
         confidence: paper
         ref: >-
-          ATLAS `2.2, SeDRAM energy including the array.
+          ATLAS section 2.2, SeDRAM energy including the array.
           Use 0.77 pJ/bit, the midpoint of 0.66 and 0.88.
           https://arxiv.org/pdf/2604.08044
     sram:
@@ -355,14 +356,13 @@ power:
         16 x 0.5 / (184.8 x 8) and round up to 0.01 pJ.
         https://www.prnewswire.com/news-releases/blue-cheetah-demonstrates-industry-leading-silicon-proven-die-to-die-interconnect-solution-for-chiplets-301831103.html
   cap_w:
-    value: 97.82
+    value: 96.26
     source:
       confidence: estimate
       ref: >-
         A spatial screen, conditional on a separate cold plate
-        at 17 °C. Target the ASHRAE W17 temperature at the inlet
-        itself. Use the 85 °C limit of ATLAS Fig. 12. Scale the
-        fixed concentrated-panel map by 68 / 66.52345 at 95.702816 W
+        at 25 °C inlet, below the ASHRAE W27 limit. Use the 85 °C limit of ATLAS Fig. 12. Scale the
+        fixed concentrated-panel map by 60 / 59.81469 at 95.962816 W
         and round down to hundredths. See thermal.py for conduction
         and limitations. The cap is specific to this floorplan.
         https://arxiv.org/pdf/2604.08044#page=9
@@ -375,7 +375,7 @@ power:
         https://mlfinfo.jp/_src/proposals/reports/jpd/ExpReport_2019B0185.pdf#page=1
         https://arxiv.org/pdf/2601.03106#page=8
         https://engineering.purdue.edu/oxidemems/conferences/mems2008/PDFs/Papers/113_0695.pdf#page=3
-        Six internal contacts of 0.82 mm² K/W each (Oprins et al.,
+        Five internal contacts of 0.82 mm² K/W each (Oprins et al.,
         Table 3, 0.80 on thermal islands over 94% of the surface
         and 1.2 elsewhere, combined in parallel and rounded up).
         Use thermal pads per US20240021488A1. Apply bulk silicon

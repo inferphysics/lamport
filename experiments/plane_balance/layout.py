@@ -24,10 +24,10 @@ LOGITS = LAYERS * BLOCK
 EMBED = LOGITS + TABLE_STRIPES
 SIDE = EMBED + TABLE_STRIPES
 # Data and check bits on both sides of one port, with repair and dummy wires.
-BITLINES = 24 * (1024 + 16 + 32 + 4) + 8 * (1024 + 32 + 4)
+WIRES = 1024 + 12
 SITE = 2  # contact pitch
 RIM = 24
-ARRAY_X = 1085
+LEGACY_WIDTH = 1085
 CELL = 0.0008
 LOCAL_FILL = 71 / 83
 ROW_ALLOWANCE = 0.70  # refresh, partly useful activations and rewrite headroom
@@ -47,12 +47,37 @@ class Layout:
     cell: float = CELL
     domains: int = 1  # contiguous array segments in a vertical set of four ports
     sense: float = 2.0
+    triangular: bool = False
+    spares: int = 32
 
     def __post_init__(self) -> None:
         if self.planes <= 0 or self.append < 0 or self.domains not in (1, 2, 4):
             raise ValueError("invalid geometry")
         if not 0 < self.target <= LOCAL_FILL or self.cell <= 0 or self.sense <= 0:
             raise ValueError("invalid cells or density target")
+
+        if self.spares not in (16, 32):
+            raise ValueError("one or two spare mux groups per mat")
+
+    @property
+    def bitlines(self) -> int:
+        return 2 * 16 * WIRES + 32 * (self.spares + 4)
+
+    @property
+    def bit_pitch(self) -> float:
+        ratio = 2 / math.sqrt(3) if self.triangular else 37.9 / 33.1
+        return math.sqrt(self.cell * ratio)
+
+    @property
+    def array_x(self) -> int:
+        if self.triangular:
+            # Retain at least 1.416 um per driver band across both spare budgets.
+            return math.ceil(self.bit_pitch * self.bitlines + 33 * 1.416)
+        return LEGACY_WIDTH
+
+    @property
+    def driver(self) -> float:
+        return (self.array_x - self.bit_pitch * self.bitlines) / 33
 
     @property
     def tail_pairs(self) -> int:
@@ -104,19 +129,19 @@ class Layout:
     @property
     def cells(self) -> int:
         """Average physical cells per port, including repairs and partly used ends."""
-        return BITLINES * self.vertical * (self.lines + 12) // 4
+        return self.bitlines * self.vertical * (self.lines + 12) // 4
 
     @property
     def row_depth(self) -> float:
-        return self.vertical * (self.lines + 12) * math.sqrt(self.cell * 33.1 / 37.9)
+        return self.vertical * (self.lines + 12) * (self.cell / self.bit_pitch)
 
     @property
     def height(self) -> int:
         # Fit four aligned ports under two simultaneous constraints. Keep
-        # the physical bitline pitch within the fixed 1085 um array width.
-        if BITLINES * math.sqrt(self.cell * 37.9 / 33.1) >= ARRAY_X:
+        # the physical bitline pitch inside the budget for this geometry.
+        if self.driver <= 0:
             raise ValueError("bitlines exceed the fixed array width")
-        fill = self.cells * self.cell / (ARRAY_X * self.target)
+        fill = self.cells * self.cell / (self.array_x * self.target)
         bands = (self.row_depth + 256 * self.sense) / 4
         return SITE * math.ceil(max(fill, bands) / SITE)
 
@@ -126,7 +151,7 @@ class Layout:
 
     @property
     def nets(self) -> int:
-        return 1036 + 32 * self.planes
+        return WIRES + 32 * self.planes
 
     @property
     def strip(self) -> int:
@@ -136,7 +161,7 @@ class Layout:
 
     @property
     def width(self) -> int:
-        return ARRAY_X + self.strip
+        return self.array_x + self.strip
 
     @property
     def dimensions_mm(self) -> tuple[float, float]:
@@ -173,3 +198,13 @@ class Layout:
     def power(self, panels: int) -> float:
         memory = 8 * (1.6 * 0.77 + 8.192 * 0.143 + 0.1848 * 1.22)
         return self.static + panels * 8.192 * 0.54 + memory
+
+
+def triangular_site(
+    planes: int = 5, *, append: int = 64, spares: int = 16, sense: float = 1.8, pitch: float = 0.030
+) -> Layout:
+    """Same port and ECC wiring. Capacitor centres on staggered rows at the TEL pitch."""
+    if pitch <= 0:
+        raise ValueError("capacitor pitch must be positive")
+    cell = pitch**2 * (math.sqrt(3) / 2)
+    return Layout(planes, append, cell=cell, triangular=True, spares=spares, sense=sense)

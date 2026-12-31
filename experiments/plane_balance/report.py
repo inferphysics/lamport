@@ -2,26 +2,26 @@
 
 from __future__ import annotations
 
-import math
 from dataclasses import replace
 
 from experiments.plane_balance.audit import audit
 from experiments.plane_balance.economics import bill, ddr_area, margins, parity
 from experiments.plane_balance.layout import (
-    ARRAY_X,
-    BITLINES,
     LAYERS,
     PRIOR_SENSE,
     ROW_ALLOWANCE,
     Layout,
+    triangular_site,
 )
 from experiments.plane_balance.packing import contacts, fields, supplies
+from experiments.plane_balance.repair import crossover, loss, margin, windows
 from experiments.plane_balance.seams import check_seams
 from experiments.plane_balance.thermal import screen
 from experiments.plane_balance.timeline import Estimate, Work, estimate
 
 SIX = Layout(6)
 FIVE = Layout(5, 64)
+STUDY = triangular_site()
 
 
 def extra_rows(w: Work, timing: Estimate) -> int:
@@ -73,18 +73,64 @@ def pricing() -> None:
     print("both axes", fields(SIX, 2010, 3730, extra_x=102.5))
 
 
+def sweep() -> None:
+    print("Staggered pitches. Price screens only. Area is max(memory, logic).")
+    print("planes, append, spares, bands, pitch, array, logic, card")
+    for case in [
+        *(triangular_site(i) for i in range(4, 9)),
+        triangular_site(append=80),
+        triangular_site(spares=32),
+        triangular_site(sense=2),
+        triangular_site(sense=2, spares=32),
+        replace(STUDY, domains=4),
+        replace(STUDY, target=0.83),
+        *(triangular_site(pitch=p / 1000) for p in [30.25, 30.5, 31, 32]),
+    ]:
+        quote = bill(max(case.area, case.logic(14)), case.planes)
+        print(
+            case.planes,
+            case.append,
+            case.spares,
+            case.sense,
+            f"{1000 * case.bit_pitch:.3f} {case.area:.6f} {case.logic(14):.6f} {quote.card:.4f}",
+        )
+    for key, value in margins(STUDY, 14).items():
+        print(key, f"{value:.3f}")
+    print(
+        "locality checks, 16, 17, no dummies",
+        windows(STUDY),
+        windows(STUDY, 17),
+        windows(STUDY, dummy=0),
+    )
+    control = triangular_site(spares=32)
+    print("32-column control", control.dimensions_mm, fields(control, 3750, 2300))
+    larger = bill(control.area, control.planes).card
+    for ref in [larger, 121.80, bill(SIX.area, 6).card]:
+        limit = margin(STUDY, ref)
+        print(
+            "price, loss at parity, per-plane limit",
+            ref,
+            limit,
+            1 - (1 - limit) ** (1 / STUDY.planes),
+        )
+    print("one vs two groups, faults/mat at parity", crossover(STUDY, larger))
+    for rate in [0.0001, 0.0004, 0.0005, 0.001]:
+        print("rate and relative loss", rate, loss(STUDY, rate))
+    for gap in (0, 102.5, 150, 200):
+        print("monitor", gap, fields(STUDY, 2200, 2050, monitor=gap))
+    print("both axes", fields(STUDY, 2200, 2050, extra_x=102.5))
+
+
 def evaluate(w: Work, x0: int, y0: int, inlet: float) -> None:
     site, p = w.site, w.panels
     print("layout", site.planes, "planes", p, "panels")
     print("stripes, groups used, total", site.meta(LAYERS) + 2, site.used, site.groups)
     print("height, strip, die, logic", site.height, site.strip, site.dimensions_mm, site.logic(p))
-    print(
-        "sense, driver", site.band, (ARRAY_X - BITLINES * math.sqrt(site.cell * 37.9 / 33.1)) / 33
-    )
+    print("sense, driver", site.band, site.driver)
     print(
         "cell fill, DDR5 area ratio",
-        site.cells * site.cell / (ARRAY_X * site.height),
-        ddr_area(site.cells) / (ARRAY_X * site.height),
+        site.cells * site.cell / (site.array_x * site.height),
+        ddr_area(site.cells) / (site.array_x * site.height),
     )
     print("seams", check_seams(site))
     print("bonds, supplies", contacts(site), supplies(site))
@@ -148,6 +194,10 @@ def evaluate(w: Work, x0: int, y0: int, inlet: float) -> None:
 
 
 if __name__ == "__main__":
+    sweep()
+    evaluate(Work(STUDY, 14), 2200, 2050, 25)
+    evaluate(Work(STUDY, 15), 2200, 2050, 25)
+    print("Earlier geometry controls")
     pricing()
     evaluate(Work(SIX, 14), 2010, 3730, 17)
     evaluate(Work(FIVE, 15), 30, 11450, 25)

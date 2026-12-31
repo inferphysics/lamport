@@ -7,7 +7,7 @@ from collections import Counter
 from itertools import product
 from typing import NamedTuple
 
-from experiments.plane_balance.layout import ARRAY_X, SITE, Layout
+from experiments.plane_balance.layout import SITE, Layout
 
 
 class Contacts(NamedTuple):
@@ -52,7 +52,7 @@ def contacts(site: Layout) -> Contacts:
     assert len(spans) == site.nets and supply["P"] == supply["G"]
     assert len(taken) == 2 * (site.nets + supply["P"])
     # One pitch of keepout on both sides of the thermal pad matrix.
-    nx, ny = int(ARRAY_X / 1.75) - 2, int(site.height / 1.75) - 2
+    nx, ny = int(site.array_x / 1.75) - 2, int(site.height / 1.75) - 2
     fraction = 16 * nx * ny * 1.75**2 / (site.area * 1e6)
     return Contacts(len(spans), supply["P"], cols * rows - len(taken), max(spans), fraction)
 

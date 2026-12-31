@@ -1,37 +1,29 @@
-# Six planes with shared boundary rows
+# Five protected memory planes with shared boundary rows
 
-For [Challenge 8](../../HACKATHON.md#8-design-the-cheapest-chip), a projected
-**$124.24 per card** with 9.627486 ms/token in engine mode. The independent
-issue schedule takes **9.885053 ms**. Llama 3.1 70B, FP8 weights, KV and
-compute, context 4096, 32 simultaneous decodes, TP8. Eight identical stacks.
-This is a design study. The dollar figure covers the silicon model's
-recurring items. Manufacturing, system power delivery and cooling feasibility
-remain open.
+[Challenge 8](../../HACKATHON.md#8-design-the-cheapest-chip) · **$119.24 per card**
+in the silicon model, **9.627486 ms/token** in the engine and **9.885053 ms**
+in a separate issue schedule. Llama 3.1 70B with FP8 weights, KV and
+compute, context 4096, 32 simultaneous decodes and eight identical stacks.
+Each stack has one logic die, five bonded memory planes, fourteen compute
+panels and sixteen protected ports.
 
-**The layer count depends on yield.** A fifth memory interface costs less
-than a sixth. The larger footprint needed with only five memory wafers costs
-more at the selected yield. At 98.53% success per join the two designs break
-even, allowing a smaller append buffer on five planes. With equal append
-depth the crossing is 97.82%. If memory defects compound independently on
-every wafer, five already wins at the nominal join yield.
+The first version of [#505](https://github.com/yonabeya/lamport/tree/81cd65368524d64c7290bde5bd787bb41b7fda25/experiments/plane_balance)
+used six planes and cost $124.24. [#474's later version](https://github.com/sdwous/lamport/tree/741fd5936b9ef6d33f3fc434c9c6e6ecbc65a98e/experiments/sf7_split_rows)
+shares boundaries too, omits in-service ECC and screens all sixteen ports
+together for $121.80. Here I keep correction and eight-port screening.
+A smaller array pitch and one spare mux group per mat move the cost
+minimum to **five**. The sixth plane now runs into a logic area floor.
 
-| Same 32 requests | Six, 80 extra slots | Five, 64 extra slots | Five, 80 extra slots |
-| --- | ---: | ---: | ---: |
-| Footprint per stack, mm² | 17.555 | 20.408 | 20.550 |
-| Panels per rank | 14 | 15 | 15 |
-| Price at 99.5% per join | $124.24 | $125.46 | $126.37 |
-| Price at 95% | $162.87 | $157.05 | $158.19 |
-| Memory loss on each plane at 99.5% join | $150.49 | $147.45 | $148.58 |
-| Eight attaches on one substrate | $135.58 | $137.26 | $138.25 |
-| All three adverse changes together | $214.20 | $200.89 | $202.43 |
+Three conditions could readily reverse the ordering.
 
-Only the first column enters the scorer. A longer append allocation
-reserves space for later tokens. All timing here is at **4096 cached
-positions**. The five-plane replay with 64 slots uses the same rate and
-hop targets on longer wires. In exchange it has much more logic space.
-Its projected 9.674241 ms/token and 25 °C inlet make it a useful fallback.
-Even a $1.22 differential in cooler cost per card can reverse this choice.
-No price is known for such a cooler.
+* The 30 nm spacing is a roadmap target. At 30.5 nm this card costs
+  $123.48. A separate DDR5 density check puts it at $132.26.
+* Compared to an otherwise matched design with two spare groups, a
+  1.63% relative loss of good stacks erases the saving. There are no
+  measured fault counts for this design.
+* At 25 °C inlet, the peak thermal estimate is 84.81 °C against an
+  85 °C limit. Just 2 °C more at the inlet fails. No cooler or power
+  delivery equipment is priced in the challenge bill.
 
 ## Reproduce
 
@@ -79,71 +71,83 @@ test policy. The price references pin those baselines. I retain the
 #455 panel and protection estimates, including the cost of simultaneous
 queue traffic, and rederive the following changes.
 
-1. Separate all layer scales and short append runs from the block streams.
-   Pack side stripes across layer boundaries. This saves 25 activation
-   groups and removes four logical wordlines per half after the 5% reserve.
-2. Fold the last group of electrical landings and share the end mats
-   between ports on one vertical line. Restrict row commands accordingly.
-   Validate the new command path in RTL and with mapped gates.
-3. Prefetch the next block's side stripe and leading matrix pages while
-   the preceding collective finishes. Use the other communication
-   interval for appends. Charge two extra 500 MHz control cycles per
-   opening after a 1 GHz setup failure.
-4. Use an independent finite-volume thermal calculation, count complete
-   rectangles on partial fields and reprice both five and six planes.
+1. Separate scales and short append runs from the block streams. The
+   packed side region includes 64 extra positions per request, down
+   from 80 in the first entry. All timing assumes **4096 cached positions**.
+   The reserve still fits with 580 live wordlines per half.
+2. Restrict four ports in a column to common row commands and share their
+   internal ends. Reduce redundancy by one whole 16-column group per
+   mat. Check the adjacent-bit interleave including remapped lines.
+   Keep the 12 check bits per 1024 data bits, even on the side stream.
+3. Stage the next block's side and leading matrix reads during one ring
+   interval. Use the other for appends. Charge two 500 MHz control cycles
+   per opening. Check the new counter, strobes and masks in RTL and gates.
+4. Re-evaluate placement, power, timing, yield sensitivity and thermal
+   behavior. [CHECKS.md](CHECKS.md) includes adverse cases.
 
-### Matched price bridge
+## Price bridge
 
-Same wafer, bond and substrate rates. Dollar values from
-[economics.py](economics.py), including yield.
+These screens use the same wafer and bond rates. Each row below the
+selected design changes one input unless specified. Only the selected
+design is submitted to the sizer. The earlier six-plane control and
+its original price bridge are still available in [report.py](report.py).
 
-| Change in sequence from #455 | Area mm² | Test per stack | Card |
+| Configuration | Site mm² | USD/card |
+| --- | ---: | ---: |
+| First version, six planes, 80 appends, 800 nm² cell | 17.554560 | 124.24 |
+| First version's five-plane alternative, 64 appends | 20.408 | 125.46 |
+| **Five, 64, staggered 30 nm, one spare group, ≥1.8 µm sense** | **19.445184** | **119.24** |
+| Keep 80 appends | 19.584576 | 120.13 |
+| Keep two repair groups | 19.748352 | 121.15 |
+| Keep ≥2 µm sense | 19.689120 | 120.78 |
+| Keep both two groups and ≥2 µm | 19.960320 | 122.57 |
+| Independent ends for every port | 19.689120 | 120.78 |
+| At most 83% cells in a local array | 20.037600 | 123.06 |
+| 30.25 nm pitch | 19.763552 | 121.26 |
+| 30.50 nm pitch | 20.102656 | 123.48 |
+| 31 nm pitch | 20.771008 | 127.78 |
+
+The sizer varies device count and FP8 peak for a fixed memory geometry.
+At 13 panels the engine takes 10.208 ms. At 15, the area still fits but
+peak power exceeds the 14-panel limit. The 15-panel replay in CHECKS.md
+assumes a separately evaluated power map. Four stacks cannot serve the
+same resident model in budget. Varying the memory geometry separately
+gives the following first-pass costs.
+
+| Planes, 64 appends | Memory mm² | Logic mm² at 14 panels | USD at larger area |
 | --- | ---: | ---: | ---: |
-| Reference with protection | 18.190464 | $0.36 | $128.84 |
-| Pack side region, keep absolute sense width and 22 µm strip | 18.083040 | $0.36 | $128.09 |
-| Fold landings into 18 µm | 18.018400 | $0.36 | $127.60 |
-| Share internal ends, still at prior minimum sense width | 17.840000 | $0.36 | $126.31 |
-| Also target at least 2 µm for sensing | 17.554560 | $0.36 | $124.24 |
-| Separate control, 2 µm with independent ends | 17.732960 | $0.36 | $125.55 |
-| #474, no SECDED, all ports under test | 18.001537 | $0.25 | $126.52 |
-| #474 at our test charge | 18.001537 | $0.36 | $127.49 |
+| 4 | 24.165 | 18.107 | 126.43 |
+| 5 | 19.445 | 17.646 | 119.24 |
+| 6 | 16.719 | 17.389 | 123.06 |
+| 7 | 14.752 | 17.180 | 138.30 |
+| 8 | 13.294 | 17.050 | 154.04 |
 
-At the wider sense pitch the difference from #474 is only $0.21.
-The last $2.07 in the bridge requires tighter sense and local routing
-bands. A complete DDR5 die comparison misses the array area target by
-4.42%. These margins are smaller than the process uncertainty.
+This holds test policy fixed and ignores refloorplanning costs. Taller
+stacks and longer bitlines would need their own physical checks. There
+is no claim of global optimality.
 
-### Card bill
-
-The unchanged sizer searches device count and FP8 peaks for this memory
-geometry. Thirteen panels miss at 10.208 ms in the engine. Fifteen
-would require 18.026 mm² plus a higher power ceiling. Its grid point
-is excluded. The model's fixed per-stack memory for four devices
-also fails the latency target. Separately vary plane count and
-rebuild the footprint in [report.py](report.py).
-
-| Planes, 80 append slots | Memory area mm² | 14-panel logic mm² | USD at larger area |
-| --- | ---: | ---: | ---: |
-| 4 | 25.161 | 18.212 | 131.96 |
-| 5 | 20.550 | 17.768 | 126.37 |
-| 6 | 17.555 | 17.452 | 124.24 |
-| 7 | 15.541 | 17.270 | 139.03 |
-| 8 | 13.990 | 17.107 | 154.57 |
-
-This first pass holds unit prices and test policy fixed. It is optimistic
-for long bitlines and taller stacks. Only the two populated floorplans
-above have timing, contact and thermal checks. There is no proof of a
-global minimum.
+## Card bill
 
 ~~~text
-A = 4.460 × 3.936 = 17.55456 mm²
+A = 4.356 × 4.464 = 19.445184 mm²
 r = 148 / (√A + 0.0125)
-gross = floor(π r (r − √2)) = 3740
-wafer set = 8000 + 6 × (5992 + 1000) = 49952 USD
-G = 0.99 × 0.995⁶ × (1 + 0.09 A / 1000)⁻¹⁰ × 0.975 × (1 + 0.08 A / 1000)⁻¹⁰
-  = 0.90913305
-card = 8 × ((49952 / 3740 + 0.36) / G + 0.025253 A) = 124.242965 USD
+gross = floor(π r (r − √2)) = 3370
+wafer set = 8000 + 5 × (5992 + 1000) = 42960 USD
+G = 0.99 × 0.995⁵ × (1 + 0.09 A / 1000)⁻¹⁰ × 0.975 × (1 + 0.08 A / 1000)⁻¹⁰
+  = 0.90166645
+card = 8 × ((42960 / 3370 + 0.38) / G + 0.025253 A) = 119.239299 USD
 ~~~
+
+| Adverse change | USD/card |
+| --- | ---: |
+| Each join succeeds at 95% | 149.26 |
+| Memory loss on every plane | 139.71 |
+| Eight attaches required on a common substrate | 130.46 |
+| All three together | 190.36 |
+| Repeat full test | 122.58 |
+| Serialize the memory test | 133.38 |
+| Full controller area per port | 135.94 |
+| 10% extra logic or 0.35 mm²/MB SRAM, separately | 119.24 |
 
 The sizer applies the memory factor once. In the independent-loss
 control, raise the entire `0.975 × (1 + 0.08 A / 1000)⁻¹⁰` term to
@@ -160,18 +164,11 @@ in addition. For memory, take the longer of 14 intervals divided by
 eight and [#455's 3.930936048 s screen](https://github.com/strongkeep-debug/lamport/tree/cbc8b84b3e0532b9eca5c4fe45999ddc8b734f6c/experiments/split_rows/screen).
 This retains two 32 ms holds, 200 ns raw commands and the service-rate
 queue pass. Test two **complete columns** of four ports together.
-At 44 accesses per physical page address on eight ports, the 11,616
-groups require 16,355,328 raw commands vs 16,490,496 in that allowance.
-The 5-plane controls stay within that count too. This assumes equal
-test time per command and no extra patterns needed at shared boundaries.
-At $0.0382 per second × 321.943/218.056 the six-plane test rounds up
-to $0.36. Repeating the whole test costs $127.41 per card. Serializing
-the memory program costs $137.88. Fault coverage at the seams needs
-actual verification on silicon.
-
-The narrow logic margin matters. At 0.35 mm² per decimal MB of SRAM
-the selected price rises to $125.66. With a dedicated controller per
-port at the ATLAS comparison area it reaches $156.05. Adding 10% to
-total logic area brings the price to $136.34. None of these area
-sensitivities includes redesign, re-routing, mask costs, licensing,
-the host system, external power hardware or cooling.
+At 44 accesses per physical page address with eight ports, 11,600
+groups require 16,332,800 raw commands vs 16,490,496 in that allowance.
+The area term of 4.083489 s exceeds the 3.930936048 s floor. Use
+2.333422 s for logic and 0.210008 s for five joins. At $0.0382 per
+second × 321.943/218.056 round the sum up to $0.38 per stack. Coverage
+of shared edges and remapped columns needs verification on silicon.
+All costs here exclude redesign, routing, licensing, masks, host and
+cooling. They are projections for comparison within this model.

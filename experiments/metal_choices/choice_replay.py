@@ -10,10 +10,11 @@ from statistics import median
 from tempfile import TemporaryDirectory
 
 import yaml
-from choice_analysis import effects, spread, stock, waves
+from choice_analysis import effects, followup, spread, stock, waves
 from choice_device import build
 from choice_engine import verify_backend
 from choice_fit import make_corpus, refit, verify_launches
+from choice_waves import where
 from choices_design import (
     CALIBRATION,
     CONFIG,
@@ -90,6 +91,14 @@ def stock_table(root):
             f"{p['first']:7.2f}  {p['second']:7.2f}  {p['ratio']:7.4f}"
         )
     print("Geometric means", {k: round(v, 5) for k, v in means.items()})
+    changed = swapouts(root, [f"proof/stock-{i:02d}.json" for i in range(len(pairs))])
+    active = [p["ratio"] for p in pairs if p["id"] not in changed and p["order"] != "DD"]
+    if active:
+        print(
+            "Sensitivity, unchanged swap counter only",
+            len(active),
+            round(math.prod(active) ** (1 / len(active)), 5),
+        )
     print(
         "Leave one active pair out",
         [
@@ -102,11 +111,30 @@ def stock_table(root):
     )
 
 
+def swapouts(root, files):
+    changed = {}
+    for i, path in enumerate(files):
+        info = read(root / path)
+        delta = info["after"]["swapouts"] - info["before"]["swapouts"]
+        assert delta >= 0
+        if delta:
+            changed[i] = delta
+            print("System swap-out counter change", path, delta)
+    return changed
+
+
 def diagnostics(root):
     data, matches = waves(root)
-    print("Identical G4/U4 streams by prompt and candidate", matches, "/", len(data) * 64)
+    print(
+        "G4/U4 token fingerprint matches",
+        matches,
+        "total",
+        sum(matches.values()),
+        "/",
+        len(data) * 64,
+    )
     print("Per-block differences in ms, nominal order, including controls at either end")
-    print(" #   order   G4 last R-D     G4 last S-R    G4 first R-D    G4 queue R-D")
+    print(" #   order   G4 last R-D     G4 last S-R    G4 first R-D    G4 queue R-D    G4 wave R-D")
     for b, order in enumerate(ORDERS):
         d, r, s = (data[b, k]["G4"] for k in "DRS")
         diff = [
@@ -114,6 +142,7 @@ def diagnostics(root):
             s["last_ms"] - r["last_ms"],
             r["first_ms"] - d["first_ms"],
             r["queue_ms"] - d["queue_ms"],
+            r["wave_ms"] - d["wave_ms"],
         ]
         print(f"{b:2}   {order}", *[f"{v:14.2f}" for v in diff])
     for shape in SHAPES:
@@ -128,16 +157,44 @@ def diagnostics(root):
             group = [
                 sample[shape] for (b, k), sample in data.items() if b not in SHAMS and k == label
             ]
-            med = [median(g[k] for g in group) for k in ("first_ms", "last_ms", "queue_ms")]
+            fields = ("first_ms", "last_ms", "queue_ms", "earliest_set_ms", "wave_ms", "span_ms")
+            med = [median(g[k] for g in group) for k in fields]
             cache = [sum(g[k] for g in group) for k in ("hits", "queries", "preemptions")]
             print(
                 label,
-                "medians (first, last, queue ms)",
+                "medians (first, last, queue, earliest set, wave, span ms)",
                 [round(v, 2) for v in med],
                 "hits, queries, preemptions",
                 cache,
                 "worst release ms",
                 round(max(g["max_release_ms"] for g in group), 2),
+            )
+    print("Exploratory paired differences (ms). Positive and negative counts omit ties.")
+    contrasts = [followup(data, b) for b in range(len(ORDERS))]
+    for name in contrasts[0]:
+        values = [x[name] for x in contrasts]
+        print(name, "shams", *(round(values[b], 2) for b in sorted(SHAMS)))
+        for lo in (1, 5):
+            v = values[lo:13]
+            print(
+                f"   {lo}-12 median {median(v):.2f}",
+                "positive",
+                sum(x > 0 for x in v),
+                "negative",
+                sum(x < 0 for x in v),
+            )
+    units = [(i, label) for i, order in enumerate(ORDERS) for label in order]
+    changed = swapouts(root, [where(*unit) for unit in units])
+    affected = {units[i][0] for i in changed}
+    keep = [b for b in range(1, 13) if b not in affected]
+    if keep:
+        for pair in ("DR", "RS"):
+            diff = effects(data, "G4", "last_ms", pair)
+            print(
+                "Sensitivity, unchanged blocks",
+                len(keep),
+                pair,
+                round(median(diff[b - 1] for b in keep), 2),
             )
     return data
 

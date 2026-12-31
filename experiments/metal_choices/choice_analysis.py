@@ -77,6 +77,10 @@ def summarise_calls(rows, expected):
         "token_ms": mean(first_token) / 1000,
         "first_ms": mean(min(t) for t in finishes.values()) / 1000,
         "last_ms": mean(max(t) for t in finishes.values()) / 1000,
+        # Exploratory endpoints defined in EXPLORATION.md. Never rank across waves.
+        "earliest_set_ms": min(max(t) for t in finishes.values()) / 1000,
+        "wave_ms": max(max(t) for t in finishes.values()) / 1000,
+        "span_ms": mean(max(t) - min(t) for t in finishes.values()) / 1000,
         "release_ms": max(sent) / 1000,
         "send_spread_ms": (max(sent) - min(starts)) / 1000,
     }, outputs
@@ -129,7 +133,7 @@ def launch(data, block, label):
 
 def waves(root):
     results = {}
-    matches = 0
+    matches = dict.fromkeys(("D", "R", "S", "sham"), 0)
     last = None
     for i, order in enumerate(ORDERS):
         for label in order:
@@ -138,7 +142,7 @@ def waves(root):
             assert last is None or start >= last
             last = end
             results[i, label], n = launch(data, i, label)
-            matches += n
+            matches["sham" if i in SHAMS else label] += n
     return results, matches
 
 
@@ -157,3 +161,16 @@ def spread(values):
     assert len(values) == 12
     ordered = sorted(values)
     return median(values), ordered[low], ordered[high]
+
+
+def followup(data, block):
+    """In shams, R and S refer only to nominal labels. All three launches are D."""
+    d, r, s = (data[block, k] for k in "DRS")
+    return {
+        "G4 earliest set R-D": r["G4"]["earliest_set_ms"] - d["G4"]["earliest_set_ms"],
+        "G4 whole wave R-D": r["G4"]["wave_ms"] - d["G4"]["wave_ms"],
+        "G4 whole wave S-R": s["G4"]["wave_ms"] - r["G4"]["wave_ms"],
+        "R span U4-G4": r["U4"]["span_ms"] - r["G4"]["span_ms"],
+        "G1 whole wave R-D": r["G1"]["wave_ms"] - d["G1"]["wave_ms"],
+        "R whole wave U4-G4": r["U4"]["wave_ms"] - r["G4"]["wave_ms"],
+    }

@@ -5,12 +5,12 @@ import json
 from collections import Counter
 
 import pytest
-from choice_analysis import check_metrics, effects, spread, summarise_calls
+from choice_analysis import check_metrics, effects, followup, launch, spread, summarise_calls, waves
 from choice_engine import validate, verify_backend
 from choice_fit import make_corpus
 from choice_pairs import verify_pair
 from choice_replay import TRAINING
-from choice_waves import COUNTERS, consume, fingerprint, parse_metrics
+from choice_waves import COUNTERS, consume, fingerprint, parse_metrics, where
 from choices_design import (
     HERE,
     MODEL,
@@ -124,6 +124,10 @@ def test_endpoints_are_means_of_prompt_minima_and_maxima():
     assert grouped == summarise_calls(*sample_rows("U4"))
     stats, outputs = grouped
     assert len(outputs) == 16 and stats["first_ms"] == 1.15 and stats["last_ms"] == 1.21
+    assert stats["earliest_set_ms"] == 1.06 and stats["wave_ms"] == 1.36
+    assert stats["span_ms"] == 0.06
+    singleton, _ = summarise_calls(*sample_rows("G1"))
+    assert singleton["span_ms"] == 0 and singleton["wave_ms"] == 1.3
     rows, expected = sample_rows("U4")
     rows[5][1] = 0
     with pytest.raises(AssertionError):
@@ -169,3 +173,42 @@ def test_rejected_preflight_cannot_be_used_for_training():
     with pytest.raises(AssertionError):
         make_corpus(pre, TRAINING)
     assert make_corpus(read(HERE / "training.json"), TRAINING) == read(HERE / "corpus.json")
+
+
+def test_launch_checks_each_measurement_but_excludes_warmups():
+    raw = read(HERE / where(1, "R"))
+    before = launch(raw, 1, "R")
+    warm = raw["waves"][0]
+    assert warm["rep"] == -1
+    # A slower [DONE] and length finish in warm-up must leave all endpoints unchanged.
+    warm["calls"][0][6] += 1010
+    warm["calls"][0][-1][0][1] += 1000
+    assert launch(raw, 1, "R") == before
+    # But a missing child in that same warm-up invalidates the run.
+    warm["calls"][0][-1].pop()
+    with pytest.raises(AssertionError):
+        launch(raw, 1, "R")
+
+
+def test_archive_counter_and_label_mismatches():
+    raw = read(HERE / where(0, "S"))
+    assert raw["arm"] == "D"
+    with pytest.raises(AssertionError):
+        launch(raw, 0, "D")
+    raw["waves"][-1]["counters"]["finished"] -= 1
+    with pytest.raises(AssertionError):
+        launch(raw, 0, "S")
+
+
+def test_full_archive_clocks_and_exploratory_contrasts():
+    data, matches = waves(HERE)
+    assert len(data) == 42
+    assert matches == {"D": 708, "R": 423, "S": 721, "sham": 357}
+    for launch_data in data.values():
+        for row in launch_data.values():
+            assert row["earliest_set_ms"] <= row["last_ms"] <= row["wave_ms"]
+            assert row["span_ms"] == pytest.approx(row["last_ms"] - row["first_ms"])
+    for b in range(14):
+        deltas = followup(data, b)
+        lhs = deltas["G4 whole wave R-D"] + deltas["G4 whole wave S-R"]
+        assert lhs == pytest.approx(data[b, "S"]["G4"]["wave_ms"] - data[b, "D"]["G4"]["wave_ms"])

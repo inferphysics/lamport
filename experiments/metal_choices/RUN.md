@@ -122,3 +122,55 @@ Collection uses half-open index ranges. It refuses to overwrite
 results. The CLI selects an available loopback port at each invocation.
 For the exact first command and both server checks see
 [proof/stock-00.json](proof/stock-00.json).
+
+## Reading the files
+
+* [training.json](training.json) contains the twelve default cells in
+  collection order. The per-request records exclude the warm-ups. Each
+  [corpus point](corpus.json) comes from one reconstructed mean. The
+  [excluded 1,024-token preflight](excluded/preflight.json) is retained
+  separately and rejected by the budget check.
+* [ab.json](ab.json) is the unedited stock CLI result. Files in
+  [pairs](pairs/) are the other nine complete results with less whitespace.
+  Replay restores the CLI indentation and checks [all ten
+  digests](stock-digests.json). The files in [proof](proof/) contain the
+  command line and checks from both server logs in chronological order.
+  The two DD controls use the same launch file twice. Reversed RD pairs
+  use an explicit baseline and the D launch in the second slot.
+* [waves](waves/) has one file per launch named `BB-L.json`, with a
+  two-digit block and nominal label. `arm` gives the executed configuration.
+  Every launch has a zero counter snapshot and 20 waves. Repetition −1
+  contains four warm-up waves. Each wave has an ordered `calls` list and
+  **cumulative** engine counters. Subtract the preceding snapshot, including
+  for warm-ups. Divide wait seconds by the number of child sequences in that
+  wave to get mean engine queue time per child.
+* Each call is `[prompt_group, child_offset, seed, prompt_fingerprint,
+  begin_us, sent_us, done_us, usage_prompt_tokens, usage_output_tokens,
+  children]`. A child is `[first_token_us, length_finish_us, token_count,
+  output_fingerprint]`. Its logical index is its array index plus
+  `child_offset`. Times are integer microseconds since the common release
+  of that wave, using the client's monotonic clock. `done_us` is the
+  stream's `[DONE]` event. Choice finishes can precede that event.
+* Both fingerprints are the first 24 hex characters of SHA-256 over a JSON
+  array of integer IDs with no whitespace. Regenerate inputs with
+  [prompts](choices_design.py). Output text, generated IDs, random cache
+  salts and unfiltered machine logs are omitted. The compact fingerprints
+  permit comparisons but cannot independently reconstruct generated text.
+* `before` and `after` record UTC time, system-wide swap-outs and the
+  percentage from `memory_pressure -Q`. Stock snapshots span both starts.
+  Wave snapshots span one launch. Each `server` record stores an allowlist
+  of runtime messages and request/error/warning counts. It is a summary,
+  not a full trace of the scheduler.
+
+Regenerate or verify the descriptive chart with the Python standard library.
+
+```sh
+e=experiments/metal_choices
+python "$e/choice_plot.py" --check
+python "$e/choice_plot.py" > /tmp/metal-choices.svg
+```
+
+For a fresh collection run `python "$E/choice_replay.py" --root .` in the
+measurement directory with the development environment on `PATH`. The plot
+script accepts the same `--root`. Only the archived checkout has the original
+stock digests and SVG.

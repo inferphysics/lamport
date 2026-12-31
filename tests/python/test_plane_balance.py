@@ -1,0 +1,222 @@
+"""Offline checks for the proposed TP8 accelerator. No external weights or GPUs."""
+
+from __future__ import annotations
+
+import importlib
+import json
+from dataclasses import replace
+from pathlib import Path
+from types import ModuleType
+
+import numpy as np
+import pytest
+import yaml
+from lamport import machine
+from lamport.silicon import load_silicon
+
+ROOT = Path(__file__).resolve().parents[2]
+STUDY = ROOT / "experiments" / "plane_balance"
+PRICES = ROOT / "silicon" / "plane-balance.yaml"
+
+
+@pytest.fixture
+def study(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    monkeypatch.syspath_prepend(str(ROOT))
+    return importlib.import_module("experiments.plane_balance.report")
+
+
+@pytest.mark.parametrize("planes,tail,groups", [(6, 80, 11027), (5, 64, 11017), (5, 80, 11027)])
+def test_page_inventory(study: ModuleType, planes: int, tail: int, groups: int) -> None:
+    x = study.Layout(planes, tail)
+    # Recount one local Q head group, KV head, pair of FFN branches and output.
+    weights = 8192 * (1024 + 256 + 1024 + 3 * 3584)
+    cache = 4096 * 32 * 256
+    assert (weights + cache) == 134 * 2**20
+    assert x.meta(0) * 65536 == (weights + cache) * 80 + 2 * 16064 * 8192
+    # BF16 norms, one FP32 scale per group of 64 outputs, KV and input scales,
+    # sine and cosine values for the new position of each request.
+    assert (
+        2 * 8192 * 2 + (1280 + 8192 + 7168 + 8192) // 64 * 4 + 4 * 32 * 4 + 32 * 128 * 2 * 2 < 65536
+    )
+    assert 2 * 16064 // 64 * 4 + 8192 * 2 < 2 * 65536
+    pages = set()
+    for layer in range(80):
+        for start in range(0, tail, 16):
+            batch = [x.append_page(layer, q, start) for q in range(32)]
+            assert min(batch) >= 16 * (x.meta(layer) + 1) and max(batch) < 16 * x.meta(layer + 1)
+            assert batch == list(range(batch[0], batch[0] + 32))
+            assert batch[0] % 16 == 0
+            assert all(x.append_page(layer, q, start + 15) == page for q, page in enumerate(batch))
+            pages.update(batch)
+    assert len(pages) == 80 * 32 * (tail // 16)
+    assert x.used == groups and x.used * 100 <= 95 * x.groups
+    assert 100 * x.used > 95 * (x.groups - 16 * planes)
+    assert x.capacity == x.groups * 2**20 == planes * 16 * 64 * 2 * x.lines * 2048
+    with pytest.raises(ValueError):
+        x.append_page(79, 31, tail)
+
+
+def test_decode_every_stripe(study: ModuleType) -> None:
+    for x in study.SIX, study.FIVE:
+        # The inverse is independent of the forward division order.
+        for stripe in range(x.groups * 16):
+            plane, pair, row = x.address(stripe)
+            assert 0 <= plane < x.planes and 0 <= pair < 32 and 0 <= row < 2 * x.lines
+            assert (
+                16 * plane + 32 * x.planes * row + (pair // 16) * 16 * x.planes + pair % 16
+                == stripe
+            )
+        with pytest.raises(ValueError):
+            x.address(16 * x.groups)
+        assert all(x.address(x.meta(i)) != x.address(2144 * i) for i in range(80))
+
+
+def test_shared_wordline_constraints(study: ModuleType) -> None:
+    seams = importlib.import_module("experiments.plane_balance.seams")
+    for domains in [1, 2, 4]:
+        x = replace(study.SIX, domains=domains)
+        assert study.check_seams(x) == (512, 256 + domains, 4096)
+        for phase in range(4):
+            strips = set()
+            for slot in range(16):
+                code = 4 * slot + phase
+                for odd in range(2):
+                    mat, strip = seams.landing(x, 0, code, odd)
+                    assert strip == (mat - 1 + odd) % 64 and strip not in strips
+                    strips.add(strip)
+            assert len(strips) == 32
+    # Separate addresses on neighboring ports would also activate the unwanted
+    # half. One shared row address per column is a requirement, including repair.
+    a = seams.landing(study.SIX, 0, 0, 0)
+    b = seams.landing(study.SIX, 1, 0, 1)
+    assert a.mat == b.mat and a.sensor + 1 == b.sensor
+    assert seams.landing(study.SIX, 1, 1, 0).sensor == b.sensor
+
+
+def test_contact_routing_and_wafer_counts(study: ModuleType) -> None:
+    for x, left, top, n in [(study.SIX, 2010, 3730, 3746), (study.FIVE, 30, 11450, 3214)]:
+        c = study.contacts(x)
+        assert c.pairs == x.nets and c.per_rail * 4 == 3 * x.nets
+        assert c.longest == 14 and c.thermal_fraction >= 0.94
+        assert 2 * (c.pairs + c.per_rail) + c.free == x.strip * x.height // 4
+        assert x.band >= 2 and x.cells * x.cell <= 1085 * x.height * 71 / 83
+        assert study.supplies(x) >= 900
+        shots = study.fields(x, left, top)
+        assert shots.sites == n >= study.bill(x.area, x.planes).sites
+        assert shots.partial > 0 and shots.clearance >= 200
+    assert study.fields(study.SIX, 2010, 3730, extra_x=102.5).sites < 3740
+
+
+@pytest.mark.parametrize("n,panels,tail", [(6, 14, 80), (5, 15, 64)])
+def test_trace_lifetimes(study: ModuleType, n: int, panels: int, tail: int) -> None:
+    w = study.Work(study.Layout(n, tail), panels)
+    for head in (True, False):
+        for opening in (104, 124):
+            candidate = replace(w, opening=opening, rewrite=True)
+            assert candidate.refresh_ns + candidate.append_ns < w.exchange
+            q = study.audit(candidate, head=head)
+            assert q.accesses == (2008 if head else 2145) * 65536 // 16
+            assert q.min_age >= 35 and q.free_before_wrap >= 47
+            assert q.overlaps and not q.collisions
+            assert q.staged == (0 if head else 17)
+            delayed = study.audit(candidate, head=head, late=1)
+            assert delayed.collisions == delayed.overlaps > 0
+    t = study.estimate(w)
+    assert t.engine_ms < t.scheduled_ms < 10
+    assert t.body_opens == 135
+    assert t.max_refresh_ms < 32 and 3 * t.scheduled_ms < 32
+    assert study.extra_rows(w, t) <= 3414656
+    assert study.ROW_ALLOWANCE > (3414656 + 160 * 512) * 1036 / 1024 * 1.8 / 9.2e6
+    # Prove coverage of two complete programs from any phase of the refresh ring.
+    assert 2 * 80 * 2 * w.refresh >= w.site.groups
+
+
+def test_attention_packets_and_commands(study: ModuleType) -> None:
+    timeline = importlib.import_module("experiments.plane_balance.timeline")
+    check = importlib.import_module("experiments.plane_balance.audit").check_issue
+    w = study.Work(study.SIX, 14, rewrite=True)
+    for i in (0, 1, 15, 16, 79):
+        stream = timeline.Window(w, 2144 * i, side=w.site.meta(i))
+        stream.block()
+        check(stream)
+        assert stream.opens == 135
+        ticks = [t for lo, hi, t, _ in stream.reads if hi - lo == 32]
+        assert [t - ticks[0] for t in ticks] == sorted(
+            192 * j + k for j in range(128) for k in (0, 448)
+        )
+        assert stream.fills[16] < 0 < stream.fills[17]
+        assert stream.reads[0][3] + 44 <= 0
+
+
+def test_serial_limit_and_barrier_budget(study: ModuleType) -> None:
+    w = study.Work(study.SIX, 14, opening=124)
+    serial = replace(w, preload=False, pack_writes=False)
+    assert study.estimate(serial).scheduled_ms == pytest.approx(10.026053, abs=1e-6)
+    assert study.estimate(replace(w, rewrite=True)).scheduled_ms < 10
+    assert study.estimate(replace(w, rewrite=True, hop=100)).scheduled_ms > 10
+    assert study.estimate(replace(w, opening=104, transfer=34)).scheduled_ms > 10
+    assert (
+        study.estimate(study.Work(study.FIVE, 15, opening=124, hop=100, rewrite=True)).scheduled_ms
+        < 10
+    )
+
+
+def test_heat_balance_and_limits(study: ModuleType) -> None:
+    thermal = importlib.import_module("experiments.plane_balance.thermal")
+    z = thermal.resistance(np.array([0.0, 1.0, 10.0, 100.0]), 6, 0.82, 0.12, 4)
+    assert z[0] == pytest.approx(3.8 + 6 * (0.82 + 0.010 / 0.12))
+    assert np.all(np.diff(z) < 0)
+    x = study.SIX
+    warm = study.screen(x, 14, scale=1, concentrated=True)
+    fine = study.screen(x, 14, scale=2, parts=8, concentrated=True)
+    assert 0 < warm.average < warm.rise < 68
+    assert fine.rise == pytest.approx(warm.rise, abs=0.01)
+    assert study.screen(x, 14, contact=0.88, concentrated=True).rise > 68
+    assert study.screen(x, 14, overlay=True).rise > 68
+    prices = load_silicon(PRICES)
+    assert fine.cap(17) == prices.power_cap_w
+    assert fine.watts == pytest.approx(x.power(14))
+    assert fine.watts < fine.cap(17) < x.power(15)
+    assert study.screen(study.FIVE, 15, concentrated=True).rise < 60
+
+
+def test_reprice_and_rank(study: ModuleType) -> None:
+    x, y = study.SIX, study.FIVE
+    assert x.logic(14) < x.area < x.logic(15)
+    assert y.logic(15) < y.area
+    assert study.bill(4.476 * 4.064, 6).card == pytest.approx(128.84, abs=0.005)
+    assert study.bill(4.429512 * 4.064, 6, test=0.25).card == pytest.approx(126.52, abs=0.005)
+    cross = study.parity(y, x)
+    assert 0.95 < cross < 0.995
+    assert study.bill(x.area, 6, bond=cross).card == pytest.approx(
+        study.bill(y.area, 5, bond=cross).card
+    )
+    assert study.bill(x.area, 6, bond=0.95).card > study.bill(y.area, 5, bond=0.95).card
+    assert study.bill(x.area, 6).card < study.bill(y.area, 5).card
+    assert (
+        study.bill(x.area, 6, independent=True).card > study.bill(y.area, 5, independent=True).card
+    )
+
+
+def test_machine_and_saved_score(study: ModuleType) -> None:
+    prices = load_silicon(PRICES)
+    d = json.loads((STUDY / "sizing.json").read_text())
+    assert machine.check(STUDY / "machine.yaml").ok
+    assert d["grid_size"] == 32 and not d["warnings"]
+    assert d["prices_sha256"] == prices.sha256
+    x = study.SIX
+    w = study.Work(x, 14)
+    assert prices.fixed_mm2 == pytest.approx(x.fixed)
+    assert prices.static_w == pytest.approx(x.static)
+    raw = yaml.safe_load(PRICES.read_text())
+    wb = raw["wafer_bonded"]
+    assert wb["layer_per_area"]["value"] * x.area * x.planes == pytest.approx(x.capacity)
+    assert wb["test_price"]["value"] == study.bill(x.area, 6).test
+    best = d["results"][0]["best"]
+    assert not best["excluded"] and best["values"] == [8, 114688e9]
+    assert best["cost"] == pytest.approx(study.bill(x.area, 6).card)
+    t = study.estimate(w)
+    assert best["tpot_s"] * 1000 == pytest.approx(t.engine_ms)
+    assert t.scheduled_ms == pytest.approx(9.885053, abs=1e-6)
+    score = importlib.import_module("experiments.hackathon.score")
+    assert score.chip(STUDY / "sizing.json", PRICES) == 0

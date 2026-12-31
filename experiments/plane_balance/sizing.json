@@ -1,0 +1,276 @@
+{
+  "params": [
+    "level.card.devices",
+    "peak.fp8"
+  ],
+  "grids": [
+    [
+      1.0,
+      2.0,
+      4.0,
+      8.0
+    ],
+    [
+      81920000000000.0,
+      90112000000000.0,
+      98304000000000.0,
+      106496000000000.0,
+      114688000000000.0,
+      122880000000000.0,
+      131072000000000.0,
+      139264000000000.0
+    ]
+  ],
+  "currency": "USD",
+  "grid_size": 32,
+  "evaluated": 11,
+  "results": [
+    {
+      "tpot_target_s": 0.01,
+      "best": {
+        "values": [
+          8.0,
+          114688000000000.0
+        ],
+        "cost": 124.24296536615614,
+        "tpot_s": 0.009627485774754346,
+        "split": {
+          "tp": 8,
+          "dp": 1,
+          "pp": 1,
+          "expert_parallel": false,
+          "groups_in_flight": 1
+        },
+        "bottleneck": "compute",
+        "ttft_s": null,
+        "excluded": null
+      },
+      "steps": [
+        {
+          "param": "level.card.devices",
+          "direction": "down",
+          "value": 4.0,
+          "tpot_s": 0.9519874552199555,
+          "cost_delta": -62.12148268307807,
+          "binding": true
+        },
+        {
+          "param": "peak.fp8",
+          "direction": "down",
+          "value": 106496000000000.0,
+          "tpot_s": 0.010208250777370798,
+          "cost_delta": 0.0,
+          "binding": true
+        },
+        {
+          "param": "peak.fp8",
+          "direction": "up",
+          "value": 122880000000000.0,
+          "tpot_s": 0.009209857997883587,
+          "cost_delta": 3.4233170783216735,
+          "binding": false
+        }
+      ],
+      "at_floor": []
+    }
+  ],
+  "points": [
+    {
+      "values": [
+        1.0,
+        139264000000000.0
+      ],
+      "cost": 17.00063109476245,
+      "tpot_s": null,
+      "split": null,
+      "bottleneck": null,
+      "ttft_s": null,
+      "excluded": "power 109 W exceeds the 98 W cap"
+    },
+    {
+      "values": [
+        2.0,
+        139264000000000.0
+      ],
+      "cost": 34.0012621895249,
+      "tpot_s": 2.854218288602549,
+      "split": {
+        "tp": 2,
+        "dp": 1,
+        "pp": 1,
+        "expert_parallel": false,
+        "groups_in_flight": 1
+      },
+      "bottleneck": "read:host_link",
+      "ttft_s": null,
+      "excluded": "power 109 W exceeds the 98 W cap"
+    },
+    {
+      "values": [
+        4.0,
+        139264000000000.0
+      ],
+      "cost": 68.0025243790498,
+      "tpot_s": 0.9516702309264622,
+      "split": {
+        "tp": 4,
+        "dp": 1,
+        "pp": 1,
+        "expert_parallel": false,
+        "groups_in_flight": 1
+      },
+      "bottleneck": "read:host_link",
+      "ttft_s": null,
+      "excluded": "power 109 W exceeds the 98 W cap"
+    },
+    {
+      "values": [
+        8.0,
+        139264000000000.0
+      ],
+      "cost": 136.0050487580996,
+      "tpot_s": 0.009198361661749133,
+      "split": {
+        "tp": 8,
+        "dp": 1,
+        "pp": 1,
+        "expert_parallel": false,
+        "groups_in_flight": 1
+      },
+      "bottleneck": "read:stack",
+      "ttft_s": null,
+      "excluded": "power 109 W exceeds the 98 W cap"
+    },
+    {
+      "values": [
+        8.0,
+        81920000000000.0
+      ],
+      "cost": 124.24296536615614,
+      "tpot_s": 0.012647463788359802,
+      "split": {
+        "tp": 8,
+        "dp": 1,
+        "pp": 1,
+        "expert_parallel": false,
+        "groups_in_flight": 1
+      },
+      "bottleneck": "compute",
+      "ttft_s": null,
+      "excluded": null
+    },
+    {
+      "values": [
+        8.0,
+        90112000000000.0
+      ],
+      "cost": 124.24296536615614,
+      "tpot_s": 0.011686561693121694,
+      "split": {
+        "tp": 8,
+        "dp": 1,
+        "pp": 1,
+        "expert_parallel": false,
+        "groups_in_flight": 1
+      },
+      "bottleneck": "compute",
+      "ttft_s": null,
+      "excluded": null
+    },
+    {
+      "values": [
+        8.0,
+        98304000000000.0
+      ],
+      "cost": 124.24296536615614,
+      "tpot_s": 0.010885809947089948,
+      "split": {
+        "tp": 8,
+        "dp": 1,
+        "pp": 1,
+        "expert_parallel": false,
+        "groups_in_flight": 1
+      },
+      "bottleneck": "compute",
+      "ttft_s": null,
+      "excluded": null
+    },
+    {
+      "values": [
+        8.0,
+        106496000000000.0
+      ],
+      "cost": 124.24296536615614,
+      "tpot_s": 0.010208250777370798,
+      "split": {
+        "tp": 8,
+        "dp": 1,
+        "pp": 1,
+        "expert_parallel": false,
+        "groups_in_flight": 1
+      },
+      "bottleneck": "compute",
+      "ttft_s": null,
+      "excluded": null
+    },
+    {
+      "values": [
+        8.0,
+        114688000000000.0
+      ],
+      "cost": 124.24296536615614,
+      "tpot_s": 0.009627485774754346,
+      "split": {
+        "tp": 8,
+        "dp": 1,
+        "pp": 1,
+        "expert_parallel": false,
+        "groups_in_flight": 1
+      },
+      "bottleneck": "compute",
+      "ttft_s": null,
+      "excluded": null
+    },
+    {
+      "values": [
+        4.0,
+        114688000000000.0
+      ],
+      "cost": 62.12148268307807,
+      "tpot_s": 0.9519874552199555,
+      "split": {
+        "tp": 4,
+        "dp": 1,
+        "pp": 1,
+        "expert_parallel": false,
+        "groups_in_flight": 1
+      },
+      "bottleneck": "read:host_link",
+      "ttft_s": null,
+      "excluded": null
+    },
+    {
+      "values": [
+        8.0,
+        122880000000000.0
+      ],
+      "cost": 127.66628244447782,
+      "tpot_s": 0.009209857997883587,
+      "split": {
+        "tp": 8,
+        "dp": 1,
+        "pp": 1,
+        "expert_parallel": false,
+        "groups_in_flight": 1
+      },
+      "bottleneck": "read:stack",
+      "ttft_s": null,
+      "excluded": "power 100 W exceeds the 98 W cap"
+    }
+  ],
+  "warnings": [],
+  "ttft_target_s": null,
+  "prompt_tokens": null,
+  "calibration_sha256": null,
+  "prices_sha256": "0ef44c48e3fc0e4761921b76fd121b1e3c2d11933c942e15072c13f563560c07"
+}

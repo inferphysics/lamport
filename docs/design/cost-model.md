@@ -330,6 +330,18 @@ When `C / B` binds, the report and the deployment record say the link does (#283
 - `arrival` is the format conversion above, plus one more read and write of the KV in the decode format when it is re-blocked (`--kv-relayout`: page size or head layout differ).
 
 With `--kv-layerwise` (LMCache, Mooncake), each layer's KV streams while later layers prefill, so `wire` becomes `max(wire − prefill(prompt)·(L−1)/L, wire/L)`, per prompt (the analytic pool averages over the prompt-length quantiles; the simulator uses each prompt's own prefill time on a 128-token grid). vLLM's NIXL connector sends after prefill, which is the default.
+- **Separate attention roofline** (#34). The public serving replay opts into `separate_attention`
+  on prefill steps. In vLLM v0.22.0, QKV projection feeds attention and its output feeds another
+  projection ([Llama](https://github.com/vllm-project/vllm/blob/v0.22.0/vllm/model_executor/models/llama.py#L228-L233),
+  [GPT-OSS](https://github.com/vllm-project/vllm/blob/v0.22.0/vllm/model_executor/models/gpt_oss.py#L153-L158)).
+  On a direct single read tier, let K be existing KV read bytes divided by tier bandwidth and A
+  the attention part of compute time. Approximate the critical path by the larger of the original
+  roofline and `max(K, A) + max(t_read - K, t_comp - A)`. The latter groups the remaining work
+  together and charges path latency once. It assumes no overlap between these two groups within
+  the layer. Dependencies motivate this approximation but do not rule out overlap across requests.
+  Activation traffic, cold loads, synchronization and capacity keep their original accounting.
+  Decode-only steps, layers without attention, multiple read tiers, shared paths and callers
+  that omit the flag retain the original roofline.
 - **Serial prefill work** (#34). An optional `calib-v1` field, `prefill_profile`, selects the [activation streams](../../experiments/public_calibration/README.md#serial-activation-traffic-during-prefill) in the [Rust step](../../crates/lamport-core/src/cost/activation.rs). The `vllm` profile charges each decoder block for its local streams on the rank processing the prompt chunk. `vllm_marlin` also counts separate routed MXFP4 buffers without expert parallelism. Both use `act_format` and the actual TP split. For a layerwise GPU the added time is logical bytes for the new tokens divided by 0.54 times peak bandwidth on the largest HBM or GDDR weight tier's path. The rate is an assumption from Vidur operator measurements. Fitted weight bandwidth does not change it.
   - The cost adds to the layer time after the read/compute maximum. The first block has no prior residual. Embedding and final norms belong to the stages holding those weights. Placement and search use the same constants. The simulator calls that step once for the work it admits, including the uncached suffix of a partially cached prompt.
   - Missing profile, fitted `efficiency.prefill`, pure decode and machines outside this scope retain their original costs. On a measured step, `source_engine` must match the profile. An ordinary plan omits it and inherits the selected calibration. Neither launch output nor the calibration's free-text `environment` selects a kernel.

@@ -242,6 +242,7 @@ class Instance:
     running: list[Req] = field(default_factory=list)
     busy_until: float | None = None
     steps: int = 0
+    separate_attention: bool = False  # serial attention roofline on prefill steps (§14)
 
     def load(self) -> int:
         """Outstanding tokens: prompts to prefill here, plus outputs still to generate."""
@@ -281,7 +282,9 @@ def cached(step_time: StepTime, quantum: int = 128) -> StepTime:
     ``quantum`` 0 disables it."""
     if quantum <= 0:
         return step_time
-    memo: dict[tuple[str, int, int, int, int, float, tuple[float, ...] | None], float | None] = {}
+    memo: dict[
+        tuple[str, int, int, int, int, float, bool, tuple[float, ...] | None], float | None
+    ] = {}
 
     def f(plan_json: str, state_json: str) -> float | None:
         st = json.loads(state_json)
@@ -289,7 +292,7 @@ def cached(step_time: StepTime, quantum: int = 128) -> StepTime:
         pop = st.get("expert_popularity")
         key = (plan_json, len(ctx), round(sum(ctx) / quantum), st.get("prefill_tokens", 0),
                round(st.get("prefill_context", 0) / quantum),
-               st.get("prefill_images", 0.0),
+               st.get("prefill_images", 0.0), st.get("separate_attention", False),
                None if pop is None else tuple(pop))  # fmt: skip
         if key not in memo:
             memo[key] = step_time(plan_json, state_json)
@@ -311,7 +314,13 @@ def _fits(step_time: StepTime, inst: Instance, reqs: Sequence[Req]) -> bool:
 def _prompt_fits(step_time: StepTime, inst: Instance, r: Req) -> bool:
     """Whether a prefill instance can hold ``r``'s whole prompt in KV (its last prefill token
     at the prompt's full context)."""
-    state = {"contexts": [1.0], "prefill_tokens": 1, "prefill_context": r.prompt - 1}
+    state: dict[str, Any] = {
+        "contexts": [1.0],
+        "prefill_tokens": 1,
+        "prefill_context": r.prompt - 1,
+    }
+    if inst.separate_attention:
+        state["separate_attention"] = True
     if inst.expert_popularity is not None:
         state["expert_popularity"] = list(inst.expert_popularity)
     t = step_time(inst.plan_json, json.dumps(state))
@@ -364,6 +373,8 @@ def _batch(inst: Instance, now: float,
     if pieces:
         total_prefill = sum(n for _, n in pieces)
         state["prefill_tokens"] = total_prefill
+        if inst.separate_attention:
+            state["separate_attention"] = True
         state["prefill_context"] = round(sum(n * r.prefilled for r, n in pieces) / total_prefill)
         images = sum(r.images for r, _ in pieces if r.prefilled == 0)
         if images:

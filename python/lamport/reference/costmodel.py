@@ -188,6 +188,7 @@ class State:
     acceptance: tuple[float, ...] = ()
     expert_popularity: FloatArray | None = None
     source_engine: str | None = None  # set by a measured workload, absent for ordinary plans
+    separate_attention: bool = False
 
     @property
     def batch(self) -> int:
@@ -204,6 +205,7 @@ class State:
             "spec_k": int(self.spec_k),
             "acceptance": [float(a) for a in self.acceptance],
             "expert_popularity": None if pop is None else [float(x) for x in pop],
+            **({"separate_attention": True} if self.separate_attention else {}),
             **({"source_engine": self.source_engine} if self.source_engine is not None else {}),
         })  # fmt: skip
 
@@ -884,6 +886,11 @@ class CostModel:
         return float(flops)
 
     def _compute_time(self, layer: Layer, plan: Plan, state: State, load: RankLoad) -> float:
+        return self._compute_parts(layer, plan, state, load)[0]
+
+    def _compute_parts(
+        self, layer: Layer, plan: Plan, state: State, load: RankLoad
+    ) -> tuple[float, float]:
         """§3: active-parameter GEMMs plus attention, per kind and efficiency."""
         ctx, t_dev, t_ep = load
         mv = self.mv
@@ -950,11 +957,9 @@ class CostModel:
         else:
             dense_time = gemm_time(2 * t_dev * (mm_params + lora_params), peak)
 
-        return float(
-            dense_time
-            + gemm_time(expert_flops, expert_peak)
-            + attn / (attn_peak * eff["attention"])
-        )
+        attention = float(attn / (attn_peak * eff["attention"]))
+        total = dense_time + gemm_time(expert_flops, expert_peak) + attention
+        return total, attention
 
     def _sync_time(
         self, layer: Layer, plan: Plan, state: State, t_dev: float, t_ep: float
@@ -1092,12 +1097,26 @@ class CostModel:
         if layer.moe is not None:
             t_cold, cold = self._expert_reads(layer, plan, state, t_ep, reads)
         t_read, bottleneck = self._read_time(plan, reads)
-        t_comp = self._compute_time(layer, plan, state, RankLoad(ctx, t_dev, t_ep))
+        t_comp, attention = self._compute_parts(layer, plan, state, RankLoad(ctx, t_dev, t_ep))
+        work = max(t_read, t_comp)
+        if state.separate_attention and prefill and _has_attention(layer) and len(reads) == 1:
+            tier = next(iter(reads))
+            if not self.mv.paths[self.mv.tiers[tier]["path"]].get("via"):
+                data = kv_read_bytes(
+                    layer,
+                    ctx,
+                    float(state.prefill_context),
+                    fmt_bytes(plan.kv_format),
+                    fmt_bytes(plan.states_format),
+                )
+                kv = data * self._kv_share(layer, plan) / self.mv.tier_bw(tier)
+                # The two stages each take at least their own memory or compute time.
+                work = max(work, max(kv, attention) + max(t_read - kv, t_comp - attention))
         if t_comp > t_read:
             bottleneck = "compute"
         t_sync = self._sync_time(layer, plan, state, t_dev, t_ep)
         overhead = self._layer_overhead(layer, plan, state, prefill)
-        t_layer = (max(t_read, t_comp) + overhead + t_cold + t_sync
+        t_layer = (work + overhead + t_cold + t_sync
                    + self._expert_dispatch_time(layer, plan, state, t_ep))  # fmt: skip
         if t_cold > max(t_read, t_comp):
             bottleneck = "cold_expert"

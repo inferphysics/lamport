@@ -231,6 +231,9 @@ pub struct State {
     /// can exclude an incompatible prefill profile, but can never turn one on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_engine: Option<String>,
+    /// Separate attention and projection rooflines in a measured mixed prefill.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub separate_attention: bool,
     /// Prefill tokens in this step (chunked prefill).
     pub prefill_tokens: u64,
     /// Context already processed for the prefilling request.

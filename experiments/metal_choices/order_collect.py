@@ -87,8 +87,8 @@ def wave(url, batch):
             conn.close()
 
 
-def collect(block, arm):
-    out = where(block, arm)
+def collect(block, arm, *, path=where, plan=schedule, inputs=requests):
+    out = path(block, arm)
     log = out.with_suffix(".log")
     if out.exists() or log.exists():
         raise FileExistsError(out)
@@ -100,8 +100,8 @@ def collect(block, arm):
     total = 0
     with server(serve.load(LAUNCH[arm]), log) as url:
         prev = data["initial"] = counters(url, 0)
-        for rep, method in schedule(block):
-            rows = wave(url, requests(block, rep, method))
+        for rep, method in plan(block):
+            rows = wave(url, inputs(block, rep, method))
             total += len(rows)
             now = counters(url, total)
             check_metrics(prev, now, 16)

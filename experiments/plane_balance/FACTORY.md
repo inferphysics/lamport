@@ -2,11 +2,11 @@
 
 [Factory schedule](factory.py) · [Page replay](replay.py) · [Card cost](README.md#card-bill)
 
-Can all sixteen ports be tested together for **$0.26 per stack**? At the
+Can all sixteen ports be tested together for **$0.28 per stack**? At the
 modeled timings, yes. The tight constraint is a write paired with a read.
-At 512 MB/s a 148 ns write retains that charge. A 150 ns write costs
+At 512 MB/s a 174 ns write retains that charge. A 176 ns write costs
 another cent. Opening every page from scratch still gives a card price
-of **$117.48**. All of these are projections.
+of **$112.71**. All of these are projections.
 
 Use [#474's parallelism](https://github.com/sdwous/lamport/tree/f2cdee39965a41d11e9dc26d2c927602820bb25e/experiments/sf7_split_rows)
 across ports and serialize the planes. [#455's screen](https://github.com/strongkeep-debug/lamport/tree/cbc8b84b3e0532b9eca5c4fe45999ddc8b734f6c/experiments/split_rows/screen)
@@ -23,38 +23,38 @@ for the historical example and [CPI-U](https://www.bls.gov/regions/northeast/dat
 for the ratio. Transfer the area scaling and floors from
 [the earlier cost comparison](https://github.com/strongkeep-debug/lamport/blob/cbc8b84b3e0532b9eca5c4fe45999ddc8b734f6c/experiments/split_rows/PROCESS.md#test-time).
 The 14-interval allowance keeps the earlier seven-plane budget despite
-using five planes. The 1.8% allowance per join exceeds the paper's 1%.
+using four planes. The 1.8% allowance per join exceeds the paper's 1%.
 These choices and the fixture rate need vendor quotes.
 
 | Seconds | Modeled | Minimum | Charged |
 | --- | ---: | ---: | ---: |
-| Logic, external links and setup | unmeasured | L = 6 × 19.305120 / 50 | 2.316614400 |
-| Array | 2.055981280 | 14 L / 16 | 2.055981280 |
-| Interface | 0.195671160 | 5 × 0.018 L | 0.208495296 |
-| Total | | | 4.581090976 |
+| Logic, external links and setup | unmeasured | L = 6 × 19.593792 / 50 | 2.351255040 |
+| Array | 2.322106936 | 14 L / 16 | 2.322106936 |
+| Interface | 0.186480672 | 4 × 0.018 L | 0.186480672 |
+| Total | | | 4.859842648 |
 
 Multiply by `0.0382 × 321.943 / 218.056` USD/s. The result is
-$0.258371 before rounding up. About 29 ms extra would cross the next
+$0.274092 before rounding up. About 105 ms extra would cross the next
 cent boundary. Use a full 4 KiB plus check bits on each enabled port.
 A command reads or writes the same page coordinate on all active ports.
 
 | Array stage | Time with sweeps, ms |
 | --- | ---: |
-| Initial writes and final reads | 351.155200 |
-| Read and invert ascending | 559.027200 |
-| Read and invert descending | 559.027200 |
-| Address fills including holds | 151.788800 |
-| Address reads | 87.788800 |
-| Idle-port probes | 40.597760 |
-| Service image setup | 10.318400 |
-| Service trips | 296.277920 |
+| Initial writes and final reads | 395.100160 |
+| Read and invert ascending | 653.033472 |
+| Read and invert descending | 653.033472 |
+| Address fills including holds | 162.775040 |
+| Address reads | 98.775040 |
+| Idle-port probes | 44.190720 |
+| Service image setup | 9.649536 |
+| Service trips | 305.549496 |
 
 ## Order and refresh
 
-A plane has 1160 rows × 32 bank pairs, giving 37,120 page addresses
-per port. Issue all controls at 500 MHz in raw mode. Allow 104 ns to
+A plane has 1456 rows × 32 bank pairs, giving 46,592 page addresses
+per port. Issue all controls at 500 MHz in raw mode. Allow 132 ns to
 open the group, 32 single-edge beats of 1036 bits per port and 36 ns
-to complete a cold command, 204 ns in total. A write **immediately**
+to complete a cold command, 232 ns in total. A write **immediately**
 following a read of the same page with the identical port mask and no
 refresh pays 64 ns + 36 ns + 40 ns for extra turnaround, 140 ns.
 The 40 ns is a design margin. A different page, a probe or the first
@@ -79,12 +79,15 @@ for open-row operation. No timing diagram there validates this stack.
    data addresses under ordinary readback. Consistent permutations or
    aliasing on the check wires alone may escape.
 3. Finish every block with a full sweep in a fixed order, one
-   104 ns restore per group, hence 1.2064 ms across the stack.
-   A full paired phase needs `37120 × (204 + 140)` ns plus the sweep,
-   13.97568 ms. Slower options split between pairs as needed.
+   132 ns restore per group, hence 1.537536 ms across the stack.
+   A full paired phase on one plane needs `46592 × (232 + 140)` ns
+   plus a sweep. This fails the 15 ms constraint. Refresh after
+   36,189 pairs and again after 10,403 pairs. Including refresh
+   the parts take 14.999844 and 5.407452 ms. A slower option
+   splits differently. No pair crosses a refresh.
    In each polarity, after the last tag fill, start a second sweep
    exactly 32 ms after the start of the preceding sweep. Do nothing
-   else in between. Other blocks take at most 14.999116 ms including
+   else in between. Other blocks take at most 14.999844 ms including
    the sweep at the quoted settings. Identical order makes the
    interval between corresponding restores equal to the block time.
 
@@ -97,29 +100,29 @@ Stalls need a fresh schedule.
 
 ## Idle-port probes
 
-Select one stripe in each of the 11,560 interior groups. Rotate the
+Select one stripe in each of the 11,616 interior groups. Rotate the
 slot with row, bank half and plane. Probe all 16 stripes on each
-boundary group in rows 0, 579, 580 and 1159. This adds 640 addresses.
+boundary group in rows 0, 727, 728 and 1455. This adds 512 addresses.
 
 At each selected address, write all, invert on the enabled ports,
 then read all. Drive the inverse value to the masked ports too, with
 their write enables low. Use both initial polarities. In the interior
 use complementary odd and even masks. At boundaries use each bit of
 the port ID and its complement, eight masks with eight ports each.
-Use 204 ns even when a probe revisits an open page.
+Use 232 ns even when a probe revisits an open page.
 
 Model one idle port incorrectly accepting the write when a specific
 other port is enabled. Compare the former against its old value.
 A full-port write cannot exercise this error. Every ordered pair on
 opposite parities is separated in the interior. Every ordered pair
 is separated at the boundaries. Counting address, direction and
-polarity once gives `11560 × 128 × 2 + 640 × 240 × 2 = 3266560`
+polarity once gives `11616 × 128 × 2 + 512 × 240 × 2 = 3219456`
 distinguishable faults in **this model**. [factory.py](factory.py)
 applies the erroneous enable to a bit vector for each mask family
 and pair, then weights by the number of addresses. No independence
 or observed failure rate is inferred.
 
-The probes leave 173,400 stripe addresses without a partial-write
+The probes leave 174,240 stripe addresses without a partial-write
 test. Interior same-parity errors, short transients, other simultaneous
 switching patterns, individual bank enables and repeated same-value
 disturbances can escape. This program does not implement the optional
@@ -132,30 +135,33 @@ with its full-rate datapath and monitors. The following are time
 allocations for clean devices. They are outside the raw-mode replay.
 
 * With normal checking enabled, run four write/read trips on each
-  of the 11,020 usable groups, including three spare capacity groups.
+  of the 11,065 usable groups, including 48 spare capacity groups.
   Reload two 1 MiB templates and 8192 control bytes once. Allow 1 ms
   of setup per plane, then 2048 ns active, 4 µs control and 64 B
-  per trip. Two 104 ns activations and 32 full-rate stripes of 32 ns
-  require 1232 ns of the active slot before pipeline overhead.
+  per trip. Two 132 ns activations and 32 full-rate stripes of 32 ns
+  require 1288 ns of the active slot before pipeline overhead.
 * For interfaces, walk both values on every wire, one port at a time,
   on each plane. Each pattern gets a write and read. Use a full
   refresh per port. For signatures write and read a tagged page and
   its inverse, then use the full-rate template, one per plane.
   Each template gets 1600 ns, two 1 MiB images, 512 B control,
-  1 ms setup and a sweep. Walking uses 164.142080 ms and signatures
-  with service use 31.529080 ms.
+  1 ms setup and a sweep. Walking uses 159.932416 ms and signatures
+  with service use 26.548256 ms.
 * Round each external transfer up to the next 2 ns slot at an effective
   512 MB/s. Serialize data movement and commands. The array program
-  uses 168 sweeps including both hold repetitions, the interface 85.
+  uses 204 sweeps including both hold repetitions, the interface 68.
 
 | Paired write ns | MB/s | Test USD | Card USD |
 | ---: | ---: | ---: | ---: |
-| 140 | 512 | 0.26 | 117.31 |
-| 148 | 512 | 0.26 | 117.31 |
-| 150 | 512 | 0.27 | 117.39 |
-| 204 | 512 | 0.28 | 117.48 |
-| 140 | 256 | 0.26 | 117.31 |
-| 140 | 128 | 0.27 | 117.39 |
+| 140 | 512 | 0.28 | 112.62 |
+| 174 | 512 | 0.28 | 112.62 |
+| 176 | 512 | 0.29 | 112.71 |
+| 232 | 512 | 0.29 | 112.71 |
+| 140 | 128 | 0.28 | 112.62 |
+| 140 | 96 | 0.29 | 112.71 |
+
+At 64 MB/s even a single image load exceeds the 15 ms budget.
+The current template rejects that fixture.
 
 ## Scope and reproduction
 
@@ -164,8 +170,8 @@ The all-port assumption requires **independent power qualification**.
 use a different source of parallelism. [Tulsyan et al.](https://research.google/pubs/enhancements-in-memory-test-for-improved-diagnosability-and-comprehensive-multi-bank-test/)
 discuss simultaneous stress. The projected pin rate, activation current,
 probe card, tester parallelism and thermal conditions must coexist.
-One refresh every 104 ns across 512 bank rows alone corresponds to
-8.86 W at 1.8 nJ per row, 29.54 W at 6 nJ. These averages omit current
+One refresh every 132 ns across 512 bank rows alone corresponds to
+6.98 W at 1.8 nJ per row, 23.27 W at 6 nJ. These averages omit current
 spikes. The 0.06 mm² allowance transfers the previous design's lanes,
 sequencer and monitors. The comparator and tester control must be
 retimed for this geometry. No test-mode layout has been qualified.
@@ -178,7 +184,7 @@ an open path. Treat the charge as a comparison within the price model.
 From the repository root with development dependencies installed, run
 
 ~~~sh
-uv run python -m experiments.plane_balance.report
+uv run python -m experiments.plane_balance.four
 uv run python -m experiments.plane_balance.replay
 uv run pytest -q tests/python/test_plane_balance.py
 ~~~
@@ -190,5 +196,5 @@ price calculation and all raw timing boundaries. It models no DRAM
 physics. Expected raw counts before service follow.
 
 ~~~text
-cold, immediate writes, sweeps, raw ns 5366240 2969600 147 1749384960
+cold, immediate writes, sweeps, raw ns 5382272 2981888 182 2006907904
 ~~~

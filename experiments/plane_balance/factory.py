@@ -18,7 +18,6 @@ TICK = 2
 BEATS = 32
 BURST = BEATS * TICK
 DRAIN = 36
-COLD = OPEN + BURST + DRAIN
 WALK = tuple(1 << p for p in range(PORTS))
 ALL = sum(WALK)
 BUDGET = 15 * MS  # reserve 1 ms before the 16 ms engineering limit
@@ -94,6 +93,7 @@ class Window:
 
     groups: int
     paired_ns: int
+    opening: int
     raw: int = 0
     hits: int = 0
     other: int = 0
@@ -104,12 +104,16 @@ class Window:
 
     @property
     def sweep(self) -> int:
-        return OPEN * self.groups
+        return self.opening * self.groups
+
+    @property
+    def cold_ns(self) -> int:
+        return self.opening + BURST + DRAIN
 
     def block(
         self, label: str, *, cold: int = 0, paired: int = 0, extra: int = 0, hold: bool = False
     ) -> None:
-        elapsed = cold * COLD + paired * self.paired_ns + extra + self.sweep
+        elapsed = cold * self.cold_ns + paired * self.paired_ns + extra + self.sweep
         if elapsed > BUDGET:
             raise ValueError(f"ordinary refresh exceeds budget for {label}")
         self.raw += cold + paired
@@ -126,7 +130,7 @@ class Window:
         self.parts.append((label, elapsed))
 
     def finish(self) -> Result:
-        work = COLD * (self.raw - self.hits) + self.paired_ns * self.hits + self.other
+        work = self.cold_ns * (self.raw - self.hits) + self.paired_ns * self.hits + self.other
         time = work + self.sweep * self.sweeps
         assert time == sum(t for _, t in self.parts)
         subtotals: Counter[str] = Counter()
@@ -149,6 +153,7 @@ class Screen(NamedTuple):
 def program(
     site: Layout,
     *,
+    opening: int = OPEN,
     paired_ns: int = 140,
     rate_mb_s: int = 512,
     width: int = WIRES,
@@ -159,9 +164,11 @@ def program(
         raise ValueError("smaller than memory array")
     if paired_ns < BURST + DRAIN or paired_ns % TICK or rate_mb_s <= 0 or width < WIRES:
         raise ValueError("transfer budget")
+    if opening < OPEN or opening % TICK or 2 * opening + 32 * 32 > 2048:
+        raise ValueError("opening outside the service template")
     pages = site.groups * STRIPES // site.planes
-    a = Window(site.groups, paired_ns)
-    link = Window(site.groups, paired_ns)
+    a = Window(site.groups, paired_ns, opening)
+    link = Window(site.groups, paired_ns, opening)
 
     def transfer(size: int) -> int:
         return TICK * math.ceil(size * 1000 / (rate_mb_s * TICK))
@@ -173,7 +180,7 @@ def program(
             a.block("write up", cold=pages)
             for direction in ("up", "up", "down", "down"):
                 # Split only between pairs when trying a slower tester.
-                chunk = (BUDGET - a.sweep) // (COLD + paired_ns)
+                chunk = (BUDGET - a.sweep) // (a.cold_ns + paired_ns)
                 if chunk <= 0:
                     raise ValueError("test cycle exceeds refresh budget")
                 for start in range(0, pages, chunk):
@@ -225,7 +232,7 @@ def program(
         for _ in WALK:
             link.block("walking", cold=4 * width)
         wire = MS + 1600 + transfer(images + 512)
-        if wire + 4 * COLD + link.sweep <= BUDGET:
+        if wire + 4 * link.cold_ns + link.sweep <= BUDGET:
             link.block("signature", cold=4, extra=wire)
         else:
             for _ in range(2):

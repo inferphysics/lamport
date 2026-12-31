@@ -6,9 +6,10 @@ from experiments.plane_balance.factory import ALL, BUDGET, MS, probes, program
 from experiments.plane_balance.layout import Layout, triangular_site
 
 
-def replay(site: Layout) -> tuple[int, int, int, int]:
+def replay(site: Layout, *, opening: int = 104, paired_ns: int = 140) -> tuple[int, int, int, int]:
     """One bit per port per stripe, abstract address tags, no DRAM physics."""
-    timing = program(site).array
+    timing = program(site, opening=opening, paired_ns=paired_ns).array
+    cold_ns = opening + 32 * 2 + 36
     # Derive the forward address order directly from the row, half and slot.
     n = site.groups * 16
     assert site.planes <= 8 and 2 * site.lines <= 2048
@@ -24,7 +25,7 @@ def replay(site: Layout) -> tuple[int, int, int, int]:
     assert sorted(i for pages in by_plane for i in pages) == list(range(n))
 
     clock = last = cold = paired = sweeps = 0
-    sweep = 104 * site.groups
+    sweep = opening * site.groups
 
     def refresh(*, hold: bool = False) -> None:
         nonlocal last, clock, sweeps
@@ -47,24 +48,28 @@ def replay(site: Layout) -> tuple[int, int, int, int]:
         for pages in by_plane:
             for j in pages:
                 cells[j] = ALL if alternate and site.address(j)[2] % 2 else 0
-                clock += 204
+                clock += cold_ns
                 cold += 1
             refresh()
             for phase in range(4):
                 for j in pages if phase < 2 else reversed(pages):
+                    # At 132 ns an entire plane of adjacent pairs no longer
+                    # fits in one window. Reserve all the way through refresh.
+                    if clock - last + cold_ns + paired_ns + sweep > BUDGET:
+                        refresh()
                     expected = bool(phase % 2) ^ bool(alternate and site.address(j)[2] % 2)
                     assert cells[j] == (ALL if expected else 0)
-                    clock += 204
+                    clock += cold_ns
                     cold += 1
                     # The immediately following access inverts the very same
                     # page on all ports, with no intervening refresh.
                     cells[j] ^= ALL
-                    clock += 140
+                    clock += paired_ns
                     paired += 1
                 refresh()
             for j in pages:
                 assert cells[j] == (ALL if alternate and site.address(j)[2] % 2 else 0)
-                clock += 204
+                clock += cold_ns
                 cold += 1
             refresh()
     for polarity in (0, 0xFFFF_FFFF):
@@ -74,14 +79,14 @@ def replay(site: Layout) -> tuple[int, int, int, int]:
                 # Representative port 0, beat 0 and 64-bit slot 0.
                 cells[j] = ((p << 25) | (row << 14) | (pair << 9)) ^ polarity
                 cold += 1
-                clock += 204
+                clock += cold_ns
             refresh(hold=p == site.planes - 1)
         assert len(set(cells)) == n
         for pages in by_plane:
             for j in pages:
                 tag = cells[j] ^ polarity
                 assert site.address(j) == (tag >> 25, (tag >> 9) & 31, (tag >> 14) & 2047)
-                clock += 204
+                clock += cold_ns
                 cold += 1
             refresh()
 
@@ -95,7 +100,7 @@ def replay(site: Layout) -> tuple[int, int, int, int]:
                     cells[j] = (cells[j] & ~mask) | ((ALL ^ initial) & mask)
                     assert cells[j] == initial ^ mask
                     cold += 3
-                    clock += 3 * 204
+                    clock += 3 * cold_ns
         refresh()
     parts = timing.parts
     assert clock == timing.time - parts["load"] - parts["service"]
@@ -104,4 +109,8 @@ def replay(site: Layout) -> tuple[int, int, int, int]:
 
 
 if __name__ == "__main__":
-    print("cold, immediate writes, sweeps, raw ns", replay(triangular_site()))
+    print(
+        "cold, immediate writes, sweeps, raw ns",
+        replay(triangular_site(4, pitch=0.027), opening=132),
+    )
+    print("five-plane control", replay(triangular_site()))

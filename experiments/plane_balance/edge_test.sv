@@ -7,7 +7,7 @@ module edge_test;
     reg [10:0] row;
     wire fault;
     wire [3:0] activate, restore, read_en, write_en;
-    wire [4:0] select_plane;
+    wire [3:0] select_plane;
     wire [1:0] phase;
     wire [9:0] wordline;
     wire [6:0] even_mat;
@@ -31,13 +31,13 @@ module edge_test;
         integer g, r, half, code;
         begin
             g = stripe / 16;
-            r = g / 10;
-            half = (g % 10) / 5;
-            code = 4*(stripe%16) + 2*half + r/580;
+            r = g / 8;
+            half = (g % 8) / 4;
+            code = 4*(stripe%16) + 2*half + r/728;
             cmd=op; mask=enabled;
             tick;
-            if (fault !== 0 || select_plane !== (5'd1 << (g%5)) || phase !== code%4 ||
-                wordline !== r%580 || odd_mat !== code ||
+            if (fault !== 0 || select_plane !== (4'd1 << (g%4)) || phase !== code%4 ||
+                wordline !== r%728 || odd_mat !== code ||
                 even_mat !== ((code+63)%64)+1 ||
                 activate !== (op==1 ? 15 : 0) || restore !== (op==4 ? 15 : 0) ||
                 read_en !== (op==2 ? enabled : 0) || write_en !== (op==3 ? enabled : 0))
@@ -62,10 +62,10 @@ module edge_test;
         clk=0; count=0; failures=0;
         restart;
         // Invert the physical row traversal to compare against a stripe oracle.
-        for (group_id=0; group_id<11600; group_id=group_id+1) begin
-            row=group_id/10;
-            plane=group_id%5;
-            bank_pair=16*((group_id/5)%2);
+        for (group_id=0; group_id<11648; group_id=group_id+1) begin
+            row=group_id/8;
+            plane=group_id%4;
+            bank_pair=16*((group_id/4)%2);
             verify(16*group_id,1,15);
             for (slot=0;slot<16;slot=slot+1) begin
                 bank_pair[3:0]=slot;
@@ -93,9 +93,9 @@ module edge_test;
                 // Close via the ordinary address. Then cross in the
                 // reverse direction. Both keys must refer to one group.
                 side=0;
-                row=addr/160;
-                plane=(addr/16)%5;
-                bank_pair=16*((addr/80)%2)+addr%16;
+                row=addr/128;
+                plane=(addr/16)%4;
+                bank_pair=16*((addr/64)%2)+addr%16;
                 verify(addr,4,15);
                 verify(addr,1,15);
                 side=1;
@@ -109,8 +109,12 @@ module edge_test;
         end
         side=1; verify(175536,1,15); side=0; cmd=2; reject;
         verify(0,1,15); side=1; cmd=3; reject;
-        plane=5; mask=15; cmd=1; reject;
-        row=1160; mask=15; cmd=1; reject;
+        // The invalid high plane bit must never alias an open legal key.
+        plane=4; mask=15; cmd=1; reject;
+        verify(0,1,15); plane=4; cmd=2; reject;
+        verify(0,1,15); plane=4; cmd=3; reject;
+        verify(0,1,15); plane=4; cmd=4; reject;
+        row=1456; mask=15; cmd=1; reject;
         mask=15; cmd=2; reject;
         mask=15; cmd=3; reject;
         mask=15; cmd=4; reject;

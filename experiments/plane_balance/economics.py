@@ -33,6 +33,8 @@ def bill(
     *,
     bond: float = 0.995,
     dram: float = 5992,
+    defect: float = 0.08,
+    global_yield: float = 0.975,
     logic: float = 8000,
     join: float = 1000,
     test: float | None = None,
@@ -44,7 +46,7 @@ def bill(
     """Simplified cost equations for equal-area logic and memory on eight stacks."""
     r = (150 - edge) / (math.sqrt(area) + street)
     sites = math.floor(math.pi * r * (r - math.sqrt(2)))
-    memory = 0.975 * (1 + 0.08 * area / 1000) ** -10
+    memory = global_yield * (1 + defect * area / 1000) ** -10
     base = (1 + 0.09 * area / 1000) ** -10
     good = base * memory ** (planes if independent else 1) * bond**planes
     if test is None:

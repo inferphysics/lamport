@@ -1,85 +1,169 @@
-# Five protected planes with common address pins
+# Four protected memory planes on an eight-stack accelerator
 
-[Challenge 8](../../HACKATHON.md#8-design-the-cheapest-chip) · **$117.31 per card** in the silicon model,
-**9.627486 ms/token** in the engine and **9.885053 ms** in an independent
-issue schedule. Llama 3.1 70B with FP8 weights, KV and compute, context
-4096, 32 simultaneous decodes and eight identical stacks. Each stack has
-one logic die, five bonded memory planes, fourteen compute panels and
-sixteen ports. Each beat still carries twelve check bits per 1024 data bits.
+[Challenge 8](../../HACKATHON.md#8-design-the-cheapest-chip) ·
+**$112.62/card** · **9.212098 ms/token** in the engine · **9.852313 ms**
+in a second schedule with explicit queues and refresh. FP8 Llama 3.1 70B,
+32 simultaneous decodes at context 4096. The scorer reports **113 USD,
+0/28 assumed, 3 range midpoints**. It counts source labels. This is
+a projected design with many transferred estimates.
 
-The important constraint is that the ports already have to open and restore
-rows together. Broadcast one address and qualify it with one of five
-registered selects. This removes a column of vertical contacts. Repair
-a complete group of four wordlines, including both sides of a shared
-end, if any of the four fails. Retain one such spare group per strip.
+The main risk is the price of obtaining a 27 nm capacitor pitch.
+At 30 nm the previous **five** planes cost less than four.
+At 27 nm the four-plane design gets just enough area to put 15
+compute panels under the memory. Its card price beats the previous
+$117.31 only below **$7,555.82** per memory wafer. Against
+[#474's $113.60 unprotected design](https://github.com/inferphysics/lamport/pull/474#issuecomment-8267322933)
+the threshold is **$7,203.08**, just **1.31%** above the estimate.
+There is no vendor quote to establish that small an advantage.
 
-## Where the saving comes from
-
-The [earlier five-plane version](https://github.com/yonabeya/lamport/tree/62015222542c7383a229bc772a5e2adba0ec5889/experiments/plane_balance)
-cost $119.24. [#474's five-plane estimate](https://github.com/sdwous/lamport/tree/f2cdee39965a41d11e9dc26d2c927602820bb25e/experiments/sf7_split_rows)
-subsequently used the same area and charged $0.26 per stack to screen
-sixteen ports. At the same tester price the protected version also
-costs $118.19. The extra check bits fit in that footprint.
-
-| Protected implementation | Test USD/stack | Model USD/card |
-| --- | ---: | ---: |
-| Separate commands, eight spare rows, eight ports tested at once | 0.38 | 119.24 |
-| Same, sixteen ports tested at once | 0.26 | 118.19 |
-| Share commands only, sixteen ports | 0.26 | 117.97 |
-| Reduce spare rows only, sixteen ports | 0.26 | 117.55 |
-| **Both changes, sixteen ports** | **0.26** | **117.31** |
-| Both, every test page needs a fresh activation | 0.28 | 117.48 |
-| Both, keep the old eight-port charge | 0.38 | 118.36 |
-
-[The new test schedule](FACTORY.md) accounts for the holds, probes and
-service trips that cannot simply be halved. A slower paired write or a
-smaller tester can raise the bill. Whether all ports can be powered at
-once on the fixture is open.
-
-* A **0.5844% relative loss** of good stacks erases the row saving vs
-  eight spares. There are no defect counts for these arrays.
-* At a 25 °C inlet the estimated peak is **84.67 °C**. Leaving two
-  interior positions free of panels cuts that peak by 0.24 °C relative
-  to the earlier corner arrangement on this site. An inlet 2 °C
-  warmer fails. Cooling and power delivery hardware are outside the bill.
-* The 30 nm spacing is a roadmap target. At 30.5 nm the estimate rises
-  to $121.29. A separate DDR5 density control gives $129.99.
+* Keep twelve check bits per 1024 data bits, a spare column group per
+  mat and a spare wordline quartet per strip. Take no yield credit.
+  [Packing](CHECKS.md) includes the wafer map, repair crossovers and
+  the consequences of losing density or extending a bus transfer.
+* Fewer planes lengthen the bitlines. Increase the opening from 104
+  to **132 ns**. Four planes allow [direct bit selection](CIRCUIT.md)
+  in the packed-address path. They also remove one join. Turn the
+  arithmetic panels through 90° to fit. At 25 °C inlet the modeled
+  peak falls from 84.67 to **79.26 °C** despite higher total power.
+* At the [tester](FACTORY.md), the old schedule exceeds the refresh
+  interval. Split at a read/write pair boundary and replay every raw
+  address. Screening now costs $0.28 per stack. Reopening even for
+  the paired writes gives $112.71/card.
 
 ## Reproduce
 
 Follow [CONTRIBUTING](../../CONTRIBUTING.md) for the compiled extension.
-Run from the repository root with the development dependencies, including
-SciPy for the thermal experiment.
+Use the development dependencies, including SciPy, at the repository root.
 
 ~~~sh
 uv run lamport check experiments/plane_balance/machine.yaml
-uv run lamport size --model models/llama-3.1-70b \
-  --machine experiments/plane_balance/machine.yaml \
+uv run lamport size --model models/llama-3.1-70b --machine experiments/plane_balance/machine.yaml \
   --prices silicon/plane-balance.yaml --tpot-target-ms 10 --concurrency 32 \
   --context 4096 --weights fp8 --kv fp8 --compute fp8 --mode engine --jobs 1 \
   --vary level.card.devices=1,2,4,8 \
-  --vary peak.fp8=81.92e12,90.112e12,98.304e12,106.496e12,114.688e12,122.88e12,131.072e12,139.264e12 \
+  --vary peak.fp8=122.88e12,131.072e12 \
   -o experiments/plane_balance/sizing.json
-uv run python experiments/hackathon/score.py chip \
-  experiments/plane_balance/sizing.json silicon/plane-balance.yaml
-uv run python -m experiments.plane_balance.report
+uv run python experiments/hackathon/score.py chip experiments/plane_balance/sizing.json silicon/plane-balance.yaml
+uv run python -m experiments.plane_balance.four
 uv run python -m experiments.plane_balance.replay
 uv run pytest -q tests/python/test_plane_balance.py
 ~~~
 
-[Saved grid](sizing.json) · [Machine](machine.yaml) ·
-[Silicon figures and primary references](../../silicon/plane-balance.yaml) ·
-[Controller simulation and mapping](CIRCUIT.md) ·
-[Physical, timing and thermal checks](CHECKS.md)
+[Machine](machine.yaml) · [Silicon inputs with sources](../../silicon/plane-balance.yaml)
+· [Saved grid](sizing.json) · [Prior five-plane snapshot](https://github.com/yonabeya/lamport/tree/3469dcf9a2e537184ce5772019fd28df9dfe986b/experiments/plane_balance).
+`python -m experiments.plane_balance.report` retains the older controls.
+[Optional circuit reproduction](CIRCUIT.md#reproduce-the-optional-circuit-checks)
+uses Icarus, Yosys, the ASAP7 predictive libraries and OpenSTA.
+No weights, network calls or GPU are needed for sizing.
 
-The scorer counts zero `assumed` out of 28 silicon inputs. Three use
-explicit range midpoints. This counts labels. Many inputs are sourced
-**estimates** transferred between products, nodes and processes.
-The machine itself is hypothetical and labeled `assumed`. The silicon
-file covers this bonded device only. There is no HBM, LPDDR, off-chip
-chiplet tier or energy purchase in this bill.
+## Which design to submit
 
-## What changes
+Each stack has sixteen 4 KiB ports. Broadcast one row and a private
+plane select. Put layer scales and 64 future KV positions in a compact
+side stream so every 2144-stripe block begins on a group boundary.
+The [array calculation](layout.py) rounds rows and interface sites
+to whole units. [four.py](four.py) takes the larger of memory and
+logic area with 15 panels, recalculates the test charge and uses the
+respective process prices below. Rows where logic sets the area are
+price screens only. They would need new port and field maps.
+
+| Capacitor pitch | Memory planes | Array site mm² | Logic mm² | Open ns | Test USD | Card USD |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 30 nm | 3 | 31.745 | 19.477 | 280 | write phase too long | — |
+| 30 nm | 4 | 24.061 | 18.670 | 162 | 0.32 | 124.55 |
+| 30 nm | 5 | 19.305 | 18.169 | 104 | 0.26 | 117.31 |
+| 30 nm | 6 | 16.583 | 17.917 | 104 | 0.26 | 125.98 |
+| 27 nm | 3 | 25.799 | 18.852 | 228 | write phase too long | — |
+| **27 nm** | **4** | **19.594** | **18.231** | **132** | **0.28** | **112.62** |
+| 27 nm | 5 | 15.998 | 17.843 | 104 | 0.25 | 121.96 |
+| 27 nm | 6 | 13.777 | 17.633 | 104 | 0.26 | 140.40 |
+
+The three-plane cases fail even the first whole-plane write within
+the 15 ms test window. Neither case has the 1600 GB/s path at the
+tabulated opening. Different test or port schedules could change this.
+
+Keep the four-plane memory fixed and test 12 through 16 panels,
+8.192 TFLOP/s each. There is room for one panel per port. The more
+detailed timing check is stricter than the engine here.
+
+| Panels | Engine ms | [Schedule](timeline.py) ms |
+| ---: | ---: | ---: |
+| 12 | 10.885810 | 10.975093 |
+| 13 | 10.208251 | 10.527745 |
+| 14 | 9.627486 | **10.012885** |
+| **15** | **9.212098** | **9.852313** |
+| 16 | 9.205991 | 9.787499 |
+
+Take 15 as the lower bound on the sizer grid because 14 fails the
+schedule. The 16-panel point ties in price because memory still sets
+the area. Take the smaller peak, with less switching power. Only the
+selected map gets a thermal, scratch and port audit. A 34 ns transfer
+in place of 32 ns makes the selected schedule miss by 0.066 ms.
+
+## Card bill
+
+Use [Tokyo Electron, p. 65](https://www.tel.com/ir/library/investors-guide/hq95qj0000000734-att/InvestorsGuide_E20261109_rev02.pdf#page=65)
+for two generic roadmap points. The previous 1d control uses F = 10 nm
+and a 30 nm pitch. Here 0a uses F = 9 nm and a 27 nm pitch. Keep the
+staggered capacitor model and the same sense, driver and fill limits.
+No vertical-channel density bonus. For cost, map F onto the generic
+[AccelStack inputs](https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini).
+This mapping from a memory half-pitch to process labels is a proxy.
+
+Interpolate linearly between the adjacent nodes supplying each datum.
+The labels indicate separate processes. They are not a published
+low/high estimate for 0a. Show the old global factor separately.
+
+~~~text
+wafer at 9 = (2 × 5992[10] + 9346[7]) / 3 = 7110 USD
+D = (2 × 0.08[10] + 0.09[7]) / 3 = 1/12 per cm²
+Y = (7 × 0.969[5] + 4 × 0.975[16]) / 11 = 0.971181818…
+A = 3.944 × 4.968 = 19.593792 mm²
+r = 148 / (√A + 0.0125)
+gross = floor(π r (r − √2)) = 3344
+wafer set = 8000 + 4 × (7110 + 1000) = 40440 USD
+G = 0.99 × 0.995⁴ × (1 + 0.09 A / 1000)⁻¹⁰ × Y × (1 + D A / 1000)⁻¹⁰
+  = 0.91094222
+card = 8 × ((40440 / 3344 + 0.28) / G + 0.025253 A) = 112.622182 USD
+~~~
+
+In this model each extra dollar per memory wafer costs
+`8 × 4 / (3344 × G)` dollars per card. This gives the two break-even
+prices above. The fixed-cost term for the package is per unit area.
+The shared-package control uses
+[AccelStack OS.cost_RE](https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/cost_model/package.py)
+at 4× combined area, a 1.75 substrate multiplier and eight required
+attaches. The baseline takes one global memory yield, one defect
+charge on memory and four separate join losses.
+
+| Isolated price sensitivity unless specified | USD/card |
+| --- | ---: |
+| Keep previous 0.975 global yield | 112.20 |
+| Log F interpolation for wafer price only | 111.29 |
+| Log USD interpolation for wafer price only | 110.93 |
+| Apply [10] or [7] price only | 100.88 / 136.11 |
+| Wafer price +1% / +2% / +10% | 113.37 / 114.12 / 120.09 |
+| Double memory D | 114.41 |
+| Each bond at 95% | 134.72 |
+| Global and defect losses per plane | 128.54 |
+| One shared package | 123.38 |
+| Previous three together | 167.63 |
+| Keep eight spare wordlines | 113.20 |
+| Two spare column groups per mat | 114.35 |
+| Sense bands at least 2 µm | 113.00 |
+| Cell fraction at most 83% locally | 116.20 |
+| Pitch 27.1 or 27.5 nm | 113.37 / 117.02 |
+| Older DDR density projection | 155.35 |
+| Controller allowance from 0.625 to 5 mm² | 130.75 |
+| Logic area +10% | 115.37 |
+| Repeat all testing | 115.08 |
+
+These are model comparisons, with no claim that a changed layout
+retains the same clocks. The estimates exclude redesign, masks, host,
+board, cooling and operating costs. Physical validation of a 27 nm
+array, a 2 µm bond grid and an active cooler on the same stack is open.
+
+## Prior work
 
 Credit to [@strongkeep-debug in #455](https://github.com/strongkeep-debug/lamport/tree/cbc8b84b3e0532b9eca5c4fe45999ddc8b734f6c/experiments/split_rows)
 for the wide mats, split banks, 16 protected ports, 8-way partition,
@@ -88,108 +172,8 @@ process budgets. The ring, vector accounting and test comparisons also
 draw on [@Neutize in #460](https://github.com/inferphysics/lamport/pull/460).
 Credit to [@sdwous in #474](https://github.com/sdwous/lamport/tree/11a52df2d9fb67d804647daab4310158412d822a/experiments/sf7_split_rows)
 for the SF7 proxy, street midpoint, wafer-edge work and alternative
-test policy. The price references pin those baselines. I retain the
-#455 panel and protection estimates, including the cost of simultaneous
-queue traffic, and rederive the following changes.
-
-1. Separate scales and short append runs from the block streams. The
-   packed side region includes 64 extra positions per request, down
-   from 80 in the first entry. All timing assumes **4096 cached positions**.
-   The reserve still fits with 580 live wordlines per half.
-2. Restrict four ports in a column to common row commands and share their
-   internal ends. Reduce redundancy by one whole 16-column group per
-   mat. Check the adjacent-bit interleave including remapped lines.
-   Keep the 12 check bits per 1024 data bits, even on the side stream.
-3. Stage the next block's side and leading matrix reads during one ring
-   interval. Use the other for appends. Charge two 500 MHz control cycles
-   per opening. Check the new counter, strobes and masks in RTL and gates.
-4. Share address wires, time the tester program and check what fewer
-   spare rows cost in repair capacity. Enumerate all 120 pairs of panel
-   vacancies. [CHECKS.md](CHECKS.md) includes adverse cases.
-
-## Price bridge
-
-These screens use the same wafer and bond rates. Each row below the
-selected design changes one input unless specified. Only the selected
-design is submitted to the sizer. The earlier six-plane control and
-its original price bridge are still available in [report.py](report.py).
-
-| Configuration | Site mm² | USD/card |
-| --- | ---: | ---: |
-| First version, six planes, 80 appends, 800 nm² cell | 17.554560 | 124.24 |
-| First version's five-plane alternative, 64 appends | 20.408 | 125.46 |
-| **Five, 64, staggered 30 nm, one spare group per axis, ≥1.8 µm sense** | **19.305120** | **117.31** |
-| Keep 80 appends | 19.409472 | 117.97 |
-| Keep two column repair groups | 19.571520 | 119.06 |
-| Keep ≥2 µm sense | 19.513824 | 118.61 |
-| Keep both two column groups and ≥2 µm | 19.783104 | 120.40 |
-| Independent ends for every port | 19.513824 | 118.61 |
-| At most 83% cells in a local array | 19.861664 | 120.88 |
-| 30.25 nm pitch | 19.622400 | 119.38 |
-| 30.50 nm pitch | 19.924992 | 121.29 |
-| 31 nm pitch | 20.590528 | 125.56 |
-
-The sizer varies device count and FP8 peak for a fixed memory geometry.
-At 13 panels the engine takes 10.208 ms. At 15, the area still fits but
-peak power exceeds the 14-panel limit. The 15-panel replay in CHECKS.md
-assumes a separately evaluated power map. Four stacks cannot serve the
-same resident model in budget. Varying the memory geometry separately
-gives the following first-pass costs.
-
-| Planes, 64 appends | Memory mm² | Logic mm² at 14 panels | USD at larger area |
-| --- | ---: | ---: | ---: |
-| 4 | 24.061 | 18.095 | 124.55 |
-| 5 | 19.305 | 17.595 | 117.31 |
-| 6 | 16.583 | 17.343 | 121.76 |
-| 7 | 14.620 | 17.138 | 137.09 |
-| 8 | 13.140 | 16.984 | 152.52 |
-
-This holds test policy fixed and ignores refloorplanning costs. Taller
-stacks and longer bitlines would need their own physical checks. There
-is no claim of global optimality.
-
-## Card bill
-
-~~~text
-A = 4.348 × 4.440 = 19.305120 mm²
-r = 148 / (√A + 0.0125)
-gross = floor(π r (r − √2)) = 3395
-wafer set = 8000 + 5 × (5992 + 1000) = 42960 USD
-G = 0.99 × 0.995⁵ × (1 + 0.09 A / 1000)⁻¹⁰ × 0.975 × (1 + 0.08 A / 1000)⁻¹⁰
-  = 0.91099072
-card = 8 × ((42960 / 3395 + 0.26) / G + 0.025253 A) = 117.305448 USD
-~~~
-
-The first five-plane write-up transcribed G incorrectly. The formula,
-calculation in [economics.py](economics.py) and saved cost use one
-attach factor. The test now checks both displayed numbers.
-
-| Adverse change | USD/card |
-| --- | ---: |
-| Each join succeeds at 95% | 146.83 |
-| Memory loss on every plane | 137.38 |
-| Eight attaches required on a common substrate | 128.37 |
-| All three together | 187.19 |
-| Repeat full test | 119.59 |
-| Serialize the old eight-port memory test | 132.41 |
-| Full controller area per port | 134.47 |
-| 10% extra logic | 117.62 |
-| 0.35 mm²/MB SRAM | 117.31 |
-
-The sizer applies the memory factor once. In the independent-loss
-control, raise the entire `0.975 × (1 + 0.08 A / 1000)⁻¹⁰` term to
-the plane count. The shared-package control uses
-[AccelStack OS.cost_RE](https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/cost_model/package.py)
-at 4× combined area, the 1.75 substrate multiplier and eight successful
-attaches required. It replaces the simpler per-stack package allowance.
-No repair or parallel-contact yield uplift is taken. Use the price
-book for the original source of each rate, including the Samsung logic
-price midpoint and 10 nm class proxy for a future DRAM wafer.
-
-For the selected test charge, use the two maxima in [factory.py](factory.py)
-plus one logic interval, 4.581090976 s in total. Multiply by $0.0382/s
-and 321.943/218.056. Round up to cents. The first six-plane design
-retains the longer [#455 test](https://github.com/strongkeep-debug/lamport/tree/cbc8b84b3e0532b9eca5c4fe45999ddc8b734f6c/experiments/split_rows/screen)
-or 14/8 logic intervals, whichever takes longer, as its memory allowance.
-All costs here exclude redesign, routing, licensing, masks, host and
-cooling. They are projections for comparison within this model.
+test policy. Also credit [their later sixteen-port test](https://github.com/sdwous/lamport/tree/f2cdee39965a41d11e9dc26d2c927602820bb25e/experiments/sf7_split_rows).
+The four-plane design changes the process, number of joins, controller,
+panel placement, timing budget, test schedule and wafer map together.
+The previous five-plane results and their sources remain available
+[at the earlier revision](https://github.com/yonabeya/lamport/tree/3469dcf9a2e537184ce5772019fd28df9dfe986b/experiments/plane_balance).

@@ -56,12 +56,14 @@ def windows(site: Layout, length: int = 16, dummy: int = 4) -> tuple[int, int]:
     return n, conflicts
 
 
-def margin(site: Layout, reference: float) -> float:
+def margin(site: Layout, reference: float, *, nominal: float | None = None) -> float:
     """Fractional loss of good stacks at which the card ties the reference price."""
     package = 8 * site.area * 0.025253
     if reference <= package:
         raise ValueError("price must cover packaging")
-    return 1 - (full_test(site).card - package) / (reference - package)
+    if nominal is None:
+        nominal = full_test(site).card
+    return 1 - (nominal - package) / (reference - package)
 
 
 def loss(site: Layout, rate: float, *, rows: bool = False) -> float:
@@ -76,9 +78,11 @@ def loss(site: Layout, rate: float, *, rows: bool = False) -> float:
     return -math.expm1(-domains * math.log1p(0.5 * rate**2 / (1 + rate)))
 
 
-def crossover(site: Layout, reference: float, *, rows: bool = False) -> float:
+def crossover(
+    site: Layout, reference: float, *, rows: bool = False, nominal: float | None = None
+) -> float:
     """Poisson demand per domain at which the area saving disappears."""
-    limit = margin(site, reference)
+    limit = margin(site, reference, nominal=nominal)
     lo, hi = 0.0, 1.0
     if not loss(site, lo, rows=rows) < limit < loss(site, hi, rows=rows):
         raise ValueError("no crossover in [0, 1]")

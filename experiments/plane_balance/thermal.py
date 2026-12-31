@@ -91,7 +91,13 @@ def screen(
     # and landing rectangles. For a control, overlay it on the entire die.
     idle = site.area * 55 / 400
     other = total - ram - wires - compute - idle
-    panel_area = 1.050624 * 0.54648
+    # Turn the same panel through 90 degrees on a narrower memory port.
+    pw, ph = 1.050624, 0.54648
+    if site.array_x / 1000 < pw:
+        pw, ph = ph, pw
+    if site.array_x / 1000 < pw or site.height / 1000 < ph:
+        raise ValueError("panel exceeds the array rectangle")
+    panel_area = pw * ph
     free_area = 16 * site.array_x * site.height / 1e6 - panels * panel_area
     assert other >= 0 and free_area > 0
     flux.fill((idle + (other if overlay else 0)) / site.area)
@@ -112,9 +118,9 @@ def screen(
         )
         if n in vacant:
             continue
-        x0 = left + (site.array_x / 1000 - 1.050624) / 2
-        y0 = top + (site.height / 1000 - 0.54648) / 2
-        rectangle(x0, y0, 1.050624, 0.54648, compute / panels - density * panel_area)
+        x0 = left + (site.array_x / 1000 - pw) / 2
+        y0 = top + (site.height / 1000 - ph) / 2
+        rectangle(x0, y0, pw, ph, compute / panels - density * panel_area)
     assert math.isclose(float(flux.sum()) * dx * dy + ram, total, rel_tol=1e-10)
 
     # Eigenvalues of the insulated finite-volume negative Laplacian.

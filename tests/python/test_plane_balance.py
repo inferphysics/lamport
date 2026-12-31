@@ -258,38 +258,173 @@ def test_staggered_geometry_and_thermal_limit(study: ModuleType) -> None:
     assert hot.cap(25) == 96.46
     assert hot.cap(27) < x.power(14)
     assert x.power(14) < hot.cap(25) < x.power(15)
+
+
+def test_four_plane_cooling(four: ModuleType) -> None:
+    x = four.SITE
+    hot = four.screen(x, 15, concentrated=True, scale=4, parts=16, vacant=four.EMPTY)
+    assert hot.watts == pytest.approx(100.406496)
+    assert hot.rise == pytest.approx(54.259094, abs=1e-6)
+    assert hot.cap(25) == 111.03
     assert hot.cap(25) == yaml.safe_load(PRICES.read_text())["power"]["cap_w"]["value"]
+    assert hot.cap(31) < x.power(15) < hot.cap(30)
+    with pytest.raises(ValueError, match="panel exceeds"):
+        four.screen(replace(x, cell=x.cell / 2), 15)
 
 
-def test_machine_and_saved_score(study: ModuleType) -> None:
+@pytest.fixture
+def four(study: ModuleType) -> ModuleType:
+    return importlib.import_module("experiments.plane_balance.four")
+
+
+def test_four_plane_layout(four: ModuleType, study: ModuleType) -> None:
+    x = four.SITE
+    assert (x.planes, x.lines, x.physical_lines, x.used, x.groups) == (4, 728, 736, 11017, 11648)
+    assert x.used <= x.groups * 95 // 100
+    assert (
+        x.band >= 1.8 and x.driver >= 1.416 and x.cells * x.cell <= x.array_x * x.height * 71 / 83
+    )
+    assert (x.array_x, x.height, x.strip) == (960, 1230, 14)
+    assert x.area == pytest.approx(19.593792)
+    assert x.area > x.logic(15) and x.logic(15) == pytest.approx(18.2306106112)
+    assert 546.48 < x.array_x < 1050.624 <= x.height
+    assert study.check_seams(x) == (512, 257, 4096)
+    pads = study.contacts(x)
+    assert pads[:4] == (1084, 813, 511, 14) and pads.thermal_fraction > 0.95
+    assert study.supplies(x) == 1008
+    shots = study.fields(x, 100, 24100)
+    assert shots[:3] == (76, 34, 3347)
+    assert shots.clearance > 212 and shots.sites >= four.cost().sites
+    assert study.fields(x, 100, 24100, monitor=150).sites < four.cost().sites
+    for stripe in range(x.groups * 16):
+        p, pair, row = x.address(stripe)
+        assert (p, pair, row) == (
+            stripe >> 4 & 3,
+            (stripe >> 6 & 1) * 16 + stripe % 16,
+            stripe >> 7,
+        )
+    for layer in range(80):
+        for k in range(9):
+            addr = 48 + 9 * layer + k
+            p, pair, row = x.address(x.meta(layer) + k)
+            assert (p, pair, row - x.lines) == (
+                addr >> 4 & 3,
+                (addr >> 6 & 1) * 16 + addr % 16,
+                643 + (addr >> 7),
+            )
+
+
+def test_four_plane_timing(four: ModuleType, study: ModuleType) -> None:
+    w = four.WORK
+    assert w.opening == 132 and four.delay(study.STUDY) == 104
+    assert w.rate == 1600 and w.rewrite
+    assert w.exchange - w.refresh_ns - w.append_ns == 402
+    t = study.estimate(w)
+    assert t.body_opens == 135 and t.head_opens == 136
+    assert t.max_refresh_ms < 20 and 3 * t.scheduled_ms < 32
+    assert 2 * 80 * 2 * w.refresh >= w.site.groups
+    assert study.extra_rows(w, t) == 3496576
+    assert study.estimate(replace(w, panels=14)).scheduled_ms > 10
+    assert study.estimate(replace(w, opening=144)).scheduled_ms < 10
+    assert study.estimate(replace(w, opening=152)).scheduled_ms > 10
+    assert study.estimate(replace(w, transfer=34)).scheduled_ms > 10
+    for head in (False, True):
+        q = study.audit(w, head=head)
+        assert (q.min_age, q.free_before_wrap, q.staged) == (
+            35,
+            417 if head else 47,
+            0 if head else 17,
+        )
+        assert q.collisions == 0 < q.overlaps
+        assert study.audit(w, head=head, late=1).collisions > 0
+
+
+def test_four_plane_repair(four: ModuleType) -> None:
+    repair = importlib.import_module("experiments.plane_balance.repair")
+    x = four.SITE
+    for j in range(732):
+        rows = repair.wordlines(x, [j])
+        assert rows is not None and j not in rows
+        assert len(rows) == len(set(rows)) == 728 and max(rows) < 732
+        assert repair.wordlines(x, [j, (j + 4) % 732]) is None
+    for by_row in (True, False):
+        ctrl = replace(x, row_spares=8) if by_row else replace(x, spares=32)
+        price = four.cost(ctrl).card
+        demand = four.crossover(x, price, rows=by_row, nominal=four.cost().card)
+        f = four.margin(x, price, nominal=four.cost().card)
+        assert repair.loss(x, demand, rows=by_row) == pytest.approx(f)
+        assert f == pytest.approx(0.00530638 if by_row else 0.01563686, abs=1e-8)
+
+
+def test_longer_rows_at_tester(four: ModuleType, study: ModuleType) -> None:
+    run = study.program(four.SITE, opening=four.WORK.opening)
+    a, io = run.array, run.interface
+    assert a.parts["service"] == 305549496
+    assert a.time == 2322106936 and io.time == 186480672 and run.dollars == 0.28
+    assert (a.holds, a.sweeps, io.sweeps) == (2, 204, 68)
+    assert max(a.longest, io.longest) <= 15000000
+    # One plane in one window would fail the refresh deadline. Check whole pairs.
+    n = four.SITE.groups
+    chunk = (15000000 - 132 * n) // (232 + 140)
+    assert chunk < n * 16 // 4 < 2 * chunk
+    assert a.parts["read, invert up"] == (n * 16 * (232 + 140) + 4 * 2 * 132 * n) * 8
+    assert a.raw == 44 * n * 16 + (512 * 8 + (n - 32) * 2) * 2 * 3
+    assert four.cost(paired_ns=232).test == 0.29
+    with pytest.raises(ValueError, match="opening"):
+        study.program(four.SITE, opening=131)
+    with pytest.raises(ValueError, match="refresh"):
+        four.cost(study.triangular_site(3, pitch=0.027))
+
+
+def test_process_prices(four: ModuleType, study: ModuleType) -> None:
+    assert four.WAFER == 7110 and pytest.approx(1 / 12) == four.D0
+    assert pytest.approx(0.969 + 4 / 11 * 0.006) == four.GLOBAL
+    assert 7203 < four.equal_price(113.60) < 7204
+    for target in (113.60, 117.305448):
+        assert four.cost(wafer=four.equal_price(target)).card == pytest.approx(target)
+    assert four.cost(wafer=four.WAFER * 1.02).card > 113.60
+    assert four.cost(global_yield=0.975).card < four.cost().card
+    assert four.cost(independent=True).card > 128
+    assert four.cost(
+        study.STUDY, wafer=5992, defect=0.08, global_yield=0.975
+    ).card == pytest.approx(study.full_test(study.STUDY).card)
+
+
+def test_machine_and_saved_score(study: ModuleType, four: ModuleType) -> None:
     prices = load_silicon(PRICES)
     d = json.loads((STUDY / "sizing.json").read_text())
     assert machine.check(STUDY / "machine.yaml").ok
-    assert d["grid_size"] == 32 and not d["warnings"]
+    assert d["grid_size"] == 8 and not d["warnings"]
     assert d["prices_sha256"] == prices.sha256
-    x = study.STUDY
-    w = study.Work(x, 14)
+    x = four.SITE
+    w = four.WORK
     assert prices.fixed_mm2 == pytest.approx(x.fixed)
     assert prices.power_cap_w == study.screen(
-        x, 14, concentrated=True, scale=4, parts=16, vacant=study.VACANT
+        x, 15, concentrated=True, scale=4, parts=16, vacant=four.EMPTY
     ).cap(25)
     assert prices.static_w == pytest.approx(x.static)
     raw = yaml.safe_load(PRICES.read_text())
     wb = raw["wafer_bonded"]
     assert wb["layer_per_area"]["value"] * x.area * x.planes == pytest.approx(x.capacity)
-    invoice = study.full_test(x)
+    assert wb["dram_wafer_price"]["value"] == four.WAFER
+    assert wb["defect_density_per_cm2"]["value"] == four.D0
+    assert wb["dram_wafer_yield"]["value"] == four.GLOBAL
+    assert wb["max_layers"]["value"] == x.planes
+    device = machine.load(STUDY / "machine.yaml").data["device"]
+    assert next(p for p in device["paths"] if p["id"] == "stack")["latency_ns"] == w.opening
+    invoice = four.cost()
     assert wb["test_price"]["value"] == invoice.test
     # Include attachment exactly once, also in the displayed worked example.
     invoice_text = (STUDY / "README.md").read_text().split("## Card bill", 1)[1]
     assert f"  = {invoice.good:.8f}\n" in invoice_text
     assert f"= {invoice.card:.6f} USD" in invoice_text
-    assert invoice.card == pytest.approx(117.31, abs=0.005)
+    assert invoice.card == pytest.approx(112.62, abs=0.005)
     best = d["results"][0]["best"]
-    assert not best["excluded"] and best["values"] == [8, 114688e9]
-    assert best["cost"] == pytest.approx(study.full_test(x).card)
+    assert not best["excluded"] and best["values"] == [8, 122880e9]
+    assert best["cost"] == pytest.approx(invoice.card)
     t = study.estimate(w)
     assert best["tpot_s"] * 1000 == pytest.approx(t.engine_ms)
-    assert t.scheduled_ms == pytest.approx(9.885053, abs=1e-6)
+    assert t.scheduled_ms == pytest.approx(9.852313, abs=1e-6)
     score = importlib.import_module("experiments.hackathon.score")
     assert score.chip(STUDY / "sizing.json", PRICES) == 0
 

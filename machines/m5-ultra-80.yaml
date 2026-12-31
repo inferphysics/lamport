@@ -1,0 +1,55 @@
+schema: machine-v1
+name: m5-ultra-80
+description: One Apple M5 Ultra 80-core GPU, 96 GiB unified, resident BF16.
+cost_kind: layerwise
+device_count: 1
+device:
+  paths:
+  - id: unified_bus
+    read_bytes_per_s: 694900000000
+    source:
+      ref: experiments/metal_kv_growth/growth_device.py and device/device-{0,1,2}.json.
+        MLX read-512 input bytes per second.
+      confidence: measured
+  tiers:
+  - name: unified
+    kind: lpddr
+    path: unified_bus
+    capacity_bytes: 83494174720
+    kv_formats:
+    - bf16
+    uses:
+    - weights
+    - kv
+    - scratch
+    source:
+      ref: experiments/metal_kv_growth/growth_device.py and device/device-{0,1,2}.json.
+        Metal recommended working set, shared by all uses.
+      confidence: measured
+  compute:
+    peak_flops_per_s:
+      bf16: 95116000000000.0
+    efficiency:
+      decode: 0.14604
+      prefill: 0.66057
+      attention: 0.33334
+    source:
+      ref: experiments/metal_kv_growth/growth_device.py and device/device-{0,1,2}.json.
+        Best measured dense case gemm-4096. Group rates divided by this rate.
+      confidence: measured
+topology:
+- level: package
+  devices: 1
+  bytes_per_s: 0
+  hop_ns: 0
+  source:
+    ref: experiments/metal_kv_growth/growth_device.py and device/device-{0,1,2}.json.
+      One GPU visible to MLX, no inter-device traffic.
+    confidence: measured
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+source:
+  ref: experiments/metal_kv_growth/growth_device.py and device/device-{0,1,2}.json.
+    MLX 0.32.5, macOS 27.3 (26C62).
+  confidence: measured

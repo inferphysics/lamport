@@ -1,0 +1,26 @@
+schema: calib-v1
+machine: m5-ultra-80
+data_sha256: 37e29e59fcfb67b25d8977b7f08c554d7c649d0a531ae8fa95193746aa28fd0a
+environment: >-
+  MLX 0.32.5, MLX-LM 0.32.3.dev12+g4cfc64784, macOS 27.3 (26C62), Metal
+  command-buffer GPU time
+tier_read_bytes_per_s:
+  unified:
+    value: 953974368714.6464
+    lo: 932078314336.2064
+    hi: 975870423093.0863
+    "n": 336
+efficiency: {}
+overhead_layer_s: null
+c0_s:
+  value: 0.00039110050099132906
+  lo: 0.00004453424136147588
+  hi: 0.0007376667606211822
+  "n": 9
+c1_s:
+  value: 0.00011762216739970147
+  lo: 0.00007517664249179861
+  hi: 0.00016006769230760432
+  "n": 9
+alpha_s: {}
+beta_bytes_per_s: {}

@@ -106,6 +106,7 @@ class Plan:
     expert_alignment: int | None = None  # physical matrix granularity per routed-expert shard
     software_dequant: float | None = None  # non-native narrow-weight GEMM rate in (0, 1]
     expert_row_padding: str | None = None  # per-expert M-tile padding ("marlin" or None)
+    expert_decode_penalty: str | None = None  # serial excess of the named decode kernel
 
     def __post_init__(self) -> None:
         a = self.expert_alignment
@@ -122,6 +123,8 @@ class Plan:
         erp = self.expert_row_padding
         if erp is not None and erp != "marlin":
             raise ValueError("expert_row_padding must be 'marlin' or None")
+        if self.expert_decode_penalty not in (None, "gfx942_ogs"):
+            raise ValueError("expert_decode_penalty must be 'gfx942_ogs' or None")
 
     @property
     def devices(self) -> int:
@@ -147,6 +150,11 @@ class Plan:
             **(
                 {"expert_row_padding": self.expert_row_padding}
                 if self.expert_row_padding is not None
+                else {}
+            ),
+            **(
+                {"expert_decode_penalty": self.expert_decode_penalty}
+                if self.expert_decode_penalty is not None
                 else {}
             ),
             **({"state_format": self.state_format} if self.state_format else {}),
@@ -1045,8 +1053,32 @@ class CostModel:
         streams = 2 if params in (up_down, up_down + width + h) else 3
         return (moe.shared_params // (streams * h) if moe is not None else width), streams
 
+    def _ogs_decode_penalty(self, layer: Layer, plan: Plan, state: State) -> float:
+        """Excess time of two serial reductions, relative to tuned CDNA3 tiles."""
+        peaks = self.mv.compute["peak_flops_per_s"]
+        if (
+            layer.moe is None
+            or self.mv.cost_kind == "dataflow"
+            or plan.expert_parallel
+            or plan.compute_format is not None
+            or plan.act_format != "bf16"
+            or (plan.expert_format or plan.weight_format) != "mxfp4"
+            or "mxfp4" in peaks
+            or "fp4" in peaks
+            or state.spec_k
+            or not len(state.contexts)
+        ):
+            return 0.0
+        a = plan.expert_alignment or 1
+        h = math.ceil(self.model.hidden / a) * a
+        i = math.ceil(layer.moe.intermediate / (a * max(1, plan.tp))) * a
+        # MI325X measurements in triton-lang/triton#13066, one token.
+        return (94.9 * h / 2880 + 50.0 * i / 1440) * 1e-6
+
     def _layer_overhead(self, layer: Layer, plan: Plan, state: State, prefill: bool) -> float:
         fixed = 0.0 if self.mv.cost_kind == "dataflow" else self.calib.overhead_layer_s
+        if not prefill and plan.expert_decode_penalty == "gfx942_ogs":
+            return fixed + self._ogs_decode_penalty(layer, plan, state)
         if not prefill or not self._uses_profile(state):
             return fixed
         n, h, tp = state.prefill_tokens, self.model.hidden, plan.tp

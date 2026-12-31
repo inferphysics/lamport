@@ -647,6 +647,15 @@ def _plan(p: Point, tier: str, base: Mapping[str, Any] | None = None) -> str:
     align = _expert_alignment(p)
     dequant = _software_dequant(p)
     padding = _expert_row_padding(p, base)
+    # Only this image's ROCm Triton defaults were checked. The older v0.17.0
+    # build has a different minimum M tile. See docs/design/public-calibration.md.
+    ogs = (
+        _gfx942_triton(p)
+        and p.engine_version.endswith(":v0.22.0")
+        and p.weight_format == "bf16"
+        and p.expert_format == "mxfp4"
+        and not p.expert_parallel
+    )
     return json.dumps({
         "tp": p.tp, "pp": p.pp, "dp": p.dp, "expert_parallel": p.expert_parallel,
         "weight_format": p.weight_format, "kv_format": p.kv_format,
@@ -654,6 +663,7 @@ def _plan(p: Point, tier: str, base: Mapping[str, Any] | None = None) -> str:
         **({"expert_alignment": align} if align is not None else {}),
         **({"software_dequant": dequant} if dequant is not None else {}),
         **({"expert_row_padding": padding} if padding is not None else {}),
+        **({"expert_decode_penalty": "gfx942_ogs"} if ogs else {}),
         "act_format": "bf16", "default_placement": {tier: 1.0},
         "placement": {"kv": {tier: 1.0}},
     })  # fmt: skip

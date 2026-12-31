@@ -18,7 +18,8 @@ use super::stats::{
     marlin_block_m, touched_probability,
 };
 use super::{
-    Calib, CostError, ExpertRowPadding, Fractions, LayerCost, MachineView, Plan, State, StepResult,
+    Calib, CostError, ExpertDecodePenalty, ExpertRowPadding, Fractions, LayerCost, MachineView,
+    Plan, State, StepResult,
 };
 
 pub(crate) type UniformEmaxCache = std::collections::HashMap<[(u64, u64, i32); 2], f64>;
@@ -960,12 +961,45 @@ impl<'a> CostModel<'a> {
             return 0.0;
         }
         let fixed = self.calib.overhead_layer_s;
+        if let (Some(ExpertDecodePenalty::Gfx942Ogs), Some(moe)) =
+            (plan.expert_decode_penalty, layer.moe)
+            && !load.prefill
+            && load.tokens > 0.0
+            && state.spec_k == 0
+        {
+            return fixed + self.ogs_decode_penalty(moe, plan);
+        }
         if load.prefill
             && let Some(profile) = self.activation_cost(state)
         {
             return fixed + profile.layer(layer, self.model.hidden, plan, state);
         }
         fixed
+    }
+
+    /// Only the difference between two timings for identical work. The ordinary
+    /// roofline already charges for reading the experts and doing the multiplies.
+    #[allow(clippy::cast_precision_loss)]
+    fn ogs_decode_penalty(&self, moe: MoeShape, plan: &Plan) -> f64 {
+        let peaks = &self.mv.m.device.compute.peak_flops_per_s;
+        if plan.expert_parallel
+            || plan.compute_format.is_some()
+            || plan.act_format != NumFormat::Bf16
+            || plan.experts_format() != NumFormat::Mxfp4
+            || peaks.contains_key(&NumFormat::Mxfp4)
+            || peaks.contains_key(&NumFormat::Fp4)
+        {
+            return 0.0;
+        }
+        let a = plan.expert_alignment.map_or(1, |v| u64::from(v.get()));
+        let h = self.model.hidden.div_ceil(a) * a;
+        let shard = u64::from(moe.intermediate).div_ceil(u64::from(plan.tp.max(1)));
+        let i = shard.div_ceil(a) * a;
+        // triton-lang/triton#13066, MI325X, one token. Assume one exposed
+        // reduction per GEMM. TP divides K for down only, not for gate/up.
+        let gate_up = (115.1 - 20.2) * h as f64 / 2880.0;
+        let down = (61.6 - 11.6) * i as f64 / 1440.0;
+        (gate_up + down) * 1e-6
     }
 
     /// Expert dispatch time of one MoE layer (#358): `expert_slot_s` per routed-expert slot on

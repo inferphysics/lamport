@@ -25,6 +25,13 @@ all six ordering differences stayed below 100 ms in magnitude.
 These are fixed-length bursts. Generated answers could differ even
 with matched seeds. The original results below are unchanged.
 
+**What if you cannot ask how many they need?** The next
+[forecast](DECISION.md) put the cost of guessing at 695 ms under a
+simple randomized order and 634 ms under a new one. We measured a
+[60 ms reduction](DECISION-RESULTS.md) in worst extra mean wait on R.
+People wanting just one answer gained 234 ms, people wanting two lost
+227 ms. There was little change in time to finish all sixteen.
+
 ## What Lamport actually changed
 
 One resident, tensor-parallel size one, Qwen3-0.6B-Base with BF16 weights and

@@ -22,6 +22,25 @@ or `--until stock` to stop earlier. The audit reruns the planner in a temporary
 directory. A later change to the planner or calibration can legitimately
 invalidate the exact replay. The scorer alone just needs [ab.json](ab.json).
 
+## Check the two follow-ups on CPU
+
+Use the same checkout and variable `e` as above. These commands check
+the plots and audit the two sets of archived waves. The limits
+calculation is a secondary analysis of the second set.
+
+~~~sh
+uv run --no-sync python "$e/choice_plot.py" --check
+uv run --no-sync python "$e/order_replay.py"
+uv run --no-sync python "$e/order_plot.py" --check
+uv run --no-sync python "$e/decision_replay.py"
+uv run --no-sync python "$e/decision_limits.py"
+uv run --no-sync python "$e/decision_plot.py" --check
+~~~
+
+For fresh GPU collection use the [known needs schedule](ORDER.md)
+or the [unknown needs schedule](DECISION.md) in a separate measurement
+directory after the setup below.
+
 ## Repeat collection
 
 The following commands target a fresh directory on a matching Mac. This is

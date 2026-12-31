@@ -1,0 +1,144 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1140 586" width="1140" height="586" role="img" aria-labelledby="title desc">
+<title id="title">Choosing an order for unknown caller needs</title>
+<desc id="desc">Paired differences between Half and Mix in milliseconds. The left panel is worst delay relative to reassignment. The right panel gives actual time differences for callers waiting for each of four ranks on R.</desc>
+<rect width="1140" height="586" fill="white"/>
+<g font-family="system-ui, sans-serif">
+<text x="34" y="47" font-size="30" text-anchor="start" fill="#192f44" font-weight="700">How do the two queueing rules divide the wait?</text>
+<text x="34" y="84" font-size="19" text-anchor="start" fill="#506577" font-weight="450">Half minus Mix, in ms</text>
+<text x="308" y="84" font-size="18" text-anchor="start" fill="#aa411f" font-weight="600">Negative favors Half</text>
+<text x="568" y="84" font-size="18" text-anchor="start" fill="#007669" font-weight="600">Positive favors Mix</text>
+<path d="M34 107 H1105 M570 128 V472 M34 493 H1105" stroke="#d7e0e7"/>
+<text x="34" y="145" font-size="22" text-anchor="start" fill="#192f44" font-weight="700">Worst delay over 35 combinations</text>
+<text x="34" y="174" font-size="16" text-anchor="start" fill="#506577" font-weight="450">Compared with reassigning the same finish times.</text>
+<text x="137" y="216" font-size="16" text-anchor="middle" fill="#506577" font-weight="450">-75</text>
+<path d="M137 226 V462" stroke="#d7e0e7" stroke-width="1.4"/>
+<text x="298" y="216" font-size="16" text-anchor="middle" fill="#506577" font-weight="450">0</text>
+<path d="M298 226 V462" stroke="#8295a6" stroke-width="1.4"/>
+<text x="459" y="216" font-size="16" text-anchor="middle" fill="#506577" font-weight="450">+75</text>
+<path d="M459 226 V462" stroke="#d7e0e7" stroke-width="1.4"/>
+<text x="548" y="216" font-size="16" text-anchor="end" fill="#506577" font-weight="450">Median</text>
+<text x="34" y="260" font-size="18" text-anchor="start" fill="#192f44" font-weight="550">4 slots</text>
+<path d="M137 254 H459" stroke="#d7e0e7"/>
+<circle cx="433.1" cy="237.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="405.0" cy="240.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="456.7" cy="243.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="403.5" cy="246.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="428.2" cy="249.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="367.3" cy="252.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="425.8" cy="255.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="439.2" cy="258.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="445.1" cy="261.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="431.5" cy="264.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="410.3" cy="267.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="418.7" cy="270.5" r="2.6" fill="#007669" opacity="0.65"/>
+<path d="M427.0 246 l8 8 -8 8 -8 -8z" fill="#192f44" stroke="white" stroke-width="1.4"/>
+<text x="548" y="260" font-size="18" text-anchor="end" fill="#192f44" font-weight="650">+60.1</text>
+<text x="34" y="320" font-size="18" text-anchor="start" fill="#192f44" font-weight="550">Default</text>
+<path d="M137 314 H459" stroke="#d7e0e7"/>
+<circle cx="299.0" cy="297.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="303.0" cy="300.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="294.6" cy="303.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<circle cx="297.5" cy="306.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<circle cx="301.5" cy="309.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="296.6" cy="312.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<circle cx="299.2" cy="315.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="299.2" cy="318.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="298.6" cy="321.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="297.5" cy="324.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<circle cx="266.5" cy="327.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<circle cx="298.1" cy="330.5" r="2.6" fill="#007669" opacity="0.65"/>
+<path d="M298.4 306 l8 8 -8 8 -8 -8z" fill="#192f44" stroke="white" stroke-width="1.4"/>
+<text x="548" y="320" font-size="18" text-anchor="end" fill="#192f44" font-weight="650">+0.2</text>
+<text x="34" y="380" font-size="18" text-anchor="start" fill="#192f44" font-weight="550">16 slots</text>
+<path d="M137 374 H459" stroke="#d7e0e7"/>
+<circle cx="296.7" cy="357.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<circle cx="297.3" cy="360.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<circle cx="299.5" cy="363.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="308.2" cy="366.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="299.6" cy="369.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="301.3" cy="372.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="306.8" cy="375.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="300.0" cy="378.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="296.2" cy="381.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<circle cx="297.0" cy="384.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<circle cx="301.2" cy="387.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="302.6" cy="390.5" r="2.6" fill="#007669" opacity="0.65"/>
+<path d="M299.8 366 l8 8 -8 8 -8 -8z" fill="#192f44" stroke="white" stroke-width="1.4"/>
+<text x="548" y="380" font-size="18" text-anchor="end" fill="#192f44" font-weight="650">+0.8</text>
+<text x="596" y="145" font-size="22" text-anchor="start" fill="#192f44" font-weight="700">Actual caller wait on four slots</text>
+<text x="596" y="174" font-size="16" text-anchor="start" fill="#506577" font-weight="450">Mean wait across callers for each answer below.</text>
+<text x="699" y="216" font-size="16" text-anchor="middle" fill="#506577" font-weight="450">-300</text>
+<path d="M699 226 V462" stroke="#d7e0e7" stroke-width="1.4"/>
+<text x="860" y="216" font-size="16" text-anchor="middle" fill="#506577" font-weight="450">0</text>
+<path d="M860 226 V462" stroke="#8295a6" stroke-width="1.4"/>
+<text x="1021" y="216" font-size="16" text-anchor="middle" fill="#506577" font-weight="450">+300</text>
+<path d="M1021 226 V462" stroke="#d7e0e7" stroke-width="1.4"/>
+<text x="1110" y="216" font-size="16" text-anchor="end" fill="#506577" font-weight="450">Median</text>
+<text x="596" y="260" font-size="18" text-anchor="start" fill="#192f44" font-weight="550">First</text>
+<path d="M699 254 H1021" stroke="#d7e0e7"/>
+<circle cx="980.0" cy="237.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="991.2" cy="240.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="996.6" cy="243.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="980.8" cy="246.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="969.7" cy="249.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="977.5" cy="252.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="989.0" cy="255.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="991.2" cy="258.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="989.7" cy="261.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="982.3" cy="264.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="978.9" cy="267.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="988.9" cy="270.5" r="2.6" fill="#007669" opacity="0.65"/>
+<path d="M985.6 246 l8 8 -8 8 -8 -8z" fill="#192f44" stroke="white" stroke-width="1.4"/>
+<text x="1110" y="260" font-size="18" text-anchor="end" fill="#192f44" font-weight="650">+234.0</text>
+<text x="596" y="320" font-size="18" text-anchor="start" fill="#192f44" font-weight="550">Second</text>
+<path d="M699 314 H1021" stroke="#d7e0e7"/>
+<circle cx="728.7" cy="297.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<circle cx="729.6" cy="300.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<circle cx="750.0" cy="303.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<circle cx="722.9" cy="306.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<circle cx="723.4" cy="309.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<circle cx="714.7" cy="312.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<circle cx="742.2" cy="315.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<circle cx="750.2" cy="318.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<circle cx="747.2" cy="321.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<circle cx="740.1" cy="324.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<circle cx="735.7" cy="327.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<circle cx="746.7" cy="330.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<path d="M737.9 306 l8 8 -8 8 -8 -8z" fill="#192f44" stroke="white" stroke-width="1.4"/>
+<text x="1110" y="320" font-size="18" text-anchor="end" fill="#192f44" font-weight="650">-227.5</text>
+<text x="596" y="380" font-size="18" text-anchor="start" fill="#192f44" font-weight="550">Third</text>
+<path d="M699 374 H1021" stroke="#d7e0e7"/>
+<circle cx="861.6" cy="357.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="856.1" cy="360.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<circle cx="890.2" cy="363.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="845.9" cy="366.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<circle cx="848.8" cy="369.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<circle cx="829.0" cy="372.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<circle cx="868.8" cy="375.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="882.5" cy="378.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="877.5" cy="381.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="868.7" cy="384.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="856.9" cy="387.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<circle cx="865.6" cy="390.5" r="2.6" fill="#007669" opacity="0.65"/>
+<path d="M863.6 366 l8 8 -8 8 -8 -8z" fill="#192f44" stroke="white" stroke-width="1.4"/>
+<text x="1110" y="380" font-size="18" text-anchor="end" fill="#192f44" font-weight="650">+6.7</text>
+<text x="596" y="440" font-size="18" text-anchor="start" fill="#192f44" font-weight="550">Fourth</text>
+<path d="M699 434 H1021" stroke="#d7e0e7"/>
+<circle cx="861.3" cy="417.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="856.5" cy="420.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<circle cx="891.0" cy="423.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="846.2" cy="426.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<circle cx="849.4" cy="429.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<circle cx="829.0" cy="432.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<circle cx="868.7" cy="435.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="881.6" cy="438.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="876.8" cy="441.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="869.8" cy="444.5" r="2.6" fill="#007669" opacity="0.65"/>
+<circle cx="856.5" cy="447.5" r="2.6" fill="#aa411f" opacity="0.65"/>
+<circle cx="865.2" cy="450.5" r="2.6" fill="#007669" opacity="0.65"/>
+<path d="M863.3 426 l8 8 -8 8 -8 -8z" fill="#192f44" stroke="white" stroke-width="1.4"/>
+<text x="1110" y="440" font-size="18" text-anchor="end" fill="#192f44" font-weight="650">+6.1</text>
+<text x="34" y="529" font-size="17" text-anchor="start" fill="#506577" font-weight="450">Each row has 12 paired blocks, earliest at the top. Diamonds show medians. The horizontal scales differ.</text>
+<text x="34" y="559" font-size="17" text-anchor="start" fill="#506577" font-weight="450">Half draws Pair or Full equally. Mix draws Split twice as often as Full. Each draw sets the whole wave.</text>
+</g>
+</svg>

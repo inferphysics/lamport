@@ -207,7 +207,12 @@ impl Milp {
         }
         k.extend(self.int.iter().map(|v| u64::from(*v)));
         for row in &self.rows {
-            k.extend([row.lo.to_bits(), row.hi.to_bits(), row.coefs.len() as u64]);
+            let flag = u64::from(row.symmetry) << 63;
+            k.extend([
+                row.lo.to_bits(),
+                row.hi.to_bits(),
+                row.coefs.len() as u64 | flag,
+            ]);
             for &(j, a) in &row.coefs {
                 k.extend([j as u64, a.to_bits()]);
             }

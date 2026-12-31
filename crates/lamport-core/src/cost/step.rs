@@ -424,12 +424,7 @@ impl<'a> CostModel<'a> {
             adds.extend(d.cm.layer_capacity_adds(m, &dplan, lp, &load, &dstate));
         }
         if d.own_head {
-            let copies = if d.cm.model.tied { 1.0 } else { 2.0 };
-            #[allow(clippy::cast_precision_loss)]
-            let bytes = copies
-                * (d.cm.model.vocab * d.cm.model.hidden) as f64
-                * fmt_bytes(dplan.weight_format)
-                / f64::from(dplan.tp);
+            let bytes = d.cm.draft_vocab_bytes(&dplan);
             for (tier, f) in d.cm.fractions(&dplan, "lm_head", None) {
                 adds.push((self.mv.tier_idx(tier)?, bytes * f));
             }
@@ -474,9 +469,8 @@ impl<'a> CostModel<'a> {
         }
         if d.own_head {
             let (bytes, comp, _) = d.cm.head_terms_with_load(&dplan, &load);
-            let copies = if d.cm.model.tied { 1.0 } else { 2.0 };
             sum.read[0] += bytes;
-            sum.stored[0] += copies * bytes;
+            sum.stored[0] += d.cm.draft_vocab_bytes(&dplan);
             sum.t_comp += comp;
         }
         Ok(Some((sum, d.own_head)))
@@ -1496,9 +1490,7 @@ impl<'a> CostModel<'a> {
         self.validate_plan(plan)?;
         #[allow(clippy::cast_possible_truncation)]
         let sizes = plan.stages(self.model.layers.len() as u32)?;
-        #[allow(clippy::cast_precision_loss)]
-        let emb = (self.model.vocab * self.model.hidden) as f64 * fmt_bytes(plan.weight_format)
-            / f64::from(plan.tp);
+        let (emb, head) = self.vocab_bytes(plan, plan.weight_format);
         let nt = self.mv.num_tiers();
         let last = sizes.len() - 1;
         let mut out = Vec::with_capacity(sizes.len());
@@ -1518,7 +1510,7 @@ impl<'a> CostModel<'a> {
             }
             if s == last && self.model.holds_head && !self.tied_shared(plan) {
                 for (tier, f) in self.fractions(plan, "lm_head", None) {
-                    used[self.mv.tier_idx(tier).expect("validated tier")] += emb * f;
+                    used[self.mv.tier_idx(tier).expect("validated tier")] += head * f;
                 }
             }
             out.push(
@@ -1549,15 +1541,25 @@ impl<'a> CostModel<'a> {
         self.model.tied && plan.pp == 1 && self.model.holds_embedding && self.model.holds_head
     }
 
+    /// Per-device input and output tensors. Only the output can have a bias.
+    #[allow(clippy::cast_precision_loss)]
+    fn vocab_bytes(&self, plan: &Plan, format: NumFormat) -> (f64, f64) {
+        let bytes =
+            |width| (self.model.vocab * width) as f64 * fmt_bytes(format) / f64::from(plan.tp);
+        (bytes(self.model.hidden), bytes(self.model.head_width))
+    }
+
+    fn draft_vocab_bytes(&self, plan: &Plan) -> f64 {
+        let (emb, head) = self.vocab_bytes(plan, plan.weight_format);
+        if self.model.tied { head } else { head + emb }
+    }
+
     /// Embedding (plus vision encoder) bytes per device, when this model holds them.
     pub(crate) fn embedding_bytes(&self, plan: &Plan) -> f64 {
         if !self.model.holds_embedding {
             return 0.0;
         }
-        #[allow(clippy::cast_precision_loss)]
-        let emb = (self.model.vocab * self.model.hidden) as f64 * fmt_bytes(plan.weight_format)
-            / f64::from(plan.tp);
-        emb + self.vision_bytes(plan)
+        self.vocab_bytes(plan, plan.weight_format).0 + self.vision_bytes(plan)
     }
 
     /// vLLM's vocab-parallel embedding reduces every input position. After the
@@ -1602,7 +1604,7 @@ impl<'a> CostModel<'a> {
             return Ok(0.0);
         }
         #[allow(clippy::cast_precision_loss)]
-        let (v, h) = (self.model.vocab as f64, self.model.hidden as f64);
+        let (v, h) = (self.model.vocab as f64, self.model.head_width as f64);
         let b = v * h * fmt_bytes(format) / f64::from(plan.tp);
         let mut t_read = 0.0;
         let imc = self.mv.m.cost_kind == CostKind::InMemoryCompute;
@@ -1749,7 +1751,7 @@ impl<'a> CostModel<'a> {
         } else {
             0.0
         };
-        let h = self.model.hidden as f64;
+        let h = self.model.head_width as f64;
         let bytes = v * h * fmt_bytes(plan.weight_format) / f64::from(plan.tp);
         let max_tok = load.max_tok;
         let flops = 2.0 * max_tok * v * h / f64::from(plan.tp);
@@ -2001,9 +2003,7 @@ impl<'a> CostModel<'a> {
         } else {
             plan.weight_format
         };
-        #[allow(clippy::cast_precision_loss)]
-        let emb = (self.model.vocab * self.model.hidden) as f64 * fmt_bytes(vocab_format)
-            / f64::from(plan.tp);
+        let (emb, head) = self.vocab_bytes(plan, vocab_format);
         let mut idx = 0usize;
         for (s, &n) in sizes.iter().enumerate() {
             let mut total = 0.0;
@@ -2063,7 +2063,7 @@ impl<'a> CostModel<'a> {
                 };
                 if self.model.holds_head && !self.tied_shared(plan) {
                     for (tier, f) in self.fractions(plan, "lm_head", None) {
-                        stage_cap[self.mv.tier_idx(tier).expect("validated tier")] += emb * f;
+                        stage_cap[self.mv.tier_idx(tier).expect("validated tier")] += head * f;
                     }
                 }
                 for (ti, bytes) in self.drafter_capacity_adds(plan, state)? {
@@ -2471,6 +2471,7 @@ mod tests {
             draft: None,
             vocab: 1,
             hidden: 1,
+            head_width: 1,
             tied: true,
             outer_norms: 0,
             holds_embedding: false,

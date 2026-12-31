@@ -42,6 +42,8 @@ def mach(name: str) -> dict[str, Any]:
         "deepseek-v3",
         "mistral-7b-v0.1",
         "gpt-oss-120b",
+        "gpt-j-6b",
+        "bloom-7b1",
         "deepseek-v3.2",
         "llama-4-maverick",
         "qwen3-next-80b-a3b",
@@ -87,6 +89,7 @@ CASES = [
     ("llama-3.1-8b", "sn40l-16", [Plan(tp=16), Plan(tp=8, pp=2)]),
     # Sliding window (4096): the 8192-token cases are beyond it.
     ("mistral-7b-v0.1", "h100-host", [Plan()]),
+    ("gpt-j-6b", "a100x8-nvlink", [Plan(), Plan(tp=8), Plan(tp=4, pp=2)]),
     ("mistral-7b-v0.1", "h100x8-nvlink", [Plan(tp=8), Plan(tp=4, pp=2)]),
     ("gpt-oss-120b", "h100x8-nvlink", [Plan(tp=8), Plan(tp=2, dp=4, expert_parallel=True)]),
     # Sparse attention: the 4096 and 8192 cases read only the top-2048 tokens' latent KV.

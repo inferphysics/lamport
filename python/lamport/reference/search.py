@@ -98,10 +98,10 @@ def split_bound(cm: CostModel, plan: Plan, state: State) -> float:
         stage_times.append(total)
         i += n
     tokens, _ = cm._tokens(st, plan)
-    head_flops = 2.0 * max(tokens) * cm.model.vocab * cm.model.hidden / plan.tp
+    head_flops = 2.0 * max(tokens) * cm.model.vocab * cm.model.head_width / plan.tp
     peak = cm._dense_peak(plan) * float(mv.compute["efficiency"]["decode"])
     head_bytes = 0.0 if cm._weights_bound() else (
-        cm.model.vocab * cm.model.hidden * fmt_bytes(plan.weight_format) / plan.tp
+        cm.model.vocab * cm.model.head_width * fmt_bytes(plan.weight_format) / plan.tp
     )  # fmt: skip
     input_norm, output_norm = cm._outer_norms(plan, st)
     stage_times[0] += input_norm

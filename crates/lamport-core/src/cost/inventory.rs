@@ -571,6 +571,8 @@ pub struct Inventory {
     pub hidden: u64,
     /// Vocabulary size.
     pub vocab: u64,
+    /// Elements per LM-head row (including any output bias).
+    pub head_width: u64,
     /// Normalization passes outside decoder blocks, excluding bias vectors.
     pub outer_norms: u32,
     /// Tied embeddings.
@@ -1092,6 +1094,7 @@ impl Inventory {
         Self {
             hidden: h,
             vocab: u64::from(spec.vocab),
+            head_width: spec.head_width(),
             outer_norms: spec
                 .outer_norm_vectors
                 .map_or(1, |n| n / (1 + u32::from(affine))),

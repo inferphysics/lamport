@@ -94,9 +94,10 @@ def _attended(context: float, window: float, topk: float, chunk: float) -> float
 
 def totals(model: ModelLayers) -> ModelTotals:
     """Totals over the main model (MTP layers excluded). O(layers)."""
-    h, v = model.hidden, model.vocab
-    weights = v * h + (0 if model.tied else v * h) + h
-    dense = v * h + h  # LM head is read every step; the embedding is a lookup
+    outer = model.hidden * model.outer_norm_vectors
+    head = model.vocab * model.head_width
+    weights = model.vocab_params + outer
+    dense = head + outer  # LM head is read every step; the embedding is a lookup
     kv = active = attn = ssm = conv = sflops = 0
     moe: list[tuple[int, int, int]] = []
     capped: list[tuple[int, int, int, int, float, float, float]] = []
@@ -121,7 +122,7 @@ def totals(model: ModelLayers) -> ModelTotals:
             m = layer.moe
             active += m.top_k * m.params_per_expert
             moe.append((m.experts, m.top_k, m.params_per_expert))
-    return ModelTotals(weights, dense, kv, active + v * h, attn, tuple(moe), tuple(capped),
+    return ModelTotals(weights, dense, kv, active + head, attn, tuple(moe), tuple(capped),
                        ssm, conv, sflops)  # fmt: skip
 
 

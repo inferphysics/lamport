@@ -27,6 +27,7 @@ from lamport.reference.model import (
     KIMI_LINEAR,
     MODEL_TYPE_ALIASES,
     NEMOTRON_H,
+    OUTER_NORM_VECTORS,
     QWEN3_HYBRID,
     TIED_BY_DEFAULT,
     V4,
@@ -379,6 +380,18 @@ class ModelLayers:
     # drafter is ``mtp_layers``.
     draft: ModelLayers | None = None
     embedding_norm: bool = False
+    lm_head_bias: bool = False
+    outer_norm_vectors: int = 1
+
+    @property
+    def head_width(self) -> int:
+        """Elements per output row, including any bias."""
+        return self.hidden + int(self.lm_head_bias)
+
+    @property
+    def vocab_params(self) -> int:
+        """Combined head and embedding storage, respecting tied matrices."""
+        return self.vocab * (self.head_width + (0 if self.tied else self.hidden))
 
 
 def _attention(
@@ -534,7 +547,7 @@ def _ffn(  # noqa: PLR0912
     h = c["hidden_size"]
     if not moe:
         i = dense_intermediate(c, mt)
-        mats = 2 if mt in (NEMOTRON_H, "bloom") else 3  # relu² and GELU have no gate
+        mats = 2 if mt in (NEMOTRON_H, "bloom", "gptj") else 3  # relu² and GELU have no gate
         p = mats * h * i + (((mats - 1) * i + h) if c.get("mlp_bias") else 0)
         return [Tensor("mlp", p, "intermediate")], None
     if mt == KIMI_LINEAR:
@@ -787,7 +800,7 @@ def lora_targets(
         out += [(h, gq * d, "col"), (h, nkv * d, "kv"), (h, nkv * d, "kv"), (nh * d, h, "row")]
     if mlp and not moe:
         i = dense_intermediate(c, mt)
-        if mt != "bloom":
+        if mt not in ("bloom", "gptj"):
             out.append((h, i, "col"))  # gate
         out += [(h, i, "col"), (i, h, "row")]
     return tuple(out)
@@ -833,7 +846,7 @@ def from_config(name: str, c: dict[str, Any]) -> ModelLayers:
         dataclasses.replace(
             _layer(c, mt, i, _is_moe(c, mt, i), False, window=sp[i][0], chunk=sp[i][1],
                    linear=is_linear(c, mt, i)),
-            norm_streams=(16 if mt in GEMMA else 8) - 2 * (i == 0),
+            norm_streams=(16 if mt in GEMMA else 4 if mt == "gptj" else 8) - 2 * (i == 0),
             dense_width=0 if _is_moe(c, mt, i) else dense_intermediate(c, mt),
             lora=lora_targets(layer_config(c, mt, i), mt, is_linear(c, mt, i), _is_moe(c, mt, i),
                               mlp),
@@ -855,6 +868,8 @@ def from_config(name: str, c: dict[str, Any]) -> ModelLayers:
         vocab=c["vocab_size"],
         tied=c.get("tie_word_embeddings", mt in TIED_BY_DEFAULT),
         embedding_norm=mt == "bloom",
+        lm_head_bias=mt == "gptj",
+        outer_norm_vectors=OUTER_NORM_VECTORS.get(mt, 1),
         layers=layers,
         mtp_layers=mtp,
         vision=v,

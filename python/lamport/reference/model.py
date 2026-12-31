@@ -29,15 +29,20 @@ KIMI_LINEAR = "kimi_linear"
 
 TIED_BY_DEFAULT = ("bloom", "qwen2", "qwen3", "smollm3", *GEMMA)
 
+OUTER_NORM_VECTORS = {"bloom": 4, "gptj": 2}
+"""Affine final norm on GPT-J, plus an affine embedding norm on BLOOM."""
+
 NEMOTRON_H = "nemotron_h"
 """Mamba-2 / GQA / relu² MLP hybrid: one mixer per layer behind one norm, as
 ``hybrid_override_pattern`` spells it (``M`` Mamba-2, ``*`` attention, ``-`` MLP)."""
 
 
-def _bloom_config(c: dict[str, Any]) -> dict[str, Any]:
-    """Resolve old BLOOM spellings without changing the source or any other family."""
-    if c.get("architectures") is not None and c["architectures"] != ["BloomForCausalLM"]:
-        raise ValueError("architectures: expected BloomForCausalLM")
+def _legacy_mha_config(c: dict[str, Any]) -> dict[str, Any]:
+    """Resolve BLOOM and GPT-J spellings locally, without modifying the input."""
+    gptj = c["model_type"] == "gptj"
+    arch = "GPTJForCausalLM" if gptj else "BloomForCausalLM"
+    if c.get("architectures") is not None and c["architectures"] != [arch]:
+        raise ValueError(f"architectures: expected {arch}")
 
     def dim(key: str, alias: str | None = None) -> int:
         short = c.get(alias) if alias else None
@@ -50,14 +55,19 @@ def _bloom_config(c: dict[str, Any]) -> dict[str, Any]:
 
     out = dict(
         c,
-        hidden_size=dim("hidden_size", "n_embed"),
+        hidden_size=dim("hidden_size", "n_embd" if gptj else "n_embed"),
         num_attention_heads=dim("num_attention_heads", "n_head"),
         num_hidden_layers=dim("num_hidden_layers", "n_layer"),
         vocab_size=dim("vocab_size"),
     )
     h, heads = out["hidden_size"], out["num_attention_heads"]
-    if h % heads or 4 * h >= 2**32:
-        raise ValueError("invalid BLOOM head or MLP width")
+    width = dim("intermediate_size", "n_inner") if gptj and c.get("n_inner") is not None else 4 * h
+    if h % heads or width >= 2**32:
+        raise ValueError(f"invalid {arch} head or MLP width")
+    if gptj and c.get("rotary_dim") is not None:
+        rotary = dim("rotary_dim")
+        if rotary % 2 or rotary > h // heads:
+            raise ValueError("rotary_dim must be even and fit in one head")
     for key in (
         "text_config",
         "vision_config",
@@ -71,30 +81,39 @@ def _bloom_config(c: dict[str, Any]) -> dict[str, Any]:
         "num_nextn_predict_layers",
     ):
         if c.get(key) is not None:
-            raise ValueError(f"{key}: unsupported for the BLOOM decoder")
+            raise ValueError(f"{key}: unsupported for {arch}")
     dimensions = {
         "num_key_value_heads": heads,
         "head_dim": h // heads,
-        "intermediate_size": 4 * h,
-        "n_inner": 4 * h,
+        "intermediate_size": width,
+        "n_inner": width,
     }
     for key, size in dimensions.items():
         if c.get(key) is not None and (type(c[key]) is not int or c[key] != size):
-            raise ValueError(f"{key}: expected {size} for BLOOM")
-    biases = ("attention_bias", "mlp_bias", "qkv_bias")
-    for key in (*biases, "use_qk_norm", "use_sliding_window"):
-        expected = key in biases
+            raise ValueError(f"{key}: expected {size} for {arch}")
+    flags = dict(
+        mlp_bias=True,
+        attention_bias=not gptj,
+        qkv_bias=not gptj,
+        use_qk_norm=False,
+        use_sliding_window=False,
+    )
+    if gptj:
+        flags.update(
+            tie_word_embeddings=False, lm_head_bias=True, rotary=True, attn_output_gate=False
+        )
+    for key, expected in flags.items():
         if c.get(key) is not None and c[key] is not expected:
-            raise ValueError(f"{key}: expected {expected} for BLOOM")
+            raise ValueError(f"{key}: expected {expected} for {arch}")
     tied = c.get("tie_word_embeddings")
     if tied is not None and type(tied) is not bool:
         raise ValueError("tie_word_embeddings must be a boolean")
     return dict(
         out,
-        intermediate_size=4 * h,
+        intermediate_size=width,
         mlp_bias=True,
-        attention_bias=True,
-        tie_word_embeddings=True if tied is None else tied,
+        attention_bias=not gptj,
+        tie_word_embeddings=not gptj if tied is None else tied,
     )
 
 
@@ -140,8 +159,8 @@ def dense_intermediate(c: dict[str, Any], mt: str) -> int:
 
 def text_config(c: dict[str, Any]) -> dict[str, Any]:
     """Extract the language config and normalise family-specific dimensions."""
-    if c.get("model_type") == "bloom":
-        return _bloom_config(c)
+    if c.get("model_type") in ("bloom", "gptj"):
+        return _legacy_mha_config(c)
     if c.get("model_type") == "qwen":
         return _qwen_config(c)
     if c.get("model_type") == "qwen2_moe":
@@ -461,7 +480,7 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[Counter[str], int]:
     p: Counter[str] = Counter()
     if not moe:
         i = dense_intermediate(c, mt)
-        mats = 2 if mt in (NEMOTRON_H, "bloom") else 3  # relu² and GELU have no gate
+        mats = 2 if mt in (NEMOTRON_H, "bloom", "gptj") else 3  # relu² and GELU have no gate
         p["mlp"] += mats * h * i
         if c.get("mlp_bias"):
             p["mlp"] += (mats - 1) * i + h
@@ -597,11 +616,12 @@ def summary(c: dict[str, Any]) -> dict[str, Any]:
     mt = MODEL_TYPE_ALIASES.get(c["model_type"], c["model_type"])
     h, v, n = c["hidden_size"], c["vocab_size"], c["num_hidden_layers"]
     tied = c.get("tie_word_embeddings", mt in TIED_BY_DEFAULT)
-    # BLOOM normalises both the embedding and output, each with scale and bias.
-    total: Counter[str] = Counter({"embedding": v * h, "norm": 4 * h if mt == "bloom" else h})
+    outer = OUTER_NORM_VECTORS.get(mt, 1)
+    total: Counter[str] = Counter({"embedding": v * h, "norm": outer * h})
+    head = v * (h + int(mt == "gptj"))
     if not tied:
-        total["lm_head"] += v * h
-    active, kv, ssm, conv = v * h, 0, 0, 0
+        total["lm_head"] += head
+    active, kv, ssm, conv = head, 0, 0, 0
     if mt == V4:
         return _v4_summary(c, total, active)
     pattern = nemotron_h_pattern(c) if mt == NEMOTRON_H else None

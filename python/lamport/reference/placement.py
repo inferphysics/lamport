@@ -159,8 +159,9 @@ class _Milp:
         self.rhi: list[float] = []
         tokens, _ = cm._tokens(state, plan)
         self.max_tokens = max(tokens)
-        self.head_bytes = cm.model.vocab * cm.model.hidden * fmt_bytes(plan.weight_format) / plan.tp
-        self.emb_bytes = self.head_bytes + cm.vision_bytes(plan)  # + the vision encoder
+        wb = fmt_bytes(plan.weight_format)
+        self.head_bytes = cm.model.vocab * cm.model.head_width * wb / plan.tp
+        self.emb_bytes = cm.model.vocab * cm.model.hidden * wb / plan.tp + cm.vision_bytes(plan)
 
     @staticmethod
     def _drafter_terms(cm: CostModel, plan: Plan, state: State) -> tuple[LayerTerms, bool] | None:
@@ -182,13 +183,13 @@ class _Milp:
             t_comp += lt.t_comp
             t_const += lt.t_const
         if own_head:
-            v, h = dcm.model.vocab, dcm.model.hidden
+            v, h = dcm.model.vocab, dcm.model.head_width
             bytes_ = v * h * fmt_bytes(dplan.weight_format) / dplan.tp
             tokens, _ = dcm._tokens(dstate, dplan)
             flops = 2.0 * max(tokens) * v * h / dplan.tp
             peak = dcm._dense_peak(dplan) * float(dcm.mv.compute["efficiency"]["decode"])
             read["weights"] += bytes_
-            stored["weights"] += (1 if dcm.model.tied else 2) * bytes_
+            stored["weights"] += dcm.model.vocab_params * fmt_bytes(dplan.weight_format) / dplan.tp
             t_comp += flops / peak
         return LayerTerms(read, stored, t_comp, t_const), own_head
 
@@ -271,7 +272,9 @@ class _Milp:
                 self.add(row, 0.0, np.inf)
 
     def head_comp(self) -> float:
-        flops = 2.0 * self.max_tokens * self.cm.model.vocab * self.cm.model.hidden / self.plan.tp
+        flops = (
+            2.0 * self.max_tokens * self.cm.model.vocab * self.cm.model.head_width / self.plan.tp
+        )
         peak = self.cm._dense_peak(self.plan)
         return flops / (peak * float(self.cm.mv.compute["efficiency"]["decode"]))
 
@@ -336,7 +339,9 @@ class _Milp:
     def head_rows(self) -> None:
         """LM head read every step on the last stage; the embedding is only stored."""
         mv = self.cm.mv
-        flops = 2.0 * self.max_tokens * self.cm.model.vocab * self.cm.model.hidden / self.plan.tp
+        flops = (
+            2.0 * self.max_tokens * self.cm.model.vocab * self.cm.model.head_width / self.plan.tp
+        )
         peak = self.cm._dense_peak(self.plan)
         head_comp = flops / (peak * float(mv.compute["efficiency"]["decode"]))
         self.add({self.h0 + t: 1.0 for t in range(self.nt)}, 1.0, 1.0)

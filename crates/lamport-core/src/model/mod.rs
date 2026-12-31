@@ -394,6 +394,9 @@ pub struct ModelSpec {
     pub vocab: u32,
     /// Input embedding and LM head share one matrix.
     pub tied_embeddings: bool,
+    /// One extra learned scalar per output row, sharded with the LM head.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lm_head_bias: bool,
     /// Layer groups, main decoder first, then MTP layers.
     pub groups: Vec<LayerGroup>,
     /// Vision encoder and projector of a vision-language model; `None` for text-only models.
@@ -1027,6 +1030,11 @@ impl ModelSpec {
         self.groups.iter().filter(|g| g.role == LayerRole::Decoder)
     }
 
+    /// Elements of one output row. Count bias like the other linear layers.
+    pub(crate) fn head_width(&self) -> u64 {
+        u64::from(self.hidden) + u64::from(self.lm_head_bias)
+    }
+
     /// Parameters per class over the main model. O(groups).
     pub fn params_by_class(&self) -> ParamCounts {
         let h = u64::from(self.hidden);
@@ -1034,7 +1042,7 @@ impl ModelSpec {
         let mut c = ParamCounts::new();
         add(&mut c, TensorClass::Embedding, v * h);
         if !self.tied_embeddings {
-            add(&mut c, TensorClass::LmHead, v * h);
+            add(&mut c, TensorClass::LmHead, v * self.head_width());
         }
         let outer = self.outer_norm_vectors.unwrap_or(1);
         add(&mut c, TensorClass::Norm, u64::from(outer) * h);
@@ -1051,7 +1059,7 @@ impl ModelSpec {
         let h = u64::from(self.hidden);
         let by_class = self.params_by_class();
         let extras = self.v4_extras.as_ref();
-        let mut active = u64::from(self.vocab) * h; // LM head (tied or not)
+        let mut active = u64::from(self.vocab) * self.head_width(); // LM head (tied or not)
         let mut kv = 0;
         let (mut ssm, mut conv) = (0, 0);
         let mut layers = 0;

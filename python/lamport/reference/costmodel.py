@@ -580,8 +580,7 @@ class CostModel:
             for tier, f in cm._fractions(dplan, "kv", layer.index).items():
                 used[tier] = used.get(tier, 0.0) + kv * f
         if own_head:
-            copies = 1 if cm.model.tied else 2
-            b = copies * cm.model.vocab * cm.model.hidden * fmt_bytes(dplan.weight_format)
+            b = cm.model.vocab_params * fmt_bytes(dplan.weight_format)
             for tier, f in cm._fractions(dplan, "lm_head").items():
                 used[tier] = used.get(tier, 0.0) + b / dplan.tp * f
         return used
@@ -1157,6 +1156,7 @@ class CostModel:
         kvb, sb = fmt_bytes(plan.kv_format), fmt_bytes(plan.states_format)
         vocab_bytes = fmt_bytes(vocab_format or plan.weight_format)
         emb = self.model.vocab * self.model.hidden * vocab_bytes / plan.tp
+        head = self.model.vocab * self.model.head_width * vocab_bytes / plan.tp
         worst = {t: 0.0 for t in mv.tier_order}
         last = len(layers_by_stage) - 1
         for s, layers in enumerate(layers_by_stage):
@@ -1172,7 +1172,7 @@ class CostModel:
                 ["lm_head"] if s == last and not (self.model.tied and plan.pp == 1) else []
             )
             for cls in heads:
-                b = emb + (self.vision_bytes(plan) if cls == "embedding" else 0.0)
+                b = emb + self.vision_bytes(plan) if cls == "embedding" else head
                 for tier, f in self._fractions(plan, cls).items():
                     used[tier] += b * f
             if s == last:
@@ -1224,7 +1224,7 @@ class CostModel:
         """LM head on the last stage: read the (vocab-parallel) matrix, then the GEMM."""
         mv = self.mv
         wb = fmt_bytes(plan.weight_format if sampled_rows is None else plan.act_format)
-        b = self.model.vocab * self.model.hidden * wb / plan.tp
+        b = self.model.vocab * self.model.head_width * wb / plan.tp
         t_read = 0.0
         for tier, f in self._fractions(plan, "lm_head").items():
             if mv.cost_kind == "in_memory_compute" and tier == mv.tier_order[0]:
@@ -1237,7 +1237,7 @@ class CostModel:
         else:
             rows = float(sampled_rows)
             peak = mv.peak(plan.act_format)
-        flops = 2.0 * rows * self.model.vocab * self.model.hidden / plan.tp
+        flops = 2.0 * rows * self.model.vocab * self.model.head_width / plan.tp
         return max(t_read, flops / (peak * float(mv.compute["efficiency"]["decode"])))
 
     def bucket(self, state: State) -> tuple[int, int] | None:

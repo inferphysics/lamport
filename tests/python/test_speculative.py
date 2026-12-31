@@ -152,6 +152,9 @@ def test_mtp_layers_take_memory_when_speculating() -> None:
 # ---- placement ------------------------------------------------------------------------------
 
 PLACE_CASES = [
+    # Shape check with identical target/draft: each LM head is larger than its embedding.
+    ("gpt-j-6b", "gpt-j-6b", "a100x8-nvlink", Plan(tp=2),
+     State(contexts=np.full(2, 128.0), spec_k=1, acceptance=(1.0,))),
     # 70B with an 8B draft on one H100 with host memory: weights spill, the draft competes.
     ("llama-3.1-70b", "llama-3.1-8b", "h100-host", Plan(weight_format="fp8"),
      State(contexts=np.full(4, 4096.0), spec_k=3, acceptance=(0.8, 0.7, 0.6))),
@@ -181,6 +184,9 @@ def test_rust_places_the_drafter_as_the_reference_does(
     assert got["step"]["tpot"] == pytest.approx(ref.step.tpot, rel=2e-6)
     assert "draft" in got["plan"]["placement"]
     assert got["step"]["feasible"] and ref.step.feasible
+    # The solver can choose different tiers for the same bytes.
+    used = sum(got["step"]["capacity_used"].values())
+    assert used == pytest.approx(sum(ref.step.capacity_used.values()), rel=1e-9, abs=0.5)
     # The solver's draft term is a lower bound on the evaluated draft time.
     assert ref.objective_s + ref.step.t_cpu <= ref.step.cycle * (1 + 1e-9)
 

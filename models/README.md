@@ -11,6 +11,7 @@ without network access. Each directory name is the model name used by Lamport.
 | `llama-3.1-70b` | `unsloth/Meta-Llama-3.1-70B-Instruct` (mirror of `meta-llama/Llama-3.1-70B-Instruct`) | `1fdd0a465a29664d155aee8a9f77c55a65cc8d5f` | 141,107,412,992 |
 | `granite-3.1-8b-instruct` | `ibm-granite/granite-3.1-8b-instruct` | `4009206d5fc95d2e65a7b7633e159d6e97e25d35` | 16,341,696,512 |
 | `smollm3-3b` | `HuggingFaceTB/SmolLM3-3B` (tied embeddings, 36 full-attention layers including nine NoPE layers) | `fcdab600285a1a9288ed2b08a38e2499bb9cca79` | 6,150,197,248 |
+| `gpt-j-6b` | [`EleutherAI/gpt-j-6b`](https://huggingface.co/EleutherAI/gpt-j-6b/blob/47e169305d2e8376be1d31e765533382721b2cc1/config.json) | `47e169305d2e8376be1d31e765533382721b2cc1` | [12,101,765,568](#gpt-j-6b) (FP16 parameter bytes) |
 | `bloom-560m` | [`bigscience/bloom-560m`](https://huggingface.co/bigscience/bloom-560m/blob/ac2ae5fab2ce3f9f40dc79b5ca9f637430d24971/config.json) | `ac2ae5fab2ce3f9f40dc79b5ca9f637430d24971` | single FP16 file, 559,214,592 elements |
 | `bloom-7b1` | [`bigscience/bloom-7b1`](https://huggingface.co/bigscience/bloom-7b1/blob/6232703e399354503377bf59dfbb8397fd569e4a/config.json) | `6232703e399354503377bf59dfbb8397fd569e4a` | 14,138,032,128 |
 | `bloom-176b` | [`bigscience/bloom`](https://huggingface.co/bigscience/bloom/blob/7f10a99ce7c08f03c7719a586cb2cbda1433ac05/config.json) | `7f10a99ce7c08f03c7719a586cb2cbda1433ac05` | 352,494,542,848 |
@@ -90,6 +91,66 @@ DeepSeek-V4 also has a published-latency check (`tests/python/test_model.py::tes
 
 The config files are model metadata only (no weights). The models themselves are under their own
 licences (Llama 3.1 and Llama 4 Community Licenses, the Gemma Terms of Use, [Qwen-7B-Chat terms](https://huggingface.co/Qwen/Qwen-7B-Chat/blob/93a65d34827a3cc269b727e67004743b723e2f83/LICENSE) for original Qwen, Apache-2.0 for Granite, Qwen2, Qwen3, Mistral and gpt-oss, the DeepSeek model licence, a modified MIT licence for Kimi-K2, the NVIDIA Open Model License for Nemotron Nano v2, MIT for GLM-4.5/4.7).
+
+## GPT-J 6B
+
+[EleutherAI's configuration](https://huggingface.co/EleutherAI/gpt-j-6b/blob/47e169305d2e8376be1d31e765533382721b2cc1/config.json)
+is unchanged (Apache-2.0). The
+[Transformers implementation](https://github.com/huggingface/transformers/blob/v4.18.0/src/transformers/models/gptj/modeling_gptj.py)
+has 28 blocks of width `h = 4096`. The 16 heads have width 256. Rotary position
+encoding covers 64 coordinates per head and adds no learned positions. Each
+block feeds one affine LayerNorm result to both attention and the MLP. The
+four attention projections have no bias. The two MLP projections have biases,
+and the checkpoint's null `n_inner` gives `i = 4h`. For vocabulary `v = 50,400`,
+
+- A block holds `4h² + 2hi + i + h + 2h` parameters.
+- The input embedding, final affine norm and separate biased head add
+  `vh + 2h + v(h+1)`.
+- This gives **6,050,882,784 parameters** and **229,376 KV elements per token**
+  (`28 × 2 × 16 × 256`).
+
+### Checkpoint evidence
+
+The [card's hyperparameter table](https://huggingface.co/EleutherAI/gpt-j-6b/blob/47e169305d2e8376be1d31e765533382721b2cc1/README.md)
+lists 6,053,381,344. The two released Transformers archives agree with the
+smaller count above. Both contain 285 parameter storages plus one shared
+2048 × 2048 byte causal mask and one shared scalar `masked_bias`. The last two
+are registered buffers in `GPTJAttention`. The figures below sum the uncompressed
+`archive/data/` entries, excluding ZIP framing, padding and serialization metadata.
+
+| [PyTorch archives](https://huggingface.co/EleutherAI/gpt-j-6b/tree/47e169305d2e8376be1d31e765533382721b2cc1) | Storage bytes | Buffer bytes | Learned bytes |
+|---|---:|---:|---:|
+| [FP16](https://huggingface.co/EleutherAI/gpt-j-6b/tree/b71ae8bc86cac13154e03e92b5855203086b722e) | 12,105,959,874 | 4,194,306 | 12,101,765,568 |
+| [FP32](https://huggingface.co/EleutherAI/gpt-j-6b/tree/47e169305d2e8376be1d31e765533382721b2cc1) | 24,207,725,444 | 4,194,308 | 24,203,531,136 |
+
+Run `python experiments/gptj/checkpoint.py` for the optional network check.
+It requests the final 64 KiB of each pinned ZIP64 file, verifies each range
+and its digest, then checks the full multiset of storage sizes. No checkpoint
+objects are deserialized. The ordinary model tests are offline.
+
+### Time to first token
+
+[NVIDIA's TensorRT-LLM 0.5.0 table](https://nvidia.github.io/TensorRT-LLM/1.4.0rc4/blogs/H100vsA100.html)
+reports four GPT-J first-token times, all with 128 input tokens, one 80 GB
+SXM GPU and TP 1. Use the stock `a100x8-nvlink` and `h100x8-nvlink` machines,
+one GPU per plan. A100 uses FP16 and H100 uses FP8 for dense weights and
+compute. Assume FP16 for KV, activation storage and the sampled vocabulary
+projection. There is no fitted calibration.
+
+| GPU | Batch | Published ms | Estimated ms | Estimate / published − 1 |
+|---|---:|---:|---:|---:|
+| A100 | 1 | 12.5 | 7.030 | −43.76% |
+| A100 | 64 | 481 | 477.808 | −0.66% |
+| H100 | 1 | 7.1 | 2.463 | −65.31% |
+| H100 | 64 | 102 | 88.923 | −12.82% |
+
+Reproduce with `uv run pytest -q -s tests/python/test_gptj.py -k published`.
+Each estimate is one `sampled_step` cycle with `128 × batch` input tokens and
+one logit row per request. Batch one is a single prompt. At batch 64 the
+state represents the input as a contiguous prefill, so it charges excess
+attention pairs across prompts. The small A100 batch-64 gap can therefore
+mask offsetting errors. The step lacks detailed engine launch and sampling
+costs. No overlap discount is assumed between the two parallel branches.
 
 ## BLOOM
 

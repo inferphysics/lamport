@@ -41,6 +41,8 @@ fn dense_and_moe_totals_are_exact() {
         ("bloom-560m", 1_118_429_184),
         ("bloom-7b1", 14_138_032_128),
         ("bloom-176b", 352_494_542_848),
+        // Float16 PyTorch archive, excluding the two shared buffers (models/README.md).
+        ("gpt-j-6b", 12_101_765_568),
         ("olmo-2-0425-1b-instruct", 2_969_833_472),
         ("olmo-2-1124-7b-instruct", 14_597_234_688),
         ("olmo-2-1124-13b-instruct", 27_432_396_800),
@@ -49,6 +51,59 @@ fn dense_and_moe_totals_are_exact() {
         let s = spec(name).summary();
         assert_eq!(s.total_params, total_size_bytes / 2, "{name}");
     }
+}
+
+#[test]
+fn gptj_has_one_affine_norm_per_block_and_an_output_bias() {
+    use lamport_core::cost::{Calib, CostModel, Inventory, Plan};
+    use lamport_core::machine::Machine;
+    use lamport_core::model::Attention;
+
+    let m = spec("gpt-j-6b");
+    assert!(!m.tied_embeddings && m.lm_head_bias);
+    let [g] = &m.groups[..] else {
+        panic!("expected one group")
+    };
+    assert_eq!((g.start, g.end, g.role), (0, 28, LayerRole::Decoder));
+    assert!(g.single_norm && g.norm_bias);
+    assert!(matches!(
+        g.attention,
+        Attention::Gqa {
+            heads: 16,
+            kv_heads: 16,
+            head_dim: 256,
+            qkv_bias: false,
+            out_bias: false,
+            ..
+        }
+    ));
+    assert!(matches!(
+        g.ffn,
+        Ffn::Dense {
+            intermediate: 16_384,
+            bias: true,
+            gated: false,
+        }
+    ));
+    let counts = m.params_by_class();
+    assert_eq!(counts[&TensorClass::Norm], 2 * 4096 * 29);
+    assert_eq!(counts[&TensorClass::Embedding], 50_400 * 4096);
+    assert_eq!(counts[&TensorClass::LmHead], 50_400 * 4097);
+    assert_eq!(m.summary().kv_elements_per_token, 28 * 2 * 4096);
+
+    // Equal stages, untied matrices. The only difference is the output bias:
+    // 50,400 FP16/BF16 scalars shared over two tensor-parallel ranks.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../machines/a100x8-nvlink.yaml");
+    let machine = Machine::load(path).unwrap().machine;
+    let inv = Inventory::from_spec(&m);
+    let cm = CostModel::new(&inv, &machine, Calib::default());
+    let plan = Plan {
+        tp: 2,
+        pp: 2,
+        ..Plan::default()
+    };
+    let stages = cm.stage_weight_bytes(&plan).unwrap();
+    assert!((stages[1]["hbm"] - stages[0]["hbm"] - 50_400.0).abs() < 0.5);
 }
 
 #[test]

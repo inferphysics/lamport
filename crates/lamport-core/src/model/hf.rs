@@ -6,7 +6,7 @@
 //! | Adapter | `model_type` |
 //! |---|---|
 //! | dense GQA | `granite`, `llama`, `mistral`, `olmo2`, `qwen` (MHA), `qwen2`, `qwen3` |
-//! | MHA + ALiBi + affine LayerNorm + dense GELU | `bloom` |
+//! | MHA + affine LayerNorm + dense GELU | `bloom`, `gptj` |
 //! | dense GQA + sandwich norms + sliding windows | `gemma2`, `gemma3_text`, `gemma3` (its `text_config`) |
 //! | as Gemma 3, wider global layers, optional parallel MoE | `gemma4`, `gemma4_unified` (their `text_config`), `gemma4_text`, `gemma4_unified_text` |
 //! | MoE | `qwen2_moe`, `qwen3_moe`, `mixtral` |
@@ -59,7 +59,7 @@ pub enum SpecError {
     },
 }
 
-const SUPPORTED: &str = "llama, mistral, granite, bloom, olmo2, qwen, qwen2, qwen3, gemma2, gemma3, gemma3_text, gemma4, gemma4_unified, gemma4_text, gemma4_unified_text, qwen2_moe, qwen3_moe, mixtral, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_oss, glm4_moe, glm4_moe_lite, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2, kimi_linear, nemotron_h, deepseek_v4";
+const SUPPORTED: &str = "llama, mistral, granite, bloom, gptj, olmo2, qwen, qwen2, qwen3, gemma2, gemma3, gemma3_text, gemma4, gemma4_unified, gemma4_text, gemma4_unified_text, qwen2_moe, qwen3_moe, mixtral, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_oss, glm4_moe, glm4_moe_lite, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2, kimi_linear, nemotron_h, deepseek_v4";
 
 /// The subset of HF config fields the adapters read.
 #[derive(Debug, Default, Deserialize)]
@@ -653,9 +653,9 @@ fn original_qwen(c: &mut HfConfig, text: &str) -> Result<(), SpecError> {
     Ok(())
 }
 
-/// BLOOM's configs mix the legacy and Transformers names, even within
-/// the same release. Read the short names only here, never as global aliases.
-fn bloom_config(c: &mut HfConfig, text: &str) -> Result<(), SpecError> {
+/// BLOOM and GPT-J mix legacy and Transformers names. These aliases apply
+/// only to their own family (notably n_embed vs n_embd).
+fn legacy_mha_config(c: &mut HfConfig, text: &str) -> Result<(), SpecError> {
     let raw: serde_json::Value =
         serde_json::from_str(text).map_err(|e| SpecError::Parse(e.to_string()))?;
     let invalid = |field, message: &str| SpecError::Field {
@@ -673,35 +673,64 @@ fn bloom_config(c: &mut HfConfig, text: &str) -> Result<(), SpecError> {
         }
         Ok(value)
     };
-    let h = alias("hidden_size", c.hidden_size, "n_embed")?;
+    let gptj = c.model_type.as_deref() == Some("gptj");
+    let (hidden, arch) = if gptj {
+        ("n_embd", "GPTJForCausalLM")
+    } else {
+        ("n_embed", "BloomForCausalLM")
+    };
+    let h = alias("hidden_size", c.hidden_size, hidden)?;
     let q = alias("num_attention_heads", c.num_attention_heads, "n_head")?;
     let n = alias("num_hidden_layers", c.num_hidden_layers, "n_layer")?;
     if !h.is_multiple_of(q) {
         return Err(invalid(
             "hidden_size",
-            "must divide evenly across BLOOM heads",
+            "must divide evenly across attention heads",
         ));
     }
-    let width = h
-        .checked_mul(4)
-        .ok_or_else(|| invalid("hidden_size", "4h overflows"))?;
-    let arch = &raw["architectures"];
-    if !arch.is_null() && arch != &serde_json::json!(["BloomForCausalLM"]) {
-        return Err(invalid("architectures", "expected BloomForCausalLM"));
+    let width = if gptj && !raw["n_inner"].is_null() {
+        alias("intermediate_size", c.intermediate_size, "n_inner")?
+    } else {
+        h.checked_mul(4)
+            .ok_or_else(|| invalid("hidden_size", "4h overflows"))?
+    };
+    if !raw["architectures"].is_null() && raw["architectures"] != serde_json::json!([arch]) {
+        return Err(invalid("architectures", &format!("expected {arch}")));
+    }
+    if gptj {
+        if !raw["rotary_dim"].is_null() {
+            let dim = alias("rotary_dim", None, "rotary_dim")?;
+            if !dim.is_multiple_of(2) || dim > h / q {
+                return Err(invalid(
+                    "rotary_dim",
+                    "expected an even width within each head",
+                ));
+            }
+        }
+        for (field, expected) in [
+            ("tie_word_embeddings", false),
+            ("lm_head_bias", true),
+            ("rotary", true),
+            ("attn_output_gate", false),
+        ] {
+            if !raw[field].is_null() && raw[field].as_bool() != Some(expected) {
+                return Err(invalid(field, &format!("expected {expected} for GPT-J")));
+            }
+        }
     }
     for (field, value) in [
         ("num_key_value_heads", serde_json::json!(q)),
         ("head_dim", serde_json::json!(h / q)),
         ("n_inner", serde_json::json!(width)),
         ("intermediate_size", serde_json::json!(width)),
-        ("attention_bias", serde_json::Value::Bool(true)),
-        ("qkv_bias", serde_json::Value::Bool(true)),
+        ("attention_bias", serde_json::Value::Bool(!gptj)),
+        ("qkv_bias", serde_json::Value::Bool(!gptj)),
         ("mlp_bias", serde_json::Value::Bool(true)),
         ("use_qk_norm", serde_json::Value::Bool(false)),
         ("use_sliding_window", serde_json::Value::Bool(false)),
     ] {
         if !raw[field].is_null() && raw[field] != value {
-            return Err(invalid(field, &format!("expected {value} for BLOOM")));
+            return Err(invalid(field, &format!("expected {value} for {arch}")));
         }
     }
     for field in [
@@ -717,7 +746,7 @@ fn bloom_config(c: &mut HfConfig, text: &str) -> Result<(), SpecError> {
         "num_nextn_predict_layers",
     ] {
         if !raw[field].is_null() {
-            return Err(invalid(field, "unsupported for the BLOOM decoder"));
+            return Err(invalid(field, "unsupported for this decoder"));
         }
     }
     c.hidden_size = Some(h);
@@ -727,10 +756,21 @@ fn bloom_config(c: &mut HfConfig, text: &str) -> Result<(), SpecError> {
     Ok(())
 }
 
-/// Full multi-head attention with ALiBi (no position embedding table).
-/// Both GELU projections have biases. There is no third gate matrix.
-fn bloom(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
-    let attention = k.gqa(true, true, false)?;
+/// Affine LayerNorm at the output, plus the embedding norm on BLOOM.
+fn outer_norm_vectors(mt: &str) -> Option<u32> {
+    match mt {
+        "bloom" => Some(4),
+        "gptj" => Some(2),
+        _ => None,
+    }
+}
+
+/// Full MHA without a position table (BLOOM ALiBi or GPT-J partial RoPE).
+/// Both have two biased MLP projections. GPT-J shares one pre-norm between
+/// the parallel branches and has no attention projection biases.
+fn legacy_mha(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
+    let gptj = mt == "gptj";
+    let attention = k.gqa(!gptj, !gptj, false)?;
     let ffn = Ffn::Dense {
         intermediate: req(c.intermediate_size, "intermediate_size")?,
         bias: true,
@@ -743,8 +783,9 @@ fn bloom(c: &HfConfig, _mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool),
     );
     for g in &mut groups {
         g.norm_bias = true;
+        g.single_norm = gptj;
     }
-    Ok((groups, true))
+    Ok((groups, !gptj))
 }
 
 /// Dense GQA decoders. Granite's embedding, attention, residual and logit multipliers
@@ -1653,7 +1694,7 @@ fn parse_config(text: &str) -> Result<HfConfig, SpecError> {
         serde_json::from_str(text).map_err(|e| SpecError::Parse(e.to_string()))?;
     match c.model_type.as_deref() {
         Some("qwen") => original_qwen(&mut c, text)?,
-        Some("bloom") => bloom_config(&mut c, text)?,
+        Some("bloom" | "gptj") => legacy_mha_config(&mut c, text)?,
         _ => {}
     }
     Ok(c)
@@ -1735,7 +1776,7 @@ impl ModelSpec {
             "llama" | "mistral" | "granite" | "olmo2" | "qwen" | "qwen2" | "qwen3" | "smollm3" => {
                 dense_gqa
             }
-            "bloom" => bloom,
+            "bloom" | "gptj" => legacy_mha,
             "qwen2_moe" | "qwen3_moe" | "mixtral" => moe_gqa,
             "gemma2" | "gemma3_text" => gemma,
             "gemma4_text" => gemma4,
@@ -1759,7 +1800,8 @@ impl ModelSpec {
             hidden,
             vocab,
             tied_embeddings: c.tie_word_embeddings.unwrap_or(tied_default),
-            outer_norm_vectors: (mt == "bloom").then_some(4),
+            lm_head_bias: mt == "gptj",
+            outer_norm_vectors: outer_norm_vectors(mt),
             groups,
             vision,
             v4_extras: if mt == "deepseek_v4" {

@@ -12,11 +12,11 @@ source: {ref: "Hypothetical design from #455. See silicon/sf7-split-rows.yaml fo
 device:
   paths:
     - {id: sram, read_bytes_per_s: 8192GB/s, latency_ns: 5}
-    - {id: stack, read_bytes_per_s: 1600GB/s, latency_ns: 100}
+    - {id: stack, read_bytes_per_s: 1600GB/s, latency_ns: 104}
     - {id: host_link, read_bytes_per_s: 12GB/s, write_bytes_per_s: 12GB/s, duplex: full, latency_ns: 1000, via: [host_dram]}
   tiers:
-    - {name: sram, kind: sram, path: sram, capacity_bytes: 4456448, kv_formats: [bf16, fp8], uses: [scratch]}
-    - {name: stacked_dram, kind: stacked_dram, path: stack, capacity_bytes: 12280922112, kv_formats: [bf16, fp8], uses: [weights, kv]}
+    - {name: sram, kind: sram, path: sram, capacity_bytes: 3932160, kv_formats: [bf16, fp8], uses: [scratch]}
+    - {name: stacked_dram, kind: stacked_dram, path: stack, capacity_bytes: 12180258816, kv_formats: [bf16, fp8], uses: [weights, kv]}
     - {name: host, kind: host, path: host_link, capacity_bytes: 128GB, kv_formats: [bf16, fp8], uses: [weights, kv]}
   compute:
     peak_flops_per_s: {fp8: 114.688e12}

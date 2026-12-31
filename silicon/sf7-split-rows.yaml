@@ -103,11 +103,11 @@ wafer_bonded:
         https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
       confidence: estimate
   layer_per_area:
-    value: 113702534.3102085
+    value: 116915468.53
     source:
       ref: >-
         Usable B/mm2 per plane. 16 x 64 x 976 x 2048 / (4.429512 x 4.064).
-        Six-plane wide-mat geometry from #455 (credit strongkeep-debug):
+        Shared-boundary geometry from #505 (credit yonabeya, on #455/#460): 484 logical rows, side stripes, 2 um bands, plane 4.411417910447762 x 3.936 mm; check columns dropped (33,920 bitlines, width scaled by 33920/34304). Prior geometry from #455 (credit strongkeep-debug):
         16 ports in a 4 x 4 grid, each port a 1073.378 x 1004 um array
         plus a 22 x 1004 um pad field, 24 um rim per edge. Count 32 by
         65 mats, 500 x 1060 cells per mat: 1024 data bitlines plus 32
@@ -172,7 +172,7 @@ wafer_bonded:
         wafers at these pitches with this DRAM process or yield.
       confidence: estimate
   test_price:
-    value: 0.25
+    value: 0.24
     source:
       ref: >-
         USD per diced stack before attach. Scale the example of Taouil
@@ -196,8 +196,8 @@ wafer_bonded:
         allowance at eight ports; at sixteen the same commands take
         half the array time). Each serial link budget grows from
         1% to 1.8% to cover the transfer count. Round cents up on
-        (1 + 14/16 + 6 x 0.018) x 18.001537 x 6 / 50 x 0.0382 x
-        321.943 / 218.056 = $0.2416. This loses the idle-neighbor
+        (1 + 14/16 + 6 x 0.018) x 17.363341 x 6 / 50 x 0.0382 x
+        321.943 / 218.056 = $0.2330. This loses the idle-neighbor
         checks of #455's rotating eight-port program; at eight ports
         per command ($0.35 by the same formula at this area) the
         identical machine is $127.40, so the ranking does not rest
@@ -236,7 +236,7 @@ wafer_bonded:
       confidence: estimate
 area:
   fixed:
-    mm2: 5.226488886348803
+    mm2: 5.134039
     source:
       ref: >
         Li et al., ATLAS, Tables 3-4 and the Stratum comparison at 7 nm.
@@ -407,7 +407,7 @@ packaging:
         (https://people.iiis.tsinghua.edu.cn/~gaomy/pubs/gemini.hpca24.pdf#page=8).
 power:
   static_w:
-    value: 11.28
+    value: 10.84
     source:
       ref: >
         Charge idle plus control, vectors and two whole fabric
@@ -500,7 +500,7 @@ power:
         https://www.prnewswire.com/news-releases/blue-cheetah-demonstrates-industry-leading-silicon-proven-die-to-die-interconnect-solution-for-chiplets-301831103.html
       confidence: estimate
   cap_w:
-    value: 99.49
+    value: 95.97
     source:
       ref: >-
         Per-stack ceiling on a 18.001537 mm2 site. Allow 85 C per

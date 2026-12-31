@@ -1,10 +1,10 @@
-# Six wide-mat split-row planes on Samsung SF7, no ECC
+# Shared-boundary wide-mat planes on Samsung SF7, no ECC
 
 [Machine](machine.yaml) · [Prices](../../silicon/sf7-split-rows.yaml) ·
 [Search result](sizing.json) · [Tests](../../tests/python/test_sf7_split_rows.py) ·
 [Registration](https://github.com/inferphysics/lamport/issues/39#issuecomment-8190057052)
 
-**$126.52 per card at 9.627 ms/token**, 0 of 36 silicon figures assumed,
+**$121.80 per card at 9.627 ms/token**, 0 of 36 silicon figures assumed,
 for the [Challenge 8](../../HACKATHON.md#8-design-the-cheapest-chip)
 workload: Llama-3.1-70B, FP8 weights/KV/compute, 32 concurrent requests,
 4,096-token context. The engine picks TP8, DP1, PP1 with no host spill;
@@ -27,6 +27,23 @@ This entry iterates in the open, as the competing entries have:
   identical, so the schedule carries over; only the check columns, the
   test width and the resulting rectangle change. No check-bit traffic
   is carried, so no schedule term grows.
+- The shared-boundary geometry — internal end mats shared across four
+  ports, separate scale/append stripes, 2 µm sensing bands, 484 logical
+  rows (968 half-rows) and the 3.75 MiB scratch — is
+  [#505](https://github.com/inferphysics/lamport/pull/505) by @yonabeya
+  at $124.24, building on #455/#460 and this entry. This update adopts
+  that geometry with credit, drops its SECDED check columns (33,920 vs
+  34,304 physical bitlines; array width scales 1,085 → 1,072.85 µm,
+  plane 4.411 × 3.936 mm = 17.363 mm², no SECDED blocks in fixed area,
+  static power without protection terms) and keeps this entry's
+  16-port test broadcast, repriced at the smaller area:
+  (1 + 14/16 + 6 × 0.018) × 17.363341 × 6/50 × 0.0382 × 321.943/218.056
+  = $0.2330, rounded up to $0.24. Power 93.80 W vs a 95.97 W cap
+  (spatial ceiling scaled by area, 17 °C inlet; ~84.7 W at 25 °C, still
+  failing a standard inlet as #505/#455 do). Sensitivity: bond 95%
+  $159.67, test at 8 ports $122.68, defect 2x $123.66, wafer $9,000
+  $124.13, edge 3 mm $123.42, scribe 17.5 µm $122.11 — the lead does
+  not rest on the test figure alone.
 - The Samsung SF7 logic wafer ($8,000, range [7,000, 9,000], Silicon
   Analysts midpoint), the 12.5 µm scribe midpoint and the all-active
   test stance came from this entry (#474); #455 adopted the first two
@@ -37,10 +54,10 @@ This entry iterates in the open, as the competing entries have:
 | --- | ---: | ---: |
 | Planes / rows per bank | 6 / 976 | **6 / 976** |
 | Physical bitlines per port | 34,304 (with SECDED) | **33,920 (no ECC)** |
-| Plane footprint | 4.476 × 4.064 mm | **4.430 × 4.064 mm** |
-| Test program | $0.36 (8 ports/command) | **$0.25 (16 ports/command)** |
-| Power per stack | 95.09 W | **94.24 W** |
-| Card cost | $128.84 | **$126.52** |
+| Plane footprint | 4.460 × 3.936 mm (#505) | **4.411 × 3.936 mm** |
+| Test program | $0.36 (8 ports/command, #505) | **$0.24 (16 ports/command)** |
+| Power per stack | 95.70 W (#505) | **93.80 W** |
+| Card cost | $124.24 (#505) | **$121.80** |
 
 ### Wide mats without check columns
 
@@ -170,7 +187,7 @@ up outgrows the memory footprint and costs more.
 Scorer output:
 
 ~~~text
-cost 127 USD at TPOT 9.63 ms; 0 of 36 silicon figures assumed; 4 published as a range, taken at the midpoint
+cost 122 USD at TPOT 9.63 ms; 0 of 36 silicon figures assumed; 4 published as a range, taken at the midpoint
 ~~~
 
 ## Reproduce

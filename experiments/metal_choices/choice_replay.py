@@ -53,7 +53,9 @@ def setup(root):
     finally:
         sys.path.pop(0)
     assert machine == yaml.safe_load((root / MACHINE_FILE).read_text())
-    assert read(root / "corpus.json") == make_corpus(read(root / "training.json"), TRAINING)
+    training = read(root / "training.json")
+    commit = TRAINING if training == read(HERE / "training.json") else None
+    assert read(root / "corpus.json") == make_corpus(training, commit)
     verify_launches(root)
     verify_backend(root, read(root / "backend.json"))
     with TemporaryDirectory() as tmp:

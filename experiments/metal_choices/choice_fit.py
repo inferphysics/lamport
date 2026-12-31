@@ -65,10 +65,12 @@ def check_cell(cell, seed, clients, length, output, count):
 
 
 def make_corpus(data, commit):
-    assert re.fullmatch("[a-f0-9]{40}", commit)
-    url = (
-        f"https://github.com/yonabeya/lamport/blob/{commit}/experiments/metal_choices/training.json"
-    )
+    # Fresh collections use a relative reference, never the original submitter's URL.
+    url = "training.json"
+    if commit is not None:
+        assert re.fullmatch("[a-f0-9]{40}", commit)
+        assert data == read(HERE / "training.json")
+        url = f"https://github.com/yonabeya/lamport/blob/{commit}/experiments/metal_choices/training.json"
     validate(data["server"], "D", sum(24 + c for c, _ in CAL))
     source = {
         "url": url,
@@ -169,6 +171,6 @@ if __name__ == "__main__":
     if sys.argv[1] == "collect":
         collect()
     elif sys.argv[1] == "freeze":
-        freeze(sys.argv[2])
+        freeze(sys.argv[2] if len(sys.argv) > 2 else None)
     else:
-        raise SystemExit("Use collect or freeze <training-commit>")
+        raise SystemExit("Use collect or freeze [archived-training-commit]")

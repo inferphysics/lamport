@@ -1,5 +1,7 @@
 """Reduce at launch level. All clocks in the archive are relative integer microseconds."""
 
+import hashlib
+import json
 import math
 import re
 from datetime import datetime
@@ -19,9 +21,15 @@ def interval(proof):
 
 def stock(root):
     pairs = []
+    manifest = root / "stock-digests.json"
+    digests = read(manifest) if manifest.is_file() else None
     last = None
     for i, order in enumerate(PAIRS):
         raw = read(root / location(i))
+        if digests is not None:
+            # Restore the CLI's whitespace where the repeated pairs use one line per record.
+            original = (json.dumps(raw, indent=2) + "\n").encode()
+            assert hashlib.sha256(original).hexdigest() == digests[location(i).as_posix()]
         proof = read(root / f"proof/stock-{i:02d}.json")
         verify_pair(root, i, raw, proof)
         start, end = interval(proof)

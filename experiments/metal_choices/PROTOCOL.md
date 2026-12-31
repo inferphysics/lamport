@@ -116,3 +116,29 @@ mismatch, or an unusable counter snapshot. Record failed attempts and rerun
 the same unit with the same inputs. Never exclude a slow run. Pause between
 launches for machine availability if needed. Recompute the published results
 from the archive on CPU and test that altered records fail validation.
+
+## Amendment 1, before fitting, A/B or fan-out collection
+
+Increase only the common maximum sequence length from **1024 to 2048**.
+The first training launch exposed a second changing variable. Its log
+recorded `max_num_batched_tokens=8192`. The four-slot compatibility launch
+recorded 4096. I stopped at log validation after the twelve default-only
+cells. [That raw training pass](excluded/preflight.json) is excluded in full.
+No fit, hold-out comparison, A/B or multi-call wave used those values.
+I will recollect the same cells at the new common limit.
+
+Replaying the installed vLLM API parser with the 1 GiB budget gave the
+following pairs of (sequence cap, batched-token cap).
+
+| Common maximum length | D | R | S |
+|---:|---:|---:|---:|
+| 1024 | 1024, 8192 | 4, 4096 | 16, 8192 |
+| 2048 | 1024, 8192 | 4, 8192 | 16, 8192 |
+
+The [device defaults](https://github.com/vllm-project/vllm/blob/v0.35.0/vllm/engine/arg_utils.py#L3049-L3063)
+and [batch cap](https://github.com/vllm-project/vllm/blob/v0.35.0/vllm/engine/arg_utils.py#L3287-L3290)
+explain this exactly. 2048 is the smallest common length giving the same
+8192 budget at four slots. It leaves the default scheduler budget intact.
+Actual prompts, generated tokens, KV allocation, shape order, sample sizes,
+seeds, hypotheses and analysis stay fixed. The score will still be the
+first valid stock pair.

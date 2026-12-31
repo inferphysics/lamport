@@ -103,10 +103,10 @@ wafer_bonded:
         https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
       confidence: estimate
   layer_per_area:
-    value: 125105338.1649667
+    value: 129925075.19824994
     source:
       ref: >-
-        Usable B/mm2 per plane. 16 x 64 x 976 x 2048 / (4.429512 x 4.064).
+        Usable B/mm2 per plane: 12163481600/5/(4.240 x 4.416). Adopt #505 five-plane geometry (credit yonabeya: broadcast address/strobes with per-plane select, staggered 30 nm pitch, shared boundary mats, 14 um strip, 24 um rim) and drop its 12 check wires per 1024, its 16-column repair group and its 4 spare wordlines per strip; 4 dummy columns and 4 dummy wordlines retained. Site 4.240 x 4.416 mm = 18.72384 mm2 by #505 layout arithmetic (bitlines 32896, height 1092 um, width 1048 um). No yield credit was taken for repair or correction in any entry, and none is taken here: factory screen rejects faulty stacks, defect density charged in full. What is given up: in-service correction and row/column repair. Prior geometry notes follow.
         Shared-boundary geometry from #505 (credit yonabeya, on #455/#460): 484 logical rows, side stripes, 2 um bands, plane 4.411417910447762 x 3.936 mm; check columns dropped (33,920 bitlines, width scaled by 33920/34304). Prior geometry from #455 (credit strongkeep-debug):
         16 ports in a 4 x 4 grid, each port a 1073.378 x 1004 um array
         plus a 22 x 1004 um pad field, 24 um rim per edge. Count 32 by
@@ -175,10 +175,10 @@ wafer_bonded:
         wafers at these pitches with this DRAM process or yield.
       confidence: estimate
   test_price:
-    value: 0.26
+    value: 0.25
     source:
       ref: >-
-        USD per diced stack before attach. Scale the example of Taouil
+        USD per diced stack before attach: (1 + 14/16 + 5 x 0.018) x 18.72384 x 6/50 x 0.0382 x 321.943/218.056 = 0.2490, rounded up to 0.25. Sixteen-port broadcast as priced here before; #505 adopted the same width. Scale the example of Taouil
         et al., ATS 2010, Secs. III and IV-A, 3.82 US cents per tester
         second, six seconds per die at 50 mm2, 1:100 interconnect check.
         https://pure.tue.nl/ws/portalfiles/portal/114339147/ats10.pdf#page=6
@@ -239,10 +239,10 @@ wafer_bonded:
       confidence: estimate
 area:
   fixed:
-    mm2: 5.5555325696
+    mm2: 5.23651893408
     source:
       ref: >
-        Li et al., ATLAS, Tables 3-4 and the Stratum comparison at 7 nm.
+        #505 fixed-area ledger (5.5046631104 mm2 at its 19.30512 mm2 site, credit yonabeya) recomputed at this 18.72384 mm2 site (5.444433 mm2) minus its SECDED protection blocks 16 x 114.048 x 113.940 um2 = 0.207914 mm2: 5.236519 mm2. Logic total 17.316 mm2 fits the site with 1.408 mm2 margin. Prior ledger: Li et al., ATLAS, Tables 3-4 and the Stratum comparison at 7 nm.
         Transfer the non-core fraction, unequal vector groups, 24 um rim,
         pad fields on logic and one smaller control complex, following
         #455 (credit strongkeep-debug) at the narrower rectangle.
@@ -410,10 +410,10 @@ packaging:
         (https://people.iiis.tsinghua.edu.cn/~gaomy/pubs/gemini.hpca24.pdf#page=8).
 power:
   static_w:
-    value: 13.00
+    value: 11.30
     source:
       ref: >
-        Charge idle plus control, vectors and two whole fabric
+        #505 static ledger (12.98 W, credit yonabeya) at this site: idle density term 4.85 W, steering 5.471474 W, duplicate wiring/test/sequencers 0.284854 W, row allowance 0.692 W without check wires; check traffic 0.16896 W and protected selectors 0.623096 W removed with the check bits. Total 11.30 W. Prior ledger: charge idle plus control, vectors and two whole fabric
         allowances, allowing overlap between those estimates,
         following #455 (credit strongkeep-debug) without its
         check-bit terms. As in #454, start with TPUv4i Table 1,
@@ -503,10 +503,10 @@ power:
         https://www.prnewswire.com/news-releases/blue-cheetah-demonstrates-industry-leading-silicon-proven-die-to-die-interconnect-solution-for-chiplets-301831103.html
       confidence: estimate
   cap_w:
-    value: 96.26
+    value: 94.30
     source:
       ref: >-
-        Per-stack ceiling on a 18.001537 mm2 site. Allow 85 C per
+        Per-stack ceiling on this 18.72384 mm2 site: #505 concentrated-panel spatial screen rerun on this rectangle (vacant sites 5 and 10) gives 61.07 C rise at 94.26 W, so an 85 C limit needs inlet at or below 23.9 C; cap set 94.30 W. At 25 C inlet this design fails the concentrated screen by about 1.1 C, disclosed; extra cooling cost outside score as in #455/#505. Prior ceiling note: per-stack ceiling on a 18.001537 mm2 site. Allow 85 C per
         Li et al., Fig. 12, https://arxiv.org/pdf/2604.08044#page=9.
         Require a 17 C cooler inlet. The uniform-temperature
         formula below gives 112.30 W, but #455 (credit

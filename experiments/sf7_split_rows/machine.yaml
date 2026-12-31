@@ -5,7 +5,7 @@
 # #455 accounting (2048 fill + 2048 FIFO reads + 4096 local).
 schema: machine-v1
 name: sf7-split-rows
-description: "Five shared-boundary memory planes on SF7, no ECC, TP8. One KV head per stack, 64 KiB row groups and a two-way ring."
+description: "Five shared-boundary memory planes on SF7, no ECC or repair, TP8. One KV head per stack, 64 KiB row groups and a two-way ring."
 cost_kind: layerwise
 device_count: 8
 source: {ref: "Hypothetical design from #455. See silicon/sf7-split-rows.yaml for the price inputs.", confidence: assumed}

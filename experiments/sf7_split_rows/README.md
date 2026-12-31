@@ -1,10 +1,10 @@
-# Five shared-boundary planes on Samsung SF7, no ECC
+# Five shared-boundary planes on Samsung SF7, no ECC or repair
 
 [Machine](machine.yaml) · [Prices](../../silicon/sf7-split-rows.yaml) ·
 [Search result](sizing.json) · [Tests](../../tests/python/test_sf7_split_rows.py) ·
 [Registration](https://github.com/inferphysics/lamport/issues/39#issuecomment-8190057052)
 
-**$118.19 per card at 9.627 ms/token**, 0 of 36 silicon figures assumed,
+**$113.60 per card at 9.627 ms/token**, 0 of 36 silicon figures assumed,
 for the [Challenge 8](../../HACKATHON.md#8-design-the-cheapest-chip)
 workload: Llama-3.1-70B, FP8 weights/KV/compute, 32 concurrent requests,
 4,096-token context. The engine picks TP8, DP1, PP1 with no host spill;
@@ -12,6 +12,41 @@ the bottleneck is compute. This is a hypothetical accelerator, not a
 shipping product, and the machine file itself is marked `assumed` — the
 36 figures are the silicon file's.
 
+
+## Update: shared pins, no check wires, no repair
+
+#505 by @yonabeya moved to $117.31 by adopting this entry's 16-port
+test ($0.26), broadcasting address/strobes with a per-plane select
+(one contact column saved) and halving spare wordlines to four per
+strip, SECDED retained, site 4.348 x 4.440 mm = 19.30512 mm2. This
+update adopts that geometry with credit and drops, in one step, the
+12 check wires per 1,024, the one 16-column repair group per mat and
+the four spare wordlines per strip (four dummy columns and four
+dummy wordlines retained). By #505's own layout arithmetic the site
+becomes 4.240 x 4.416 mm = **18.72384 mm2** (32,896 bitlines, width
+1,048 um, height 1,092 um). Fixed area is #505's ledger recomputed
+at this site minus its SECDED blocks: 5.236519 mm2; logic totals
+17.316 mm2, a 1.408 mm2 margin. Test reprices at the smaller area:
+(1 + 14/16 + 5 x 0.018) x 18.72384 x 6/50 x 0.0382 x 321.943/218.056
+= $0.2490, rounded up to $0.25. Result: **$113.60/card**, TPOT
+9.627 ms, 0/36 assumed, $3.71 under #505.
+
+What is given up, stated plainly: in-service error correction and
+row/column repair. No yield credit was taken for repair or
+correction in #455, #505 or this entry, and none is taken here; the
+factory screen rejects faulty stacks and the defect-density charge
+stands in full, so the saving is footprint only. A flipped bit in
+service is neither corrected nor detected, and a faulty row or
+column that repair would have rescued now rejects the stack at
+screen. Static power drops the check-traffic and selector terms to
+11.30 W; total 94.26 W. #505's concentrated-panel thermal screen
+rerun on this rectangle gives a 61.07 C rise at that power (vacant
+sites 5 and 10), so the 85 C limit needs inlet at or below 23.9 C;
+at a 25 C inlet this design fails that screen by about 1.1 C, as
+earlier revisions failed a standard inlet by more. Sensitivity:
+bond 95% $142.19, defect 2x $115.46, wafer $9,000 $116.10, edge
+3 mm $115.09, eight-port test $114.74. The five-plane history below
+is retained for provenance.
 
 ## Update: five planes (#505 geometry, no ECC, 16-port test)
 
@@ -207,7 +242,7 @@ up outgrows the memory footprint and costs more.
 Scorer output:
 
 ~~~text
-cost 122 USD at TPOT 9.63 ms; 0 of 36 silicon figures assumed; 4 published as a range, taken at the midpoint
+cost 114 USD at TPOT 9.63 ms; 0 of 36 silicon figures assumed; 4 published as a range, taken at the midpoint
 ~~~
 
 ## Reproduce

@@ -1297,9 +1297,51 @@ impl<'a> CostModel<'a> {
         let gemm_time = |flops: f64, p: f64| {
             flops * dec / (p * eff.decode) + flops * (1.0 - dec) / (p * eff.prefill)
         };
-        Ok(gemm_time(dense_gemm, peak)
+        let roof = gemm_time(dense_gemm, peak)
             + gemm_time(expert_flops, expert_peak)
-            + attn / (attn_peak * eff.attention))
+            + attn / (attn_peak * eff.attention);
+        if plan.gfx942_mxfp4_timing {
+            return Ok(roof.max(self.gfx942_mxfp4_time(layer, plan, state, n_decode)?));
+        }
+        Ok(roof)
+    }
+
+    /// One short grid or the work of streaming the touched expert tiles, whichever
+    /// takes longer. Count only decode rows so replacement prompts keep their
+    /// separate prefill model. Both bounds time work already in the roofline.
+    #[allow(clippy::cast_precision_loss)]
+    fn gfx942_mxfp4_time(
+        &self,
+        layer: &Layer,
+        plan: &Plan,
+        state: &State,
+        n_decode: f64,
+    ) -> Result<f64, CostError> {
+        let Some(moe) = layer.moe else {
+            return Ok(0.0);
+        };
+        if n_decode <= 0.0
+            || plan.expert_parallel
+            || plan.weight_format != NumFormat::Bf16
+            || plan.act_format != NumFormat::Bf16
+            || plan.experts_format() != NumFormat::Mxfp4
+            || plan.compute_format.is_some()
+            || self.calib.expert_slot_s > 0.0
+            || self.calib.expert_active_s > 0.0
+        {
+            return Ok(0.0);
+        }
+        let a = plan.expert_alignment.map_or(1, |n| u64::from(n.get()));
+        let h = (self.model.hidden.div_ceil(a) * a) as f64;
+        let block = a * u64::from(plan.tp.max(1));
+        let i = (u64::from(moe.intermediate).div_ceil(block) * a) as f64;
+        let active = self.expert_emax_unmasked(layer, plan, state, n_decode, 1.0)?;
+
+        // MI325X, triton-lang/triton#13066, both baseline GEMMs. M=1 is
+        // limited by the two serial reductions; M=512 covers almost all experts.
+        let short = (115.1 + 61.6) * 1e-6 * (h + i) / (2880.0 + 1440.0);
+        let stream = (449.9 + 251.2) * 1e-6 * active / 128.0 * h * i / (2880.0 * 1440.0);
+        Ok(short.max(stream))
     }
 
     fn sync_time(

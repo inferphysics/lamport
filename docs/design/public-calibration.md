@@ -115,6 +115,62 @@ whether to ship its fitted prefill. The reference is local to the kernel
 profile, so a dense FP8 run or another engine image in the same fit keeps
 its own assumptions.
 
+### Small decode grids on gfx942
+
+Even a single token requires two successive expert projections. With few
+rows per expert, many compute units sit idle. A rate measured at thousands
+of tokens per step can miss most of this time.
+
+The independent [MI325X sweep](https://github.com/triton-lang/triton/pull/13066)
+times both projections under graph replay. Use its **baseline** columns for
+BF16 × MXFP4 at TP2, with 128 experts, top-4 routing and logical widths
+2880 and 1440 per rank. One token takes 115.1 + 61.6 = 176.7 µs. At 512
+tokens there are 16 routes per expert on average, the top of the authors'
+small-batch regime. Almost every expert is touched under uniform routing.
+The two calls take 449.9 + 251.2 = 701.1 µs.
+
+Let `h` and `i` be the aligned hidden and local intermediate widths. Let
+`U = Σₑ [1 − (1 − pₑ)^(ρ n_decode)]` be the existing expected count of
+distinct experts used by the decode rows. For a nonempty decode batch,
+apply these two estimates in microseconds.
+
+```text
+first wave    = 176.7 × (h + i) / (2880 + 1440)
+expert tiles  = 701.1 × (U / 128) × (h × i) / (2880 × 1440)
+layer compute = max(existing whole-step compute, first wave, expert tiles)
+```
+
+The first wave scales with the two reduction lengths. Streaming the
+occupied tiles scales with the amount of packed weight data. Both are
+**assumptions**. The sweep reports logical widths and omits the exact
+padding and routing histogram. On its original logical shape, the other
+small-batch rows give a check independent of the serving corpus.
+
+| Tokens | Measured sum (µs) | Estimate (µs) |
+|---:|---:|---:|
+| 4 | 187.2 | 176.7 |
+| 8 | 201.9 | 176.7 |
+| 32 | 454.2 | 447.3 |
+| 128 | 621.7 | 689.1 |
+
+The estimate can overshoot. At high occupancy it saturates while the cost
+of processing more rows keeps growing. The ordinary compute term still
+prices every row, including replacement prompts in mixed steps. Only
+decode rows enter the extra estimate. Pure prefill keeps its existing cost.
+
+Public plans opt in only for the `vllm/vllm-openai-rocm:v0.22.0` gfx942
+path above, with BF16 main weights and activations, MXFP4 experts and no
+expert parallelism. vLLM [calls the two projections in sequence](https://github.com/vllm-project/vllm/blob/v0.22.0/vllm/model_executor/layers/fused_moe/experts/gpt_oss_triton_kernels_moe.py#L480-L501).
+The [image recipe](https://github.com/vllm-project/vllm/blob/v0.22.0/docker/Dockerfile.rocm_base#L136-L149)
+builds `triton_kernels` at its [pinned revision](https://github.com/vllm-project/vllm/blob/v0.22.0/docker/Dockerfile.rocm_base#L2-L3).
+The [loader](https://github.com/vllm-project/vllm/blob/v0.22.0/vllm/utils/import_utils.py#L56-L78)
+prefers the installed package. The [32-row tiles at small sizes](https://github.com/ROCm/triton/blob/ba5c1517e6f5906761cf5783036efb587026208d/python/triton_kernels/triton_kernels/matmul_ogs_details/opt_flags.py#L68-L117) match the
+[Triton 3.7 baseline](https://github.com/triton-lang/triton/blob/v3.7.0/python/triton_kernels/triton_kernels/matmul_details/opt_flags.py#L73-L123).
+The [older v0.17.0 path](https://github.com/ROCm/triton/blob/57c693b627fe058878ade4163a0a8df95d9fefa1/python/triton_kernels/triton_kernels/matmul_ogs_details/opt_flags.py#L66-L78)
+uses 16 rows at small sizes. Transferring the timing across builds, TP
+splits and from MI325X to MI300X remains an assumption. Compiler choices
+[can affect timing](https://github.com/ROCm/triton/issues/970).
+
 ### MoE expert skew
 
 - **Zipfian MoE expert popularity (`α = 1.0`, `assumed`, native-precision MoE kernels only).** Serving studies document skewed/Zipfian MoE expert activation distributions (MoE-Infinity, arXiv:2401.14361; Pre-gated MoE, arXiv:2308.12066; Lina, USENIX ATC 2023), though InferenceMAX uses synthetic random-token prompts whose exact expert histogram has not been published, so `α = 1.0` is explicitly labelled **`assumed`**. Under uniform i.i.d. expert selection, native-FP4 `gpt-oss-120b` decode runs on B200 and MI355X imply >94% of HBM3e peak bandwidth (vs 55–81% for Llama-3.1-70B on the same GPUs). `public.Predictor` applies a canonical water-filled Zipf (`α = 1.0`, summing to `top_k`) expert popularity read from each model's `config.json` **only** when the machine's `peak_flops_per_s` natively supports the expert format (or its unscaled base format). Software-dequantised MXFP4 kernels on Hopper (H100/H200) and CDNA3 (MI300X/MI325X) keep uniform routing, where `gpt-oss-120b` already matches `llama-3.1-70b`'s fitted HBM bandwidth within 4–6%.
@@ -140,7 +196,7 @@ its own assumptions.
 
 ## Held-out accuracy
 
-`python experiments/public_calibration/evaluate.py` writes the calibrations and `results/public_calibration/summary.json`. The table reports vLLM median absolute error of mean TPOT. The in-sample column uses `in_sample_as_shipped`, including any fitted prefill efficiency. On MI300X this is 12.39% (12% rounded). The first stage alone gives 12.25% (`in_sample`).
+`python experiments/public_calibration/evaluate.py` writes the calibrations and `results/public_calibration/summary.json`. The vLLM results use the 3,924-point [snapshot](#serving-under-load). The table reports median absolute error of mean TPOT. The in-sample column uses `in_sample_as_shipped`, including any fitted prefill efficiency. On MI300X this is 12.39% (12% rounded). The first stage alone gives 12.25% (`in_sample`). On MI325X the corresponding values are 10.42% as shipped and 9.85% for the first stage alone.
 
 | Machine | Points | Uncalibrated (bias) | In sample | Held-out run | Held-out model (p90) | Held-out model within 20% |
 |---|---|---|---|---|---|---|
@@ -148,7 +204,7 @@ its own assumptions.
 | 8× H200 | 108 | 45% (−45%) | 5% | 6% | **7%** (17%) | 95% |
 | 8× B200 | 174 | 47% (−47%) | 6% | 7% | **9%** (21%) | 87% |
 | 8× MI300X | 112 | 53% (−53%) | 12% | 13% | 15% (31%) | 61% |
-| 8× MI325X | 104 | 57% (−57%) | 15% | 24% | 21% (54%) | 45% |
+| 8× MI325X | 104 | 44% (−44%) | 10% | 12% | 14% (29%) | 69% |
 | 8× MI355X | 151 | 54% (−54%) | 9% | 10% | **8%** (23%) | 85% |
 
 - **Held-out run:** each of the 5 benchmark runs per machine is predicted by a fit to the other runs.
@@ -158,27 +214,27 @@ its own assumptions.
 
 | Machine | Source | Points | Calibrated | Uncalibrated |
 |---|---|---|---|---|
-| H100 | NVIDIA NIM page (engine not stated; includes Llama-3.1-8B, absent from the fit) | 236 | **10%** (bias −6%) | 36% (−36%) |
-| H200 | NVIDIA NIM page | 81 | **17%** (bias +5%) | 36% (−36%) |
-| MI300X | AMD ROCm blog (vLLM 0.6.7, static batches, Llama-3.1-70B and 405B) | 32 | **5%** (bias −4%) | 55% (−55%) |
+| H100 | NVIDIA NIM page (engine not stated; includes Llama-3.1-8B, absent from the fit) | 236 | **11%** (bias −9%) | 36% (−36%) |
+| H200 | NVIDIA NIM page | 81 | **15%** (bias +1%) | 36% (−36%) |
+| MI300X | AMD ROCm blog (vLLM 0.6.7, static batches, Llama-3.1-70B and 405B) | 32 | **6%** (bias −5%) | 55% (−55%) |
 
 **Fitted values (vLLM):**
 
-| Machine | Bandwidth reached | Hop latency | Host time per step |
+| Machine | Bandwidth reached | Hop latency | Overhead per step or per layer |
 |---|---|---|---|
-| H100 | 82% [70, 95] | 25 µs [18, 35] | 1.2 ms [0.8, 1.9] |
-| H200 | 71% [60, 83] | 12 µs [7, 20] | 2.3 ms [1.9, 3.0] |
-| B200 | 68% [55, 84] | 25 µs [20, 30] | 0.4 ms [0.1, 2.3] |
-| MI300X | 49% [37, 65] | 8 µs [2, 40] | 3.7 ms [2.8, 4.9] |
-| MI325X | 61% [45, 84] | 1.6 µs [0, 81] | 6.6 ms [3.4, 13] |
-| MI355X | 53% [43, 66] | 29 µs [22, 38] | 1.0 ms [0.2, 4.6] |
+| H100 | 83% [74, 93] | 25 µs [20, 32] | 1.0 ms [0.6, 1.7] |
+| H200 | 72% [64, 81] | 12 µs [8, 19] | 2.2 ms [1.8, 2.8] |
+| B200 | 74% [52, 100] | 8 µs [2, 39] | 42 µs/layer [17, 102] |
+| MI300X | 52% [42, 64] | 11 µs [4, 30] | 3.4 ms [2.5, 4.7] |
+| MI325X | 56% [46, 69] | 25 µs [16, 39] | 1.4 ms [0.6, 3.5] |
+| MI355X | 63% [51, 77] | 8 µs [3, 25] | 62 µs/layer [36, 106] |
 
 **How to read them.** They are *effective* values for the model as it stands, not hardware measurements. Two corroborate earlier estimates:
 
-- H100's 82% of datasheet bandwidth matches the 80–90% that decode kernels are known to reach.
+- H100's 83% of datasheet bandwidth matches the 80–90% that decode kernels are known to reach.
 - H100's 25 µs hop latency matches the ~20 µs per small all-reduce the accuracy statement inferred from the 70B gap.
 
-Elsewhere, a wide interval means the corpus barely constrains that value, as with hop latency on MI300X and MI325X.
+The hop latency estimates for B200 and MI355X have wide intervals. The corpus gives little information about them.
 
 ### SGLang
 
@@ -326,14 +382,14 @@ Median absolute TTFT error, concurrency ≤ 16. Each held-out column shows the f
 | 8× H200 | 68 | 62% | 18% (26%) | 31% (25%) | 0.41 [0.30, 0.55] | 25 ms | no |
 | 8× B200 | 104 | 78% | 20% (33%) | 23% (45%) | 0.28 [0.24, 0.33] | 28 ms | no |
 | 8× MI300X | 70 | 66% | 12% (29%) | 18% (46%) | 0.23 [0.19, 0.28] | 27 ms | yes |
-| 8× MI325X | 64 | 64% | 20% (40%) | 17% (48%) | 0.23 [0.19, 0.27] | 19 ms | yes |
+| 8× MI325X | 64 | 64% | 8% (40%) | 16% (49%) | 0.23 [0.21, 0.25] | 15 ms | yes |
 | 8× MI355X | 94 | 78% | 39% (40%) | 46% (51%) | 0.18 [0.14, 0.25] | 33 ms | no |
 
 - On MI300X and MI325X, vLLM prefill reaches under a quarter of peak (0.23), well below the default 0.75. Calibrating it reduces TTFT error on both holdouts.
 - B200 and MI355X beat overhead alone on both TTFT holdouts. But their in-sample TPOT errors with the prefill fit would exceed the held-out-run guard (8.9% vs 7.2% on B200 and 11.8% vs 10.4% on MI355X).
 - On H100 and H200, Llama and gpt-oss call for opposite corrections. A fitted value transfers worse to the other model than the default does, so the default stays.
 
-On both machines with fitted vLLM prefill, median in-sample TPOT error changes by less than two percentage points. AMD's end-to-end latency check, never fitted, is 5% off. The NIM page's TTFT is 47–49% off with `t0` included, against 57–59% uncalibrated. Serving overhead can vary with the stack.
+On both machines with fitted vLLM prefill, median in-sample TPOT error changes by less than two percentage points. AMD's end-to-end latency check, never fitted, is 6% off. The NIM page's TTFT is 47–49% off with `t0` included, against 57–59% uncalibrated. Serving overhead can vary with the stack.
 
 `--calibration public` prints the TTFT accuracy when prefill is calibrated, and says so when it isn't. `lamport calibrate public --prefill` runs the second stage for any corpus.
 
@@ -358,6 +414,8 @@ The calibration uses mean TPOT through a simpler formula. The TTFT and throughpu
 On the [v0.5.0 replay](https://github.com/inferphysics/lamport/blob/1fe87f70155ad85d59038f3dbd2961a451b47f07/docs/design/public-calibration.md#serving-under-load), median absolute throughput error per GPU ranged from 9% to 12% with calibration and 55% to 113% without it. With serving overhead, median absolute TTFT error ranged from 14% to 39%. The table below keeps those 192 runs and includes the time between kernels.
 
 The dated API query returned 3,924 points on 28 December (file SHA-256 `44c972753c986285162a0e25dd364fe2043c36e29fefa56ea87a6ea4ce393213`). The earlier 3,819-point file is recorded above. All 192 selected IDs, workload settings and 576 target values match. The v0.5.0 serving output reproduced byte for byte. The shipped fits were kept fixed.
+
+The table and comparisons below record the prefill fallback experiment. For a new run with the small-grid estimate, see the [current accuracy statement](../accuracy.md).
 
 Median absolute error (median signed error):
 
@@ -410,7 +468,9 @@ for the held-out results and the limits of applying a profile to another workloa
 
 ## Ranking and choices
 
-`python experiments/public_calibration/ranking.py` asks whether the calibrated model orders configurations correctly, and what its choice is worth. InferenceMAX measures one model at several tensor-parallel sizes on one GPU, engine image, workload and concurrency. Over vLLM and TensorRT-LLM that gives 272 groups and 1,280 pairs. Every prediction is **held out**: each benchmark run is predicted by a calibration fitted to the machine's other runs.
+`python experiments/public_calibration/ranking.py` asks whether the calibrated model orders configurations correctly, and what its choice is worth. InferenceMAX measures one model at several tensor-parallel sizes on one GPU, engine image, workload and concurrency. The tables below show the [reference results from #492](https://github.com/inferphysics/lamport/pull/492), covering 272 groups and 1,280 pairs across vLLM and TensorRT-LLM. Every prediction is **held out**: each benchmark run is predicted by a calibration fitted to the machine's other runs.
+
+Running the same script on the [3,924-point snapshot](#serving-under-load) with the gfx942 update gives 287 groups and 1,341 pairs. It orders 43 of 51 pairs correctly within the 10% band and 1,273 of 1,290 outside it. At a 20 ms target, the calibrated choice is optimal in 224 of 269 decisions and misses the target in 18.
 
 **Ordering two configurations (TPOT), by Lamport's predicted gap:**
 
@@ -510,7 +570,7 @@ lamport calibrate public tt-p300x2.yaml --machine tenstorrent-p300x2 --engine vl
 ## Limits
 
 - **Engine-specific.** Each calibration is for one engine, over the versions in the corpus (listed in its `environment` field). vLLM's host time and kernels change between releases.
-- **AMD and B200 transfer poorly across models.** gpt-oss's MXFP4 experts reach a lower share of bandwidth than FP8 dense layers, and 4-bit Llama at TP1 runs about 30% slower than one shared bandwidth parameter implies. One calibration across formats is therefore off by about ±15–35% on a model it hasn't seen. If your model and format are in the corpus, the in-sample and held-out-run rows apply. If not, the held-out-model row does.
+- **Transfer across models.** Each of the six vLLM GPU nodes above has only two model families in its held-out test. Different expert formats, compiler builds and routing can change throughput. On MI325X the median error on an unseen model is 14%, but the 90th percentile is 29%. Check the held-out-model column before applying the calibration to a new family.
 - **One node.** No disaggregated, multi-node, speculative or MTP points.
 - **vLLM prefill is calibrated on MI300X and MI325X.** Elsewhere the fit lost a holdout or exceeded the TPOT guard. The replay and supported vLLM plans estimate activation traffic on those remaining machines. Planner TTFT leaves out the 19–33 ms per-request serving overhead.
 - **SGLang and TensorRT-LLM.** SGLang is shipped for 8× H200, 8× B200, 8× MI300X, 8× MI325X, 8× MI355X and a single 300 W RTX PRO 6000 Max-Q (via `--engine sglang --calibration public` or `--calibration public:sglang`). B200's shipped fit rests on 41 TPOT points from six sources and four models (27 of them DeepSeek-R1), with held-out-model error 21% (p90 61%) and prefill shipped; its evaluation table lists all 80 points, scoring the 39 excluded Qwen3.5-397B-A17B points at 32.86% under the shipped fit. MI300X's shipped fit rests on 34 TPOT points from six sources (held-out-model error 34%, p90 71%, no prefill); its table lists all 64 points, scoring the 30 excluded Qwen3.5-397B-A17B points at 23.71%. MI355X's 9% held-out-model error rests on 75 TPOT points from two models; its AttnFP8-V2 sweep uses a tuple that models non-expert weights as FP8 while only the checkpoint's attention projections are FP8. H200's 18% held-out-model error rests on four models (21 TPOT points: 15 DeepSeek-R1 from InferenceMAX and 6 Gemma 4 points from one Cookbook page), with hop latency unidentified. The MI325X and MI355X model tests each have just two folds. A100 has only Llama-3.1-70B, so it lacks a held-out-model test and is not shipped yet. TensorRT-LLM is shipped for 8× B200 and 8× H200 (via `--calibration public:trtllm`). B200's 14% held-out-model error rests on three models (201 TPOT points, 7 runs); H200's 18% (p90 33%) rests on two models (84 TPOT points, 5 runs) with hop latency unidentified, against 31% uncalibrated. Prefill stays at the model default on both.

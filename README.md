@@ -264,12 +264,12 @@ A reference backend over a machine file passes L0 and L1, in process and through
 
 ## Evidence
 
-Predictions are uncalibrated by default; calibrations fitted to published results ship for 15 machine and engine pairs: vLLM on six GPU nodes, plus SGLang and TensorRT-LLM. Everything is in the [accuracy statement](docs/accuracy.md), including what didn't work.
+Predictions are uncalibrated by default. The 16 public calibrations cover seven vLLM nodes, seven SGLang nodes and two TensorRT-LLM nodes. The [accuracy statement](docs/accuracy.md) reports the checks and limitations.
 
 | Check | Result |
 |---|---|
-| TPOT error on held-out published runs, calibrated | **4–13%** median (24% on MI325X), against 40–57% uncalibrated |
-| Ordering two configurations predicted > 10% apart | **98.9%** correct over 1,237 pairs |
+| TPOT error on held-out published runs, calibrated | **4–13%** median across machines, against 40–54% uncalibrated |
+| Ordering two configurations predicted > 10% apart | **98.7%** correct over 1,290 pairs |
 | Own runs on 4× H100: Gemma-3-1B | Lamport's plan **1.70× faster** per token than vLLM's default |
 | Own runs on 4× H100: Llama-3.1-8B | Lamport kept the default, which measured best |
 | Known gap | Small models: TPOT 18–41% optimistic ([#96](https://github.com/inferphysics/lamport/issues/96)) |

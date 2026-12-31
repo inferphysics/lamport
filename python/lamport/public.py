@@ -624,12 +624,22 @@ def _software_dequant(p: Point) -> float | None:
 def _plan(p: Point, tier: str) -> str:
     align = _expert_alignment(p)
     dequant = _software_dequant(p)
+    # The verified CDNA3 build uses 32-row tiles at small M. The v0.17.0
+    # image has a 16-row path, and the newer Triton defaults differ again.
+    timed = (
+        _gfx942_triton(p)
+        and p.engine_version == "vllm/vllm-openai-rocm:v0.22.0"
+        and p.weight_format == "bf16"
+        and p.expert_format == "mxfp4"
+        and not p.expert_parallel
+    )
     return json.dumps({
         "tp": p.tp, "pp": p.pp, "dp": p.dp, "expert_parallel": p.expert_parallel,
         "weight_format": p.weight_format, "kv_format": p.kv_format,
         **({"expert_format": p.expert_format} if p.expert_format else {}),
         **({"expert_alignment": align} if align is not None else {}),
         **({"software_dequant": dequant} if dequant is not None else {}),
+        **({"gfx942_mxfp4_timing": True} if timed else {}),
         "act_format": "bf16", "default_placement": {tier: 1.0},
         "placement": {"kv": {tier: 1.0}},
     })  # fmt: skip

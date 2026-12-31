@@ -105,9 +105,12 @@ class Plan:
 
     expert_alignment: int | None = None  # physical matrix granularity per routed-expert shard
     software_dequant: float | None = None  # non-native narrow-weight GEMM rate in (0, 1]
+    gfx942_mxfp4_timing: bool = False
 
     def __post_init__(self) -> None:
         a = self.expert_alignment
+        if type(self.gfx942_mxfp4_timing) is not bool:
+            raise ValueError("gfx942_mxfp4_timing must be a boolean")
         if a is not None and (type(a) is not int or not 1 <= a <= 65535):
             raise ValueError("expert_alignment must be an integer in [1, 65535]")
         sd = self.software_dequant
@@ -135,6 +138,7 @@ class Plan:
             "weight_format": self.weight_format, "kv_format": self.kv_format,
             **({"expert_format": self.expert_format} if self.expert_format else {}),
             **({"expert_alignment": self.expert_alignment} if self.expert_alignment else {}),
+            **({"gfx942_mxfp4_timing": True} if self.gfx942_mxfp4_timing else {}),
             **(
                 {"software_dequant": float(self.software_dequant)}
                 if self.software_dequant is not None
@@ -867,11 +871,36 @@ class CostModel:
                 flops * dec / (p * eff["decode"]) + flops * (1 - dec) / (p * eff["prefill"])
             )
 
-        return float(
+        roof = float(
             gemm_time(dense_gemm, peak)
             + gemm_time(expert_flops, expert_peak)
             + attn / (attn_peak * eff["attention"])
         )
+        return max(roof, self._gfx942_mxfp4_time(layer, plan, state, n_decode))
+
+    def _gfx942_mxfp4_time(self, layer: Layer, plan: Plan, state: State, n_decode: float) -> float:
+        if (
+            not plan.gfx942_mxfp4_timing
+            or layer.moe is None
+            or n_decode <= 0
+            or plan.expert_parallel
+            or plan.weight_format != "bf16"
+            or plan.act_format != "bf16"
+            or plan.expert_format != "mxfp4"
+            or plan.compute_format is not None
+            or self.calib.expert_slot_s > 0
+            or self.calib.expert_active_s > 0
+        ):
+            return 0.0
+        a = plan.expert_alignment or 1
+        h = math.ceil(self.model.hidden / a) * a
+        i = math.ceil(layer.moe.intermediate / (a * plan.tp)) * a
+        p = self._popularity(layer, state)
+        active = float(touched_probability(p, n_decode, self.calib.rho).sum())
+        # triton-lang/triton#13066, short-grid and all-expert timings (microseconds).
+        latency = 176.7 * (h + i) / 4320
+        service = 701.1 * active * (h / 2880) * (i / 1440) / 128
+        return 1e-6 * max(latency, service)
 
     def _sync_time(
         self, layer: Layer, plan: Plan, state: State, t_dev: float, t_ep: float

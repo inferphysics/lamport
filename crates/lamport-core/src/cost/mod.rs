@@ -104,6 +104,9 @@ pub struct Plan {
     /// e.g. vLLM Marlin on SM90 or Triton W4A16 on gfx942). In `(0, 1]`; `None` means 1.0.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub software_dequant: Option<f64>,
+    /// Use the small-batch timing envelope for Triton's gfx942 BF16 × MXFP4 experts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gfx942_mxfp4_timing: bool,
     /// KV format.
     pub kv_format: NumFormat,
     /// Recurrent SSM-state format of linear-attention layers (Gated DeltaNet); BF16 when absent,
@@ -167,6 +170,7 @@ impl Default for Plan {
             expert_format: None,
             expert_alignment: None,
             software_dequant: None,
+            gfx942_mxfp4_timing: false,
             kv_format: NumFormat::Bf16,
             state_format: None,
             act_format: NumFormat::Bf16,

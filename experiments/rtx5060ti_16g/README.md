@@ -2,29 +2,29 @@
 
 [Protocol](PROTOCOL.md) · [Capture](capture.py) · [Replay](replay.py) · [Machine file](../../machines/rtx5060ti-16g-1.yaml)
 
-Measured dense rates replace the derived `peak_flops_per_s` in the machine file. They are 9 to 11% higher because this card ran at about 2.86 GHz, above its 2.57 GHz boost clock. The derived figures hold at the boost clock: rescaled to 2.57 GHz, the measured rates come within 2% of them.
+Measured dense rates, rescaled to the card's 2.57 GHz boost clock, replace the derived `peak_flops_per_s` in the machine file: 47.2, 47.2, 94.5 and 373 TFLOP/s. They are 0.4 to 1.7% below the derived figures. The card itself ran at about 2.86 GHz and measured 52.5, 52.5, 105 and 413.
 
 ## Results
 
-TFLOP/s, FP32 accumulation. A run is one fresh process, and its figure is the fastest of 11 checked samples. The file gets the median of the five runs, to three significant figures.
+TFLOP/s, FP32 accumulation. A run is one fresh process, and its figure is the fastest of 11 checked samples. The measured rate is the median of the five runs, to three significant figures.
 
-| Format | Run 0 | Run 1 | Run 2 | Run 3 | Run 4 | Now in the file | Derived before |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| fp16 | 52.54 | 52.51 | 52.53 | 52.53 | 52.49 | **52.5** | 47.4 |
-| bf16 | 52.54 | 52.50 | 52.50 | 52.47 | 52.51 | **52.5** | 47.4 |
-| fp8 | 105.01 | 105.33 | 105.06 | 104.99 | 105.04 | **105** | 94.9 |
-| fp4 | 413.83 | 412.98 | 413.27 | 413.43 | 412.13 | **413** | 379.5 |
+| Format | Run 0 | Run 1 | Run 2 | Run 3 | Run 4 | Measured |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| fp16 | 52.54 | 52.51 | 52.53 | 52.53 | 52.49 | 52.5 |
+| bf16 | 52.54 | 52.50 | 52.50 | 52.47 | 52.51 | 52.5 |
+| fp8 | 105.01 | 105.33 | 105.06 | 104.99 | 105.04 | 105 |
+| fp4 | 413.83 | 412.98 | 413.27 | 413.43 | 412.13 | 413 |
 
 Taking each run's median sample instead of its fastest gives 52.5, 52.5, 105 and 411.
 
-For the median run, the SM's own cycle counter separates work per clock from clock speed:
+For the median run, the SM's own cycle counter separates work per clock from clock speed. The file gets the work per clock times 36 SMs and 2.57 GHz, to three significant figures:
 
-| Format | FLOP per SM and clock | Implied by the whitepaper | Clock (MHz) | At 2.57 GHz (TFLOP/s) |
-| --- | ---: | ---: | ---: | ---: |
-| fp16 | 510.4 | 512 | 2,859 | 47.2 |
-| bf16 | 510.5 | 512 | 2,857 | 47.2 |
-| fp8 | 1,021.1 | 1,024 | 2,858 | 94.5 |
-| fp4 | 4,030.0 | 4,096 | 2,849 | 372.9 |
+| Format | FLOP per SM and clock | Implied by the whitepaper | Clock (MHz) | At 2.57 GHz, now in the file | Derived before |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| fp16 | 510.4 | 512 | 2,859 | **47.2** | 47.4 |
+| bf16 | 510.5 | 512 | 2,857 | **47.2** | 47.4 |
+| fp8 | 1,021.1 | 1,024 | 2,858 | **94.5** | 94.9 |
+| fp4 | 4,030.0 | 4,096 | 2,849 | **373** | 379.5 |
 
 The whitepaper has no row for this card. The implied figures are its RTX 5090 rates divided by that card's 170 SMs and 2,407 MHz boost clock.
 
@@ -36,11 +36,15 @@ As a check on the timing, the memory read gave 416.2 GB/s (413.3 to 416.4 across
 
 ## Clock basis
 
-These figures are at the clock this card ran at, 11% above its boost clock. The files of two other desktop cards are at or near theirs. `rtx4090x4.yaml` uses NVIDIA's whitepaper rate, which is stated at the boost clock. The measured 30.0 TFLOP/s in `rtx4060-1.yaml` implies about 2.44 GHz at 512 FLOP per SM and clock, and that card's [boost clock](https://www.nvidia.com/en-us/geforce/graphics-cards/40-series/rtx-4060-4060ti/) is 2.46 GHz. To compare cards at their boost clocks, use the last column above for this one.
+The protocol put the measured rate in the file, at the clock the card ran at. The first version of this change did that, with 52.5, 52.5, 105 and 413. After the measurement, the maintainer chose the boost clock in [PR 499](https://github.com/inferphysics/lamport/pull/499), so the file departs from the protocol here. The samples and the choice of sample are unchanged.
+
+The reasons given there are that the board model and its factory clock are not known, that kernels this short can catch opportunistic boost, and that sustained prefill on a 180 W card is more likely to sit near the rated boost. Sustained load was not measured here.
+
+The files of two other desktop cards are also at or near their boost clocks. `rtx4090x4.yaml` uses NVIDIA's whitepaper rate, which is stated at the boost clock. The measured 30.0 TFLOP/s in `rtx4060-1.yaml` implies about 2.44 GHz at 512 FLOP per SM and clock, and that card's [boost clock](https://www.nvidia.com/en-us/geforce/graphics-cards/40-series/rtx-4060-4060ti/) is 2.46 GHz.
 
 ## Runs
 
-31 December 2026, 08:43 to 08:45 UTC. Driver 610.88, WSL2 (kernel 6.6.114.1) on Windows 11, Python 3.14.4, NumPy 2.5.5, 180 W power limit, automatic clocks. The protocol and both scripts were committed before any sample was recorded and have not changed since. Setup checks before that commit ran the kernels but printed and stored no times.
+31 December 2026, 08:43 to 08:45 UTC. Driver 610.88, WSL2 (kernel 6.6.114.1) on Windows 11, Python 3.14.4, NumPy 2.5.5, 180 W power limit, automatic clocks. The protocol and both scripts were committed before any sample was recorded. The protocol and `capture.py` have not changed since. `replay.py` changed once, after the measurement: it now compares the machine file with the rates at 2.57 GHz instead of the measured ones, and still prints both. Setup checks before the protocol commit ran the kernels but printed and stored no times.
 
 The method is that of the [rtx4060 probe](../rtx4060/probe.py), with the changes listed at the top of [capture.py](capture.py). It also uses 512 warm-up launches instead of 4, 4,096 loop iterations instead of 2,048, and five processes instead of one.
 
@@ -52,11 +56,11 @@ After the protocol commit, one attempt stopped. The first try at run 4 read 38% 
 
 | | Before | After |
 | --- | ---: | ---: |
-| Unloaded TTFT | 1.109 s | 1.001 s |
+| Unloaded TTFT | 1.109 s | 1.114 s |
 | Decode, 1 request | 19.991 ms/token | 19.991 ms/token |
 | Decode, 8 requests | 29.463 ms/token | 29.463 ms/token |
 
-Decode is limited by memory bandwidth here, so it does not move. These are predictions. No model was run, so this does not show which TTFT is closer to a real one.
+Decode is limited by memory bandwidth here, so it does not move. With the measured rates in the file, TTFT would be 1.001 s. These are predictions. No model was run, so this does not show which TTFT is closest to a real one.
 
 ```sh
 git show b2ba104:machines/rtx5060ti-16g-1.yaml > before.yaml
@@ -83,11 +87,12 @@ for i in 0 1 2 3 4; do python experiments/rtx5060ti_16g/capture.py "$i" new-runs
 python experiments/rtx5060ti_16g/replay.py --runs new-runs
 ```
 
-The last command prints the new rates, then exits with an error if they round differently from the machine file.
+The last command prints the new measured rates and the same rates at 2.57 GHz, then exits with an error if the latter round differently from the machine file.
 
 ## Limits
 
-* One card. The rates follow its clock, and another board, driver or cooler may run at another one. The board model and its factory clock were not recorded.
+* One card. The measured rates follow its clock, and another board, driver or cooler may run at another one. The board model and its factory clock were not recorded.
+* Nothing was timed at 2.57 GHz. The figures in the file assume the same work per clock there as at about 2.86 GHz.
 * All operands are 1.0 and stay in registers, which may draw less power than real data and so allow a higher clock. Board power read right after the MMA kernels was 53 to 65 W of the 180 W limit. Power under load was not recorded.
 * Each run keeps a format busy for about 1.5 s (0.8 s for FP4), with the display on. Clocks under a long, hot load were not measured.
 * These are peak instruction rates. They are not matrix-multiply library rates or inference speed.

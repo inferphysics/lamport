@@ -1,12 +1,14 @@
 """The RTX 5060 Ti compute peaks replay from the raw samples, and damaged samples are refused."""
 
 import json
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "experiments/rtx5060ti_16g"
@@ -23,6 +25,13 @@ def test_machine_file_replays() -> None:
     result = replay(DATA)
     assert result.returncode == 0, result.stderr
     assert "compute peaks match" in result.stdout
+
+
+def test_source_keeps_the_measured_rates() -> None:
+    measured = re.findall(r"measured (\S+) TFLOP/s", replay(DATA).stdout)
+    assert len(measured) == 4
+    compute = yaml.safe_load(MACHINE.read_text("utf-8"))["device"]["compute"]
+    assert f"{', '.join(measured)} TFLOP/s" in compute["source"]["ref"]
 
 
 @pytest.mark.parametrize(
@@ -53,6 +62,8 @@ def test_damaged_samples_are_refused(tmp_path: Path, fault: str, reason: str) ->
         else:
             scale = 0.25 if fault == "clock" else 1.1
             fp16["ms"] = [t * scale for t in fp16["ms"]]
+            if fault == "slower":  # at the same clock, so less work per clock
+                fp16["sm_cycles"] = [c * scale for c in fp16["sm_cycles"]]
         path.write_text(json.dumps(run), "utf-8")
     result = replay(tmp_path)
     assert result.returncode != 0 and reason in result.stderr, result.stderr

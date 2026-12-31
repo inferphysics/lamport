@@ -1,7 +1,8 @@
 """Recompute the RTX 5060 Ti rates from run-*.json and compare them with the machine file.
 
 Needs no GPU. Rules are in PROTOCOL.md: the fastest checked sample of each process, the median
-of the five processes, three significant figures.
+of the five processes, three significant figures. The file holds that sample's work per clock at
+the 2.57 GHz boost clock, not the rate at the clock the card ran at. README.md says why.
 """
 
 from __future__ import annotations
@@ -53,7 +54,7 @@ def fastest(run, case):
 
 
 def peaks(runs):
-    """Print every process and return the machine file's figures."""
+    """Print every process and return the machine file's figures, at the boost clock."""
     values = {}
     for case in MMA:
         samples = sorted(fastest(run, case) for run in runs)
@@ -63,12 +64,12 @@ def peaks(runs):
             require(good, f"{case}: more work per clock than the hardware")
             require(clock <= limit, f"{case}: clock above the card's maximum")
         rate, per_clock, clock = samples[RUNS // 2]
-        values[case] = float(f"{rate:.3g}")
+        values[case] = float(f"{per_clock * SMS * BOOST_HZ:.3g}")
         print(
-            f"{case}: {values[case] / 1e12:g} TFLOP/s, processes "
+            f"{case}: measured {rate / 1e12:.3g} TFLOP/s at {clock / 1e6:.0f} MHz, processes "
             f"{' '.join(f'{s[0] / 1e12:.2f}' for s in samples)}\n"
-            f"      {per_clock:.1f} FLOP per SM and clock (whitepaper {PAPER[case]}) at "
-            f"{clock / 1e6:.0f} MHz, {per_clock * SMS * BOOST_HZ / 1e12:.1f} TFLOP/s at 2,570 MHz"
+            f"      {per_clock:.1f} FLOP per SM and clock (whitepaper {PAPER[case]}), "
+            f"{values[case] / 1e12:g} TFLOP/s at 2,570 MHz"
         )
     return values
 

@@ -5,12 +5,14 @@
 # https://www.nvidia.com/en-us/geforce/graphics-cards/50-series/rtx-5060-family/
 # https://www.pny.com/file%20library/company/support/product%20brochures/geforce%20graphics/english/rtx-5060-ti-16gb-dual-fan-brochure.pdf
 #
-# Dense peaks are attained rates on one card with FP32 accumulation, each rounded to three
-# significant figures: the fastest sample of each process, then the median of five processes.
-# FP4 is NVFP4. "python experiments/rtx5060ti_16g/replay.py" recomputes them from the raw
-# samples without a GPU. The card ran at about 2.86 GHz, above its 2.57 GHz boost clock. Per
-# clock it did within 2% of the work the RTX Blackwell whitepaper implies, so at 2.57 GHz these
-# rates are 47.2, 47.2, 94.5 and 372.9 TFLOP/s. NVIDIA publishes only "759 AI TOPS" for it.
+# Dense peaks are rates measured on one card with FP32 accumulation, rescaled to its 2.57 GHz
+# boost clock: FLOP per SM and clock x 36 SMs x 2.57 GHz, to three significant figures.
+# The card ran at about 2.86 GHz and measured 52.5 (FP16), 52.5 (BF16), 105 (FP8) and 413 (FP4,
+# NVFP4) TFLOP/s: the fastest sample of each process, then the median of five processes. The
+# file does not use that clock, because the board model and its factory clock are not known and
+# the timed kernels are short. Per clock the card did within 2% of the work the RTX Blackwell
+# whitepaper implies. "python experiments/rtx5060ti_16g/replay.py" recomputes both sets from the
+# raw samples without a GPU. NVIDIA publishes only "759 AI TOPS" for it.
 schema: machine-v1
 name: rtx5060ti-16g-1
 description: "One desktop NVIDIA GeForce RTX 5060 Ti 16GB, resident inference"
@@ -34,10 +36,10 @@ device:
         ref: "NVIDIA GeForce RTX 5060 family specifications, 16 GB GDDR7."
         confidence: vendor_doc
   compute:
-    peak_flops_per_s: {fp16: 52.5e12, bf16: 52.5e12, fp8: 105e12, fp4: 413e12}
+    peak_flops_per_s: {fp16: 47.2e12, bf16: 47.2e12, fp8: 94.5e12, fp4: 373e12}
     efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
     source:
-      ref: "Measured dense MMA rates with FP32 accumulation on one card at about 2.86 GHz, experiments/rtx5060ti_16g/run-0.json to run-4.json. Efficiencies are unchanged assumptions from rtx4090x4.yaml."
+      ref: "Dense MMA rates with FP32 accumulation, measured on one card at about 2.86 GHz as 52.5, 52.5, 105, 413 TFLOP/s (fp16, bf16, fp8, fp4) and rescaled to the 2.57 GHz boost clock. Samples in experiments/rtx5060ti_16g/run-0.json to run-4.json. Efficiencies are unchanged assumptions from rtx4090x4.yaml."
       confidence: assumed
 topology:
   - level: node

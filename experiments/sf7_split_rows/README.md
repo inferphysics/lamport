@@ -1,16 +1,36 @@
-# Shared-boundary wide-mat planes on Samsung SF7, no ECC
+# Five shared-boundary planes on Samsung SF7, no ECC
 
 [Machine](machine.yaml) · [Prices](../../silicon/sf7-split-rows.yaml) ·
 [Search result](sizing.json) · [Tests](../../tests/python/test_sf7_split_rows.py) ·
 [Registration](https://github.com/inferphysics/lamport/issues/39#issuecomment-8190057052)
 
-**$121.80 per card at 9.627 ms/token**, 0 of 36 silicon figures assumed,
+**$118.19 per card at 9.627 ms/token**, 0 of 36 silicon figures assumed,
 for the [Challenge 8](../../HACKATHON.md#8-design-the-cheapest-chip)
 workload: Llama-3.1-70B, FP8 weights/KV/compute, 32 concurrent requests,
 4,096-token context. The engine picks TP8, DP1, PP1 with no host spill;
 the bottleneck is compute. This is a hypothetical accelerator, not a
 shipping product, and the machine file itself is marked `assumed` — the
 36 figures are the silicon file's.
+
+
+## Update: five planes (#505 geometry, no ECC, 16-port test)
+
+#505 by @yonabeya moved the minimum to five planes at $119.24
+(4.356 x 4.464 mm site, 19.445184 mm2, staggered 30 nm pitch, one
+repair group per mat, shared end mats, SECDED retained, eight-port
+screen $0.38). This update adopts that five-plane geometry with
+credit, drops the check columns with **no footprint credit taken**
+(the site stays 19.445184 mm2, fixed area and static power keep
+#505's figures), and keeps this entry's 16-port test broadcast:
+(1 + 14/16 + 5 x 0.018) x 19.445184 x 6/50 x 0.0382 x 321.943/218.056
+= $0.2586, rounded up to $0.26. That is the whole saving:
+$119.24 -> **$118.19/card**, TPOT 9.627 ms, 0/36 assumed, power
+95.96 W under #505's 96.26 W cap. At #505's eight-port test the
+identical machine is $119.24, so the lead rests on the test width
+alone and is stated as such; what is given up is the idle-neighbor
+checks and in-service correction. Sensitivity: bond 95% $147.93,
+defect 2x $120.20, wafer $9,000 $120.79, edge 3 mm $119.77.
+The six-plane history below is retained for provenance.
 
 ## Credit and what changed
 

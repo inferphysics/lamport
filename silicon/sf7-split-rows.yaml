@@ -1,4 +1,4 @@
-# Challenge 8. Eight equal stacks, six DRAM planes each, logic on Samsung SF7.
+# Challenge 8. Eight equal stacks, five DRAM planes each, logic on Samsung SF7.
 # Six-plane wide-mat geometry from #455 (credit strongkeep-debug,
 # building on #460), without its SECDED check columns: the no-ECC stance of
 # this entry's seven-plane revision and of #455's prior revision. SF7 pricing,
@@ -6,7 +6,7 @@
 # See experiments/sf7_split_rows/README.md. Path references to
 # experiments/split_rows/... are to the #455 study.
 schema: silicon-v1
-description: "Six bonded memory planes on SF7 logic. Wide paired mats, no ECC."
+description: "Five bonded memory planes on SF7 logic. Shared-boundary mats, no ECC."
 currency: USD
 wafer:
   price:
@@ -103,7 +103,7 @@ wafer_bonded:
         https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
       confidence: estimate
   layer_per_area:
-    value: 116915468.53
+    value: 125105338.1649667
     source:
       ref: >-
         Usable B/mm2 per plane. 16 x 64 x 976 x 2048 / (4.429512 x 4.064).
@@ -157,10 +157,13 @@ wafer_bonded:
         https://www.freepatentsonline.com/y2020/0185337.html
       confidence: estimate
   max_layers:
-    value: 6
+    value: 5
     source:
       ref: >-
-        Li et al., ATLAS, Table 3 (four 1280-row planes per stack),
+        Five-plane geometry from #505 (credit yonabeya): 4.356 x 4.464 mm
+        site, 19.445184 mm2, staggered 30 nm capacitor pitch, one repair
+        group per mat, shared end mats. Check columns dropped with no
+        footprint credit taken. Li et al., ATLAS, Table 3,
         https://arxiv.org/pdf/2604.08044#page=7 and the layer sweep in
         Mo et al., DeepStack, Fig. 14, https://arxiv.org/pdf/2604.04750#page=11.
         Fit the byte ledger on six 976-row planes. Charge six memory
@@ -172,7 +175,7 @@ wafer_bonded:
         wafers at these pitches with this DRAM process or yield.
       confidence: estimate
   test_price:
-    value: 0.24
+    value: 0.26
     source:
       ref: >-
         USD per diced stack before attach. Scale the example of Taouil
@@ -236,7 +239,7 @@ wafer_bonded:
       confidence: estimate
 area:
   fixed:
-    mm2: 5.134039
+    mm2: 5.5555325696
     source:
       ref: >
         Li et al., ATLAS, Tables 3-4 and the Stratum comparison at 7 nm.
@@ -407,7 +410,7 @@ packaging:
         (https://people.iiis.tsinghua.edu.cn/~gaomy/pubs/gemini.hpca24.pdf#page=8).
 power:
   static_w:
-    value: 10.84
+    value: 13.00
     source:
       ref: >
         Charge idle plus control, vectors and two whole fabric
@@ -500,7 +503,7 @@ power:
         https://www.prnewswire.com/news-releases/blue-cheetah-demonstrates-industry-leading-silicon-proven-die-to-die-interconnect-solution-for-chiplets-301831103.html
       confidence: estimate
   cap_w:
-    value: 95.97
+    value: 96.26
     source:
       ref: >-
         Per-stack ceiling on a 18.001537 mm2 site. Allow 85 C per

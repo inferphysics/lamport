@@ -677,8 +677,9 @@ class Sizer:
         """The wait an instance's own queue gives when its hit rate is read at that wait (#364):
         ``solve(w)`` is the cache size solved with every request waiting ``w`` and the mean wait
         the resulting rate gives. Waiting longer costs hits and so time, which leaves less
-        room to wait, so ``w - wait(w)`` rises and its root is found by bisection in ``[0, TTFT
-        budget]`` (to 1 ms). It is unique when the wait falls as ``w`` grows, as it does at a
+        room to wait, so ``w - wait(w)`` rises and its root lies in ``[0, wait(0)]``, the wait with
+        no extra wait (itself within the TTFT budget); it is found there by bisection (to
+        1 ms). It is unique when the wait falls as ``w`` grows, as it does at a
         TTFT-bound rate in one tier; with a lower tier, fewer hits also mean less to restore,
         which can break that, and bisection then finds one root of several. This is the
         queue's steady state; the collapse a burst can start above the all-miss rate is not

@@ -1,0 +1,79 @@
+{
+ "model": "models/qwen3-next-80b-a3b",
+ "machine": "machines/h200x8-nvlink.yaml",
+ "calibration": null,
+ "curve": "freeinference.lcp.zst (sha256 39f75bbba1ce9125), days 0-4: LRU of freed blocks",
+ "tpot_s": 0.05,
+ "runs": [
+  {
+   "ttft_s": 10.0,
+   "zero-wait": {
+    "colocated": 28.04040531757273,
+    "disaggregated": 23.5377082329934,
+    "colocated_pool": {
+     "rate": 14.020202658786365,
+     "wait_s": 9.933094083335511,
+     "all_miss_rate": 2.4944859748212393,
+     "detail": "batch 64 (61.0 decoding on average), prefill utilisation 0.84, prefill work 65% of the time, decode step 10.3 ms, slot wait 9933 ms, prefix cache 13.51M tokens, hit 89%, all-miss 2.49 req/s; the rate relies on hits, which a burst can lose"
+    },
+    "prefill_pool": {
+     "rate": 8.886734620661596,
+     "wait_s": null,
+     "all_miss_rate": 2.623948201915414,
+     "detail": "utilisation 0.96, mean prefill 108.5 ms, KV transfer 0.7 ms, prefix cache 4.53M tokens, hit 82%, all-miss 2.62 req/s; the rate relies on hits, which a burst can lose"
+    }
+   },
+   "own wait": {
+    "colocated": 24.35291434384428,
+    "disaggregated": 19.687048024900914,
+    "colocated_pool": {
+     "rate": 12.17645717192214,
+     "wait_s": 9.919795397851233,
+     "all_miss_rate": 2.4944859748212393,
+     "detail": "batch 64 (60.7 decoding on average), prefill utilisation 0.89, prefill work 69% of the time, decode step 10.3 ms, slot wait 9920 ms, prefix cache 13.51M tokens, hit 87% at a 9920 ms wait (0 ms: 90%), all-miss 2.49 req/s; the rate relies on hits, which a burst can lose"
+    },
+    "prefill_pool": {
+     "rate": 6.562349341633638,
+     "wait_s": null,
+     "all_miss_rate": 2.623948201915414,
+     "detail": "utilisation 0.95, mean prefill 144.8 ms, KV transfer 0.7 ms, prefix cache 4.53M tokens, hit 75% at a 9855 ms wait (0 ms: 86%), all-miss 2.62 req/s; the rate relies on hits, which a burst can lose"
+    }
+   }
+  },
+  {
+   "ttft_s": 4.0,
+   "zero-wait": {
+    "colocated": 27.90536667162226,
+    "disaggregated": 23.5377082329934,
+    "colocated_pool": {
+     "rate": 13.95268333581113,
+     "wait_s": 3.933450801134391,
+     "all_miss_rate": 2.4944859748212393,
+     "detail": "batch 64 (59.3 decoding on average), prefill utilisation 0.83, prefill work 64% of the time, decode step 10.1 ms, slot wait 3933 ms, prefix cache 13.51M tokens, hit 89%, all-miss 2.49 req/s; the rate relies on hits, which a burst can lose"
+    },
+    "prefill_pool": {
+     "rate": 8.659749390627699,
+     "wait_s": null,
+     "all_miss_rate": 2.623948201915414,
+     "detail": "utilisation 0.92, mean prefill 105.9 ms, KV transfer 0.7 ms, prefix cache 4.53M tokens, hit 82%, all-miss 2.62 req/s; the rate relies on hits, which a burst can lose"
+    }
+   },
+   "own wait": {
+    "colocated": 26.62886629350568,
+    "disaggregated": 22.716643400259724,
+    "colocated_pool": {
+     "rate": 13.31443314675284,
+     "wait_s": 3.929248144675449,
+     "all_miss_rate": 2.4944859748212393,
+     "detail": "batch 64 (59.2 decoding on average), prefill utilisation 0.85, prefill work 66% of the time, decode step 10.1 ms, slot wait 3929 ms, prefix cache 13.51M tokens, hit 89% at a 3929 ms wait (0 ms: 90%), all-miss 2.49 req/s; the rate relies on hits, which a burst can lose"
+    },
+    "prefill_pool": {
+     "rate": 7.572214466753241,
+     "wait_s": null,
+     "all_miss_rate": 2.623948201915414,
+     "detail": "utilisation 0.90, mean prefill 119.4 ms, KV transfer 0.7 ms, prefix cache 4.53M tokens, hit 80% at a 3880 ms wait (0 ms: 84%), all-miss 2.62 req/s; the rate relies on hits, which a burst can lose"
+    }
+   }
+  }
+ ]
+}

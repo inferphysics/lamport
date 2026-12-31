@@ -8,7 +8,7 @@
     | Engine | Block / page | Eviction |
     |---|---|---|
     | vLLM v0.36.0 | 64 tokens (`CacheConfig.DEFAULT_BLOCK_SIZE`; the attention backend may choose another) | LRU; a request's blocks are freed tail first |
-    | SGLang v1.0.1 | 1 token when unset (32 or 64 on some MLA backends) | `lru` by default; also `lfu`, `slru` (protected from 2 hits), `priority`, `tlru` and others. Only leaves of the radix tree are evicted |
+    | SGLang v1.0.1 | 1 token when unset on most backends; 64 on some MLA and MHA backends (e.g. `trtllm_mha`, `hpc_ops`) and platforms (MUSA, ROCm AITER's vectorized layout) | `lru` by default; also `lfu`, `slru` (protected from 2 hits), `priority`, `tlru` and others. Only leaves of the radix tree are evicted |
     | LMCache v0.5.9 | 256-token chunks | none by default: `LRU`, `ARC`, `IsolatedLRU` or `noop` must be set. Eviction runs in batches: at 80% usage, 20% of the held keys go |
 
   - #469's kill criterion: if the hit share moved by less than 0.01 at every cache size across the engines' actual settings, keep the fixed defaults.
@@ -28,7 +28,7 @@ As a check, the direct LRU replay gives exactly the shipped stack-distance curve
 | LMCache ARC | +0.018 / −0.025 | +0.121 / −0.015 |
 | LRU with LMCache's 0.8/0.2 batch eviction | 0 / −0.048 | 0 / −0.034 |
 
-LFU and ARC gain at small caches, where shared system prompts outlive one-off turns, and lose at large ones, where they keep old frequent blocks instead of recent turns. The crossover is around 64–90 s. At the same byte budget, batch eviction never gains: it holds 64–80% of the cache instead of all of it.
+LFU and ARC gain at small caches, where shared system prompts outlive one-off turns, and lose at large ones, where they keep old frequent blocks instead of recent turns. LFU crosses over at about 64–90 s, SLRU at about 128–181 s and ARC at about 181–362 s (`block_policy.json`). At the same byte budget, batch eviction never gains: it holds 64–80% of the cache instead of all of it.
 
 **Block size.** The traces hash 512-token blocks, so they can't show a match inside a block, and every engine's block is finer. The experiment estimates one case: the first block a prompt misses has a cached sibling that ends an earlier prompt part way, as when a later turn continues that prompt. A finer cache would then serve the earlier prompt's whole blocks. Added share over 512-token blocks, at most:
 

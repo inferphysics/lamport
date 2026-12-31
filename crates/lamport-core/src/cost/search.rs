@@ -74,7 +74,7 @@ pub enum Stages {
 
 /// Paired-error band within which two plans' predictions are a tie (`cost-model.md` §12).
 /// Measured on GPUs (`public-calibration.md`): predicted gaps of 10% or less are ordered
-/// correctly 67% of the time, larger gaps 98.7%.
+/// correctly 79% of the time (43 pairs), larger gaps 98.9% (1,237 pairs).
 pub const DEFAULT_TIE_BAND: f64 = 0.10;
 
 /// A time-to-first-token limit on [`CostModel::search_within`]: a plan is eligible only if one

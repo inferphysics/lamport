@@ -140,16 +140,16 @@ its own assumptions.
 
 ## Held-out accuracy
 
-`python experiments/public_calibration/evaluate.py` writes the calibrations and `results/public_calibration/summary.json`. The table reports vLLM median absolute error of mean TPOT. The in-sample column uses `in_sample_as_shipped`, including any fitted prefill efficiency. On MI300X this is 13.87% (14% rounded). The first stage alone gives 13.20% (`in_sample`).
+`python experiments/public_calibration/evaluate.py` writes the calibrations and `results/public_calibration/summary.json`. The table reports vLLM median absolute error of mean TPOT. The in-sample column uses `in_sample_as_shipped`, including any fitted prefill efficiency. On MI300X this is 12.39% (12% rounded). The first stage alone gives 12.25% (`in_sample`).
 
 | Machine | Points | Uncalibrated (bias) | In sample | Held-out run | Held-out model (p90) | Held-out model within 20% |
 |---|---|---|---|---|---|---|
-| 8× H100 SXM | 85 | 42% (−42%) | 4% | 5% | **9%** (19%) | 93% |
-| 8× H200 | 108 | 47% (−47%) | 6% | 7% | **8%** (23%) | 88% |
-| 8× B200 | 174 | 45% (−45%) | 11% | 11% | 33% (77%) | 7% |
-| 8× MI300X | 112 | 55% (−55%) | 14% | 14% | 17% (35%) | 54% |
-| 8× MI325X | 104 | 59% (−59%) | 18% | 28% | 27% (55%) | 40% |
-| 8× MI355X | 151 | 54% (−54%) | 11% | 12% | 37% (89%) | 7% |
+| 8× H100 SXM | 85 | 40% (−40%) | 4% | 4% | **8%** (18%) | 94% |
+| 8× H200 | 108 | 45% (−45%) | 5% | 6% | **7%** (17%) | 95% |
+| 8× B200 | 174 | 47% (−47%) | 6% | 7% | **9%** (21%) | 87% |
+| 8× MI300X | 112 | 53% (−53%) | 12% | 13% | 15% (31%) | 61% |
+| 8× MI325X | 104 | 57% (−57%) | 15% | 24% | 21% (54%) | 45% |
+| 8× MI355X | 151 | 54% (−54%) | 9% | 10% | **8%** (23%) | 85% |
 
 - **Held-out run:** each of the 5 benchmark runs per machine is predicted by a fit to the other runs.
 - **Held-out model:** Llama is predicted by a fit to gpt-oss only, and gpt-oss by a fit to Llama only. This is the test that matters for planning a model nobody has measured.
@@ -410,33 +410,33 @@ for the held-out results and the limits of applying a profile to another workloa
 
 ## Ranking and choices
 
-`python experiments/public_calibration/ranking.py` asks whether the calibrated model orders configurations correctly, and what its choice is worth. InferenceMAX measures one model at several tensor-parallel sizes on one GPU, engine image, workload and concurrency. Over vLLM and TensorRT-LLM that gives 271 groups and 1,255 pairs. Every prediction is **held out**: each benchmark run is predicted by a calibration fitted to the machine's other runs.
+`python experiments/public_calibration/ranking.py` asks whether the calibrated model orders configurations correctly, and what its choice is worth. InferenceMAX measures one model at several tensor-parallel sizes on one GPU, engine image, workload and concurrency. Over vLLM and TensorRT-LLM that gives 272 groups and 1,280 pairs. Every prediction is **held out**: each benchmark run is predicted by a calibration fitted to the machine's other runs.
 
 **Ordering two configurations (TPOT), by Lamport's predicted gap:**
 
 | Predicted gap | Pairs | Correctly ordered |
 |---|---|---|
-| ≤ 5% | 26 | 65% |
-| 5–10% | 37 | 76% |
-| 10–20% | 106 | 96% |
-| 20–30% | 168 | 93% |
-| > 30% | 918 | 99.8% |
-| **> 10% (outside the tie band)** | 1,192 | **98.6%** |
-| **> 20% (the cost model's target: ≥ 95%)** | 1,086 | **98.8%** |
+| ≤ 5% | 10 | 60% |
+| 5–10% | 33 | 85% |
+| 10–20% | 106 | 95% |
+| 20–30% | 157 | 97% |
+| > 30% | 974 | 99.7% |
+| **> 10% (outside the tie band)** | 1,237 | **98.9%** |
+| **> 20% (the cost model's target: ≥ 95%)** | 1,131 | **99.3%** |
 
-This is the evidence for the 10% tie band: inside it, only 71% of pairs are ordered correctly, against 98.6% outside. The median paired error is 8% (90th percentile 27%), against 21% (52%) uncalibrated. By machine, the 90th percentile is 12% on H100, 20% on H200, 25% on MI325X, 26% on B200, 36% on MI355X and 40% on MI300X.
+This is the evidence for the 10% tie band: inside it, only 79% of pairs (43) are ordered correctly, against 98.9% outside. The median paired error is 6% (90th percentile 21%), against 20% (50%) uncalibrated. By machine, the 90th percentile is 12% on H100, 18% on B200 and H200, 22% on MI355X, 23% on MI325X and 37% on MI300X.
 
 **Choosing a configuration.** The decision is the tensor-parallel size with the most output tokens per GPU whose TPOT meets a target. It is scored against the best measured choice in each group where some size meets the target:
 
-| Rule, 20 ms TPOT target (254 decisions) | Best measured choice | Missed the target | Declined (predicted none meets it) | Output per GPU lost when it met the target |
+| Rule, 20 ms TPOT target (255 decisions) | Best measured choice | Missed the target | Declined (predicted none meets it) | Output per GPU lost when it met the target |
 |---|---|---|---|---|
-| Lamport, calibrated | **215 (85%)** | 22 (9%) | 0 | 2.0% |
-| Lamport, calibrated, 10% safety margin | 195 (77%) | **11 (4%)** | 2 | 5.9% |
-| Lamport, uncalibrated | 159 (63%) | 95 (37%) | 0 | 0% |
+| Lamport, calibrated | **213 (84%)** | 19 (7%) | 0 | 2.7% |
+| Lamport, calibrated, 10% safety margin | 194 (76%) | **11 (4%)** | 0 | 6.0% |
+| Lamport, uncalibrated | 151 (59%) | 104 (41%) | 0 | 0% |
 | Always TP=8 | 16 (6%) | 2 (1%) | 0 | **56%** |
-| Smallest TP that holds the model | 140 (55%) | 114 (45%) | 0 | 0% |
+| Smallest TP that holds the model | 140 (55%) | 115 (45%) | 0 | 0% |
 
-At a 10 ms target (173 decisions) the calibrated pick is the best measured choice in 64% of decisions and misses in 14%. At 40 ms (270 decisions) those are 95% and 3%. A tighter target leaves less room for the model's error. That is the case for picking with a margin, or with `lamport size --confidence`.
+At a 10 ms target (173 decisions) the calibrated pick is the best measured choice in 74% of decisions and misses in 9%. At 40 ms (271 decisions) those are 95% and 3%. A tighter target leaves less room for the model's error. That is the case for picking with a margin, or with `lamport size --confidence`.
 
 What this shows is a choice among configurations someone actually ran, on GPUs, for decode at fixed concurrency. It doesn't show a measured speedup of a Lamport plan over an engine's default. That is what `lamport bench ab` measures on your hardware.
 

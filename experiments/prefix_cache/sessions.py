@@ -58,7 +58,7 @@ def read(path: Path, block_tokens: int,
         lo, hi = (None, None) if days is None else (t0 + days[0] * 86400e6, t0 + days[1] * 86400e6)
         out = []
         for _ in range(n_req):
-            st, ct, _c, _p, _n, sess, _u, nb, inl, _o, _t, _ty = REC.unpack(f.read(REC.size))
+            st, ct, _c, _p, _n, sess, _u, nb, inl, outl, _t, _ty = REC.unpack(f.read(REC.size))
             ids = np.frombuffer(f.read(16 * nb), np.uint64)[0::2]
             if lo is not None and not lo <= st < hi:
                 continue
@@ -67,7 +67,8 @@ def read(path: Path, block_tokens: int,
                 blocks.append(int(ids[-1]))
             out.append({"start_s": st / 1e6, "complete_s": ct / 1e6,
                         "session": sess or -len(out) - 1,  # no session: a session of its own
-                        "input_length": inl, "hash_ids": blocks})  # fmt: skip
+                        "input_length": inl, "output_length": outl,
+                        "hash_ids": blocks})  # fmt: skip
     return out, {"requests": n_req, "trace_block_tokens": bsz}
 
 

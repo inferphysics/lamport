@@ -72,7 +72,7 @@ Two other splits sit within the 10% paired-error band:
 - `tp=1 dp=2 pp=1 ep=True` (`1.039×` slower, ~17.4 ms/token): attention runs replicated with data parallelism (32 sequences per rank), while experts are sharded across the 2 GPUs with expert parallelism.
 - `tp=2 dp=1 pp=1 ep=True` (`1.083×` slower, ~18.1 ms/token): tensor-parallel attention plus expert-parallel routing.
 
-Lamport lists them as **ties** rather than claiming TP=2 beats them. Across 1,255 measured GPU pairs in [the public calibration evaluation](design/public-calibration.md#ranking-and-choices), pairs predicted within 10% were ordered correctly only 67% of the time (against 98.7% when predicted more than 10% apart). If you care about the last few percent between `tp=2` and `tp=1 dp=2 ep=True`, measure both on your GPUs ([section 5](#comparing-a-tied-split)).
+Lamport lists them as **ties** rather than claiming TP=2 beats them. Across 1,280 measured GPU pairs in [the public calibration evaluation](design/public-calibration.md#ranking-and-choices), pairs predicted within 10% were ordered correctly only 79% of the time (against 98.9% when predicted more than 10% apart). If you care about the last few percent between `tp=2` and `tp=1 dp=2 ep=True`, measure both on your GPUs ([section 5](#comparing-a-tied-split)).
 
 ### What `--calibration public` changed
 

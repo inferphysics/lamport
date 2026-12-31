@@ -279,7 +279,11 @@ class Space:
 def _fast_tier(m: dict[str, Any]) -> dict[str, Any]:
     """The largest fast tier that holds weights: the one published runs read them from (HBM on
     RNGD, not its 256 MB of SRAM; the only one on a GPU)."""
-    kinds = ("hbm", "gddr", "sram")
+    kinds: tuple[str, ...] = ("hbm", "gddr", "sram")
+    # On a unified GPU the sole LPDDR tier serves weights. In a mixed system the
+    # larger LPDDR pool must not outrank the existing on-device choice (see #285).
+    if len(m["device"]["tiers"]) == 1:
+        kinds += ("lpddr",)
     fast = [t for t in m["device"]["tiers"]
             if "weights" in t.get("uses", []) and t.get("kind") in kinds]  # fmt: skip
     if not fast:

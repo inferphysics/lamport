@@ -18,6 +18,22 @@ H100 = "h100x8-nvlink"
 SRC = public.Source("https://example.org/run", "open-benchmark", "2026-01-01", "raw-file")
 
 
+def test_calibration_on_unified_memory_preserves_mixed_tier_selection() -> None:
+    for name, expected in (
+        ("m4-pro-20-bf16", "unified"),
+        ("gh200", "hbm"),
+        ("corsair-1card", "sram"),
+    ):
+        spec = machine.load(ROOT / "machines" / f"{name}.yaml").data
+        assert public.space(spec, ()).tier == expected
+
+    spec = machine.load(ROOT / "machines/m4-pro-20-bf16.yaml").data
+    (tier,) = spec["device"]["tiers"]
+    tier["uses"] = ["kv"]
+    with pytest.raises(ValueError, match="no fast weight tier"):
+        public.space(spec, ())
+
+
 def _point(i: int, **kw: object) -> public.Point:
     base = public.Point(
         id=f"p{i}", source=SRC, engine="vllm", model="llama-3.1-8b", machine=H100, tp=1,

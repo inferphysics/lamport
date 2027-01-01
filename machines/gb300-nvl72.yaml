@@ -29,7 +29,8 @@
 #   2.5 PFLOPS BF16/FP16 and 1.25 PFLOPS TF32, plus 80 TFLOPS FP32 (72 x 80 = 5,760
 #   TFLOPS; the table rounds this to 6 PFLOPS). Blackwell Ultra cuts INT8 and FP64 hard
 #   against Blackwell: INT8 dense falls from 5 POPS to 165 TOPS per GPU. Compute
-#   efficiencies are Lamport defaults until calibrated, as in machines/gh200.yaml.
+#   efficiencies are uncalibrated defaults, so the compute block is marked assumed,
+#   as in machines/gb200-nvl72.yaml.
 # - HBM3e: 288 GB per Blackwell Ultra GPU (72 x 288 GB = 20.736 TB; NVIDIA's table rounds
 #   the rack total to 20 TB) at up to 576 TB/s per rack = 8 TB/s per GPU.
 # - NVLink 5 domain: all 72 GPUs connect through rear blind-mate cable cartridges to 9
@@ -178,8 +179,8 @@ device:
       fp32: 80e12
     efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
     source:
-      ref: "Dense per-GPU peaks from NVIDIA GB300 NVL72 Specifications (https://www.nvidia.com/en-eu/data-center/gb300-nvl72, Footnotes 1-2: FP4 sparse | dense 1,440 | 1,080 PFLOPS rack = 20 | 15 PFLOPS per GPU; FP8/FP6, INT8, FP16/BF16 and TF32 sparse-only, halved here): 15 PFLOPS FP4, 5 PFLOPS FP8, 165 TOPS INT8 (330 TOPS sparse per GPU), 2.5 PFLOPS BF16/FP16, 1.25 PFLOPS TF32, 80 TFLOPS FP32. Efficiencies are Lamport defaults until calibrated, as in machines/gh200.yaml."
-      confidence: vendor_doc
+      ref: "Dense per-GPU peaks from NVIDIA GB300 NVL72 Specifications (https://www.nvidia.com/en-eu/data-center/gb300-nvl72, Footnotes 1-2: FP4 sparse | dense 1,440 | 1,080 PFLOPS rack = 20 | 15 PFLOPS per GPU; FP8/FP6, INT8, FP16/BF16 and TF32 sparse-only, halved here): 15 PFLOPS FP4, 5 PFLOPS FP8, 165 TOPS INT8 (330 TOPS sparse per GPU), 2.5 PFLOPS BF16/FP16, 1.25 PFLOPS TF32, 80 TFLOPS FP32. Block marked assumed because decode/prefill/attention efficiencies are uncalibrated defaults."
+      confidence: assumed
 topology:
   - level: nvlink
     devices: 72

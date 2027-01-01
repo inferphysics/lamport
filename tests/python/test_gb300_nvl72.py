@@ -29,7 +29,8 @@ def test_gb300_nvl72_validates_and_matches_published_totals() -> None:
     assert report.ok, [str(i) for i in report.issues]
     assert report.issues == ()
     assert report.unsourced == 0
-    # Only the carried-over NVLink hop latency is assumed; every other figure is vendor_doc.
+    # The compute block (uncalibrated efficiencies) and the carried-over NVLink hop
+    # latency are assumed; every other figure is vendor_doc.
     assert report.weakest_confidence == "assumed"
 
     data = report.machine.data

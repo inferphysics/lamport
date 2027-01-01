@@ -1,10 +1,10 @@
-# Five shared-boundary planes on Samsung SF7, no ECC or repair
+# Four 27 nm planes on Samsung SF7, no ECC or repair
 
 [Machine](machine.yaml) · [Prices](../../silicon/sf7-split-rows.yaml) ·
 [Search result](sizing.json) · [Tests](../../tests/python/test_sf7_split_rows.py) ·
 [Registration](https://github.com/inferphysics/lamport/issues/39#issuecomment-8190057052)
 
-**$113.60 per card at 9.627 ms/token**, 0 of 36 silicon figures assumed,
+**$109.34 per card at 9.627 ms/token**, 0 of 36 silicon figures assumed,
 for the [Challenge 8](../../HACKATHON.md#8-design-the-cheapest-chip)
 workload: Llama-3.1-70B, FP8 weights/KV/compute, 32 concurrent requests,
 4,096-token context. The engine picks TP8, DP1, PP1 with no host spill;
@@ -12,6 +12,35 @@ the bottleneck is compute. This is a hypothetical accelerator, not a
 shipping product, and the machine file itself is marked `assumed` — the
 36 figures are the silicon file's.
 
+
+## Update: four planes at 27 nm (#505 geometry, no ECC or repair)
+
+#505 by @yonabeya moved to $112.62 with four planes at the next
+roadmap point (27 nm staggered pitch, F = 9 nm interpolation:
+DRAM wafer $7,110, defect 0.0833/cm2, wafer yield 0.97118),
+SECDED and one repair group retained, site 3.944 x 4.968 mm =
+19.593792 mm2, 15 panels, explicit schedule 9.852 ms. This update
+adopts that geometry and process interpolation with credit and
+drops the 12 check wires per 1,024 and the 16-column repair group
+(four dummy columns and four spare plus four dummy wordlines
+retained). By #505's own layout arithmetic bitlines fall
+33,792 -> 32,896, array width 960 -> 935 um, height 1,230 ->
+1,228 um, site 3.844 x 4.960 mm = **19.06624 mm2**. Fixed area is
+#505's ledger recomputed at this site minus its SECDED blocks:
+5.304733 mm2; logic at 15 panels totals 17.969 mm2, a 1.097 mm2
+margin, so the 15th panel the explicit schedule needs costs
+nothing extra (engine TPOT 9.212 ms at 122.88 TFLOP/s; the grid
+winner at 14 panels is 9.627 ms at the same $109.34). Test:
+(1 + 14/16 + 4 x 0.018) x 19.06624 x 6/50 x 0.0382 x 321.943/218.056
+= $0.2512, rounded up to $0.26. Static 11.07 W (check-traffic and
+selector terms removed), total 98.46 W at 15 panels; cap scaled
+by area from #505's 111.03 W to 108.04 W. Result: **$109.34/card**,
+0/36 assumed, $3.28 under #505. What is given up, as before:
+in-service correction and column repair; no yield credit was
+taken for either in #505 or here, defect charge stands in full.
+Sensitivity: bond 95% $130.79, defect 2x $111.16, wafer $9,000
+$111.89, edge 3 mm $110.77, eight-port test $110.39. The
+five-plane history below is retained for provenance.
 
 ## Update: shared pins, no check wires, no repair
 

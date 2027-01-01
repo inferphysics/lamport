@@ -1,4 +1,6 @@
-# Challenge 8. Eight equal stacks, five DRAM planes each, logic on Samsung SF7.
+# Challenge 8. Eight equal stacks, four DRAM planes each, logic on Samsung SF7.
+# Four-plane 27 nm geometry and F=9 nm process interpolation from #505
+# (credit yonabeya), without its check wires or repair group.
 # Six-plane wide-mat geometry from #455 (credit strongkeep-debug,
 # building on #460), without its SECDED check columns: the no-ECC stance of
 # this entry's seven-plane revision and of #455's prior revision. SF7 pricing,
@@ -6,7 +8,7 @@
 # See experiments/sf7_split_rows/README.md. Path references to
 # experiments/split_rows/... are to the #455 study.
 schema: silicon-v1
-description: "Five bonded memory planes on SF7 logic. Shared-boundary mats, no ECC."
+description: "Four bonded memory planes on SF7 logic. 27 nm staggered pitch, no ECC or repair."
 currency: USD
 wafer:
   price:
@@ -47,10 +49,10 @@ wafer:
       confidence: vendor_doc
 wafer_bonded:
   dram_wafer_price:
-    value: 5992
+    value: 7110
     source:
       ref: >-
-        Tokyo Electron, May 2026 Investors' Guide, generic DRAM
+        Four-plane update: F = 9 nm interpolation (2 x [10] 5992 + [7] 9346) / 3 = 7110, credit #505 yonabeya, TEL Nov 2026 guide p.65 0a roadmap https://www.tel.com/ir/library/investors-guide/hq95qj0000000734-att/InvestorsGuide_E20261109_rev02.pdf#page=65 . Prior note: Tokyo Electron, May 2026 Investors' Guide, generic DRAM
         roadmap p. 58, 1d at F=10 nm. Pre-production projection.
         https://www.tel.com/ir/library/investors-guide/hq95qj0000000734-att/InvestorsGuide_E20260511_rev00.pdf#page=58
         Use the single 10 nm process proxy in Bai et al., AccelStack,
@@ -78,19 +80,19 @@ wafer_bonded:
         credit for parallel contacts. See the 0.95 AccelStack control in experiments/split_rows (#455).
       confidence: estimate
   dram_wafer_yield:
-    value: 0.975
+    value: 0.9711818181818181
     source:
       ref: >-
-        AccelStack, ICCAD 2025, parameter.ini [16]: wafer_yield 0.975.
+        Four-plane update: (7 x [5] 0.969 + 4 x [16] 0.975) / 11 = 0.97118, credit #505. Prior: AccelStack, ICCAD 2025, parameter.ini [16]: wafer_yield 0.975.
         Retain the nearest listed process with this field as a proxy for
         Ywafer in Eq. 7. Neither [14] nor [10] specifies this factor.
         https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
       confidence: estimate
   defect_density_per_cm2:
-    value: 0.08
+    value: 0.08333333333333333
     source:
       ref: >-
-        AccelStack, parameter.ini [14] and [10] both give 0.08
+        Four-plane update: (2 x [10] 0.08 + [7] 0.09) / 3 = 0.08333, credit #505. Prior: AccelStack, parameter.ini [14] and [10] both give 0.08
         defects per cm2. Use [10] as for dram_wafer_price.
         https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
       confidence: estimate
@@ -103,10 +105,10 @@ wafer_bonded:
         https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
       confidence: estimate
   layer_per_area:
-    value: 129925075.19824994
+    value: 160149736.50
     source:
       ref: >-
-        Usable B/mm2 per plane: 12163481600/5/(4.240 x 4.416). Adopt #505 five-plane geometry (credit yonabeya: broadcast address/strobes with per-plane select, staggered 30 nm pitch, shared boundary mats, 14 um strip, 24 um rim) and drop its 12 check wires per 1024, its 16-column repair group and its 4 spare wordlines per strip; 4 dummy columns and 4 dummy wordlines retained. Site 4.240 x 4.416 mm = 18.72384 mm2 by #505 layout arithmetic (bitlines 32896, height 1092 um, width 1048 um). No yield credit was taken for repair or correction in any entry, and none is taken here: factory screen rejects faulty stacks, defect density charged in full. What is given up: in-service correction and row/column repair. Prior geometry notes follow.
+        Usable B/mm2 per plane: 12213813248/4/(3.844 x 4.960) = 160149736.50. Four-plane 27 nm geometry from #505 (credit yonabeya) dropping its 12 check wires per 1024 and 16-column repair group: bitlines 32896, site 19.06624 mm2 by #505 layout arithmetic. Prior five-plane note: 12163481600/5/(4.240 x 4.416). Adopt #505 five-plane geometry (credit yonabeya: broadcast address/strobes with per-plane select, staggered 30 nm pitch, shared boundary mats, 14 um strip, 24 um rim) and drop its 12 check wires per 1024, its 16-column repair group and its 4 spare wordlines per strip; 4 dummy columns and 4 dummy wordlines retained. Site 4.240 x 4.416 mm = 18.72384 mm2 by #505 layout arithmetic (bitlines 32896, height 1092 um, width 1048 um). No yield credit was taken for repair or correction in any entry, and none is taken here: factory screen rejects faulty stacks, defect density charged in full. What is given up: in-service correction and row/column repair. Prior geometry notes follow.
         Shared-boundary geometry from #505 (credit yonabeya, on #455/#460): 484 logical rows, side stripes, 2 um bands, plane 4.411417910447762 x 3.936 mm; check columns dropped (33,920 bitlines, width scaled by 33920/34304). Prior geometry from #455 (credit strongkeep-debug):
         16 ports in a 4 x 4 grid, each port a 1073.378 x 1004 um array
         plus a 22 x 1004 um pad field, 24 um rim per edge. Count 32 by
@@ -157,10 +159,10 @@ wafer_bonded:
         https://www.freepatentsonline.com/y2020/0185337.html
       confidence: estimate
   max_layers:
-    value: 5
+    value: 4
     source:
       ref: >-
-        Five-plane geometry from #505 (credit yonabeya): 4.356 x 4.464 mm
+        Four-plane 27 nm geometry from #505 (credit yonabeya), site 3.844 x 4.960 mm. Prior five-plane: 4.356 x 4.464 mm
         site, 19.445184 mm2, staggered 30 nm capacitor pitch, one repair
         group per mat, shared end mats. Check columns dropped with no
         footprint credit taken. Li et al., ATLAS, Table 3,
@@ -175,10 +177,10 @@ wafer_bonded:
         wafers at these pitches with this DRAM process or yield.
       confidence: estimate
   test_price:
-    value: 0.25
+    value: 0.26
     source:
       ref: >-
-        USD per diced stack before attach: (1 + 14/16 + 5 x 0.018) x 18.72384 x 6/50 x 0.0382 x 321.943/218.056 = 0.2490, rounded up to 0.25. Sixteen-port broadcast as priced here before; #505 adopted the same width. Scale the example of Taouil
+        USD per diced stack before attach: (1 + 14/16 + 4 x 0.018) x 19.06624 x 6/50 x 0.0382 x 321.943/218.056 = 0.2512, rounded up to 0.26. Prior: (1 + 14/16 + 5 x 0.018) x 18.72384 x 6/50 x 0.0382 x 321.943/218.056 = 0.2490, rounded up to 0.25. Sixteen-port broadcast as priced here before; #505 adopted the same width. Scale the example of Taouil
         et al., ATS 2010, Secs. III and IV-A, 3.82 US cents per tester
         second, six seconds per die at 50 mm2, 1:100 interconnect check.
         https://pure.tue.nl/ws/portalfiles/portal/114339147/ats10.pdf#page=6
@@ -239,10 +241,10 @@ wafer_bonded:
       confidence: estimate
 area:
   fixed:
-    mm2: 5.23651893408
+    mm2: 5.30473321728
     source:
       ref: >
-        #505 fixed-area ledger (5.5046631104 mm2 at its 19.30512 mm2 site, credit yonabeya) recomputed at this 18.72384 mm2 site (5.444433 mm2) minus its SECDED protection blocks 16 x 114.048 x 113.940 um2 = 0.207914 mm2: 5.236519 mm2. Logic total 17.316 mm2 fits the site with 1.408 mm2 margin. Prior ledger: Li et al., ATLAS, Tables 3-4 and the Stratum comparison at 7 nm.
+        #505 four-plane fixed ledger recomputed at this 19.06624 mm2 site minus SECDED blocks: 5.304733 mm2. Logic at 15 panels 17.969 mm2 fits with 1.097 mm2 margin. Prior ledger: Li et al., ATLAS, Tables 3-4 and the Stratum comparison at 7 nm.
         Transfer the non-core fraction, unequal vector groups, 24 um rim,
         pad fields on logic and one smaller control complex, following
         #455 (credit strongkeep-debug) at the narrower rectangle.
@@ -410,10 +412,10 @@ packaging:
         (https://people.iiis.tsinghua.edu.cn/~gaomy/pubs/gemini.hpca24.pdf#page=8).
 power:
   static_w:
-    value: 11.30
+    value: 11.07
     source:
       ref: >
-        #505 static ledger (12.98 W, credit yonabeya) at this site: idle density term 4.85 W, steering 5.471474 W, duplicate wiring/test/sequencers 0.284854 W, row allowance 0.692 W without check wires; check traffic 0.16896 W and protected selectors 0.623096 W removed with the check bits. Total 11.30 W. Prior ledger: charge idle plus control, vectors and two whole fabric
+        #505 four-plane static ledger (13.02 W, credit yonabeya) minus protection terms, idle recomputed at this site: total 11.07 W. Prior ledger: charge idle plus control, vectors and two whole fabric
         allowances, allowing overlap between those estimates,
         following #455 (credit strongkeep-debug) without its
         check-bit terms. As in #454, start with TPUv4i Table 1,
@@ -503,10 +505,10 @@ power:
         https://www.prnewswire.com/news-releases/blue-cheetah-demonstrates-industry-leading-silicon-proven-die-to-die-interconnect-solution-for-chiplets-301831103.html
       confidence: estimate
   cap_w:
-    value: 94.30
+    value: 108.04
     source:
       ref: >-
-        Per-stack ceiling on this 18.72384 mm2 site: #505 concentrated-panel spatial screen rerun on this rectangle (vacant sites 5 and 10) gives 61.07 C rise at 94.26 W, so an 85 C limit needs inlet at or below 23.9 C; cap set 94.30 W. At 25 C inlet this design fails the concentrated screen by about 1.1 C, disclosed; extra cooling cost outside score as in #455/#505. Prior ceiling note: per-stack ceiling on a 18.001537 mm2 site. Allow 85 C per
+        Per-stack ceiling scaled by area from #505 four-plane cap 111.03 W at 19.593792 mm2: 111.03 x 19.06624 / 19.593792 = 108.04 W. #505 reports 79.26 C peak at 25 C inlet for its design; spatial model not rerun on this rectangle, disclosed. Prior ceiling note: per-stack ceiling on a 18.001537 mm2 site. Allow 85 C per
         Li et al., Fig. 12, https://arxiv.org/pdf/2604.08044#page=9.
         Require a 17 C cooler inlet. The uniform-temperature
         formula below gives 112.30 W, but #455 (credit

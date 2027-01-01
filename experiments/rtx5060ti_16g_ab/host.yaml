@@ -1,0 +1,66 @@
+# One desktop GeForce RTX 5060 Ti 16GB with host memory as a weights-only tier, for the
+# serving A/B in this directory. Compute and GDDR7 figures are those of
+# machines/rtx5060ti-16g-1.yaml. Two things differ:
+#   - gddr capacity is the memory the engine is given, 0.78 of the 15.93 GiB vLLM sees, not
+#     the 16 GB on the box: the desktop uses about 2.3 GiB of this card.
+#   - a host tier, so the planner can weigh offloading against queueing (#376, #431).
+schema: machine-v1
+name: rtx5060ti-16g-1-host
+description: "One desktop NVIDIA GeForce RTX 5060 Ti 16GB, with host memory for weights"
+cost_kind: layerwise
+device_count: 1
+device:
+  paths:
+    - id: gddr
+      read_bytes_per_s: 448GB/s
+      source:
+        ref: "PNY GeForce RTX 5060 Ti 16GB brochure: 128-bit, 28 Gbps, 448 GB/s memory bandwidth."
+        confidence: vendor_doc
+    - id: pcie
+      read_bytes_per_s: 28.5GB/s
+      source:
+        ref: "Pinned host-to-device copies of 1 GiB under WSL2: median of 12, 28.5 GB/s (pcie.py). Link reported as PCIe 5.0 x8."
+        confidence: measured
+  tiers:
+    - name: gddr
+      kind: gddr
+      path: gddr
+      capacity_bytes: 13.34GB
+      kv_formats: [fp16, bf16]
+      uses: [weights, kv, scratch]
+      source:
+        ref: "vLLM 0.36.0 startup log: --gpu-memory-utilization 0.78 is 12.42 GiB of 15.93 GiB."
+        confidence: measured
+    - name: host
+      kind: host
+      path: pcie
+      capacity_bytes: 16GB
+      uses: [weights]
+      source:
+        ref: "WSL2 guest memory, MemTotal 16,375,884 kB in /proc/meminfo."
+        confidence: measured
+  compute:
+    peak_flops_per_s: {fp16: 47.2e12, bf16: 47.2e12, fp8: 94.5e12, fp4: 373e12}
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+    source:
+      ref: "Dense MMA rates with FP32 accumulation, measured on one card at about 2.86 GHz as 52.5, 52.5, 105, 413 TFLOP/s (fp16, bf16, fp8, fp4) and rescaled to the 2.57 GHz boost clock. Samples in experiments/rtx5060ti_16g/run-0.json to run-4.json. Efficiencies are unchanged assumptions from rtx4090x4.yaml."
+      confidence: assumed
+topology:
+  - level: node
+    devices: 1
+    bytes_per_s: 0
+    hop_ns: 0
+    source:
+      ref: "One card, hence no inter-device link or hop. The card is PCIe 5.0 x8 (PNY brochure)."
+      confidence: vendor_doc
+power:
+  device_idle_w: 27.0
+  device_max_w: 180
+  host_w: 0
+  source: {ref: "NVIDIA RTX 5060 family specifications: Total Graphics Power 180 W; host not counted; device idle not published, assumed 15% of device_max_w", confidence: assumed}
+capabilities:
+  hal_level: 0
+  decode_from_host: true
+source:
+  ref: "NVIDIA GeForce RTX 5060 family product page, https://www.nvidia.com/en-us/geforce/graphics-cards/50-series/rtx-5060-family/"
+  confidence: vendor_doc

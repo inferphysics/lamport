@@ -1,10 +1,10 @@
-# Four logical planes on two vertical-bitline wafers over Samsung SF7, no ECC or repair
+# Eleven columns per arm on two vertical-bitline wafers over Samsung SF7, no ECC or repair
 
 [Machine](machine.yaml) · [Prices](../../silicon/sf7-split-rows.yaml) ·
 [Search result](sizing.json) · [Tests](../../tests/python/test_sf7_split_rows.py) ·
 [Registration](https://github.com/inferphysics/lamport/issues/39#issuecomment-8190057052)
 
-**$55.66 per card at 9.627 ms/token**, 0 of 36 silicon figures assumed,
+**$51.91 per card at 9.627 ms/token**, 0 of 36 silicon figures assumed,
 for the [Challenge 8](../../HACKATHON.md#8-design-the-cheapest-chip)
 workload: Llama-3.1-70B, FP8 weights/KV/compute, 32 concurrent requests,
 4,096-token context. The engine picks TP8, DP1, PP1 with no host spill;
@@ -12,6 +12,56 @@ the bottleneck is compute. This is a hypothetical accelerator, not a
 shipping product, and the machine file itself is marked `assumed` — the
 36 figures are the silicon file's.
 
+
+## Update: eleven columns, 140 levels (#460 geometry, no parity lanes)
+
+#460 by @Neutize moved to $53.22 by putting eleven columns per arm
+on two 140-level memory wafers (port 684 x 1496 um, site 2.784 x
+6.032 mm = 16.793088 mm2, four striped parity lanes per 1024
+payload bits, test $0.33 rotating-mask screen, cap 98 W) and
+repricing the memory wafer to $5,008 by counting 1,252 whole
+7.45 x 7.15 mm reference dies on a translated grid instead of
+1,327 disk-area equivalents. This update adopts that geometry
+and **all of those process prices** with credit, and drops the
+parity lanes: the optional 65th group of 16 taps per mat goes,
+so taps fall 1048 -> 1032 (eight guards retained), tile body
+104.8 -> 103.2 um, band 187 -> 185.4 um (via/contact bays and
+both 29.1 um ends unchanged), port 684 x 1483.2 um, site 2.784 x
+5.9808 mm = **16.6505472 mm2**; physical streams per port fall
+1028 -> 1024. Body fit by #460's own allocation rates: sense
+amplifiers 4 x 1032 x 0.50 + I/O 1024 x 1.21 + nine registers
+1069.911 = 4372.951 um2 in a 4411.8 um2 tile body. Fixed area is
+#460's ledger minus its 0.017 mm2 parity trees: 6.9109412736
+mm2 (row indexing and test logic retained); logic at 14 panels
+totals 16.587 mm2, a 0.064 mm2 margin (15 panels do not fit, so
+the grid winner stays 114.688 TFLOP/s, engine TPOT 9.627 ms, and
+#460's explicit 9.876 ms schedule carries over with no parity
+traffic added). Test keeps this entry's 16-port broadcast,
+keeping #460's 10.8% path allowance: (1 + 14/16 + 0.108) x
+16.6505472 x 6/50 x 0.0382 x 321.943/218.056 = $0.2235, rounded
+up to $0.23, losing #460's rotating-mask idle-neighbor checks
+and parity probes. Static power keeps #460's full 19.25 W
+including its 0.5 W parity/indexing provision, so no power
+credit is taken for dropping the lanes; total 94.65 W under a
+97 W cap (#455's 104 W scaled by area as #460 scaled it, spatial
+model not rerun on this rectangle; at a 25 C inlet it fails as
+#460/#455 do). Result: **$51.91/card**, 0/36 assumed, $1.31
+under #460. What is given up: #460's burst detection — a flipped
+bit in service is neither corrected nor detected; no yield credit
+was taken for parity in #460 or here, the factory screen rejects
+faulty stacks and the defect charge stands in full. The process
+dependence #460 flags (140 levels vs the 87 simulated, no quote
+for the extra layers, whole-die wafer conversion, independent
+wafer losses) applies unchanged. Sensitivity: #460 test $0.33
+-> $52.77, #460 site area alone -> $52.35, common memory wafer
+$5,308 -> $53.23 (against #460's $54.55 at that same price, so
+the lead does not rest on the wafer conversion), bond 95%
+$56.61, defect 2x $52.64, logic wafer $9,576 $54.11, edge 3 mm
+$52.55, scribe 17.5 um $52.01. Checked and not taken: ten
+columns per arm (152 levels with no price source for the extra
+layers #460 already flags as unquoted), fewer guard taps, a
+cheaper logic node. The two-wafer history below is retained for
+provenance.
 
 ## Update: two wafers, open bitlines (#455 geometry, no ECC or repair)
 
@@ -396,7 +446,7 @@ up outgrows the memory footprint and costs more.
 Scorer output:
 
 ~~~text
-cost 68 USD at TPOT 9.63 ms; 0 of 36 silicon figures assumed; 5 published as a range, taken at the midpoint
+cost 52 USD at TPOT 9.63 ms; 0 of 36 silicon figures assumed; 5 published as a range, taken at the midpoint
 ~~~
 
 ## Reproduce

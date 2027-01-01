@@ -1,13 +1,12 @@
 # Challenge 8. Eight equal stacks, four logical planes on two memory wafers
-# each, logic on Samsung SF7. Two-wafer open-bitline geometry and ALL process
-# prices from #455 (credit strongkeep-debug, building on #505/#460), without
-# its SECDED check group or shift-repair spare group: the no-ECC stance of
-# this entry (#474) since its seven-plane revision. Test broadcast to all
-# 16 ports also from this entry. Path references to
-# experiments/split_rows/... are to the #455 study. See
+# each, logic on Samsung SF7. Eleven-column, 140-level two-wafer geometry
+# and ALL process prices from #460 (credit Neutize, building on #455 by
+# strongkeep-debug and #505 by yonabeya), without its four striped parity
+# lanes: the no-ECC stance of this entry (#474) since its seven-plane
+# revision. Test broadcast to all 16 ports also from this entry. See
 # experiments/sf7_split_rows/README.md.
 schema: silicon-v1
-description: "Four logical planes on two 128-level vertical bitline wafers over SF7 logic, no ECC or repair."
+description: "Four logical planes on two 140-level, eleven-column vertical bitline wafers over SF7 logic, no ECC or repair."
 currency: USD
 wafer:
   price:
@@ -55,9 +54,19 @@ wafer:
       confidence: vendor_doc
 wafer_bonded:
   dram_wafer_price:
-    value: 5308
+    value: 5008
     source:
       ref: >-
+        Adopted from #460 by @Neutize (credit): count whole reference
+        dies instead of disk-area equivalents. 1252 complete 7.45 x
+        7.15 mm sites fit one translated rectangular grid in a 300 mm
+        disk (no streets, no edge exclusion and every complete site
+        counted good in this conversion only; the accelerator itself
+        still pays the standard edge, streets and yield charges).
+        1252 x 2 x 2 = 5008. The earlier 1327-equivalent figure
+        (5308) is retained below as the common-price control; at
+        5308 this design costs more and the ranking against #460
+        rests on the smaller site and test instead (README).
         Estimate in USD at mature volume. KGI and TrendForce,
         Memory Sector, Apr 30 2025, Fig. 13, p. 6. Read the
         solid 1alpha production cost line at about 2.0 USD per
@@ -136,11 +145,34 @@ wafer_bonded:
         https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
       confidence: estimate
   layer_per_area:
-    value: 350874851.994852
+    value: 366769124.800895
     source:
       ref: >-
         Payload B per mm2 per bonded memory wafer before the 5%
         service reserve. Two logical planes on one physical wafer.
+        16 x 2 x 64 x 1456 x 2048 / (2.784 x 5.9808). Adopt the
+        eleven-column, 140-level geometry of #460 by @Neutize
+        (credit; port 684 x 1496 um in eight 187 um bands, tile
+        42.75 um wide, 1048 taps per mat = 64 data groups of 16
+        plus one optional parity group plus eight guards, site
+        2.784 x 6.032 mm = 16.793088 mm2) and drop the optional
+        parity group: taps fall 1048 -> 1032 (eight guards
+        retained), tile body 104.8 -> 103.2 um at the 100 nm
+        transverse pitch, band 187 -> 185.4 um (12 um via bay,
+        12 um contact bay and both 29.1 um ends unchanged), port
+        684 x 1483.2 um, site 2.784 x 5.9808 mm = 16.6505472 mm2
+        with the same 48 um of rim. Physical streams per port
+        fall 1028 -> 1024. Body fit at the smaller size by #460's
+        own allocation rates: sense amplifiers 4 x 1032 x 0.50 +
+        I/O 1024 x 1.21 + nine registers 1069.911 = 4372.951 um2
+        in a 42.75 x 103.2 um tile body of 4411.8 um2. No yield
+        credit for parity or correction was taken in #460 or
+        here; factory screen rejects faulty stacks, defect charge
+        in full. Given up: #460's burst detection (any nonempty
+        corruption in a 64-tap interval of one mat); a flipped bit
+        in service is neither corrected nor detected. The 140
+        levels (vs 87 simulated) and the unquoted extra process
+        steps #460 flags apply unchanged. Prior revision follows.
         2 x 16 x 64 x 1456 x 2048 / (3.000 x 5.8016). Adopt the
         #455 two-wafer open-bitline geometry (credit
         strongkeep-debug) and drop its check group and shift-repair
@@ -211,15 +243,16 @@ wafer_bonded:
     source:
       ref: >-
         USD per diced stack before attach. Sixteen-port broadcast
-        as priced in this entry (#474) before: (1 + 14/16 + 4 x 0.018)
-        x 17.4048 x 6/50 x 0.0382 x 321.943/218.056 = 0.2293,
-        rounded up to 0.23. The sixteen ports are identical and
-        independent, each with its own comparator in the BIST budget,
-        so one broadcast command runs all sixteen; logical planes
-        stay serial because only one plane uses a port at a time.
-        This loses the idle-neighbor / paired-mask checks and the
-        second wire setting of #455's selected program ($0.37,
-        sensitivity in README); no shipped defect rate is inferred.
+        as priced in this entry (#474) before, keeping #460's
+        10.8% path allowance: (1 + 14/16 + 0.108) x 16.6505472
+        x 6/50 x 0.0382 x 321.943/218.056 = 0.2235, rounded up
+        to 0.23. The sixteen ports are identical and independent,
+        each with its own comparator in the BIST budget, so one
+        broadcast command runs all sixteen; logical planes stay
+        serial because only one plane uses a port at a time. This
+        loses the rotating-mask idle-neighbor checks of #460's
+        screen ($0.33, sensitivity in README) and its parity
+        probes; no shipped defect rate is inferred.
         #455 test note follows. Scale the example of Taouil
         et al., ATS 2010, Secs. III and IV-A, 3.82 US cents per tester
         second, six seconds per die at 50 mm2, 1:100 interconnect check.
@@ -288,10 +321,18 @@ wafer_bonded:
       confidence: estimate
 area:
   fixed:
-    mm2: 7.10311172608
+    mm2: 6.9109412736
     source:
       ref: >-
-        Li et al., ATLAS, Tables 3-4 and the Stratum comparison at 7 nm.
+        #460 fixed ledger 6.9279412736 mm2 (credit @Neutize: feed,
+        control and vector modules from #455, 0.017 mm2 striped
+        parity, 0.01 mm2 row indexing, 0.06 mm2 test logic) minus
+        the 0.017 mm2 parity trees dropped here = 6.9109412736
+        mm2; row indexing and test logic retained. Logic at 14
+        panels totals 16.587 mm2 on the 16.651 mm2 site, a
+        0.064 mm2 margin; 15 panels do not fit. Prior revision
+        follows. Li et al., ATLAS, Tables 3-4 and the Stratum
+        comparison at 7 nm.
         Transfer the non-core fraction, two vector groups, 24 um rim,
         pad fields on logic and one smaller control complex.
         Use six 35.424 x 35.64 um blocks (issue, row substitution and four destinations) from the
@@ -476,10 +517,17 @@ packaging:
         (https://people.iiis.tsinghua.edu.cn/~gaomy/pubs/gemini.hpca24.pdf#page=8).
 power:
   static_w:
-    value: 17.44
+    value: 19.25
     source:
       ref: >-
-        #455 static 18.75 W minus SECDED blocks/selectors
+        Adopted unchanged from #460 (credit @Neutize): the full
+        18.75 W #455 control/fixed/prefetch/test allowance plus
+        0.5 W provision for the two parity paths per port and row
+        indexing. The parity paths are dropped here but the whole
+        provision is retained, so no power credit is taken for
+        dropping them; total 94.65 W under the 97 W cap (README).
+        Prior revision follows. #455 static 18.75 W minus SECDED
+        blocks/selectors
         0.62309608 W, check and shift stream switching 448 bits
         x 1.1264 mW = 0.5046272 W, prefetch units on the dropped
         streams 2 x 16 x 28 x 40.99004 uW x 4 = 0.146921 W, 256
@@ -593,11 +641,16 @@ power:
         https://www.prnewswire.com/news-releases/blue-cheetah-demonstrates-industry-leading-silicon-proven-die-to-die-interconnect-solution-for-chiplets-301831103.html
       confidence: estimate
   cap_w:
-    value: 102
+    value: 97
     source:
       ref: >-
         #455 ceiling 104 W on its 17.712 mm2 site scaled by area
-        to this 17.4048 mm2 site: 102.20 W, rounded down to 102 W
+        to this 16.6505472 mm2 site: 97.77 W, rounded down to
+        97 W (the same scaling #460 used to reach 98 W on its
+        16.793088 mm2 site; spatial model not rerun on this
+        rectangle, total power 94.65 W under the cap; at a 25 C
+        inlet it fails as #460/#455 do). Prior revision: scaled
+        to the 17.4048 mm2 site, 102.20 W, rounded down to 102 W
         (spatial model not rerun on this rectangle; total power
         here is under the cap, see README). Per-stack ceiling on
         a 17.712 mm2 site. Allow 85 C per
@@ -663,13 +716,13 @@ power:
 chiplets:
   max: 4
   overhead_mm2:
-    mm2: 0.870
+    mm2: 0.84
     source:
       ref: >-
         Unused. One logic die wins. For a split, use the two-die
         reference from Feng and Ma, Chiplet Actuary, section 4.2,
         scaled to this design. 10% D2D overhead on half the chosen
-        17.4048 mm2 die gives 0.870 mm2 per chiplet rounded up.
+        16.6505472 mm2 die gives 0.84 mm2 per chiplet rounded up.
         https://arxiv.org/pdf/2203.12268#page=4
       confidence: estimate
   assembly:

@@ -1,15 +1,15 @@
 # Challenge 8. Hypothetical, not a shipping accelerator.
 # Eight stacks with 16 shared 1024-pin ports and four logical memory planes
-# on two bonded memory wafers each. Two-wafer open-bitline geometry from
-# #455 (credit strongkeep-debug), without check wires or repair; see
+# on two bonded memory wafers each. Eleven-column, 140-level two-wafer
+# geometry from #460 (credit Neutize), without parity lanes or repair; see
 # README.md here. SRAM path 8192 GB/s follows the #455 accounting
 # (2048 fill + 2048 FIFO reads + 4096 local).
 schema: machine-v1
 name: sf7-split-rows
-description: "Four logical planes on two 128-level vertical bitline wafers over SF7, no ECC or repair, TP8. One KV head per stack, 64 KiB row groups and a two-way ring."
+description: "Four logical planes on two 140-level, eleven-column vertical bitline wafers over SF7, no ECC or repair, TP8. One KV head per stack, 64 KiB row groups and a two-way ring."
 cost_kind: layerwise
 device_count: 8
-source: {ref: "Hypothetical design from #455. See silicon/sf7-split-rows.yaml for the price inputs.", confidence: assumed}
+source: {ref: "Hypothetical design from #460/#455. See silicon/sf7-split-rows.yaml for the price inputs.", confidence: assumed}
 device:
   paths:
     - {id: sram, read_bytes_per_s: 8192GB/s, latency_ns: 5}

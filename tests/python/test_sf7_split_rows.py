@@ -1,4 +1,4 @@
-"""SF7 two-wafer open-bitline card, four logical planes, no ECC or repair."""
+"""SF7 eleven-column two-wafer card, four logical planes, no ECC or repair."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from lamport.silicon import load_silicon
 ROOT = Path(__file__).resolve().parents[2]
 EXP = ROOT / "experiments/sf7_split_rows"
 PRICES = ROOT / "silicon/sf7-split-rows.yaml"
-COST = 55.65780366650398
+COST = 51.907002290151276
 TPOT_S = 0.009627485774754346
 
 
@@ -73,9 +73,9 @@ def test_card_cost_and_breakdown() -> None:
     assert m["device_count"] == 8
     assert book.cost(m) == pytest.approx(COST)
     breakdown = book.breakdown(m)
-    assert breakdown["area_mm2"] == pytest.approx(17.4048)
-    assert breakdown["power_w"] == pytest.approx(92.840576)
-    assert breakdown["power_w"] < 102  # #455 cap scaled by area
+    assert breakdown["area_mm2"] == pytest.approx(16.6505472)
+    assert breakdown["power_w"] == pytest.approx(94.650576)
+    assert breakdown["power_w"] < 97  # #455 cap scaled by area, as #460 scaled it
     assert breakdown["total"] * 8 == pytest.approx(COST)
     assert book.excluded(m) is None
 
@@ -107,11 +107,15 @@ def test_sizing_grid_winner() -> None:
 def test_sensitivity_controls(tmp_path: Path) -> None:
     # Common 95% bond-yield control (AccelStack), as #455 reports.
     assert _variant_cost(tmp_path, ("value: 0.995", "value: 0.95")) == pytest.approx(
-        60.714529396307725
+        56.61475064725121
     )
-    # Test program at #455's selected paired-mask price instead of broadcast.
-    assert _variant_cost(tmp_path, ("value: 0.23", "value: 0.37")) == pytest.approx(
-        56.87457256359241
+    # Test program at #460's rotating-mask screen price instead of broadcast.
+    assert _variant_cost(tmp_path, ("value: 0.23", "value: 0.33")) == pytest.approx(
+        52.77494556861317
+    )
+    # Memory wafer at the common 5308 area-equivalent price (#460: 54.55).
+    assert _variant_cost(tmp_path, ("value: 5008", "value: 5308")) == pytest.approx(
+        53.2267335802606
     )
     # Doubled logic defect density (first 0.09 in the file is the logic one;
     # the DRAM plane carries the same figure further down).
@@ -121,12 +125,12 @@ def test_sensitivity_controls(tmp_path: Path) -> None:
             "edge_exclusion_mm: 2\n  defect_density_per_cm2:\n    value: 0.09",
             "edge_exclusion_mm: 2\n  defect_density_per_cm2:\n    value: 0.18",
         ),
-    ) == pytest.approx(56.479052551626815)
+    ) == pytest.approx(52.63826784458369)
     # Wafer price at the high end of its range, repriced as a range.
     assert _variant_cost(
         tmp_path, ("value: 8576", "value: 9576"), ("range: [7576, 9576]", "range: [8576, 10576]")
-    ) == pytest.approx(57.96194110228727)
+    ) == pytest.approx(54.10655444033349)
     # Edge-loss control: 3 mm DISCO trim; the submitted figure is 2 mm.
     assert _variant_cost(
         tmp_path, ("edge_loss_mm:\n    value: 2", "edge_loss_mm:\n    value: 3")
-    ) == pytest.approx(56.34505832459409)
+    ) == pytest.approx(52.55282290179475)

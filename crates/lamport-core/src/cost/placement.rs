@@ -48,6 +48,10 @@ const CANON_RANK_US: f64 = 1e-3;
 /// Canonical objective: relative premium per layer of distance from the stage's last layer, so
 /// among otherwise equal choices the later layer spills first.
 const CANON_POS: f64 = 1e-7;
+/// Near-tied grouped choices solved per layer before the stage keeps the per-layer MILP.
+const MAX_NEAR_TIES: usize = 7;
+/// Relative difference in canonical cost below which two fixed choices count as tied.
+const TIE_US: f64 = 1e-12;
 /// Relative and absolute slack (microseconds) on the time optimum in the MILP that chooses the
 /// canonical integer columns: solver feasibility noise only.
 const CANON_REL_SLACK: f64 = 1e-9;
@@ -414,7 +418,9 @@ struct EngineFix {
 
 /// Outcome of the grouped Engine model.
 enum EngineCounts {
-    Fixed(EngineFix),
+    /// The grouped time optimum's integer choice, with any other whose canonical cost is close
+    /// enough that the per-layer position premium could prefer it (best first).
+    Fixed(Vec<EngineFix>),
     Infeasible,
     /// More than five paths: solve the per-layer MILP directly.
     Fallback,
@@ -1598,11 +1604,6 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
 
     /// Standard per-stage exact MILP (used for `Mode::Engine` and as fallback for `Mode::Hal`
     /// when a machine has more than 5 latency paths).
-    #[allow(
-        clippy::too_many_lines,
-        clippy::needless_range_loop,
-        clippy::cast_precision_loss
-    )]
     fn solve_stage_milp_standard(
         &self,
         slice: &[usize],
@@ -1610,6 +1611,24 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
         has_head: bool,
         fix: Option<&EngineFix>,
     ) -> Result<Option<StageSolution>, CostError> {
+        Ok(self
+            .solve_stage_canon(slice, has_emb, has_head, fix)?
+            .map(|(sol, _)| sol))
+    }
+
+    /// The per-layer stage MILP, with its canonical cost (premium included).
+    #[allow(
+        clippy::too_many_lines,
+        clippy::needless_range_loop,
+        clippy::cast_precision_loss
+    )]
+    fn solve_stage_canon(
+        &self,
+        slice: &[usize],
+        has_emb: bool,
+        has_head: bool,
+        fix: Option<&EngineFix>,
+    ) -> Result<Option<(StageSolution, f64)>, CostError> {
         let mv = &self.cm.mv;
         let (nl, nt, np) = (slice.len(), self.tiers.len(), mv.num_paths());
         let engine = self.mode == Mode::Engine;
@@ -1892,6 +1911,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
         let Some((xs, obj_us, gap)) = cache::point(&pb, None)? else {
             return Ok(None);
         };
+        let canon: f64 = pb.canon.iter().zip(&xs).map(|(c, v)| c * v).sum();
         let gap = fix.map_or(gap, |f| gap.max(f.gap));
         let order = if engine {
             self.engine_order(slice, &xs, &u)
@@ -1912,14 +1932,17 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             None
         };
         let draft = has_draft.then(|| self.to_fractions(&xs[xd_base..xd_base + nt]));
-        Ok(Some(StageSolution {
-            layers,
-            head,
-            emb,
-            draft,
-            obj_us,
-            gap,
-        }))
+        Ok(Some((
+            StageSolution {
+                layers,
+                head,
+                emb,
+                draft,
+                obj_us,
+                gap,
+            },
+            canon,
+        )))
     }
 
     fn solve_stage_milp(
@@ -1936,8 +1959,8 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
         }
         if self.mode == Mode::Engine && !engine_counts_off() {
             return match self.engine_counts(slice, has_emb, has_head)? {
-                EngineCounts::Fixed(f) => {
-                    self.solve_stage_milp_standard(slice, has_emb, has_head, Some(&f))
+                EngineCounts::Fixed(fixes) => {
+                    self.solve_engine_fixes(slice, has_emb, has_head, &fixes)
                 }
                 EngineCounts::Infeasible => Ok(None),
                 EngineCounts::Fallback => {
@@ -2222,43 +2245,180 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             pb.add_row(..=CAP_RHS, &*cap_row);
         }
 
-        let Some((xs, _, gap)) = cache::point(&pb, None)? else {
+        let Some((xs, time_us, gap)) = cache::point(&pb, None)? else {
             return Ok(EngineCounts::Infeasible);
         };
-        // Lay the groups out per type in the order the per-layer symmetry rows enforce:
-        // nondecreasing `nt * weights tier + expert tier`.
-        let mut per_type: Vec<BTreeMap<usize, usize>> = vec![BTreeMap::new(); n_types];
-        for &(tid, tw, te, m) in &groups {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let n = xs[m].round() as usize;
-            *per_type[tid].entry(tw * nt + te).or_default() += n;
+        let Some(found) =
+            Self::near_ties(&pb, &xs, time_us, &groups, [&xh, &xe, &xd], slice.len())?
+        else {
+            return Ok(EngineCounts::Fallback);
+        };
+        let mut fixes = Vec::with_capacity(found.len() + 1);
+        for (x, g) in std::iter::once((xs, gap)).chain(found) {
+            let tier_of = |cols: &[usize]| cols.iter().position(|&c| x[c] > 0.5);
+            // Lay the groups out per type in the order the per-layer symmetry rows enforce:
+            // nondecreasing `nt * weights tier + expert tier`.
+            let mut per_type: Vec<BTreeMap<usize, usize>> = vec![BTreeMap::new(); n_types];
+            for &(tid, tw, te, m) in &groups {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let n = x[m].round() as usize;
+                *per_type[tid].entry(tw * nt + te).or_default() += n;
+            }
+            let mut queues: Vec<std::vec::IntoIter<(usize, usize)>> = per_type
+                .into_iter()
+                .map(|g| {
+                    g.into_iter()
+                        .flat_map(|(key, n)| std::iter::repeat_n((key / nt, key % nt), n))
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                })
+                .collect();
+            let mut layers = Vec::with_capacity(slice.len());
+            for &tid in slice {
+                let Some(choice) = queues[tid].next() else {
+                    return Err(CostError::Solver(
+                        "engine counts: counts do not cover the stage".into(),
+                    ));
+                };
+                layers.push(choice);
+            }
+            fixes.push(EngineFix {
+                layers,
+                head: if has_head { tier_of(&xh) } else { None },
+                emb: if need_xe { tier_of(&xe) } else { None },
+                draft: if has_draft { tier_of(&xd) } else { None },
+                gap: g,
+            });
         }
-        let mut queues: Vec<std::vec::IntoIter<(usize, usize)>> = per_type
-            .into_iter()
-            .map(|g| {
-                g.into_iter()
-                    .flat_map(|(key, n)| std::iter::repeat_n((key / nt, key % nt), n))
-                    .collect::<Vec<_>>()
-                    .into_iter()
-            })
-            .collect();
-        let mut layers = Vec::with_capacity(slice.len());
-        for &tid in slice {
-            let Some(choice) = queues[tid].next() else {
-                return Err(CostError::Solver(
-                    "engine counts: counts do not cover the stage".into(),
-                ));
+        Ok(EngineCounts::Fixed(fixes))
+    }
+
+    /// Solve the per-layer MILP with each candidate choice fixed and keep the lowest canonical
+    /// cost, premium included: the per-layer optimum is one of them ([`Self::near_ties`]). Two
+    /// candidates at the same cost, or one the fixed solve cannot place (a capacity row met
+    /// only within the solver's tolerance), leave the choice to the per-layer MILP.
+    fn solve_engine_fixes(
+        &self,
+        slice: &[usize],
+        has_emb: bool,
+        has_head: bool,
+        fixes: &[EngineFix],
+    ) -> Result<Option<StageSolution>, CostError> {
+        let reference = || self.solve_stage_milp_standard(slice, has_emb, has_head, None);
+        let mut best: Option<(f64, StageSolution)> = None;
+        let mut tied = false;
+        for f in fixes {
+            let (sol, canon) = match self.solve_stage_canon(slice, has_emb, has_head, Some(f)) {
+                Ok(Some(found)) => found,
+                Ok(None) | Err(CostError::Solver(_)) => return reference(),
+                Err(e) => return Err(e),
             };
-            layers.push(choice);
+            match &best {
+                Some((b, _)) if canon > *b + TIE_US * b.abs().max(1.0) => {}
+                Some((b, _)) if canon >= *b - TIE_US * b.abs().max(1.0) => tied = true,
+                _ => {
+                    tied = false;
+                    best = Some((canon, sol));
+                }
+            }
         }
-        let tier_of = |cols: &[usize]| cols.iter().position(|&c| xs[c] > 0.5);
-        Ok(EngineCounts::Fixed(EngineFix {
-            layers,
-            head: if has_head { tier_of(&xh) } else { None },
-            emb: if need_xe { tier_of(&xe) } else { None },
-            draft: if has_draft { tier_of(&xd) } else { None },
-            gap,
-        }))
+        if tied {
+            return reference();
+        }
+        Ok(best.map(|(_, sol)| sol))
+    }
+
+    /// Other time-optimal integer choices of the grouped model whose canonical cost comes close
+    /// enough to the best that the per-layer position premium could prefer them (#479). The
+    /// grouped objective is the per-layer one without the premium `CANON_POS · from_end`, which
+    /// adds at most `CANON_POS · (layers + 1)` of any placement's cost, so a choice beyond that
+    /// margin never wins per layer. Each is found by a grouped MILP with time held at the
+    /// optimum, canonical cost within the margin and every earlier choice excluded, cheapest
+    /// first. `None` past [`MAX_NEAR_TIES`]: the caller solves the per-layer MILP.
+    ///
+    /// A choice differs in some weights/expert tier count or in the head, embedding or
+    /// drafter tier. The stage has one layer type and a fixed layer count, so a different
+    /// count vector raises some count: one binary per count excludes a choice.
+    #[allow(clippy::cast_precision_loss, clippy::type_complexity)]
+    fn near_ties(
+        pb: &Milp,
+        xs: &[f64],
+        time_us: f64,
+        groups: &[(usize, usize, usize, usize)],
+        singles: [&[usize]; 3],
+        layers: usize,
+    ) -> Result<Option<Vec<(Vec<f64>, f64)>>, CostError> {
+        let best: f64 = pb.canon.iter().zip(xs).map(|(c, v)| c * v).sum();
+        let mut rb = pb.clone();
+        let time_cols: Vec<_> = (0..pb.time.len())
+            .filter(|&j| pb.time[j] != 0.0)
+            .map(|j| (j, pb.time[j]))
+            .collect();
+        rb.add_row(
+            ..=time_us * (1.0 + CANON_REL_SLACK) + CANON_ABS_SLACK_US,
+            time_cols,
+        );
+        let margin =
+            best.abs() * (CANON_POS * (layers + 1) as f64 + CANON_REL_SLACK) + CANON_ABS_SLACK_US;
+        let canon_cols: Vec<_> = (0..pb.canon.len())
+            .filter(|&j| pb.canon[j] != 0.0)
+            .map(|j| (j, pb.canon[j]))
+            .collect();
+        rb.add_row(..=best + margin, canon_cols);
+        let mut keys: BTreeMap<(usize, usize, usize), Vec<usize>> = BTreeMap::new();
+        for &(tid, tw, te, m) in groups {
+            keys.entry((tid, tw, te)).or_default().push(m);
+        }
+        let mut found: Vec<(Vec<f64>, f64)> = Vec::new();
+        let exclude = |rb: &mut Milp, x: &[f64]| -> bool {
+            let mut differ = Vec::new();
+            for cols in keys.values() {
+                let now: f64 = cols.iter().map(|&m| x[m].round()).sum();
+                let hi: f64 = cols
+                    .iter()
+                    .map(|&m| pb.hi[m])
+                    .sum::<f64>()
+                    .min(layers as f64);
+                if now >= hi {
+                    continue;
+                }
+                // up = 1 forces this count above its value.
+                let up = rb.add_column_with_integrality(0.0, 0.0..=1.0, true);
+                let mut row: Vec<(usize, f64)> = cols.iter().map(|&m| (m, 1.0)).collect();
+                row.push((up, -(now + 1.0)));
+                rb.add_row(0.0.., row);
+                differ.push((up, 1.0));
+            }
+            for cols in singles {
+                for &c in cols {
+                    if x[c] < 0.5 {
+                        differ.push((c, 1.0));
+                    }
+                }
+            }
+            if differ.is_empty() {
+                return false;
+            }
+            rb.add_row(1.0.., differ);
+            true
+        };
+        if !exclude(&mut rb, xs) {
+            return Ok(Some(found));
+        }
+        loop {
+            let Some(sol) = solve_mip(&rb, true, None)? else {
+                return Ok(Some(found));
+            };
+            if found.len() == MAX_NEAR_TIES {
+                return Ok(None);
+            }
+            let x: Vec<f64> = sol.x[..pb.time.len()].to_vec();
+            let more = exclude(&mut rb, &x);
+            found.push((x, sol.gap));
+            if !more {
+                return Ok(Some(found));
+            }
+        }
     }
 
     fn constant(&self) -> Result<f64, CostError> {
@@ -4242,6 +4402,64 @@ mod tests {
         let placed = cm.place(plan, state, mode).expect("place");
         TEST_SOLVER_PATH.with(|p| p.set((false, 0)));
         placed
+    }
+
+    /// The two searches reported on #479 after #496: a stage at its capacity limit, where the
+    /// grouped choice is feasible only within the solver's tolerance (Qwen3-32B on one Corsair
+    /// card), and a tie between weights and KV cache on the fast tier that only the position
+    /// premium breaks (Llama 3.2 3B).
+    #[test]
+    fn engine_counts_match_the_per_layer_milp_on_the_479_searches() {
+        use crate::cost::search::{DEFAULT_TIE_BAND, SplitSpace, Stages, TtftLimit};
+        for (model_name, machine_name, weight_format, prompt_tokens, target_s) in [
+            ("qwen3-32b", "corsair-1card", NumFormat::Mxint4, 128, 0.005),
+            ("llama-3.2-3b", "fractile-like", NumFormat::Bf16, 8192, 4.0),
+        ] {
+            let (model, m) = load_case(model_name, machine_name);
+            let cm = CostModel::new(&model, &m, Calib::default());
+            let plan = Plan {
+                weight_format,
+                kv_format: NumFormat::Bf16,
+                ..Plan::default()
+            };
+            let state = State {
+                contexts: vec![4096.0; 8],
+                ..State::default()
+            };
+            let space = SplitSpace {
+                groups: vec![1, 2, 4],
+                stages: Stages::Rebalanced,
+                ..SplitSpace::new(m.device_count)
+            };
+            let limit = TtftLimit {
+                prompt_tokens,
+                images: 0.0,
+                target_s,
+            };
+            let search = |off: bool| {
+                NO_ENGINE_COUNTS.with(|c| c.set(off));
+                let r = cm.search_within(
+                    &plan,
+                    &state,
+                    &space,
+                    Mode::Engine,
+                    true,
+                    DEFAULT_TIE_BAND,
+                    Some(limit),
+                );
+                NO_ENGINE_COUNTS.with(|c| c.set(false));
+                r.map(|r| {
+                    r.best
+                        .map(|b| (b.plan.layer_placement, b.step.tpot.to_bits()))
+                })
+            };
+            let (with, without) = (search(false), search(true));
+            assert_eq!(
+                format!("{with:?}"),
+                format!("{without:?}"),
+                "{model_name}@{machine_name}"
+            );
+        }
     }
 
     /// Cases where capacity binds, so the time optimum has many placements (#157).

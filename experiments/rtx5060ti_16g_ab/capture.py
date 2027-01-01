@@ -74,8 +74,8 @@ def watch(stop: threading.Event, rows: list[dict[str, float]], gpu: list[list[st
         except (OSError, ValueError):
             pass
         if k % 10 == 0:
-            gpu.append([f"{time.time():.1f}", *smi(
-                "utilization.gpu,clocks.sm,clocks.mem,temperature.gpu,power.draw,memory.used")])  # fmt: skip
+            query = "utilization.gpu,clocks.sm,clocks.mem,temperature.gpu,power.draw,memory.used"
+            gpu.append([f"{time.time():.1f}", *smi(query)])
 
 
 def main() -> None:
@@ -95,7 +95,7 @@ def main() -> None:
         t = threading.Thread(target=watch, args=(stop, rows, gpu))
         start = time.time()
         t.start()
-        code = subprocess.run(cmd).returncode
+        code = subprocess.run(cmd, check=False).returncode
         stop.set()
         t.join()
         (out / f"{name}.watch.json").write_text(json.dumps(

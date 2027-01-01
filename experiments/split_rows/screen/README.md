@@ -2,7 +2,7 @@
 
 [Design and costing](../README.md) · [Order](order.v) · [Datapath](lane.v) · [Fault cases](screen.py) · [Synthesis](synth.py)
 
-One 3.456 × 4.848 mm stack has 16 independent paths. Test
+One 3.072 × 4.848 mm stack has 16 independent paths. Test
 ports in parallel but share wires vertically across four
 planes. The **scored** program uses the [bank-selective
 order](paired/README.md), the raw lane here and both 1 GHz
@@ -36,10 +36,10 @@ qualification at the corresponding temperature and voltage.
 | **Interfaces** | **265,232** | **68** | **0.173793** |
 
 The [price model](../PROCESS.md#test-time) charges at least
-3.51848448 s on arrays and 0.21714075648 s on interfaces.
-With 2.01056256 s for logic the standard test needs 6.51951752448 s.
-Round up to **$0.37 per stack**. For comparison the bank-selective
-version needs 6.32755848448 s and **$0.36**. Its extra patterns
+3.12754176 s on arrays and 0.19301400576 s on interfaces.
+With 1.78716672 s for logic the standard test needs 6.27199493376 s.
+Round up to **$0.36 per stack**. For comparison the bank-selective
+version needs 6.08003589376 s and **$0.35**. Its extra patterns
 are affordable because hits avoid opening a row for every page.
 
 This is a command schedule on the normal 4 KiB transfer path. A
@@ -193,8 +193,8 @@ The extended controller issues 22,629,392 commands with
 388 refresh requests. At 220 ns per command this takes
 5.58479712 s including both holds. Array work including
 service takes 5.715665728 s. Scale its floor by the 60/44
-raw page count ratio to 4.797933382 s. Charge the longer
-time. With logic and link time unchanged this gives **$0.45**.
+raw page count ratio to 4.264829673 s. Charge the longer
+time. With logic and link time unchanged this gives **$0.44**.
 
 There is a faster conditional option. Reuse a page **only** for
 a paired write at the same plane, row, pair and mask. Every
@@ -224,17 +224,17 @@ time below.
 
 | Extended control | Array incl. service, s | Stack test USD | Card USD |
 | --- | ---: | ---: | ---: |
-| All qualifying writes at 100 ns | 4.284388 | 0.37 | 101.62 |
-| 102 ns | 4.308243 | 0.37 | 101.62 |
-| 120 ns | 4.522935 | 0.39 | 101.80 |
-| 100 ns only immediately after reads | 5.000013 | 0.41 | 101.97 |
-| No reuse | 5.715666 | 0.45 | 102.32 |
+| All qualifying writes at 100 ns | 4.284388 | 0.36 | 71.06 |
+| 102 ns | 4.308243 | 0.36 | 71.06 |
+| 120 ns | 4.522935 | 0.37 | 71.14 |
+| 100 ns only immediately after reads | 5.000013 | 0.40 | 71.41 |
+| No reuse | 5.715666 | 0.44 | 71.76 |
 
 ## Holding both values
 
 The ordinary scan can refresh a group within 17.89776 ms. The
 [service trace](../control/README.md#refresh-interval) can leave it
-for 19.738171 ms, so an 18 ms cell could pass and then lose data.
+for 19.739665 ms, so an 18 ms cell could pass and then lose data.
 Adapt the paired sweeps in [Liu et al., Fig. 3](https://pdl.cmu.edu/ftp/NVM/dram-retention_isca13.pdf#page=4)
 to the coordinate tags, twice per stack. The **32 ms** target uses
 the same ISSI comparison as the service schedule. It is a test
@@ -304,7 +304,7 @@ on a rejected stack. With the standard controller's 75,000
 commands per block that requires 19.09776 ms plus the ability
 to survive the two intentional holds. With the 1 GHz checks
 [the model](screen.py) gives 4.554220352 s of array work and
-0.178036832 s of link work. The test costs $0.39 if used in
+0.178036832 s of link work. The test costs $0.37 if used in
 place of the normal test. Recovery and retest are extra.
 On a part that cannot hold that long, reduce the block length
 before using diagnostic results.
@@ -604,8 +604,8 @@ Allow 4 µs of local control overhead per trip. In total,
 ~~~
 
 At 20 MB/s the standard controller consumes 4.530533 s on arrays
-and 0.576938 s on interfaces. This costs $0.41 per stack or
-**$101.97 per card**. See [paired timing](paired/README.md#timing)
+and 0.576938 s on interfaces. This costs $0.39 per stack or
+**$71.32 per card**. See [paired timing](paired/README.md#timing)
 for the corresponding sensitivity on the selected controller.
 
 ## Reproduce

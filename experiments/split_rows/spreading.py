@@ -9,18 +9,19 @@ from __future__ import annotations
 import argparse
 import math
 import runpy
+from collections.abc import Collection
 from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
 from scipy.fft import dctn, idctn
 
-W, H, S = 0.834, 1.200, 0.018
+W, H, S = 0.738, 1.200, 0.018
 M = 3.75
-WIDTH, HEIGHT = 3.456, 4.848
+WIDTH, HEIGHT = 3.072, 4.848
 AREA = WIDTH * HEIGHT
 COOLER = 3.8
-PANEL_W = 8.192 * 0.54
+PANEL_W = 8.192 * 0.45
 FIXED_W = 12.13 + 8 * (8.192 * 0.143 + 0.1848 * 1.22)
 HEIGHT_FACTOR = 1.28
 MEMORY_W = 8 * 2.048 * 0.88 * HEIGHT_FACTOR
@@ -68,6 +69,42 @@ class Mesh:
             self.integrate(self.banks + self.strips), (WIDTH - 0.048) * (HEIGHT - 0.048)
         )
 
+    def reserve(self, holes: Collection[tuple[float, float]]) -> int:
+        """Omit whole 1.75 um pad cells touched by 12 um via boxes on every joint."""
+        pitch = 1750
+        cols, rows = 419, 683
+        normalized = 0.94 * AREA / (16 * rows * cols * (pitch * 1e-6) ** 2)
+        keep = np.zeros(self.shape)
+        removed = 0
+
+        def overlap(axis: Array, bounds: Array):
+            from scipy.sparse import csr_matrix
+
+            delta = np.diff(
+                np.clip(axis[:, None] - 1e-6 * bounds[None, :-1], 0, pitch * 1e-6), axis=0
+            )
+            return csr_matrix(delta)
+
+        for x, y in self.origins:
+            left = round(1e6 * (x + W / 2)) - cols * pitch // 2
+            top = round(1e6 * (y + H / 2)) - rows * pitch // 2
+            occupied = np.ones((rows, cols))
+            for u, v in holes:
+                dx, dy = round(1000 * u) - left, round(1000 * v) - top
+                x0, x1 = max(0, (dx - 6000) // pitch), min(cols, (dx + 6000 + pitch - 1) // pitch)
+                y0, y1 = max(0, (dy - 6000) // pitch), min(rows, (dy + 6000 + pitch - 1) // pitch)
+                if x0 < x1 and y0 < y1:
+                    occupied[y0:y1, x0:x1] = 0
+            ax = overlap(self.x, left + np.arange(cols + 1) * pitch)
+            ay = overlap(self.y, top + np.arange(rows + 1) * pitch)
+            keep += (ax @ (ay @ occupied).T).T
+            removed += int(occupied.size - occupied.sum())
+        assert math.isclose(keep.sum(), (16 * rows * cols - removed) * (pitch * 1e-6) ** 2)
+        restricted = normalized * keep / self.pixel
+        assert np.all(restricted <= self.pad + 1e-9)
+        self.pad = restricted
+        return removed
+
     def box(self, x: float, y: float, width: float, height: float) -> Array:
         assert min(x, y) >= 0 and x + width <= WIDTH and y + height <= HEIGHT
         col = np.diff(np.clip(self.x - x, 0, width))
@@ -82,12 +119,18 @@ class Mesh:
 
 
 def heat(
-    mesh: Mesh, panels: int, *, dram_fraction: float = 0.5, stress: bool = True, move: bool = True
+    mesh: Mesh,
+    panels: int,
+    *,
+    dram_fraction: float = 0.5,
+    stress: bool = True,
+    move: bool = True,
+    holes: Collection[tuple[float, float]] = (),
 ) -> Array:
     """Nominal or sustained stress. No clock gating or idle discount."""
-    if panels not in (14, 15) or not 0 <= dram_fraction <= 1:
+    if panels != 14 or not 0 <= dram_fraction <= 1:
         raise ValueError
-    vacant = (5, 10) if panels == 14 else (5,)
+    vacant = (5, 10)
     forms: dict[str, Array] = {}
     boxes: list[tuple[float, float, float, float]] = []
 
@@ -122,18 +165,24 @@ def heat(
             for j in range(6):
                 place("links", x if not i else x + W - 0.1, y + 0.6 * (1 + j), 0.1, 0.6)
         if i in (1, 2):
-            place("links", x + (0.21 if i == 1 else 0.024), y, 0.60, 0.10)
-        left = x + (0.11 if i == 2 or col == 3 else 0.166)
+            place("links", x + (W - 0.604 if i == 1 else 0.004), y, 0.60, 0.10)
+        left = x + (0.0914 if col >= 2 else 0.166)
         top = y + H - panel_width
-        edge = x + (0.110, 0.004, W - 0.178, W - 0.278)[col]
+        edge = x + (0.110, 0.004, W - 0.120, W - 0.278)[col]
         place("ecc", edge, y, 0.114048, 0.11394)
-        place("select", edge + 0.116, y, 0.035424, 0.03564)
+        place(
+            "select",
+            edge + (-0.040 if col == 2 else 0.116),
+            y + 0.101 if i in (1, 2) else y,
+            0.035424,
+            0.03564,
+        )
         depth = macro_area * (1 - frac) / (32 * panel_width)
-        for pos in (left - depth, left + 0.55836):
+        for pos in (left - depth, left + 0.48060):
             place("bands", pos, top, depth, panel_width)
         if i in vacant:
             if move:
-                place("bands", left + 0.029, top + 0.28, 0.5, macro_area / 4)
+                place("bands", left + 0.009, top + 0.28, 0.44, macro_area / 3.52)
             continue
         # Four groups of eight rows feeding one converter strip.
         # Only the attention panels need all four rows of stagger blocks.
@@ -141,7 +190,7 @@ def heat(
             if not j or index < 8:
                 place("stagger", left, top, 0.00297, panel_width)
             left += 0.00297
-            for name, h, w in (("feed", 0.00270, 32 * 0.159318), ("patch", 0.12096, 128 * 7.99232)):
+            for name, h, w in (("feed", 0.00270, 32 * 0.159318), ("patch", 0.10152, 128 * 6.62679)):
                 place(name, left, top, h, panel_width)
                 panel += mesh.scale(mesh.box(left, top, h, panel_width), w)
                 left += h
@@ -165,6 +214,15 @@ def heat(
         + (15 - panels) * 0.00297 * panel_width
     )
     assert mesh.integrate(spare) >= remaining
+
+    # The via reservation is part of 'remaining'. Check the physical
+    # rectangles before any averaging onto the thermal grid.
+    if holes:
+        x, y, right, bottom = 1000 * np.asarray(boxes).T
+        for a, b in holes:
+            distance = np.maximum(np.maximum(x - a, a - right), np.maximum(y - b, b - bottom))
+            if distance.min() < 6:
+                raise ValueError(f"via {(a, b)} intersects placed logic")
 
     watts_per_stage = 0.159318e-3 / 16
     blocks = {
@@ -283,7 +341,7 @@ def main() -> None:
     verify()
     mesh = Mesh(112 * factor, 160 * factor)
     print("grid", mesh.shape)
-    for n in (14, 15):
+    for n in (14,):
         nominal = heat(mesh, n, stress=False)
         high = heat(mesh, n)
         low = heat(mesh, n, dram_fraction=0.0)

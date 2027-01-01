@@ -50,9 +50,9 @@ Pack fields least significant first. Zero unused bits.
 
 | Program | Span ns | Writer words | Reader words | SRAM start words |
 | --- | ---: | ---: | ---: | ---: |
-| 14, layer | 108,406 | 2,359 | 2,257 | 0 and 2,359 |
+| 14, layer | 108,022 | 2,359 | 2,257 | 0 and 2,359 |
 | 14, vocabulary | 137,986 | 2,134 | 2,304 | 4,616 and 6,750 |
-| 15, layer | 106,818 | 2,359 | 2,185 | 0 and 2,359 |
+| 15, layer | 106,434 | 2,359 | 2,185 | 0 and 2,359 |
 | 15, vocabulary | 137,514 | 2,144 | 2,176 | 4,544 and 6,688 |
 
 Load one image at a time. The 9,054 or 8,864 words use 72,432 or
@@ -91,13 +91,23 @@ The command test does not instantiate a memory device or codec.
 
 ## Refresh interval
 
-Both programs overlap refresh with ring exchanges. The normal
-one visits 37 groups per barrier. An [alternative](image.py)
-visits 49. The first set of extra commands delays some prefetches.
-In the two programs it does not delay the first use of their data.
-The second set fits inside the last exchange. Refresh continues
-in circular order through successive steps without resetting the
-cursor. No change in clean step time was needed in the replay.
+Start a refresh train 88 ns after the last burst launch.
+This covers 32 beats, 24 ns on the receive path and 32 ns
+quiet. At 14 panels that puts the starts at ticks 40,216 and
+100,838. They lead the ends of the two dense drains by 770 and
+718 ns. A train has 37 commands spaced by 120 ns, or 49 in the
+[alternate program](image.py). The two waits finish before the
+next use of memory. After the second train, start two
+writes during the exchange. A 192 ns slot covers row setup,
+32 beats, 16 ns each way and eight clocks of encoding. The
+second slot ends at 105,662 ns or 107,102 ns, both within the
+108,022 ns layer. [The replay](../README.md#timing-limits)
+checks space on the local path and bills any overrun. The
+hardware trace checks commands, without implementing ring
+operations, the local datapath or rereads for later positions.
+
+Refresh continues in circular order through successive steps
+without resetting the cursor.
 
 Use the [IS43/46LQ16512A LPDDR4 data sheet, Table 4.21](https://www.issi.com/WW/pdf/43-46LQ16512A.pdf#page=104)
 for comparison only. It gives 32 ms through 85 °C and 16 ms above
@@ -108,10 +118,10 @@ the proposed stack above the 85 °C thermal limit.
 
 | Panels | Visits at each barrier | Visits per step | Longest gap, ms |
 | ---: | ---: | ---: | ---: |
-| 14 | 37 | 5,920 | 19.734431 |
-| 15 | 37 | 5,920 | 19.738171 |
-| 14 | 49 | 7,840 | 15.552567 |
-| 15 | 49 | 7,840 | 15.617675 |
+| 14 | 37 | 5,920 | 19.735635 |
+| 15 | 37 | 5,920 | 19.739665 |
+| 14 | 49 | 7,840 | 15.568311 |
+| 15 | 49 | 7,840 | 15.633419 |
 
 Make each step take 10 ms. Run 80 identical layer schedules
 back to back with 27 ns startup on each, and put all remaining
@@ -241,10 +251,10 @@ RTL and routed gates gave the same counts. Each line covers two
 per barrier followed by 49 in a separate run.
 
 ~~~text
-PASS setup 36 clocks 17625306 writes 381708 reads 365728 refresh 11840 groups 11648 beats 11121152 redirected 14208
-PASS setup 36 clocks 17625306 writes 385548 reads 365728 refresh 15680 groups 11648 beats 11121152 redirected 14208
-PASS setup 36 clocks 17370282 writes 381728 reads 353952 refresh 11840 groups 11648 beats 11121152 redirected 14208
-PASS setup 36 clocks 17370282 writes 385568 reads 353952 refresh 15680 groups 11648 beats 11121152 redirected 14208
+PASS setup 36 clocks 17563866 writes 381708 reads 365728 refresh 11840 groups 11648 beats 11121152 redirected 14208
+PASS setup 36 clocks 17563866 writes 385548 reads 365728 refresh 15680 groups 11648 beats 11121152 redirected 14208
+PASS setup 36 clocks 17308842 writes 381728 reads 353952 refresh 11840 groups 11648 beats 11121152 redirected 14208
+PASS setup 36 clocks 17308842 writes 385568 reads 353952 refresh 15680 groups 11648 beats 11121152 redirected 14208
 ~~~
 
 Setup counts two resets and 34 table clocks. The remaining count

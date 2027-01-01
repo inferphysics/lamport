@@ -87,15 +87,16 @@ def program(
     if head:
         span = s.clock + sum(costs)
     else:
-        span = s.clock + cfg.exchange
-        for at in (s.edges[2] + 140, s.clock):
+        second, append, span = s.writeback()
+        (restart,) = s.restarts.values()
+        for at in (restart - cfg.refresh_time, second):
             for j in range(cfg.refreshes):
                 writer.append(Command(at + j * cfg.gap, (3, 0, 0, 0, 0, 65535)))
-        # Two writes to the first fresh KV stripes. Serialize them after the last exchange.
+        # Serialize the two stripes in the otherwise idle part of the exchange.
         for i in range(2):
-            put(span + 16 + cfg.encode, 1, 2145 + i, i)
-            put(span + 16 + cfg.gap + cfg.encode, 4, 2145 + i, i)
-            span += 64 + cfg.gap + cfg.encode
+            at = append + i * cfg.write_ns + cfg.delay + cfg.encode
+            put(at, 1, 2145 + i, i)
+            put(at + cfg.gap, 4, 2145 + i, i)
     return span, sorted(writer), reader
 
 
@@ -151,6 +152,7 @@ def check_run(
                 fills.append(event.time)
             else:
                 assert op == 4 and dst == append
+                assert event.time - s.c.gap - s.c.delay - s.c.encode >= s.clock
                 append += 1
             occupied_until = event.time + 32
     assert occupied_until <= span

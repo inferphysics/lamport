@@ -15,7 +15,16 @@ module strip (
 );
     wire [15:0] carry_down [0:16];
     wire [99:0] da [0:16];
-    wire [97:0] db [0:16];
+    function [48:0] expand;
+        input [11:0] compact;
+        integer i;
+        begin
+            expand = 49'b0;
+            for (i=0; i<12; i=i+1)
+                expand[4*(i+1)-1] = compact[i];
+        end
+    endfunction
+    wire [23:0] db [0:16];
     assign da[0]=0;
     assign db[0]=0;
     assign carry_down[0]=0;
@@ -35,8 +44,8 @@ module strip (
             .next_first(next_first[2*i+:2]),.next_shift(next_shift[2*i+:2]),
             .row_a(da[i+1]),.row_b(db[i+1]));
     end
-    finish_dot even(.clk(even_clk),.a(da[16][49:0]),.b(db[16][48:0]),
+    finish_dot even(.clk(even_clk),.a(da[16][49:0]),.b(expand(db[16][11:0])),
                     .scale(scale_even),.value(even_value));
-    finish_dot odd(.clk(odd_clk),.a(da[16][99:50]),.b(db[16][97:49]),
+    finish_dot odd(.clk(odd_clk),.a(da[16][99:50]),.b(expand(db[16][23:12])),
                     .scale(scale_odd),.value(odd_value));
 endmodule

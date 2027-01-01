@@ -24,11 +24,12 @@ S = runpy.run_path(str(HOME / "spreading.py"))
 Field = dict[tuple[float, float], str]
 V = 0.63
 C4 = 0.0208
-LEAD = 0.037
+LEAD = 0.064
 BACK = 0.0023
 FRONT = 0.015
 VIA = 0.044
 OFFSET = 34
+JOG = 12
 RHO = (1 + 0.00393 * (85 - 20)) / 5.88e7 * 1e6  # ohm um
 MA = 200
 SLOT = 12
@@ -40,12 +41,12 @@ def estimates() -> tuple[float, ...]:
         RHO / (2 * 9 * 0.52),
         RHO / (3.5 * 20 / 48),
         RHO * 30 / (math.pi * 2.5**2),
-        C4 + RHO * (OFFSET / (10 * 5) + 6 / (math.pi * 5**2)),
+        C4 + RHO * ((OFFSET + JOG) / (8 * 3) + 6 / (math.pi * 5**2)),
     )
 
 
 def before() -> Field:
-    return {(63 + 90 * x, 84 + 90 * y): n for (x, y), n in L["pad_map"]().items()}
+    return {(96 + 90 * x, 84 + 90 * y): n for (x, y), n in L["pad_map"]().items()}
 
 
 def clearance(pads: Field) -> tuple[float, float]:
@@ -54,7 +55,7 @@ def clearance(pads: Field) -> tuple[float, float]:
     gap = math.inf
     prior: list[tuple[float, float]] = []
     for x, y in sorted(pads):
-        clearance_um = min(clearance_um, x - 25, 3456 - x - 25, y - 25, 4848 - y - 25)
+        clearance_um = min(clearance_um, x - 25, 3072 - x - 25, y - 25, 4848 - y - 25)
         for u, v in reversed(prior):
             if x - u > gap:
                 break
@@ -67,18 +68,18 @@ def vias() -> Field:
     """Keep out squares below the SRAM, links, codec and rotated dot tiles."""
     sites: Field = {}
     for i in range(16):
-        x, y = 24 + i % 4 * 852, 24 + i // 4 * 1200
-        left = 110 if i == 2 or i % 4 == 3 else 166
-        for u in (left - 57, left + 558.36 + 57):
+        x, y = 24 + i % 4 * 756, 24 + i // 4 * 1200
+        left = 91.4 if i % 4 >= 2 else 166
+        for u in (left - 57, left + 480.60 + 57):
             for t in range(87):
                 sites[x + u, y + 156 + SLOT * t] = "PG"[(i + t) % 2]
         for t in range(44):
-            sites[x + 116 + 14 * t, y + 141] = "PG"[t % 2]
+            sites[x + 115 + SLOT * t, y + 143] = "PG"[t % 2]
         # Separate reserved space for all external signal vias.
         n = 30 if i % 4 in (0, 3) else 20 if i < 4 else 13 if i >= 12 else 0
         for t in range(n):
-            u = 114 + SLOT * t
-            sites[x + (u if i % 4 < 2 else 834 - u), y + 126] = "S"
+            u = 220 + SLOT * t
+            sites[x + (u if i % 4 < 2 else 738 - u), y + 126] = "S"
     assert len(sites) == 3488 + 306
     return sites
 
@@ -89,7 +90,8 @@ def taps(pads: Field, offset: int = OFFSET) -> Field:
     out = {}
     for (x, y), name in pads.items():
         dy = offset if columns[x] % 2 == 0 else -offset
-        point = (x, y + dy) if name in ("P", "G") else (x, y)
+        dx = (JOG if x >= 1536 else -JOG) if offset else 0
+        point = (x + dx, y + dy) if name in ("P", "G") else (x, y)
         assert point not in out
         out[point] = name
     return out
@@ -136,6 +138,31 @@ def changed(current: float, fraction: float, driving: float) -> float:
     return current / (fraction + (1 - fraction) * driving)
 
 
+def worst_branch(amps: np.ndarray, contacts, lu, lead: float) -> tuple[np.ndarray, np.ndarray]:
+    """Peak when ONE branch resistance is reduced. Cover every site per load.
+
+    For an interpolation vector x the effective resistance x.T A^-1 x of
+    the original positive definite grid cannot be negative. A branch scaled
+    by f in (0,1] therefore carries at most its original current divided
+    by f. Compute the exact impedance only for candidates that can still
+    raise a column maximum. Share each solve across both changes and loads.
+    """
+    ratios = (1 - 0.20 * min(C4 / lead, 1), 0.80)
+    peaks = np.zeros((2, amps.shape[1]))
+    max_possible = amps.max(axis=0)
+    order = np.argsort(-(amps / max_possible).max(axis=1))
+    for ix in order:
+        current = amps[ix]
+        if all(np.all(current <= f * peak) for f, peak in zip(ratios, peaks, strict=True)):
+            continue
+        x = np.r_[contacts.getrow(ix).toarray().ravel(), np.zeros(contacts.shape[1])]
+        z = float(x @ lu.solve(x) / lead)
+        for f, peak in zip(ratios, peaks, strict=True):
+            peak[:] = np.maximum(peak, np.array([changed(a, f, z) for a in current]))
+    assert np.all(max_possible <= peaks) and np.all(peaks <= max_possible / min(ratios))
+    return peaks[0], peaks[1]
+
+
 def risers(watts: float, *, volts: float = V, active: float = 1.0) -> tuple[float, float, float]:
     """Feed four equal draws. Charge four vias and four joins per path to the far plane."""
     if not (0 < active <= 1 and volts > 0 and watts >= 0):
@@ -162,18 +189,22 @@ def grid(
     offset: int = OFFSET,
     filled: float = 0.88,
     k: float = 0.120,
+    reserve: bool = False,
 ) -> list[Limits]:
     """Two conducting faces on each polarity. Steady, fixed currents at the load."""
     if scale < 1 or min(sheet, lead, front, via) <= 0:
         raise ValueError
     step = 24 / scale
-    nx, ny = 144 * scale, 202 * scale
+    nx, ny = 128 * scale, 202 * scale
     mesh = S["Mesh"](nx, ny)
-    assert math.isclose(nx * step, 3456) and math.isclose(ny * step, 4848)
+    assert math.isclose(nx * step, 3072) and math.isclose(ny * step, 4848)
     lap = kron(_stencil(ny), eye(nx)) + kron(eye(ny), _stencil(nx))
+    feed = vias()
+    if reserve:
+        mesh.reserve(feed.keys())
     nominal = S["heat"](mesh, panels, stress=False)
-    hard = S["heat"](mesh, panels)
-    local = S["heat"](mesh, panels, move=False)
+    hard = S["heat"](mesh, panels, holes=feed.keys())
+    local = S["heat"](mesh, panels, move=False, holes=feed.keys())
     sources = (nominal, hard, hard, local)
     # In the distributed control charge memory directly below each cell.
     # Otherwise draw that current at the internal power strips.
@@ -190,7 +221,6 @@ def grid(
     drops = np.zeros_like(demand)
     loss = np.zeros_like(load)
     contacts = taps(pads, offset)
-    feed = vias()
     results = []
     for rail in ("P", "G"):
         c = _nodes(contacts, rail, nx, ny, step)
@@ -219,13 +249,7 @@ def grid(
                 for one in (slice(1, None), slice(None, -1)):
                     view = (one, slice(None)) if axis == 0 else (slice(None), one)
                     field[view] += part
-        # Exact one-branch impedance update at the busiest contact.
-        lower, whole = [], []
-        for j, ix in enumerate(amps.argmax(axis=0)):
-            x = np.r_[c.getrow(ix).toarray().ravel(), np.zeros(nx * ny)]
-            z = float(x @ lu.solve(x) / lead)
-            lower.append(changed(amps[ix, j], 1 - 0.20 * min(C4 / lead, 1), z))
-            whole.append(changed(amps[ix, j], 0.80, z))
+        lower, whole = worst_branch(amps, c, lu, lead)
         results.append(np.stack((amps.max(0), abs(transfer).max(0), lower, whole)))
         del system, lu, dv, back, top
 
@@ -255,7 +279,7 @@ def grid(
                 heat,
                 float(17 + steady.max()),
                 float(17 + concentrated.max()),
-                float(watts * MA / one[j]),
+                float(watts * MA / all_in[j]),
             )
         )
     return out
@@ -264,6 +288,7 @@ def grid(
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--scale", default=1, type=int, choices=(1, 2, 3))
+    ap.add_argument("--reserve", action="store_true", help="remove thermal pads over vias")
     ap.add_argument("--controls", action="store_true")
     args = ap.parse_args()
     pads = L["staggered"]()
@@ -273,9 +298,9 @@ def main() -> None:
         print("risers W, mA, mV, loss W", w * case, *risers(w * case))
     print(
         "panels, case, chip W, bump mA, via mA, -20% pillar mA, -20% lead mA,",
-        "drop mV, heat W, C, logic C, pillar limit W",
+        "drop mV, heat W, C, logic C, branch limit W",
     )
-    cases: list[dict] = [{"panels": 14}, {"panels": 15}]
+    cases: list[dict] = [{"panels": 14}]
     if args.controls:
         cases.extend(
             [
@@ -285,18 +310,19 @@ def main() -> None:
                 {"via": 0.060},
                 {"filled": 1.2},
                 {"k": 0.1},
+                {"lead": 0.037},
                 {"offset": 0},
             ]
         )
     for options in cases:
         print(options)
-        result = grid(pads, scale=args.scale, **options)
+        result = grid(pads, scale=args.scale, reserve=args.reserve, **options)
         for name, r in zip(("design", "stress", "distributed", "local"), result, strict=True):
             print(
                 options.get("panels", 14), name, *(f"{x:.5f}" for x in vars(r).values()), flush=True
             )
     if args.controls:
-        print("90 um square", grid(before(), offset=0, scale=args.scale)[1])
+        print("90 um square", grid(before(), offset=0, scale=args.scale, reserve=args.reserve)[1])
 
 
 if __name__ == "__main__":

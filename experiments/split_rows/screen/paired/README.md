@@ -3,11 +3,11 @@
 [Controller](order.v) · [Timing and bank decoder](timing.v) · [Fault model](coverage.py) · [Time and cost](budget.py) · [Logic](gates.py)
 
 The [four-plane card](../../README.md) uses this screen on
-every stack. The **$101.53** estimate requires separate bank
+every stack. The **$70.97** estimate requires separate bank
 enables and the ability to reuse an open row across different
 page transfers. At 100 ns per transfer after opening, the card
-costs **$101.71**. With a new opening on every transfer it costs
-**$103.20**. These are three ways to run the same sequences.
+costs **$71.06**. With a new opening on every transfer it costs
+**$72.54**. These are three ways to run the same sequences.
 No change in yield or shipped failure rate is claimed.
 
 The comparison uses the [original raw lane](../lane.v), both
@@ -170,15 +170,15 @@ then charge any actual work beyond the floor. Apply the
 
 | Time per internal read, ns | Array incl. service, s | Stack test USD | Card USD |
 | ---: | ---: | ---: | ---: |
-| 80 | 4.099855 | 0.36 | 101.53 |
-| 84 | 4.154647 | 0.36 | 101.53 |
-| 86 | 4.182043 | 0.37 | 101.62 |
-| 100 | 4.373816 | 0.38 | 101.71 |
-| 220, all cold | 7.373409 | 0.55 | 103.20 |
-| 80, 20 MB/s tester | 4.338574 | 0.40 | 101.88 |
+| 80 | 4.099855 | 0.35 | 70.97 |
+| 89 | 4.223138 | 0.35 | 70.97 |
+| 90 | 4.236836 | 0.36 | 71.06 |
+| 100 | 4.373816 | 0.36 | 71.06 |
+| 220, all cold | 7.373409 | 0.53 | 72.54 |
+| 80, 20 MB/s tester | 4.338574 | 0.38 | 71.23 |
 
-84 and 86 ns are sensitivities. The RTL supports the 80, 100
-and cold settings. The first row has 55.49 ms left before
+89 and 90 ns are sensitivities. The RTL supports the 80, 100
+and cold settings. The first row has 125.70 ms left before
 the price rounds up another cent per stack. Effective tester
 traffic is 512 MB/s except in the final row. This assumes
 a continuous test clock and the [setup times](../README.md#tester-time).

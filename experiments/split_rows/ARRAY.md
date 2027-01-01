@@ -2,15 +2,15 @@
 
 [Design](README.md) · [Address map](layout.py) · [Cells](square.py) · [Stack contacts](bonds.py) · [Power](rails.py) · [Process](PROCESS.md)
 
-A 24 nm square pitch is the main cost bet in this design.
-At 25 nm with the same local fill, the estimate rises from
-**$101.53 to $110.12**. The following checks give the required
-dimensions, signal margin and current distribution. They do not
-establish that one process can produce them all.
+Move alternate columns of storage capacitors in opposite
+directions by 6 nm. At fixed 24 nm nearest spacing this saves
+three nm of bitline pitch. A square pattern at the same local
+fill would cost **$80.87** per card. The following checks put
+numbers on the routing, sensing and process risks.
 
 ## Counting cells
 
-Allocate a memory port 834 × 1,200 µm and a contact strip
+Allocate a memory port 738 × 1,200 µm and a contact strip
 18 × 1,200 µm. Tile them four by four with a 24 µm rim.
 Each of the 32 columns of mats has 65 rows. The two ends
 supply half a row apiece. Per port per plane this gives
@@ -41,12 +41,12 @@ Keep each width through the stack of 65 mats.
 ~~~text
 33,152 data and check positions + 640 spare and dummy = 33,792
 33,792 × 65 × 736 = 1,616,609,280 physical cells per port and plane
-33,792 × 0.024 + 33 × 0.696727… = 834 µm
+33,792 × 0.021 + 33 × 0.859636… = 738 µm
 65 × 736 × 0.024 + 64 × 0.810 = 1,200 µm
-cell fraction = 1,616,609,280 × 0.024² / (834 × 1,200) = 93.0423%
+cell fraction = 1,616,609,280 × 0.021 × 0.024 / (738 × 1,200) = 92.0022%
 ~~~
 
-For the area sweep round that fraction up to 93.1%. Use the
+For the area sweep round that fraction up to 92.1%. Use the
 actual dimensions above for scoring. This requires circuitry
 **under** the array. The lateral gaps alone cannot hold it.
 
@@ -130,22 +130,36 @@ multiple faulty wires are outside this check.
 
 Use [Tokyo Electron's November 2026 guide, p. 65](https://www.tel.com/ir/library/investors-guide/hq95qj0000000734-att/InvestorsGuide_E20261109_rev02.pdf#page=65)
 for the 4F² vertical channel transistor (VCT) roadmap with F = 12 nm
-and a 24 nm capacitor pitch. Use 24 nm in both directions.
-[AlixLabs](https://alixlabs.com/2026/12/17/alixlabs-demonstrates-square-hole-array-patterning-for-4f%C2%B2-dram-capacitors/)
-discusses square patterns and further pitch scaling. Patterning
-alone says little about a finished memory. This is a future design.
+and a 24 nm capacitor pitch. Keep the transistors in a rectangular
+grid with bitline pitch 21 nm and wordline pitch 24 nm. Offset
+only the upper storage nodes along the bitlines by +6 and −6 nm
+in alternating columns. In one column the spacing is 24 nm,
+across columns it is √(21² + 12²) = 24.19 nm. Columns of the
+same parity are 42 nm apart. The minimum horizontal step would
+be 12√3 = 20.785 nm. Round up. Leave room for the 6 nm displacement
+at both ends within the inter-mat and rim budgets.
+
+Adapt the staggered geometry from [IEDM 2023 paper 6-2, Sec. II](https://mys.mapyourshow.com/mys_shared/iedm23/handouts/6-2_Mon_16771.pdf#page=1),
+swapping the axes so the wider pitch goes to wordline patterning
+and isolation. That paper uses silicon devices. The [two-sided
+proposal in Fig. 10(b) here](https://arxiv.org/pdf/2609.14464#page=4)
+also considers staggered capacitors. Take no density credit for
+a second side. The landing pad offset, critical dimensions and
+overlay at the proposed pitch still require a process flow.
 
 Follow [Samsung's IEDM 2023 6-3 demonstration](https://doi.org/10.1109/IEDM45741.2023.10413772)
 of a vertical oxide channel on top of peripheral transistors on
 the same wafer. The transistor uses indium gallium zinc oxide
 (IGZO). There is one memory wafer, including periphery, per plane.
 The [separate-wafer sensitivity](PROCESS.md#the-risk-of-a-later-node)
-shows what happens if that integration fails. Use [Lee et al.,
-Table 2 and Fig. 2](https://doi.org/10.1109/JXCDC.2026.3704358) for a square alternative and 4-bitline
-sense and 8-wordline driver groupings. Their silicon device,
-pitch convention, process and bonded options differ. Their 2.79F
-notation would map 24 nm to F = 8.60 nm, **not** 12 nm. The price
-study includes that interpretation too.
+shows what happens if that integration fails. [Lee et al.,
+Table 2 and Fig. 2](https://doi.org/10.1109/JXCDC.2026.3704358) discuss a 3F wordline to 2.6F bitline
+option close to the proposed ratio. They specifically warn about
+coupling and patterning on the shorter axis. Use their groupings
+of four bitlines and eight wordlines. Their silicon device,
+bonding options and pitch convention differ. Under their 3F
+convention 24 nm corresponds to F = 8 nm. The quoted process
+node alone cannot establish the price or the density.
 
 [The area check](square.py) adapts dimensions from DreamRAM
 ([parameters](https://github.com/harvard-acc/DreamRAM/blob/5ba234cbe2c8b1460694917c7ae347d6c02a13ca/tech.py#L19-L74),
@@ -155,41 +169,43 @@ Use the 0.9 exponent in the dimension methods for all four
 blocks. The separately declared 0.7 strip parameters would
 give larger strips. Account for the change in pitch relative
 to their 47 nm bitline and 41 nm wordline spacings at F = 16.
-On the narrow mat, the repeat including gaps is 25.753 × 18.474 µm.
+On the narrow mat, the repeat including gaps is 22.784 × 18.474 µm.
 With s = (12/26)^0.9, all lengths below are in µm.
 
 ~~~text
-base sense height H = 11 s × (47 × 12 / 16) / 24
-sense = max(1.26 H, H + 2 × (65 − 8) × 0.024) = 10.792
+base sense height H = 11 s × (47 × 12 / 16) / 21
+sense = max(1.26 H, H + 2 × (65 − 8) × 0.024) = 11.943
 space = 18.474 − sense
-groups per driver column = floor(space / (8 × 0.024)) = 40
-driver columns = ceil((736 / 8) / 40) = 3
+groups per driver column = floor(space / (8 × 0.024)) = 34
+driver columns = ceil((736 / 8) / 34) = 3
 drive = 3 × 5 s × (41 × 12 / 16) / 24 = 9.583
-remaining rectangle = (25.753 − drive) × space = 124.21 µm²
-decode = 2 s × (82.5 × 1,200 + 150 × 834) / (32 × 64) = 109.13 µm²
+remaining rectangle = (22.783636… − drive) × space = 86.211 µm²
+decode = 2 s × (82.5 × 1,200 + 150 × 369) / (32 × 64) = 75.161 µm²
 ~~~
 
-Charge two full pairs of decoders per port. Allocate only 64
-repeats per column, leaving the two outside half rows for the
-extra drivers. The narrow tile has **15.09 µm²** left for local
-overheads. This is aggregate decoder area, requiring distributed
-decoding. Raising the peripheral feature to 13 nm gives a
-24.47 µm² deficit. Increasing both base strips by 10% gives a
-4.53 µm² deficit. The sense band needs one local line per group
-of 16 plus the overhead above eight. If differential signaling
-requires 130 such lines inside the band, it misses by 49.94 µm².
+Charge a full-height row decoder to each half. Each column
+decoder serves its own 16 mat columns, spanning 369 µm. Reserve
+64 repeats per column, leaving the two outside half rows for the
+extra drivers. The narrow tile has **11.05 µm²** left. This
+requires distributed decoding. Duplicating the full-width column
+decoder on both halves misses by 15.90 µm². A 13 nm peripheral
+feature misses by 41.50 µm². Increasing both base strips by
+10% misses by 26.19 µm². The sense band needs one local line
+per group of 16 plus the overhead above eight. If differential
+signaling requires 130 lines inside it, the deficit is 62.82 µm².
 
 For the vertical pickups use staggered tracks in each gap.
 Assign line k to track 3(k mod 2) + (floor(k/2) mod 3).
-The next contact on a track is 144 nm away. Six tracks at
-112 nm need 672 nm, below both gap widths. The [check](square.py)
-leaves intersections empty and fails at 117 nm. With two tracks
-per side it passes at 96 and fails at 97 nm. The arrangement
+The next contact is 126 nm along a bitline pickup track and
+144 nm along a wordline pickup track. Six tracks at 112 nm need
+672 nm, below both gaps even with the storage node offset.
+The [check](square.py) fails at 127 nm. With two tracks per
+side it passes at 84 and fails at 85 nm. The arrangement
 alternates driven ends and sensing edges, compare [US 2025/0338510](https://patents.google.com/patent/US20250338510A1/en)
 and [US 11,031,405, Fig. 3](https://patents.google.com/patent/US11031405B2/en).
 These are required spacings, with no enclosure or process rule
 check. In separate directions at 112 nm track pitch the narrowest
-mat has 77 tracks left after 130 differential wires and 16 selects.
+mat has 49 tracks left after 130 differential wires and 16 selects.
 Half the port height has 3,249 left after 2 × 1,036 and 36 controls.
 These counts omit turns, power, shields and repeaters.
 
@@ -209,8 +225,8 @@ is 0.30 nm oxide-equivalent thickness (EOT). It needs effective
 relative permittivity 65 at 5 nm. For the [charge budget](square.py)
 apply planar EOT to 90% of the inner sidewall, giving
 3.9 ε₀ × 0.9 π × 11 × 1,100 / 0.30 = **3.938 fF** when
-lengths are converted from nm. A uniform coaxial film would
-give 5.536 fF. Do not spend the difference.
+lengths are converted from nm. A uniform coaxial film gives
+5.536 fF. Keep these limits separate.
 
 Use 1 fA per cell from [IEDM 2023](https://doi.org/10.1109/IEDM45741.2023.10413772) at 85 °C. Charge
 another 2 × 10⁻⁷ A/cm² on the **entire** sidewall for 1.076 fA
@@ -229,16 +245,19 @@ before changing any dimensions. Its 132.5 mV initial swing with
 and a further 15.03 mV to match the 45.97 mV residual. Subtract
 the authors' 40.4 mV offset to recover 5.57 mV. Transfer the
 entire loss and then add retention leakage, with possible overlap.
+This is a fit to the reported numbers. Their 4 fF nominal cell
+and 11.1 fF nominal bitline are distinct from the 3σ values
+3.55 and 11.56 fF. The effective cell number is a calibration.
 
 ~~~text
 C_BL = 11.56 × 736/1,280 + 3.3 × (12/26)^0.7 = 8.568 fF
 M = (550 C_cell − t_ms I_fA) / (C_cell + C_BL) − 86.53 − offset_mV
 ~~~
 
-The last capacitance term adds the DreamRAM sense load even if
-the first term includes part of it. The following rows use a
-32 ms hold. The second offset is twice the cited 3σ value.
-Neither offset translates directly to a die failure probability.
+The added term is the DreamRAM sense load and may double-count
+part of it. First use this shortened line unchanged as a reference.
+All rows use a 32 ms hold. Twice the cited 3σ offset is a stress
+case, with no implied failure probability.
 
 | Cell | Bitline fF | Margin mV at 40.4 | At 80.8 |
 | --- | ---: | ---: | ---: |
@@ -247,14 +266,39 @@ Neither offset translates directly to a die failure probability.
 | Full-length reference load | 11.56 | 10.60 | −29.80 |
 | 3.938 fF, 1.0 V | 8.568 | 27.76 | −12.64 |
 
-At 1.1 V on the proposed bitline the two minimum capacitances
-are 2.652 and 3.836 fF. Reducing the height to 660 nm gives
-2.363 fF and fails both. At 0.35 nm EOT and full height the
-first margin is +25.63 mV at 8.568 fF but −4.94 mV at 11.56 fF.
-The silicon study does not characterize IGZO traps, dynamic
-threshold shifts, plate coupling, refresh tails or the actual
-shield layout. The design needs device characterization and
-a full array noise simulation.
+Now raise **all** bitline load by 24/21 to 9.792 fF to test the
+tighter pitch. Allow 60 mV of supply drop, leaving 1.04 V, and
+charge leakage on the outer circumference for 1.145 fA total.
+Neither the capacitance multiplier nor the transferred voltage
+loss from coupling bounds the actual wiring. At the published
+offset even the planar approximation leaves 19.55 mV. At twice
+the offset it fails by 20.85 mV.
+
+To check how much the radial field could matter, split a planar
+EOT of E into a 5 nm film of relative permittivity k and a
+residual series EOT at the inner electrode. The film accounts
+for B = 3.9 × 5/k nm. For a cylinder of radius r, replace B
+by B × ln(1 + 5/r)/(5/r). Leave E − B unchanged. Use k = 93
+as a sensitivity based on [in-situ rutile growth on MoO₂](https://www.sciencedirect.com/science/article/abs/pii/S0042207X23009739).
+This is a bulk value from a different structure. With fixed
+planar EOT, larger k puts more of the penalty at the interface.
+
+| At 1.04 V, 32 ms | Cell fF | mV at 40.4 | mV at 80.8 |
+| --- | ---: | ---: | ---: |
+| Planar, E = 0.30 | 3.938 | 19.55 | −20.85 |
+| k = 150, E = 0.30 | 4.501 | 34.26 | −6.14 |
+| k = 93, E = 0.30 | 4.933 | 44.80 | 4.40 |
+| k = 93, E = 0.32 | 4.553 | 35.57 | −4.83 |
+| Uniform k = 65, E = 0.30 | 5.536 | 58.50 | 18.10 |
+
+The 4.40 mV case fails at 1.00 V or with 10% extra loss.
+Growing the pillar to 11.5 × 1,150 nm at the same aspect ratio
+leaves 2.5 nm between coatings and gives 14.04 mV at 1.04 V.
+That tighter clearance carries its own process risk. Lee et al.,
+Figs. 13–14, also suggest twisting the latch connections. No
+improvement from changing the latch is counted here. A decision
+requires extracted coupling, threshold and leakage distributions,
+actual shields, film measurements and a noise simulation.
 
 For a line delay sensitivity take the **6F² D1b** reference
 in Lee et al., Fig. 5 of the appendix. Scale both resistance and
@@ -267,7 +311,8 @@ ln(100) × [81.2 × 30 × (1,060 / 1,024)²
 
 Inputs are kΩ and fF. At 3× resistance and 1.5× capacitance it
 becomes 62.59 ns. A full 1.1 V charge at 0.5 µA average cell
-current takes another 8.66 ns. This leaves 48.75 ns of the 120 ns
+current takes 8.66 ns at 3.938 fF and 12.18 ns at 5.536 fF.
+The larger case leaves 45.23 ns of the 120 ns
 for decode, precharge, latch, restoration, equalization and
 turnaround beyond these proxies. The 0.5 µA is a requirement
 in this example. Sustaining it throughout the write is harder
@@ -284,18 +329,19 @@ timing before using a larger rectangle.
 
 | Change at fixed process prices | Die mm² | USD per card |
 | --- | ---: | ---: |
-| Selected | 16.755 | 101.53 |
-| Restore 32 column spares | 16.993 | 102.98 |
-| Add one mat row | 16.996 | 103.00 |
-| Double check positions on wired mats | 16.931 | 102.60 |
-| 82% cell fill | 18.959 | 115.31 |
-| 25 nm square | 18.137 | 110.12 |
-| 27 nm square | 21.087 | 128.89 |
-| Previous 800 nm² cell | 23.099 | 141.92 |
-| 1,000 nm² cell | 28.758 | 179.30 |
-| Commodity DDR5 extrapolation | 27.001 | 167.61 |
-| Same with 16 reference column spares | 26.197 | 162.29 |
-| Commodity LPDDR5 extrapolation | 28.502 | 177.62 |
+| Selected | 14.893 | 70.97 |
+| Restore 32 column spares | 15.097 | 71.93 |
+| Add one mat row | 15.101 | 71.94 |
+| Double check positions on wired mats | 15.043 | 71.67 |
+| 82% cell fill | 16.664 | 79.51 |
+| Staggered 22 × 25 nm | 16.202 | 77.28 |
+| 24 nm square | 16.949 | 80.87 |
+| 25 nm square | 18.357 | 87.75 |
+| 27 nm square | 21.342 | 102.74 |
+| Previous 800 nm² cell | 23.377 | 113.13 |
+| Commodity DDR5 extrapolation | 27.035 | 132.00 |
+| Same with 16 reference column spares | 26.230 | 127.80 |
+| Commodity LPDDR5 extrapolation | 28.538 | 139.89 |
 
 To see what is being asked of a new process, extrapolate
 conventional DDR5 instead.
@@ -318,7 +364,7 @@ A = 36.00 × 10⁶ × 0.83 × 1,616,609,280
 ~~~
 
 Even crediting 16 column and eight row spares per 512 on that
-die gives 1,554,842 µm² against 1,000,800 available.
+die gives 1,554,842 µm² against 885,600 available.
 The older comparison
 starts with [37.47 mm² for an LPDDR5X die](https://www.techinsights.com/blog/micron-d1b-lpddr5x-dram-transistor-characterization-report).
 It counts useful capacity plus 12/1,024 for checks and applies
@@ -350,8 +396,8 @@ of matching words, using the fact that both sides advance by
 one beat per ns. A second, slower check keeps a live tag at
 each physical address. The overlap columns count simultaneous
 reads and writes on one port and slice. The table uses the standard
-refresh program. Short retention adds 3,584 overlaps in each
-layer column, still conflict-free when on time.
+refresh program. Both refresh settings now give the same
+counts. Earlier refresh moves the barrier into the drain.
 
 | Program | 16-byte reads | Overlap | Same bank | Same bank with writes one clock late |
 | --- | ---: | ---: | ---: | ---: |
@@ -394,8 +440,9 @@ reports a 7 nm 4096 × 64 SRAM, 512 rows by 512 columns,
 to all traffic. Our banks are wider and shallower. At 1 GHz,
 cycle time including recovery must fit 1 ns. The publication
 does not demonstrate that for these shapes. At 0.35 instead of
-0.274 mm² per decimal MB, 14 panels still fit. At 0.50 the
-estimate reaches $103.46. Restoring 0.219 pJ/bit adds 4.98 W.
+0.274 mm² per decimal MB, 14 panels need a larger die and
+the price rises to $72.19. At 0.50 it reaches $75.03.
+Restoring 0.219 pJ/bit adds 4.98 W.
 
 ## Row energy
 
@@ -419,18 +466,18 @@ unused = 512 × (138 × 80 + 126 + 34)
 
 | Panels | nJ per extra row after ×1.28 | Refresh W | Extra opens W | Raw traffic plus overhead W |
 | ---: | ---: | ---: | ---: | ---: |
-| 14 | 2.304 | 0.705 | 0.040 | 104.44 |
-| 14 | 7.680 | 2.350 | 0.135 | 106.18 |
-| 15 | 2.304 | 0.715 | 0.042 | 108.87 |
-| 15 | 7.680 | 2.382 | 0.141 | 110.64 |
+| 14 | 2.304 | 0.707 | 0.041 | 94.12 |
+| 14 | 7.680 | 2.357 | 0.135 | 95.86 |
+| 15 | 2.304 | 0.717 | 0.042 | 97.82 |
+| 15 | 7.680 | 2.390 | 0.141 | 99.59 |
 
-These averages use the schedule times of 9.906794 and 9.772142 ms.
+These averages use the schedule times of 9.876074 and 9.741422 ms.
 The 15-panel head uses 136 opens, giving 178,816 extra rows in all.
 Apply the [height multiplier](../../silicon/etched-rows.yaml)
 to both row prices. With the [short-retention schedule](control/README.md#refresh-interval),
 7,840 refreshes restore 4,014,080 rows. Charging 7.68 nJ per
 additional row over the shorter engine times raises the estimates
-to **107.032 and 111.611 W**. The 15-panel stress exceeds the 109 W
+to **96.7105 and 100.5522 W**. The 15-panel stress exceeds the 97 W
 ceiling. At 7.68 nJ, 512 rows opened in 120 ns require 32.768 W
 for that interval. No data burst shares it. The [DC check](#supply-and-return)
 uses sustained loads. It cannot bound that transient.
@@ -460,13 +507,13 @@ energy = 14 × 16 × 16 × 0.5 / (184.8 × 8) = 1.2121 pJ per accounted bit
 ~~~
 
 Round up to 1.22. Returning to 0.15 mm² per slice grows
-the estimate to $105.88. Using 0.7 pJ per physical bit instead
+the estimate to $76.91. Using 0.7 pJ per physical bit instead
 of 0.5 adds 0.717 W before rounding.
 
-The [staggered map](layout.py) has 49 columns 69.5 µm apart
+The [staggered map](layout.py) has 43 columns 70.5 µm apart
 with 60 or 59 sites on 80 µm pitch. Inset odd columns by
-40 µm along their length. The 2,916 positions in 3,456 × 4,848 µm
-have at least 80 µm center spacing and 35 µm clear beyond
+40 µm along their length. The 2,559 positions in 3,072 × 4,848 µm
+have at least 80 µm center spacing and 30.5 µm clear beyond
 a 50 µm pillar to the die edge. The 306 signals include 26
 controls. Reflect the east and west edges to connect peers
 with complementary directions. Put the host connection on
@@ -475,10 +522,10 @@ for a sample 80 µm FC-CSP process and [Siemens, Fig. 18](https://site.eet-china
 for staggered placement. This requires finer features than
 the [90 µm comparison](https://sweden.kyocera.com/uploads/eu/DB_SC_FCBGA_organic_substrates_A4_2024_web.pdf#page=1).
 
-At 1 mm gaps two rows of four stacks occupy 16.824 × 10.696 mm.
-A 28 × 18 mm substrate fits the 536.15 mm² allocation. Allow
+At 1 mm gaps two rows of four stacks occupy 15.288 × 10.696 mm.
+A 26 × 18 mm substrate fits the 476.58 mm² allocation. Allow
 3 mm out and back, 5.848 mm between row centers and two
-0.825 mm escapes to turn the ring ends. This uses 13.50 mm
+0.85 mm escapes to turn the ring ends. This uses 13.55 mm
 of a 25 mm length budget. Rotate one row and remap lane order
 to face host connections outward. The mapping checks sites.
 Escape routing, end turns, skew, crosstalk, return paths and
@@ -494,22 +541,23 @@ It supposes the package can provide the required headroom
 for DC drop. Separate pins and voltages, regulators and
 time-varying currents need their own solution.
 
-* The old 90 µm square grid fits 854 supplies and 854 returns.
-  Equal sharing at 200 mA would suggest 107.6 W. With actual
-  load positions the busiest site takes **307 mA** at 107 W.
-  Staggering, spreading the signal groups and assigning the
-  remaining sites in alternating polarity gives **1,306 supplies
-  and 1,304 returns**.
+* A 33 × 53 grid at 90 µm pitch fits 721 supplies and 722 returns.
+  Even perfect sharing at 200 mA limits a rail to 90.8 W.
+  With actual load positions and straight leads the busiest site
+  takes **279 mA** at 96.71 W. Staggering, spreading the signal
+  groups and alternating polarity gives **1,125 supplies and
+  1,128 returns**.
 * Model 13 mΩ for an 80 µm diameter, 80 µm high C4 in
   [the connection table](https://gtcad.gatech.edu/www/papers/lingjun-tcpmt22.pdf#page=4).
   Scale length over area to 50 × 50 µm to estimate 20.8 mΩ.
   This transfers resistance across bump shapes and materials.
-  Add a uniform 34 × 10 × 5 µm copper lead on a separate layer,
-  with a 10 µm round via through 6 µm of dielectric. Alternate
-  the lead direction along the columns. The new tap centers
-  have at least 46 µm separation. Total is 36.95 mΩ, rounded
-  to 37. These leads trade voltage drop for current sharing.
-  A lead layer needs insulation from the landing above it.
+  Add a copper lead, 8 µm wide and 3 µm thick, with a 10 µm
+  round via through 6 µm of dielectric. Go 34 µm along alternating
+  directions per column and 12 µm outward. The new tap centers
+  have at least √(46² + 12²) = 47.54 µm separation. Total is
+  63.35 mΩ, rounded up to 64. The extra resistance improves
+  current sharing and costs voltage. The lead layer needs
+  insulation from the landing above it.
 * Use [copper conductivity, Table IV](https://hajim.rochester.edu/ece/sites/friedman/papers/TCPMT_21_RDL.pdf#page=5)
   and [the 20 °C temperature coefficient](https://nvlpubs.nist.gov/nistpubs/Legacy/circ/nbscircular31e4.pdf#page=12)
   to get ρ = (1 + 0.00393 × 65) / (5.88 × 10⁷) Ω m.
@@ -541,8 +589,8 @@ time-varying currents need their own solution.
   across the top. Separate rows leave room for 306 signal
   vias. The [geometry test](../../tests/python/test_split_rows.py)
   checks the 3,794 sites against the rectangular blocks.
-  Charge 0.546336 mm² to the 1.495158 mm² non-core allowance.
-  This leaves 0.948822 mm² for the rest of that allowance.
+  Charge 0.546336 mm² to the 1.326689 mm² non-core allowance.
+  This leaves 0.780353 mm² for the rest of that allowance.
   Electrical keep-outs in the upper metals need a full route.
 
 Each sheet uses an insulated edge stencil. Interpolate a contact
@@ -577,36 +625,41 @@ does not rate the proposed joints. For copper vias compare
 the [10⁶ A/cm² design target](https://hajim.rochester.edu/ece/sites/kose/files/journals/3D_power_2013.pdf#page=8).
 That gives 196 mA for a 5 µm copper core and 7.85 mA for
 1 µm before temperature, liner and crowding corrections.
-At 200 mA the lead carries 4 × 10⁵ A/cm². These checks are
+At 200 mA the lead carries 8.33 × 10⁵ A/cm². These checks are
 insufficient to predict electromigration life.
 
-At the busiest pillar on each polarity, reduce just the
-pillar resistance by 20%. For a one-branch change R → fR,
-solve the original network for its driving impedance Z.
-The exact new branch current is I / (f + (1 − f) Z/R).
-Use f = 1 − 0.2 × 20.8/37. A separate control uses f = 0.8
-on the whole lead including the pillar. No distribution of
-manufacturing variation or simultaneous faults is assumed.
+Reduce the resistance of one pillar at a time, across both
+polarities and all loads. For a branch change R → fR, solve
+the original network for its driving impedance Z. The changed
+branch carries I / (f + (1 − f) Z/R). Use f = 1 − 0.2 × 20.8/64
+for a 20% change in the pillar alone. Also use f = 0.8 on
+the entire branch. Since Z ≥ 0, I/f is an upper bound. Skip
+a solve only when this bound cannot raise any maximum. The
+[small network test](../../tests/python/test_split_rows.py)
+changes which branch is limiting and checks by direct solution.
+This calculation checks the current in the changed branch.
+The voltage and heat columns use the original resistances.
+Multiple changes and current crowding within a joint remain open.
 
 | 14 panels, maxima over 24, 12 and 8 µm grids | Design | Stress | Stress with local SRAM |
 | --- | ---: | ---: | ---: |
-| Load W | 97.8525 | 107.0324 | 107.0324 |
-| Busiest pillar mA | 154.54 | 168.96 | 172.68 |
-| Pillar resistance reduced, mA | 173.01 | 189.07 | 193.23 |
-| Whole lead resistance reduced, mA | 190.84 | 208.39 | 213.07 |
-| Busiest logic via mA | 132.19 | 147.32 | 151.09 |
-| DC drop to front, mV | 42.08 | 44.94 | 45.56 |
-| Extra heat including memory risers, W | 4.36 | 5.09 | 5.06 |
-| Peak °C including losses | 75.72 | 79.63 | 80.65 |
-| All heat on logic °C | 76.61 | 81.17 | 82.19 |
+| Load W | 87.5306 | 96.7105 | 96.7105 |
+| Busiest pillar mA | 141.51 | 156.14 | 159.28 |
+| Pillar resistance reduced, mA | 151.01 | 166.68 | 170.03 |
+| Whole lead resistance reduced, mA | 175.49 | 193.87 | 197.76 |
+| Busiest logic via mA | 119.12 | 134.57 | 138.18 |
+| DC drop to front, mV | 42.95 | 46.68 | 47.40 |
+| Extra heat including memory risers, W | 4.44 | 5.34 | 5.32 |
+| Peak °C including losses | 75.36 | 79.93 | 81.23 |
+| All heat on logic °C | 76.37 | 81.66 | 82.96 |
 
 Round maxima up. Redistributing the memory current over the
-arrays instead of the strips puts drop at 46.21 mV and heat at
-5.33 W under stress. At 24 µm grid spacing, the stressed
-case with no extra lead reaches 230.22 mA in the pillar test.
-A 3.6 mΩ back sheet reaches 203.04 mA. A 30 mΩ front sheet
-reaches 65.70 mV of drop before the memory path. Doubling the
-front sheet resistance can invalidate any timing margin.
+arrays puts drop at 47.78 mV and heat at 5.53 W under stress.
+On the 24 µm grid with local SRAM, removing the lead gives
+226.35 mA in the whole-branch check. A 37 mΩ branch gives
+210.20 mA and a 3.6 mΩ back sheet gives 206.40 mA. Doubling
+the front sheet resistance to 30 mΩ raises drop to 65.64 mV
+in the distributed case, before the memory path.
 
 Transient decoupling, local power and clock grids, actual
 redistribution geometry, supply separation and contact defects

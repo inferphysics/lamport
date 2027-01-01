@@ -10,6 +10,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 from lamport import machine, sizing
 from lamport.silicon import load_silicon
@@ -58,8 +59,8 @@ def test_rebuild_from_stock() -> None:
 def test_geometry() -> None:
     m = _machine()
     b = load_silicon(PRICES)
-    area = 3.456 * 4.848
-    assert 4 * (834 + 18) == 3456 - 2 * 24
+    area = 3.072 * 4.848
+    assert 4 * (738 + 18) == 3072 - 2 * 24
     assert 4 * 1200 == 4848 - 2 * 24
     assert (1200 // 2 - 2) // 14 * (18 // 2 - 2) >= (1036 + 36) // 4 == 268
     assert R["footprint"]() == 5744
@@ -67,9 +68,9 @@ def test_geometry() -> None:
     assert R["footprint"](pitch=4) == 5828
     assert R["footprint"](16 * 1.30 / 37.47) == 5916
     assert R["END_AT"] * 16 > 16 * 32 * 4 * 1454 * 0.95
-    blocks = 512 * 32.832 * 30.24 + 64 * 16.416 * 51.84 + 128 * 32.832 * 2.70
-    assert blocks == pytest.approx(32 * 32.832 * (16 * 30.24 + 51.84 + 4 * 2.7))
-    assert 32 * 32.832 < 1200 and 16 * 30.24 + 51.84 + 4 * 2.7 < 834
+    blocks = 512 * 32.832 * 25.38 + 64 * 16.416 * 51.84 + 128 * 32.832 * 2.70
+    assert blocks == pytest.approx(32 * 32.832 * (16 * 25.38 + 51.84 + 4 * 2.7))
+    assert 32 * 32.832 < 1200 and 16 * 25.38 + 51.84 + 4 * 2.7 < 738
     offsets = [i + i // 8 + 1 for i in range(32)]
     assert 15 * sum(offsets) * 10 == 86400
     delivery = 4 * 16 * 1024 + 2 * 39 * 1024 + 2 * 16384
@@ -77,7 +78,7 @@ def test_geometry() -> None:
     align = 86400 + delivery
     steering = 128 * 24.192 * 25.92 + 312 * 131.328 * 2.97
     assert math.isclose(32 * 32.832, 8 * 131.328)
-    assert 16 * 30.24 + 51.84 + 4 * (2.7 + 2.97) < 834
+    assert 16 * 25.38 + 51.84 + 4 * (2.7 + 2.97) < 738
     assert steering * 1e-6 + align * 0.2916e-6 / 0.4 == pytest.approx(0.39483293184)
     assert 20 * 1036 * 16 * 0.2916 / 0.4 * 1e-6 < 0.25
     fanout = 16 * 192 * 16
@@ -85,14 +86,14 @@ def test_geometry() -> None:
     assert b.area_mm2(m) == pytest.approx(
         {
             "compute": 14 * blocks * 1e-6,
-            "fixed": (1 - 16 * 45.43 / 800) * (3.408 * 4.800)
+            "fixed": (1 - 16 * 45.43 / 800) * (3.024 * 4.800)
             + 2 * 0.23
             + 22 * 35.424 * 35.64 * 1e-6
             + 16 * 114.048 * 113.94 * 1e-6
             + 1.25
             + 0.67
             + 16 * 1.2 * 0.018
-            + (area - (3.408 * 4.800))
+            + (area - (3.024 * 4.800))
             + 0.06
             + 0.04
             + steering * 1e-6
@@ -103,21 +104,21 @@ def test_geometry() -> None:
         }
     )
     assert b.stacked_layers(m) == pytest.approx((4, CAPACITY / 4))
-    active = sum(b.area_mm2(m).values()) - (area - (3.408 * 4.800))
-    assert active == pytest.approx(15.78172189696)
-    assert active + blocks * 1e-6 < (3.408 * 4.800) < active + 2 * blocks * 1e-6
-    assert active + blocks * 1e-6 == pytest.approx(16.35586690048)
-    assert b.bonded_sites(area) == 3921
+    active = sum(b.area_mm2(m).values()) - (area - (3.024 * 4.800))
+    assert active == pytest.approx(14.4695021056)
+    assert active < (3.024 * 4.800) < active + blocks * 1e-6
+    assert active + blocks * 1e-6 == pytest.approx(14.96195058688)
+    assert b.bonded_sites(area) == 4420
     assert [
-        R["sites_in_disk"](3456, 2000, 12.5, cross=x, height_um=4848) for x in (False, True)
-    ] == [3939, 3944]
+        R["sites_in_disk"](3072, 2000, 12.5, cross=x, height_um=4848) for x in (False, True)
+    ] == [4425, 4432]
     totals = b.breakdown(m)
     assert totals["area_mm2"] == pytest.approx(area)
     assert b.cost(m) == pytest.approx(R["etched"]())
 
 
 def test_power() -> None:
-    area = 3.456 * 4.848
+    area = 3.072 * 4.848
     b = load_silicon(PRICES)
     totals = b.breakdown(_machine())
     fanout = 16 * 192 * 16
@@ -131,19 +132,19 @@ def test_power() -> None:
     monitors = (4 * (0.0979809 + 0.0480217) + 128 * 0.0301012) / 1000
     drive = (128 * 2.42303 + 312 * 2.29805) / 1000
     fixed = idle + transfer + ties + checks + protect + remap + monitors + drive
-    assert fixed == pytest.approx(11.5463763536, abs=1e-10)
-    assert math.ceil(100 * fixed) / 100 == 11.55
-    assert b.static_w == 12.13 and 0.583 < b.static_w - fixed < 0.584
-    full = 512 * 7.99232 + 64 * 3.66836 + 128 * 0.159318
-    assert math.ceil(100 * full / 8192) == 54
+    assert fixed == pytest.approx(11.2863763536, abs=1e-10)
+    assert math.ceil(100 * fixed) / 100 == 11.29
+    assert b.static_w == 12.13 and 0.843 < b.static_w - fixed < 0.844
+    full = 512 * 6.62679 + 64 * 3.66836 + 128 * 0.159318
+    assert math.ceil(100 * full / 8192) == 45
     watts = totals["power_w"]
     assert watts == pytest.approx(
-        b.static_w + 114.688 * 0.54 + 8 * (1.6 * 0.9856 + 8.192 * 0.143 + 0.1848 * 1.22)
+        b.static_w + 114.688 * 0.45 + 8 * (1.6 * 0.9856 + 8.192 * 0.143 + 0.1848 * 1.22)
     )
     limit = math.floor(100 * area * 58 / (3.6 + 0.2 + 4 * 0.82 + 58 / 130)) / 100
     high = watts + 8 * (2.048 * 1.1264 - 1.6 * 0.9856)
     assert b.power_cap_w is not None
-    assert watts < high < b.power_cap_w < limit == pytest.approx(129.11)
+    assert watts < high < b.power_cap_w < limit == pytest.approx(114.77)
     assert R["temperature"](watts) < R["temperature"](high) < 85
     assert R["temperature"](watts, cooler=7.1) > 85
     assert R["temperature"](watts, inlet=25) < 85 < R["temperature"](watts, inlet=32)
@@ -156,18 +157,18 @@ def test_streets() -> None:
     wafer, cut = process["wafer"], process["cut"]
     fx = process["NX"] * process["PX_UM"]
     fy = process["NY"] * process["PY_UM"] + process["EXTRA_UM"]
-    assert (fx, fy) == (24279.5, 29265.5)
+    assert (fx, fy) == (24676.0, 29265.5)
     assert fx <= 26000 and fy <= 33000
     assert wafer(0, 0, x0=0, y0=0).count == R["sites_in_disk"](
-        3456, 2000, 12.5, cross=True, height_um=4848
+        3072, 2000, 12.5, cross=True, height_um=4848
     )
     layout = wafer()
-    assert (layout.count, layout.complete, layout.partial) == (3932, 68, 40)
-    assert layout.clearance_um == pytest.approx(220.146703)
-    target = load_silicon(PRICES).bonded_sites(3.456 * 4.848)
-    assert layout.count - 11 == target
+    assert (layout.count, layout.complete, layout.partial) == (4421, 76, 34)
+    assert layout.clearance_um == pytest.approx(204.8372779)
+    target = load_silicon(PRICES).bonded_sites(3.072 * 4.848)
+    assert layout.count - 1 == target
     assert wafer(200).count < target and target > wafer(across=102.5).count
-    assert wafer(150).count == 3916
+    assert wafer(150).count == 4408
     assert wafer(margin_um=200).count >= target
     with pytest.raises(ValueError):
         wafer(across=4000)
@@ -181,8 +182,8 @@ def test_streets() -> None:
     assert not cut(1050, 0, 60_000).usable
     wide = cut(depth_nm=110_000, street_nm=15_000)
     assert wide.usable and wide.common_nm == 13_600
-    assert wafer(105, 200, street_nm=15_000, x0=0, y0=9870).count == 3922
-    assert R["etched"](street=0.015) == pytest.approx(101.631085)
+    assert wafer(105, 200, street_nm=15_000, x0=1410, y0=19500).count == 4415
+    assert R["etched"](street=0.015) == pytest.approx(71.042237)
     with pytest.raises(ValueError):
         cut(street_nm=15_001)
 
@@ -195,15 +196,15 @@ def test_cooler_allowance() -> None:
     assert 0.250 / 1.25 + 2 * 0.0036 + 1 / 150 > 0.20
     # Exclude the rim and all sixteen pad fields before budgeting Cu dummy fill.
     # Reserve at least one lattice step all around each filled rectangle.
-    n = math.floor((834 - 2 * 1.75) / 1.75)
+    n = math.floor((738 - 2 * 1.75) / 1.75)
     rows = math.floor((1200 - 2 * 1.75) / 1.75)
-    frac = n * rows * 16 * 1.75**2 / (3456 * 4848)
-    assert (n, rows, 16 * n * rows) == (474, 683, 5179872)
+    frac = n * rows * 16 * 1.75**2 / (3072 * 4848)
+    assert (n, rows, 16 * n * rows) == (419, 683, 4578832)
     assert frac > 0.94
     assert 1 / (0.94 / 0.88 + 0.06 / 1.2) < 0.90
     assert 1 / (frac / 0.8 + (1 - frac) / 1.2) <= 0.82
     w = load_silicon(PRICES).breakdown(_machine())["power_w"]
-    assert w == pytest.approx(load_silicon(PRICES).static_w + 85.722496)
+    assert w == pytest.approx(load_silicon(PRICES).static_w + 75.400576)
     peak = w + 8 * (2.048 * 1.1264 - 1.6 * 0.9856)
     warm = peak
     assert R["temperature"](warm, cooler=4.0) < 85 < R["temperature"](warm, cooler=6.0)
@@ -216,18 +217,31 @@ def test_process_cost() -> None:
     etched = R["etched"]
     current = etched()
     prior, checked, peer = R["examples"]()
-    assert (prior, checked, peer) == pytest.approx((128.840067, 112.622182, 109.339823))
+    assert (prior, checked, peer) == pytest.approx((101.534079, 112.622182, 97.742969))
     book = load_silicon(PRICES)
     assert R["TSV"] == 285 and R["RDL"] == 576
     assert book.wafer_price == 8000 + R["RDL"]
     assert R["BACK"] == 1716
-    assert etched(extra=-1716) == pytest.approx(97.696592)
-    assert current == pytest.approx(101.534079)
+    assert etched(extra=-1716) == pytest.approx(67.575858)
+    assert current == pytest.approx(70.968736)
+    assert R["D1A"] == 1327 and R["WAFER"] == pytest.approx(4777.2)
+    assert R["D1B"] == pytest.approx(5463.490909)
+    assert 4426 < R["SCALED"] < R["WAFER"] < R["D1B"] < R["OLD_WAFER"]
+    assert etched(wafer=R["OLD_WAFER"]) == pytest.approx(90.054269)
+    assert R["card"](R["PEER"], test=0.22) == pytest.approx(76.719506)
+    assert R["card"](R["PRIOR"], test=0.36) == pytest.approx(79.947544)
+    for usd in (R["SCALED"], R["WAFER"], R["D1B"], R["OLD_WAFER"], 9346):
+        # Keep the rival's lighter test in the matched wafer comparison.
+        peer_cost = R["card"](R["PEER"], test=0.22, wafer=usd)
+        assert etched(wafer=usd, test=0.53) < peer_cost
+        assert etched(wafer=usd, loss=0.05) < peer_cost
+    for cents in (25, 35, 53):
+        assert R["BATCH_TEST"]["card"](cents) == pytest.approx(etched(test=cents / 100))
     assert current < etched(extra=1716) < peer
-    assert current < etched(test=0.55) < etched(test=1.03) < peer < checked < prior
+    assert current < etched(test=0.53) < etched(test=0.91) < peer < prior < checked
     assert current < R["shared"](current) < R["shared"](peer, R["PEER"])
     assert R["comparison"](independent=True)[2][1:] == pytest.approx(
-        (116.246717, 137.358762, 133.397971)
+        (80.764726, 107.777600, 88.938518)
     )
     for other in (prior, checked, peer):
         for loss in (0.0, 0.01):
@@ -235,16 +249,16 @@ def test_process_cost() -> None:
             assert etched(extra=usd, loss=loss) == pytest.approx(other)
             assert etched(loss=fraction) == pytest.approx(other)
             assert etched(wafer=R["WAFER"] + usd / 4, loss=loss) == pytest.approx(other)
-    assert etched(wafer=8063) < peer < etched(wafer=8064)
-    assert etched(wafer=8000) < peer < etched(wafer=8000, loss=0.01) < etched(wafer=9346)
+    assert etched(wafer=8162) < peer < etched(wafer=8163)
+    assert etched(wafer=8000, loss=0.01) < peer < etched(wafer=8000, loss=0.02) < etched(wafer=9346)
 
 
 def test_grouped_stacks() -> None:
     m = _machine()
     for devices, target in [
-        (8, (16.754688, 98.377411, 9.627486)),
-        (4, (33.276672, 101.994643, 9.410123)),
-        (2, (66.223872, 109.894058, 9.107397)),
+        (8, (14.893056, 67.910005, 9.627486)),
+        (4, (29.553408, 70.012722, 9.410123)),
+        (2, (58.814208, 74.818128, 9.107397)),
     ]:
         assert R["stack_count"](m, devices) == pytest.approx(target, abs=1e-6)
     assert m == _machine()
@@ -253,16 +267,16 @@ def test_grouped_stacks() -> None:
 
 
 def test_yield_and_prices() -> None:
-    for bond, target in [(0.95, 121.494340), (0.97, 112.050499), (0.995, 101.534079)]:
+    for bond, target in [(0.95, 84.789517), (0.97, 78.250462), (0.995, 70.968736)]:
         _, a, b, c = R["comparison"](bond)[2]
         assert a < c < b and a == pytest.approx(target, abs=1e-6)
         assert c > R["comparison"](bond)[1][3] > a
-    for wafer, target in [(7110, 100.814886), (8000, 108.776106), (9346, 120.816333)]:
+    for wafer, target in [(7110, 89.418401), (8000, 96.457239), (9346, 107.102493)]:
         _, a, b, c = R["comparison"](wafer=wafer)[2]
         assert a == pytest.approx(target) and a < c < b
-    assert R["area_control"](ctrl=0.35)[1] == pytest.approx(101.534079)
-    assert R["area_control"](extra=0.8)[1] == pytest.approx(102.921745)
-    assert R["area_control"](extra=1.26)[1] == pytest.approx(105.877101)
+    assert R["area_control"](ctrl=0.35)[1] == pytest.approx(72.187864)
+    assert R["area_control"](extra=0.8)[1] == pytest.approx(74.604437)
+    assert R["area_control"](extra=1.26)[1] == pytest.approx(76.910097)
 
 
 def test_shared_sensing() -> None:
@@ -279,20 +293,20 @@ def test_shared_sensing() -> None:
             L["address"](*coords)
     with pytest.raises(ValueError):
         L["cell"](64, 0, 0, 1)
-    assert L["pitch_budget"]() == pytest.approx((0.696727273, 0.81))
+    assert L["pitch_budget"]() == pytest.approx((0.859636364, 0.81))
     assert L["packing"]() == (33792, 33152, 1616609280)
     assert sum(L["mat_lines"](x) == 1040 for x in range(32)) == 24
-    assert L["size"]() == pytest.approx((24 * 1060 + 8 * 1044) * 65 * 736 * 0.024**2 / 0.931)
-    assert L["size"]() < 834 * 1200 < L["size"](cell_area=0.0009)
+    assert L["size"]() == pytest.approx((24 * 1060 + 8 * 1044) * 65 * 736 * 0.021 * 0.024 / 0.921)
+    assert L["size"]() < 738 * 1200 < L["size"](cell_area=0.0009)
     assert L["cross_check"]() == pytest.approx(1628484.03033)
     assert L["cross_check"](spare=(8, 16)) < L["cross_check"](spare=(0, 16)) < L["cross_check"]()
-    assert 834 * 1200 < L["cross_check"]() < L["cross_check"](uniform=True)
-    assert L["density_check"](0.83, 0.59) > L["density_check"](0.83) > 834 * 1200
-    assert L["sell"](L["size"]()) == pytest.approx((3.456 * 4.848, R["etched"]()))
-    assert L["sell"](L["size"](cell_area=0.001))[1] == pytest.approx(179.301864)
+    assert 738 * 1200 < L["cross_check"]() < L["cross_check"](uniform=True)
+    assert L["density_check"](0.83, 0.59) > L["density_check"](0.83) > 738 * 1200
+    assert L["sell"](L["size"]()) == pytest.approx((3.072 * 4.848, R["etched"]()))
+    assert L["sell"](L["size"](cell_area=0.001))[1] == pytest.approx(142.834756)
     assert L["opens"]() == (3031040, 173696)
     assert L["opens"](15) == (3031040, 178816)
-    raw = load_silicon(PRICES).static_w + 85.722496 + 8 * (2.048 * 1.1264 - 1.6 * 0.9856)
+    raw = load_silicon(PRICES).static_w + 75.400576 + 8 * (2.048 * 1.1264 - 1.6 * 0.9856)
     assert raw + sum(L["opens"](14, True)) * 7.68e-6 / 9.627485 < load_silicon(PRICES).power_cap_w
 
 
@@ -344,15 +358,15 @@ def test_staggered_banks() -> None:
             assert d["schedule"](head, panels, frequent) == (pages, wrap, 16)
             assert d["banks"](head, panels, frequent) == (
                 n,
-                overlap + 3584 * (frequent and not head),
+                overlap,
                 0,
                 35,
                 late,
             )
             assert d["banks"](head, panels, frequent, 1) == (
                 n,
-                slip + 3584 * (frequent and not head),
-                slip + 3584 * (frequent and not head),
+                slip,
+                slip,
                 34,
                 late + 1,
             )
@@ -360,19 +374,19 @@ def test_staggered_banks() -> None:
 
 def test_peer_and_host_edges() -> None:
     pads = L["pad_map"]()
-    assert len(pads) == 38 * 53 and 38 * 90 <= 3456 and 53 * 90 <= 4848
-    assert sum(s == "P" for s in pads.values()) == 854
-    assert sum(s == "G" for s in pads.values()) == 854
-    assert 1.09 * 97.852496 < 854 * 0.2 * 0.63 < 1.10 * 97.852496
+    assert len(pads) == 33 * 53 and 33 * 90 <= 3072 and 53 * 90 <= 4848
+    assert sum(s == "P" for s in pads.values()) == 721
+    assert sum(s == "G" for s in pads.values()) == 722
+    assert 87.530576 < 721 * 0.2 * 0.63 < 96.71049
     for (x, y), name in pads.items():
         if name.startswith("E"):
-            other = pads[37 - x, y]
+            other = pads[32 - x, y]
             assert (
                 other.startswith("W")
                 and name[1:] == other[1:3] + ("TX" if other[3:5] == "RX" else "RX") + other[5:]
             )
-    assert 4 * 3.456 + 3 < 28 and 2 * 4.848 + 1 < 18
-    assert 28 * 18 < 4 * 8 * 3.456 * 4.848
+    assert 4 * 3.072 + 3 < 26 and 2 * 4.848 + 1 < 18
+    assert 26 * 18 < 4 * 8 * 3.072 * 4.848
     cfg = R["Config"]()
     assert cfg.link == pytest.approx(16 * 16 * 6 * 0.9 / 8)
     assert cfg.exchange == 14 * (75 + math.ceil(32768 / (cfg.link / 2))) + 96
@@ -380,33 +394,77 @@ def test_peer_and_host_edges() -> None:
 
 
 def test_redistribution() -> None:
-
     study = runpy.run_path(str(EXP / "rails.py"))
     contacts, vias = L["staggered"](), study["vias"]()
-    assert len(contacts) == 49 * 60 - 24
+    assert len(contacts) == 43 * 60 - 21
     assert set(contacts.values()) == set(L["pad_map"]().values())
-    assert Counter(contacts.values()).most_common(2) == [("P", 1306), ("G", 1304)]
-    assert study["clearance"](contacts) == (35, 80)
-    assert study["clearance"](study["taps"](contacts)) == (5, 46)
+    assert Counter(contacts.values()).most_common(2) == [("G", 1128), ("P", 1125)]
+    assert study["clearance"](contacts) == (30.5, 80)
+    assert study["clearance"](study["taps"](contacts)) == pytest.approx((5, math.hypot(46, 12)))
     for (x, y), name in contacts.items():
         if name.startswith("E"):
             pair = "TX" if name[3:5] == "RX" else "RX"
-            assert contacts[3456 - x, y] == "W" + name[1:3] + pair + name[5:]
+            assert contacts[3072 - x, y] == "W" + name[1:3] + pair + name[5:]
     assert Counter(vias.values()) == {"P": 1744, "G": 1744, "S": 306}
     assert study["clearance"](vias)[1] == 12
-    assert len(vias) * 12**2 * 1e-6 < 3.408 * 4.80 * (1 - 16 * 45.43 / 800)
+    assert len(vias) * 12**2 * 1e-6 < 3.024 * 4.80 * (1 - 16 * 45.43 / 800)
     # Independent geometry check against the 100 um peer PHY strips,
     # y=0..113.94 fixed blocks, memory contacts and local SRAM bands.
     for x, y in vias:
-        col, dx = divmod(x - 24, 852)
+        col, dx = divmod(x - 24, 756)
         row, dy = divmod(y - 24, 1200)
-        assert 0 <= col < 4 and 0 <= row < 4 and 6 <= dx <= 834 - 6
+        assert 0 <= col < 4 and 0 <= row < 4 and 6 <= dx <= 738 - 6
         assert 114 + 6 <= dy <= 1200 - 6
         assert col != 0 or dx >= 106
-        assert col != 3 or dx <= 834 - 106
-        left = 110 if (row == 0 and col == 2) or col == 3 else 166
+        assert col != 3 or dx <= 738 - 106
+        left = 91.4 if col >= 2 else 166
         if dy + 6 > 1200 - 1050.624:
-            assert dx + 6 <= left - 47.61 or dx - 6 >= left + 558.36 + 47.61
+            assert dx + 6 <= left - 47.61 or dx - 6 >= left + 480.60 + 47.61
+
+
+def test_pad_reservation() -> None:
+    r = runpy.run_path(str(EXP / "rails.py"))
+    vias = r["vias"]().keys()
+    mesh = r["S"]["Mesh"](128, 202)
+    base = mesh.pad.copy()
+    assert mesh.reserve([]) == 0
+    np.testing.assert_allclose(mesh.pad, base, atol=1e-9)
+    assert mesh.reserve(vias) == 208544
+    assert mesh.pad.mean() == pytest.approx(0.94 * (1 - 208544 / 4578832))
+    assert np.all(mesh.pad <= base + 1e-9)
+    assert mesh.reserve(vias) == 208544
+    assert mesh.pad.mean() == pytest.approx(0.897187475)
+    arm = r["grid"](L["staggered"](), reserve=True)[-1]
+    assert arm.logic_c == pytest.approx(82.77395, abs=0.00002)
+    assert arm.logic_c < 85 < arm.logic_c + 8
+
+
+def test_branch_scan() -> None:
+    """Re-solve directly for every branch, including a change in the limiting site."""
+    r = runpy.run_path(str(EXP / "rails.py"))
+    # One isolated contact and three sharing a node. Transfer between
+    # the two back nodes is weak. The larger group redistributes more.
+    c = r["coo_matrix"]([[1.0, 0.0], [0.0, 1.0], [0.0, 1.0], [0.0, 1.0]]).tocsr()
+    z = np.zeros((4, 4))
+    for i, j, g in ((0, 2, 1.0), (1, 3, 1.0), (0, 1, 0.01), (2, 3, 0.01)):
+        z[i, i] += g
+        z[j, j] += g
+        z[i, j] -= g
+        z[j, i] -= g
+    load = np.array([[0.0, 0.0], [0.0, 0.0], [1.02, 2.1], [3.0, 1.0]])
+    a = np.hstack((c.toarray(), np.zeros((4, 2))))
+    system = z + a.T @ a
+    amps = a @ np.linalg.solve(system, load)
+    lu = r["splu"](r["coo_matrix"](system).tocsc())
+    result = r["worst_branch"](amps, c, lu, 1.0)
+    assert amps[:, 0].argmax() == 0
+    for fraction, peak in zip((1 - 0.2 * r["C4"], 0.8), result, strict=True):
+        measured = []
+        for i in range(4):
+            new = system + (1 / fraction - 1) * np.outer(a[i], a[i])
+            measured.append(a[i] @ np.linalg.solve(new, load) / fraction)
+        np.testing.assert_allclose(peak, np.max(measured, axis=0))
+    assert measured[0][0] < measured[1][0]
 
 
 def test_rail_losses() -> None:
@@ -427,18 +485,18 @@ def test_rail_losses() -> None:
     with pytest.raises(ValueError):
         r["grid"]({}, scale=0)
     a, b, c, d = r["grid"](L["staggered"]())
-    assert a.watts == pytest.approx(97.852496)
-    assert b.watts == pytest.approx(107.032410)
+    assert a.watts == pytest.approx(87.530576)
+    assert b.watts == pytest.approx(96.710490)
     assert (b.heat_w, b.drop_mv, b.peak_ma, b.via_ma, b.lower_ma, b.whole_ma) == pytest.approx(
-        (4.96696, 44.22819, 168.49578, 147.31984, 188.71210, 208.16440), abs=2e-5
+        (5.23451, 45.88555, 155.57993, 134.56399, 166.09861, 193.23224), abs=2e-5
     )
-    assert a.peak_ma < b.peak_ma < b.lower_ma < 200 < b.whole_ma
+    assert a.peak_ma < b.peak_ma < b.lower_ma < b.whole_ma < 200
     assert max(x.via_ma for x in (a, b, c, d)) < math.pi * 2.5**2 * 10
-    assert a.peak_c < b.peak_c < c.peak_c < d.peak_c < d.logic_c < 82.19
+    assert a.peak_c < b.peak_c < c.peak_c < d.peak_c < d.logic_c < 82.96
     assert d.logic_c + 8 > 85
-    assert max(x.lower_ma for x in (a, b, c, d)) < 193.23
+    assert max(x.whole_ma for x in (a, b, c, d)) < 197.76
     assert b.watts < load_silicon(PRICES).power_cap_w < min(x.limit_w for x in (a, b, c, d))
-    assert r["grid"](r["before"](), offset=0)[1].peak_ma > 300
+    assert r["grid"](r["before"](), offset=0)[1].peak_ma > 275
 
 
 def test_reduce_then_gather() -> None:
@@ -595,7 +653,9 @@ def test_streams(panels: int) -> None:
         )
         assert write == len(s.fill) + openings + 37
         assert 2317 <= write <= 2318 and both == 0
-        assert list(s.restarts.values()) == [s.edges[2] + 140 + cfg.refresh_time]
+        assert list(s.restarts.values()) == [
+            s.fill[800] + 2 * cfg.burst + cfg.receive + cfg.refresh_time
+        ]
         assert s.stalls > 0 and s.cursor == 34320
     s = R["Stream"](R["HEAD_AT"], cfg)
     s.dense(R["HEAD"])
@@ -650,7 +710,8 @@ def test_product_order_and_ports(panels: int) -> None:
     out = [13] * 8 + [12] * 2 if panels == 14 else [15] * 2 + [14] * 7
     matrix(out, 1024)
     assert s.edges[1] == begin + cfg.delay + 135 * cfg.interval + 64 + 49 + 144
-    assert s.edges[2] + 140 + cfg.refresh_time == s.restarts[801]
+    assert s.fill[800] + 2 * cfg.burst + cfg.receive + cfg.refresh_time == s.restarts[801]
+    assert s.restarts[801] - cfg.refresh_time < s.edges[2] + 140
     assert s.restarts[801] + cfg.gap <= s.fill[801]
     matrix([14] * 8, 8192)
     matrix(out, 3584)
@@ -743,31 +804,71 @@ def test_refresh_and_limits() -> None:
 
     good = trial()
     assert R["step"](d)["tpot"] * 1000 < good < 10
-    assert good == pytest.approx(9.90679377551, abs=1e-8)
+    assert good == pytest.approx(9.87607377551, abs=1e-8)
+    assert trial(advance=False) == pytest.approx(9.90679377551, abs=1e-8)
+    assert trial(reread=True) == good
+    assert trial(gap=132, frequent=True, advance=False) > 10
+    assert trial(gap=132, frequent=True, hop=100, reread=True) == pytest.approx(9.989726)
     assert good * cfg.rotation < 32
     assert trial(reread=True) < 10 < trial(interleave=False)
-    assert trial(tick=200) < 10 < trial(tick=201)
+    assert trial(tick=202) < 10 < trial(tick=203)
     assert trial(panels=13) > 10
-    assert trial(panels=15) == pytest.approx(9.772142, abs=1e-6)
+    assert trial(panels=15) == pytest.approx(9.741422, abs=1e-6)
     for panels in (14, 15):
         assert trial(panels=panels, frequent=True) == trial(panels=panels)
     assert trial(slices=2) > 10
-    assert trial(panels=15, hop=171) < 10 < trial(panels=15, hop=172)
+    assert trial(panels=15, hop=183) < 10 < trial(panels=15, hop=184)
     assert trial(panels=15, burst=34) < 10
     assert trial(panels=15, clock=1.90) < 10 < trial(panels=15, clock=1.88)
     stress = {"panels": 15, "hop": 100, "gap": 120, "reread": True}
     assert trial(**stress) < 10 < trial(**stress, burst=34)
-    assert trial(hop=114) < 10 < trial(hop=115)
+    assert trial(hop=127) < 10 < trial(hop=128)
     assert trial(score_ops=10) > 10
     assert trial(gap=132) < 10 < trial(burst=33)
-    assert trial(gap=138) < 10 < trial(gap=139)
+    assert trial(gap=146) < 10 < trial(gap=147)
+
+
+@pytest.mark.parametrize("panels", [14, 15])
+@pytest.mark.parametrize("frequent", [False, True])
+def test_writeback_window(panels: int, frequent: bool) -> None:
+    """Keep command and data gaps at both barriers. Test late append spill separately."""
+    ctrl = runpy.run_path(str(EXP / "control/image.py"))
+    span, events, _ = ctrl["program"](False, panels, frequent)
+    cfg = R["Config"](panels=panels, frequent=frequent)
+    stream = R["Stream"](0, cfg)
+    stream.layer()
+    # The last command before each refresh launches 32 beats.
+    # Leave all receive stages and a full burst of quiet time after them.
+    reads = [e.time for e in events if e.args[0] == 2]
+    refresh = [e.time for e in events if e.args[0] == 3]
+    writes = [e.time for e in events if e.args[0] == 4]
+    starts = [refresh[0], refresh[cfg.refreshes]]
+    for start, read in zip(starts, (reads[800], reads[-1]), strict=True):
+        assert start - read == 2 * cfg.burst + cfg.receive
+    assert span == stream.clock + cfg.exchange
+    assert refresh[-1] + cfg.gap <= writes[0] - cfg.gap - cfg.encode - cfg.delay
+    assert writes[0] - cfg.gap - cfg.encode - cfg.delay >= stream.clock
+    assert writes[1] - writes[0] == cfg.write_ns == 192
+    assert writes[1] + cfg.burst + cfg.delay <= span
+    assert cfg.append_bytes == 3456 <= cfg.local
+    tight = R["Config"](panels=panels, frequent=frequent, local=3455)
+    other = R["Stream"](0, tight)
+    other.layer()
+    assert other.writeback()[1] == other.clock + tight.exchange
+    # Make the exchange short. Late refresh and writes must extend the layer.
+    slow = R["Config"](panels=panels, frequent=True, gap=150, reread=True)
+    worst = R["Stream"](16, slow)
+    worst.layer()
+    at, append, done = worst.writeback()
+    assert at + slow.refresh_time == append
+    assert done == append + 2 * slow.write_ns > worst.clock + slow.exchange
 
 
 def test_refresh_programs() -> None:
     ctrl = runpy.run_path(str(EXP / "control/image.py"))
     for panels, span, short, long, size, begin, last, overlap, extra in [
-        (14, 108433, 15552567, 19734431, 9078, 4640, 6774, 771289, 173696),
-        (15, 106845, 15617675, 19738171, 8888, 4568, 6712, 788816, 178816),
+        (14, 108049, 15568311, 19735635, 9078, 4640, 6774, 770841, 173696),
+        (15, 106461, 15633419, 19739665, 8888, 4568, 6712, 788368, 178816),
     ]:
         words, positions = ctrl["audit"](panels, True)
         assert len(words) == size and positions[0] == (span - 27, 0, 2383)
@@ -827,28 +928,45 @@ def test_full_grid() -> None:
         s = R["step"](d)
         if s["tpot"] <= 0.01:
             passing.append((book.cost(d), s["tpot"], n, peak, s["capacity_used"]["host"]))
-    # Peak 15 fits in the memory outline at the same score. Peak 16 needs more area.
+    # Another panel exceeds the memory outline and adds area.
     assert len(passing) == 3
     assert passing[0] == pytest.approx((best["cost"], best["tpot_s"], 8, PEAK, 0))
-    assert passing[1] == pytest.approx((best["cost"], 0.00921113799788, 8, 15 * 8192e9, 0))
-    assert passing[2][0] == pytest.approx(105.037200)
+    assert passing[1] == pytest.approx((73.081873, 0.00921113799788, 8, 15 * 8192e9, 0))
+    assert passing[2][0] == pytest.approx(75.436258)
     assert passing[2][2:] == (8, 16 * 8192e9, 0)
     assert "power" in str(book.excluded(sizing.vary(m, "peak.fp8", 17 * 8192e9)))
+
+
+def test_capacitor_offsets() -> None:
+    p = runpy.run_path(str(EXP / "square.py"))
+    spacing = p["spacing"]
+    # Include both column parities and the two nearest rows on either side.
+    for sx, sy, d in itertools.product((20, 21, 24), (23, 24), (0, 5, 6, 7)):
+        points = [(sx * i, sy * j + (-1) ** i * d) for i in range(6) for j in range(-2, 3)]
+        assert spacing(sx, sy, d) == pytest.approx(
+            min(math.dist(x, y) for x, y in itertools.combinations(points, 2))
+        )
+    assert spacing() == 24
+    assert spacing(shift=5) < 24 and spacing(shift=7) < 24
+    assert spacing(bit=20) < 24 and spacing(word=23) < 24
+    with pytest.raises(ValueError):
+        spacing(shift=13)
 
 
 def test_under_array_space() -> None:
     p = runpy.run_path(str(EXP / "square.py"))
     for x in range(L["NX"]):
         t = p["budget"](x=x)
-        assert t.folds == 3 and t.remaining > 15
+        assert t.folds == 3 and t.remaining > 11
+        assert p["budget"](x=x, duplicate=True).remaining < 0
         assert p["budget"](node=13, x=x).remaining < 0
         assert p["budget"](lines=130, x=x).remaining < 0
     assert p["budget"](x=15, swell=1.1).remaining < 0
     for cols in (1044, 1060):
-        for depth, limit in ((2, 96), (3, 116)):
+        for depth, limit in ((2, 84), (3, 126)):
             assert p["pickup"](cols, pitch_nm=limit, depth=depth) == (cols, 736)
             assert p["pickup"](cols, pitch_nm=limit + 1, depth=depth) is None
-    assert p["tracks"](pitch_nm=112) == (77, 3249)
+    assert p["tracks"](pitch_nm=112) == (49, 3249)
     assert min(p["tracks"](pitch_nm=192)) < 0
     with pytest.raises(ValueError):
         p["budget"](node=26)
@@ -878,6 +996,31 @@ def test_charge_and_time_limits() -> None:
     assert wire(resistance=6, capacitance=1.5) > 120
 
 
+def test_cylindrical_limits() -> None:
+    study = runpy.run_path(str(EXP / "square.py"))
+    flat = study["pillar"]()[0]
+    radial = study["radial"]
+    assert radial(flat, bulk_k=math.inf) == pytest.approx(flat)
+    assert radial(flat, bulk_k=65) == pytest.approx(study["cylinder"](flat))
+    with pytest.raises(ValueError):
+        radial(flat, bulk_k=64)
+    narrow = study["narrow"]
+    c, gap, leak, mv = narrow()
+    assert flat < c < study["cylinder"](flat) and gap == 3
+    assert leak > 1.14 and 4 < mv < 4.6
+    assert narrow(bulk_k=math.inf, offset=40.4)[3] > 0
+    for opts in (
+        {"bulk_k": math.inf},
+        {"bulk_k": 120},
+        {"eot": 0.32},
+        {"multiplier": 1.1},
+        {"supply_mv": 1000},
+    ):
+        assert narrow(**opts)[3] < 0
+    enlarged = narrow(diameter=11.5, supply_mv=1000)
+    assert enlarged[1] == 2.5 and enlarged[3] > 0
+
+
 def test_spatial_limits() -> None:
     study = runpy.run_path(str(EXP / "spreading.py"))
     study["verify"]()
@@ -885,68 +1028,71 @@ def test_spatial_limits() -> None:
     q, solve = study["heat"], study["solve"]
     book = load_silicon(PRICES)
     w = book.breakdown(_machine())["power_w"]
-    assert w == pytest.approx(97.852496)
+    assert w == pytest.approx(87.530576)
     # Three resolutions and a local band control, including supply heat.
-    assert book.power_cap_w == math.floor(107.03241 * math.sqrt(68 / (82.19 - 17))) == 109
-    assert book.power_cap_w < 107.03241 * 200 / 193.23
-    assert book.power_cap_w < math.floor(w * 68 / (73.82 - 17) * 100) / 100 == 117.10
+    assert math.floor(96.71049 * math.sqrt(68 / (83.13 - 17))) == 98
+    assert book.power_cap_w == math.floor(96.71049 * 200 / 197.76) == 97
+    assert book.power_cap_w < math.floor(w * 68 / (72.73 - 17) * 100) / 100 == 106.80
+    with pytest.raises(ValueError, match="intersects"):
+        q(mesh, 14, holes=[(170, 48)])
     nominal = q(mesh, 14, stress=False)
     stress = q(mesh, 14)
     assert mesh.integrate(nominal) == pytest.approx(w)
     assert mesh.integrate(stress) == pytest.approx(
         w + 8 * (2.048 * 1.1264 - 1.6 * 0.9856) + study["extra"](14)
     )
-    assert 17 + solve(mesh, nominal, k=0.120).max() == pytest.approx(71.6374, abs=0.001)
+    assert 17 + solve(mesh, nominal, k=0.120).max() == pytest.approx(70.5813, abs=0.001)
     peak = 17 + solve(mesh, nominal, k=0.120, filled=0.88).max()
-    assert peak == pytest.approx(73.7954, abs=0.001)
+    assert peak == pytest.approx(72.7289, abs=0.001)
     assert w < book.power_cap_w < 68 * w / (peak - 17)
     assert 17 + solve(mesh, stress, k=0.120).max() < 85
     assert 17 + solve(mesh, stress, k=0.120, logic=0.015, memory=0.010).max() < 85
     bad = solve(mesh, stress, k=0.120, filled=0.88)
-    assert bad.max() + 17 < 85 < bad.max() + 25
+    # With no redistribution losses, 25 C is marginal. With those losses
+    # the local-band case is already over 85 C at 25 C (test_rail_losses).
+    assert bad.max() + 25 < 85 < bad.max() + 26
     assert solve(mesh, stress, k=0.120, filled=0.88, logic=0.040, memory=0.010).max() + 17 < 85
     local = q(mesh, 14, move=False)
     assert mesh.integrate(stress) == pytest.approx(mesh.integrate(local))
     assert solve(mesh, local, k=0.120, filled=0.88).max() > bad.max()
-    assert mesh.integrate(q(mesh, 15, stress=False)) < book.power_cap_w
-    assert mesh.integrate(q(mesh, 15)) > book.power_cap_w
-    with pytest.raises(ValueError):
-        q(mesh, 16)
+    for unsupported in (15, 16):
+        with pytest.raises(ValueError):
+            q(mesh, unsupported)
     cut = runpy.run_path(str(EXP / "singulation.py"))["cut"]
     assert not cut(depth_nm=130_000).usable
     assert cut(depth_nm=130_000, street_nm=15_000).usable
 
 
 def test_screening() -> None:
-    interval = 6 * 3.456 * 4.848 / 50
+    interval = 6 * 3.072 * 4.848 / 50
     march, check = R["probe_budget"](16, 32, 4, 1456)
     assert (march, check) == (2999127040, 13597696)
     assert check < interval * 1e9 < march
-    side = math.sqrt(3.456 * 4.848)
+    side = math.sqrt(3.072 * 4.848)
     assert R["screen_seconds"](side, 4) == pytest.approx(9 * interval)
-    assert R["fee"](side, 4, interface=0.018) == 0.58
-    assert R["fee"](side, 4) == 1.03
+    assert R["fee"](side, 4, interface=0.018) == 0.52
+    assert R["fee"](side, 4) == 0.91
     matrix = {k: (a, b, c) for k, a, b, c in R["comparison"]()}
-    assert matrix["before test"] == pytest.approx((98.377411, 115.911474, 112.640759))
-    assert matrix["all ports"] == pytest.approx((100.657227, 118.202952, 114.930066))
-    assert matrix["partition"] == pytest.approx((101.534079, 119.084289, 115.810568))
-    assert matrix["four ports"] == pytest.approx((103.550840, 121.111366, 117.835724))
-    assert matrix["cold"] == pytest.approx((103.200099, 120.758831, 117.483523))
-    assert matrix["flat $10"] == pytest.approx((186.062646, 204.045226, 200.691005))
+    assert matrix["before test"] == pytest.approx((67.910005, 90.470760, 74.791876))
+    assert matrix["all ports"] == pytest.approx((70.094813, 92.674104, 76.982365))
+    assert matrix["partition"] == pytest.approx((70.968736, 93.555442, 77.858560))
+    assert matrix["four ports"] == pytest.approx((72.978760, 95.582518, 79.873809))
+    assert matrix["cold"] == pytest.approx((72.541798, 95.141849, 79.435712))
+    assert matrix["flat $10"] == pytest.approx((155.302321, 178.604512, 162.411416))
     _, a, b, c = R["comparison"](0.95)[2]
-    assert (a, b, c) == pytest.approx((121.494340, 142.497030, 138.579219))
+    assert (a, b, c) == pytest.approx((84.789517, 111.776471, 93.021147))
     assert a < c < b
 
 
 def test_grouped_screen() -> None:
     sc = R["SCREEN"]
-    interval = 6 * 3.456 * 4.848 / 50
+    interval = 6 * 3.072 * 4.848 / 50
     commands = 4 * (44 * 2 * 32 * 1456 + 16 * 4 * 1036 + 4)
     assert commands == 16_665_616
     for ns in (184, 190, 193, 194, 195, 210, 216, 220, 250):
         a, b, c, d = sc["budget"](8, ns)
         assert a + b + c + d == commands * ns + 308 * 1_397_760
-        assert (a + b <= 1.75 * interval * 1e9) == (ns <= 194)
+        assert a + b > 1.75 * interval * 1e9
         assert c + d <= 0.108 * interval * 1e9
     assert sum(sc["budget"](8, 216)[:2]) == 3_877_945_344
     assert sum(sc["budget"](8, 216)[2:]) == 152_337_792
@@ -957,7 +1103,7 @@ def test_grouped_screen() -> None:
     actual = 3.96898656 - 0.15339872 + 0.284267328
     assert actual > floor
     seconds = max(floor, actual) + interval + max(0.108 * interval, 0.17379312)
-    assert R["grouped_fee"]() == math.ceil(seconds * 3.82 * 321.943 / 218.056) / 100 == 0.36
+    assert R["grouped_fee"]() == math.ceil(seconds * 3.82 * 321.943 / 218.056) / 100 == 0.35
     bist = (82.070820 + 16 * 1031.199660) * 1e-6 / 0.4 + 4 * (9.936 * 9.99 + 8.64**2) * 1e-6
     bist += 128 * 6.912 * 8.64 * 1e-6
     assert math.ceil(bist * 100) / 100 == 0.05
@@ -976,11 +1122,11 @@ def test_retention_screen() -> None:
     for invalid in (1_397_758, 32_000_001):
         with pytest.raises(ValueError):
             hold(invalid)
-    allowance = 1.75 * 6 * 3.456 * 4.848 / 50 * 1e9
+    allowance = 1.75 * 6 * 3.072 * 4.848 / 50 * 1e9
     for ns in (184, 190, 191, 195, 204, 210, 216, 220, 222):
         total = sum(sc["budget"](8, ns)[:2]) + added
         assert total == 16_400_384 * ns + 240 * 1_397_760 + 64_000_000
-        assert (total <= allowance) == (ns <= 190)
+        assert total > allowance
     assert sum(sc["budget"]()) + added == 4_160_945_600
     assert sum(sc["budget"](8, 216)[:2]) + added == 3_941_945_344
 
@@ -995,23 +1141,23 @@ def test_service_rate_screen() -> None:
     assert 50 * 8 + 8 + 32 * 2 <= 512
     size = 4 * (2 * (1 << 20) + 512)
     assert size == 8_390_656
-    interval = 6 * 3.456 * 4.848 / 50
+    interval = 6 * 3.072 * 4.848 / 50
     allowance = 0.108 * interval
     sc = R["SCREEN"]
     raw = sum(sc["budget"](8, 220)[2:]) / 1e9
     assert raw == 0.15339872
     core = 4 * 1600 / 1e9
-    assert math.ceil(size / (allowance - raw - core)) == 131_647_795
-    assert math.ceil(size / (allowance - raw - core - 0.004)) == 140_463_156
+    assert math.ceil(size / (allowance - raw - core)) == 211_837_719
+    assert math.ceil(size / (allowance - raw - core - 0.004)) == 235_633_771
     charge = sc["extended_budget"]
-    assert charge() == (4_291_814_208, 173_793_120, 37)
-    assert charge(16) == (2_331_222_848, 173_793_120, 26)
-    assert charge(4) == (8_190_632_768, 173_793_120, 59)
+    assert charge() == (4_291_814_208, 173_793_120, 36)
+    assert charge(16) == (2_331_222_848, 173_793_120, 25)
+    assert charge(4) == (8_190_632_768, 173_793_120, 58)
     assert charge(rate=256)[1] * 1e-9 < allowance < charge(rate=128)[1] * 1e-9
-    assert charge(rate=20) == (4_530_532_608, 576_937_920, 41)
-    assert R["etched"](test=0.41) == pytest.approx(101.972505)
+    assert charge(rate=20) == (4_530_532_608, 576_937_920, 39)
+    assert R["etched"](test=0.39) == pytest.approx(71.318306)
     assert charge(access_ns=184)[0] > interval * 1.75e9
-    assert charge(access_ns=216)[2] == 37
+    assert charge(access_ns=216)[2] == 36
     assert charge(control_ns=0)[0] > interval * 1.75e9
     assert charge()[1] * 1e-9 < allowance
     with pytest.raises(ValueError):
@@ -1037,9 +1183,9 @@ def test_optional_rewrite() -> None:
     sc = R["SCREEN"]
     assert 4 * (60 * 2 * 32 * 1456 + 16 * 4 * 1036 + 4) == 22_629_392
     assert sum(sc["budget"](extended=True)) + 64_000_000 == 5_584_797_120
-    assert sc["extended_budget"](extended=True) == (5_715_665_728, 173_793_120, 45)
-    assert R["etched"](test=0.45) == pytest.approx(102.323246)
-    assert sc["extended_budget"](rate=20, extended=True)[2] == 49
+    assert sc["extended_budget"](extended=True) == (5_715_665_728, 173_793_120, 44)
+    assert R["etched"](test=0.44) == pytest.approx(71.755267)
+    assert sc["extended_budget"](rate=20, extended=True)[2] == 47
 
 
 def test_open_row_writes() -> None:
@@ -1049,12 +1195,12 @@ def test_open_row_writes() -> None:
     assert sum(hits) == 2 * 4 * 4 * 4 * 2 * 1456 * 32 - 240
     charge = sc["extended_budget"]
     assert charge(extended=True, hit_ns=220) == charge(extended=True)
-    assert charge(extended=True, hit_ns=100) == (4_284_388_288, 173_793_120, 37)
-    assert charge(extended=True, hit_ns=100, close_after_write=True)[2] == 41
-    assert charge(extended=True, hit_ns=104)[2] == 37
-    assert charge(extended=True, hit_ns=105)[2] == 38
-    assert charge(extended=True, hit_ns=120)[2] == 39
-    assert R["etched"](test=0.40) == pytest.approx(101.884820)
+    assert charge(extended=True, hit_ns=100) == (4_284_388_288, 173_793_120, 36)
+    assert charge(extended=True, hit_ns=100, close_after_write=True)[2] == 40
+    assert charge(extended=True, hit_ns=109)[2] == 36
+    assert charge(extended=True, hit_ns=110)[2] == 37
+    assert charge(extended=True, hit_ns=120)[2] == 37
+    assert R["etched"](test=0.38) == pytest.approx(71.230913)
     for ns in (63, 221):
         with pytest.raises(ValueError):
             charge(extended=True, hit_ns=ns)
@@ -1098,8 +1244,8 @@ def test_repair() -> None:
 def test_stream_image() -> None:
     ctrl = runpy.run_path(str(EXP / "control/image.py"))
     for panels, size, first, last, split, cut in [
-        (14, 72432, 108406, 137986, 4616, 6750),
-        (15, 70912, 106818, 137514, 4544, 6688),
+        (14, 72432, 108022, 137986, 4616, 6750),
+        (15, 70912, 106434, 137514, 4544, 6688),
     ]:
         image, entries = ctrl["audit"](panels)
         assert entries == [(first, 0, 2359), (last, split, cut)]
@@ -1182,8 +1328,8 @@ def test_paired_charges() -> None:
     assert paired["SITE"] == pytest.approx(R["SIDE"] ** 2)
     base = paired["budget"]()
     assert paired["card"](base.price) == pytest.approx(R["etched"]())
-    assert paired["budget"](read=100).price == 38
-    assert paired["budget"](cold=True).price == 55
+    assert paired["budget"](read=100).price == 36
+    assert paired["budget"](cold=True).price == 53
     assert 122880 % 8 == 0 and 122880 * 920 // 8 + paired["REFRESH"] < 16_000_000
     assert 65536 * 220 + paired["REFRESH"] < 16_000_000
     logic = (206.044560 + 64 * 4.446900 + 16 * 1031.199660) / 0.40

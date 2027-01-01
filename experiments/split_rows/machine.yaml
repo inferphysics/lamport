@@ -4,7 +4,7 @@
 # See README.md here for page order, wire budget and sensitivity to bandwidth.
 schema: machine-v1
 name: checked-edge-stack
-description: "Four square-pitch 728-row mat planes with paired ends and SECDED, TP8. One KV head per stack, 64 KiB row groups and a two-way ring."
+description: "Four staggered-capacitor 728-row mat planes with paired ends and SECDED, TP8. One KV head per stack, 64 KiB row groups and a two-way ring."
 cost_kind: layerwise
 device_count: 8
 source: {ref: "Hypothetical design. See silicon/etched-rows.yaml for the price inputs.", confidence: assumed}

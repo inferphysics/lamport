@@ -162,7 +162,7 @@ if {$mode eq "power"} {
 if {$mode ne "layout"} {error "unknown mode"}
 switch $top {
   patch {
-    initialize_floorplan -die_area {0 0 32.832 30.240} -core_area {0.216 0.270 32.616 29.970} -site asap7sc7p5t
+    initialize_floorplan -die_area {0 0 32.832 25.380} -core_area {0.216 0.270 32.616 25.110} -site asap7sc7p5t
   }
   feed {
     initialize_floorplan -die_area {0 0 32.832 2.70} -core_area {0.216 0.270 32.616 2.43} -site asap7sc7p5t
@@ -212,24 +212,24 @@ proc pin {a n} { return [format {%s[%d]} $a $n] }
 switch $top {
   patch {
     for {set col 0} {$col < 2} {incr col} {
-      foreach {a b n s} {drain_a row_a 50 0 drain_b row_b 49 50 up down 8 99} {
+      foreach {a b n s} {drain_a row_a 50 0 drain_b row_b 12 50 up down 8 99} {
         for {set i 0} {$i < $n} {incr i} {
           set k [expr {$n*$col+$i}]
-          set x [top_x $col [expr {$i+$s}]]
-          put_io [pin $a $k] $x 30.198 M5
+          set x [top_x $col [expr {$s == 50 ? 4*($i+1)+49 : $i+$s}]]
+          put_io [pin $a $k] $x 25.338 M5
           put_io [pin $b $k] $x 0.042 M5
         }
       }
       foreach {a b n s} {left right 8 0 first next_first 1 8 shift next_shift 1 9} {
         for {set i 0} {$i < $n} {incr i} {
           set k [expr {$n*$col+$i}]
-          set y [expr {(6924+15120*$col+144*($i+$s))*0.001}]
+          set y [expr {(5700+12672*$col+144*($i+$s))*0.001}]
           put_io [pin $a $k] 0.042 $y M4
           put_io [pin $b $k] 32.790 $y M4
         }
       }
     }
-    put_io clk 0.042 15.120 M4
+    put_io clk 0.042 12.690 M4
   }
   feed {
     for {set col 0} {$col<2} {incr col} {
@@ -281,7 +281,7 @@ switch $top {
   }
   default {error "unknown block"}
 }
-set density [expr {$top eq "finish_dot" ? 0.75 : ($top eq "patch" ? 0.73 : 0.60)}]
+set density [expr {$top eq "finish_dot" ? 0.75 : ($top eq "patch" ? 0.77 : 0.60)}]
 if {$top in {rotate_ports stagger}} { set density 0.58 }
 global_placement -density $density
 estimate_parasitics -placement

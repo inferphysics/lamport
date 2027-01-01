@@ -37,6 +37,16 @@ panel() {
 panel plain rotate_ports.v stagger.v
 if [[ -z "${PDK7:-}" ]]; then exit 0; fi
 
+# Bound one full register update from arbitrary state, including drain and restart.
+cat > carry.ys <<'EOF'
+read_verilog -formal -sv -D CHECK_STEP lane.v
+prep -top dot_lane -flatten
+chformal -lower
+sat -seq 2 -prove-asserts -verify
+EOF
+yosys -Q -T -s carry.ys >carry.log
+grep 'SAT proof finished' carry.log
+
 # PDK7 is a local ASAP7 platform as supplied by OpenROAD-flow-scripts.
 # Collect only the required input files. Yosys always receives relative paths.
 test -d "$PDK7"

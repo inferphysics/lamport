@@ -16,16 +16,16 @@ HOME = Path(__file__).resolve().parent
 IM = runpy.run_path(str(HOME / "control/image.py"))
 R = IM["R"]
 NX, NY = 32, 65
-WIDTH, HEIGHT = 834, 1200
+WIDTH, HEIGHT = 738, 1200
 COLS, LINES = 1024, 728
 CHECK, REPAIR, DUMMY = 12, 16, 4
 WIRE = COLS + CHECK
 PHYSICAL = LINES + 4 + 4
 SPAN = NY - 1
 DENSITY = (16 / 37.47) * 1.30 * 1.25
-X = Y = 0.024
+X, Y = 0.021, 0.024
 CELL = X * Y
-FILL = 0.931
+FILL = 0.921
 PORT = WIDTH * HEIGHT
 ROWS = int(R["ROWS"])
 
@@ -298,7 +298,7 @@ def pad_map() -> dict[tuple[int, int], str]:
     wires += [f"D{i}" for i in range(8, 16)] + ["FEC"]
 
     def add(x: int, y: int, name: str) -> None:
-        assert 0 <= x < 38 and 0 <= y < 53 and (x, y) not in result
+        assert 0 <= x < 33 and 0 <= y < 53 and (x, y) not in result
         result[x, y] = name
 
     for right, lane, lower in product(range(2), range(3), range(2)):
@@ -307,19 +307,19 @@ def pad_map() -> dict[tuple[int, int], str]:
         for k, wire in enumerate(wires):
             depth = 3 * lane + 2 * (k % 2)
             add(
-                37 - depth if right else depth,
+                32 - depth if right else depth,
                 16 + 10 * lower + k // 2,
                 f"{end}{lane}_{direction}_{wire}",
             )
     for i, direction in enumerate(("TX", "RX")):
         for k, wire in enumerate(wires if i == 0 else reversed(wires)):
-            add(9 + 10 * i + k // 2, 2 * (k % 2), f"H_{direction}_{wire}")
+            add(6 + 10 * i + k // 2, 2 * (k % 2), f"H_{direction}_{wire}")
     assert len(result) == 14 * 20
     for i in range(26):
-        add(6 + i, 52, f"C{i}")
+        add(4 + i, 52, f"C{i}")
     assert len(set(result.values())) == len(result)
     extra = 0
-    for x, y in product(range(38), range(53)):
+    for x, y in product(range(33), range(53)):
         if (x, y) not in result:
             add(x, y, "P" if extra % 2 else "G")
             extra += 1
@@ -337,8 +337,8 @@ def staggered() -> dict[tuple[float, float], str]:
     pads: dict[tuple[float, float], str] = {}
 
     def center(x: int, y: int) -> tuple[float, float]:
-        assert 0 <= x < 49 and 0 <= y < 60 - x % 2
-        return 60 + 69.5 * x, 64 + 80 * y + 40 * (x % 2)
+        assert 0 <= x < 43 and 0 <= y < 60 - x % 2
+        return 55.5 + 70.5 * x, 64 + 80 * y + 40 * (x % 2)
 
     def assign(x: int, y: int, name: str) -> None:
         point = center(x, y)
@@ -349,25 +349,25 @@ def staggered() -> dict[tuple[float, float], str]:
         if name in ("P", "G"):
             continue
         if name.startswith("H"):
-            k = 2 * (x - 9) + y // 2
-            assign(14 + k // 2, 1 + 2 * (k % 2), name)
+            k = 2 * (x - 6) + y // 2
+            assign(11 + k // 2, 4 * (k % 2), name)
         elif name.startswith("C"):
             k = int(name[1:])
-            assign(11 + k, 52 - 3 * (k % 4), name)
+            assign(8 + k, 57 - 5 * ((k + 5) % 8), name)
         else:
             side = name.startswith("E")
             # Six groups of 20, with the same site permutation on each edge.
-            lane, tap = divmod(37 - x if side else x, 3)
+            lane, tap = divmod(32 - x if side else x, 3)
             half, offset = divmod(y - 16, 10)
             block = 3 * half + lane
             k, m = divmod(2 * offset + tap // 2, 4)
             depth = 3 * m + (k + block) % 3
-            assign(48 - depth if side else depth, 4 + 9 * block + 2 * k + m % 2, name)
+            assign(42 - depth if side else depth, 4 + 9 * block + 2 * k + m % 2, name)
     assert len(pads) == 306 and set(pads.values()) == set(square.values()) - {"P", "G"}
-    for x in range(49):
+    for x in range(43):
         for y in range(60 - x % 2):
-            pads.setdefault(center(x, y), "PG"[(x + y) % 2])
-    assert len(pads) == 2916
+            pads.setdefault(center(x, y), "PG"[(x + x // 2 + y) % 2])
+    assert len(pads) == 2559
     return pads
 
 
@@ -398,6 +398,8 @@ def main() -> None:
         ("extra mat row", size(mats=NY + 1)),
         ("32 check positions on wired mats", size(sideband=32)),
         ("82% cell fill", size(fill=0.82)),
+        ("staggered 22 x 25 nm", size(0.022 * 0.025)),
+        ("24 nm square", size(0.024**2)),
         ("25 nm square", size(0.025**2)),
         ("27 nm square", size(0.027**2)),
         ("same 800 nm2 baseline", size(0.0008)),
@@ -425,13 +427,14 @@ def main() -> None:
             fifo(head, 1, panels),
         )
     m = R["machine"].load(R["MACHINE"]).data
-    power = R["load_silicon"](R["PRICES"]).breakdown(m)["power_w"]
+    book = R["load_silicon"](R["PRICES"])
     for panels in (14, 15):
         counts = opens(panels)
         print("short retention, refresh and excess rows", opens(panels, True))
         c = R["Config"](panels=panels)
         _, ms, _, _ = R["replay"](R["simulated"](m, c), c)
-        nominal = power + (panels - 14) * 8.192 * 0.54
+        point = R["sizing"].vary(m, "peak.fp8", panels * 8192e9)
+        nominal = book.breakdown(point)["power_w"]
         upper = nominal + 8 * (2.048 * 0.88 - 1.6 * 0.77) * 1.28
         print("ms", ms, "W", nominal, upper, "refresh rows, excess rows", counts)
         for nj in (1.8 * 1.28, 6.0 * 1.28):

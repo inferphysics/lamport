@@ -3,7 +3,7 @@
 One panel performs 2,048 FP8 multiply-accumulates every 500 ps during
 issue. This directory tests the arithmetic, moves results off **all**
 32 rows, and bounds local area, timing and power. The whole panel
-amounts to 0.57414500352 mm² at the block outlines below. The
+amounts to 0.49244848128 mm² at the block outlines below. The
 [card study](../README.md) charges 14 of these panels per stack.
 
 There are three different checks.
@@ -32,11 +32,14 @@ the finite part of exponent 15 are included in the tests.
 
 * [lane.v](lane.v) multiplies two 4-bit significands in parts, signs
   the result and shifts by the combined unbiased amount in steps of
-  1, 4 and 16 bits. It holds two vectors, A and the high 49 bits of
-  B (bit zero is zero). Each clock compresses A, B and the aligned
-  product into a new pair without propagating carries up the word.
-  The sum modulo 2⁵⁰ represents a signed integer in units of 2⁻¹⁸.
-  Even the worst partial sum satisfies
+  1, 4 and 16 bits. It holds 50 bits of A and **12** carries.
+  Carry j has weight 2^(4j+4). Each group of four bits adds
+  its digit of A, its digit of the sign-extended product and
+  the **old** carry into that group. There is no carry from
+  the preceding digit's addition on the same edge. Store
+  four result bits and one carry to the next digit. The last
+  two bits wrap. The represented sum modulo 2⁵⁰ is a signed
+  integer in units of 2⁻¹⁸. Even the worst partial sum satisfies
   `8192 × 448² × 2¹⁸ = 431008558088192 < 2⁴⁹`.
 * `first` discards the previous pair for the first product. A pause
   supplies zero on both data streams with both control bits clear.
@@ -45,7 +48,9 @@ the finite part of exponent 15 are included in the tests.
   The first useful slot must assert `first` even on a reused panel.
   Ignore output until its scheduled slot. No value depends on an
   assumed power-on sum.
-* [finish.v](finish.v) registers the pair. It combines five 10-bit
+* [strip.v](strip.v) expands the carry field at the converter by
+  tying the 37 unused B inputs to zero. [finish.v](finish.v)
+  registers this pair. It combines five 10-bit
   sections, takes a signed magnitude, counts leading zeros, normalizes,
   rounds ties to even and handles carry into the exponent. The input
   exponents for fixed power-of-two quantization each lie in [−32,32].
@@ -179,17 +184,20 @@ Queue timing depends on fixed latency.
 
 ## Physical blocks
 
-The [arithmetic layout](https://github.com/strongkeep-debug/lamport/tree/18f982aea0ebe6940eb95a6b25df36f1fb9a4ca5/experiments/split_rows/dot)
-is unchanged. Two converter widths span one patch. The
-limiting local setup and hold margins are both under 5 ps.
+At the [previous dimensions](https://github.com/strongkeep-debug/lamport/tree/f41542c0ae56890570c4ccaa6efb7397d215437d/experiments/split_rows/dot)
+a four-lane patch had 1,036 registers. Saving 37 carries per lane
+removes 148 registers. Shortening the patch from 30.240 to
+25.380 µm saves 0.081697 mm² per panel and 1.144 mm² across
+fourteen. Two converter widths still span one patch. The limiting
+local setup and hold margins across all blocks remain under 5 ps.
 
 | Block | Width × height in µm | Instances per panel | Registers per instance | Final cell area, µm² |
 | --- | --- | ---: | ---: | ---: |
-| patch | 32.832 × 30.240 | 512 | 1,036 | 631 |
+| patch | 32.832 × 25.380 | 512 | 888 | 562 |
 | feed | 32.832 × 2.700 | 128 | 16 | 12 |
 | finish_dot | 16.416 × 51.840 | 64 | 1,032 | 535 |
 
-The panel is 1,050.624 × 546.48 µm. The area charge is the full
+The panel is 1,050.624 × 468.72 µm. The area charge is the full
 rectangle including rails and whitespace. There are 32 × 64 lanes.
 Counting multiplication and addition separately gives
 `2048 × 2 × 2 GHz = 8.192 TFLOP/s` for continuous operands. The
@@ -202,11 +210,14 @@ detailed routing and OpenRCX extraction. The floorplan and power
 grids use M1, M2, M5 and M6 for supplies. Clocks use M4 through
 M7 and signals M2 through M7. For feed, move the vertical power
 stripes away from the drains and block the router on two windows
-of M5. Each window spans 99 tracks spaced 96 nm apart, for wires
-24 nm wide. Even when a selector is present, all 198 drain bits
-can continue down the columns. The input, output, selector,
-scale and clock pins are checked for the intended offsets.
-The through wires are reserved, with an estimated joining load.
+of M5. Keep the original 99-track windows with 96 nm pitch
+and 24 nm wires. Two sets of 62 drain bits pass through,
+landing on all A pins and every fourth carry input at the
+converter. Of 160 repeated pins checked on one side of a
+patch, 124 serve drains. Also check the selector, scale and
+clock pin offsets. Allow local constant drivers for unused
+inputs in the non-core budget. Their placement still needs
+checking. The through wires have an estimated joining load.
 They have not been routed and extracted at panel level.
 
 | Delivery block | Width × height in µm | Instances per stack | Registers | Final cells, µm² |
@@ -216,8 +227,8 @@ They have not been routed and extracted at panel level.
 
 One stagger spans four feeds. Reserve room on M5 for vertical
 connections across it. The pin check covers 64 outputs and
-856 through tracks. Four stagger rows in addition to the four feed
-rows raise the tallest panel to 558.36 µm. The sum of areas counts
+560 through tracks. Four stagger rows in addition to the four feed
+rows raise the tallest panel to 480.60 µm. The sum of areas counts
 the delivery blocks under fixed logic even when the panel count
 changes.
 
@@ -229,15 +240,15 @@ setup / hold. Positive is within the specific constraints below.
 
 | Library | patch | feed | finish_dot |
 | --- | ---: | ---: | ---: |
-| SS, 0.63 V, 100 °C | 4.695 / 16.713 | 24.251 / 17.751 | 32.540 / 21.666 |
-| TT, 0.70 V, 25 °C | 50.806 / 25.068 | 84.901 / 36.306 | 48.929 / 38.092 |
-| FF, 0.77 V, 0 °C | 63.611 / 14.936 | 93.469 / 4.827 | 58.605 / 19.799 |
+| SS, 0.63 V, 100 °C | 12.815 / 20.286 | 24.251 / 17.751 | 32.540 / 21.666 |
+| TT, 0.70 V, 25 °C | 63.792 / 27.537 | 84.901 / 36.306 | 48.929 / 38.092 |
+| FF, 0.77 V, 0 °C | 73.126 / 13.547 | 93.469 / 4.827 | 58.605 / 19.799 |
 
 | Library | rotate_ports | stagger |
 | --- | ---: | ---: |
 | SS | 4.622 / 35.269 | 20.484 / 25.472 |
 | TT | 210.649 / 51.089 | 87.647 / 57.211 |
-| FF | 324.216 / 28.227 | 128.689 / 39.403 |
+| FF | 324.216 / 28.227 | 128.617 / 39.403 |
 
 The 1 ns rotator uses 50 / 25 ps setup / hold uncertainty,
 140–350 ps input delay, 5–100 ps input slew and 0.1–5 fF output
@@ -247,9 +258,8 @@ budgets. In particular, the 4.18 fF rotator input and long
 distribution wires need buffered segments.
 
 Use 25 / 12.5 ps setup / hold uncertainty on the patch, 25 / 18
-on the selector and 50 / 25 on the converter. The 4.695 ps path
-ends at an east output under a budget of 110 ps after that port.
-It leaves little room for error. The place and route run warns
+on the selector and 50 / 25 on the converter. The 12.815 ps
+patch path is register to register at SS. The place and route run warns
 about unachieved repair targets before final routing. Check the
 **final** extracted timing for each scene, including min delays.
 
@@ -266,17 +276,17 @@ calculation. The driver supplies that delay.
 
 | From → to | Minimum setup across corners, ps | Minimum hold, ps |
 | --- | ---: | ---: |
-| patch → patch | 43.891 | 31.232 |
-| patch → feed | 63.668 | 70.530 |
-| feed → patch | 83.527 | 28.978 |
-| patch → finish_dot | 50.533 | 55.954 |
+| patch → patch | 71.741 | 36.366 |
+| patch → feed | 73.822 | 74.667 |
+| feed → patch | 101.223 | 29.975 |
+| patch → finish_dot | 60.687 | 60.091 |
 | stagger → feed | 84.107 | 73.352 |
 
 Bracket input slew at 0.1 and 150 ps and outgoing load at 0.01
 and 3.5 fF for the short joins. The largest data input on
-these joins is 2.3802 fF. A 5.67 µm wire through a feed and
+these joins is 2.4333 fF. A 5.67 µm wire through a feed and
 stagger adds 0.932 fF at 0.164264 fF/µm on M5. The largest
-short-join output slew is 104.419 ps rounded up. This assumes one receiver,
+short-join output slew is 101.879 ps rounded up. This assumes one receiver,
 short joins and a common parent clock within budget. It excludes
 the long external operand and scale networks. Set the selector
 before a wave. Provide a receiver for each rounder output with
@@ -301,18 +311,18 @@ continuously active arithmetic. The unselected vertical inputs also
 vary. The converter sees random pairs with scale zero, and the
 selector changes mode every 128 clocks. Import the VCD into a
 separate timing run. The annotated / unannotated pin counts are
-16,913 / 84 for patch, 348 / 0 for feed and 9,952 / 35 for the
+14,255 / 104 for patch, 348 / 0 for feed and 9,952 / 35 for the
 converter. The tool estimates remaining activity. Include internal,
 switching and leakage power.
 
 | Library | patch mW | feed mW | finish_dot mW | Panel W | pJ/FLOP |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| SS | 4.86476 | 0.0979942 | 2.22618 | 2.64578 | 0.32297 |
-| TT | 6.17508 | 0.123953 | 2.82480 | 3.35829 | 0.40995 |
-| FF | 7.99232 | 0.159318 | 3.66836 | 4.34724 | 0.53067 |
+| SS | 4.00146 | 0.0979942 | 2.22618 | 2.20377 | 0.26901 |
+| TT | 5.08768 | 0.123953 | 2.82480 | 2.80155 | 0.34199 |
+| FF | 6.62679 | 0.159318 | 3.66836 | 3.64808 | 0.44532 |
 
 Divide `512 × patch + 128 × feed + 64 × finish_dot` in mW by
-8,192 to get pJ/FLOP. Use the largest value rounded up to 0.54.
+8,192 to get pJ/FLOP. Use the largest value rounded up to 0.45.
 That includes the full converter draw even between drains. External
 delay stages are charged separately in fixed power. The traces
 omit glitch power and cannot bound peak activity or predict an
@@ -378,6 +388,14 @@ PDK7=/path/to/flow/platforms/asap7 bash run.sh "$out/physical"
 ~~~
 
 The script repeats RTL simulation and uses three OpenROAD threads.
+It also runs a two-step Yosys SAT check (`carry.ys` in the
+output directory). With an arbitrary starting state, arbitrary
+signed 37-bit pipeline term and arbitrary arriving pair, check
+the represented value after one edge against full-width addition,
+restart or shift. This includes the priority of shift over restart.
+Only the checker enable is initialized. A failure stops the run.
+This covers one accumulator update for every state. The operand
+pipeline and final conversion are exercised by simulation.
 Look for `layout.log`, `lane.def`, `lane.spef`, `boundary.log`,
 `match.log` and `power.log` in each block directory. Versions of
 the mapper, router and platform can change timing and power.

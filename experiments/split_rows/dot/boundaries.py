@@ -10,7 +10,7 @@ from itertools import pairwise
 from pathlib import Path
 
 PATCH, FEED, END = "patch", "feed", "finish_dot"
-SIZES = {PATCH: (32832, 30240), FEED: (32832, 2700), END: (16416, 51840)}
+SIZES = {PATCH: (32832, 25380), FEED: (32832, 2700), END: (16416, 51840)}
 MOVE, ALIGN = "rotate_ports", "stagger"
 SIZES.update({MOVE: (24192, 25920), ALIGN: (131328, 2970)})
 CORNERS = ("ss", "ff", "tt")
@@ -53,24 +53,24 @@ def along_strip(p: dict[str, tuple[str, int, int]], f: dict[str, tuple[str, int,
             for side in range(2):
                 x = low + 12 + 96 * (122 + 8 * side + bit)
                 assert s[f"both[{t + 64 * side}]"] == ("M5", x, 2928)
-        for label, count in (("down", 8), ("row_a", 50), ("row_b", 49)):
+        for label, count in (("down", 8), ("row_a", 50), ("row_b", 12)):
             for bit in range(count):
                 x = base + p[f"{label}[{count * half + bit}]"][1]
                 assert low + 12 <= x <= high - 12
                 tracks.add(x)
-    assert len(tracks) == 856 and min(b - a for a, b in pairwise(sorted(tracks))) == 96
+    assert len(tracks) == 560 and min(b - a for a, b in pairwise(sorted(tracks))) == 96
     for line in text.split("SPECIALNETS 2 ;")[1].splitlines():
         if re.search(r"\bM5\b|VIA45|VIA56", line):
             xs = re.findall(r"\( (\d+) ", line)
             assert xs and len(set(xs)) == 1, line
             assert min(abs(int(xs[0]) - x) for x in tracks) >= (144 if "STRIPE" in line else 96)
-    print("64 short joins to four feeds and 856 through tracks checked")
+    print("64 short joins to four feeds and 560 through tracks checked")
 
 
 def wiring() -> None:
     p, f, e = (pins(d) for d in (PATCH, FEED, END))
     along_strip(p, f)
-    assert (len(p), len(f), len(e)) == (469, 50, 140)
+    assert (len(p), len(f), len(e)) == (321, 50, 140)
     for left, right, n in (
         ("left", "right", 16),
         ("first", "next_first", 2),
@@ -84,7 +84,7 @@ def wiring() -> None:
     def pair(lo: str, hi: str, j: int) -> int:
         layer, x, y = p[f"{lo}[{j}]"]
         assert layer == "M5" and y == 42
-        assert p[f"{hi}[{j}]"] == (layer, x, 30240 - y)
+        assert p[f"{hi}[{j}]"] == (layer, x, 25380 - y)
         return x
 
     occupied = set()
@@ -99,16 +99,16 @@ def wiring() -> None:
     drains = set()
     assert len(occupied) == 32
     for col in range(2):
-        for suffix, width, off in (("a", 50, 0), ("b", 49, 1)):
+        for suffix, width, off in (("a", 50, 0), ("b", 12, 1)):
             for i in range(width):
                 x = pair("row_" + suffix, "drain_" + suffix, col * width + i)
                 local = x - 16416 * col
-                assert e[f"{suffix}[{i + off}]"] == ("M5", local, 51840 - 42)
+                assert e[f"{suffix}[{i if not off else 4 * (i + 1)}]"] == ("M5", local, 51840 - 42)
                 assert x not in occupied
                 occupied.add(x)
                 drains.add(x)
-    assert len(occupied) == 230
-    assert len(drains) == 198
+    assert len(occupied) == 156
+    assert len(drains) == 124
     order = sorted(drains)
     assert min(b - a for a, b in pairwise(order)) == 96
     # Check both reserved tracks and actual routes, including power and vias.
@@ -116,7 +116,7 @@ def wiring() -> None:
     for low, high in ((3024, 12456), (19440, 28872)):
         assert f"LAYER M5 RECT ( {low} 0 ) ( {high} 2700 )" in text
         wires = [x for x in drains if low + 12 <= x <= high - 12]
-        assert len(wires) == 99 and all(x % 48 == 12 for x in wires)
+        assert len(wires) == 62 and all(x % 48 == 12 for x in wires)
     n = 0
     for line in text.split("SPECIALNETS 2 ;")[1].splitlines():
         if re.search(r"\bM5\b|VIA45|VIA56", line):
@@ -126,7 +126,7 @@ def wiring() -> None:
             assert sep >= (144 if "STRIPE" in line else 96)
             n += 1
     assert n >= 96
-    print("234 repeated pins checked, including 198 drain wires reserved on M5")
+    print("160 repeated pins checked, including 124 drain wires reserved on M5")
 
 
 def timing(name: str) -> dict[str, tuple[float, float, float, float]]:
@@ -143,12 +143,12 @@ def timing(name: str) -> dict[str, tuple[float, float, float, float]]:
         assert len(slacks) == 2 and min(map(float, slacks)) >= 0
         lib = (folder / f"{c}.lib").read_text()
         caps = re.findall(r'pin\("(.*?)"\) \{\s*direction : input;\s*capacitance : ([0-9.]+)', lib)
-        inputs = {PATCH: 234, FEED: 33, END: 107, MOVE: 132, ALIGN: 130}
+        inputs = {PATCH: 160, FEED: 33, END: 107, MOVE: 132, ALIGN: 130}
         assert len(caps) == inputs[name] + 2  # VDD and VSS are present, clock excluded.
         load = max(float(val) for key, val in caps if key not in ("paths", "clk"))
         slew = (folder / f"out-{c}-max.txt").read_text()
         transitions = [float(s.split()[0]) for s in slew.splitlines() if "(out)" in s]
-        assert len(transitions) == 2 * {PATCH: 234, FEED: 16, END: 32, MOVE: 128, ALIGN: 64}[name]
+        assert len(transitions) == 2 * {PATCH: 160, FEED: 16, END: 32, MOVE: 128, ALIGN: 64}[name]
         if name != END:
             assert max(transitions) <= 150
         basis = []

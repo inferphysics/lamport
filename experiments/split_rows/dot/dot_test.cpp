@@ -61,7 +61,7 @@ static void run(int a, int b, bool first, bool shift=false) {
     static U sum = 0;
     dut.l = a; dut.u = b; dut.start = first; dut.take = shift;
     dut.dra = rng() & mask;
-    dut.drb = rng() & (half - 1);
+    dut.drb = rng() & 0x888888888888ULL;
     pipe.push_back({ref8(a) * ref8(b), first, shift});
     int scale = int(rng() % 129) - 64;
     dut.scale = (unsigned)scale & 255;

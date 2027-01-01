@@ -6,12 +6,12 @@ import math
 from dataclasses import dataclass
 from itertools import accumulate, product
 
-X_UM, Y_UM = 3456, 4848
+X_UM, Y_UM = 3072, 4848
 STREET_NM = 12_500
 STREET_UM = STREET_NM / 1000
 EDGE_UM = 2000
 PX_UM, PY_UM = X_UM + STREET_UM, Y_UM + STREET_UM
-NX, NY = 7, 6
+NX, NY = 8, 6
 EXTRA_UM = 90 + STREET_UM
 RADIUS_UM = 150_000 - EDGE_UM
 
@@ -30,8 +30,8 @@ def wafer(
     *,
     street_nm: int = STREET_NM,
     across: float = 0,
-    x0: int = 0,
-    y0: int = 0,
+    x0: int = 1500,
+    y0: int = 9690,
 ) -> Map:
     """Count full pitch cells. Offset the field boundary from the wafer center.
 
@@ -122,7 +122,7 @@ def main() -> None:
         c = cut(shift)
         print("shift nm", shift, c, c.usable)
     print("wider cut", cut(depth_nm=110_000, street_nm=15_000))
-    print("wider map", wafer(105, 200, street_nm=15_000, x0=0, y0=9870))
+    print("wider map", wafer(105, 200, street_nm=15_000, x0=1410, y0=19500))
 
 
 if __name__ == "__main__":

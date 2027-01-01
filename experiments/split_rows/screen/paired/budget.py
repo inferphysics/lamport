@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-SITE = 3.456 * 4.848
+SITE = 3.072 * 4.848
 WIDTH = 1036
 PAGES = 32 * 1456 * 4
 MARCH = 14 * 2 * 5 * PAGES
@@ -96,7 +96,8 @@ def card(cents: int, area: float = SITE) -> float:
     sites = math.floor(math.pi * r * (r - math.sqrt(2)))
     good = 0.99 * 0.995**4 * (1 + area * 0.09 / 1000) ** -10
     good *= 0.969 * (1 + area * 0.09 / 1000) ** -10
-    return 8 * ((42477.6 / sites + cents / 100) / good + area * 0.025253)
+    wafers = 8576 + 4 * (4777.2 + 1285)
+    return 8 * ((wafers / sites + cents / 100) / good + area * 0.025253)
 
 
 def check() -> None:
@@ -106,8 +107,8 @@ def check() -> None:
     assert RAW_LINK == 153398720
     for read, cold, rate in (
         (80, False, 512),
-        (84, False, 512),
-        (86, False, 512),
+        (89, False, 512),
+        (90, False, 512),
         (100, False, 512),
         (100, True, 512),
         (80, False, 20),
@@ -119,17 +120,17 @@ def check() -> None:
     assert energy()[:2] == (3944587264, 8214650880)
     assert energy(True)[:2] == (7976099840, 8214650880)
     assert budget() == Result(
-        332, 29338640, 22830080, 3968986560, 4099855168, 173793120, SITE * 6 / 50 * 14 / 8, 36
+        332, 29338640, 22830080, 3968986560, 4099855168, 173793120, SITE * 6 / 50 * 14 / 8, 35
     )
     assert budget(read=100).raw_ns == 4242947520
     assert budget(cold=True).raw_ns == 7242540480
     assert budget(cold=True).requests == 518
-    assert budget(cold=True).price == 55
+    assert budget(cold=True).price == 53
     assert (
-        budget(read=84).price == 36 and budget(read=85).price == 37 and budget(read=96).price == 37
+        budget(read=89).price == 35 and budget(read=90).price == 36 and budget(read=96).price == 36
     )
-    assert budget(read=100).price == 38
-    assert budget(rate=20).price == 40
+    assert budget(read=100).price == 36
+    assert budget(rate=20).price == 38
 
 
 if __name__ == "__main__":

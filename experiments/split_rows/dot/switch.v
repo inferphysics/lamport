@@ -22,7 +22,7 @@ module switching;
   wire [15:0] east, south;
   wire [1:0] next_init, next_move;
   wire [99:0] ra;
-  wire [97:0] rb;
+  wire [23:0] rb;
   wire [31:0] value;
   integer i,t;
 `ifdef ROUND
@@ -31,7 +31,7 @@ module switching;
 `else
   localparam HALF=250;
   patch uut(.clk(clk),.left(p),.up(q),.first(init),.shift(move),
-    .drain_a(a),.drain_b(b),.right(east),.down(south),.next_first(next_init),
+    .drain_a(a),.drain_b(b[23:0]),.right(east),.down(south),.next_first(next_init),
     .next_shift(next_move),.row_a(ra),.row_b(rb));
 `endif
   initial begin

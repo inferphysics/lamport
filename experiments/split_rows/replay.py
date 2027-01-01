@@ -36,12 +36,20 @@ INPUT_AT = HEAD_AT + math.ceil(TABLE / PORTS)
 META_AT = INPUT_AT + math.ceil(TABLE / PORTS)
 END_AT = META_AT + 2
 PANELS, SLICES, GROUPS = 14, 3, 16
-DX, DY = 3.456, 4.848
+DX, DY = 3.072, 4.848
 SIDE = math.sqrt(DX * DY)  # Lamport uses the square root of die area.
-PRIOR = math.sqrt(4.476 * 4.064)  # #455 at cbc8b84b
-PEER = math.sqrt(3.844 * 4.960)  # #474 at a4f83c97
+PRIOR = math.sqrt(3.456 * 4.848)  # #455 at f41542c0
+PEER = math.sqrt(3.369984 * 4.848)  # #474 at 5a5f4b33
 CHECKED = math.sqrt(3.944 * 4.968)  # #505 at fb2c4002
-WAFER = 5992 * 1.8 / 1.5
+OLD_WAFER = 5992 * 1.8 / 1.5
+# 300 mm disk, full 16 Gb die area and D1a production cost (PROCESS.md).
+# Bill all edge and fabrication losses at the cost of a finished part.
+D1A = math.ceil(math.pi * 150**2 / 53.27)
+WAFER = D1A * 2 * 1.8
+D1B = math.ceil(math.pi * 150**2 / 36.00) * 1.70 * 1.8 / 1.1
+# Independent check only. Product and node mixes differ.
+FAB = (44_749_462 + 99_449 + 581_627) / 644 / 31.166
+SCALED = FAB * (5992 / 3677) * (1.8 / 1.5)
 RDL = 3 * 192
 TSV = math.ceil(190 * 321.943 / 215.303)
 BACK = RDL + PLANES * TSV
@@ -212,9 +220,9 @@ def examples() -> tuple[float, float, float]:
     """Reproduce the published central estimates, including their cross-layer yield rule."""
     common = {"wafer_yield": 0.9711818181818181, "defects": 1 / 12}
     return (
-        card(PRIOR, wiring=False, planes=6, wafer=5992, test=0.36, wafer_yield=0.975, defects=0.08),
+        card(PRIOR, test=0.36, wafer=OLD_WAFER),
         card(CHECKED, wiring=False, wafer=7110, test=0.28, **common),
-        card(PEER, wiring=False, wafer=7110, test=0.26, **common),
+        card(PEER, test=0.22, wafer=OLD_WAFER),
     )
 
 
@@ -287,7 +295,7 @@ def prices() -> None:
         "base, with vias, with complete wiring, double wiring",
         *(etched(extra=delta) for delta in (-BACK, -RDL, 0, BACK)),
     )
-    for other in (own, checked, peer):
+    for other in (own, checked, peer, card(PEER, test=0.22)):
         print("break-even", other, headroom(other), "at 1%", headroom(other, 0.01)[0])
     for bond in (0.95, 0.97, 0.98, 0.99, 0.995, 1.0):
         for independent in (False, True):
@@ -315,14 +323,36 @@ def prices() -> None:
         print("unbatched", w, ext, speed, ns, ar, io, cents, etched(test=cents / 100))
     print("N7 quote", comparison(logic=9500)[2])
     pitch = 5992 + (10 - 24 / 2.79) * (9346 - 5992) / 3
-    for price in (5992, 7110, WAFER, 5992 * 7.5 / 6, pitch, 8000, 8228, 9346):
+    print("factory proxy, scaled, D1a units, D1b", FAB, SCALED, D1A, D1B)
+    for price in (
+        WAFER * 0.9,
+        SCALED,
+        WAFER,
+        D1B,
+        WAFER * 1.1,
+        5992,
+        7110,
+        OLD_WAFER,
+        5992 * 7.5 / 6,
+        pitch,
+        8000,
+        8228,
+        9346,
+    ):
+        print(
+            "same wafer USD, selected, prior, peer at their own test fees",
+            price,
+            etched(wafer=price),
+            card(PRIOR, test=0.36, wafer=price),
+            card(PEER, test=0.22, wafer=price),
+        )
         print(
             "memory USD",
             price,
             "base, 1% loss, 5% loss",
             *(etched(wafer=price, loss=loss) for loss in (0, 0.01, 0.05)),
         )
-    for extra in (0.20, 0.46, 0.625, 0.8, 1.26, 3.07484224, 4.375):
+    for extra in (0.20, 0.46, 0.625, 0.8, 1.26, 3.24331072, 4.375):
         print("mm2 added", extra, area_control(extra=extra))
     for ctrl in (0.35, 0.50):
         print("SRAM mm2/MB", ctrl, area_control(ctrl=ctrl))
@@ -332,7 +362,7 @@ def area_control(*, extra: float = 0, ctrl: float = 0.274) -> tuple[float, float
     """Increase the active area. Keep the old non-core area and interface budgets."""
     width, height = DX - 0.048, DY - 0.048
     # Start with the 14 panels and the provisioned 15-way steering.
-    occupied = 15.78172189696
+    occupied = 14.46950210560
     need = occupied + extra + (ctrl - 0.274) * 3.75 * 2**20 * 1e-6
     factor = max(1.0, math.sqrt(need / (width * height)))
     area = (factor * width + 0.048) * (factor * height + 0.048)
@@ -418,6 +448,7 @@ class Config:
     score_ops: int = 8
     limit: float = 1.0
     interleave: bool = True
+    advance: bool = True
     rotation: int = 2
     frequent: bool = False
     each_ns: int = 120
@@ -451,6 +482,19 @@ class Config:
     @property
     def refresh_time(self) -> int:
         return max(self.each_ns, self.gap) * self.refreshes
+
+    @property
+    def write_ns(self) -> int:
+        reread = self.gap + self.burst + self.receive if self.reread else 0
+        return self.gap + self.burst + 2 * self.delay + self.encode + reread
+
+    @property
+    def append_bytes(self) -> int:
+        """Local B/ns at writeback. Charge complete stripes, even when padding."""
+        # At each port a 128 B beat. The residual path runs concurrently
+        # with both halves of the ring. Allow eight streams at link rate
+        # rounded up per side, and a 16 B control word every clock.
+        return self.ports * math.ceil(PAGE / self.burst) + 8 * 2 * math.ceil(self.link / 2) + 16
 
     @property
     def bandwidth(self) -> float:
@@ -589,7 +633,8 @@ class Stream:
         self.dense(OUT)
         self.clock += 140
         if c.interleave:
-            self.restarts[len(self.fill)] = self.bus = self.clock + c.refresh_time
+            start = self.fresh if c.advance else self.clock
+            self.restarts[len(self.fill)] = self.bus = start + c.refresh_time
         self.clock += c.exchange + c.norm  # residual and second norm before gate/up
         self.dense(GATE)
         self.clock += 215
@@ -599,11 +644,28 @@ class Stream:
         assert len(self.fill) == c.stripes
         return self.clock - c.exchange
 
+    @property
+    def fresh(self) -> int:
+        """Earliest refresh after a layer read. Leave the full receive path and one burst idle."""
+        return self.bus + self.c.receive + self.c.burst
+
+    def writeback(self) -> tuple[int, int, int]:
+        """Second refresh start, KV append start and layer end on the command timeline."""
+        c = self.c
+        start = self.fresh if c.advance and c.interleave else self.clock
+        finish = start + c.refresh_time if c.interleave else self.clock
+        barrier = self.clock + c.exchange
+        # Complete the dense drain before reading any KV for the two writes.
+        overlap = c.advance and c.interleave and c.append_bytes <= c.local
+        append = max(finish, self.clock if overlap else barrier)
+        return start, append, max(barrier, append + 2 * c.write_ns)
+
 
 @lru_cache(maxsize=1024)
-def service(phase: int, cfg: Config) -> tuple[int, int]:
+def service(phase: int, cfg: Config) -> tuple[int, int, int]:
     s = Stream(phase, cfg)
-    return s.layer(), s.stalls
+    ns = s.layer()
+    return ns, s.stalls, s.writeback()[2] - (s.clock + cfg.exchange)
 
 
 def simulated(m: dict[str, Any], c: Config) -> dict[str, Any]:
@@ -623,15 +685,13 @@ def replay(r: dict[str, Any], c: Config) -> tuple[float, float, int, int]:
     total += (LAYERS + 1) * (11 + 16)
     worst, blocked = 0, 0
     for i, layer in enumerate(r["layers"]):
-        ns, stall = service(i * (math.ceil(c.stripes / 16) * 16) % PAIRS, c)
+        ns, stall, tail_ns = service(i * (math.ceil(c.stripes / 16) * 16) % PAIRS, c)
         floor = 1e9 * max(layer["t_comp"], layer["t_read"])
         total += max(0, ns - floor) + max(0, 2 * c.exchange - 1e9 * layer["t_sync"])
+        total += tail_ns
         blocked += stall
         worst = max(worst, ns)
-    # Serialize even the append to the separate tail. A read-modify-write
-    # stress case pays another row opening and page on every layer.
     one = c.gap + c.burst
-    total += LAYERS * 2 * (one + 2 * c.delay + c.encode + int(c.reread) * (one + c.receive))
     # Embedding lookup, input exchange, two table-scale stripes and final norm.
     total += 32 * (one + c.delay + c.receive) + c.exchange + 2 * (one + c.receive) + 1024
     out = Stream(LAYERS * (math.ceil(c.stripes / 16) * 16), c)
@@ -647,10 +707,7 @@ def replay(r: dict[str, Any], c: Config) -> tuple[float, float, int, int]:
     for n in wave_sizes(HEAD, c.panels):
         gather = 7 * (c.hop + math.ceil(BATCH * n * 64 * 2 / c.link)) + 128
         total += gather + gather % 2  # maintain launch parity in the head program
-    if c.interleave:
-        # First refresh uses the stream barrier. Second starts with the final exchange.
-        total += LAYERS * max(0, c.refresh_time - c.exchange)
-    else:
+    if not c.interleave:
         total += 2 * LAYERS * c.refresh_time
     return float(r["tpot"]) * 1000, total / 1e6, worst, blocked
 
@@ -739,6 +796,15 @@ def main() -> None:
     )
     for title, cfg in (
         ("selected", base),
+        ("serialized append", replace(base, advance=False)),
+        (
+            "132 ns, frequent, RMW and 100 ns hop",
+            replace(base, gap=132, frequent=True, reread=True, hop=100),
+        ),
+        (
+            "132 ns, frequent, RMW and 100 ns hop, 15 panels",
+            replace(base, panels=15, gap=132, frequent=True, reread=True, hop=100),
+        ),
         ("13 panels", replace(base, panels=13)),
         ("short retention", replace(base, frequent=True)),
         ("short retention, 15 panels", replace(base, panels=15, frequent=True)),

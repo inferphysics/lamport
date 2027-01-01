@@ -42,9 +42,9 @@ void OpenPage::check_hint(U tier, U index, U select, U op, bool wr) {
 // After the last tag write, acknowledge the refresh only after two
 // sweeps starting 32 ms apart. The DUT holds refresh high across both.
 using T = std::uint64_t;
-constexpr U rows=976, groups=6*rows*2, open_ns=100;
+constexpr U rows=1456, groups=4*rows*2, open_ns=120;
 constexpr U sweep_ns=groups*open_ns, dwell=32000000;
-constexpr U page_ns=200, full=65535;
+constexpr U page_ns=220, full=65535;
 struct Retention {
     // Per physical group, one bit for each of 16 pages on each port.
     using Map = std::array<std::array<U,16>,groups>;
@@ -56,8 +56,8 @@ struct Retention {
     void issue() {
         tag=controller.pattern==1;
         if (!tag) return;
-        wrap=(controller.plane==5);
-        const U g=(2*controller.row+(controller.pair_id>>4))*6+controller.plane;
+        wrap=(controller.plane==3 && controller.row==rows-1 && controller.pair_id==31);
+        const U g=(2*controller.row+(controller.pair_id>>4))*4+controller.plane;
         check(g<groups);
         const U bit=1u<<(controller.pair_id%16);
         check(controller.inverse==polarity);
@@ -119,8 +119,8 @@ struct Retention {
     }
     void finish() {
         check(holds==2 && polarity==2 && !waiting);
-        check(now==391936000 && longest==32000000);
-        check(bits==198797426688ULL);
+        check(now==436736000 && longest==32000000);
+        check(bits==197711101952ULL);
         std::cout<<"holds "<<holds<<" groups "<<groups<<" bits per polarity "<<bits/2
                  <<" gap ns "<<longest<<" tag ns "<<now<<"\n";
     }
@@ -190,8 +190,8 @@ static void run(bool extended) {
     clock_step(false);
     controller.start=0;
     controller.extended=!extended; // pin may change after the start pulse
-    constexpr U pages=32*976;
-    for (U plane=0; plane<6; ++plane) {
+    constexpr U pages=32*1456;
+    for (U plane=0; plane<4; ++plane) {
         for(U scan=0; scan<4; ++scan) {
             U masks[2]={grouping(scan,0),grouping(scan,1)};
             for (U pass=0; pass<6; ++pass) {
@@ -207,20 +207,20 @@ static void run(bool extended) {
             flush();
         }
     }
-    for (U v : visits) check(v==(extended ? 56 : 40)*6*pages);
+    for (U v : visits) check(v==(extended ? 56 : 40)*4*pages);
     std::cout<<"march "<<transfers<<" refresh "<<refreshes<<"\n";
     for(U flip=0;flip<2;++flip) {
         for (bool write : {true,false}) {
             U scan=flip*2+!write;
             U masks[2]={grouping(scan,0),grouping(scan,1)};
-            for(U plane=0;plane<6;++plane) {
+            for(U plane=0;plane<4;++plane) {
                 for(U i=0;i<pages;++i) for(U m: masks) emit(plane,i,m,1,flip,0,write);
                 flush();
             }
         }
     }
     retention.finish();
-    for(U plane=0;plane<6;++plane) {
+    for(U plane=0;plane<4;++plane) {
         for(U port=0;port<16;++port) {
             for(U wire=0;wire<1036;++wire)
                 for(U flip=0;flip<2;++flip)
@@ -228,24 +228,24 @@ static void run(bool extended) {
             flush();
         }
     }
-    for(U plane=0;plane<6;++plane) {
+    for(U plane=0;plane<4;++plane) {
         for(U flip=0;flip<2;++flip)
             for(bool write:{true,false}) emit(plane,0,0xffffu,2,flip,0,write);
         flush();
     }
     check(!controller.run && controller.done && !controller.reuse_row);
-    check(recent.hits[0]==5996544 && recent.hits[1]==(extended ? 5996304 : 0));
-    auto fast=transfers*200 + refreshes*1171200 + 2*dwell
-               - 100*(recent.hits[0]+recent.hits[1]);
-    check(fast==(extended ? 3926569600ULL : 3242564800ULL));
+    check(recent.hits[0]==5963776 && recent.hits[1]==(extended ? 5963536 : 0));
+    auto fast=transfers*page_ns + refreshes*sweep_ns + 2*dwell
+               - 120*(recent.hits[0]+recent.hits[1]);
+    check(fast==(extended ? 4153519680ULL : 3445292480ULL));
     std::cout<<"after read "<<recent.hits[0]<<" after write "<<recent.hits[1]
              <<" raw with reuse ns "<<fast<<"\n";
-    check(transfers==(extended ? 22884888 : 16888344));
-    check(refreshes==(extended ? 414 : 342));
-    check(transfers*200 + refreshes*1171200 + 2*dwell ==
-          (extended ? 5125854400ULL : 3842219200ULL));
+    check(transfers==(extended ? 22629392 : 16665616));
+    check(refreshes==(extended ? 388 : 308));
+    check(transfers*page_ns + refreshes*sweep_ns + 2*dwell ==
+          (extended ? 5584797120ULL : 4160945600ULL));
     std::cout<<"commands "<<transfers<<" requests "<<refreshes<<" sweeps "<<refreshes+retention.holds<<" ns "
-             <<transfers*200 + refreshes*1171200 + 2*dwell<<"\n";
+             <<transfers*page_ns + refreshes*sweep_ns + 2*dwell<<"\n";
     controller.start=1;
     clock_step(false);
     check(controller.run && !controller.done && controller.mask==grouping(0,0));

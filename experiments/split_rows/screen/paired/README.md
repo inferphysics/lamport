@@ -1,20 +1,19 @@
-# Checking idle neighbors across all six planes
+# Checking idle neighbors across all four planes
 
 [Controller](order.v) · [Timing and bank decoder](timing.v) · [Fault model](coverage.py) · [Time and cost](budget.py) · [Logic](gates.py)
 
-The [six-plane card](../../README.md) pays for the area of this option
-on every stack. At 18.190464 mm², the stronger screen can fit
-the same **$128.84 card price**. It requires separate bank enables
-and the ability to reuse an open row across different page transfers.
-At 100 ns per transfer after opening, the card costs **$129.02**.
-With a new opening for each transfer it costs **$130.25**. These
-are three ways to run the same sequences. No change in yield
-or shipped failure rate is claimed.
+The [four-plane card](../../README.md) uses this screen on
+every stack. The **$101.53** estimate requires separate bank
+enables and the ability to reuse an open row across different
+page transfers. At 100 ns per transfer after opening, the card
+costs **$101.71**. With a new opening on every transfer it costs
+**$103.20**. These are three ways to run the same sequences.
+No change in yield or shipped failure rate is claimed.
 
 The comparison uses the [original raw lane](../lane.v), both
 [32 ms holds](../README.md#holding-both-values), and all the
 [service-rate tests](../README.md#service-rate-burst). Replace
-the earlier command generator for this option. The added control
+the earlier command generator for the scored test. The added control
 area fits under the same memory floor even with 15 panels.
 
 ## Why change the order?
@@ -112,10 +111,10 @@ represented by each distinct trace.
   Only 1,456 of 1,680 arbitrary placements of a driver and an
   unordered pair of quiet ports get even the necessary stimulus.
   All 204 adjacent placements get it. The result is local.
-* On a separate 384-word tag projection, all 951,552 directed
+* On a separate 256-word tag projection, all 437,760 directed
   collision trials raise an alarm. They model writes, reads and
   both, including simultaneous AND, OR or one winner. An ordinary
-  consistent two-way permutation remains invisible in 294,144
+  consistent two-way permutation remains invisible in 130,560
   checks. Neither this nor the pair count enumerates all cells
   in a complete device.
 
@@ -132,7 +131,7 @@ of the memory and tester.
 [raw.v](raw.v) joins the command generator, 500 MHz timer and one
 sample decoder. Hold `force_cold`, `short_chain` and `full_open`
 constant through a run. Reset before starting and clear all lane
-flags with reads disabled. The timer issues a 100 ns opening and
+flags with reads disabled. The timer issues a 120 ns opening and
 32 beats of 2 ns. Keep a further 36 ns after every write, last
 read and direction change. With `short_chain` the seven internal
 read-to-read gaps per eight-page opening can use 16 ns each.
@@ -140,74 +139,73 @@ They stay on the same plane and port mask with a different
 bank pair. No gap before closing is shortened. The command
 stream does not await a remote reply per page.
 
-Price 29,631,000 page transfers, of which 397,848 are wire tests.
-Of 26,234,880 transfers on partial masks, 13,773,312 reads and
-9,182,208 writes can skip the opening. Use all 16 ports for
+Price 29,338,640 page transfers, of which 265,232 are wire tests.
+Of 26,091,520 transfers on partial masks, 13,698,048 reads and
+9,132,032 writes can skip the opening. Use all 16 ports for
 full patterns. The group never crosses a refresh.
 
 ~~~text
 New opening every time
-    29,631,000 × 200 + 562 × 1,171,200 + 64,000,000 = 6,648,414,400 ns
+    29,338,640 × 220 + 518 × 1,397,760 + 64,000,000 = 7,242,540,480 ns
 Reuse within each opening
-    29,631,000 × 200 − 22,955,520 × 100
-    + 375 × 1,171,200 + 64,000,000 = 4,133,848,000 ns
+    29,338,640 × 220 − 22,830,080 × 120
+    + 332 × 1,397,760 + 64,000,000 = 4,242,947,520 ns
 Shorter read gaps
-    4,133,848,000 − 13,773,312 × 20 = 3,858,381,760 ns
+    4,242,947,520 − 13,698,048 × 20 = 3,968,986,560 ns
 ~~~
 
 For partial groups with reuse, 122,880 transfers at up to
-(100 + 8 × 100) / 8 ns each plus a full sweep take at most
-14.9952 ms. Everywhere else 65,536 × 200 ns plus a sweep gives
-14.2784 ms. A full sweep restores all 11,712 groups at 100 ns
+(120 + 8 × 100) / 8 ns each plus a full sweep take at most
+15.52896 ms. Elsewhere 65,536 × 220 ns plus a sweep gives
+15.81568 ms. A full sweep restores all 11,648 groups at 120 ns
 each. During the two deliberate holds the second sweep starts
-exactly 32 ms after the first. The 375 requests therefore cause
-377 sweeps. The interface work still consumes 199.032 ms raw.
+exactly 32 ms after the first. The 332 requests therefore cause
+334 sweeps. The interface work consumes 153.39872 ms raw.
 
-The [budget](budget.py) retains the original logic, link and
-14/8 array allowances and both service checks. Raise the array
-floor in proportion to page time above 16,490,496 × 200 ns,
-then charge any actual work beyond the floor. Hold the same
-tester rate, rounded up to cents per stack.
+The [budget](budget.py) retains the logic, link and 14/8
+array allowances and both service checks. Raise the array
+floor in proportion to page time above 16,400,384 × 220 ns,
+then charge any actual work beyond the floor. Apply the
+[same tester rate](../../PROCESS.md#test-time) throughout.
 
 | Time per internal read, ns | Array incl. service, s | Stack test USD | Card USD |
 | ---: | ---: | ---: | ---: |
-| 80 | 3.947099 | 0.36 | 128.84 |
-| 84 | 4.002192 | 0.37 | 128.93 |
-| 86 | 4.029738 | 0.37 | 128.93 |
-| 100 | 4.222565 | 0.38 | 129.02 |
-| 200, all cold | 6.737131 | 0.52 | 130.25 |
-| 80, 20 MB/s tester | 4.186555 | 0.41 | 129.28 |
+| 80 | 4.099855 | 0.36 | 101.53 |
+| 84 | 4.154647 | 0.36 | 101.53 |
+| 86 | 4.182043 | 0.37 | 101.62 |
+| 100 | 4.373816 | 0.38 | 101.71 |
+| 220, all cold | 7.373409 | 0.55 | 103.20 |
+| 80, 20 MB/s tester | 4.338574 | 0.40 | 101.88 |
 
 84 and 86 ns are sensitivities. The RTL supports the 80, 100
-and cold settings. The first row takes 16.162560 ms longer
-than the standard screen and has 17.3465 ms left before the
-price rounds up another cent per stack. Effective tester traffic is
-512 MB/s except in the final row. These assumptions include
+and cold settings. The first row has 55.49 ms left before
+the price rounds up another cent per stack. Effective tester
+traffic is 512 MB/s except in the final row. This assumes
 a continuous test clock and the [setup times](../README.md#tester-time).
 Allow pipeline fill and drain in setup.
 
-With selective access count 4,228,313,088 bank rows including
-refresh, and 8,263,987,200 port beats. Using 0.88 pJ per bit on
-1,036 wires plus [1.8 or 6 nJ per row](../../ARRAY.md#row-energy)
-gives 3.93 or 8.53 W averaged over raw time. The higher row
-rate means up to 30.72 W for 512 rows in a 100 ns refresh
-window. These partial estimates omit control, leakage and
-current spikes. The bit charge may already include array energy.
+With selective access count 3,944,587,264 bank rows including
+refresh, and 8,214,650,880 port beats. Using 1.1264 pJ per bit
+on 1,036 wires plus [1.8 or 6 nJ per row scaled by 1.28](../../ARRAY.md#row-energy)
+gives 4.71 or 10.05 W averaged over raw time. The higher row
+rate means 32.768 W for 512 rows in a 120 ns refresh window.
+These partial estimates omit control, leakage and current
+spikes. The bit charge may already include array energy.
 
 ## Implementation boundary
 
-Use the existing 32 command wires per plane and port for a
-ten-bit row, six-bit bank, four-bit beat within bank, four-bit
-group code, five strobes (open, restore, read, write, close)
-and clock pair, leaving one. The plane and port selects are
-implicit in which destination receives a strobe. Decode 0–13
-to complementary sets of eight, 15 to all sixteen, and 14 to
-none. During a restore use the indicated half across all ports.
-Use identical fixed latency for each command path. Delay the
-comparison descriptor and read strobe to match the memory
-return. Drain the final compare before sampling all sixteen
-sticky error bits. Reject a timeout, missed transfer or clock
-failure even if the data flags are clear.
+Use 31 command wires per port shared across the planes. Allow
+eleven row bits, two plane bits, six bank bits, four beat
+bits, four mask bits and four strobes (open, restore, read,
+write). Reserve five other wires for close, two clocks, reset
+and control. Gate the strobes at the selected plane and port.
+Decode 0–13 to complementary sets of eight, 15 to all sixteen,
+and 14 to none. During a restore use the indicated half across
+all ports. Use identical fixed latency for each command path.
+Delay the comparison descriptor and read strobe to match the
+memory return. Drain the final compare before sampling all
+sixteen sticky error bits. Reject a timeout, missed transfer
+or clock failure even if the data flags are clear.
 
 [Partial activation](https://arxiv.org/pdf/2207.13795#page=5)
 provides a precedent. This design instead gates existing bank
@@ -226,18 +224,18 @@ at the boundary. Local ideal-wire setup and hold slack in ps are
 
 | Logic | TT | SS | FF |
 | --- | ---: | ---: | ---: |
-| Controller | 771.128 / 67.088 | 336.362 / 74.950 | 993.934 / 48.389 |
+| Controller | 761.393 / 68.466 | 314.339 / 74.886 | 997.703 / 51.190 |
 | Decoder | 1,130.480 / 36.159 | 1,039.689 / 52.109 | 1,175.748 / 25.659 |
 
-The 165-register controller uses 204.032520 µm² after buffering.
-Charge an additional 96 × 4.446900 µm² for standalone decoders,
-even counting the sample again. This is a logic-equivalent estimate.
-Use 16 × 1,031.199660 µm² for the lanes. At 40% placement with
-the three [routed monitor outlines](../README.md#service-test-hardware),
-allocate 0.051165084 mm² rounded up to **0.06 mm²**. The
-15-panel design has 0.028979 mm² of active area left after
-this allocation. Local circuits on the DRAM and global
-distribution have no physical sign-off.
+The 166-register controller uses 206.044560 µm² after buffering.
+Charge another 64 × 4.446900 µm² for one standalone decoder
+per port and plane, even counting the sample again. Use 16 ×
+1,031.199660 µm² for the lanes. At 40% placement with the
+three [routed monitor outlines](../README.md#service-test-hardware),
+allocate 0.050814362 mm² rounded up to **0.06 mm²**. This
+leaves 0.576678 mm² active at 14 panels but just 0.002533 mm²
+at 15. Local circuits on the DRAM and global distribution
+have no physical sign-off.
 
 ## Reproduce
 

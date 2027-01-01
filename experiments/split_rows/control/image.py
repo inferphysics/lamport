@@ -69,7 +69,7 @@ def program(
             t += sum(costs[: sum(x <= k for x in stops)])
         assert (t + cfg.receive) % 2 == 0
         if k % 16 == 0 or k in s.restarts:
-            put(t - 100, 1, k, k % 16)
+            put(t - cfg.gap, 1, k, k % 16)
         put(t, 2, k, k % 16)
 
     for i, (a, b, begin, end) in enumerate(s.events):
@@ -90,12 +90,12 @@ def program(
         span = s.clock + cfg.exchange
         for at in (s.edges[2] + 140, s.clock):
             for j in range(cfg.refreshes):
-                writer.append(Command(at + j * 100, (3, 0, 0, 0, 0, 65535)))
+                writer.append(Command(at + j * cfg.gap, (3, 0, 0, 0, 0, 65535)))
         # Two writes to the first fresh KV stripes. Serialize them after the last exchange.
         for i in range(2):
             put(span + 16 + cfg.encode, 1, 2145 + i, i)
-            put(span + 116 + cfg.encode, 4, 2145 + i, i)
-            span += 164 + cfg.encode
+            put(span + 16 + cfg.gap + cfg.encode, 4, 2145 + i, i)
+            span += 64 + cfg.gap + cfg.encode
     return span, sorted(writer), reader
 
 
@@ -125,15 +125,15 @@ def check_run(
         assert occupied_until <= event.time < span and mask == 65535
         if op == 3:
             refresh += 1
-            occupied_until = event.time + 100
+            occupied_until = event.time + s.c.gap
             last_open = None
             continue
-        assert d < 6
-        turn = 6 * (q // 16) + d + ((135 * index) % 12)
-        row = start // 192 + y + turn // 12
-        pair = q % 16 + 16 * ((turn // 6) % 2)
-        d = turn % 6
-        assert row < 976
+        assert d < 4
+        turn = 4 * (q // 16) + d + ((135 * index) % 8)
+        row = start // 128 + y + turn // 8
+        pair = q % 16 + 16 * ((turn // 4) % 2)
+        d = turn % 4
+        assert row < 1456
         for port in range(16):
             page = R["inverse"](port, d, pair, row)
             assert R["locate"](page) == (port, d, pair, row)
@@ -143,7 +143,7 @@ def check_run(
                 assert page == R["tail"](index, append * 16 + port, 0)
         if op == 1:
             last_open = (d, row, pair // 16)
-            occupied_until = event.time + 100
+            occupied_until = event.time + s.c.gap
         else:
             assert last_open == (d, row, pair // 16)
             if op == 2:
@@ -173,7 +173,7 @@ def check_run(
     assert cur == s.cursor and until <= span and all(release)
     for k, t in enumerate(fills):
         if k >= 16:
-            early = 100 if k % 16 == 0 or k in s.restarts else 0
+            early = s.c.gap if k % 16 == 0 or k in s.restarts else 0
             assert release[k - 16] <= t - early
 
 
@@ -218,7 +218,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--emit", action="store_true")
     p.add_argument("--panels", type=int, default=14, choices=(14, 15))
-    p.add_argument("--frequent", action="store_true", help="refresh 48 groups per barrier")
+    p.add_argument("--frequent", action="store_true", help="refresh 49 groups per barrier")
     opts = p.parse_args()
     words, entries = audit(opts.panels, opts.frequent)
     if opts.emit:

@@ -1,5 +1,5 @@
 // Derive the 30 check inputs from a requested logical location.
-// page = {stack, port, plane, row[9:0], pair}. Advance this path with
+// page = {stack, port, plane[1:0], row[10:0], pair}. Advance this path with
 // the request stream. Start two clocks before data enters protect.
 module page_key (
     input wire clk,

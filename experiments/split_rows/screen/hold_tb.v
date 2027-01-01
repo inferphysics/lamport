@@ -26,8 +26,8 @@ module hold_tb;
     task readback(input integer wait_ns,input integer fails_after,input integer vulnerable);
         integer sensed, start_ns, end_ns, dt;
         begin
-            start_ns=g*100;
-            end_ns=1171200+wait_ns+g*100;
+            start_ns=g*120;
+            end_ns=1397760+wait_ns+g*120;
             dt=end_ns-start_ns;
             sensed=0;
             for (j=0;j<32;j=j+1) begin
@@ -61,10 +61,10 @@ module hold_tb;
     integer c;
     initial begin
         tick;tick;clear=0;
-        for (g=0;g<11712;g=g+1) begin
-            row=11'(g/12);
-            plane=3'(g%6);
-            pair_id=5'(16*((g/6)%2)+g%16);
+        for (g=0;g<11648;g=g+1) begin
+            row=11'(g/8);
+            plane=3'(g%4);
+            pair_id=5'(16*((g/4)%2)+g%16);
             target=g%1036;
             first=(g/1036+g)%32;
             for (c=0;c<2;c=c+1) begin
@@ -72,16 +72,16 @@ module hold_tb;
                 // The extra 32 ms gap catches a persistent 18 ms
                 // defect. The shorter gap and longer-lived controls
                 // must stay quiet, even just after a failed compare.
-                readback(30828800,18000000,0);
+                readback(30602240,18000000,0);
                 readback(15000000,18000000,0);
-                readback(30828800,18000000,1);
+                readback(30602240,18000000,1);
                 readback(15000000,18000000,1);
-                readback(30828800,32000000,0);
-                readback(30828800,32000000,1);
+                readback(30602240,32000000,0);
+                readback(30602240,32000000,1);
             end
         end
-        if (alarms!=23424 || read_count!=140544 || tag_checks!=264 ||
-            from_one!=11712 || from_zero!=11712) $fatal(1,"coverage");
+        if (alarms!=23296 || read_count!=139776 || tag_checks!=264 ||
+            from_one!=11648 || from_zero!=11648) $fatal(1,"coverage");
         $display("PASS groups=%0d reads=%0d caught=%0d check bits=%0d zero=%0d one=%0d",
                  g,read_count,alarms,tag_checks,from_zero,from_one);
         $finish;

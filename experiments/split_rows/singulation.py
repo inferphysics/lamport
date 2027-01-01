@@ -6,12 +6,12 @@ import math
 from dataclasses import dataclass
 from itertools import accumulate, product
 
-X_UM, Y_UM = 4476, 4064
+X_UM, Y_UM = 3456, 4848
 STREET_NM = 12_500
 STREET_UM = STREET_NM / 1000
 EDGE_UM = 2000
 PX_UM, PY_UM = X_UM + STREET_UM, Y_UM + STREET_UM
-NX, NY = 5, 8
+NX, NY = 7, 6
 EXTRA_UM = 90 + STREET_UM
 RADIUS_UM = 150_000 - EDGE_UM
 
@@ -30,8 +30,8 @@ def wafer(
     *,
     street_nm: int = STREET_NM,
     across: float = 0,
-    x0: int = 1860,
-    y0: int = 13050,
+    x0: int = 0,
+    y0: int = 0,
 ) -> Map:
     """Count full pitch cells. Offset the field boundary from the wafer center.
 
@@ -91,7 +91,7 @@ def cut(
     *,
     street_nm: int = STREET_NM,
 ) -> Cut:
-    """Worst through-opening and seal clearance over all six bond offsets.
+    """Worst through-opening and seal clearance over all four bond offsets.
 
     Consider one axis at a time. The limiting separation is convex in the
     signed offsets, so it attains a maximum on the corners of their box.
@@ -104,7 +104,7 @@ def cut(
     intrusion = 0
     if street_nm % 2:
         raise ValueError("half-street must be a whole number of nm")
-    for shifts in product((-shift_nm, shift_nm), repeat=6):
+    for shifts in product((-shift_nm, shift_nm), repeat=4):
         centers = list(accumulate(shifts, initial=0))
         left = max(x - street_nm // 2 + error_nm for x in centers)
         right = min(x + street_nm // 2 - error_nm for x in centers)
@@ -118,11 +118,11 @@ def main() -> None:
     for extra in (0, EXTRA_UM, 150, 200):
         print("extra um", extra, wafer(extra))
     print("two strips", wafer(across=EXTRA_UM))
-    for shift in (200, 233, 234):
+    for shift in (200, 349, 350):
         c = cut(shift)
         print("shift nm", shift, c, c.usable)
     print("wider cut", cut(depth_nm=110_000, street_nm=15_000))
-    print("wider map", wafer(105, 200, street_nm=15_000, x0=1920, y0=7500))
+    print("wider map", wafer(105, 200, street_nm=15_000, x0=0, y0=9870))
 
 
 if __name__ == "__main__":

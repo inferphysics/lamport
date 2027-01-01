@@ -93,15 +93,28 @@ zero result. The latest output is at B+63+62+30. The C++ test prints
 the final edge, 197 after the span for even dense spans and 171 after
 even four-path spans. Round odd spans conservatively.
 
-The [replay](../replay.py) gives dense waves
-`ceil((94 + 7 + 4)/2) + 32 + 16 = 101 ns` beyond the injection span,
-then allows 16 ns for delivery. For attention the 128 issue edges
+At a dependency or gather the [replay](../replay.py) gives dense
+products `ceil((94 + 7 + 4)/2) + 32 + 16 = 101 ns` beyond the
+injection span, plus 16 ns for delivery. For attention the 128 issue edges
 and tail take under 153 ns together, plus 16 ns of steering in
 a 192 ns slot. It leaves room for reads and destination registers.
 The 64 columns finish in staggered groups, overlapping for up to
 32 ns. Size the receiver for 64 binary32 values per ns per panel.
 Arrange the scratch banks by panel and column, with even and odd
 beats interleaved in pairs.
+
+Between independent dense waves of the same product, allow
+104 half-ns edges. The next wave can enter after the last shift
+without waiting for the preceding conversions. Alternate the two
+output tiles. For column pair p and row r the relative output
+tick is 31 + p − r. Use bank floor(p / 8), word (31 + p − r)
+mod 32 and lane p mod 8. All writes in a bank in a tick have
+the same word. Each tile has four 32-word banks with 512 bits per
+word and eight independent 64-bit masks. [drain.py](../drain.py)
+checks 1,024 unique pairs in 156 masked writes and inverts the
+mapping. Omitting p gives 868 word conflicts. This requires
+mask support, the phase join and a receiver for both edges.
+They are implementation targets outside the routed blocks.
 
 ## Operand delivery
 
@@ -340,6 +353,14 @@ through a simulated rotator and stagger block before the strip. The
 test reuses each block in time. It exercises wrapped dense origins
 and both attention routes. It models fixed transport and SRAM
 delays and supplies the data directly.
+
+The consecutive-wave fixture adds 81,920 outputs including
+deliberately short gaps. Three 1,024-deep products at 104 edges
+give 6,144 correct results, 3,552 during the next wave. In the
+same test 98 edges still work but 96 corrupt 105 results. The
+104-edge test with six mixed-depth products and pauses overlaps
+8,880 of 12,288 outputs. The fixture also checks readback against
+the inverse permutation and a deliberately unskewed control.
 
 For physical checks add Icarus 12.0, Yosys and yosys-abc 0.52,
 [OpenROAD version 26Q4-5064-g53b84b1bfd](https://github.com/The-OpenROAD-Project/OpenROAD/releases/tag/26Q4-5064-g53b84b1bfd)

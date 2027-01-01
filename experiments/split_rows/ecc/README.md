@@ -46,8 +46,8 @@ wrong-page substitution and corruption of the delivered payload.
 
 ## Binding an intact page
 
-Use the pre-repair page coordinate {stack 3, port 4, plane 3, row
-10, pair 5} followed conceptually by the five beat bits. The
+Use the pre-repair page coordinate {stack 3, port 4, plane 2, row
+11, pair 5} followed conceptually by the five beat bits. The
 [selector](page_key.v) assigns the beat bits, low first, to
 positions 6, 1, 4, 7 and 16 of the thirty location inputs. It
 rotates the page bits in six separate bundles by the low three
@@ -124,8 +124,8 @@ per block and three library corners.
 Charge the full outlines for all 16 ports, including space left
 over in the smaller block. The two outlines give 0.22811424768 mm²
 per stack. Count 16 × (38.6184 + 0.325105) mW as a fixed worst
-corner charge. Add 192 × 1 Gb/s × 0.88 pJ/bit = 0.16896 W for the
-extra stored bits. Interface registers and secondary contacts also
+corner charge. Add 192 × 1 Gb/s × 1.1264 pJ/bit = 0.2162688 W for the
+extra stored bits at the upper end of the array range. Interface registers and secondary contacts also
 count those wires. There is no extrapolation from a single code
 word to an error rate.
 

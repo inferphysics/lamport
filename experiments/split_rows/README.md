@@ -1,56 +1,65 @@
-# Six DRAM planes with wide mats and checked transfers
+# Four memory planes with checked transfers and shared controls
 
 [Prices](../../silicon/etched-rows.yaml) · [Machine](machine.yaml) · [Sizing](sizing.json) · [Schedule](replay.py) · [Memory](ARRAY.md) · [Process](PROCESS.md) · [Tests](../../tests/python/test_split_rows.py)
 
-**$128.84 per card at 9.627486 ms/token** in the unmodified Lamport
-engine. A separate event replay with finite queues takes **9.913634 ms**.
-The workload is Llama 3.1 70B, 32 requests at 4,096 positions, FP8
-weights, KV and compute. TP8 keeps one KV head per stack and all
-weights and KV on the card.
+**$101.53 per card and 9.627486 ms/token** in the unmodified
+Lamport engine. A separate [event replay](replay.py) with
+finite queues takes **9.906794 ms**. The workload is Llama 3.1
+70B, 32 requests at 4,096 positions, FP8 weights, KV and compute.
+Eight identical stacks each hold one KV head. All weights and KV
+fit on the card. This is a design study for challenge 8.
 
-The [previous design](https://github.com/strongkeep-debug/lamport/blob/1a5672d99ac7f8924b38e347de4685278e9bbdfd/experiments/split_rows/README.md)
-cost $134.82. Doubling the width of a memory mat removes 32 driver
-bands per port. A tighter contact strip saves another 2 µm. The same
-wafer now gives **3,607 gross sites** instead of 3,450. The
-[independent field map](PROCESS.md#field-and-cut-checks) fits 3,612.
-On the logic side a smaller queue and unequal vector units keep a
-15-panel option within the memory footprint. Normalization now
-streams into the first wave of two products.
+The [previous revision](https://github.com/strongkeep-debug/lamport/tree/cbc8b84b3e0532b9eca5c4fe45999ddc8b734f6c/experiments/split_rows)
+cost $128.84. Go from six memory wafers to four, increase the
+row count from 976 to 1,456 and put the drivers and sensing
+circuits under the array. Shared command wires narrow the
+contact strips. More sites fit per wafer, 3,921 versus 3,607.
+The [field map](PROCESS.md#field-and-cut-checks) fits 3,932.
+Keep error correction, row and column spares and the 5% service
+reserve. Pay $7,190.40 per memory wafer instead of $5,992,
+and add $1,716 per wafer set for vias and redistribution.
 
-**The biggest uncertainty is the memory process.** The calculation
-uses a projected 800 nm² 1d cell with a 10 nm price proxy.
-[Micron expects a 2027 ramp](https://s25.q4cdn.com/621799436/files/doc_financials/2027/q1/Q1FY27-Prepared-Remarks.pdf#page=2).
-There is no custom wafer quote. A [DDR5 die comparison](ARRAY.md#how-sensitive-is-the-area)
-ignoring redundant columns on the reference die needs 3.10% more
-array area and gives **$132.93**. At 1,000 nm² per cell the estimate
-is **$154.92**. At the selected area, a 10% memory wafer premium
-and 1% additional stack loss give **$138.97**.
+**The biggest risk is achieving 24 nm spacing in both directions.**
+The design extrapolates from a [vertical-channel roadmap](https://www.tel.com/ir/library/investors-guide/hq95qj0000000734-att/InvestorsGuide_E20261109_rev02.pdf#page=65)
+and [a single-wafer demonstration](https://doi.org/10.1109/IEDM45741.2023.10413772).
+At **25 nm** the [estimate](ARRAY.md#how-sensitive-is-the-area)
+rises to **$110.12**, above the $109.34 comparison. The
+[charge model](ARRAY.md#cell-charge-and-row-time) leaves
+3.11 mV at twice the reference offset with the proposed
+bitline load. One extra fF makes that margin negative. A
+separate peripheral wafer per plane would push this design
+to $169.93 before correcting for added heat or device losses.
 
-| USD per card | Six planes | Seven-plane #455 | [#474](https://github.com/sdwous/lamport/blob/8b05b3e434afe819e4ac1a5bfdd100085acb7176/experiments/sf7_split_rows/README.md) |
-| --- | ---: | ---: | ---: |
-| Before test | 125.67 | 144.10 | 150.89 |
-| All 16 ports together | 127.96 | 146.31 | **153.20** |
-| Eight ports, rotating masks | **128.84** | **147.29** | 154.26 |
-| Four ports | 130.69 | 149.24 | 156.21 |
-| Full serial allowance | 139.85 | 160.57 | 168.09 |
-| Independent DRAM loss per plane at submitted test widths | 156.44 | 186.15 | 194.36 |
+| Scenario | USD per card |
+| --- | ---: |
+| Before test | 98.38 |
+| All 16 ports together | 100.66 |
+| Selected bank and port masks, 80 ns internal reads | **101.53** |
+| Same screen with 100 ns internal reads | 101.71 |
+| Same screen reopening every page | 103.20 |
+| Selected with doubled wiring charges | 105.37 |
+| Selected with independent DRAM yield per plane | 116.25 |
+| Selected with 95% yield per join | 121.49 |
 
-**Factory test.** The scored price pays for [eight active ports](screen/README.md),
-a fresh opening on every raw access, two 32 ms holds and the 1 GHz
-return path on every live and replacement group. Any correction
-or wrong payload raises an alarm. All-active saves $0.88 but can
-miss a disturbance requiring an idle neighbor. The eight-port masks
-separate every pair.
+The [matched comparisons](PROCESS.md#common-inputs) separate
+geometry from process prices, yield and test time for the four
+planes here and in [#505](https://github.com/inferphysics/lamport/pull/505)
+and [#474](https://github.com/inferphysics/lamport/pull/474).
+For the same rates and test policy their areas would give
+$119.08 and $115.81. Their own estimates were $112.62 and
+$109.34 respectively at the linked snapshots. No additional
+yield from repair enters this score.
 
-The [optional bank-selective test](screen/paired/README.md) also
-exercises same-value rewrites and neighbors in closed banks across
-planes. Among 150,798,336 modeled two-cell cases, 40,412,704 escape
-the standard program and none escape the selective one. These
-counts describe an injected fault set, not field failure rates.
-The selective test costs **$128.84** only if the controller can
-reuse a row with 80 ns between successive reads. It costs **$129.02**
-at 100 ns, **$130.25** with no reuse. No yield credit is taken.
-See [process and test costs](PROCESS.md) for other cases.
+The [selected test](screen/paired/README.md) separates pairs
+of ports and bank pairs across a sequence of masks. This can
+reveal faults triggered when a neighbor is idle. Among
+150,798,336 synthetic two-cell cases, the earlier rotating
+test misses 40,412,704. With the new order but all banks open
+2,703,360 escape. With the bank enables none of these cases
+escape. The program includes two [32 ms holds](screen/README.md#holding-both-values)
+and separate [1 GHz tests](screen/README.md#service-rate-burst)
+of service data and its checks. Reject on any alarm. The case
+counts cannot predict field failure rates.
 
 ## Schedule
 
@@ -62,56 +71,58 @@ have [command traces](control/README.md) and queue checks.
 
 | Panels | Engine ms | Explicit schedule ms | Nominal W/stack | USD/card |
 | ---: | ---: | ---: | ---: | ---: |
-| 13 | 10.208251 | 10.572974 | 90.67 | 128.84 |
-| 14 | 9.627486 | 9.913634 | 95.09 | 128.84 |
-| 15 | 9.209538 | 9.702822 | 99.52 | 128.84 |
+| 13 | 10.208251 | 10.430614 | 93.43 | 101.53 |
+| 14 | 9.627486 | 9.906794 | 97.85 | 101.53 |
+| 15 | 9.211138 | 9.772142 | 102.28 | 101.53 |
 
-Fifteen panels buy timing margin at the expense of 4.42 W and
-0.574 mm² of spare logic area per stack. The 16- and 17-panel
-points exceed both the available layout and the new power screen.
+Fifteen panels cost an extra 4.42 W and 0.574 mm² of spare
+logic area per stack. The [stress check](#thermal-limits)
+favors 14. Sixteen panels require a larger die and cost
+$105.04. Seventeen exceed the 109 W cap in the engine.
 
 ### Row order and space
 
-Each memory wafer supplies 16 ports × 64 banks × 976 rows ×
-2,048 bytes = 2,046,820,352 bytes per site. Six planes provide
-12,280,922,112 bytes per stack. The engine uses 11,504,713,728.
+Each memory wafer supplies 16 ports × 64 banks × 1,456 rows ×
+2,048 bytes = 3,053,453,312 bytes per site. Four planes give
+12,213,813,248 bytes per stack. The engine uses 11,504,713,728.
 The [page ledger](../../tests/python/test_split_rows.py) includes
-alignment, metadata, separate input and output tables and append
-space. Use 2,829,088 of 2,998,272 physical 4 KiB pages. A 5%
-repair reserve leaves 2,848,358 usable pages, with 19,270 to spare.
-At 969 rows the ledger fails. Use the next multiple of 16.
+alignment, metadata, separate input and output tables and 80
+append positions per request. Use 2,829,088 of 2,981,888 physical
+4 KiB pages. A 5% reserve leaves 2,832,793 usable pages with
+3,705 to spare. At 1,454 rows the ledger fails. Use the next
+multiple of 16.
 
 The [row substitution circuit](control/README.md#replacing-damaged-groups)
 can move up to sixteen confirmed bad 1 MiB groups per stack into
 the reserve. Placement and checks keep the original logical address.
 The lookup uses three of the existing 16 command stages. No new
 cycles are needed on a clean step. A complete second test on
-**every** stack would raise the estimate to **$132.01**, before
+**every** stack would raise the estimate to **$104.69**, before
 diagnosis, provisioning or any change in yield.
 
 Each port has 1,024 data and 12 check wires at 1 Gb/s each,
-shared by the six planes. Payload is 2,048 GB/s raw, 1,600 GB/s
-after scheduling. A group of 16 pairs needs a 100 ns open plus
+shared by the four planes. Payload is 2,048 GB/s raw, 1,600 GB/s
+after scheduling. A group of 16 pairs needs a 120 ns open plus
 16 successive 32 ns bursts. Each burst transfers one page per port.
-Check bits consume their own wires and cells. The [permutation](replay.py) is
+Check bits consume their own wires and cells. Use this [map](replay.py).
 
 ~~~py
 stripe, port = divmod(page, 16)
 band, low = divmod(stripe, 16)
-row, pos = divmod(band, 12)
-plane = pos % 6
-pair = low + 16 * (pos // 6)
+row, pos = divmod(band, 8)
+plane = pos % 4
+pair = low + 16 * (pos // 4)
 # Use banks pair and pair + 32.
 ~~~
 
 A layer advances 135 groups. The [controller](control/README.md)
-adds each starting phase within a 12-group row. It refreshes
+adds each starting phase within an eight-group row. It refreshes
 37 groups at each of two barriers per layer. Two steps visit
-11,840 groups, covering 11,712 distinct groups with 128 repeats
+11,840 groups, covering 11,648 distinct groups with 192 repeats
 in under 20 ms. A [second command image](control/README.md#refresh-interval)
-refreshes 48 groups per barrier. Worst gaps fall to 15.88 and
-15.98 ms rounded up, with no extra cycles in this replay. Prefill,
-idle time and interruptions need a separate refresh service.
+refreshes 49 groups per barrier. Worst gaps fall to 15.56 and
+15.62 ms rounded up, with no extra cycles here. Prefill, idle
+time and interruptions need a separate refresh service.
 
 ### Sharing the read path
 
@@ -125,6 +136,15 @@ after 5% reserve. Peaks for dense, attention and vocabulary are
 for new KV through the append, including during dense computation.
 The [cycle check](ARRAY.md#queue-banks) assigns incoming and
 outgoing beats to opposite single-port banks in each of eight slices.
+
+For independent [dense waves](dot/README.md#issue-and-drain)
+reuse the panel after its last shift. Allow 104 half-ns edges
+between injection spans. Conversion and storage of the earlier
+result continue during the next product. [drain.py](drain.py)
+checks all output beats, write masks, tile reuse and local traffic.
+The 14-panel layer has 794,624 results and 1,638 ticks with
+simultaneous output and new work. The local peak in this check
+is 3,664 B/ns. Use the full drain at a dependency or gather.
 
 Reserve 2,048 B/ns for incoming writes, 2,048 for FIFO reads
 and 4,096 for local transfers, totalling **8,192 GB/s**. Fourteen
@@ -165,7 +185,7 @@ operations at 480 per ns plus 48 ns of depth. The merge path
 needs 16,384 operations at 130 per ns. Allow 128 ns for the stream,
 39 for depth, and 16 for up to 32 operations on 64 scalar states.
 This assumes pipelined exponentials and reductions. At ten score
-operations per element the 14-panel schedule takes 10.215554 ms.
+operations per element the 14-panel schedule takes 10.208714 ms.
 
 #### Normalization
 
@@ -193,7 +213,7 @@ on the test data. Of 4,064 simultaneous reads and writes none
 conflict. Moving writes one ns either way creates 126 or 128
 collisions. The last write precedes the end of the wave by 32 ns.
 With 800 ns of serialized normalization instead, the two schedule
-times are **10.021154** and **9.810342 ms**.
+times are **10.014314** and **9.879662 ms**.
 
 For the last QKV tile allow four operations on 20,480 values
 at 740 GOP/s plus 64 ns of depth. For gate/up use five operations
@@ -236,22 +256,22 @@ Keep the larger of the engine floor and the scheduled body for
 each layer, and do the same for synchronization. The first exchange
 is inside the event trace. Subtract it from the body before adding
 both exchanges. Keep the CPU and per-layer overheads from Lamport.
-With 14 panels, the worst body takes 95,224 ns and the producer
-waits 1,105,520 ns for space over 80 layers, overlapping useful
-work. At 15 panels these become 92,684 ns and 927,360 ns.
-Each head gather includes seven rounds and its own drain, rounded
-up to an even clock. There are 18 or 17 gathers respectively.
+With 14 panels, the worst body takes 95,090 ns. Over 80 layers
+the producer waits 828,160 ns for queue space, overlapping other
+work. With 15 panels the figures are 93,502 and 746,880 ns.
+Each vocabulary gather includes seven rounds and its own drain,
+rounded up to an even clock. There are 18 or 17 gathers.
 
 | Added to engine time in µs per step | 14 panels | 15 panels |
 | --- | ---: | ---: |
-| Body above the engine floor per layer, 93,065.58 or 87,928.48 ns | 172.674 | 380.442 |
+| Body above the engine floor per layer, 93,065.58 or 87,948.48 ns | 161.954 | 444.282 |
 | Exchanges above the 12,719.26 ns engine total per layer | 17.019 | 17.019 |
 | Command startup and distribution, 81 × 27 ns | 2.187 | 2.187 |
-| KV append, two writes per layer | 27.520 | 27.520 |
-| Embedding, input exchange, scale reads and final norm | 13.306 | 13.306 |
+| KV append, two writes per layer | 30.720 | 30.720 |
+| Embedding, input exchange, scale reads and final norm | 13.986 | 13.986 |
 | Logit gathers | 53.442 | 52.810 |
-| **Increment** | **286.148** | **493.284** |
-| **Time left under 10 ms** | **86.366** | **297.178** |
+| **Increment** | **279.308** | **561.004** |
+| **Time left under 10 ms** | **93.206** | **227.858** |
 
 Allow 16 ns of distribution plus eight clocks of check processing
 on every incoming beat. The [address selector](ecc/README.md)
@@ -263,27 +283,31 @@ No replay or recovery after an error is hidden in these times.
 
 | Schedule, ms | 14 panels | 15 panels |
 | --- | ---: | ---: |
-| Selected assumptions | 9.913634 | 9.702822 |
-| RMW append | 9.938594 | 9.727782 |
-| 100 ns hop | 9.973118 | 9.762130 |
-| 150 ns hop | 10.092118 | 9.880780 |
-| 200 ns hop | 10.211118 | 9.999430 |
-| 120 ns row opening | 10.007114 | 9.819662 |
-| 34 ns burst | 10.052742 | 9.892170 |
-| 1.90 GHz | 10.220344 | 9.997325 |
+| Selected assumptions | 9.906794 | 9.772142 |
+| RMW append | 9.934954 | 9.800302 |
+| 100 ns hop | 9.966278 | 9.831450 |
+| 150 ns hop | 10.085278 | 9.950100 |
+| 200 ns hop | 10.204278 | 10.068750 |
+| 132 ns row opening | 9.962882 | 9.855110 |
+| 132 ns and frequent refresh | 10.004482 | 9.896710 |
+| 34 ns burst | 10.048462 | 9.982930 |
+| 1.90 GHz | 10.142206 | 9.879925 |
 
-At 15 panels, a 120 ns opening, 100 ns hop and RMW together
-take **9.907130 ms**. Adding 34 ns bursts raises that to
-**10.118238 ms**. These use the event replay with changed
-parameters. The two RTL command programs cover only the first
-row. Slowing a dense packet or changing its arrival parity
-would require a new command trace and new bank checks.
+Change one parameter at a time on 14 panels. A 138 ns row
+opening passes but 139 ns misses. So do a 115 ns hop, 33 ns
+per burst or a 201 ns attention tick. A 132 ns opening, 100 ns
+hop and RMW together take 10.052446 ms at 14 panels and
+9.944498 ms at 15. Both would miss with a 34 ns burst too.
+These are schedule sensitivities. The hardware programs
+cover the first row with both refresh settings. Slower
+packets and changes of arrival parity would need new
+programs and bank checks.
 
 ## Memory footprint
 
-Place sixteen 1,107 × 1,004 µm ports in a 4 × 4 grid. Add a
-24 µm rim for a 4.476 × 4.064 mm die. Each port includes a
-22 × 1,004 µm electrical strip. The remaining 1,085 × 1,004 µm
+Place sixteen 852 × 1,200 µm ports in a 4 × 4 grid. Add a
+24 µm rim for a 3.456 × 4.848 mm die. Each port includes an
+18 × 1,200 µm electrical strip. The remaining 834 × 1,200 µm
 holds 32 columns and 65 rows of mats. Paired ends and a four-mat
 activation stride let sixteen bank pairs share sense amplifiers.
 See [array](ARRAY.md) for spares and geometry. [layout.py](layout.py)
@@ -301,20 +325,26 @@ uncorrectable words are treated in [the protection study](ecc/README.md).
 
 ### Two paths per signal
 
-Each port has 1,036 data and check nets plus six sets of 32 control
-nets. A 502 × 11 site strip at 2 µm pitch holds 307 repeating
-`APBGCPDAGBPCGD` tiles in nine columns of at most 35 tiles. A tile
+Each port has 1,036 data and check nets, 31 command wires
+and five clock and control wires. The [command trunk](control/quadrant_test.v)
+passes plane and row selections through the stack. Only
+the selected plane drives read data. Separate selects and
+bank enables still need local decoding.
+
+In an 18 × 1,200 µm strip at 2 µm pitch, place 268 repeating
+`APBGCPDAGBPCGD` tiles in seven columns of at most 39. A tile
 has two contacts for each of four signals plus three supply and
-three ground contacts. Each interface uses 39,296 signal, 14,736
-power and 14,736 ground sites. Tie each pair at every level.
-[Enumerating opens](bonds.py) leaves 729 of 4,096 masks connected
-for one net, versus 127 when tied only at the ends. The masks
+three ground contacts. Each interface uses 34,304 signal, 12,864
+supply and 12,864 ground sites. Tie each pair at every level.
+[Enumerating opens](bonds.py) leaves 81 of 256 masks connected
+for one net, versus 31 when tied only at the ends. The masks
 are unweighted. No yield credit is taken.
 
 The [extra-path estimate](https://github.com/strongkeep-debug/lamport/blob/e534ed4bc629380349e01ad874328aaa990c28d6/experiments/split_rows/README.md#two-paths-per-signal)
-is 6 × (3 + 0.08) + 7 × 14 × 0.2 = 38.08 fF per net. At 1.2 V
-and 1 GHz, a full charge every clock adds 1.0774 W across 19,648
-nets. This does not bound shorts or establish signal integrity.
+is 4 × (3 + 0.08) + 5 × 14 × 0.2 = 26.32 fF per net. At 1.2 V
+and 1 GHz, a full charge every clock adds 0.650075 W across
+17,152 nets. This does not bound shorts or establish signal
+integrity. At four times the capacitance that cost is 2.60 W.
 
 ## Logic area
 
@@ -328,94 +358,73 @@ nets. This does not bound shorts or establish signal integrity.
 | Two supervisors | 0.460000 |
 | Command distribution | 0.040000 |
 | Vector units, 1.25 + 0.67 | 1.920000 |
-| Landing strips on logic | 0.353408 |
-| Non-core allowance | 1.625352 |
+| Landing strips on logic | 0.345600 |
+| Non-core allowance | 1.495158 |
 | Scratch | 1.077412 |
-| Peer and host links | 2.100000 |
-| [Test logic including selective option](screen/paired/README.md) | 0.060000 |
-| **Total / available** | **17.179724 / 17.782848** |
+| Peer and host links | 0.840000 |
+| [Test logic including selective masks](screen/paired/README.md) | 0.060000 |
+| **Total / available active area** | **15.781722 / 16.358400** |
 
-Add a 0.407616 mm² rim. The total before the memory floor is
-17.587340 mm². A panel with four rows of alignment blocks
-occupies 1,050.624 × 558.36 µm within a 1,085 × 1,004 µm
-region. Fifteen panels use 17.753869 mm², leaving just
-**0.028979 mm²**. The selected fourteen leave 0.603124 mm².
-Count 15 × sum(i + floor(i/8) + 1, i = 0…31) × 10 left input
-stages, 178,176 register equivalents for delivery, 128 rotators
-and 312 alignment blocks. These are area budgets. Whole-die
-routing, power distribution, vector placement, whitespace and
-cross-block timing remain open.
+Add a 0.396288 mm² rim. The total before the memory floor is
+16.178010 mm². Rotate each panel to fit its 558.36 × 1,050.624 µm
+outline with up to four rows of alignment blocks within an
+834 × 1,200 µm region. Fifteen panels use 16.355867 mm² of
+active area, leaving just **0.002533 mm²**. The selected
+fourteen leave 0.576678 mm². Distribution, vector placement,
+routing and cross-block timing still need a full layout.
+Use the [area controls](replay.py) starting with 14 panels.
+Grow the active area as needed at fixed aspect ratio and add
+a new rim.
 
-[Area controls](replay.py) start at 15 panels, retain other
-active blocks and grow the rectangle at fixed aspect ratio with
-a new rim. They do not establish complete floorplans.
-
-1. Sixteen [ATLAS cores, Table 3](https://arxiv.org/pdf/2604.08044#page=10)
-   occupy 16 × 45.43 of 800 mm². Apply the remaining fraction to
-   active area. Restoring the older 4.57 mm² fixed non-core
-   allowance adds 2.944648 mm² and raises price to **$150.79**.
-2. Two domains each drive two four-port groups. Every port keeps
-   its own data path. Restoring four controller budgets adds
-   0.625 mm² and raises price to $133.31.
-3. Use one [setup processor](https://github.com/strongkeep-debug/lamport/blob/e534ed4bc629380349e01ad874328aaa990c28d6/experiments/split_rows/README.md#logic-and-power)
-   per half. Adding two more raises price to $132.09. Restoring
-   both pairs of controllers and processors gives $136.79.
+* Sixteen [ATLAS cores, Table 3](https://arxiv.org/pdf/2604.08044#page=10)
+  occupy 16 × 45.43 of 800 mm². Apply the remaining fraction to
+  active area. Restoring the older 4.57 mm² fixed non-core
+  allowance adds 3.074842 mm² and raises the price to $117.32.
+* Two control domains each drive two four-port groups. Every
+  port keeps a data path. Budget sixteen registers and four
+  steering equivalents on each of 16 × 1,036 wires at 0.2916 µm²
+  and 40% utilization. Round up to 0.25 mm². Restoring four
+  controller budgets adds 0.625 mm² and gives $101.82. Sixteen
+  whole controller budgets add 4.375 mm² and give $125.71.
+* Allow one [setup processor](https://github.com/strongkeep-debug/lamport/blob/e534ed4bc629380349e01ad874328aaa990c28d6/experiments/split_rows/README.md#logic-and-power)
+  per half. Two more would fit. Returning to the [larger link
+  blocks](ARRAY.md#external-connections) adds 1.26 mm² and
+  raises the price to $105.88.
 
 ## Thermal limits
 
-Charge 4.78 W for [idle and ancillary work](https://github.com/strongkeep-debug/lamport/blob/e534ed4bc629380349e01ad874328aaa990c28d6/experiments/split_rows/README.md#peak-estimate-and-cooling),
-4.444335 W for registers, 1.027139 W for rotation and alignment,
-1.077402 W for duplicate paths, 0.16896 W for extra check bits,
-0.62309608 W for [protection logic](ecc/README.md), 0.00101505 W
-for row substitution and 0.004437 W for the service monitors.
-Round the 12.126384 W total up to 12.13 W. These
-fixed charges include switching estimates at full duty. Count
-transmit and receive on all fourteen slices.
+Use 4.58 W for idle and ancillary work, 4.444335 W for registers,
+1.027139 W for rotation and alignment, 0.650075 W for duplicate
+paths and 0.216269 W for extra check bits. The [codec](ecc/README.md)
+and page selectors cost 0.623096 W, row substitution 0.001026 W
+and service monitors 0.004437 W. Keep the previous 12.13 W
+allowance, leaving 0.584 W above these estimates. Use the
+[price file](../../silicon/etched-rows.yaml) for sources and
+the [row energy study](ARRAY.md#row-energy) for the 1.28×
+memory energy factor and overheads.
 
 ~~~text
-W = 12.13 + 114.688 × 0.54 + 8 × (1.6 × 0.77 + 8.192 × 0.143 + 0.1848 × 1.22)
-  = 95.092816 W
-T = 17 + 10 + W × (3.60 + 0.20 + 6 × 0.82 + 75/130) / 18.190464
+W = 12.13 + 114.688 × 0.54 + 8 × (1.6 × 0.9856 + 8.192 × 0.143 + 0.1848 × 1.22)
+  = 97.852496 W
 ~~~
 
-**The submitted cap is 100.54 W.** The simple T formula above
-would allow 113.48 W with 10 K of local heating. The [spatial
-check](PROCESS.md#local-heating) reaches 81.31 °C at nominal load
-using 120 W/m K for silicon. The next grid point draws 99.52 W
-and reaches 81.37 °C. Moving the inlet from 17 °C to 25 °C takes
-**both** past 85 °C. The 14-panel stress case at full bandwidth
-and frequent refresh draws 102.14 W and reaches 84.36 °C at the
-cold inlet. Increasing contact resistance over the arrays from
-0.80 to 0.88 mm² K/W raises that to **87.62 °C**. The stress
-draw exceeds the cap.
-
-### Comparison with a uniform power density
-
-For comparison, use the simpler T formula, with the same 17 °C
-inlet. Using 2.048 TB/s of payload at 0.88
-pJ/bit raises power to 99.654736 W. At 15 panels the corresponding
-numbers are 99.516496 and 104.078416 W. The [cooler and Cu fill
-requirements](PROCESS.md#cooler) are aggressive. See [row energy](ARRAY.md#row-energy)
-for another 0.58–1.99 W averaged over the step.
-
-| Condition | 14 nominal °C | 14 raw °C | 15 raw °C |
-| --- | ---: | ---: | ---: |
-| 10 K allowance | 75.60 | 77.93 | 80.19 |
-| 25 °C inlet | 83.60 | 85.93 | 88.19 |
-| 4.0 mm² K/W cooler with joint | 76.65 | 79.03 | 81.34 |
-| 100 µm silicon | 76.61 | 78.99 | 81.29 |
-| 0.90 mm² K/W per interface | 78.11 | 80.56 | 82.94 |
-| 1.20 mm² K/W per interface | 87.52 | 90.42 | 93.24 |
-
-The table excludes excess row energy. At 6 nJ per extra row,
-48 refreshes per barrier, 25 °C inlet and raw memory traffic,
-the fourteen-panel point reaches 87.20 °C and fifteen reaches
-89.49 °C. The selected inlet is 17 °C.
+**The submitted cap is 109 W of internal loads.** The
+[current and temperature checks](ARRAY.md#current-and-temperature-limits)
+include delivery losses on top of those loads. At 14 panels
+and the nominal load the coupled model reaches 75.72 °C.
+With full bandwidth, the high row charge, more frequent
+refresh and local SRAM the load rises to 107.03 W. Even
+putting all heat on logic gives 82.19 °C at the assumed
+17 °C coolant temperature. At 25 °C that case exceeds 85 °C.
+The [cooler and bond requirements](PROCESS.md#cooler) need
+verification. At 15 panels the stressed 111.61 W internal
+load already exceeds the cap. Neither the DC model nor the
+steady temperature test covers transients or yield.
 
 ## Reproduce
 
 Use the unmodified Lamport 0.5.0 engine and the patch on
-[153335d](https://github.com/inferphysics/lamport/tree/153335dd0830558141e8385bdacc376d9d995eee).
+[6cfd077](https://github.com/inferphysics/lamport/tree/6cfd0770dfc9e1bd0dffc0bd10cce108084fd3c5).
 The score is a CPU simulation, using Python 3.11.16 on Linux
 and the release extension. Start at the repository root.
 
@@ -434,7 +443,10 @@ uv run --no-sync python experiments/split_rows/replay.py
 uv run --no-sync python experiments/split_rows/singulation.py
 uv run --no-sync python experiments/split_rows/bonds.py
 uv run --no-sync python experiments/split_rows/layout.py
+uv run --no-sync python experiments/split_rows/square.py
 uv run --no-sync python experiments/split_rows/spreading.py
+uv run --no-sync python experiments/split_rows/rails.py
+uv run --no-sync python experiments/split_rows/drain.py
 uv run --no-sync python experiments/split_rows/distribution.py
 uv run --no-sync python experiments/split_rows/normalize.py
 uv run --no-sync python experiments/split_rows/screen/paired/budget.py
@@ -452,9 +464,9 @@ uv run --no-sync pytest -q tests/python/test_split_rows.py
 
 The sizer evaluated 11 of 32 combinations, including four power
 exclusions. One device is pruned, two and four lack local
-capacity at this per-stack size. The stock scorer reports 129 USD
+capacity at this per-stack size. The stock scorer reports 102 USD
 at 9.63 ms and 0 of 36 silicon figures marked assumed. Four
-ranges use their midpoints. The source categories include 28
+ranges use their midpoints. The source categories include 29
 estimates. A sourced estimate can still be wrong.
 
 See also [BIST](screen/README.md#reproduce),
@@ -476,9 +488,12 @@ Credit to @sdwous in [#474](https://github.com/inferphysics/lamport/pull/474)
 for the SF7 price proxy, wafer comparison, 12.5 µm midpoint and the
 all-active test comparison. Their 8b05b3e revision prompted the
 comparison with a rectangle and a smaller SRAM traffic budget.
-This version keeps simultaneous queue traffic and the eight-port
-test. The six-plane bank organization, interleaving, address checks,
-row substitution, issue schedules, sliced reads and protection
-checks were developed here. This revision adds wider mats with
-tap-preserving repair, streamed normalization, the smaller queue
-and the bank-selective test.
+
+Credit to @yonabeya in [#505](https://github.com/inferphysics/lamport/pull/505)
+for the four-plane depth, 1,456 rows, shared address signals,
+rotated panels and roadmap comparison. This revision uses a
+square cell with circuits underneath, a shared trunk, a
+different via and power network, overlapping result drains
+and a selective screen. It retains the checked transfers,
+retirement, interleaved memory, finite queues and streamed
+normalization developed in earlier #455 revisions.

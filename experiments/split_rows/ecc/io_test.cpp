@@ -38,7 +38,7 @@ static void require(bool condition) {
 }
 
 static unsigned page_id(unsigned stack, unsigned port, unsigned plane, unsigned row, unsigned pair) {
-    return ((((stack*16+port)*8+plane)*1024+row)*32+pair);
+    return ((((stack*16+port)*4+plane)*2048+row)*32+pair);
 }
 
 // Schedule two clocks of lookahead, eight rising edges to the registered output.
@@ -102,7 +102,7 @@ int main() {
     burst({}); // Flush the pipeline, including both selector stages.
     unsigned swaps=0, wrong=0, clean=0, fixed=0, uncorrectable=0;
     for (unsigned test=0; test<16; ++test) {
-        const unsigned a=page_id(test%8,test,test%6,(test*487)%976,2*test);
+        const unsigned a=page_id(test%8,test,test%4,(test*727)%1456,2*test);
         const Page p=store(a);
         auto in=fetch(a,p);
         for (auto& reply:burst(in)) {
@@ -141,8 +141,8 @@ int main() {
         for (unsigned i=0; i<128; ++i) {
             unsigned stack=random_bits()%8;
             unsigned port=random_bits()%16;
-            unsigned plane=random_bits()%6;
-            unsigned row=random_bits()%976;
+            unsigned plane=random_bits()%4;
+            unsigned row=random_bits()%1456;
             unsigned b=page_id(stack,port,plane,row,random_bits()%32);
             if (a==b) b^=1u;
             auto out=burst(fetch(b,p));

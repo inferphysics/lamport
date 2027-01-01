@@ -5,10 +5,10 @@ module test_timing (
     input wire clk, input wire reset, input wire run, input wire refresh,
     input wire reuse_row, input wire write_page, input wire hold_next,
     input wire last_in_group, input wire [15:0] mask,
-    input wire [2:0] plane, input wire [9:0] row, input wire [4:0] pair_id,
+    input wire [2:0] plane, input wire [10:0] row, input wire [4:0] pair_id,
     input wire [3:0] bank_group, input wire short_chain, input wire force_cold, input wire full_open,
     output wire complete,
-    output wire [2:0] tier, output wire [9:0] line,
+    output wire [2:0] tier, output wire [10:0] line,
     output wire [5:0] bank, output wire [3:0] col,
     output wire [3:0] code,
     output wire [15:0] activate, output wire restore,
@@ -17,18 +17,18 @@ module test_timing (
 );
     // State advances only on local clock edges. In service, disable this
     // path by resetting. Host must restart if a clock stops or a transfer fails.
-    localparam [23:0] PAUSE = 24'd16000000 - 24'd585600;
+    localparam [23:0] PAUSE = 24'd16000000 - 24'd698880;
     reg [6:0] tick;
     reg [2:0] layer;
-    reg [9:0] which;
+    reg [10:0] which;
     reg half, dwell;
     reg [23:0] wait_left;
     wire enabled = run && !reset;
     wire delay_hold = wait_left!=0;
-    wire end_group = tick==49;
-    wire end_sweep = end_group && layer==5 && half && which==975;
+    wire end_group = tick==59;
+    wire end_sweep = end_group && layer==3 && half && which==1455;
     wire cold = force_cold || !reuse_row;
-    wire [6:0] pos = cold ? tick-7'd50 : tick;
+    wire [6:0] pos = cold ? tick-7'd60 : tick;
     wire [15:0] selected = enabled && !refresh ? mask : 0;
     wire last = force_cold || last_in_group;
     // Use a 16 ns gap only between reads. Writes and closing get 36 ns.
@@ -40,7 +40,7 @@ module test_timing (
     assign writes = (write_page && pos<32) ? selected : 0;
     assign close_after = (pos==31 && last) ? selected : 0;
     assign code = (full_open || refresh) ? 4'd15 : bank_group;
-    assign line = refresh ? which : row[9:0];
+    assign line = refresh ? which : row[10:0];
     assign tier = refresh ? layer : plane;
     assign bank = refresh ? {1'b0,half,4'b0000} : {pos[4],pair_id};
     assign col = pos[3:0];
@@ -61,11 +61,11 @@ module test_timing (
         else if (!end_group) tick<=tick+1'b1;
         else begin
             tick<=0;
-            if (layer!=5) layer<=layer+1'b1;
+            if (layer!=3) layer<=layer+1'b1;
             else begin
                 layer<=0;
                 half<=!half;
-                if (half) which<=which==975 ? 0 : which+1'b1;
+                if (half) which<=which==1455 ? 0 : which+1'b1;
             end
             if (end_sweep && dwell) begin
                 dwell<=0;

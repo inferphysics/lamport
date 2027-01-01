@@ -16,15 +16,16 @@ HOME = Path(__file__).resolve().parent
 IM = runpy.run_path(str(HOME / "control/image.py"))
 R = IM["R"]
 NX, NY = 32, 65
-WIDTH, HEIGHT = 1085, 1004
-COLS, LINES = 1024, 488
-CHECK, REPAIR, DUMMY = 12, 32, 4
+WIDTH, HEIGHT = 834, 1200
+COLS, LINES = 1024, 728
+CHECK, REPAIR, DUMMY = 12, 16, 4
 WIRE = COLS + CHECK
+PHYSICAL = LINES + 4 + 4
+SPAN = NY - 1
 DENSITY = (16 / 37.47) * 1.30 * 1.25
-CELL = 0.0008
-FILL = 71 / 83
-X = math.sqrt(CELL * 37.9 / 33.1)
-Y = CELL / X
+X = Y = 0.024
+CELL = X * Y
+FILL = 0.931
 PORT = WIDTH * HEIGHT
 ROWS = int(R["ROWS"])
 
@@ -50,15 +51,19 @@ def packing() -> tuple[int, int, int]:
         # Physical bitlines have the same coordinates in all rows of a column.
         # Charge both end halves and all spare and dummy bitlines.
         start += n + REPAIR + DUMMY
-    assert start == 24 * 1076 + 8 * 1060
+    assert start == 24 * 1060 + 8 * 1044
     assert unused == start - (REPAIR + DUMMY) * NX
-    assert unused * (NY - 1) * LINES == 64 * ROWS * 16 * WIRE
-    return start, unused, start * NY * (LINES + 12)
+    assert unused * SPAN * LINES == 64 * ROWS * 16 * WIRE
+    return start, unused, start * NY * PHYSICAL
 
 
 def stripe(bank: int, row: int) -> int:
     """Logical stripe within a side. The other side supplies the upper bank."""
     return 4 * (bank % 16) + 2 * (bank // 16 % 2) + row // LINES
+
+
+def wordline(bank: int, row: int) -> int:
+    return row % LINES
 
 
 def cell(bank: int, row: int, beat: int, wire: int) -> tuple[int, int, int, int]:
@@ -75,18 +80,19 @@ def cell(bank: int, row: int, beat: int, wire: int) -> tuple[int, int, int, int]
     x = bank // 32 * 16 + mat
     bit = 16 * group + (beat ^ (mat & 1))
     if y == 0 and bit % 2 == 0:
-        y = 64
-    return x, y, row % LINES, bit
+        y = SPAN
+    return x, y, wordline(bank, row), bit
 
 
 def address(x: int, y: int, line: int, bit: int) -> tuple[int, int, int, int]:
     if not (0 <= x < NX and 0 <= y < NY and 0 <= line < LINES and 0 <= bit < mat_lines(x)):
         raise ValueError((x, y, line, bit))
-    if (y == 0 and bit % 2 == 0) or (y == 64 and bit % 2 == 1):
+    if (y == 0 and bit % 2 == 0) or (y == SPAN and bit % 2 == 1):
         raise ValueError("unused half of edge mat")
-    k = y % 64
+    k = y % SPAN
     side, mat = divmod(x, 16)
-    bank = side * 32 + k // 2 % 2 * 16 + k // 4
+    half, row = divmod((k % 4) * LINES + line, ROWS)
+    bank = side * 32 + half * 16 + k // 4
     group, tap = divmod(bit, 16)
     if group < 64:
         upper, low = divmod(group, 32)
@@ -94,17 +100,17 @@ def address(x: int, y: int, line: int, bit: int) -> tuple[int, int, int, int]:
     else:
         assert mat < CHECK and group == 64
         wire = COLS + mat
-    return bank, (k % 2) * LINES + line, tap ^ (mat & 1), wire
+    return bank, row, tap ^ (mat & 1), wire
 
 
 def burst_check() -> tuple[int, int]:
     """All starting offsets in each used row type, including the half-occupied ends."""
     windows = worst = 0
-    for x, y in product(range(16), (0, 1, 64)):
+    for x, y in product(range(16), (0, 1, SPAN)):
         n = mat_lines(x)
         beats: list[int | None] = []
         for bit in range(n):
-            if y in (0, 64) and bit % 2 == (y == 64):
+            if y in (0, SPAN) and bit % 2 == (y == SPAN):
                 beats.append(None)
                 continue
             bank, row, beat, wire = address(x, y, 0, bit)
@@ -126,7 +132,7 @@ def repair_check(*, guard: int = DUMMY) -> tuple[int, int]:
     on that mat. Include *every* spare and primary in the check. Disabling
     unused lines, replaced originals or an end half only removes terms.
     """
-    assert REPAIR == 2 * 16 and guard >= 0
+    assert REPAIR == 16 and guard >= 0
     beats: list[int | None] = []
     for x in range(16):
         n = mat_lines(x)
@@ -136,8 +142,7 @@ def repair_check(*, guard: int = DUMMY) -> tuple[int, int]:
             if bit < n:
                 _, _, j, _ = address(x, 1, 0, bit)
                 assert j == tap ^ (x & 1)
-                for spare in (n + tap, n + 16 + tap):
-                    assert (bit - spare) % 16 == 0
+                assert (bit - (n + tap)) % 16 == 0
             beats.append(tap ^ (x & 1))
         beats.extend([None] * guard)
     windows = failures = 0
@@ -150,7 +155,7 @@ def repair_check(*, guard: int = DUMMY) -> tuple[int, int]:
 
 def conflicts(open_rows: list[int]) -> int:
     """Each interior mat taps the strips before and after it. The ends share a code."""
-    taps = Counter(t for k in open_rows for t in ((k - 1) % 64, k))
+    taps = Counter(t for k in open_rows for t in ((k - 1) % SPAN, k))
     return sum(n - 1 for n in taps.values())
 
 
@@ -160,7 +165,8 @@ def array_check() -> int:
     coords = set()
     for bank, row in product(range(64), range(ROWS)):
         k = stripe(bank, row)
-        coords.add((bank // 32, k, row % LINES))
+        coords.add((bank // 32, k, wordline(bank, row)))
+        assert wordline(bank, row) % 2 == row % 2
         for bit in (0, 1):
             assert address(*cell(bank, row, 0, bit)) == (bank, row, 0, bit)
     assert len(coords) == 64 * ROWS
@@ -178,10 +184,11 @@ def array_check() -> int:
         codes = [stripe(bank, row) for bank in banks]
         assert codes == [stripe(bank + 32, row) for bank in banks]
         assert conflicts(codes) == 0
-        group.update((k, row % LINES) for k in codes)
-    assert len(group) == 64 * LINES
+        group.update((k, wordline(b, row)) for k, b in zip(codes, banks, strict=True))
+    assert len(group) == 32 * ROWS
+    assert group == set(product(range(SPAN), range(LINES)))
     assert conflicts(list(range(16))) == 15
-    assert conflicts([0, 63]) == 1
+    assert conflicts([0, SPAN - 1]) == 1
     return len(coords) * 2048
 
 
@@ -251,19 +258,19 @@ def size(
     mats: int = NY,
 ) -> float:
     lines = sum(mat_lines(x, checks=sideband) + spare_col + 4 for x in range(NX))
-    return lines * mats * (LINES + 8 + 4) * cell_area / fill
+    return lines * mats * PHYSICAL * cell_area / fill
 
 
 def pitch_budget() -> tuple[float, float]:
     """Band width per local word driver and height per sensing strip."""
     extent = sum(mat_lines(x) + REPAIR + DUMMY for x in range(NX))
-    return (WIDTH - extent * X) / (NX + 1), (HEIGHT - NY * 500 * Y) / (NY - 1)
+    return (WIDTH - extent * X) / (NX + 1), (HEIGHT - NY * PHYSICAL * Y) / (NY - 1)
 
 
 def sell(need: float) -> tuple[float, float]:
     """Isotropically grow the core with unchanged strip and rim, fixed process and test rule."""
     k = max(1.0, math.sqrt(need / PORT))
-    area = (4 * (WIDTH * k + 22) + 48) * (4 * HEIGHT * k + 48) * 1e-6
+    area = (4 * (WIDTH * k + 18) + 48) * (4 * HEIGHT * k + 48) * 1e-6
     return area, R["etched"](math.sqrt(area))
 
 
@@ -279,7 +286,7 @@ def cross_check(
     die: float = 36.0,
 ) -> float:
     """DDR5 comparison. 'spare' adds row and column repairs per 512 to the reference."""
-    raw = NY * 500 * sum(1076 if uniform else mat_lines(x) + REPAIR + DUMMY for x in range(NX))
+    raw = NY * PHYSICAL * sum(1060 if uniform else mat_lines(x) + REPAIR + DUMMY for x in range(NX))
     ddr = 16 * 2**30 * (136 / 128) * math.prod(1 + x / 512 for x in spare)
     return die * 1e6 * fraction * (raw / ddr) / (1.30 * 1.25)
 
@@ -291,7 +298,7 @@ def pad_map() -> dict[tuple[int, int], str]:
     wires += [f"D{i}" for i in range(8, 16)] + ["FEC"]
 
     def add(x: int, y: int, name: str) -> None:
-        assert 0 <= x < 49 and 0 <= y < 44 and (x, y) not in result
+        assert 0 <= x < 38 and 0 <= y < 53 and (x, y) not in result
         result[x, y] = name
 
     for right, lane, lower in product(range(2), range(3), range(2)):
@@ -300,23 +307,68 @@ def pad_map() -> dict[tuple[int, int], str]:
         for k, wire in enumerate(wires):
             depth = 3 * lane + 2 * (k % 2)
             add(
-                48 - depth if right else depth,
-                10 + 10 * lower + k // 2,
+                37 - depth if right else depth,
+                16 + 10 * lower + k // 2,
                 f"{end}{lane}_{direction}_{wire}",
             )
     for i, direction in enumerate(("TX", "RX")):
         for k, wire in enumerate(wires if i == 0 else reversed(wires)):
-            add(14 + 10 * i + k // 2, 2 * (k % 2), f"H_{direction}_{wire}")
+            add(9 + 10 * i + k // 2, 2 * (k % 2), f"H_{direction}_{wire}")
     assert len(result) == 14 * 20
     for i in range(26):
-        add(11 + i, 43, f"C{i}")
+        add(6 + i, 52, f"C{i}")
     assert len(set(result.values())) == len(result)
     extra = 0
-    for x, y in product(range(49), range(44)):
+    for x, y in product(range(38), range(53)):
         if (x, y) not in result:
             add(x, y, "P" if extra % 2 else "G")
             extra += 1
     return result
+
+
+def staggered() -> dict[tuple[float, float], str]:
+    """80 um staggered array. Logical connections are those of pad_map.
+
+    Centers in um. Full columns alternate with columns inset at both
+    ends. The host faces north and the ring directions complement each
+    other across the vertical centerline. Reflections keep the row phase.
+    """
+    square = pad_map()
+    pads: dict[tuple[float, float], str] = {}
+
+    def center(x: int, y: int) -> tuple[float, float]:
+        assert 0 <= x < 49 and 0 <= y < 60 - x % 2
+        return 60 + 69.5 * x, 64 + 80 * y + 40 * (x % 2)
+
+    def assign(x: int, y: int, name: str) -> None:
+        point = center(x, y)
+        assert point not in pads
+        pads[point] = name
+
+    for (x, y), name in square.items():
+        if name in ("P", "G"):
+            continue
+        if name.startswith("H"):
+            k = 2 * (x - 9) + y // 2
+            assign(14 + k // 2, 1 + 2 * (k % 2), name)
+        elif name.startswith("C"):
+            k = int(name[1:])
+            assign(11 + k, 52 - 3 * (k % 4), name)
+        else:
+            side = name.startswith("E")
+            # Six groups of 20, with the same site permutation on each edge.
+            lane, tap = divmod(37 - x if side else x, 3)
+            half, offset = divmod(y - 16, 10)
+            block = 3 * half + lane
+            k, m = divmod(2 * offset + tap // 2, 4)
+            depth = 3 * m + (k + block) % 3
+            assign(48 - depth if side else depth, 4 + 9 * block + 2 * k + m % 2, name)
+    assert len(pads) == 306 and set(pads.values()) == set(square.values()) - {"P", "G"}
+    for x in range(49):
+        for y in range(60 - x % 2):
+            pads.setdefault(center(x, y), "PG"[(x + y) % 2])
+    assert len(pads) == 2916
+    return pads
 
 
 def opens(panels: int = 14, frequent: bool = False) -> tuple[int, int]:
@@ -342,16 +394,18 @@ def main() -> None:
     print("port um2, die mm2 and USD per card at fixed rates")
     for case, need in (
         ("selected", size()),
-        ("48 spares", size(spare_col=48)),
-        ("extra mat row", size(mats=66)),
+        ("32 spares", size(spare_col=32)),
+        ("extra mat row", size(mats=NY + 1)),
         ("32 check positions on wired mats", size(sideband=32)),
         ("82% cell fill", size(fill=0.82)),
-        ("850 nm2", size(0.00085)),
-        ("900 nm2", size(0.0009)),
-        ("1000 nm2", size(0.001)),
+        ("25 nm square", size(0.025**2)),
+        ("27 nm square", size(0.027**2)),
+        ("same 800 nm2 baseline", size(0.0008)),
         ("D1c at 0.59, 83/100 bank fraction", density_check(0.83, 0.59)),
         ("LPDDR comparison at 83%", density_check(0.83)),
         ("DDR5 comparison at 83%, only wired checks", cross_check()),
+        ("DDR5 Ha HBM height credit", cross_check() * (1 - 0.021)),
+        ("DDR5 Ha LPDDR4 height credit", cross_check() * (1 - 0.037)),
         ("DDR5 with redundant columns", cross_check(spare=(0, 16))),
         ("DDR5 with redundant lines", cross_check(spare=(8, 16))),
         ("DDR5 at 32 Gb, seals", cross_check(die=70.35 / 2)),
@@ -359,7 +413,8 @@ def main() -> None:
         ("DDR5 comparison at 85%", cross_check(0.85)),
     ):
         print(case, need, sell(need))
-    print("C4", Counter(k if k in ("P", "G") else "signal" for k in pad_map().values()))
+    for field in (pad_map, staggered):
+        print(field.__name__, Counter(k if k in ("P", "G") else "signal" for k in field().values()))
     for panels, head in product((14, 15), (False, True)):
         print(
             panels,
@@ -377,9 +432,9 @@ def main() -> None:
         c = R["Config"](panels=panels)
         _, ms, _, _ = R["replay"](R["simulated"](m, c), c)
         nominal = power + (panels - 14) * 8.192 * 0.54
-        upper = nominal + 8 * (2.048 * 0.88 - 1.6 * 0.77)
+        upper = nominal + 8 * (2.048 * 0.88 - 1.6 * 0.77) * 1.28
         print("ms", ms, "W", nominal, upper, "refresh rows, excess rows", counts)
-        for nj in (1.8, 6.0):
+        for nj in (1.8 * 1.28, 6.0 * 1.28):
             rr, wr = [n * nj * 1e-6 / ms for n in counts]
             print(
                 "nJ, W refresh, excess, total, C",

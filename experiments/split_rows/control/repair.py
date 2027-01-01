@@ -15,10 +15,10 @@ from pathlib import Path
 R = runpy.run_path(str(Path(__file__).resolve().parents[1] / "replay.py"))
 LIVE = math.ceil(R["END_AT"] / 16)
 PHASES = 2 * R["PLANES"]
-FIRST = 960
+FIRST = 1440
 SLOTS = R["ROWS"] - FIRST
 TOTAL = R["ROWS"] * PHASES
-DISABLED = 7 << 11
+DISABLED = (1 << 14) - 1
 
 
 def parity_word(key: int) -> int:
@@ -28,7 +28,7 @@ def parity_word(key: int) -> int:
 def encode(group: int) -> int:
     row, phase = divmod(group, PHASES)
     half, plane = divmod(phase, R["PLANES"])
-    return parity_word((plane << 11) | (half << 10) | row)
+    return parity_word((plane << 12) | (half << 11) | row)
 
 
 def destination(group: int, slot: int) -> int:
@@ -74,8 +74,8 @@ def verify(words: list[int], groups: Iterable[int]) -> dict[int, int]:
             raise ValueError("invalid word or parity")
         if word == parity_word(DISABLED):
             continue
-        plane, low = divmod(word % 2**14, 2048)
-        half, row = divmod(low, 1024)
+        plane, low = divmod(word % 2**14, 4096)
+        half, row = divmod(low, 2048)
         group = (row * 2 + half) * R["PLANES"] + plane
         if plane >= R["PLANES"] or group >= LIVE or group in changes or group not in bad:
             raise ValueError("invalid, duplicate or unexpected source")

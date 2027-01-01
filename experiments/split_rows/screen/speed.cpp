@@ -21,9 +21,9 @@ struct Word {
     U check = 0;
 };
 
-constexpr U rows = 976, live = 921, groups = 6 * 2 * (live + 16), beats = 512, ports = 16;
+constexpr U rows = 1456, live = 1382, groups = 4 * 2 * (live + 16), beats = 512, ports = 16;
 constexpr U gap = 2048, release_tick = 36, zero = release_tick + 11 + 16;
-constexpr U launch = 100, second = 820, arrival = 920, read_fifo = arrival + 65;
+constexpr U launch = 120, second = 800, arrival = second + launch, read_fifo = arrival + 65;
 constexpr U capture = read_fifo + 16;
 static Vquadrant_test q;
 static Vmemory_io io;
@@ -39,18 +39,18 @@ static void require(bool ok, int line) {
 }
 #define CHECK(x) require((x), __LINE__)
 
-static bool repair(U g) { return g / 12 >= live; }
-static U source_row(U g) { return repair(g) ? g / 12 - live : g / 12; }
-static U destination_row(U g) { return source_row(g) + (repair(g) ? 960 : 0); }
+static bool repair(U g) { return g / 8 >= live; }
+static U source_row(U g) { return repair(g) ? g / 8 - live : g / 8; }
+static U destination_row(U g) { return source_row(g) + (repair(g) ? 1440 : 0); }
 static U config(U g, U slot) {
-    U x = 7 * 2048;
+    U x = 16383;
     if (repair(g) && slot == source_row(g))
-        x = (g / 2 % 6) * 2048 + (g % 2) * 1024 + source_row(g);
+        x = (g / 2 % 4) * 4096 + (g % 2) * 2048 + source_row(g);
     return x | (__builtin_parity(x) << 14);
 }
 static U page(U p, U g, U n) {
-    U row = source_row(g), plane = g / 2 % 6, half = g % 2;
-    return ((((3 * 16 + p) * 8 + plane) * 1024 + row) * 32 + 16 * half + n);
+    U row = source_row(g), plane = g / 2 % 4, half = g % 2;
+    return ((((3 * 16 + p) * 4 + plane) * 2048 + row) * 32 + 16 * half + n);
 }
 
 static U tag(U i) {
@@ -187,7 +187,7 @@ static void controller(bool guard = false, U row = 0, U period = gap) {
     q.prepare = cycle == release_tick;
     q.start = cycle == release_tick + 9;
     q.epoch_reset = 0;
-    q.phase = (group_no % 2) * 8 + group_no / 2 % 6;
+    q.phase = (group_no % 2) * 8 + group_no / 2 % 4;
     q.row_base = guard ? row : source_row(group_no);
     q.writer_pc = 0;
     q.reader_pc = 34;
@@ -233,7 +233,7 @@ static void controller(bool guard = false, U row = 0, U period = gap) {
         CHECK(q.bank == n / 32 + 16 * (group_no % 2) + 32 * (n % 32 / 16));
         CHECK(q.column == n % 16 && q.slot == ((n / 32) ^ U(w < beats && pass == 2)));
         CHECK(q.intended == source_row(group_no) && q.line == destination_row(group_no));
-        CHECK(q.tier == group_no / 2 % 6);
+        CHECK(q.tier == group_no / 2 % 4);
         if (w < beats)
             ++launches;
         else
@@ -261,7 +261,7 @@ static void controller(bool guard = false, U row = 0, U period = gap) {
 static void guard() {
     U seen = 0;
     for (U row = live; row < rows; ++row)
-        for (group_no = 0; group_no < 12; ++group_no) {
+        for (group_no = 0; group_no < 8; ++group_no) {
             for (cycle = 0; cycle <= zero - 15; ++cycle)
                 controller(true, row);
             CHECK(q.error);
@@ -278,13 +278,13 @@ static void bulk() {
                 controller();
             if (pass == 0) {
                 // Sample the actual final open group, including the redirected row.
-                CHECK(q.line == destination_row(group_no) && q.tier == group_no / 2 % 6);
-                CHECK(seen.insert(q.line * 12 + 2 * q.tier + ((q.bank >> 4) & 1)).second);
+                CHECK(q.line == destination_row(group_no) && q.tier == group_no / 2 % 4);
+                CHECK(seen.insert(q.line * 8 + 2 * q.tier + ((q.bank >> 4) & 1)).second);
             }
         }
     }
-    for (U v = 0; v < rows * 12; ++v)
-        CHECK(seen.count(v) == (v / 12 < live || v / 12 >= 960));
+    for (U v = 0; v < rows * 8; ++v)
+        CHECK(seen.count(v) == (v / 8 < live || v / 8 >= 1440));
     CHECK(launches == D(groups) * 4 * beats && launches == returns);
     CHECK(completions == groups * 4);
     std::printf("PASS %llu control ticks, %llu trips, %llu full-width beats each way\n",
@@ -292,7 +292,7 @@ static void bulk() {
                 (unsigned long long)launches);
 }
 
-// Retain the pseudo-random wire test with the same six source addresses.
+// Retain the pseudo-random wire test with the four distinct source addresses.
 static constexpr U width = 1036, wires = ports * width;
 static Image random_image;
 static U plane;
@@ -723,11 +723,11 @@ static void checked_trip(U kind, U hit) {
 }
 
 static void workload() {
-    const U edge[] = {0, 1, 487, 488, 919, 920};
+    const U edge[] = {0, 1, 727, 728, 1380, 1381};
     for (U ri = 0; ri < 22; ri++) {
         U row = ri < 6 ? edge[ri] : live + ri - 6;
-        for (U d = 0; d < 12; d++) {
-            group_no = 12 * row + d;
+        for (U d = 0; d < 8; d++) {
+            group_no = 8 * row + d;
             port_index = (ri + 7 * d) % ports;
             for (pass = 0; pass < 4; pass++) {
                 checked_trip(Clean, 0);
@@ -752,9 +752,9 @@ static void transitions() {
         for (auto &word : burst)
             for (auto &u : word.data)
                 u = g();
-    constexpr U base[6] = {0, 1, 487, 488, 919, 920};
-    for (plane = 0; plane < 6; plane++) {
-        group_no = base[plane] * 12 + plane * 2 + (plane % 2);
+    constexpr U base[4] = {0, 727, 728, 1381};
+    for (plane = 0; plane < 4; plane++) {
+        group_no = base[plane] * 8 + plane * 2 + (plane % 2);
         for (port_index = 0; port_index < ports; port_index++) {
             for (U n = 0; n < beats; n++) {
                 auto &x = random_image[port_index][n];
@@ -766,8 +766,8 @@ static void transitions() {
         }
         coverage();
     }
-    CHECK(wire_corrections == 6 * wires * 4);
-    CHECK(completions == 6 * ports * 11 && launches == completions * beats && returns == launches);
+    CHECK(wire_corrections == 4 * wires * 4);
+    CHECK(completions == 4 * ports * 11 && launches == completions * beats && returns == launches);
     CHECK(ctrs == completions * 1600);
     std::printf("wire test %llu ticks %llu runs %llu beats each way %llu corrections\n",
                 (unsigned long long)ctrs, (unsigned long long)completions,
@@ -784,7 +784,7 @@ int main() {
     transitions();
     bulk();
     workload();
-    CHECK(trials == 15840 && latched == 11616 && silent == 5280 && repaired == 3168 && rejected == 2112);
+    CHECK(trials == 10560 && latched == 7744 && silent == 3520 && repaired == 2112 && rejected == 1408);
     for (auto &v : cmp)
         v.final();
     io.final();

@@ -32,7 +32,7 @@ module diagnose_tb;
             tick;
             if (bad!==(flip>=0)) $fatal(1,"lost or stale flag");
             if (bad) begin
-                reported=(row*2+32'(pair_id[4]))*6+32'(plane);
+                reported=(row*2+32'(pair_id[4]))*4+32'(plane);
                 if (reported!=group_id) $fatal(1,"wrong repair group");
                 faulted=faulted+1;
             end
@@ -43,16 +43,16 @@ module diagnose_tb;
     endtask
     initial begin
         tick;tick;clear=0;
-        for(group_id=0;group_id<11712;group_id=group_id+1)begin
-            row=11'(group_id/12);
-            pair_id=5'(16*((group_id/6)%2)+(group_id%16));
-            plane=3'(group_id%6);
+        for(group_id=0;group_id<11648;group_id=group_id+1)begin
+            row=11'(group_id/8);
+            pair_id=5'(16*((group_id/4)%2)+(group_id%16));
+            plane=3'(group_id%4);
             transfer(0);
             transfer(-1);
             transfer(31);
             transfer(-1);
         end
-        if (count!=46848 || faulted!=23424) $fatal(1,"incomplete");
+        if (count!=46592 || faulted!=23296) $fatal(1,"incomplete");
         $display("PASS groups=%0d read pages=%0d detected=%0d",group_id,count,faulted);
         $finish;
     end

@@ -43,7 +43,7 @@ module memory_lane #(
     wire phase = beat[0] ^ row[0];
     wire [1035:0] board;
     for (genvar j=0; j<1036; j=j+1) begin : columns
-        localparam integer MAT = j<1024 ? (j%512)/32 : 3*((j-1024)%6);
+        localparam integer MAT = j<1024 ? (j%512)/32 : j-1024;
         assign board[j] = phase ^ MAT[0];
     end
     reg [1035:0] base;

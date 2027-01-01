@@ -3,7 +3,7 @@ module raw_test (
     input wire short_chain, input wire force_cold, input wire full_open,
     output wire run, output wire refresh, output wire done,
     output wire complete, output wire [2:0] tier,
-    output wire [9:0] line, output wire [5:0] bank, output wire [3:0] col,
+    output wire [10:0] line, output wire [5:0] bank, output wire [3:0] col,
     output wire [3:0] code, output wire [15:0] enabled,
     output wire [15:0] activate, output wire restore,
     output wire [15:0] reads, output wire [15:0] writes, output wire [15:0] close_after,
@@ -14,6 +14,6 @@ module raw_test (
     output wire hold_next, output wire last_in_group, output wire [3:0] bank_group
 );
     screen_order order_unit (.*);
-    test_timing root_unit (.row(row[9:0]), .*);
+    test_timing root_unit (.*);
     test_decode sample (.*);
 endmodule

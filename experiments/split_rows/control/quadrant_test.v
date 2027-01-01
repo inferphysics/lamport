@@ -22,7 +22,9 @@ module quadrant_test (
     input wire load, input wire lock, input wire [14:0] entry,
     output wire [14:0] readback, output wire locked, output wire error,
     output reg [10:0] intended, output wire replaced,
-    output wire [39:0] delivered
+    output wire [39:0] delivered,
+    output wire [3:0] readers, writers, openings, restores,
+    output wire [9:0] local_word, output wire [1:0] phase_code
 );
     stream_issue src(.*);
     wire [10:0] physical;
@@ -57,4 +59,20 @@ module quadrant_test (
         .send_data(send_data), .tier(tier), .line(line), .bank(bank),
         .slot(slot), .column(column), .collision(collision)
     );
+    // One shared trunk per port. Row decode is common to all sixteen
+    // lanes in a half. The test mask below selects the full set in service.
+    wire [30:0] trunk = {4'hf,activate[0],refresh[0],receive_data[0],
+                         send_data[0],tier[1:0],line,bank,column};
+    wire [10:0] rel = trunk[20:10];
+    wire upper = rel >= 11'd728;
+    wire [10:0] offset = rel - 11'd728;
+    assign phase_code = {trunk[8],upper};
+    assign local_word = upper ? offset[9:0] : rel[9:0];
+    for (genvar d=0; d<4; d=d+1) begin : planes
+        wire match_plane = (trunk[22] == d[1]) && (trunk[21] == d[0]);
+        assign readers[d] = match_plane && trunk[24];
+        assign writers[d] = match_plane && trunk[23];
+        assign openings[d] = match_plane && trunk[26];
+        assign restores[d] = match_plane && trunk[25];
+    end
 endmodule

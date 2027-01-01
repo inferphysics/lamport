@@ -23,7 +23,7 @@ static inline void next() {
     d.clk=0; d.eval();
     ++now;
 }
-constexpr U full=65535, groups=11712, hold_ticks=16000000, stride=65536, batch_stride=122880;
+constexpr U full=65535, groups=11648, hold_ticks=16000000, stride=65536, batch_stride=122880;
 static U group_mask(U code) {
     if(code==15) return full;
     REQUIRE(code<14);
@@ -60,20 +60,20 @@ static void sweep(bool hold) {
         }
         for (U j=0;j<groups;++j) {
             REQUIRE(d.restore && d.code==15 && d.enabled==full);
-            REQUIRE(d.tier==j%6 && d.line==j/12 && d.bank==16*((j/6)%2));
+            REQUIRE(d.tier==j%4 && d.line==j/8 && d.bank==16*((j/4)%2));
             if(pulse[j]) {
                 const T diff=now-pulse[j];
                 if(pass) REQUIRE(diff==hold_ticks);
                 else {
-                    REQUIRE(diff<=batch_stride/8*(50+8*50)+groups*50);
+                    REQUIRE(diff<=stride*110+groups*60);
                     worst_refresh=std::max(worst_refresh,diff);
                 }
             }
             pulse[j]=now;
             rows+=512;
-            for (U i=0;i<50;++i) {
+            for (U i=0;i<60;++i) {
                 REQUIRE(!d.activate && d.restore==(i==0) && d.refresh && d.run && !d.done);
-                REQUIRE(d.complete==(j==groups-1 && i==49 && pass==passes-1));
+                REQUIRE(d.complete==(j==groups-1 && i==59 && pass==passes-1));
                 ensure_quiet();
                 next();
             }
@@ -85,7 +85,7 @@ static inline void page(bool cold, bool unmasked) {
     const T start=now;
     const U mask=d.mask, a=d.row, b=d.pair_id, p=d.plane;
     const U m=d.pattern, dir=d.write_page;
-    const U key=(a*2+(b>>4))*6+p;
+    const U key=(a*2+(b>>4))*4+p;
     const bool reuse=d.reuse_row && !cold;
     const bool close=d.last_in_group || cold;
     const U expected=unmasked?15:d.bank_group;
@@ -93,7 +93,7 @@ static inline void page(bool cold, bool unmasked) {
     const bool hold=d.hold_next;
     const U bit=1u<<(b&15);
     const U ports=__builtin_popcount(mask);
-    REQUIRE(mask && a<976 && p<6 && key<groups);
+    REQUIRE(mask && a<1456 && p<4 && key<groups);
     REQUIRE(d.code==expected && set && (set&bit) && set==d.enabled);
     REQUIRE((expected!=15)==(!unmasked && m==0 && mask!=full));
     if (m==0 && mask!=full) REQUIRE(ports==8 && __builtin_popcount(set)==(unmasked?16:8));
@@ -101,7 +101,7 @@ static inline void page(bool cold, bool unmasked) {
         REQUIRE(mask==full && !reuse);
         if(!first_tag) first_tag=now;
     }
-    REQUIRE(hold==(m==1 && dir && p==5 && a==975 && b==31));
+    REQUIRE(hold==(m==1 && dir && p==3 && a==1455 && b==31));
     if(!reuse) {
         REQUIRE(!active && d.activate==mask && !d.restore);
         REQUIRE(d.line==a && d.tier==p && (d.bank&31)==b);
@@ -114,7 +114,7 @@ static inline void page(bool cold, bool unmasked) {
         ++opens;
         rows+=2*__builtin_popcount(set)*ports;
         if(set!=full) ++selective;
-        for(U i=0;i<50;++i) {
+        for(U i=0;i<60;++i) {
             REQUIRE(d.activate==(i?0:mask));
             REQUIRE(!d.complete && !d.restore && !d.refresh);
             ensure_quiet();
@@ -137,7 +137,7 @@ static inline void page(bool cold, bool unmasked) {
         if(i<32) REQUIRE(d.bank==(b+32*(i>>4)) && d.col==(i&15));
         next();
     }
-    REQUIRE(now-start==(reuse?0:50)+data_cycles);
+    REQUIRE(now-start==(reuse?0:60)+data_cycles);
     if (close) active=0;
     ++pages;
     writes+=dir;
@@ -169,7 +169,7 @@ int main(int argc, char **argv) {
     now=0;
     REQUIRE(d.run);
     while(d.run) {
-        REQUIRE(!d.done && now<3400000000ULL);
+        REQUIRE(!d.done && now<3700000000ULL);
         if(d.refresh) {
             sweep(held);
             held=false;
@@ -177,11 +177,11 @@ int main(int argc, char **argv) {
     }
     REQUIRE(!active && !events && d.done && !d.complete);
     ensure_quiet();
-    REQUIRE(pages==29631000 && refreshes==(cold?562:375) && stamps==2);
-    REQUIRE(hits==(cold?0:22955520));
+    REQUIRE(pages==29338640 && refreshes==(cold?518:332) && stamps==2);
+    REQUIRE(hits==(cold?0:22830080));
     REQUIRE(opens+hits==pages && beats==32*pages);
-    REQUIRE(selective==(unmasked?0:(cold?26234880:3279360)));
-    REQUIRE(now*2==(cold?6648414400ULL:fast?3858381760ULL:4133848000ULL));
+    REQUIRE(selective==(unmasked?0:(cold?26091520:3261440)));
+    REQUIRE(now*2==(cold?7242540480ULL:fast?3968986560ULL:4242947520ULL));
     std::cout<<"cold "<<cold<<" short "<<fast<<" full "<<unmasked<<" swap "<<swap
              <<" pages "<<pages<<" writes "<<writes<<" opens "<<opens
              <<" partial "<<selective<<" hits "<<hits<<" beats "<<beats

@@ -1,6 +1,6 @@
 // Load exactly 16 entries in slot order, shift a second copy through for
 // readback and check it in the loader. Lock once before issuing commands.
-// Slot i redirects {plane,half,row} to {plane,half,960+i}. All ports and
+// Slot i redirects {plane,half,row} to {plane,half,1440+i}. All ports and
 // all 16 pairs in a group move together. Refresh always uses the raw row.
 module redirect (
     input wire clk, input wire reset,
@@ -10,7 +10,7 @@ module redirect (
     input wire half, input wire [10:0] row,
     output reg [10:0] physical, output reg replaced
 );
-    // Even parity, plane, half, row. Plane 7 disables a slot.
+    // Even parity, plane, half, row. The all-ones key disables a slot.
     // The loader verifies unique keys and availability of the spare.
     reg [14:0] table_word [0:15];
     reg [4:0] count;
@@ -44,15 +44,15 @@ module redirect (
         if (lock && !locked && !load && count == 16) locked <= 1;
         if ((locked && (load || |parity)) ||
             (lock && (load || count != 16)) ||
-            (op != 0 && (!locked || plane >= 6 ||
-             (op == 3 ? row >= 976 : row >= 921)))) error <= 1;
-        key <= {plane, half, row[9:0]};
+            (op != 0 && (!locked || plane >= 4 ||
+             (op == 3 ? row >= 1456 : row >= 1382)))) error <= 1;
+        key <= {plane[1:0], half, row};
         original <= row;
         move <= op == 1 || op == 2 || op == 4;
         hit <= match_key;
         active <= move;
         delayed <= original;
-        physical <= (active && |hit) ? {7'd60,target} : delayed;
+        physical <= (active && |hit) ? {7'd90,target} : delayed;
         replaced <= active && |hit;
         if (reset) begin
             count <= 0;

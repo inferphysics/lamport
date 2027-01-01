@@ -46,9 +46,9 @@ void OpenPage::check_hint(U tier, U index, U select, U op, bool wr) {
 // After the last tag write, acknowledge the refresh only after two
 // sweeps starting 32 ms apart. The DUT holds refresh high across both.
 using T = std::uint64_t;
-constexpr U rows=976, groups=6*rows*2, open_ns=100;
+constexpr U rows=1456, groups=4*rows*2, open_ns=120;
 constexpr U sweep_ns=groups*open_ns, dwell=32000000;
-constexpr U page_ns=200, full=65535;
+constexpr U page_ns=220, full=65535;
 struct Retention {
     // Per physical group, one bit for each of 16 pages on each port.
     using Map = std::array<std::array<U,16>,groups>;
@@ -60,8 +60,8 @@ struct Retention {
     void issue() {
         tag=controller.pattern==1;
         if (!tag) return;
-        wrap=(controller.plane==5);
-        const U g=(2*controller.row+(controller.pair_id>>4))*6+controller.plane;
+        wrap=(controller.plane==3);
+        const U g=(2*controller.row+(controller.pair_id>>4))*4+controller.plane;
         check(g<groups);
         const U bit=1u<<(controller.pair_id%16);
         check(controller.inverse==polarity);
@@ -123,8 +123,8 @@ struct Retention {
     }
     void finish() {
         check(holds==2 && polarity==2 && !waiting);
-        check(now==242022400 && longest==32000000);
-        check(bits==198797426688ULL);
+        check(now==250368000 && longest==32000000);
+        check(bits==197711101952ULL);
         std::cout<<"holds "<<holds<<" groups "<<groups<<" bits per polarity "<<bits/2
                  <<" gap ns "<<longest<<" tag ns "<<now<<"\n";
     }
@@ -155,7 +155,7 @@ static void emit(U plane, U index, U mask, U mode, U inv, U walking, bool write,
         check(controller.pattern==mode && controller.inverse==inv && controller.walking==walking);
         check(controller.bank_group==group);
         check(controller.last_in_group==(group==15 || block%8==7));
-        check(controller.hold_next==(mode==1 && plane==5 && write && index==31231));
+        check(controller.hold_next==(mode==1 && plane==3 && write && index==46591));
         recent.check_hint(plane,index,mask,mode,write);
         if (transfers%37!=0 || delay==2) break;
         clock_step(false);
@@ -198,16 +198,16 @@ static void run(bool swap, bool cold) {
     clock_step(false);
     controller.start=0;
     controller.swap=!swap; // pin may change after the start pulse
-    constexpr U pages=32*976;
-    for(U plane=0;plane<6;++plane)
+    constexpr U pages=32*1456;
+    for(U plane=0;plane<4;++plane)
         for(U i=0;i<pages;++i) emit(plane,i,full,0,0,swap,true);
     flush();
     for(U k=0;k<7;++k) {
         U subsets[2]={grouping(k,0),grouping(k,1)};
         for (U inv=0;inv<2;++inv)
-          for (U tier=0;tier<6;++tier)
+          for (U tier=0;tier<4;++tier)
             for(U i=0;i<pages/16;++i) {
-                const U plane=k%2 ? 5-tier : tier;
+                const U plane=k%2 ? 3-tier : tier;
                 const U x=(k%2 ? pages/16-1-i : i)*16;
                 for(U mask: subsets)
                     for(U pageset: subsets)
@@ -219,31 +219,31 @@ static void run(bool swap, bool cold) {
             }
     }
     flush();
-    for(U plane=0;plane<6;++plane)
+    for(U plane=0;plane<4;++plane)
         for(U i=0;i<pages;++i) emit(plane,i,full,0,0,swap,false);
     flush();
     for(U pass=0;pass<6;++pass) {
-      for(U tier=0;tier<6;++tier)
+      for(U tier=0;tier<4;++tier)
         for(U i=0;i<pages;++i) {
-            const U plane=(pass==3 || pass==4)?5-tier:tier;
+            const U plane=(pass==3 || pass==4)?3-tier:tier;
             const auto n=(pass==3 || pass==4)?pages-1-i:i;
             if(pass!=0) emit(plane,n,full,0,pass==2 || pass==4,!swap,false);
             if(pass!=5) emit(plane,n,full,0,pass%2,!swap,true);
         }
     }
     flush();
-    for (U v : visits) check(v==82*6*pages);
+    for (U v : visits) check(v==82*4*pages);
     std::cout<<"march "<<transfers<<" refresh "<<refreshes<<"\n";
     for(U flip=0;flip<2;++flip) {
         for (bool write : {true,false}) {
-            for(U plane=0;plane<6;++plane) {
+            for(U plane=0;plane<4;++plane) {
                 for(U i=0;i<pages;++i) emit(plane,i,full,1,flip,0,write);
                 flush();
             }
         }
     }
     retention.finish();
-    for(U plane=0;plane<6;++plane) {
+    for(U plane=0;plane<4;++plane) {
         for(U port=0;port<16;++port) {
             for(U wire=0;wire<1036;++wire)
                 for(U flip=0;flip<2;++flip)
@@ -251,23 +251,23 @@ static void run(bool swap, bool cold) {
             flush();
         }
     }
-    for(U plane=0;plane<6;++plane) {
+    for(U plane=0;plane<4;++plane) {
         for(U flip=0;flip<2;++flip)
             for(bool write:{true,false}) emit(plane,0,0xffffu,2,flip,0,write);
         flush();
     }
     check(!controller.run && controller.done && !controller.reuse_row);
     std::cout<<"hits "<<recent.hits[0]<<" "<<recent.hits[1]<<" total "<<transfers<<" refresh "<<refreshes<<"\n";
-    check(transfers==29631000 && refreshes==(cold?562:375));
-    const T cold_ns=transfers*200 + refreshes*1171200 + 2*dwell;
-    if(cold) check(cold_ns==6648414400ULL);
-    check(recent.hits[0]+recent.hits[1]==22955520);
-    const T raw_ns=cold_ns-(cold?0:100*(recent.hits[0]+recent.hits[1]));
+    check(transfers==29338640 && refreshes==(cold?518:332));
+    const T cold_ns=transfers*page_ns + refreshes*sweep_ns + 2*dwell;
+    if(cold) check(cold_ns==7242540480ULL);
+    check(recent.hits[0]+recent.hits[1]==22830080);
+    const T raw_ns=cold_ns-(cold?0:120*(recent.hits[0]+recent.hits[1]));
     if(!cold) {
-        check(raw_ns==4133848000ULL);
-        check(raw_ns-20*recent.hits[0]==3858381760ULL);
+        check(raw_ns==4242947520ULL);
+        check(raw_ns-20*recent.hits[0]==3968986560ULL);
     }
-    check(recent.hits[0]==13773312 && recent.hits[1]==9182208);
+    check(recent.hits[0]==13698048 && recent.hits[1]==9132032);
     std::cout<<"commands "<<transfers<<" requests "<<refreshes<<" sweeps "<<refreshes+retention.holds
              <<" total ns "<<raw_ns<<"\n";
     controller.start=1;

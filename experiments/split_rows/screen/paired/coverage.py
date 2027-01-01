@@ -259,8 +259,8 @@ def single_cells(policy):
 
 
 def tag_aliases():
-    """Read, write, and two-way collision in a 384-word projection."""
-    loc = list(product(range(16), range(6), range(4)))
+    """Read, write, and two-way collision in a 256-word projection."""
+    loc = list(product(range(16), range(4), range(4)))
     values = [S["word"](*addr, 0, 0, pos=0) for addr in loc]
     assert len(set(values)) == len(loc)
     ones = (1 << 64) - 1
@@ -289,7 +289,7 @@ def tag_aliases():
                             detected += 1
                             break
     print("tag alarms", detected, "of", checks, "swap controls", swaps)
-    assert checks == detected == 951552 and swaps == 294144
+    assert checks == detected == 437760 and swaps == 130560
 
 
 def across_planes(policy):

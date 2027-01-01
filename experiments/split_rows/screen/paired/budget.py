@@ -10,16 +10,16 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-SITE = 4.476 * 4.064
+SITE = 3.456 * 4.848
 WIDTH = 1036
-PAGES = 32 * 976 * 6
+PAGES = 32 * 1456 * 4
 MARCH = 14 * 2 * 5 * PAGES
-WALK = 4 * 16 * 6 * WIDTH
-ID = 6 * 4
-GROUPS = 2 * 976 * 6
-REFRESH = GROUPS * 100
-BASE = 88 * PAGES * 200
-RAW_LINK = (WALK + ID) * 200 + 102 * REFRESH
+WALK = 4 * 16 * 4 * WIDTH
+ID = 4 * 4
+GROUPS = 2 * 1456 * 4
+REFRESH = GROUPS * 120
+BASE = 88 * PAGES * 220
+RAW_LINK = (WALK + ID) * 220 + 68 * REFRESH
 RATE = 3.82 * 321.943 / 218.056
 
 
@@ -53,17 +53,17 @@ def budget(
     # Empty the pipeline between full-width and grouped march operations.
     requests = 2 * math.ceil(PAGES / 65536) + math.ceil(10 * PAGES / 65536)
     requests += math.ceil(MARCH / (65536 if cold else 122880))
-    requests += 4 * 6 + 16 * 6 + 6
+    requests += 4 * 4 + 16 * 4 + 4
     reads = 3 * hits // 5
     writes = hits - reads
-    transfer_ns = (total - WALK - ID) * 200 - reads * (200 - read) - writes * 100
-    raw = transfer_ns + (WALK + ID) * 200 + requests * REFRESH + 64_000_000
+    transfer_ns = (total - WALK - ID) * 220 - reads * (220 - read) - writes * 120
+    raw = transfer_ns + (WALK + ID) * 220 + requests * REFRESH + 64_000_000
     # Control and field-path checks are unchanged. The test clock must
     # continue without stalls during each program. Rate in decimal MB/s.
-    trips = 4 * 2 * 6 * (921 + 16)
-    array = raw - RAW_LINK + trips * (2048 + control) + 6 * setup
+    trips = 4 * 2 * 4 * (1382 + 16)
+    array = raw - RAW_LINK + trips * (2048 + control) + 4 * setup
     array += math.ceil((2 * 2**20 + 8192 + 64 * trips) * 1000 / rate)
-    link = RAW_LINK + 6 * (1600 + setup) + math.ceil(6 * (2 * 2**20 + 512) * 1000 / rate)
+    link = RAW_LINK + 4 * (1600 + setup) + math.ceil(4 * (2 * 2**20 + 512) * 1000 / rate)
     interval = area * 6 / 50
     reserve = 14 * interval / 8 * max(1.0, transfer_ns / BASE)
     charge = interval + max(reserve, array * 1e-9) + max(0.108 * interval, link * 1e-9)
@@ -82,23 +82,28 @@ def energy(cold: bool = False, unmasked: bool = False) -> tuple[int, int, float,
     rows += (16 * PAGES + ID) * 512 + WALK * 32
     rows += (MARCH - r.hits) * (256 if unmasked else 128)
     beats = (MARCH * 8 + (16 * PAGES + ID) * 16 + WALK) * 32
-    traffic = beats * WIDTH * 0.88 / 1000
-    return (rows, beats, (traffic + rows * 1.8) / r.raw_ns, (traffic + rows * 6) / r.raw_ns)
+    traffic = beats * WIDTH * 0.88 * 1.28 / 1000
+    return (
+        rows,
+        beats,
+        (traffic + rows * 1.8 * 1.28) / r.raw_ns,
+        (traffic + rows * 6 * 1.28) / r.raw_ns,
+    )
 
 
 def card(cents: int, area: float = SITE) -> float:
     r = 148 / (math.sqrt(area) + 0.0125)
     sites = math.floor(math.pi * r * (r - math.sqrt(2)))
-    good = 0.99 * 0.995**6 * (1 + area * 0.09 / 1000) ** -10
-    good *= 0.975 * (1 + area * 0.08 / 1000) ** -10
-    return 8 * ((49952 / sites + cents / 100) / good + area * 0.025253)
+    good = 0.99 * 0.995**4 * (1 + area * 0.09 / 1000) ** -10
+    good *= 0.969 * (1 + area * 0.09 / 1000) ** -10
+    return 8 * ((42477.6 / sites + cents / 100) / good + area * 0.025253)
 
 
 def check() -> None:
-    assert PAGES == 187392 and MARCH == 26234880
-    assert 122880 * (100 + 8 * 100) // 8 + REFRESH == 14995200
-    assert 65536 * 200 + REFRESH == 14278400
-    assert RAW_LINK == 199032000
+    assert PAGES == 186368 and MARCH == 26091520
+    assert 122880 * (120 + 8 * 100) // 8 + REFRESH == 15528960
+    assert 65536 * 220 + REFRESH == 15815680
+    assert RAW_LINK == 153398720
     for read, cold, rate in (
         (80, False, 512),
         (84, False, 512),
@@ -111,19 +116,20 @@ def check() -> None:
         print(read, cold, rate, r, f"card {card(r.price):.6f}")
     for cold, unmasked in ((False, False), (False, True), (True, False)):
         print("cold", cold, "unmasked", unmasked, "energy inputs", energy(cold, unmasked))
-    assert energy()[:2] == (4228313088, 8263987200)
-    assert energy(True)[:2] == (8287973376, 8263987200)
+    assert energy()[:2] == (3944587264, 8214650880)
+    assert energy(True)[:2] == (7976099840, 8214650880)
     assert budget() == Result(
-        375, 29631000, 22955520, 3858381760, 3947098608, 229623600, 3.81999744, 36
+        332, 29338640, 22830080, 3968986560, 4099855168, 173793120, SITE * 6 / 50 * 14 / 8, 36
     )
-    assert budget(read=100).raw_ns == 4133848000
-    assert budget(cold=True).raw_ns == 6648414400
-    assert budget(cold=True).requests == 562
-    assert budget(cold=True).price == 52
+    assert budget(read=100).raw_ns == 4242947520
+    assert budget(cold=True).raw_ns == 7242540480
+    assert budget(cold=True).requests == 518
+    assert budget(cold=True).price == 55
     assert (
-        budget(read=82).price == 37 and budget(read=94).price == 37 and budget(read=96).price == 38
+        budget(read=84).price == 36 and budget(read=85).price == 37 and budget(read=96).price == 37
     )
-    assert budget(rate=20).price == 41
+    assert budget(read=100).price == 38
+    assert budget(rate=20).price == 40
 
 
 if __name__ == "__main__":

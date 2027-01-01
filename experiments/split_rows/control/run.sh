@@ -19,7 +19,7 @@ run_test() {
         "$work/stream_test.cpp" > "$build.log" 2>&1 || { tail -16 "$build.log"; exit 1; }
     for panels in 14 15; do
         "$build/Vquadrant_test" "$panels" 37 < "program$panels"
-        "$build/Vquadrant_test" "$panels" 48 < "fast$panels"
+        "$build/Vquadrant_test" "$panels" 49 < "fast$panels"
     done
 }
 run_test rtl quadrant_test.v stream_issue.v row_group.v redirect.v
@@ -67,7 +67,7 @@ cd "$BLOCK"
 period=500
 registers=450
 if [[ "$BLOCK" == row_group ]]; then registers=54; fi
-if [[ "$BLOCK" == redirect ]]; then registers=303; fi
+if [[ "$BLOCK" == redirect ]]; then registers=302; fi
 if [[ "$BLOCK" == observe ]]; then registers=42; fi
 if [[ "$BLOCK" == return_check ]]; then registers=9; fi
 if [[ "$BLOCK" == return_window ]]; then registers=14; fi

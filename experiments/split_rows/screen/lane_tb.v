@@ -40,8 +40,8 @@ module tb;
         if(pattern==0) begin
           reference[p]=0;
           if(walking[0]) for(j=0;j<1036;j=j+1) begin
-            // Data wire j uses group j%32, check wires use group 32.
-            // bit 5 selects the data mat parity. Check taps use every third mat.
+            // The low data mat bit is bit 5. Each check tap
+            // selects group 64 on a successive mat.
             reference[p][j]=(j<1024 ? j[5] : j[0]) ^ i[0] ^ row[0];
           end
         end
@@ -79,12 +79,16 @@ module tb;
       walking=0;confirm;
       walking=1;
       for(i=0;i<32;i=i+1) for(n=0;n<2;n=n+1) begin
-        beat=i;row=974+n;confirm;
+        beat=i;row=1454+n;confirm;
       end
       pattern=1;
-      for(n=0;n<6;n=n+1) begin
+      for(n=0;n<4;n=n+1) begin
         plane=n;
-        for(i=0;i<32;i=i+1)begin beat=i;row=(i==31)?975:31*i;pair_id=31-i;confirm;end
+        for(i=0;i<32;i=i+1)begin
+          beat=i;pair_id=31-i;
+          row=(i==31)?1455:46*i;confirm;
+          row=712+i;confirm;
+        end
       end
       pattern=2;
       for(i=0;i<32;i=i+1)begin
@@ -123,7 +127,7 @@ module tb;
       injections=injections+16;
     end
     do_clear;
-    if(cases!=42400 || injections!=27626)$fatal(1,"short comparator test");
+    if(cases!=44448 || injections!=27626)$fatal(1,"short comparator test");
     $display("PASS vectors=%0d comparator errors injected=%0d",cases,injections);$finish;
   end
 endmodule

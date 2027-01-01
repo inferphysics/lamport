@@ -15,16 +15,17 @@ from pathlib import Path
 import numpy as np
 from scipy.fft import dctn, idctn
 
-W, H, S = 1.085, 1.004, 0.022
+W, H, S = 0.834, 1.200, 0.018
 M = 3.75
-WIDTH, HEIGHT = 4.476, 4.064
+WIDTH, HEIGHT = 3.456, 4.848
 AREA = WIDTH * HEIGHT
 COOLER = 3.8
 PANEL_W = 8.192 * 0.54
 FIXED_W = 12.13 + 8 * (8.192 * 0.143 + 0.1848 * 1.22)
-MEMORY_W = 8 * 2.048 * 0.88
-SILICON = 0.010
-PLANES = 6
+HEIGHT_FACTOR = 1.28
+MEMORY_W = 8 * 2.048 * 0.88 * HEIGHT_FACTOR
+SILICON = 0.007
+PLANES = 4
 Array = np.ndarray
 
 
@@ -32,7 +33,8 @@ Array = np.ndarray
 def extra(panels: int) -> float:
     layout = runpy.run_path(str(Path(__file__).with_name("layout.py")))
     restored = sum(layout["opens"](panels, True))
-    return restored * 6e-6 / (9.913633 if panels == 14 else 9.702821)
+    lower_ms = 9.627485 if panels == 14 else 9.211137
+    return restored * 6e-6 * HEIGHT_FACTOR / lower_ms
 
 
 class Mesh:
@@ -80,12 +82,12 @@ class Mesh:
 
 
 def heat(
-    mesh: Mesh, panels: int, *, dram_fraction: float = 0.5, stress: bool = True, move: bool = False
+    mesh: Mesh, panels: int, *, dram_fraction: float = 0.5, stress: bool = True, move: bool = True
 ) -> Array:
     """Nominal or sustained stress. No clock gating or idle discount."""
     if panels not in (14, 15) or not 0 <= dram_fraction <= 1:
         raise ValueError
-    vacant = (0, 15) if panels == 14 else (0,)
+    vacant = (5, 10) if panels == 14 else (5,)
     forms: dict[str, Array] = {}
     boxes: list[tuple[float, float, float, float]] = []
 
@@ -113,33 +115,40 @@ def heat(
     panel = np.zeros(mesh.shape)
     index = 0
     for i, (x, y) in enumerate(mesh.origins):
-        place("ecc", x, y, 0.114048, 0.11394)
-        place("select", x, y + 0.11394, 0.035424, 0.03564)
-        width = W - 0.114048
-        depth = macro_area * (1 - frac) / (32 * width)
-        for pos in (y, y + H - depth):
-            place("bands", x + 0.114048, pos, width, depth)
-        if i not in (5, 10):
-            place("links", x + 0.114048, y + depth, width, 0.15 / width)
+        # The panel is quarter-turned. Leave a narrow strip on either
+        # outside edge for the peer links. Six slices per edge.
+        col = i % 4
+        if i in (0, 3):
+            for j in range(6):
+                place("links", x if not i else x + W - 0.1, y + 0.6 * (1 + j), 0.1, 0.6)
+        if i in (1, 2):
+            place("links", x + (0.21 if i == 1 else 0.024), y, 0.60, 0.10)
+        left = x + (0.11 if i == 2 or col == 3 else 0.166)
+        top = y + H - panel_width
+        edge = x + (0.110, 0.004, W - 0.178, W - 0.278)[col]
+        place("ecc", edge, y, 0.114048, 0.11394)
+        place("select", edge + 0.116, y, 0.035424, 0.03564)
+        depth = macro_area * (1 - frac) / (32 * panel_width)
+        for pos in (left - depth, left + 0.55836):
+            place("bands", pos, top, depth, panel_width)
         if i in vacant:
             if move:
-                place("bands", x + 0.12, y + 0.235, 0.89, macro_area / (8 * 0.89))
+                place("bands", left + 0.029, top + 0.28, 0.5, macro_area / 4)
             continue
         # Four groups of eight rows feeding one converter strip.
         # Only the attention panels need all four rows of stagger blocks.
-        left = x + (W - panel_width) / 2
-        top = y + (H - 0.55836) / 2
         for j in range(4):
             if not j or index < 8:
-                place("stagger", left, top, panel_width, 0.00297)
-            top += 0.00297
+                place("stagger", left, top, 0.00297, panel_width)
+            left += 0.00297
             for name, h, w in (("feed", 0.00270, 32 * 0.159318), ("patch", 0.12096, 128 * 7.99232)):
-                place(name, left, top, panel_width, h)
-                panel += mesh.scale(mesh.box(left, top, panel_width, h), w)
-                top += h
-        place("round", left, top, panel_width, 0.05184)
-        panel += mesh.scale(mesh.box(left, top, panel_width, 0.05184), 64 * 3.66836)
+                place(name, left, top, h, panel_width)
+                panel += mesh.scale(mesh.box(left, top, h, panel_width), w)
+                left += h
+        place("round", left, top, 0.05184, panel_width)
+        panel += mesh.scale(mesh.box(left, top, 0.05184, panel_width), 64 * 3.66836)
         index += 1
+    assert math.isclose(mesh.integrate(forms["links"]), 14 * 0.06)
     assert index == panels
     assert math.isclose(mesh.integrate(forms["bands"]), macro_area)
     assert math.isclose(mesh.integrate(forms["stagger"]), (panels + 24) * 0.00297 * panel_width)
@@ -150,7 +159,7 @@ def heat(
         + 0.625
         + 0.46
         + 0.04
-        + 0.007575
+        + 6 * 0.035424 * 0.03564
         + (1 - 16 * 45.43 / 800) * (WIDTH - 0.048) * (HEIGHT - 0.048)
         + 0.06
         + (15 - panels) * 0.00297 * panel_width
@@ -166,11 +175,11 @@ def heat(
         "stagger": 312 * 0.00229805,
     }
     idle = 55 * AREA / 400
-    other = idle / AREA + mesh.scale(mesh.strips, 1.077402)
+    other = idle / AREA + mesh.scale(mesh.strips, 0.650075)
     for name, watts in blocks.items():
         other += mesh.scale(forms[name], watts)
     other += mesh.scale(spare, FIXED_W - mesh.integrate(other))
-    memory = MEMORY_W + extra(panels) if stress else 8 * 1.6 * 0.77
+    memory = MEMORY_W + extra(panels) if stress else 8 * 1.6 * 0.77 * HEIGHT_FACTOR
     q = np.zeros((1 + PLANES, *mesh.shape))
     q[0] = (
         other
@@ -189,7 +198,7 @@ def solve(
     k: float = 0.13,
     filled: float = 0.8,
     rim: float = 1.2,
-    logic: float = 0.015,
+    logic: float = 0.030,
     memory: float = SILICON,
     plate: float = COOLER,
 ) -> Array:
@@ -207,7 +216,7 @@ def solve(
     diag[nz] = k * v[nz] / np.tanh(memory * v[nz])
     cross[nz] = k * v[nz] / np.sinh(memory * v[nz])
 
-    # Block elimination on 13 faces. Use constant conductance in the
+    # Block elimination on nine faces. Use constant conductance in the
     # tridiagonal solve, iterating the residual of the true contact map.
     src = np.zeros((1 + 2 * PLANES, *mesh.shape))
     src[0] = heat_flux[0]
@@ -255,7 +264,7 @@ def solve(
 
 
 def verify() -> None:
-    """Check the zero mode against all seven uniform sheet sources."""
+    """Check the zero mode against all five uniform sheet sources."""
     mesh = Mesh(28, 24)
     for i in range(PLANES + 1):
         q = np.zeros((PLANES + 1, *mesh.shape))
@@ -272,27 +281,30 @@ def main() -> None:
     parser.add_argument("--scale", type=int, choices=(1, 2, 4), default=1)
     factor = parser.parse_args().scale
     verify()
-    mesh = Mesh(150 * factor, 128 * factor)
+    mesh = Mesh(112 * factor, 160 * factor)
     print("grid", mesh.shape)
     for n in (14, 15):
         nominal = heat(mesh, n, stress=False)
         high = heat(mesh, n)
         low = heat(mesh, n, dram_fraction=0.0)
-        move = heat(mesh, n, move=True)
+        local = heat(mesh, n, move=False)
         print("panels", n, "W", mesh.integrate(nominal), mesh.integrate(high))
-        print("W/mK filled R, um logic DRAM, nominal stress all-at-logic relocated")
+        print("W/mK filled R, um logic DRAM, nominal stress all-at-logic local-bands")
         for k, contact, logic, dram in (
-            (130, 0.8, 15, 10),
+            (130, 0.8, 30, 7),
+            (120, 0.8, 30, 7),
+            (120, 0.88, 30, 7),
+            (100, 0.8, 30, 7),
+            (100, 0.88, 30, 7),
             (120, 0.8, 15, 10),
             (120, 0.88, 15, 10),
-            (120, 0.8, 10, 10),
-            (120, 0.88, 10, 10),
-            (120, 0.88, 25, 10),
+            (120, 0.8, 25, 8),
+            (120, 0.8, 40, 10),
             (120, 0.88, 40, 10),
             (100, 0.88, 40, 10),
         ):
             times = []
-            for sources in (nominal, high, low, move):
+            for sources in (nominal, high, low, local):
                 rise = solve(
                     mesh,
                     sources,

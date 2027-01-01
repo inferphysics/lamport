@@ -6,11 +6,11 @@ import math
 from collections.abc import Iterator
 from itertools import combinations, permutations, product
 
-PORTS, PLANES, ROWS, PAIRS, WIDTH = 16, 6, 976, 32, 1036
+PORTS, PLANES, ROWS, PAIRS, WIDTH = 16, 4, 1456, 32, 1036
 # Each scan uses one bit of a port's code. Complements are two rows apart.
 # Physical numbers are row-major on the 4 x 4 grid.
 SLOT = (0, 1, 2, 3, 4, 5, 6, 7, 15, 14, 13, 12, 11, 10, 9, 8)
-REFRESH = 2 * PLANES * ROWS * 100
+REFRESH = 2 * PLANES * ROWS * 120
 
 
 def groups(port: int) -> tuple[int, ...]:
@@ -62,20 +62,20 @@ def word(port: int, plane: int, row: int, pair: int, beat: int, *, pos: int) -> 
 
 
 def budget(
-    width: int = 8, access_ns: int = 200, *, extended: bool = False
+    width: int = 8, access_ns: int = 220, *, extended: bool = False
 ) -> tuple[int, int, int, int]:
     """Raw commands and refresh requests in ns, before optional hold time."""
     if (
         not 1 <= width <= PORTS
         or PORTS % width
-        or access_ns < 164
+        or access_ns < 184
         or access_ns * 75_000 + REFRESH > 32_000_000
     ):
         raise ValueError((width, access_ns))
 
     def duration(count: int) -> int:
-        # Same 75k hardware divider in every run. At 200 ns this
-        # is 15 ms plus a full refresh. At slower speeds check retention.
+        # Same 75k hardware divider in every run. At 220 ns this
+        # is 16.5 ms plus a full refresh. At slower speeds check retention.
         chunk = 75_000
         return count * access_ns + math.ceil(count / chunk) * REFRESH
 
@@ -105,8 +105,8 @@ def retention(gap_ns: int = 32_000_000) -> tuple[int, int, int]:
     bits = 0
     alarms = 0
     for group in range(groups):
-        start = 100 * group
-        end = REFRESH + pause + 100 * group
+        start = 120 * group
+        end = REFRESH + pause + 120 * group
         assert end - start == gap_ns
         bits += PORTS * (PAIRS // 2) * 32 * WIDTH
         # Pick one wire on one beat in a page on port 15. Test the
@@ -158,11 +158,11 @@ def checks() -> None:
     print("wire pairs", math.comb(len(dq), 2))
     print("timing ns before holds", *budget(), sum(budget()))
     holds, bits, alarms = retention()
-    assert (holds, bits, alarms) == (64_000_000, 99_398_713_344, 23_424)
+    assert (holds, bits, alarms) == (64_000_000, 98_855_550_976, 23_296)
     print("hold ns, bits per polarity, alarms", holds, bits, alarms)
     print("timing ns with holds", sum(budget()) + holds)
     for width in (1, 2, 4, 8, 16):
-        print(width, *(f"{sum(budget(width, ns)) * 1e-9:.6f}" for ns in (164, 200, 225, 250)))
+        print(width, *(f"{sum(budget(width, ns)) * 1e-9:.6f}" for ns in (184, 220, 240, 260)))
     print("port reads/writes", 40 * PLANES * PORTS * PAIRS * ROWS)
 
 
@@ -335,13 +335,13 @@ def page_hits(extended: bool) -> tuple[int, int]:
 
 def extended_budget(
     width: int = 8,
-    access_ns: int = 200,
+    access_ns: int = 220,
     *,
     extended: bool = False,
     rate: int = 512,
     control_ns: int = 4000,
     setup_ns: int = 1_000_000,
-    area: float = 4.476 * 4.064,
+    area: float = 3.456 * 4.848,
     hit_ns: int | None = None,
     close_after_write: bool = False,
 ) -> tuple[int, int, int]:
@@ -353,7 +353,7 @@ def extended_budget(
     if min(rate, area) <= 0 or min(control_ns, setup_ns) < 0:
         raise ValueError("invalid tester parameters")
     march_ns, tag_ns, walk_ns, sig_ns = budget(width, access_ns, extended=extended)
-    groups = (921 + 16) * 2 * PLANES
+    groups = (1382 + 16) * 2 * PLANES
     trips = 4 * groups
     # Two images resident in SRAM. Read status after each complete return.
     local_bytes = 2 * 2**20 + 8192 + 64 * trips
@@ -428,12 +428,12 @@ def compare_screens() -> None:
     assert sensitivity(extended=False) == [5760, 1005, 5760, 5760]
     assert sensitivity(extended=False, style="ends") == [5760, 0, 5760, 5760]
     assert sensitivity(extended=False, style="read")[0] == 4416
-    assert extended_budget(16) == (2_169_451_248, 229_623_600, 26)
-    assert extended_budget(8) == (3_930_936_048, 229_623_600, 36)
-    assert extended_budget(8, extended=True) == (5_214_571_248, 229_623_600, 44)
-    assert page_hits(False) == (5_996_544, 0)
-    assert page_hits(True) == (5_996_544, 5_996_304)
-    for target in (100, 102, 120, 200):
+    assert extended_budget(16) == (2_331_222_848, 173_793_120, 26)
+    assert extended_budget(8) == (4_291_814_208, 173_793_120, 37)
+    assert extended_budget(8, extended=True) == (5_715_665_728, 173_793_120, 45)
+    assert page_hits(False) == (5_963_776, 0)
+    assert page_hits(True) == (5_963_776, 5_963_536)
+    for target in (100, 102, 120, 220):
         for close in (False, True):
             row = extended_budget(extended=True, hit_ns=target, close_after_write=close)
             print("write ns", target, "close after write", close, row)

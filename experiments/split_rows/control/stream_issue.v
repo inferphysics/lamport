@@ -47,8 +47,8 @@ endmodule
 // Writer opcodes 1 / 2 / 3 / 4 = row open / fill / refresh / write back.
 // Reader fields address the striped 16 x 16 queue. refresh events advance
 // even between independent invocations. epoch_reset starts the next window.
-// A layer advances by 135 groups, or eleven rows and three groups.
-// Add the start phase modulo twelve. A six-plane half selects one bank group.
+// A layer advances by 135 groups, or sixteen rows and seven groups.
+// Add the start phase modulo eight. Each half covers four planes.
 module stream_issue (
     input wire clk, input wire reset, input wire prepare, input wire start,
     input wire epoch_reset, input wire [3:0] phase, input wire [10:0] row_base,
@@ -96,13 +96,12 @@ module stream_issue (
     reg upper;
     reg [2:0] tier;
     reg [10:0] line;
-    // phase = {second half, starting plane}. Latch it at setup, before the first event.
+    // phase = {second half, reserved zero, starting plane}. Latch it at setup, before the first event.
     reg [3:0] start_phase;
     always @(posedge clk) if (prepare) start_phase <= phase;
-    wire [3:0] total = {1'b0,start_phase[2:0]} + {1'b0,w[5:3]};
-    wire spill = total[3] || &total[2:1];
-    // Subtracting six amounts to adding two modulo eight.
-    wire [2:0] local_plane = total[2:0] + {1'b0,spill,1'b0};
+    wire [2:0] total = {1'b0,start_phase[1:0]} + {1'b0,w[4:3]};
+    wire spill = total[2];
+    wire [2:0] local_plane = {1'b0,total[1:0]};
     wire other_half = w[21] ^ start_phase[3] ^ spill;
     wire carry = (w[21] & start_phase[3]) | (spill & (w[21] | start_phase[3]));
     wire [10:0] same_row = row_base + w[16:6];
@@ -116,14 +115,14 @@ module stream_issue (
         end else if (refresh) begin
             upper <= !upper;
             if (upper) begin
-                tier <= tier == 5 ? 0 : tier + 1'b1;
-                if (tier == 5) line <= line == 975 ? 0 : line + 1'b1;
+                tier <= tier == 3 ? 0 : tier + 1'b1;
+                if (tier == 3) line <= line == 1455 ? 0 : line + 1'b1;
             end
         end
     end
 
     always @(posedge clk) begin
-        if ((write_pulse && |w[44:43]) || (read_pulse && |r[44:39]))
+        if ((write_pulse && (|w[44:43] || w[5] || start_phase[2])) || (read_pulse && |r[44:39]))
             fault <= 1;
         op <= write_pulse ? w[2:0] : 0;
         plane <= refresh ? tier : local_plane;

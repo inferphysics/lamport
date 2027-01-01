@@ -1,8 +1,8 @@
 """Check the order and timing logic, plus a separate bank decoder.
 
 Use the same clock, Liberty files and library subsets as ../synth.py.
-The full path includes one representative decoder. Price another 96
-standalone decoders, even though one of them duplicates the sample.
+The full path includes one representative decoder. Price another 64
+standalone decoders, one per port and plane, counting the sample twice.
 """
 
 from __future__ import annotations
@@ -70,7 +70,7 @@ def pad(work: Path) -> float:
 
     pattern = r"(DFFHQNx1_ASAP7_75t_R \w+ \([^;]*?\.QN\()(\w+(?:\[\d+\])?)\)"
     code, n = re.subn(pattern, protect, (work / "net.v").read_text())
-    if n != 165:
+    if n != 166:
         raise ValueError(f"Unexpected number of mapped flops: {n}")
     (work / "post.v").write_text(code.replace("endmodule", "\n".join(pads) + "\nendmodule"))
     return n * 3 * 0.10206
@@ -170,7 +170,7 @@ def run(lib_dir: Path) -> None:
         BASE["libraries"](lib_dir, work)
         prepare(work)
         area = 0.0
-        for top, copies in ((CONTROL, 1), (DECODE, 96)):
+        for top, copies in ((CONTROL, 1), (DECODE, 4 * 16)):
             area += copies * build(work, abc, top)
             for corner in BASE["CORNERS"]:
                 print(corner, *timing(work, top, corner))

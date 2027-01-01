@@ -7,7 +7,7 @@ the same address, timing and direction. Give one group of four ports
 a common row counter, bank selection, burst counter and strobes.
 Each still has 1,024 data and 12 check pins. Four copies of this group
 receive the same instructions. Hardware test uses its own
-[order generator](../screen/README.md) and per-port enables.
+[order generator](../screen/paired/README.md) and per-port enables.
 
 This study implements the command paths for the 80 transformer layers
 and the vocabulary projection. It checks command timing, mapping of
@@ -23,20 +23,18 @@ step. A production part would need detection, containment and restart.
 Use one layer template and one vocabulary template. For a layer,
 start at group `135 × layer`. A group covers 16 consecutive
 stripes, so this puts both the 2,145 scheduled stripes and the
-first two KV writes at fixed relative addresses. There are 12 groups per
-row. A layer advances eleven rows and three groups. To start layer
-`i` (80 for the vocabulary), divide `135 × i` by 12. The quotient
-is the base row. Encode the remainder as a half selector and a
-three-bit plane within that half. Register this phase on prepare.
+first two KV writes at fixed relative addresses. There are eight
+groups per row. A layer advances sixteen rows and seven groups.
+To start layer i (80 for the vocabulary), divide 135 × i by eight.
+The quotient is the base row. Encode the remainder as one half bit,
+a reserved zero and a two-bit plane. Register this phase on prepare.
 
-Add the template plane and the starting plane. For sums 6–10,
-add two modulo eight to obtain the plane and carry one into the
-half selector. Add the two half selectors and that carry. The low
-bit selects pairs 0–15 or 16–31. Carry out adds a row. A pair of
-parallel adders forms both possible rows. At the vocabulary
-boundary, `10,800 = 900 × 12`, so the first read is on plane
-0 of row 900. Weight reads pause through the 18 gathers
-(17 for fifteen panels). A first
+Add the template plane and the starting plane. Use the two low
+bits for the plane. Add the carry to the two half bits. The low
+bit selects pairs 0–15 or 16–31. Carry out adds a row. Parallel
+adders form both possible rows. At the vocabulary boundary,
+10,800 = 1,350 × 8, so the first read is on plane 0 of row 1,350.
+Weight reads pause through the 18 gathers (17 for 15 panels). A first
 position write fills unused offsets with zeros. Repeating the
 program in simulation exercises refresh rollover using the same
 test addresses. It does not append two positions to one prompt.
@@ -52,10 +50,10 @@ Pack fields least significant first. Zero unused bits.
 
 | Program | Span ns | Writer words | Reader words | SRAM start words |
 | --- | ---: | ---: | ---: | ---: |
-| 14, layer | 108,500 | 2,359 | 2,257 | 0 and 2,359 |
-| 14, vocabulary | 135,558 | 2,134 | 2,304 | 4,616 and 6,750 |
-| 15, layer | 105,960 | 2,359 | 2,185 | 0 and 2,359 |
-| 15, vocabulary | 134,794 | 2,144 | 2,176 | 4,544 and 6,688 |
+| 14, layer | 108,406 | 2,359 | 2,257 | 0 and 2,359 |
+| 14, vocabulary | 137,986 | 2,134 | 2,304 | 4,616 and 6,750 |
+| 15, layer | 106,818 | 2,359 | 2,185 | 0 and 2,359 |
+| 15, vocabulary | 137,514 | 2,144 | 2,176 | 4,544 and 6,688 |
 
 Load one image at a time. The 9,054 or 8,864 words use 72,432 or
 70,912 bytes respectively. Reserve two banks of 8,192
@@ -74,8 +72,8 @@ two edges later. Count 11 clocks before tick zero including prepare.
 Keep row base and phase stable throughout the run. Wait through
 the programmed span, even if both streams have sent their last
 commands. Clear the refresh cursor only at initialization. An
-uninterrupted period of two steps refreshes all 11,712 groups
-with 128 more visits. For idle time, prefill or longer gaps a
+uninterrupted period of two steps refreshes all 11,648 groups
+with 192 more visits in the default program. For idle time, prefill or longer gaps a
 separate refresh service is needed.
 
 Use the same 16 clocks of distribution for both paths. Test 15
@@ -95,7 +93,7 @@ The command test does not instantiate a memory device or codec.
 
 Both programs overlap refresh with ring exchanges. The normal
 one visits 37 groups per barrier. An [alternative](image.py)
-visits 48. The first set of extra commands delays some prefetches.
+visits 49. The first set of extra commands delays some prefetches.
 In the two programs it does not delay the first use of their data.
 The second set fits inside the last exchange. Refresh continues
 in circular order through successive steps without resetting the
@@ -110,26 +108,26 @@ the proposed stack above the 85 °C thermal limit.
 
 | Panels | Visits at each barrier | Visits per step | Longest gap, ms |
 | ---: | ---: | ---: | ---: |
-| 14 | 37 | 5,920 | 19.841310 |
-| 15 | 37 | 5,920 | 19.844480 |
-| 14 | 48 | 7,680 | 15.875974 |
-| 15 | 48 | 7,680 | 15.972494 |
+| 14 | 37 | 5,920 | 19.734431 |
+| 15 | 37 | 5,920 | 19.738171 |
+| 14 | 49 | 7,840 | 15.552567 |
+| 15 | 49 | 7,840 | 15.617675 |
 
 Make each step take 10 ms. Run 80 identical layer schedules
 back to back with 27 ns startup on each, and put all remaining
 time in one gap across the step boundary. For a visit on a given
-layer, advance 11,712 command positions including wraps and take
+layer, advance 11,648 command positions including wraps and take
 the difference in timestamps. Maximize over the layer within
 the step and the slot within the layer. The [test](../../../tests/python/test_split_rows.py)
 checks the formula against explicit timestamps. The command
 simulation checks actual row order and pulse counts for two
 steps without the extra gap.
 
-For the 48-visit program add 22 writer instructions. The start
-words for layer and vocabulary are 0 and 2,381 then 4,638 and
-6,772 at 14 panels, or 0 and 2,381 then 4,566 and 6,710 at
-15 panels. Total sizes are 9,076 words (72,608 bytes) and 8,886
-words (71,088 bytes). Pick one program at initialization. A
+For the 49-visit program add 24 writer instructions. The start
+words for layer and vocabulary are 0 and 2,383 then 4,640 and
+6,774 at 14 panels, or 0 and 2,383 then 4,568 and 6,712 at
+15 panels. Total sizes are 9,078 words (72,624 bytes) and 8,888
+words (71,104 bytes). Pick one program at initialization. A
 changing retention requirement, switching images during a run,
 backpressure or a late step needs separate refresh control.
 See [row power](../ARRAY.md#row-energy) for the cost of the
@@ -146,11 +144,11 @@ failing read. It cannot establish the root cause by itself.
 
 A group of 16 pairs on each of 16 ports contains 256 pages, or
 1 MiB. Round the logical high-water mark up to 11,052 groups.
-Keep the last 16 rows, 960–975, entirely outside that range.
-Their 192 groups occupy 49,152 pages, within the existing
-149,914-page reserve. [redirect.v](redirect.v) has 16 slots
+Keep the last 16 rows, 1,440–1,455, entirely outside that range.
+Their 128 groups occupy 32,768 pages, within the existing
+149,095-page reserve. [redirect.v](redirect.v) has 16 slots
 shared across all planes and halves. Slot j changes the row of a
-matching group to 960 + j. Keep its plane, half, bank, port, mat
+matching group to 1,440 + j. Keep its plane, half, bank, port, mat
 column and beat. At most 16 MiB can be substituted per stack.
 The other reserved capacity remains uncredited. Both mat halves
 have the same beat order. Moving to a different mat row can change
@@ -161,8 +159,8 @@ damaged live groups and allowable slots. The destination rows of
 occupied slots are distinct even if the sources use different
 planes. The loader must check the diagnostic set, table and readback
 before permitting access. An entry has even parity in bit 14,
-plane in 13–11, half in 10 and row in 9–0. Plane seven and zero
-below it disables a slot. Shift in 16 entries, then shift a second
+plane in 13–12, half in 11 and row in 10–0. The all-ones
+14-bit key disables a slot. Shift in 16 entries, then shift a second
 copy in the same order while checking the first. Pulse lock and
 wait a cycle. The table is then immutable until reset. Reject any
 latched error, including odd parity. This does not protect against
@@ -198,7 +196,7 @@ case.
 ## Destinations and checks
 
 The group controller opens or refreshes 32 banks at once. Do
-not overlap a new request with the 100 ns turnaround. On each
+not overlap a new request with the 120 ns turnaround. On each
 transfer, spend 16 cycles on the lower numbered bank and 16 on
 the bank 32 higher. Each has sixteen 128-byte columns. The slot
 selects the FIFO entry or the outgoing KV block. The same-plane,
@@ -240,13 +238,13 @@ as ideal delays.
 
 RTL and routed gates gave the same counts. Each line covers two
 80-layer sequences. For 14 and then 15 panels, run 37 visits
-per barrier followed by 48 in a separate run.
+per barrier followed by 49 in a separate run.
 
 ~~~text
-PASS setup 36 clocks 17635490 writes 381708 reads 365728 refresh 11840 groups 11712 beats 11121152 redirected 14208
-PASS setup 36 clocks 17635490 writes 385228 reads 365728 refresh 15360 groups 11712 beats 11121152 redirected 14208
-PASS setup 36 clocks 17227562 writes 381728 reads 353952 refresh 11840 groups 11712 beats 11121152 redirected 14208
-PASS setup 36 clocks 17227562 writes 385248 reads 353952 refresh 15360 groups 11712 beats 11121152 redirected 14208
+PASS setup 36 clocks 17625306 writes 381708 reads 365728 refresh 11840 groups 11648 beats 11121152 redirected 14208
+PASS setup 36 clocks 17625306 writes 385548 reads 365728 refresh 15680 groups 11648 beats 11121152 redirected 14208
+PASS setup 36 clocks 17370282 writes 381728 reads 353952 refresh 11840 groups 11648 beats 11121152 redirected 14208
+PASS setup 36 clocks 17370282 writes 385568 reads 353952 refresh 15680 groups 11648 beats 11121152 redirected 14208
 ~~~
 
 Setup counts two resets and 34 table clocks. The remaining count
@@ -268,18 +266,18 @@ empty. The power grid check excludes pad terminals.
 
 | Block | Registers | Mapped µm² | Final cells µm² | Charged outline µm² |
 | --- | ---: | ---: | ---: | ---: |
-| Issue | 450 | 222.899 | 297 | 1,262.511 |
-| Four-port group | 54 | 33.796 | 52 | 1,262.511 |
-| Redirect | 303 | 216.892 | 240 | 1,262.511 |
+| Issue | 450 | 223.205 | 303 | 1,262.511 |
+| Four-port group | 54 | 33.009 | 52 | 1,262.511 |
+| Redirect | 302 | 216.571 | 240 | 1,262.511 |
 | Test monitor | 42 | 19.202 | 29 | 99.261 |
 | Return timer | 14 | 9.462 | 14 | 74.650 |
 | 128-bit comparison | 9 | 15.090 | 17 | 59.720 |
 
 | Corner | Issue setup / hold ps | Group setup / hold ps | Redirect setup / hold ps |
 | --- | ---: | ---: | ---: |
-| SS | 19.973 / 13.996 | 32.662 / 35.719 | 39.232 / 41.057 |
-| TT | 190.966 / 42.618 | 199.900 / 52.876 | 212.048 / 53.214 |
-| FF | 284.744 / 23.235 | 298.046 / 29.984 | 306.395 / 28.585 |
+| SS | 17.657 / 22.406 | 24.270 / 37.099 | 56.239 / 41.196 |
+| TT | 181.903 / 43.535 | 197.358 / 53.535 | 226.707 / 53.470 |
+| FF | 284.218 / 22.232 | 294.654 / 29.603 | 318.036 / 28.866 |
 
 The last three blocks are [service-rate monitors](../screen/README.md#service-rate-burst).
 Four flag latches, four return timers and 128 comparisons
@@ -297,7 +295,7 @@ post-route checks with extracted local wires in the table.
 OpenROAD warns about LEF rounding, empty macro grids and timing
 groups on outputs. Keep the full ATLAS control power and both fabric allowances.
 For the new lookup add the worst of three diagnostic vectorless
-estimates, 1.01505 mW at FF. Charge distribution separately using
+estimates, 1.02562 mW at FF. Charge distribution separately using
 the dot switching traces. None measures actual card power.
 
 ## Reproduce

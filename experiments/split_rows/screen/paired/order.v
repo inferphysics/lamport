@@ -13,7 +13,7 @@ module screen_order (
     output reg [10:0] walking, output reg write_page
 );
     localparam [1:0] MARCH=0, TAG=1, WALK=2, SIGNATURE=3;
-    localparam [15:0] LAST=16'd31231;
+    localparam [15:0] LAST=16'd46591;
     reg [1:0] stage;
     reg group_id;
     reg [1:0] scan;
@@ -35,10 +35,10 @@ module screen_order (
     // Keep every interval homogeneous, including both edges of the paired sweeps.
     wire timeout = (stage==MARCH && paired && !force_cold) ?
                    elapsed==17'd122879 : elapsed==17'd65535;
-    wire edge_fill = split && sweep==0 && last_address && plane==5;
-    wire edge_split = split && sweep==14 && address==31216 && plane==5 &&
+    wire edge_fill = split && sweep==0 && last_address && plane==3;
+    wire edge_split = split && sweep==14 && address==46576 && plane==3 &&
                       group_id && sub && step==4 && burst==7;
-    wire boundary = stage==MARCH ? ((last_sweep && last_address && plane==5) ||
+    wire boundary = stage==MARCH ? ((last_sweep && last_address && plane==3) ||
                                   edge_fill || edge_split) :
                     stage==TAG ? address==LAST :
                     stage==WALK ? scan==3 && walking==1035 : scan==3;
@@ -53,7 +53,7 @@ module screen_order (
     wire [3:0] code = sweep-1'b1;
     assign bank_group=(stage==MARCH && paired) ? {code[3:1],sub} : 4'd15;
     assign last_in_group=!(stage==MARCH && paired) || burst==7 || timeout;
-    assign hold_next=run && !refresh && stage==TAG && plane==5 && address==LAST && !scan[0];
+    assign hold_next=run && !refresh && stage==TAG && plane==3 && address==LAST && !scan[0];
     assign row=address[15:5];
     assign pair_id=(stage==MARCH && paired) ? {address[4], local_pair} : address[4:0];
     assign pattern=stage==WALK ? 3 : stage==SIGNATURE ? 2 : stage;
@@ -127,20 +127,20 @@ module screen_order (
                                 sub<=0;
                                 group_id<=0;
                                 if (paired ? (descending ? address[15:4]!=0 :
-                                              address[15:4]!=12'd1951) : !last_address) begin
+                                              address[15:4]!=12'd2911) : !last_address) begin
                                     if (paired)
                                         address<=descending ? address-16 : address+16;
                                     else
                                         address<=descending ? address-1'b1 : address+1'b1;
-                                end else if (descending ? plane!=0 : plane!=5) begin
+                                end else if (descending ? plane!=0 : plane!=3) begin
                                     plane<=descending ? plane-1'b1 : plane+1'b1;
-                                    address<=descending ? (split ? 16'd31216 : LAST) : 0;
+                                    address<=descending ? (split ? 16'd46576 : LAST) : 0;
                                 end else if (!last_sweep) begin
                                     sweep<=sweep+1'b1;
                                     if (sweep==2 || sweep==3 || (split &&
                                         (sweep==6 || sweep==7 || sweep==10 || sweep==11))) begin
-                                        address<=split ? 16'd31216 : LAST;
-                                        plane<=5;
+                                        address<=split ? 16'd46576 : LAST;
+                                        plane<=3;
                                     end else begin
                                         plane<=0;
                                         address<=0;
@@ -160,7 +160,7 @@ module screen_order (
                             if (address!=LAST) address<=address+1'b1;
                             else begin
                                 address<=0;
-                                if (plane!=5) plane<=plane+1'b1;
+                                if (plane!=3) plane<=plane+1'b1;
                                 else begin
                                     plane<=0;
                                     scan<=scan+1'b1;
@@ -177,7 +177,7 @@ module screen_order (
                                 if (port!=15) port<=port+1'b1;
                                 else begin
                                     port<=0;
-                                    if (plane!=5) plane<=plane+1'b1;
+                                    if (plane!=3) plane<=plane+1'b1;
                                     else begin plane<=0; stage<=SIGNATURE; end
                                 end
                             end
@@ -186,7 +186,7 @@ module screen_order (
                     SIGNATURE: begin
                         scan<=scan+1'b1;
                         if (scan==3) begin
-                            if (plane!=5) plane<=plane+1'b1;
+                            if (plane!=3) plane<=plane+1'b1;
                             else last<=1;
                         end
                     end

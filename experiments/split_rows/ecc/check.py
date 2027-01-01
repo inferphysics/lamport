@@ -35,13 +35,13 @@ def location(stack: int, port: int, plane: int, row: int, pair: int, beat: int) 
     if not (
         0 <= stack < 8
         and 0 <= port < 16
-        and 0 <= plane < 6
-        and 0 <= row < 976
+        and 0 <= plane < 4
+        and 0 <= row < 1456
         and 0 <= pair < 32
         and 0 <= beat < BEATS
     ):
         raise ValueError((stack, port, plane, row, pair, beat))
-    page = (((stack * 16 + port) * 8 + plane) * 1024 + row) * 32 + pair
+    page = (((stack * 16 + port) * 4 + plane) * 2048 + row) * 32 + pair
     result = sum((beat >> j & 1) << slot for j, slot in enumerate(BEAT_PINS))
     for group in BUNDLES:
         for i in range(len(group)):
@@ -111,7 +111,7 @@ def independent(values: list[int]) -> int:
 
 def tag(page: int, beat: int) -> int:
     return address_check(
-        location(page >> 22, page >> 18 & 15, page >> 15 & 7, page >> 5 & 1023, page & 31, beat)
+        location(page >> 22, page >> 18 & 15, page >> 16 & 3, page >> 5 & 2047, page & 31, beat)
     )
 
 

@@ -68,21 +68,21 @@ static Record moving;
 static U beat=32;
 static D beats=0;
 
-// Each group covers 16 pairs on each of 16 ports. Include all 12 phases,
+// Each group covers 16 pairs on each of 16 ports. Include all eight phases and a repeat in the next row,
 // the append groups in layers 0 and 79 and both ends of the output table.
 static constexpr std::array<U,16> retired{
     0,1,2,3,4,5,6,7,8,9,10,11,134,10799,10800,10925
 };
 static U corrected_row(const Record& r) {
     if (!r.op || r.op==3) return r.row;
-    U group=r.row*12+r.tier+(r.pair>=16?6:0);
+    U group=r.row*8+r.tier+(r.pair>=16?4:0);
     for(U j=0;j<retired.size();++j)
-        if(retired[j]==group) return 960+j;
+        if(retired[j]==group) return 1440+j;
     return r.row;
 }
 static U encoding(U i) {
     U group=retired.at(i);
-    U bits=(group%6)*2048+(group/6%2)*1024+group/12;
+    U bits=(group%4)*4096+(group/4%2)*2048+group/8;
     U parity=0;
     for(U n=bits;n;n>>=1) parity^=n&1u;
     return bits+parity*16384;
@@ -112,13 +112,23 @@ static void monitor() {
     }
     check(dut.receive_data==((beat<32 && moving.op==2)?15u:0u));
     check(dut.send_data==((beat<32 && moving.op==4)?15u:0u));
+    check(dut.openings==(op==1?1u<<rec.tier:0u));
+    check(dut.restores==(op==3?1u<<rec.tier:0u));
+    check(dut.readers==(beat<32 && moving.op==2?1u<<moving.tier:0u));
+    check(dut.writers==(beat<32 && moving.op==4?1u<<moving.tier:0u));
+    if(op || beat<32) {
+        const auto &active=beat<32?moving:rec;
+        U linear=corrected_row(active)+1456*(active.pair>>4);
+        check(dut.phase_code==linear/728 && dut.local_word==linear%728);
+        check((dut.local_word&1)==(corrected_row(active)&1));
+    }
     if (beat<32) {
         check(dut.bank==moving.pair+(beat/16)*32);
         check(dut.column==beat%16 && dut.slot==moving.slot);
         check(dut.tier==moving.tier && dut.intended==moving.row);
         check(dut.line==corrected_row(moving));
         if(dut.line!=moving.row) {
-            seen|=1u<<(dut.line-960);
+            seen|=1u<<(dut.line-1440);
             ++retired_beats;
             if (moving.op==4) ++write_beats;
         }
@@ -159,9 +169,9 @@ static void trace(U i) {
     reader.setup(r,end);
     dut.writer_pc=w;
     dut.reader_pc=r;
-    dut.row_base=i*135/12;
-    U base=(i*135)%12;
-    dut.phase=(base/6)*8+base%6;
+    dut.row_base=i*135/8;
+    U base=(i*135)%8;
+    dut.phase=(base/4)*8+base%4;
     dut.prepare=1;
     step();
     dut.prepare=0;
@@ -183,15 +193,15 @@ static void trace(U i) {
             ++writes;
             check(dut.op==(word&7u) && dut.write_mask==65535u);
             if (dut.op==3) {
-                check(!head && dut.row==(fresh/12)%976);
-                check(dut.plane==(fresh/2)%6 && dut.pair_no==(fresh%2)*16);
+                check(!head && dut.row==(fresh/8)%1456);
+                check(dut.plane==(fresh/2)%4 && dut.pair_no==(fresh%2)*16);
                 ++fresh;
                 ++refr;
             } else {
                 U pos=i*2160+count+append;
                 U group=pos/16;
-                check(dut.row==group/12 && dut.plane==group%6);
-                check(dut.pair_no==pos%16+16*((group/6)%2));
+                check(dut.row==group/8 && dut.plane==group%4);
+                check(dut.pair_no==pos%16+16*((group/4)%2));
                 check(dut.destination==((word>>22)&31u));
                 if(dut.op==2) {
                     check(dut.destination==count%16);
@@ -226,7 +236,7 @@ int main(int argc, char** argv) {
     check(argc==3 && (std::string(argv[1])=="14" || std::string(argv[1])=="15"));
     extra=std::string(argv[1])=="15";
     refreshes=std::stoul(argv[2]);
-    check(refreshes==37 || refreshes==48);
+    check(refreshes==37 || refreshes==49);
     U n;
     check(bool(std::cin>>n) && n<=16384 && n>0);
     image.resize(n);
@@ -270,6 +280,6 @@ int main(int argc, char** argv) {
     check(seen==65535 && write_beats==2*32*4);
     check(retired_beats==2*32*(12*16+2*3+16+8));
     std::cout<<"PASS setup "<<setup<<" clocks "<<(simulated-setup)<<" writes "<<writes<<" reads "<<reads
-        <<" refresh "<<fresh<<" groups "<<11712<<" beats "<<beats<<" redirected "<<retired_beats<<"\n";
+        <<" refresh "<<fresh<<" groups "<<11648<<" beats "<<beats<<" redirected "<<retired_beats<<"\n";
     dut.final();
 }

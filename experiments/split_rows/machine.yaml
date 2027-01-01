@@ -1,21 +1,21 @@
 # Challenge 8. Hypothetical, not a shipping accelerator.
-# Eight stacks with 16 shared 1036-pin ports and six bonded memory planes each.
+# Eight stacks with 16 shared 1036-bit ports and four bonded memory planes each.
 # tests/python/test_split_rows.py rebuilds this from machines/fractile-like.yaml.
 # See README.md here for page order, wire budget and sensitivity to bandwidth.
 schema: machine-v1
 name: checked-edge-stack
-description: "Six array planes with paired edge mats and SECDED, TP8. One KV head per stack, 64 KiB row groups and a two-way ring."
+description: "Four square-pitch 728-row mat planes with paired ends and SECDED, TP8. One KV head per stack, 64 KiB row groups and a two-way ring."
 cost_kind: layerwise
 device_count: 8
 source: {ref: "Hypothetical design. See silicon/etched-rows.yaml for the price inputs.", confidence: assumed}
 device:
   paths:
     - {id: sram, read_bytes_per_s: 8192GB/s, latency_ns: 5}
-    - {id: stack, read_bytes_per_s: 1600GB/s, latency_ns: 100}
+    - {id: stack, read_bytes_per_s: 1600GB/s, latency_ns: 120}
     - {id: host_link, read_bytes_per_s: 12GB/s, write_bytes_per_s: 12GB/s, duplex: full, latency_ns: 1000, via: [host_dram]}
   tiers:
     - {name: sram, kind: sram, path: sram, capacity_bytes: 3932160, kv_formats: [bf16, fp8], uses: [scratch]}
-    - {name: stacked_dram, kind: stacked_dram, path: stack, capacity_bytes: 12280922112, kv_formats: [bf16, fp8], uses: [weights, kv]}
+    - {name: stacked_dram, kind: stacked_dram, path: stack, capacity_bytes: 12213813248, kv_formats: [bf16, fp8], uses: [weights, kv]}
     - {name: host, kind: host, path: host_link, capacity_bytes: 128GB, kv_formats: [bf16, fp8], uses: [weights, kv]}
   compute:
     peak_flops_per_s: {fp8: 114.688e12}

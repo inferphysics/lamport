@@ -15,10 +15,11 @@ from lamport.silicon import load_silicon
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+BATCH_TEST = runpy.run_path(str(HERE / "screen/paired/budget.py"))
 SCREEN = runpy.run_path(str(HERE / "screen/screen.py"))
 PRICES = ROOT / "silicon/etched-rows.yaml"
 MACHINE = HERE / "machine.yaml"
-PORTS, PLANES, PAIRS, ROWS = 16, 6, 32, 976
+PORTS, PLANES, PAIRS, ROWS = 16, 4, 32, 1456
 PAGE, LAYERS, BATCH, D = 4096, 80, 32, 8192
 PAGES = PORTS * PLANES * PAIRS * ROWS
 LIMIT = PAGES * 95 // 100
@@ -35,10 +36,15 @@ INPUT_AT = HEAD_AT + math.ceil(TABLE / PORTS)
 META_AT = INPUT_AT + math.ceil(TABLE / PORTS)
 END_AT = META_AT + 2
 PANELS, SLICES, GROUPS = 14, 3, 16
-DX, DY = 4.476, 4.064
+DX, DY = 3.456, 4.848
 SIDE = math.sqrt(DX * DY)  # Lamport uses the square root of die area.
-PRIOR = math.sqrt(4.848 * 3.768)  # #455 at 5706156a
-PEER = math.sqrt(4.388 * 4.349856)  # #474 at 8b05b3e4
+PRIOR = math.sqrt(4.476 * 4.064)  # #455 at cbc8b84b
+PEER = math.sqrt(3.844 * 4.960)  # #474 at a4f83c97
+CHECKED = math.sqrt(3.944 * 4.968)  # #505 at fb2c4002
+WAFER = 5992 * 1.8 / 1.5
+RDL = 3 * 192
+TSV = math.ceil(190 * 321.943 / 215.303)
+BACK = RDL + PLANES * TSV
 
 # Consecutive 16-pair groups touch different planes, including at wraparound.
 
@@ -107,24 +113,21 @@ def fee(side: float, planes: int, *, interface: float = 1) -> float:
     )
 
 
-def grouped_fee(side: float = SIDE, planes: int = PLANES, *, width: int = 8) -> float:
-    """Test with independent arrays and a minimum time for all scheduled commands."""
-    if planes == 6:
-        # The full-rate screen does not scale with raw March parallelism.
-        return SCREEN["extended_budget"](width, area=side**2)[2] / 100
-    serial = {5: 0.012, 7: 0.018}.get(planes, 0.01)
-    seconds = (1 + 2 * planes / width + planes * serial) * side**2 * 6 / 50
-    return math.ceil(seconds * 3.82 * 321.943 / 218.056) / 100
+def grouped_fee(side: float = SIDE, *, width: int = 8) -> float:
+    """Use the partitioned sweep at eight ports and the cold controls otherwise."""
+    if width == 8:
+        return BATCH_TEST["budget"](area=side**2).price / 100
+    return SCREEN["extended_budget"](width, area=side**2)[2] / 100
 
 
 def probe_budget(ports: int, pairs: int, planes: int, rows: int) -> tuple[int, int]:
     """Integer ns. March with two backgrounds and a link check at one boundary."""
 
-    # Pay a cold open for every full-page read/write. Refresh at least every 15 ms.
+    # Serialized comparison. Refresh between transfer blocks.
     def elapsed(count: int) -> int:
         visits = 2 * planes * rows
-        commands = 15_000_000 // 164
-        return count * 164 + math.ceil(count / commands) * visits * 100
+        commands = 15_000_000 // 184
+        return count * 184 + math.ceil(count / commands) * visits * 120
 
     march = elapsed(ports * pairs * rows * 20)
     walking = elapsed(ports * 1036 * 2 * 2)
@@ -137,11 +140,14 @@ def card(
     planes: int = PLANES,
     *,
     test: float | None = None,
-    wafer: float = 5992,
-    logic: float = 9500,
+    wafer: float = WAFER,
+    logic: float = 8000,
     bond: float = 0.995,
-    edge: float = 3,
-    street: float = 0.08,
+    edge: float = 2,
+    street: float = 0.0125,
+    wafer_yield: float = 0.969,
+    defects: float = 0.09,
+    wiring: bool = True,
     independent: bool = False,
 ) -> float:
     """Recompute a whole card independently of the engine for a fixed geometry."""
@@ -149,9 +155,10 @@ def card(
     r = (150 - edge) / (side + street)
     sites = math.floor(math.pi * r * (r - math.sqrt(2)))
     gpu = (1 + area * 0.09 / 1000) ** -10
-    memory = 0.975 * (1 + area * 0.08 / 1000) ** -10
+    memory = wafer_yield * (1 + area * defects / 1000) ** -10
     good = gpu * memory ** (planes if independent else 1) * bond**planes * 0.99
-    cost = (logic + planes * (wafer + 1000)) / sites
+    additions = RDL + planes * TSV if wiring else 0
+    cost = (logic + planes * (wafer + 1000) + additions) / sites
     price = fee(side, planes) if test is None else test
     return devices * ((cost + price) / good + area * 0.025253)
 
@@ -160,7 +167,7 @@ def etched(
     side: float = SIDE,
     *,
     test: float | None = None,
-    wafer: float = 5992,
+    wafer: float = WAFER,
     logic: float = 8000,
     bond: float = 0.995,
     street: float = 0.0125,
@@ -201,60 +208,41 @@ def shared(cost: float, side: float = SIDE) -> float:
     return (stacks + area * (4 * 0.005 * 2 + 0.005)) / 0.99**8
 
 
+def examples() -> tuple[float, float, float]:
+    """Reproduce the published central estimates, including their cross-layer yield rule."""
+    common = {"wafer_yield": 0.9711818181818181, "defects": 1 / 12}
+    return (
+        card(PRIOR, wiring=False, planes=6, wafer=5992, test=0.36, wafer_yield=0.975, defects=0.08),
+        card(CHECKED, wiring=False, wafer=7110, test=0.28, **common),
+        card(PEER, wiring=False, wafer=7110, test=0.26, **common),
+    )
+
+
 def comparison(
     bond: float = 0.995,
     *,
     independent: bool = False,
     logic: float = 8000,
-    wafer: float = 5992,
+    wafer: float = WAFER,
 ) -> list[tuple[str, float, float, float]]:
-    """Use the same rates on all three geometries. Keep each tester convention."""
+    """Same process inputs and same dollars per test across three four-plane layouts."""
     rows = []
-    for planes, side, edge, street in [
-        (6, SIDE, 2.0, 0.0125),
-        (7, PRIOR, 2.0, 0.0125),
-        (7, PEER, 2.0, 0.0125),
-    ]:
-        full = fee(side, planes)
-        tests = (
-            0.0,
-            grouped_fee(side, planes, width=16),
-            grouped_fee(side, planes),
-            grouped_fee(side, planes, width=4),
-            fee(side, planes, interface={5: 0.012, 6: 0.018, 7: 0.018}.get(planes, 0.01)),
-            full,
-            2 * full,
-            10.0,
-        )
-        rows.append(
-            [
-                card(
-                    side,
-                    planes=planes,
-                    edge=edge,
-                    street=street,
-                    test=t,
-                    bond=bond,
-                    independent=independent,
-                    logic=logic,
-                    wafer=wafer,
-                )
-                for t in tests
-            ]
-        )
-    names = (
-        "before test",
-        "all ports",
-        "eight ports",
-        "four ports",
-        "short",
-        "full",
-        "full twice",
-        "flat $10",
-    )
-    return [
-        (title, a, b, c) for title, (a, b, c) in zip(names, zip(*rows, strict=True), strict=True)
-    ]
+    for label, cents in (
+        ("before test", 0),
+        ("all ports", SCREEN["extended_budget"](16)[2]),
+        ("partition", BATCH_TEST["budget"]().price),
+        ("four ports", SCREEN["extended_budget"](4)[2]),
+        ("cold", BATCH_TEST["budget"](cold=True).price),
+        ("flat $10", 1000),
+    ):
+
+        def price(side: float, fee: float = cents / 100) -> float:
+            return card(
+                side, test=fee, bond=bond, independent=independent, logic=logic, wafer=wafer
+            )
+
+        rows.append((label, price(SIDE), price(CHECKED), price(PEER)))
+    return rows
 
 
 def stack_count(m: dict[str, Any], devices: int) -> tuple[float, float, float]:
@@ -282,65 +270,59 @@ def stack_count(m: dict[str, Any], devices: int) -> tuple[float, float, float]:
 
 
 def prices() -> None:
-    _, current, previous, peer = comparison()[2]
-    print("eight ports each", current, previous, peer)
-    print("#474 at sixteen ports", comparison()[1][3])
-    for bond in (0.95, 0.97, 0.98, 0.99, 0.995, 1.0):
-        _, new, old, _ = comparison(bond)[2]
-        print(
-            "max extra USD vs prior, #474",
-            bond,
-            old - new,
-            comparison(bond)[1][3] - new,
-        )
+    own, checked, peer = examples()
+    current = etched()
+    print("prior, #505, #474, selected", own, checked, peer, current)
+    print("matched costs, here and areas of #505 and #474")
+    for row in comparison():
+        print(*row)
     package = 8 * SIDE**2 * 0.025253
-    sites = math.floor(math.pi * (148 / (SIDE + 0.0125)) * (148 / (SIDE + 0.0125) - math.sqrt(2)))
+    radius = 148 / (SIDE + 0.0125)
+    sites = math.floor(math.pi * radius * (radius - math.sqrt(2)))
     print(
         "perfect card yield",
-        8 * ((8000 + PLANES * (5992 + 1000)) / sites + grouped_fee()) + package,
+        8 * ((8000 + BACK + PLANES * (WAFER + 1000)) / sites + grouped_fee()) + package,
     )
-    for other in (previous, peer, comparison()[1][3]):
-        print("headroom", other, headroom(other), "at 1%", headroom(other, 0.01)[0])
-    print("order-dependent breakdown, remove plane, grow site, reprice test")
     print(
-        card(PRIOR, test=0.36, logic=8000, edge=2, street=0.0125),
-        etched(test=0.36),
-        current,
+        "base, with vias, with complete wiring, double wiring",
+        *(etched(extra=delta) for delta in (-BACK, -RDL, 0, BACK)),
     )
-    for rate in (0.0, 0.05, 0.10, 0.15, 0.20):
-        print(
-            "premium, cost without and with 1% extra loss",
-            rate,
-            *(etched(wafer=5992 * (1 + rate), loss=loss) for loss in (0, 0.01)),
-        )
+    for other in (own, checked, peer):
+        print("break-even", other, headroom(other), "at 1%", headroom(other, 0.01)[0])
+    for bond in (0.95, 0.97, 0.98, 0.99, 0.995, 1.0):
+        for independent in (False, True):
+            print("yield", bond, independent, *comparison(bond, independent=independent)[2])
     for edge in (2, 2.25, 3, 5):
         print("edge", edge, [etched(edge=edge, street=s) for s in (0.0125, 0.015, 0.020, 0.080)])
     print("extra USD 500, 1% loss", etched(extra=500, loss=0.01))
-    print("shared substrate", shared(current), shared(previous, PRIOR), shared(peer, PEER))
-    for scenario in (False, True):
-        for i in (1, 2):
-            print("independent", scenario, comparison(independent=scenario)[i])
-    print("rerun one full screen on every stack", etched(test=2 * grouped_fee()))
-    print("test prices", [grouped_fee(width=n) for n in (16, 8, 4)], fee(SIDE, PLANES))
+    print("shared substrate", shared(current), shared(checked, CHECKED), shared(peer, PEER))
+    print(
+        "second peripheral wafer and bond per plane",
+        etched(extra=4 * (5992 + 1000 + TSV), loss=1 - 0.995**4),
+    )
     for w, ext, speed, ns in (
-        (16, False, 512, 200),
-        (8, False, 512, 200),
-        (8, True, 512, 200),
-        (4, False, 512, 200),
-        (8, False, 256, 200),
-        (8, False, 20, 200),
-        (8, True, 20, 200),
-        (8, False, 512, 216),
-        (8, True, 512, 216),
+        (16, False, 512, 220),
+        (8, False, 512, 220),
+        (8, True, 512, 220),
+        (4, False, 512, 220),
+        (8, False, 256, 220),
+        (8, False, 20, 220),
+        (8, True, 20, 220),
+        (8, False, 512, 240),
+        (8, True, 512, 240),
     ):
-        ar, io, cents = SCREEN["extended_budget"](w, ns, extended=ext, rate=speed, area=SIDE**2)
-        print("test", w, ext, speed, ns, ar, io, cents, etched(test=cents / 100))
+        ar, io, cents = SCREEN["extended_budget"](w, ns, extended=ext, rate=speed)
+        print("unbatched", w, ext, speed, ns, ar, io, cents, etched(test=cents / 100))
     print("N7 quote", comparison(logic=9500)[2])
-    for price in (4988, 5239, 5490, 5992, 6992):
-        row = comparison(wafer=price)
-        print("DRAM wafer, selected test widths", price, row[2][1], row[2][2], row[1][3])
-    # Fixed blocks retained, other areas extrapolated at constant aspect ratio.
-    for extra in (0.20, 0.46, 0.625, 0.8, 1.085, 2.9446476928, 4.375):
+    pitch = 5992 + (10 - 24 / 2.79) * (9346 - 5992) / 3
+    for price in (5992, 7110, WAFER, 5992 * 7.5 / 6, pitch, 8000, 8228, 9346):
+        print(
+            "memory USD",
+            price,
+            "base, 1% loss, 5% loss",
+            *(etched(wafer=price, loss=loss) for loss in (0, 0.01, 0.05)),
+        )
+    for extra in (0.20, 0.46, 0.625, 0.8, 1.26, 3.07484224, 4.375):
         print("mm2 added", extra, area_control(extra=extra))
     for ctrl in (0.35, 0.50):
         print("SRAM mm2/MB", ctrl, area_control(ctrl=ctrl))
@@ -349,8 +331,8 @@ def prices() -> None:
 def area_control(*, extra: float = 0, ctrl: float = 0.274) -> tuple[float, float]:
     """Increase the active area. Keep the old non-core area and interface budgets."""
     width, height = DX - 0.048, DY - 0.048
-    # Include all 15 panels and the steering blocks in the stress case.
-    occupied = 17.75386944768
+    # Start with the 14 panels and the provisioned 15-way steering.
+    occupied = 15.78172189696
     need = occupied + extra + (ctrl - 0.274) * 3.75 * 2**20 * 1e-6
     factor = max(1.0, math.sqrt(need / (width * height)))
     area = (factor * width + 0.048) * (factor * height + 0.048)
@@ -426,7 +408,7 @@ class Config:
     panels: int = PANELS
     slices: int = SLICES
     groups: int = GROUPS
-    gap: int = 100
+    gap: int = 120
     overlap: int = 0
     burst: int = 32
     clock: float = 2.0
@@ -438,7 +420,7 @@ class Config:
     interleave: bool = True
     rotation: int = 2
     frequent: bool = False
-    each_ns: int = 100
+    each_ns: int = 120
     self_token: bool = True
     reread: bool = False
     delay: int = 16
@@ -462,8 +444,8 @@ class Config:
 
     @property
     def refreshes(self) -> int:
-        # Two barriers per layer. The alternate image covers this die in 122 layers.
-        layers = min(122, LAYERS * self.rotation) if self.frequent else LAYERS * self.rotation
+        # Two barriers per layer. The alternate image covers this die within 120 layers.
+        layers = min(120, LAYERS * self.rotation) if self.frequent else LAYERS * self.rotation
         return math.ceil(PLANES * self.rows / layers)
 
     @property
@@ -523,6 +505,7 @@ class Stream:
         self.restarts: dict[int, int] = {}
         self.events: list[tuple[int, int, int, int]] = []
         self.edges: list[int] = []
+        self.waves: list[tuple[int, int, int, tuple[int, int]]] = []
 
     def fetch(self) -> None:
         c = self.c
@@ -562,14 +545,22 @@ class Stream:
 
     def dense(self, shape: tuple[int, int]) -> None:
         c = self.c
-        for i, active in enumerate(wave_sizes(shape, c.panels)):
+        waves = wave_sizes(shape, c.panels)
+        for i, active in enumerate(waves):
             if shape == HEAD and i:
                 # Keep any unread suffix. End all prior bursts and reopen after
                 # the wave's gather. Gather time is serialized in replay().
                 self.restarts[len(self.fill)] = self.bus = self.clock
+            first = len(self.events)
             for _ in range(shape[0] // 64):
                 self.issue(active, math.ceil(64 / (c.limit * c.clock)))
-            self.clock += math.ceil((94 + 7 + 4) / c.clock) + c.delay + 32 + 16
+            self.waves.append((first, len(self.events), active, shape))
+            if shape == HEAD or i == len(waves) - 1:
+                self.clock += math.ceil((94 + 7 + 4) / c.clock) + c.delay + 32 + 16
+            else:
+                # 98 half-cycles to avoid the last shift, plus six edges.
+                # The next wave need not wait for rounding and storage.
+                self.clock += math.ceil(104 / c.clock)
         self.edges.append(self.clock)
 
     def attention(self) -> None:
@@ -622,6 +613,7 @@ def simulated(m: dict[str, Any], c: Config) -> dict[str, Any]:
     d = sizing.vary(d, "tier.stacked_dram.capacity_bytes", c.ports * PLANES * PAIRS * c.rows * PAGE)
     d = sizing.vary(d, "tier.sram.read_bytes_per_s", (128 * c.ports + 2048 + c.local) * 1e9)
     d["topology"][0]["hop_ns"] = c.hop
+    next(p for p in d["device"]["paths"] if p["id"] == "stack")["latency_ns"] = c.gap
     return step(d, packed=True)
 
 
@@ -706,7 +698,7 @@ def temperature(
     cooler: float = 3.8,
     hotspot: float = 10.0,
     inlet: float = 17.0,
-    silicon: float = 75,
+    silicon: float = 58,
     interface: float = 0.82,
 ) -> float:
     return inlet + hotspot + (cooler + PLANES * interface + silicon / 130) * power / SIDE**2
@@ -758,7 +750,7 @@ def main() -> None:
         ("200 ns hop", replace(base, hop=200)),
         ("85 ns hop", replace(base, hop=85)),
         ("200 ns, 16 panels", replace(base, panels=16, hop=200)),
-        ("15 panels, slower access", replace(base, panels=15, gap=120)),
+        ("15 panels, slower access", replace(base, panels=15, gap=132)),
         ("15 panels, slower burst", replace(base, panels=15, burst=34)),
         ("15 panels, 1.90 GHz", replace(base, panels=15, clock=1.90)),
         ("15 panels, 100 ns", replace(base, panels=15, hop=100)),
@@ -771,7 +763,9 @@ def main() -> None:
             replace(base, panels=15, gap=120, hop=100, reread=True, burst=34),
         ),
         ("14 groups", replace(base, groups=14)),
-        ("longer access", replace(base, gap=120)),
+        ("longer access", replace(base, gap=132)),
+        ("near limit", replace(base, gap=140)),
+        ("longer and short retention", replace(base, gap=132, frequent=True)),
         ("longer return", replace(base, receive=32)),
         ("separate refresh", replace(base, interleave=False)),
         ("append RMW", replace(base, reread=True)),
@@ -788,7 +782,7 @@ def main() -> None:
         a, b, w, lost = replay(simulated(m, cfg), cfg)
         print(f"{title}: {a:.6f} {b:.6f} {w} {lost}")
     for bond in (0.94, 0.95, 0.97, 0.995):
-        print("SF7 USD, this layout / previous / #474. Bond", bond)
+        print("SF7 matched USD, this layout / #505 / #474. Bond", bond)
         for title, a, b, c in comparison(bond):
             print(f"{title}: {a:.6f} {b:.6f} {c:.6f}")
 

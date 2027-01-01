@@ -1,60 +1,46 @@
-# Testing eight memory ports at a time
+# Screening and diagnostics for four memory planes
 
 [Design and costing](../README.md) · [Order](order.v) · [Datapath](lane.v) · [Fault cases](screen.py) · [Synthesis](synth.py)
 
-One 4.476 × 4.064 mm stack has 16 independent paths. Their interfaces to
-the six planes share wires vertically. This study parallelizes
-across ports, never across planes on a shared path. Both memory
-passes remain in the program. The price depends on a tester that
-can give the array work this parallelism. The serial control in
-the design note prices the same stack without that saving.
-The [parallel contacts](../README.md#two-paths-per-signal) connect
-to one logical net. The test can miss an open on one member
-when the other still conducts. The [bank-selective program](paired/README.md)
-adds distinct closed-bank and cross-plane cases. Its controller
-area is included. Its time is shown separately.
+One 3.456 × 4.848 mm stack has 16 independent paths. Test
+ports in parallel but share wires vertically across four
+planes. The **scored** program uses the [bank-selective
+order](paired/README.md), the raw lane here and both 1 GHz
+checks below. The standard and extended programs here are
+controls with a simpler sequencer. Pick one sequencer at build
+time. [Duplicate contacts](../README.md#two-paths-per-signal)
+carry one logical signal. A single open can escape detection.
 
 ## Time budget
 
-One interval is 2.18285568 s at six seconds per 50 mm². Reserve
-one logic interval and a floor of fourteen array intervals at
-one-eighth time. Twelve would give just 3.27428352 s. Charge
-the longer actual array program below. Keep 1.8% per boundary
-for the interconnect program. Using 1% on each of six planes
-would give only 0.130971 s. Keep the 200 ns raw page model of
-the [previous design](https://github.com/strongkeep-debug/lamport/tree/1a5672d99ac7f8924b38e347de4685278e9bbdfd/experiments/split_rows/screen).
-Round the tester bill up to $0.36 per stack. See
-[pricing](../PROCESS.md#test-time) for slower equipment and extra patterns.
+For the standard control allow 120 ns to open a group,
+64 ns for 32 beats on 1,036 wires at 500 MHz and 36 ns
+for control, turnaround and recovery. The standard program
+opens every page. After at most 75,000 commands and at
+stage boundaries, restore 11,648 groups at 120 ns across
+all ports. Outside the two intentional holds the maximum
+gap is 17.89776 ms. The [selected program](paired/README.md#timing)
+has shorter blocks and a 15.81568 ms maximum. Both require
+qualification at the corresponding temperature and voltage.
 
-| Step | Raw commands | Refresh sweeps | Modeled seconds | Charged seconds |
-| --- | ---: | ---: | ---: | ---: |
-| Two passes on two backgrounds | 14,991,360 | 216 | 3.251251 | |
-| Coordinate tags and inverses | 1,499,136 | 24 | 0.327936 | |
-| Two retention holds with second sweeps | 0 | 2 | 0.064000 | |
-| Normal path through all usable groups | | | 0.287749 | |
-| **Arrays** | **16,490,496** | **242** | **3.930936** | **3.930936** |
-| Serial walking patterns | 397,824 | 96 | 0.192000 | |
-| Wire signatures | 24 | 6 | 0.007032 | |
-| Six full-rate interface bursts | | | 0.030592 | |
-| **Interfaces** | **397,848** | **102** | **0.229624** | **0.235748** |
-| Logic, external links and setup | | | Unmeasured | 2.182856 |
-| **Total budget** | | | | **6.349540** |
+| Standard control | Raw commands | Sweeps | Time, s |
+| --- | ---: | ---: | ---: |
+| Two passes on two backgrounds | 14,909,440 | 208 | 3.570811 |
+| Coordinate tags and inverses | 1,490,944 | 32 | 0.372736 |
+| Two retention holds with second sweeps | 0 | 2 | 0.064000 |
+| Normal path through usable groups | | | 0.284267 |
+| **Arrays** | **16,400,384** | **242** | **4.291814** |
+| Serial walking patterns | 265,216 | 64 | 0.147804 |
+| Wire signatures | 16 | 4 | 0.005595 |
+| Four full-rate interface bursts | | | 0.020394 |
+| **Interfaces** | **265,232** | **68** | **0.173793** |
 
-Run the test in single-edge mode at 500 MHz, half the proposed
-1 Gb/s per pin in service. A command uses 100 ns for a cold open
-and 64 ns for 32 beats of 1,036 bits. Allow 36 ns for distribution,
-completion and compare drain. Schedule a full refresh after
-75,000 commands or at the end of a stage, whichever comes first.
-One sweep visits both groups in 976 rows on six planes at
-100 ns each across all ports in parallel. That takes 1,171,200 ns.
-Outside the two intentional holds, a row waits up to 16.1712 ms at
-200 ns per command. With the full-rate check the array needs
-110.939 ms more than the 3.81999744 s floor. At 193 ns it takes
-3.815503 s. At 194 ns it takes 3.831993 s. Charge all excess at
-the same tester rate. Stalls must respect the refresh window.
-These settings require a part qualified for the longer window.
-For a 16 ms requirement, see the alternative below and the
-[service schedule](../control/README.md#refresh-interval).
+The [price model](../PROCESS.md#test-time) charges at least
+3.51848448 s on arrays and 0.21714075648 s on interfaces.
+With 2.01056256 s for logic the standard test needs 6.51951752448 s.
+Round up to **$0.37 per stack**. For comparison the bank-selective
+version needs 6.32755848448 s and **$0.36**. Its extra patterns
+are affordable because hits avoid opening a row for every page.
 
 This is a command schedule on the normal 4 KiB transfer path. A
 page may open its entire 16-pair group. Read or write only the
@@ -77,7 +63,7 @@ provides this port schedule or a price for this device.
 1. Issue a word-oriented March C− sequence on one plane. Write a
    background up, read and invert up, read and restore up, repeat
    those two steps down, finally read up. For each read/write
-   step keep both commands of a pair together. Visit all 31,232
+   step keep both commands of a pair together. Visit all 46,592
    pages per port, including reserves. Each direction orders first
    by local page then by group. Reverse both on the way down.
    Use uniform, alternating, uniform and alternating backgrounds.
@@ -87,7 +73,7 @@ provides this port schedule or a price for this device.
    mat parity, including the twelve check positions. See the
    [cell map](../ARRAY.md#open-bitlines). Unassigned spares, dummies
    and half-occupied ends need separate process tests. The total is
-   119,930,880 individual port accesses.
+   119,275,520 individual port accesses.
 2. Fill **all planes** with coordinate tags before reading them
    back. Repeat with complemented tags. In each 64-bit word the
    low 32 bits encode port, plane, row, bank pair, beat and slot
@@ -132,8 +118,8 @@ Switching all ports at once would still check each cell. However,
 it removes the idle-neighbor opportunities in the experiment below.
 Using fewer ports requires longer, but may help if simultaneous
 activation exceeds electrical limits. With four active ports at
-200 ns per command, the raw data portion takes 7.329 s before
-holds and 7.393 s with them. The [card study](../README.md) gives both price sensitivities.
+220 ns per command, the raw program takes 7.995764 s before
+holds. See the [cost comparison](../PROCESS.md#test-time).
 
 ## What the fault experiment tests
 
@@ -153,7 +139,7 @@ compares the projection to the full order on three addresses.
 | Same address, one port at a time | 5,760 / 5,760 |
 | Different addresses in either order, rotating | 11,520 / 11,520 |
 | Stuck and blocked transitions on a four-page model | 512 / 512 |
-| Read, write or two-way aliases on a 192-word model | 110,016 / 110,016 |
+| Read, write or two-way aliases on a 128-word model | 48,768 / 48,768 |
 | Consistent read and write swaps on that model | 0 / 4 |
 
 These are counts of synthetic cases. This model deliberately
@@ -203,12 +189,12 @@ exercise the proposed trigger.
 
 ### Time for the extra writes
 
-The extended controller issues 22,884,888 commands with
-414 refresh requests and 416 sweeps. At a cold open on
-every command this takes 5.1258544 s including holds. The array
-time including full-rate work is 5.214571248 s. Scale its floor
-by the 60/44 raw page count ratio to 5.209087418 s. Charge
-the longer time. Leave logic and link time intact for **$0.44 per stack**.
+The extended controller issues 22,629,392 commands with
+388 refresh requests. At 220 ns per command this takes
+5.58479712 s including both holds. Array work including
+service takes 5.715665728 s. Scale its floor by the 60/44
+raw page count ratio to 4.797933382 s. Charge the longer
+time. With logic and link time unchanged this gives **$0.45**.
 
 There is a faster conditional option. Reuse a page **only** for
 a paired write at the same plane, row, pair and mask. Every
@@ -216,11 +202,11 @@ read still opens the page afresh. Never keep a page through a
 refresh. The controller exposes `reuse_row` on qualifying writes.
 [order_test.cpp](order_test.cpp) reconstructs the decision from
 the previous accepted command, including waits and refreshes.
-It counts 5,996,544 hits after reads and 5,996,304 after writes.
+It counts 5,963,776 hits after reads and 5,963,536 after writes.
 [page_hits](screen.py) independently counts the 240 interruptions
 by locating 75,000-command boundaries inside the triplets.
 
-Assume a hit saves the 100 ns open. Keep the full 64 ns transfer
+Assume a hit saves the 120 ns open. Keep the full 64 ns transfer
 and 36 ns for turnaround, write recovery and control. The next
 opposite write must reach the cells separately. The [CROW DRAM
 background, §2](https://ghose.web.illinois.edu/papers/19isca_crow.pdf#page=3)
@@ -232,25 +218,23 @@ conditions fail, use cold commands. Even with correct final data,
 coalescing the two writes can remove the intended disturbance.
 
 For time savings D on raw page commands, multiply the original
-array allowance by max(1, 60/44 − D/(16,490,496 × 200 ns)).
-Charge the larger of that and actual scheduled array time.
-The 100 ns case needs **4.015286448 s** in this bucket, above
-the scaled allowance. This costs one cent more per stack.
-Charge the standard cold program in the entry.
+array allowance by max(1, 60/44 − D/(16,400,384 × 220 ns)).
+Charge the greater of the allowance and the actual array
+time below.
 
-| Extended option | Array work with service check, s | USD/stack | USD/card |
+| Extended control | Array incl. service, s | Stack test USD | Card USD |
 | --- | ---: | ---: | ---: |
-| All qualifying writes at 100 ns | 4.015286 | 0.37 | 128.93 |
-| 102 ns | 4.039272 | 0.37 | 128.93 |
-| 120 ns | 4.255143 | 0.38 | 129.02 |
-| 100 ns only immediately after reads | 4.614917 | 0.40 | 129.19 |
-| No reuse | 5.214571 | 0.44 | 129.54 |
+| All qualifying writes at 100 ns | 4.284388 | 0.37 | 101.62 |
+| 102 ns | 4.308243 | 0.37 | 101.62 |
+| 120 ns | 4.522935 | 0.39 | 101.80 |
+| 100 ns only immediately after reads | 5.000013 | 0.41 | 101.97 |
+| No reuse | 5.715666 | 0.45 | 102.32 |
 
 ## Holding both values
 
-The ordinary scan can refresh a group within 16.1712 ms. The
+The ordinary scan can refresh a group within 17.89776 ms. The
 [service trace](../control/README.md#refresh-interval) can leave it
-for 19.844480 ms, so an 18 ms cell could pass and then lose data.
+for 19.738171 ms, so an 18 ms cell could pass and then lose data.
 Adapt the paired sweeps in [Liu et al., Fig. 3](https://pdl.cmu.edu/ftp/NVM/dram-retention_isca13.pdf#page=4)
 to the coordinate tags, twice per stack. The **32 ms** target uses
 the same ISSI comparison as the service schedule. It is a test
@@ -258,8 +242,8 @@ condition for this study. There is no retention specification for
 the proposed stack.
 
 * Write all tagged pages on all planes without remapping. After
-  the final write to plane 5, the tester extends one refresh request.
-  It visits all 11,712 groups in order, waits 30.8288 ms, visits
+  the final write to plane 3, the tester extends one refresh request.
+  It visits all 11,648 groups in order, waits 30.60224 ms, visits
   them again in the same order, then acknowledges the request.
   No reads, writes or other refreshes may intervene. Keep error
   correction and automatic background operations off.
@@ -269,19 +253,17 @@ the proposed stack.
   The tester must track phase, issue the sweeps, time the interval
   and check completion independently. The chip supplies the existing
   stalled request, tag source and comparator.
-* At 100 ns per group, the first visit to group g starts at 100g ns.
-  The second starts at 1,171,200 + 30,828,800 + 100g ns. Each gap
-  is exactly 32 ms between starts in this model. Only **one** of
-  the two sweeps is extra per polarity. The first sweep is
-  already in the count of 342 requests. The two extended requests add 64 ms,
-  leaving 176.810 ms before the full-rate check at 200 ns per command.
+* For group g the first visit starts at 120g ns. The second
+  starts at 1,397,760 + 30,602,240 + 120g ns. Each gap is
+  exactly 32 ms between starts. The first sweep already counts
+  in the request total. Extending two requests adds 64 ms.
 
 [The command simulation](order_test.cpp) observes every tag
-descriptor, checks each of 2,998,272 page addresses per polarity
+descriptor, checks each of 2,981,888 page addresses per polarity
 for one write and one read and holds off acknowledgement for
 16 million extra 500 MHz cycles twice. It checks stable requests
 and a timestamp model of the tester sweeps. This covers the
-schedule for 2,998,272 × 32 × 1,036 = **99,398,713,344 bit
+schedule for 2,981,888 × 32 × 1,036 = **98,855,550,976 bit
 positions** per polarity, including addressable reserves. It does
 not simulate the charge on those cells or test inaccessible
 spares. The local refresh operation must restore the sensed
@@ -290,23 +272,24 @@ value. A decay to the wrong value must persist to readback.
 [The comparator simulation](hold_tb.v) samples one bit on port 15
 in each group, varying beat and wire. Model a cell that flips
 if its sensitive state is held past its limit. Try each possible
-weak state with the tag and its inverse. The 23,424 cases below
+weak state with the tag and its inverse. The 23,296 cases below
 count group and weak state. Each gets two page reads.
 
 | Limit | Gap | Cases that raise an alarm |
 | ---: | ---: | ---: |
-| 18 ms | 16.1712 ms | 0 / 23,424 |
-| 18 ms | 32 ms | 23,424 / 23,424 |
-| 32 ms | 32 ms | 0 / 23,424 |
+| 18 ms | 16.39776 ms | 0 / 23,296 |
+| 18 ms | 32 ms | 23,296 / 23,296 |
+| 32 ms | 32 ms | 0 / 23,296 |
 
-The test runs 140,544 page reads with 23,424 alarms, 264 on
-check positions. The pass at equality is a convention of the
+The test runs 139,776 page reads with 23,296 alarms, 264 on
+check positions. The shorter case waits 15 ms after one sweep.
+The pass at equality is a convention of the
 threshold model. Real parts need characterization and guard
 time. [Pattern dependence and changing retention times](https://pdl.cmu.edu/ftp/NVM/dram-retention_isca13.pdf#page=9)
 can defeat a one-time pair of patterns. Process and temperature
 corners and the rates of false rejects and escapes are unknown.
-If a lot only supports a 16 ms target, the test needs both a
-shorter ordinary interval and a shorter deliberate gap.
+For a 16 ms retention limit change the two holds too and
+check ordinary refresh at the shorter interval.
 
 ## Locating an error
 
@@ -315,39 +298,33 @@ diagnostics use the same comparator and hold the descriptor through
 the final comparison. Capture the 16 flags against the current
 request, clear them together with reads off and then advance.
 One extra clock drains the compare pipeline, one samples and
-clears it. At 500 MHz these two clocks take 4 ns. Reserve 16 ns
-extra per command for a 216 ns diagnostic trace. Keep 75,000
-commands between ordinary sweeps for a maximum row wait of
-17.3712 ms outside the two holds, including refresh. [Recomputing](screen.py)
-gives 3.907035 s on arrays including the two holds
-and 0.205398 s on interfaces. With the full-rate checks, charge
-$0.38 for this diagnostic program, or $129.02 per card.
-This uses the existing hardware divider. A shorter window is
-a separate control. For 16 ms including
-the 1.1712 ms refresh, fit at most 68,651 commands at 216 ns.
-Each 624,640-command scan then needs ten blocks instead of nine.
-The other stages still fit one block each. Adding 24 sweeps
-raises the array time to 3.871144 s before intentional holds.
-Using two 16 ms gaps brings that to 3.903144 s before full-rate work.
-This would require changing the hardware divider and rechecking
-the sequencer. Only the 75,000-command version was synthesized.
+clears it. At 500 MHz these two clocks take 4 ns. Reserve
+16 ns extra per command for a separate 236 ns diagnostic run
+on a rejected stack. With the standard controller's 75,000
+commands per block that requires 19.09776 ms plus the ability
+to survive the two intentional holds. With the 1 GHz checks
+[the model](screen.py) gives 4.554220352 s of array work and
+0.178036832 s of link work. The test costs $0.39 if used in
+place of the normal test. Recovery and retest are extra.
+On a part that cannot hold that long, reduce the block length
+before using diagnostic results.
 
 Report a 32-bit record per command containing the port mask of
 failures, a valid bit, a link-test indicator and a 14-bit group ID.
-The result path must drain at 20 MB/s per stack at 200 ns, or supply
+The result path must drain at 20 MB/s per stack for the 236 ns run, or supply
 equivalent buffering. Retain a sticky aggregate in the tester as
 well. The external reporting link and driver are requirements.
 Do not continue with dropped records, interface errors or timeouts.
 
 ~~~text
-group = (2 × row + floor(pair/16)) × 6 + plane
+group = (2 × row + floor(pair/16)) × 4 + plane
 ~~~
 
 [diagnose_tb.v](diagnose_tb.v) uses the actual comparator on one
-port. For each of 11,712 groups flip a bit on beat zero and, on
+port. For each of 11,648 groups flip a bit on beat zero and, on
 a different read, on beat 31. Change the wire with the group ID.
 Follow each faulty page with a clean one. The test checks all
-23,424 alarms and 23,424 clean reads, including check wires.
+23,296 alarms and 23,296 clean reads, including check wires.
 It tests address reporting against a held descriptor. It does
 not recreate the underlying physical faults.
 
@@ -383,15 +360,15 @@ The totals below include those delay cells.
 
 | Cell area including delay cells | µm² |
 | --- | ---: |
-| 66-register controller | 81.312660 |
+| 66-register controller | 82.070820 |
 | Largest of 16 lanes | 1,031.199660 |
-| Actual sum with controller | 16,136.735760 |
-| Controller and 16 largest lanes | 16,580.507220 |
+| Actual sum with controller | 16,137.493920 |
+| Controller and 16 largest lanes | 16,581.265380 |
 
 Use the [40% utilization setting for ASAP7 ibex](https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/3dd5892cd1d7559b1c9a1efadd25adde5b6c2820/flow/designs/asap7/ibex/config.mk)
-as a placement allowance. Start with 0.04145126805 mm². With the
+as a placement allowance. Start with 0.04145316345 mm². With the
 three kinds of monitor below this fits in 0.05 mm². Charge 0.06 mm²
-instead to cover the [optional controller](paired/README.md#implementation-boundary).
+instead to cover the [selected controller](paired/README.md#implementation-boundary).
 This is a transfer from an academic library and floorplan.
 For the 500 MHz boundary use 2,000 ps between clock edges,
 100/50 ps setup/hold uncertainty, inputs arriving 100–300 ps
@@ -424,26 +401,26 @@ The 500 MHz raw test can miss a wire that arrives late at 1 GHz,
 a wrong queue entry or an error covered up by correction.
 Run two full-rate checks with all ports active, the [inference
 sequencer](../control/README.md) and [codec](../ecc/README.md).
-One uses six different physical groups and an off-chip comparison
+One uses four different physical groups and an off-chip comparison
 to test the wires. The other uses a local comparator and covers
 every group that can serve the workload, including replacements.
 Run both before loading the model. Neither needs to preserve other
 DRAM data. Each trip writes and reads one group of 16 pages per
 port, 1 MiB in all. The checks are destructive.
 
-### Six interface bursts
+### Four interface bursts
 
 1. Load one 1 MiB pattern and 50 command words. Start with empty
    queues and no replacements. Use the word order in [speed.cpp](speed.cpp),
    with the standard C++ mt19937 engine seeded with 3417. Reuse
-   the data across all six planes. The normal encoder generates
+   the data across all four planes. The normal encoder generates
    different checks for their addresses.
-2. Select rows 0, 1, 487, 488, 919 and 920 respectively. On even
+2. Select rows 0, 727, 728 and 1,381 respectively. On even
    planes use pairs 0–15 and on odd planes use pairs 16–31. Use
    logical stack ID 3 in test mode on each stack. Each direction
    transfers 512 beats without a gap. Issue one group open at
-   tick 0, then 16 writes starting at tick 100 spaced by 32 ticks.
-   Repeat at 820 and 920 for reads. There are 34 commands and
+   tick 0, then 16 writes starting at tick 120 spaced by 32 ticks.
+   Repeat at 800 and 920 for reads. There are 34 commands and
    16 queue reads. Keep other stages idle. No other DRAM data
    needs to survive this test.
 3. Supply each intended beat address two ticks before its data
@@ -482,14 +459,14 @@ supervisor and analog channel.
   channel. It does not show that a receiver will see each transition.
 * For each of 16,576 wires hold its previous value on one rise and
   one fall, on writes and returns separately. Inject at most one
-  held bit per port per beat. Test all six planes. Every one of
-  the 397,824 substituted bits was corrected and flagged. A
+  held bit per port per beat. Test all four planes. Every one of
+  the 265,216 substituted bits was corrected and flagged. A
   payload-only comparison would miss those faults. This is an
   isolated one-beat delay model. Multiple concurrent failures,
   defects inside a strobe and persistent timing shifts can behave
   differently.
-* Both simulations give 1,689,600 clocks for 1,056 runs, with
-  540,672 beats in each direction. These include ten injected
+* Both simulations give 1,126,400 clocks for 704 runs, with
+  360,448 beats in each direction. These include ten injected
   runs per port and plane as well as a clean run. A separate
   check applies each single flag on each of 512 beats and every
   port of one monitor, 4,096 cases. It also checks four partial
@@ -497,18 +474,18 @@ supervisor and analog channel.
 
 ### All usable groups
 
-Visit both halves of six planes on rows 0–920 and all 16
+Visit both halves of four planes on rows 0–1,381 and all 16
 [replacement rows](../control/README.md#replacing-damaged-groups)
-960–975. The 468 groups on rows 921–959 cannot be used by this
+1,440–1,455. The 464 groups on rows 1,382–1,439 cannot be used by this
 controller. They still get the raw tests. For a replacement at
-row 960+j, temporarily program slot j with source row j on that
+row 1,440+j, temporarily program slot j with source row j on that
 plane and half. Form the codeword from the original address.
 Restore a verified table before service. Test mode needs permission
 to reset and reload the table independently of field operation.
 The enumeration in C++ visits the halves of a plane consecutively.
-The group number for reports is still 12 × row + 6 × half + plane.
+The group number for reports is still 8 × row + 4 × half + plane.
 
-For each of 11,244 groups make four destructive trips. Load two
+For each of 11,184 groups make four destructive trips. Load two
 1 MiB source images, A and its complement, once. Use the same
 command times as the interface bursts but check payloads **after**
 the FIFO with [return_check.v](return_check.v). The test drains
@@ -547,31 +524,31 @@ extra pages use 802 of 912 allowed pages.
   while idle. Flush at least two edges after the final word.
   Reject missing completion, malformed status or any alarm.
 
-[The simulation](speed.cpp) drives all 44,976 trips through one
-of four identical command blocks. It checks 92,110,848 clocks
-and 23,027,712 full-width beat times per direction. The full
-program would move 47,160,754,176 payload bytes **each way** per
-stack. It targets 95,426,838,528 assigned physical bit positions
-including checks. Direct requests to all 660 reserved groups
+[The simulation](speed.cpp) drives all 44,736 trips through one
+of four identical command blocks. It checks 91,619,328 clocks
+and 22,904,832 full-width beat times per direction. The full
+program would move 46,909,095,936 payload bytes **each way** per
+stack. It targets 94,917,623,808 assigned physical bit positions
+including checks. Direct requests to all 592 reserved groups
 instead raised an issue error at cycle 48.
 
 Simulate payloads on a sample, using one port at a time and
-behavioral storage. Take rows 0, 1, 487, 488, 919, 920 and the
-sixteen replacement targets, all twelve plane and half choices
+behavioral storage. Take rows 0, 1, 727, 728, 1,380, 1,381 and the
+sixteen replacement targets, all eight plane and half choices
 and all four passes. Select port (row index + 7 × (2 × plane +
 half)) mod 16. With one clean and fourteen injected conditions
-per case this gives 15,840 trials on both RTL and routed blocks.
+per case this gives 10,560 trials on both RTL and routed blocks.
 
 | Condition | Trials |
 | --- | ---: |
-| Clean | 1,056 |
-| Single, double, triple, quartet, three check bits, two other data bits or eight data bits | 7,392 |
-| Queue corruption, beat swap or other port's data | 3,168 |
-| One lane missing, entire beat missing, extra beat or late sequence | 4,224 |
+| Clean | 704 |
+| Single, double, triple, quartet, three check bits, two other data bits or eight data bits | 4,928 |
+| Queue corruption, beat swap or other port's data | 2,112 |
+| One lane missing, entire beat missing, extra beat or late sequence | 2,816 |
 
-All 14,784 injections produced an alarm. There were 3,168
-correction and 2,112 rejection indications and 11,616 payload
-mismatches, with overlap. In **5,280** trials only the payload
+All 9,856 injections produced an alarm. There were 2,112
+correction and 1,408 rejection indications and 7,744 payload
+mismatches, with overlap. In **3,520** trials only the payload
 check caught the error. These were the selected four- and
 eight-bit errors, queue faults, swaps and other-port words.
 A correction indication on a multiple-bit fault can accompany
@@ -598,7 +575,7 @@ DRC report. The mapped and routed transitions match.
 | Slice | 128 × 6.912 × 8.640 | 133.986 / 46.983 | 277.419 / 55.678 | 356.283 / 29.980 |
 
 Combined with the raw test logic the outlines give
-0.04979102805 mm². Worst vectorless reports of 0.0979809,
+0.04979292345 mm². Worst vectorless reports of 0.0979809,
 0.0480217 and 0.0301012 mW per block add 4.437 mW per stack.
 This omits inter-block extraction and test-mode power sign-off.
 
@@ -608,12 +585,10 @@ Production runs the clean programs only. Allow a continuous
 local clock, a separate millisecond of setup per plane for
 each program and **512 MB/s** effective tester payload.
 The interface program sends two 1 MiB images plus 512 bytes
-of commands and status per plane, 12,585,984 bytes total.
-At 1,600 ns per local run, the six runs, setup and transfers
-add 30.5916 ms to 199.032 ms raw. The 235.74841344 ms allowance
-requires at least 342.88 MB/s at zero setup or **409.88 MB/s**
-with setup, rounded up. A 256 MB/s tester costs the same rounded
-price after charging its longer program.
+of commands and status per plane, 8,390,656 bytes total.
+At 1,600 ns per local run, the four runs, setup and transfers
+add 20.3944 ms to 153.39872 ms raw. The 217.14075648 ms
+allowance still covers this at 256 MB/s.
 
 The array program uses two images plus 8,192 bytes for commands
 and tables and 64 bytes per trip. Fit 128 slice flags and
@@ -623,16 +598,15 @@ Use table and command templates already resident on chip.
 Allow 4 µs of local control overhead per trip. In total,
 
 ~~~text
-2 × 1,048,576 + 8,192 + 44,976 × 64 = 4,983,808 bytes
-4,983,808 / (512 × 10⁶) = 9.734 ms
-44,976 × (2,048 + 4,000) ns + 6 ms + 9.734 ms = 287.748848 ms
+2 × 1,048,576 + 8,192 + 44,736 × 64 = 4,968,448 bytes
+4,968,448 / (512 × 10⁶) = 9.704 ms
+44,736 × (2,048 + 4,000) ns + 4 ms + 9.704 ms = 284.267328 ms
 ~~~
 
-At 20 MB/s these schedules take 4.170392 s and 0.834341 s
-including raw commands and holds. At the same rate per hour
-this gives $0.41 per stack or **$129.28 per card**. Speed may
-also affect the hourly price. Neither control latency nor
-effective rate follows from the 12 GB/s host link on a card.
+At 20 MB/s the standard controller consumes 4.530533 s on arrays
+and 0.576938 s on interfaces. This costs $0.41 per stack or
+**$101.97 per card**. See [paired timing](paired/README.md#timing)
+for the corresponding sensitivity on the selected controller.
 
 ## Reproduce
 
@@ -655,10 +629,10 @@ verilator --cc --exe --build -j 2 --top-module screen_order \
 "$work/obj/Vscreen_order"
 ~~~
 
-The lane test expects 42,400 vectors and 27,626 injected data
+The lane test expects 44,448 vectors and 27,626 injected data
 mismatches. The controller test compares every command and
-expects 16,888,344 transfers and 342 refresh requests in standard
-mode, then 22,884,888 and 414 in extended mode. Add two sweeps
+expects 16,665,616 transfers and 308 refresh requests in standard
+mode, then 22,629,392 and 388 in extended mode. Add two sweeps
 in each. It checks the open-page hint under backpressure. For
 mapping, set `LIB` to the pinned NLDM directory linked above.
 Files may be plain or gzipped. The FF SIMPLE file uses revision
@@ -694,12 +668,12 @@ bash speed.sh "$work/control" "$work/ecc" "$work/burst"
 
 Without `PDK7` this uses RTL only. With the same `PDK7` exported
 for both builds, the last step also runs the routed gates and
-compares both reports. The outputs include six lines with
+compares both reports. The outputs include four lines with
 137,373,600 pairs and 2,197,977,600 combinations per plane,
 followed by
 
 ~~~text
-wire test 1689600 ticks 1056 runs 540672 beats each way 397824 corrections
-PASS 92110848 control ticks, 44976 trips, 23027712 full-width beats each way
-trips 15840 payload 11616 corrected 3168 rejected 2112 only-local 5280
+wire test 1126400 ticks 704 runs 360448 beats each way 265216 corrections
+PASS 91619328 control ticks, 44736 trips, 22904832 full-width beats each way
+trips 10560 payload 7744 corrected 2112 rejected 1408 only-local 3520
 ~~~

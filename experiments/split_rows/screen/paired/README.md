@@ -5,10 +5,11 @@
 The [card](../../README.md) uses two raw link sweeps and a full
 bank-selective test. Both memory decks use the same column
 steering. Only one logical plane drives a port at a time.
-The **$43.60** estimate needs a 120 ns opening and independent
-bank enables. The same sequences with 100 ns page hits cost
-**$43.78** per card. A fresh opening on every page gives
-**$45.24**. No change in yield or shipped defect rate is claimed.
+The **$38.48** estimate needs a 120 ns opening and independent
+bank enables, 1 GHz lanes and partial overlap with logic test.
+Using the same tests without overlap gives **$38.91**. A fresh
+opening on every page gives **$40.54**. No change in yield or
+shipped defect rate is claimed.
 
 Keep the [raw lane](../lane.v), both [32 ms holds](../README.md#holding-both-values)
 and the two [service-rate checks](../README.md#service-rate-burst).
@@ -38,10 +39,10 @@ and a complete new test on any repaired stack are additional.
 This sequence exercises every selectable wire. It checks storage
 at every address **on the final map**. It cannot rule out a weak
 cell on a disconnected column. Price two complete endpoint maps
-for $0.70 per stack ($46.53/card), or three full passes including
-an arbitrary final map at $1.05 ($49.55). Another option repeats
-both link tests and the full test at a second condition, $0.72
-($46.71). Temperature stabilization and fixture costs are extra.
+for $0.47 per stack ($40.46/card), or three full passes including
+an arbitrary final map at $0.70 ($42.44). Another option repeats
+both link tests and the full test at a second condition, $0.48
+($40.54). Temperature stabilization and fixture costs are extra.
 
 ## Why change the order?
 
@@ -165,78 +166,95 @@ of the memory and tester.
 [raw.v](raw.v) joins the command generator, 500 MHz timer and one
 sample decoder. Hold `force_cold`, `short_chain` and `full_open`
 constant through a run. Reset before starting and clear all lane
-flags with reads disabled. The timer issues a 120 ns opening and
-32 beats of 2 ns. Keep a further 36 ns after every write, last
-read and direction change. With `short_chain` the seven internal
-read-to-read gaps per eight-page opening can use 16 ns each.
-They stay on the same plane and port mask with a different
-bank pair. No gap before closing is shortened. The command
-stream does not await a remote reply per page.
+flags with reads disabled. At each 2 ns tick send two of the
+same 32 beats through [the pad unit](shift.v) at 1 GHz. An open
+takes 120 ns. Always leave 36 ns after a terminal page, including
+before every row or direction change. With `short_chain` leave
+12 ns between reads and 24 ns between writes inside a group.
+Both use the same plane and port mask and touch different pairs.
+The shorter spacing never crosses a refresh.
 
-The full program has 29,338,640 page transfers, including 265,232 wire tests.
-Of 26,091,520 transfers on partial masks, 13,698,048 reads and
-9,132,032 writes can skip the opening. Use all 16 ports for
-full patterns. The group never crosses a refresh.
+The main map needs 29,338,640 transfers. The 26,091,520 partial
+ones have 3,261,440 groups of eight. Three fifths are reads. In
+every group the first page pays for opening and the last pays
+the full recovery. Count seven internal gaps per group.
 
 ~~~text
-New opening every time
-    29,338,640 × 220 + 518 × 1,397,760 + 64,000,000 = 7,242,540,480 ns
+New opening every time, in ns
+    29,338,640 × 188 + 518 × 1,397,760 + 64,000,000 = 6,303,704,000
 Reuse within each opening
-    29,338,640 × 220 − 22,830,080 × 120
-    + 332 × 1,397,760 + 64,000,000 = 4,242,947,520 ns
-Shorter read gaps
-    4,242,947,520 − 13,698,048 × 20 = 3,968,986,560 ns
+    29,338,640 × 188 − 22,830,080 × 120
+    + 332 × 1,397,760 + 64,000,000 = 3,304,111,040
+Shorter internal gaps
+    3,304,111,040 − 13,698,048 × 24 − 9,132,032 × 12 = 2,865,773,504
+Alternate-map link test
+    265,232 × 188 + 68 × 1,397,760 = 144,911,296
 ~~~
 
-For partial groups with reuse, 122,880 transfers at up to
-(120 + 8 × 100) / 8 ns each plus a full sweep take at most
-15.52896 ms. Elsewhere 65,536 × 220 ns plus a sweep gives
-15.81568 ms. A full sweep restores all 11,648 groups at 120 ns
-each. During the two deliberate holds the second sweep starts
-exactly 32 ms after the first. The 332 requests therefore cause
-334 sweeps. The interface work consumes 153.39872 ms raw.
+A full group interval at 122,880 × (120 + 8 × 68) / 8 ns
+plus refresh fits 11.5968 ms. Elsewhere the maximum is
+65,536 × 188 ns plus refresh or 13.718528 ms. Hold each tag
+polarity for 32 ms, using the same-order refresh pair. The
+[clock test](clock_test.cpp) checks the gaps at each address.
+No data must survive between programs. Abort on a missed
+transfer, timeout or clock stop. Both raw programs together
+take 3.010684800 s in the model.
 
-Before that program, `links_only` issues 265,232 transfers,
-68 sweeps and no holds in 153.39872 ms. Both programs together
-use **29,603,872** page transfers, 400 refresh requests (402 sweeps)
-and **4.12238528 s** of raw time. The [clock test](clock_test.cpp)
-counts every cycle in the second mode separately. Between programs
-no data must survive. Reset flags and treat an aborted or incomplete
-test as a failure. The unit test does not drive a physical fixture.
+The [budget](budget.py) uses one 1.741824 s logic interval.
+Keep 14/8 intervals on the array, scaling up proportionally for
+a transfer span above 16,400,384 × 220 ns. Count both walks
+and apply the full 10.8% link minimum. Charge the larger of
+each allowance and actual scheduled work including [setup,
+configuration and the service path](../README.md#tester-time).
+Use 512 MB/s unless indicated. Round up once per stack at
+[the common rate](../../PROCESS.md#test-time).
 
-The [budget](budget.py) keeps the logic, link and 14/8 array
-allowances and both service checks. Increase the array floor
-in proportion to page time above 16,400,384 × 220 ns. Pay for
-the longer of that floor and the measured command count at the
-chosen clock plus overhead. Apply the [same tester rate](../../PROCESS.md#test-time)
-throughout. Charge another five 1 ms setup slots for the extra link
-program and return to the shipping map. Transfer 1,536 bytes for
-the two 256-byte map writes and readbacks plus
-512 bytes of status. The final setup fits the ordinary command
-budget. With the extra link work, charge 332.19484 ms for interfaces.
+| Timing or test change | Array incl. service, s | Stack test USD | Card USD |
+| --- | ---: | ---: | ---: |
+| 44 ns read, 56 ns write, 50% overlap | 3.005130 | 0.24 | 38.48 |
+| Same, 30% | 3.005130 | 0.26 | 38.65 |
+| Same, no overlap | 3.005130 | 0.29 | 38.91 |
+| 54 ns read | 3.142110 | 0.25 | 38.57 |
+| All page slots 68 ns | 3.443467 | 0.27 | 38.74 |
+| No reuse and no overlap | 6.443060 | 0.48 | 40.54 |
+| Selected, 20 MB/s tester | 3.243848 | 0.28 | 38.82 |
 
-| Time per internal read, ns | Array incl. service, s | Stack test USD | Card USD |
-| ---: | ---: | ---: | ---: |
-| 80 | 4.099855 | 0.36 | 43.60 |
-| 81 | 4.113553 | 0.36 | 43.60 |
-| 90 | 4.236836 | 0.37 | 43.69 |
-| 100 | 4.373816 | 0.38 | 43.78 |
-| 220, all cold | 7.373409 | 0.55 | 45.24 |
-| 80, 20 MB/s tester | 4.338574 | 0.40 | 43.95 |
+### Concurrent work
 
-81 and 90 ns are sensitivities. The RTL supports 80, 100 and
-all cold. The first row has 64.02 ms to the next cent per
-stack. Use 512 MB/s except in the last row, a continuous test
-clock within each program and [these setup times](../README.md#tester-time).
-Reserve setup for pipeline fill and drain.
+Use the technique in [Combining Scan Test and Built-in Self
+Test](https://doi.org/10.1007/s10836-006-8950-7) following
+[@Neutize in #460](https://github.com/Neutize/lamport/tree/463e7db29903ef5e77351d48f384916234e84ed6/experiments/parallel_ring/striped).
+Here the denominator includes the entire site. The 14 panels
+and 1.92 mm² of vector logic occupy 52.84% of it. As an estimate
+of their share of logic time, round down to 50%. Assign them
+0.870912 s. Isolate the result path and use independent local
+patterns and capture, leaving clocks on the raw path continuous.
+Use the ordinary operand and result ports for functional
+patterns. Keep the crossed paths, alarms and everything shared
+with memory in the separate half. Do not count tester bandwidth
+for simultaneous off-chip pattern streaming. This requires local
+pattern generation and signature checks or local scan compression.
 
-Count 4,358,619,136 bank rows including refresh and 8,223,145,984
-port beats across the two runs. Charging 1.1264 pJ on all
-1,056 physical wires and [1.8 or 6 nJ per row times 1.28](../../ARRAY.md#row-energy)
-gives 4.81 or 10.49 W averaged over raw time. A full refresh
-requires 32.768 W for the rows alone. The bit charge may already
-include some of this work. [The stress calculation](../../columns/schedule.py)
-checks sustained transfer cases as well.
+Give credit only during partial eight-page tests. A read group
+costs 496 ns, a write group 580 ns. The clock trace leaves
+1.726832624 s across 213 windows after subtracting 1 µs from
+each end for entry and exit. It excludes every refresh, retention
+hold, wire and tag program, setup and service check. The controller
+does not drive a production logic test. Area need not predict
+scan time. ATPG, local sequencers, isolation, clocks, mode
+switching and fault coverage still need implementation. The
+routed panels have functional registers without scan insertion.
+Use the no-overlap row if this partition cannot be isolated.
+
+Charge 4,358,619,136 row activations and 8,223,145,984 port-beats.
+At 1,056 physical bits, 1.1264 pJ/bit and [1.8 or 6 nJ per
+row times 1.28](../../ARRAY.md#row-energy) this gives 6.58 or
+14.37 W averaged over raw time. Row energy can be counted twice
+here. A full cold pattern needs 24.16 W sustained, refresh 32.768 W.
+The partial reads are at most 6.894 W over a repeated group.
+[rails.py](../../rails.py) includes a concurrent sensitivity with
+7 W on memory and 10 W additional on arithmetic. Peak activation,
+fixture limits and transitions between tests require measurement.
 
 ## Implementation boundary
 
@@ -250,7 +268,7 @@ and 14 to none. During a restore use the indicated half across
 all ports. Use identical fixed latency for each command path.
 Delay the comparison descriptor and read strobe to match the
 memory return. Drain the final compare before sampling all
-sixteen sticky error bits. Reject a timeout, missed transfer
+32 sticky error bits, two per port. Reject a timeout, missed transfer
 or clock failure even if the data flags are clear.
 
 [Partial activation](https://arxiv.org/pdf/2207.13795#page=5)
@@ -261,6 +279,35 @@ sense timing and write recovery are device requirements. The
 simulation observes launch signals. It does not simulate the
 analog arrays or a routed command tree.
 
+### Two beats per tick
+
+The low word launches on the even edge. Store its mate for the
+odd edge. On reads shift two samples into a local register at
+the next even edge, then compare them with the corresponding
+address four ns after the first sample. The sticky alarm is
+valid at six ns. The [data test](shift_tb.v) uses 16 clean and
+2,584 damaged returns. It covers all 1,036 positions on both
+phases and injects at every beat. It changes the launch index
+on the odd edge and checks when each alarm appears.
+
+Use fixed latencies. For a read at t at the root, deliver the
+command at t+16, start returning beats at the memory pads at t+20
+and deliver data at the logic checker at t+32. The return path
+includes a further 4 ns of alignment and 8 ns of transport.
+Bypass the ECC pipeline. Compare the 16 beat pairs at t+36,
+t+38, …, t+66. The last alarm is valid at t+68. For a write
+at t, present pairs at t through t+30 so beats reach the memory
+at t+16 through t+47. Test descriptors must follow the data.
+Use separate 18-cycle descriptor delays at 500 MHz for reads.
+They fit the shared command storage at 18 × 64 bits per port
+versus 16 × 192. Budget the valid strobes in that width.
+The clock test checks both the pad interval and the shared
+pattern input on every command, including retirement before
+refresh. The [column simulation](../../columns/schedule.py)
+checks pulses, bus turnaround, last write recovery and restore.
+External return skew, clock trees and descriptor retiming across
+the die are still design requirements.
+
 [gates.py](gates.py) maps the joined controller with one decoder
 and also maps a standalone decoder. Check reset and next-step
 equivalence after inserting the same three HB4 buffers per
@@ -270,19 +317,27 @@ at the boundary. Local ideal-wire setup and hold slack in ps are
 
 | Logic | TT | SS | FF |
 | --- | ---: | ---: | ---: |
-| Controller | 783.846 / 69.879 | 350.176 / 75.186 | 1010.999 / 52.520 |
+| Controller | 790.209 / 50.503 | 341.934 / 71.084 | 1022.228 / 37.880 |
 | Decoder | 1,130.480 / 36.159 | 1,039.689 / 52.109 | 1,175.748 / 25.659 |
+| 16-bit phase unit | 482.915 / 49.355 | 328.982 / 43.019 | 566.206 / 49.494 |
 
-The 166-register controller uses 206.438220 µm² after buffering.
-Charge another 64 × 4.446900 µm² for one standalone decoder
-per port and plane, even counting the sample again. Use 16 ×
-1,031.199660 µm² for the lanes. At 40% placement with the
-three [routed monitor outlines](../README.md#service-test-hardware),
-allocate 0.050815346 mm² rounded up to **0.06 mm²**. This
-leaves 0.386553 mm² in the active region at 14 panels.
-A 15th would exceed the selected footprint by 0.105895 mm².
-Local circuits on the memory wafer and global distribution
-still need physical sign-off.
+For the phase unit use a 1 ns period, 60/25 ps uncertainties,
+80–180 ps input delay, −25 to 180 ps output delay and 4 fF.
+Prove mapped next-state equivalence with matching arbitrary state
+and check convergence after four even edges. The 500 MHz
+controller has 166 registers and uses 206.846460 µm² after
+buffering. Add 64 standalone decoders at 4.446900 µm² each,
+32 [lane units](../lane.v) at the largest 1,031.199660 µm²
+and 16 × 65 phase units at 73.949760 µm² each. Round the last
+slice to 16 bits per port. At 40% placement plus the three
+[routed monitor outlines](../README.md#service-test-hardware)
+this gives **0.284334 mm²**. Round up to 0.29. Add 0.07 mm²
+for enables, local sequencing and clock distribution. This
+extra allowance is comparable to 16 × 1,056 data bits times
+five 0.2916 µm² register equivalents at 40%. Disable the raw
+clocks and clamp inactive inputs in service. This leaves
+0.191729 mm² active margin at 14 panels. A 15th panel would
+exceed the footprint by 0.219023 mm².
 
 ## Reproduce
 
@@ -303,5 +358,7 @@ verilator --cc --exe --build -j 1 --top-module raw_test --Mdir "$out/time" -O3 -
 "$out/time/Vraw_test" swap
 "$out/time/Vraw_test" cold
 "$out/time/Vraw_test" all short
+iverilog -g2012 -s check_pairs -o "$out/phase" ../lane.v shift.v shift_tb.v
+vvp "$out/phase"
 python gates.py "$LIB"
 ~~~

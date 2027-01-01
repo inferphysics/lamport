@@ -1,6 +1,7 @@
 """Check the order and timing logic, plus a separate bank decoder.
 
-Use the same clock, Liberty files and library subsets as ../synth.py.
+Use the same Liberty files and library subsets as ../synth.py.
+Check a 1 GHz launch and sampling slice plus 500 MHz control.
 The full path includes one representative decoder. Price another 64
 standalone decoders, one per port and plane, counting the sample twice.
 """
@@ -23,6 +24,7 @@ STATE = ["o_" + k for k in ORDER.split()] + ["t_" + k for k in ROOT.split()]
 INPUTS = "reset start swap force_cold full_open short_chain links_only"
 CONTROL = "raw_test"
 DECODE = "test_decode"
+PHASE = "shift_pair"
 LIBS = "-liberty SIMPLE_TT.lib -liberty INVBUF_TT.lib"
 
 
@@ -34,7 +36,7 @@ def yosys(work: Path, name: str, script: str) -> str:
 def prepare(work: Path) -> None:
     # Give each state variable a simple identifier before mapping. The
     # functional comparison exposes these same bits on gold and gate.
-    for rtl in ("order.v", "timing.v", "raw.v"):
+    for rtl in ("order.v", "timing.v", "raw.v", "shift.v"):
         shutil.copyfile(HERE / rtl, work / rtl)
     lines = [
         "read_verilog -sv order.v timing.v raw.v",
@@ -52,7 +54,7 @@ def prepare(work: Path) -> None:
     (work / "constraint").write_text("set_driving_cell BUFx4_ASAP7_75t_R\nset_load 4\n")
 
 
-def pad(work: Path) -> float:
+def pad(work: Path, flops: int) -> float:
     """Add a three-HB4 chain after each register, as in the base controller."""
     pads: list[str] = []
 
@@ -70,7 +72,7 @@ def pad(work: Path) -> float:
 
     pattern = r"(DFFHQNx1_ASAP7_75t_R \w+ \([^;]*?\.QN\()(\w+(?:\[\d+\])?)\)"
     code, n = re.subn(pattern, protect, (work / "net.v").read_text())
-    if n != 166:
+    if n != flops:
         raise ValueError(f"Unexpected number of mapped flops: {n}")
     (work / "post.v").write_text(code.replace("endmodule", "\n".join(pads) + "\nendmodule"))
     return n * 3 * 0.10206
@@ -78,9 +80,11 @@ def pad(work: Path) -> float:
 
 def build(work: Path, abc: str, top: str) -> float:
     ctl = top == CONTROL
-    rtl = "whole.v" if ctl else "timing.v"
-    state = " ".join(f"{top}/w:{name}" for name in STATE)
-    keep = "setattr -set keep 1 " + state if ctl else ""
+    phase = top == PHASE
+    rtl = "whole.v" if ctl else "shift.v" if phase else "timing.v"
+    names = STATE if ctl else ["prev", "odd", "older"] if phase else []
+    state = " ".join(f"{top}/w:{name}" for name in names)
+    keep = "setattr -set keep 1 " + state if state else ""
     script = f"""read_verilog -sv {rtl}
 hierarchy -check -top {top}
 {keep}
@@ -94,19 +98,24 @@ write_verilog -noattr -noexpr -nodec -simple-lhs net.v
     run = yosys(work, "map.ys", script)
     (area,) = re.findall(r"Chip area for module .+?: ([\d.]+)", run)
     cells = float(area)
-    if ctl:
-        cells += pad(work)
+    if state:
+        cells += pad(work, 166 if ctl else 96)
     else:
         if "DFF" in (work / "net.v").read_text():
             raise ValueError("Expected a combinational decoder")
         shutil.copyfile(work / "net.v", work / "post.v")
-    expose = "expose " + state if ctl else ""
+    expose = "expose " + state if state else ""
     steps = (
         "sat -seq 2 -set-at 1 in_reset 1 -prove trigger 0 -verify -prove-skip 1 check\n"
         "sat -seq 2 -set-at 1 trigger 0 -prove trigger 0 -verify -prove-skip 1 check"
         if ctl
         else "sat -prove trigger 0 -verify check"
     )
+    if phase:
+        steps = (
+            "sat -seq 4 -set in_next_pair 1 -prove trigger 0 -verify -prove-skip 3 check\n"
+            "sat -seq 2 -set-at 1 trigger 0 -prove trigger 0 -verify -prove-skip 1 check"
+        )
     proof = f"""
 read_liberty -ignore_miss_func -ignore_miss_dir -ignore_miss_data_latch SEQ_TT.lib
 read_liberty -ignore_miss_func -ignore_miss_dir SIMPLE_TT.lib
@@ -134,7 +143,7 @@ check -assert
 {steps}
 """
     proofs = yosys(work, "check.ys", proof)
-    if proofs.count("SAT proof finished - no model found: SUCCESS!") != 1 + int(ctl):
+    if proofs.count("SAT proof finished - no model found: SUCCESS!") != 1 + int(bool(state)):
         raise ValueError("Unexpected proof count")
     print(top, f"{cells:.6f} um^2 with buffers", flush=True)
     return cells
@@ -143,7 +152,13 @@ check -assert
 def timing(work: Path, top: str, corner: str) -> tuple[float, float]:
     ctl = top == CONTROL
     clock = BASE["CLOCK"].replace("INPUTS", INPUTS if ctl else "code*")
-    if not ctl:
+    if top == PHASE:
+        clock = BASE["CLOCK"].replace("INPUTS", "next_pair launch* sense*")
+        clock = clock.replace("period 2000", "period 1000")
+        clock = clock.replace("-setup 100", "-setup 60").replace("-hold 50", "-hold 25")
+        clock = clock.replace("-max 300", "-max 180").replace("-min 100", "-min 80")
+        clock = clock.replace("-min -50", "-min -25")
+    elif not ctl:
         # Virtual clock at the endpoints of a combinational path.
         clock = clock.replace(" [get_ports clk]", " -name clk")
     head = (
@@ -154,7 +169,7 @@ def timing(work: Path, top: str, corner: str) -> tuple[float, float]:
     out = subprocess.check_output(
         ["sta", "-no_init", "-exit", "case.tcl"], cwd=work, text=True, stderr=subprocess.STDOUT
     )
-    count = 7 if ctl else 4
+    count = 7 if ctl else 49 if top == PHASE else 4
     if f"count {count}\n" not in out or re.search(r"warning|error|unsupported|violated", out, re.I):
         raise RuntimeError(out)
     setup, hold = re.findall(r"(-?[\d.]+)\s+slack \(MET\)", out)
@@ -170,15 +185,15 @@ def run(lib_dir: Path) -> None:
         BASE["libraries"](lib_dir, work)
         prepare(work)
         area = 0.0
-        for top, copies in ((CONTROL, 1), (DECODE, 4 * 16)):
+        for top, copies in ((CONTROL, 1), (DECODE, 4 * 16), (PHASE, 65 * 16)):
             area += copies * build(work, abc, top)
             for corner in BASE["CORNERS"]:
                 print(corner, *timing(work, top, corner))
     # Single largest lane from ../synth.py and the three routed monitor types.
-    total = (area + 16 * 1031.199660) / 0.40
+    total = (area + 2 * 16 * 1031.199660) / 0.40
     total += 4 * 9.936 * 9.990 + 4 * 8.640**2 + 128 * 6.912 * 8.640
     print(f"Controls {area:.6f} um^2, total with lanes and monitors {total / 1e6:.9f} mm^2")
-    assert total < 60000
+    assert total < 290000
 
 
 if __name__ == "__main__":

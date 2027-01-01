@@ -38,7 +38,7 @@ if {$mode eq "boundary"} {
       set_input_transition 40 [get_ports paths]
       set inputs [get_ports {x* y*}]
     } else {
-      set inputs [get_ports {left* up* drain* first* shift*}]
+      set inputs [get_ports {left* up* drain* shift*}]
     }
   }
   # With zero external delays, max slack at a receiver is latest arrival.
@@ -72,7 +72,7 @@ switch $top {
     create_clock -period 500 [get_ports clk]
     set_clock_uncertainty -setup 25 [get_clocks clk]
     set_clock_uncertainty -hold 12.5 [get_clocks clk]
-    set inputs [get_ports {left* up* drain* first* shift*}]
+    set inputs [get_ports {left* up* drain* shift*}]
     set_input_transition -max 125 $inputs
     set_input_transition -min 3 $inputs
     set_input_delay -clock clk -max 375 $inputs
@@ -162,7 +162,7 @@ if {$mode eq "power"} {
 if {$mode ne "layout"} {error "unknown mode"}
 switch $top {
   patch {
-    initialize_floorplan -die_area {0 0 32.832 25.380} -core_area {0.216 0.270 32.616 25.110} -site asap7sc7p5t
+    initialize_floorplan -die_area {0 0 32.832 20.520} -core_area {0.216 0.270 32.616 20.250} -site asap7sc7p5t
   }
   feed {
     initialize_floorplan -die_area {0 0 32.832 2.70} -core_area {0.216 0.270 32.616 2.43} -site asap7sc7p5t
@@ -216,20 +216,20 @@ switch $top {
         for {set i 0} {$i < $n} {incr i} {
           set k [expr {$n*$col+$i}]
           set x [top_x $col [expr {$s == 50 ? 4*($i+1)+49 : $i+$s}]]
-          put_io [pin $a $k] $x 25.338 M5
+          put_io [pin $a $k] $x 20.478 M5
           put_io [pin $b $k] $x 0.042 M5
         }
       }
-      foreach {a b n s} {left right 8 0 first next_first 1 8 shift next_shift 1 9} {
+      foreach {a b n s} {left right 8 0 shift next_shift 1 8} {
         for {set i 0} {$i < $n} {incr i} {
           set k [expr {$n*$col+$i}]
-          set y [expr {(5700+12672*$col+144*($i+$s))*0.001}]
+          set y [expr {(4500+10272*$col+144*($i+$s))*0.001}]
           put_io [pin $a $k] 0.042 $y M4
           put_io [pin $b $k] 32.790 $y M4
         }
       }
     }
-    put_io clk 0.042 12.690 M4
+    put_io clk 0.042 10.260 M4
   }
   feed {
     for {set col 0} {$col<2} {incr col} {
@@ -281,7 +281,7 @@ switch $top {
   }
   default {error "unknown block"}
 }
-set density [expr {$top eq "finish_dot" ? 0.75 : ($top eq "patch" ? 0.77 : 0.60)}]
+set density [expr {$top eq "finish_dot" ? 0.75 : ($top eq "patch" ? 0.84 : 0.60)}]
 if {$top in {rotate_ports stagger}} { set density 0.58 }
 global_placement -density $density
 estimate_parasitics -placement

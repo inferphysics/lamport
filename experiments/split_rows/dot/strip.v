@@ -6,11 +6,10 @@ module strip (
     input wire new_paths,
     input wire [255:0] left,
     input wire [63:0] top,
-    input wire [31:0] first,
     input wire shift,
     input wire [7:0] scale_even,scale_odd,
     output wire [255:0] east,
-    output wire [31:0] next_first, next_shift,
+    output wire [31:0] next_shift,
     output wire [31:0] even_value,odd_value
 );
     wire [15:0] carry_down [0:16];
@@ -39,9 +38,9 @@ module strip (
             assign vertical=carry_down[i];
         end
         patch group4(.clk(clk),.left(left[i*16+:16]),.up(vertical),
-            .drain_a(da[i]),.drain_b(db[i]),.first(first[2*i+:2]),.shift({2{shift}}),
+            .drain_a(da[i]),.drain_b(db[i]),.shift({2{shift}}),
             .right(east[i*16+:16]),.down(carry_down[i+1]),
-            .next_first(next_first[2*i+:2]),.next_shift(next_shift[2*i+:2]),
+            .next_shift(next_shift[2*i+:2]),
             .row_a(da[i+1]),.row_b(db[i+1]));
     end
     finish_dot even(.clk(even_clk),.a(da[16][49:0]),.b(expand(db[16][11:0])),

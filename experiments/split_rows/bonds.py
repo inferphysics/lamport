@@ -11,10 +11,10 @@ from collections import Counter
 from collections.abc import Iterator
 from itertools import pairwise, product
 
-WIDTH, HEIGHT = 768, 1248
+WIDTH, HEIGHT = 708, 1248
 PITCH, RIM = 2, 24
 BANDS, BLOCKS = 8, 16
-UNIT = 48
+UNIT = WIDTH / BLOCKS
 GROUP = "APBGCAPBGC"
 SIGNALS = "ABC"
 PORTS, INTERFACES = 16, 1

@@ -1,14 +1,15 @@
 // Signed E4M3FN inputs. One sum bit at position 0 represents 2^-18.
 // A single cell in a vertical drain chain, with sign-extended exact products.
-// Empty slots shift redundant sums from the preceding row.
+// Drain selects the preceding row. The top row receives zero.
+// Shift 32 times before use and once for each result in every column.
 module dot_lane (
     input wire clk,
     input wire [7:0] left, up,
     input wire [49:0] drain_a,
     input wire [11:0] drain_b,
-    input wire first, shift,
+    input wire shift,
     output reg [7:0] right, down,
-    output reg next_first, next_shift,
+    output reg next_shift,
     output reg [49:0] row_a,
     output reg [11:0] row_b
 );
@@ -30,7 +31,7 @@ module dot_lane (
     reg [23:0] shifted4;
     reg shift4;
     reg [36:0] offset5;
-    reg [5:0] starts, shifts;
+    reg [5:0] shifts;
     wire [49:0] term = {{13{offset5[36]}},offset5};
     // Each nibble with an outgoing carry stores just one extra bit.
     // carry j has value 2^(4*j + 4). The top two bits wrap at 50.
@@ -50,7 +51,6 @@ module dot_lane (
     always @(posedge clk) begin
         right <= left;
         down <= up;
-        next_first <= first;
         next_shift <= shift;
         low0 <= ma[1:0] * mb[1:0];
         low1 <= ma[1:0] * mb[3:2];
@@ -69,10 +69,9 @@ module dot_lane (
         shifted4 <= {{12{shifted3[11]}},shifted3} << {shift3[1:0],2'd0};
         shift4 <= shift3[2];
         offset5 <= {{13{shifted4[23]}},shifted4} << {shift4,4'd0};
-        starts <= {starts[4:0],next_first};
         shifts <= {shifts[4:0],next_shift};
-        row_a <= shifts[5] ? drain_a : (starts[5] ? term : next_a);
-        row_b <= shifts[5] ? drain_b : (starts[5] ? 0 : next_b);
+        row_a <= shifts[5] ? drain_a : next_a;
+        row_b <= shifts[5] ? drain_b : next_b;
     end
 
     // Prove one update from an arbitrary register state. No reset assumed.
@@ -93,9 +92,37 @@ module dot_lane (
     reg valid;
     initial valid = 0;
     always @(posedge clk) begin
-        expected <= shifts[5] ? arriving : starts[5] ? term : represented + term;
+        expected <= shifts[5] ? arriving : represented + term;
         valid <= 1'b1;
     end
     always @* if (valid) assert(represented == expected);
+    // Unknown power-on state. Lift the one-cell update to an
+    // arbitrary chain by checking the two induction cases:
+    // (1) within the cleared prefix, hold through a zero product
+    // (2) extend the prefix by one when the predecessor is zero.
+    // The source of row 0 is hardwired to zero in strip.v.
+    reg clean_step;
+    initial clean_step = 0;
+    always @(posedge clk) begin
+        clean_step <= shifts[5] ? (drain_a == 0 && drain_b == 0)
+                               : (row_a == 0 && row_b == 0 && term == 0);
+    end
+    always @* if (clean_step) assert(row_a == 0 && row_b == 0);
+
+    // Independent seven-edge history of the registered inputs. At
+    // the following edge, zero times any input must be zero. A high
+    // drain request must take priority regardless of that product.
+    reg [6:0] no_product, move;
+    reg [6:0] primed;
+    initial primed=0;
+    always @(posedge clk) begin
+        primed <= {primed[5:0],1'b1};
+        move <= {move[5:0],shift};
+        no_product <= {no_product[5:0],left[6:0]==0 || up[6:0]==0};
+    end
+    always @* if(primed[6]) begin
+        assert(shifts[5] == move[6]);
+        if(no_product[6]) assert(term == 0);
+    end
 `endif
 endmodule

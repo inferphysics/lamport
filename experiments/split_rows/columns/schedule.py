@@ -179,9 +179,9 @@ def factory() -> dict[str, tuple[int, int, float, float]]:
             start += 120
             for i in range(n):
                 ops.append(Event(start, op, 1, i))
-                start += 80 if op == READ and i + 1 < n else 100
+                start += 68 if i + 1 == n else (44 if op == READ else 56)
         ops.append(Event(start, REFRESH, 1))
-        out[f"raw {n}"] = timing(tuple(ops), start + 120, 2)
+        out[f"raw {n}"] = timing(tuple(ops), start + 120)
     return out
 
 
@@ -220,12 +220,12 @@ def pulse(
     """
     if not 0 <= cells <= 1 or flat < 0 or power.shape != (len(dt), 2) or min(dt) <= 0:
         raise ValueError
-    area = 16 * 0.768 * 8 * 0.138
-    silica = 0.01024 * 2.203 * 703e-6
+    area = 16 * 0.708 * 8 * 0.138
+    silica = 0.01128 * 2.203 * 703e-6
     c = area * np.array([0.030 * 0.00163, 0.007 * 0.00163, silica, silica])
     up = area / (3.8 + 0.030 / 0.120)
     a = area / (3.5 + 1.2 + 0.007 / 0.120)
-    b = area / (0.01024 / 0.0012 + 1.5)
+    b = area / (0.01128 / 0.0012 + 1.5)
     g = np.array([[up + a, -a, 0, 0], [-a, a + b, -b, 0], [0, -b, 2 * b, -b], [0, 0, -b, b]])
     root = np.sqrt(c)
     rates, v = np.linalg.eigh(g / np.outer(root, root))
@@ -260,8 +260,8 @@ def stress_test() -> dict[str, float]:
     row = ROW_W * 120
     # Calculate a separate long service run at maximum duty without tester pauses.
     return {
-        "partial reads": (row / 4 + 4 * raw_bytes) / (120 + 7 * 80 + 100),
-        "full cold": (row + raw_bytes) / 220,
+        "partial reads": (row / 4 + 4 * raw_bytes) / (120 + 7 * 44 + 68),
+        "full cold": (row + raw_bytes) / 188,
         "service": (2 * row + 32 * raw_bytes) / 2048,
         "refresh": ROW_W,
     }

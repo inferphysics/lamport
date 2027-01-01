@@ -24,24 +24,24 @@ Field = dict[tuple[float, float], str]
 V = 0.63
 C4 = 0.0208
 LEAD = 0.063
-BACK = 0.0023
+BACK = 0.0015
 FRONT = 0.015
 MEMORY = 0.120
-VIA = 2 * 0.7 * 2.5 / 25  # Upper section, 25 um. See ARRAY.md.
+VIA = 0.083  # 2 * 0.7 * 2.9 / 7**2, 29 um through films. See ARRAY.md.
 JOINT = 0.099 / 4  # 44.2 milliohm hybrid contacts with series allowance, ARRAY.md.
 OFFSET = 34
 JOG = 12
 RHO = (1 + 0.00393 * (85 - 20)) / 5.88e7 * 1e6  # ohm um
 MA = 200
-SLOT = 12
+SLOT = 11
 
 
 def estimates() -> tuple[float, ...]:
     """Back sheet, front sheet, via bulk, branch with a 6 um tall link."""
     return (
-        RHO / (2 * 9 * 0.52),
+        RHO / (2 * 12 * 0.60),
         RHO / (3.5 * 20 / 48),
-        RHO * 32 / (math.pi * 2.5**2),
+        RHO * 36 / (math.pi * 3.5**2),
         C4 + RHO * ((OFFSET + JOG) / (12 * 2) + 6 / (math.pi * 7**2)),
     )
 
@@ -52,7 +52,7 @@ def clearance(pads: Field) -> tuple[float, float]:
     gap = math.inf
     prior: list[tuple[float, float]] = []
     for x, y in sorted(pads):
-        clearance_um = min(clearance_um, x - 25, 3120 - x - 25, y - 25, 5040 - y - 25)
+        clearance_um = min(clearance_um, x - 25, 2880 - x - 25, y - 25, 5040 - y - 25)
         for u, v in reversed(prior):
             if x - u > gap:
                 break
@@ -133,8 +133,8 @@ def clear_paths(pads: Field, signal: dict[Point, Point]) -> tuple[float, ...]:
     # Charge every lead (even absent ones) the full 14 um diameter.
     # Use exact boxes on staggered columns. Check right and left jogs.
     for x, y in sorted(pads):
-        shift = OFFSET if round((x - 100.5) / 69.5) % 2 == 0 else -OFFSET
-        end = x + (JOG if x >= 1560 else -JOG)
+        shift = OFFSET if round((x - 50) / 69.5) % 2 == 0 else -OFFSET
+        end = x + (JOG if x >= 1440 else -JOG)
         box = min(x, end), min(y, y + shift), max(x, end), max(y, y + shift)
         for old in reversed(lb):
             if box[0] - old[2] > 100:
@@ -149,11 +149,11 @@ def vias() -> Field:
     """The first twelve micrometres of every strip carry external nets."""
     out: Field = {}
     for i in range(16):
-        xbase, ybase = 24 + i % 4 * 768, 24 + i // 4 * 1248
+        xbase, ybase = 24 + i % 4 * 708, 24 + i // 4 * 1248
         for j in range(8):
             y = ybase + j * 156 + 6
             for t in range(64):
-                x = xbase + 6 + SLOT * t
+                x = xbase + 7.5 + SLOT * t
                 pos = (x, y)
                 assert pos not in out
                 out[pos] = "PG"[(t + i + j) % 2]
@@ -169,7 +169,7 @@ def taps(pads: Field, offset: int = OFFSET) -> Field:
     out = {}
     for (x, y), name in pads.items():
         dy = offset if columns[x] % 2 == 0 else -offset
-        dx = (JOG if x >= 1560 else -JOG) if offset else 0
+        dx = (JOG if x >= 1440 else -JOG) if offset else 0
         point = (x + dx, y + dy) if name in ("P", "G") else (x, y)
         assert point not in out
         out[point] = name
@@ -270,7 +270,7 @@ def coupled_solve(system, mesh, sheets, lead, series, nw, nt, demand):
     lam, basis = np.linalg.eigh(block * np.outer(root, root) / points)
     assert lam.min() > 0
     matrix = root[:, None] * basis
-    step = 24 * 130 / mesh.shape[1]
+    step = 24 * 120 / mesh.shape[1]
     weights = 1 / (lam[:, None, None] + mesh.mu[None] * (step / 1000) ** 2)
 
     def pre(v):
@@ -312,9 +312,9 @@ def grid(
     if scale < 1 or min(sheet, lead, front, mem, via, joint, volts) <= 0:
         raise ValueError
     step = 24 / scale
-    nx, ny = 130 * scale, 210 * scale
+    nx, ny = 120 * scale, 210 * scale
     mesh = S["Mesh"](nx, ny)
-    assert nx * step == 3120 and ny * step == 5040
+    assert nx * step == 2880 and ny * step == 5040
     feed = vias()
     contacts = taps(pads, offset)
     cases = [
@@ -327,9 +327,10 @@ def grid(
         {"dram_fraction": 1.0, "bias": 0.501},
         {"dram_fraction": 1.0, "cells": 1.0, "bias": 0.55},
         {"dram_fraction": 1.0, "cells": 0.0},
-        {"dram_fraction": 1.0, "factory": 21.0, "focused": True},
+        {"dram_fraction": 1.0, "factory": 25.0, "focused": True},
         {"dram_fraction": 1.0, "factory": 32.768},
         {"dram_fraction": 1.0, "cells": 0.75, "bias": 0.55},
+        {"dram_fraction": 1.0, "factory": 7.0, "focused": True, "logic_test": 10.0},
     ]
     sources = [S["heat"](mesh, 14, **kw) for kw in cases]
     # All memory draw is fed from periphery even if heat is in the films.
@@ -342,7 +343,7 @@ def grid(
     results = []
     lap = kron(_stencil(ny), eye(nx)) + kron(eye(ny), _stencil(nx))
     sheets = (sheet, mem, front)
-    series = (via, via * 7 / 25 + joint)
+    series = (via, via * 7 / 29 + joint)
     for rail in ("P", "G"):
         w = _nodes(contacts, rail, nx, ny, step)
         t = _nodes(feed, rail, nx, ny, step)
@@ -453,11 +454,11 @@ def main() -> None:
         options.extend(
             [
                 {"front": 0.030},
-                {"sheet": 0.0036},
+                {"sheet": 0.0023},
                 {"lead": C4, "offset": 0},
                 {"lead": 0.064},
-                {"via": 0.056},
-                {"via": 0.224},
+                {"via": 0.0415},
+                {"via": 0.166},
                 {"mem": 0.240},
                 {"k": 0.100},
                 {"oxide": 0.001},
@@ -486,6 +487,7 @@ def main() -> None:
                 "raw",
                 "refresh",
                 "75pc",
+                "paired",
             ),
             rows,
             strict=True,

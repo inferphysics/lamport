@@ -2,10 +2,10 @@
 
 [Design and costing](../README.md) · [Order](order.v) · [Datapath](lane.v) · [Fault cases](screen.py) · [Synthesis](synth.py)
 
-One 3.120 × 5.040 mm stack has 16 independent paths. Test
+One 2.880 × 5.040 mm stack has 16 independent paths. Test
 ports in parallel but share wires vertically across four
 logical planes on one memory wafer. The **scored** program uses the [bank-selective
-order](paired/README.md), the raw lane here and both 1 GHz
+order](paired/README.md), two copies of the raw lane per port and both 1 GHz
 checks below. It adds an alternate column map on a second
 wire test. The standard and extended programs here are
 controls with one column map and a simpler sequencer. Pick one sequencer at build
@@ -37,11 +37,11 @@ qualification at the corresponding temperature and voltage.
 | **Interfaces** | **265,232** | **68** | **0.173793** |
 
 The [price model](../PROCESS.md#test-time) charges at least
-3.302208 s on arrays and 0.203793408 s on interfaces.
-With 1.886976 s for logic the standard test needs 6.382583616 s,
-within half a millisecond of another cent of test cost.
+3.048192 s on arrays and 0.188116992 s on interfaces.
+With 1.741824 s for logic the standard test needs 6.221755200 s.
 Round up to **$0.36 per stack**. The bank-selective program
-needs 6.319026008 s and **$0.36** including a second wire walk.
+needs 4.234323992 billed seconds and **$0.24** with the second
+walk and partial overlap, or $0.29 with no simultaneous logic test.
 
 This is a command schedule on the normal 4 KiB transfer path. A
 page may open its entire 16-pair group. Read or write only the
@@ -198,7 +198,7 @@ The extended controller issues 22,629,392 commands with
 5.58479712 s including both holds. Array work including
 service takes 5.715665728 s. Scale its floor by the 60/44
 raw page count ratio to 4.503010909 s. Charge the longer
-time. With logic and link time unchanged this gives **$0.45**.
+time. With logic and link time unchanged this gives **$0.44**.
 
 There is a faster conditional option. Reuse a page **only** for
 a paired write at the same plane, row, pair and mask. Every
@@ -228,11 +228,11 @@ time below.
 
 | Extended control | Array incl. service, s | Stack test USD | Card USD |
 | --- | ---: | ---: | ---: |
-| All qualifying writes at 100 ns | 4.284388 | 0.36 | 43.60 |
-| 102 ns | 4.308243 | 0.37 | 43.69 |
-| 120 ns | 4.522935 | 0.38 | 43.78 |
-| 100 ns only immediately after reads | 5.000013 | 0.40 | 43.95 |
-| No reuse | 5.715666 | 0.45 | 44.38 |
+| All qualifying writes at 100 ns | 4.284388 | 0.36 | 39.51 |
+| 102 ns | 4.308243 | 0.36 | 39.51 |
+| 120 ns | 4.522935 | 0.37 | 39.60 |
+| 100 ns only immediately after reads | 5.000013 | 0.40 | 39.86 |
+| No reuse | 5.715666 | 0.44 | 40.20 |
 
 ## Holding both values
 
@@ -308,7 +308,7 @@ on a rejected stack. With the standard controller's 75,000
 commands per block that requires 19.09776 ms plus the ability
 to survive the two intentional holds. With the 1 GHz checks
 [the model](screen.py) gives 4.554220352 s of array work and
-0.178036832 s of link work. The test costs $0.38 if used in
+0.178036832 s of link work. The test costs $0.37 if used in
 place of the normal test. Recovery and retest are extra.
 On a part that cannot hold that long, reduce the block length
 before using diagnostic results.
@@ -371,7 +371,7 @@ The totals below include those delay cells.
 
 Use the [40% utilization setting for ASAP7 ibex](https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/3dd5892cd1d7559b1c9a1efadd25adde5b6c2820/flow/designs/asap7/ibex/config.mk)
 as a placement allowance. Start with 0.04145316345 mm². With the
-three kinds of monitor below this fits in 0.05 mm². Charge 0.06 mm²
+three kinds of monitor below this fits in 0.05 mm². Charge 0.36 mm²
 instead to cover the [selected controller](paired/README.md#implementation-boundary).
 This is a transfer from an academic library and floorplan.
 For the 500 MHz boundary use 2,000 ps between clock edges,
@@ -601,9 +601,9 @@ each program and **512 MB/s** effective tester payload.
 The interface program sends two 1 MiB images plus 512 bytes
 of commands and status per plane, 8,390,656 bytes total.
 At 1,600 ns per local run, the four runs, setup and transfers
-add 20.3944 ms to 153.39872 ms raw. The 203.793408 ms
-allowance covers this single walk at 192 MB/s. At 128 MB/s
-the work takes 222.95712 ms, above the allowance.
+add 20.3944 ms to 153.39872 ms raw. The 188.116992 ms
+allowance covers this single walk at 320 MB/s. At 256 MB/s
+the work takes 190.18112 ms, above the allowance.
 
 The array program uses two images plus 8,192 bytes for commands
 and tables and 64 bytes per trip. Fit 128 slice flags and
@@ -619,8 +619,8 @@ Allow 4 µs of local control overhead per trip. In total,
 ~~~
 
 At 20 MB/s the standard controller consumes 4.530533 s on arrays
-and 0.576938 s on interfaces. This costs $0.40 per stack or
-**$43.95 per card**. See [paired timing](paired/README.md#timing)
+and 0.576938 s on interfaces. This costs $0.39 per stack or
+**$39.77 per card**. See [paired timing](paired/README.md#timing)
 for the corresponding sensitivity on the selected controller.
 
 ## Reproduce

@@ -21,35 +21,42 @@ side, 100 nm transverse pitch, 80 nm per level and 4 fF reference
 storage. The paper models 87 AOS levels with eight BLs per strap
 and an overlying CMOS wafer. The following changes are projections.
 
-* Use 128 levels following the bank simulation of [Hsu et al.,
+* Extrapolate from the 128-layer bank simulation of [Hsu et al.,
   IMW 2025](https://doi.org/10.1109/IMW61990.2025.11026931).
-  Apply [their dual-deck concept](https://doi.org/10.1109/TED.2026.3719267).
-  Both decks are sequential on one wafer. Keep one bit per
-  cell. Drive a WL from one end. See also the [imec comparison
-  of one- and two-sided drive](https://imec-publications.be/entities/publication/af149917-fc8a-4176-a8bc-f0a632802e04).
-  These are separate inputs. None demonstrates the combined layout.
-* Repeat a 768 × 1,248 µm port four times in each direction inside
+  Use [their dual-deck concept](https://doi.org/10.1109/TED.2026.3719267)
+  with one bit per cell. Credit [#460](https://github.com/Neutize/lamport/tree/463e7db29903ef5e77351d48f384916234e84ed6/experiments/parallel_ring/striped)
+  for the 140-level projection and eleven-column layout. Here
+  each deck takes 141 pitches including two seam positions.
+  Require 139 usable levels and put the two decks on one wafer.
+  Drive each WL from one end. See also the [imec comparison of
+  one- and two-sided drive](https://imec-publications.be/entities/publication/af149917-fc8a-4176-a8bc-f0a632802e04).
+  None of those sources demonstrates this combination.
+* Repeat a 708 × 1,248 µm port four times in each direction inside
   a 24 µm rim. Each port has eight bands. In each 156 µm band
   put package vias at y = 6, [paired bond contacts](README.md#two-paths-per-signal)
   at y = 13, 15 and 17, then start the 138 µm array region at y = 18.
   The two via fields have different functions.
-* Along X put 64 sense pairs, each with two arms of twelve BL
-  columns. Add a 288 nm strip per arm to pass a local strap
-  through the lower deck. Width = 64 × 2 × (12 × 0.476 + 0.288)
-  = 768 µm. Along Y each column has 1,064 BLs in 106.4 µm. Leave
+* Along X put 64 sense pairs, each with two arms of eleven BL
+  columns. Add a 295.25 nm strip per arm to pass a local strap
+  through the lower deck. Width = 64 × 2 × (11 × 0.476 + 0.29525)
+  = 708 µm. Along Y each column has 1,064 BLs in 106.4 µm. Leave
   the last eight as guards. The 66 groups of 16 usable positions
   hold 64 data groups, one check group and one shift spare. Four
   mats use the check position for the spare and leave the last
   wire idle.
-* Each BL has 256 cells. Use 122 levels for up to 244 rows.
-  The sixth block uses only 236. Keep six levels spare in
+* Each BL has 278 cells. Set aside six levels per column.
+  For each sense position, split 2 × 1,456 rows across eleven
+  groups of 266. Ten are full. The last holds 252 rows. At
+  column 5 the first 63 levels serve half 0, the remaining 70
+  serve half 1. Keep the six reserve levels in
   every block. The [row repair](control/README.md#replacing-damaged-groups)
   uses capacity from the separate 5% service reserve. No payload
   or repaired yield is credited for the extra levels or tail.
 
 ~~~text
 Per port on both decks
-physical bits = 2 × 8 × 64 × 2 × 12 × 1064 × 256 = 6,694,109,184
+pitch positions = 2 × 8 × 64 × 2 × 11 × 1064 × 282 = 6,759,481,344
+physical bits excluding seams = positions × 139/141 = 6,663,602,176
 primary bits with checks = 4 × 32 × 1456 × 32 × 1036 = 6,178,471,936
 payload bytes = 4 × 64 × 1456 × 2048 = 763,363,328
 per stack = 16 × 763,363,328 = 12,213,813,248 bytes
@@ -76,13 +83,21 @@ B = b XOR (g AND 15) in service, b in raw mode
 T = t XOR (g AND 16)
 m = i + 16 floor(T/16)
 deck d = p mod 2                       arm a = floor(p/2)
-band s = floor(i/2)                    block = floor(r/244)
+band s = floor(i/2)                    u = r + 1456 floor(B/16)
 sense x = 4 (B mod 16) + 2 floor(m/16) + (m mod 2)
-column k = 2 block + floor(B/16)       level z = floor((r mod 244)/2)
+column k = floor(u/266)                level z = floor((u mod 266)/2)
 side = (r XOR z XOR m) mod 2
-BL column index along X = 24 x + 12 a + k
+BL column index along X = 22 x + 11 a + k
 tap along Y = 16 g + t mod 16
 ~~~
+
+Number levels consecutively before inserting the seams, so
+physical pitch number is z + [z ≥ 47] + [z ≥ 93]. The side
+permutation uses **logical** level parity. At a seam the nearest
+live levels on either side still alternate. The local decoder
+skips the two unusable contacts. [The row test](layout.py)
+exhausts 2,912 row addresses and rejects the other 190
+positions including seams and the seven unused level pairs.
 
 Connect the other arm at the same k to the reference input,
 with its WL off. Swap polarity for a = 1. The other deck's
@@ -112,7 +127,7 @@ from the service-rate programs.
 
 | Check in layout.py | Count or result |
 | --- | ---: |
-| BL columns excluding Y | 24,576 |
+| BL columns excluding Y | 22,528 |
 | Opening cases including partial masks | 720 |
 | Enabled sense positions across those masks | 196,608 |
 | Wire × beat round trips on the end page | 33,152 |
@@ -139,7 +154,7 @@ the 64-tap comparison in [#460](https://github.com/inferphysics/lamport/pull/460
 
 For a **fixed band**, at one physical Y and one beat, the arm
 and BL index are fixed by the plane, row and bank half. Distinct
-X positions for that beat differ by at least 24 BL columns.
+X positions for that beat differ by at least 22 BL columns.
 The 512 claim does not cover a rectangle spanning multiple X
 positions, a failed amplifier shared across lines or a broken
 bus. A repair setting is static and outside the code.
@@ -153,7 +168,7 @@ circuits below memory at 32 nm and low-voltage circuits on a
 separate 7 nm die. [IMW 2026](https://doi.org/10.1109/IMW68301.2026.11532889)
 studies the pitch trade-off from sub-bitline selection.
 Here local BL selection has to precede the vertical post. Put
-a selector film at the base of **each** deck. One of twelve
+a selector film at the base of **each** deck. One of eleven
 switches connects its BL to a horizontal strap under that arm.
 A post joins the two deck straps to the input of a sense amplifier.
 Use a second post for the reference arm. Each switch gets one 476 × 100 nm
@@ -168,10 +183,11 @@ and compatibility with the lower CMOS are open process problems.
 [scaling methods](https://github.com/harvard-acc/DreamRAM/blob/5ba234cbe2c8b1460694917c7ae347d6c02a13ca/tech.py#L149-L176),
 [bank geometry](https://github.com/harvard-acc/DreamRAM/blob/5ba234cbe2c8b1460694917c7ae347d6c02a13ca/hbm.py#L162-L227)).
 Use the row and column strip allowances of 165 and 150 µm at
-26 nm, scaled by (14/26)^0.9. Share decoding across the port
-and charge its area across 8 × 16 tiles. The 14 nm feature is
-a peripheral design requirement. Using Stratum's 32 nm directly
-would not fit. Lee Fig. 3 gives 0.44 and 0.17 µm² for a D1b
+26 nm, scaled by (12/26)^0.9. Share decoding across the port
+and charge its area across 8 × 16 tiles. Use 12 nm as a peripheral design requirement. [imec's work on thermally
+stable peripheral transistors](https://www.imec-int.com/en/articles/technology-platform-thermally-stable-dram-peripheral-transistors)
+illustrates the integration problem. It does not establish the
+12 nm footprint. Even the 14 nm sensitivity fails below. Lee Fig. 3 gives 0.44 and 0.17 µm² for a D1b
 sense amplifier and sub-wordline driver. Its AOS layout gives
 0.76 µm² of space for a sense amplifier. Budget 0.50 for each
 shared latch, 0.17 per driver and 0.76 plus four driver
@@ -179,82 +195,103 @@ equivalents per local differential I/O. These are custom circuit
 area targets. The peripheral feature refers to the memory wafer.
 The bonded compute die has its own [area budget](README.md#logic-area).
 
-The [tile](square.py) contains four sense pairs under 48 × 138 µm.
+The [tile](square.py) contains four sense pairs under 44.25 × 138 µm.
 Leave 0.8 µm at the contact end. The body has 106.4 µm of length.
-The single remaining end has 30.8 µm. Distribute 7.5 × 106.4 µm²
+The single remaining end has 30.8 µm. Distribute 6.9 × 106.4 µm²
 of the port control under the body. Keep the balance at the end.
 
 | Allocation | Calculation | µm² |
 | --- | --- | ---: |
-| Shared control total | (165 × 1248 + 150 × 768) × (14/26)^0.9 / 128 | 1,437.132 |
-| Drivers at end | 2 × 16 × (128 + 12 + 6) × 0.17 | 794.240 |
-| **Free at end** | 48 × 30.8 − drivers − control + 798 | **45.028** |
+| Shared control total | (165 × 1248 + 150 × 708) × (12/26)^0.9 / 128 | 1,215.902 |
+| Drivers at end | 2 × (16 × 141 + 8 × 11 × 3) × 0.17 | 856.800 |
+| **Free at end** | 44.25 × 30.8 − drivers − control + 734.16 | **24.358** |
 | Sense amplifiers | 4 × 1064 × 0.50 | 2,128.000 |
 | I/O and staggered precharge | 528 × (0.76 + 4 × 0.17 + 0.88/4) | 876.480 |
-| Nine burst registers | 9 × ((5.05926 + 2 × 0.4374) × 4 / 0.40 + 4 × 1.44) | 585.905 |
-| [Phase and page selection](columns/README.md) | 528 ANDs, 48 buffers, 24 registered decode terms | 640.354 |
-| **Free in body** | 48 × 106.4 − 798 − sense − I/O − registers − selection | **78.461** |
+| Nine burst registers | 9 × ((5.05926 + 2 × 0.4374) × (12/7)² / 0.40 + 4 × 1.44) | 444.215 |
+| [Phase and page selection](columns/README.md) | 528 ANDs, 48 buffers, 24 registered decode terms | 470.464 |
+| **Free in body** | 44.25 × 106.4 − 734.16 − sense − I/O − registers − selection | **54.882** |
 
 Each 1.6 µm slice needs four sets of sixteen sense circuits,
-eight local I/Os and two precharge taps. That leaves 12.2 µm
+eight local I/Os and two precharge taps. That leaves 9.05 µm
 of width after the control strip. Nine 11.6 µm slots fit.
-One register and a ninth of the selection budget leave 5.269 µm²
+One register and a ninth of the selection budget leave 3.349 µm²
 per slot. Increasing the I/O to 0.98 µm² or adding one driver
-per I/O breaks this local fit. A 15 nm peripheral target misses
-the end by 47.04 µm². With 0.76 per sense amplifier the body
-misses by 1,028.10 µm². These are area and track cuts. Placement
+per I/O breaks this local fit. A 14 nm peripheral target misses
+the end by 156.59 µm² and the body by 256.70 µm². With 0.76 per sense amplifier the body
+misses by 1,051.68 µm². These are area and track cuts. Placement
 of the actual transistors, mixed rails and local wiring is open.
 
 ### Wordline exits and etch limits
 
-At each deck use one staircase with 128 treads of 180 nm.
-Group the 4 pairs × 2 arms × 12 BLs into 16 sets of six.
-With twelve independently selected WLs per set, a tile has
-192 lines per level per deck and 49,152 contact positions in
-all. Share one drive per level in each set behind the twelve
-WL selectors. Also bring out six BL selects. In the 7.76 µm
-beyond the stairs, a 240 nm grid gives 200 × 31 sites after
-reserving one row. Assign 12 columns per set and 13 rows per
-deck. [assignment()](square.py) checks 4,672 distinct feeds
-and 49,152 distinct ends. At 300 nm there are too few feeds.
+Allow one staircase per deck, with 141 steps of 180 nm.
+Group the eleven BLs of each arm into six and five, with two
+WLs per BL. There are 176 WL ends per level on one tile,
+49,632 positions for two decks including guards. Each set shares
+one drive per level. Reserve two WL selects and one BL select
+per column. The 5.42 µm beyond the treads fits 230 × 27 feeds
+at 192 nm pitch after reserving one row. Check each set locally
+in [assignment()](square.py). Allocate 2.856 µm for the six
+columns and 2.67525 µm including the post strip for the five.
+Over twelve rows per deck, 14 and 13 columns fit 168 and
+156 contacts for 159 and 156 leads. In total this assigns
+**5,040** distinct feeds. Two sets of twelve rows leave
+812 nm along Y. Raising pitch to 240 nm fails locally.
 
-A 3 µm wide set carries 146 leads per deck. At 100 nm pitch
-and two edge tracks reserved on each of six planes there are
-168 tracks. Five planes give 140. Use separate local planes
-on each deck and put the corresponding BL selects in their
-own underlying film. For RC allow a full 24 µm post, one
-33.8 µm lead at the [M6 proxy](columns/README.md), five
-160 nm square landings and the equivalent of an additional
-BL strap. A 110 nm bore gives 70 nm step relief and 93.1:1
-over 10.24 µm. This requires breaking long feeds into sections.
-The six planes in the cut have to fit in the allocated wiring
-stack. Simultaneous stair access and landing enclosure still
-need a detailed layout.
+Allow six wiring planes per deck. At 95 nm pitch with a blank
+track at each edge of every plane, the cuts hold 168 and 156
+tracks. The second has no slack. At 96 nm the narrower bundle
+fails. Use separate local planes above the tread switches,
+and route BL selects in the underlying selector layer. The
+95 nm pitch is a target for local metal comparable to two
+[ASAP7 M5 pitches](https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/3dd5892cd1d7559b1c9a1efadd25adde5b6c2820/flow/platforms/asap7/lef/asap7_tech_1x_201209.lef).
+This treats contacts as endpoints on the cut. It does not
+demonstrate escape past via obstacles, fanout or shielding.
 
-**Posts between decks.** Alternate X positions at 72 and 216 nm
-in the 288 nm strip. Put centers at 50 + 100i nm along Y.
-The nearest neighboring center is 175.32 nm away. For a 40 nm
-bore allow 10 nm lateral shift. The available outer radius is
-62 nm with 42 nm left around the conductor. Coaxial capacitance
-to a grounded shell of that radius and the entire 12 µm path at
-relative permittivity 3.9 give 2.3012 fF. Count both faces of
-four 90 nm landings with 20 nm dielectric and double for fringe.
+Use an additional selector plane over the stair contacts.
+In [tread()](square.py) put two 70 × 50 nm channels at each
+exit, with 20 nm between and 20 nm on both sides. Across
+the shared ends allow a 30 nm contact and 15 nm gap on each
+side of the gate. The resulting 200 × 140 nm window fits
+238 × 180 nm. A 160 nm landing in a distinct layer leaves
+20 nm between neighbors on the short pitch and 15 nm nominal
+enclosure of a 110 nm bore after 10 nm shift. A third finger
+does not fit. These dimensions leave field isolation, contact
+resistivity, gate overhang and multilayer registration to be
+verified. The W/L in Lee Fig. 6 is a device parameter, not a
+complete layout.
+
+For line delay count 27 µm up to the upper deck and 12 µm back
+down to a tread. For the 110 nm diameter via, use conducting
+shell radii 86 and 80 nm (half of 192 and 180 nm less shift).
+An uninterrupted 11.28 µm height alone would give 102.55:1.
+Require sections, for example five rising and three descending
+segments of at most 5.4 µm. Charge eight 160 nm square landings,
+a full 33.656 µm lead at the [M6 proxy](columns/README.md)
+and another BL strap load. The resulting allowance is
+2.152 kΩ and 29.288 fF.
+
+**Posts between decks.** In the 295.25 nm strip let b =
+(295.25² + 100²) / (4 × 295.25) nm. Alternate b and 295.25 − b
+at y = 50 + 100i nm. Nearest centers have 164.56 nm separation.
+For a 40 nm bore and 10 nm lateral shift, allow 72.28 nm
+outer radius and 52.28 nm around the conductor. Coaxial
+capacitance to a grounded shell of that radius along 13.5 µm
+at relative permittivity 3.9 gives 2.280 fF. Count both faces
+of four 90 nm landings with 20 nm dielectric and double for fringe.
 Use 0.8 fF in place of the resulting 0.224 fF. Adapt the 40 nm
 [W film data](https://doi.org/10.1063/1.360379) (19.3–23.4 µΩ cm)
-at the midpoint and double it. At 42.7 µΩ cm the 12 µm post adds
-4.078 kΩ. Allow 8.128 kΩ and 4.751 fF total including the second
-strap. Voids, taper, barriers, contacts and process integration
-can use up this allowance.
+at the midpoint and double it. At 42.7 µΩ cm the post adds
+4.587 kΩ. Allow 8.300 kΩ and 4.592 fF including the second
+strap. Voids, taper, barriers, contacts and integration can
+consume the margin.
 
-A single 12 µm post of this width would require 300:1.
-Allow three intermediate lands for four 3 µm sections at 75:1.
-A 90 nm square can fit the 144 nm X separation on adjacent rows
-and the 200 nm Y separation on aligned rows. The 90 nm landing
-around a 40 nm conductor leaves 15 nm after the assumed shift.
-Section joins have to stay within the strip and the 1.76 µm
-height beyond the cell films. The word feed uses the same
-sectioning principle with five landings. No extra bonded wafer
-is used for joining these sections.
+A continuous bore would need 337.5:1. Allow intermediate lands
+for four 3.375 µm sections at 84.4:1. A 90 nm square fits the
+130.69 nm X separation on adjacent rows and the 200 nm Y
+separation on aligned rows. The 90 nm landing around the
+40 nm conductor leaves 15 nm after shift. The section joins
+must fit in the strip and the 2.22 µm beyond the active
+films. No extra bonded wafer is used to join them.
 
 The smaller holes in the array are harder. [Tokyo Electron](https://www.tel.com/blog/all/20241021_001.html)
 discusses 100:1 contact holes and stacked etches. Its
@@ -269,31 +306,34 @@ tighter process. No allowance for simply importing that cavity.
 
 Use 40, 60 and 80 nm openings as tests, with 40 coming from the
 two 20 nm half-width reservations in the cell geometry. Depth
-is 10.24 µm. The aspect ratios for a single etch are 256, 171
-and 128. A 40 nm opening in three sections of at most 43 levels
-has ratio 86 and leaves 30 nm of one-dimensional overlap after
-10 nm shift. A 60 nm opening in two sections gives 85.3 and
-50 nm overlap. Both need alignment and electrical continuity
-at the seams. This estimate includes no hard mask or liner.
+is 11.28 µm per deck. The single-etch aspect ratios are 282,
+188 and 141. At 40 nm, three sections of 47 pitches each
+give 94:1 and leave 30 nm of one-dimensional overlap after
+10 nm shift. At 60 nm two sections give 94.67:1 and 50 nm
+overlap. A wider opening may force a wider cell. No mask
+or liner is included. The issue is electrical continuity as
+well as geometry.
 
-The scored site requires 128 level pitches with all six reserve
-levels retained. For example, losing a pitch per internal seam
-at fixed height leaves 126 usable levels in the three-section
-case. That **adds a seventh block** under the same reserve rule.
-[replay.py](replay.py) extends both arms by two BL columns per
-block at constant Y and retains the entire end budget. These
-controls change area only. Extra wiring, via length, yield
-and test consequences could make them worse.
+Lose one pitch per internal seam. Three sections give 139
+usable levels. Six are reserve, leaving 133. One more lost
+pitch needs **twelve columns**. [replay.py](replay.py) adds
+columns at constant Y and constant pitch, without shrinking
+the periphery. These sensitivities change area and its price
+effects. More wires, altered test cost and poorer yield could
+make the alternatives worse.
 
-| Available levels | Blocks per bank | Die mm² | USD/card |
+| Available levels | Columns per arm | Die mm² | USD/card |
 | ---: | ---: | ---: | ---: |
-| 87 or 96 | 9 | 23.0947 | 64.56 |
-| 112, 120, 126 or 127 | 7 | 18.1814 | 50.43 |
-| 128 | 6 | 15.7248 | 43.60 |
+| 87 | 18 | 23.1134 | 62.51 |
+| 96 | 17 | 21.8851 | 59.10 |
+| 112 | 14 | 18.2001 | 48.69 |
+| 120 | 13 | 16.9718 | 45.28 |
+| 128 or 138 | 12 | 15.7435 | 41.86 |
+| 139 | 11 | 14.5152 | 38.48 |
 
 ## Cell charge and row time
 
-**Storage.** Use a horizontal rectangular cup, 79 × 59 × 140 nm.
+**Storage.** Use a horizontal rectangular cup, 80 × 60 × 140 nm.
 Along a 238 nm half-column, allow 20 for half a BL, 40 for the
 gate and 15 twice for the transitions. The remainder after the
 electrode is 8 nm. Use 5.5 nm total wall thickness, the midpoint
@@ -306,25 +346,34 @@ would need a compatible interface within that thickness.
 
 Use Mg-doped TiO₂ from [Song et al.](https://doi.org/10.1039/d6tc01369d)
 at 7.5 nm thickness and 0.37 nm equivalent oxide thickness.
-Two films in a 21 nm gap leave 6 nm for plate and tolerances.
-The shortest internal dimension after coating is 33 nm.
-The study reports leakage below 10⁻⁷ A/cm². For stress use
-2 × 10⁻⁷ A/cm², also a comparison with a different film
-at 0.8 V from [Seo et al.](https://doi.org/10.1021/cm1010289).
-[An 8.7 nm alternative](https://doi.org/10.1021/am506677e)
-at the same EOT leaves just 3.6 nm. The 6.5 nm, 0.41 nm EOT
-case in square.py leaves 8 nm with less charge. Neither paper
-validates a horizontal conformal capacitor here.
+Two films in a 20 nm gap leave 5 nm for the common plate and
+tolerances. Split the internal width with a third 5.5 nm wall
+connected to the storage node. The two channels after coating
+are each (80 − 3 × 5.5)/2 − 15 = 16.75 nm wide by 34 nm high.
+Both need plate fill connected at the open end. A
+[multiwall capacitor](https://patents.justia.com/patent/6097053)
+provides precedent for gaining faces at fixed footprint. This
+horizontal shape, support, fill and electrode stack are proposals.
 
-Ignore the end caps for charge. Reduce the inner perimeter by
-eight film thicknesses and allow 90% coverage. For leakage use
-the full inner perimeter and the outer perimeter including the
-film. With lengths in nm and ε₀ = 8.85419 × 10⁻⁶ fF/nm,
+The film study reports leakage below 10⁻⁷ A/cm². Use 2 × 10⁻⁷
+A/cm² as a stress, also a comparison with a different film at
+0.8 V from [Seo et al.](https://doi.org/10.1021/cm1010289).
+[An 8.7 nm alternative](https://doi.org/10.1021/am506677e)
+at the same EOT leaves just 2.6 nm outside. The 6.5 nm, 0.41 nm
+EOT case in square.py leaves 7 nm with less charge.
+
+Ignore the end caps for charge. Use the smaller inside perimeter
+after coating each cavity, 4 × (16.75 + 34) = 203 nm in total.
+Take 90% of the side area. The 14 nm length deduction includes
+the 13 nm end wall and film. Only 1 nm remains for additional
+length loss under that accounting. For leakage use the full
+length and larger perimeters. With lengths in nm and
+ε₀ = 8.85419 × 10⁻⁶ fF/nm,
 
 ~~~text
-C = 3.9 ε₀ × 0.90 × (276 + 232 − 60) × 140 / 0.37 = 5.26817 fF
-leakage area = (276 + 232 + 60) × 140 × 10⁻¹⁴ = 7.952 × 10⁻¹⁰ cm²
-I = 0.02 + 0.15904 = 0.17904 fA
+C = 3.9 ε₀ × 0.90 × (280 + 203) × 140 / 0.37 = 5.67975 fF
+leakage area = (280 + 60 + 203 + 120) × 140 × 10⁻¹⁴ = 9.282 × 10⁻¹⁰ cm²
+I = 0.02 + 0.18564 = 0.20564 fA
 ~~~
 
 The transistor term uses Lee Fig. 1. A sensitivity uses 1 fA at
@@ -337,7 +386,7 @@ cup capacitance must be measured together.
 routing for its AOS selector case at 128 cells per BL. Extrapolate
 using the full 0.128 fF/level figure from Fig. 1 for every level.
 This exceeds an extrapolation from the smaller total. Scale the routing to
-twelve BLs. Add a second allowance using the 1.4 fF AOS core
+eleven BLs. Add a second allowance using the 1.4 fF AOS core
 multiplexer routing figure scaled by height. This charges both
 penalties, which may overlap. Use 1.04 V after a 60 mV drop from
 the 1.1 V cell supply. Use 2 mV loss following the 123 to 121 mV
@@ -347,18 +396,20 @@ and repeat with twice that offset. The latter is a stress test,
 with no assumption about the tail of the offset distribution.
 
 ~~~text
-BL in fF = 0.128 × 128 + 1.1 × 12/8 + 1.4 × 128/87 + 4.75122 = 24.84499
+BL in fF = 0.128 × 141 + 1.1 × 11/8 + 1.4 × 141/87 + 4.59225 = 26.42171
 ideal margin in mV = (520 × C − I × 32) / (C + BL) − 2 − offset
 ~~~
 
-At 32 ms this gives 48.38 and 7.98 mV at 40.4 and 80.8 mV
-offset respectively. The 4 fF reference would give −10.89 mV
-at double offset. Using just the outside (3.246 fF) gives
-−22.92 mV at unchanged leakage.
+At 32 ms this gives 49.40 and 9.00 mV at 40.4 and 80.8 mV
+offset respectively. At double offset a 4 fF reference gives
+−14.64 mV. Omitting the divider leaves 5.36225 fF and +4.72 mV.
+Losing all inside faces leaves 3.29261 fF and −25.40 mV. Hold
+leakage fixed for these comparisons.
 
-The [stricter check](coupling.py) also removes the charge of 511
-idle devices on the two active BLs and 46 off selectors on their
-two joined straps for the entire 120 ns. Allow 0.5 fA per selector,
+The [stricter check](coupling.py) also removes the charge of 563
+idle devices on the two active BLs (4 × 141 − 1, including seam
+allowance) and 42 off selectors on their two joined straps for
+the entire 120 ns. Allow 0.5 fA per selector,
 from 50 µA divided by 10¹¹ as a scale in Lee Fig. 6. This is a
 proxy at unspecified field bias. Count all currents against the
 signal and take only 99% of the resulting charge. Keep the double
@@ -366,16 +417,17 @@ offset and 2 mV loss.
 
 | Stress relative to that check | Additional margin, mV |
 | --- | ---: |
-| Base, 32 ms | 7.074 |
-| Selector off current 5 pA each | 6.166 |
-| 1.00 V cell supply | 3.610 |
-| 2 fF added BL load | 1.476 |
-| 4% less cell C, 0.5 fF more BL, 1 fA device leakage | 1.627 |
-| Same three changes, 16 ms | 2.231 |
-| 5% less cell C, 1 fF more BL, 1 fA device leakage | −0.476 |
-| 10% less cell C | −0.493 |
+| Base, 32 ms | 8.081 |
+| Selector off current 5 pA each | 7.304 |
+| 1.00 V cell supply | 4.578 |
+| 2 fF added BL load | 2.751 |
+| 4% less cell C, 0.5 fF more BL, 1 fA device leakage | 2.742 |
+| Same three changes, 16 ms | 3.322 |
+| 5% less cell C, 1 fF more BL, 1 fA device leakage | 0.695 |
+| 10% less cell C | 0.446 |
+| 10% less cell C and 1 fA device leakage | −0.541 |
 
-Alone, 9.36% loss of C or 2.57 fF additional load exhausts
+Alone, 10.57% loss of C or 3.13 fF additional load exhausts
 the reserve. There is no yield distribution behind this test.
 Temperature, coupling, plate continuity, half-select disturb,
 trapping and retention under actual bias need measurement.
@@ -388,10 +440,10 @@ IGO selector at 2 V and 50 µA as 40 kΩ and an IWO device at
 There is no timing credit for access from the second end.
 
 ~~~text
-R_WL = 6 + 1.480 + 40 + 19.9 × 1064/1024 kΩ
-C_WL = 16.381 + (94.4 + 33.2) × 1064/1024 fF
-R_BL = 0.0167 × 128 + 2.7 × 12/8 + 8.128 + 40 kΩ
-WL transition = ln(100) × 0.001 × R_WL × C_WL = 46.757 ns
+R_WL = 6 + 2.15216 + 25 + 19.9 × 1064/1024 kΩ
+C_WL = 29.28849 + 13 + (94.4 + 33.2) × 1064/1024 fF
+R_BL = 0.0167 × 141 + 2.7 × 11/8 + 8.29974 + 40 kΩ
+WL transition = ln(100) × 0.001 × R_WL × C_WL = 43.350 ns
 ~~~
 
 In [square.py](square.py) lump the BL load behind that entire
@@ -399,9 +451,12 @@ resistance. Use charge sharing through the access device, then
 the exact two-pole step to restore the cell with 1% residual.
 Add twice the 1.1 ns amplifier and 1.8 ns precharge terms scaled
 by BL / (0.128 × 87 + 1.1). Opening including restore takes
-63.866 ns, closing takes 54.066 ns, total 117.932. This model
-has only 2.068 ns for additional delay. At one quarter access
-current it misses the 120 ns target at 129.627 ns.
+61.636 ns, closing 51.124 ns, total 112.760 ns. Doubling the
+extra terminal allowance gives 119.205 ns. Single fingers with
+no extra terminal load take 128.678 ns. Raising the paired WL
+switch to 32 kΩ takes 124.034 ns. At nominal switch resistance
+and one quarter access current the cycle is 125.384 ns. Each of
+the last three cases misses 120 ns.
 
 [The distributed estimate](coupling.py) places the two straps,
 off-deck stub, posts, selector and BL in a branched network of
@@ -414,12 +469,13 @@ the same amplifier and precharge terms as before.
 
 | Distributed model | WL ns | Share ns | Restore ns | Total ns |
 | --- | ---: | ---: | ---: | ---: |
-| Lower deck | 33.90 | 2.65 | 6.52 | 88.74 |
-| Upper deck | 33.90 | 2.68 | 6.92 | 89.18 |
-| Upper, quarter access current | 33.90 | 8.90 | 13.28 | 101.75 |
-| Above with R ×1.25, selector ×1.10, WL C ×1.10, +1 fF | 41.55 | 9.07 | 13.71 | 118.13 |
-| Quarter current, R ×1.50, selector ×1.25, WL C ×1.20, +2 fF | 51.43 | 9.28 | 14.31 | 139.16 |
-| Upper, twice selector resistance alone | 58.26 | 3.46 | 10.78 | 142.54 |
+| Lower deck | 25.62 | 2.80 | 7.07 | 73.63 |
+| Upper deck | 25.62 | 2.83 | 7.57 | 74.17 |
+| Upper, quarter access current | 25.62 | 9.54 | 14.38 | 87.68 |
+| Above with R ×1.25, selector ×1.10, WL C ×1.10, +1 fF | 31.57 | 9.72 | 14.86 | 100.72 |
+| Quarter current, R ×1.50, selector ×1.25, WL C ×1.20, +2 fF | 39.06 | 9.93 | 15.52 | 117.03 |
+| Upper, twice selector resistance alone | 40.80 | 3.61 | 11.80 | 109.54 |
+| Upper, 2.5 times selector resistance alone | 48.43 | 4.07 | 13.95 | 127.40 |
 
 R means wire resistance. Doubling the nominal section count from
 eight to sixteen changes the cycle by under 0.02 ns. These linear
@@ -495,8 +551,8 @@ reports a 7 nm 4096 × 64 SRAM, 512 rows by 512 columns,
 to all traffic. Our banks are wider and shallower. At 1 GHz,
 cycle time including recovery must fit 1 ns. The publication
 does not demonstrate that for these shapes. At 0.35 instead of
-0.274 mm² per decimal MB, 14 panels still fit at $43.60.
-At 0.50 the price rises to $44.97.
+0.274 mm² per decimal MB, 14 panels need at least 14.624 mm²
+and $38.85 per card. At 0.50 the price rises to $40.41.
 Restoring 0.219 pJ/bit adds 4.98 W.
 
 ## Row energy
@@ -546,25 +602,25 @@ registers. Multiply extra rows by the same 1.28 factor as payload.
 
 | Panels | Refresh | nJ per row | Refresh W | Unused W | Total W |
 | ---: | --- | ---: | ---: | ---: | ---: |
-| 14 | Standard | 2.304 | 0.725 | 0.042 | 97.01 |
-| 14 | Standard | 7.680 | 2.418 | 0.139 | 98.80 |
-| 14 | Frequent | 2.304 | 0.961 | 0.042 | 97.24 |
-| 14 | Frequent | 7.680 | 3.202 | 0.139 | 99.58 |
-| 15 | Frequent | 7.680 | 3.347 | 0.149 | 103.42 |
+| 14 | Standard | 2.304 | 0.725 | 0.042 | 94.71 |
+| 14 | Standard | 7.680 | 2.418 | 0.139 | 96.50 |
+| 14 | Frequent | 2.304 | 0.961 | 0.042 | 94.95 |
+| 14 | Frequent | 7.680 | 3.202 | 0.139 | 97.29 |
+| 15 | Frequent | 7.680 | 3.347 | 0.149 | 100.96 |
 
 **Where does the heat go?** [film_energy](coupling.py) charges
 both bitlines and the selected cell at 1.1 V with 1 fF extra
 per line. Allow 16 × 24 WL loads per bank at 2.2 V and both
 selected arms at 0.25 fF per gate plus their leads. Charge CV²
 for a full excursion in each case. The split per activated
-bank is 1.173 nJ on BLs, 0.277 nJ on WLs and 0.064 nJ on
+bank is 1.247 nJ on BLs, 0.325 nJ on WLs and 0.106 nJ on
 selection. For the adverse case use 3 fF extra, 3.3 V WL
-and 1 fF gates. The sum rises from 1.514 to 2.301 nJ.
+and 1 fF gates. The sum rises from 1.678 to 2.651 nJ.
 
 Apply that to all 19,040 group openings on the compressed
 8,795,919 ns trace, 512 banks each. Add one reversal on every
-physical write bit. This gives 1.68 or 2.55 W (7.70% or
-11.70% of the stressed array allowance). The rest could include
+physical write bit. This gives 1.86 or 2.94 W (8.53% or
+13.48% of the stressed array allowance). The rest could include
 the sense circuits, decoder, I/O, refresh and margins. This
 only locates switched capacitance. Heat from leakage, pumps
 and short-circuit current could change it substantially. Check
@@ -577,8 +633,9 @@ Use [the 12 nm ODSA design target, p. 3](https://146a55aca6f00848c565-a7635525d4
 of 9 Tb/s/mm² and 0.5 Tb/s/mm along the edge. A unidirectional 256 Gb/s
 slice requires 0.02845 mm² and 0.512 mm. Round the area up to
 0.03 mm² and allocate that much again for translation, clocks,
-control and growth. Place a 0.10 × 0.60 mm rectangle per slice
-in the [thermal map](spreading.py). The reference describes a
+control and growth. On the [thermal map](spreading.py) the peer
+slices are 0.10 mm deep along 0.60 mm of edge. The host slices
+are 1/9 mm deep along 0.54 mm. Each clears the shoreline target. The reference describes a
 tape-out in progress. It does not give a routed 7 nm macro.
 
 Use the [BlueLynx release](https://www.prnewswire.com/news-releases/blue-cheetah-demonstrates-industry-leading-silicon-proven-die-to-die-interconnect-solution-for-chiplets-301831103.html)
@@ -596,13 +653,13 @@ energy = 14 × 16 × 16 × 0.5 / (184.8 × 8) = 1.2121 pJ per accounted bit
 ~~~
 
 Round up to 1.22. Returning to 0.15 mm² per slice grows
-the estimate to $46.08. Using 0.7 pJ per physical bit instead
+the estimate to $41.48. Using 0.7 pJ per physical bit instead
 of 0.5 adds 0.717 W before rounding.
 
-The [staggered map](layout.py) has 43 columns 69.5 µm apart,
+The [staggered map](layout.py) has 41 columns 69.5 µm apart,
 with 62 or 61 sites at 80 µm pitch. Inset odd columns by
-40 µm along their length. The 2,645 positions in 3,120 × 5,040 µm
-have at least 80 µm center spacing and 55 µm clear beyond
+40 µm along their length. The 2,522 positions in 2,880 × 5,040 µm
+have at least 80 µm center spacing and 25 µm clear beyond
 a 50 µm pillar to the die edge. The 306 signals include 26
 controls. Reflect east and west to connect peers with opposite
 directions. Put the host connection on the north edge.
@@ -611,8 +668,8 @@ for a sample 80 µm FC-CSP process and [Siemens, Fig. 18](https://site.eet-china
 for staggered placement. This requires finer features than
 the [90 µm comparison](https://sweden.kyocera.com/uploads/eu/DB_SC_FCBGA_organic_substrates_A4_2024_web.pdf#page=1).
 
-At 1 mm gaps two rows of four stacks occupy 15.48 × 11.08 mm.
-A 26 × 18 mm substrate fits the 503.19 mm² allocation. Allow
+At 1 mm gaps two rows of four stacks occupy 14.52 × 11.08 mm.
+A 25 × 18 mm substrate fits the 464.49 mm² allocation. Allow
 3 mm out and back, 6.04 mm between row centers and two
 0.85 mm escapes to turn the ring ends. This uses 13.74 mm
 of the 25 mm budget. Rotate one row and remap the lanes to
@@ -623,9 +680,9 @@ On the wafer, [routes](rails.py) assigns a separate via to
 every signal. Use a single bend on an escape layer beneath
 the supply leads. Across all 306 routes the longest rectilinear
 run is 83.5 µm. The largest X and Y excursions separately are
-14 and 78 µm. Closed bounding boxes have at least 55.5 µm
+13 and 78 µm. Closed bounding boxes have at least 55 µm
 of separation. The center distance to the nearest supply post
-is at least 16.12 µm at an endpoint and 12 µm on a path. With
+is at least 16.00 µm at an endpoint and 12 µm on a path. With
 2 µm traces, 8 µm diameter signal ends and 14 µm feed posts,
 both checks leave more than 2 µm. Lead boxes are at least
 46 µm apart. This check covers the upper redistribution layers,
@@ -642,7 +699,7 @@ It supposes the package can provide the required headroom
 for DC drop. Separate pins and voltages, regulators and
 time-varying currents need their own solution.
 
-Use 1,169 incoming feeds and 1,170 returns. Give no power
+Use 1,107 incoming feeds and 1,109 returns. Give no power
 credit to the additional contacts used around signal wires.
 
 * Model 13 mΩ for an 80 µm diameter, 80 µm high C4 in
@@ -657,10 +714,11 @@ credit to the additional contacts used around signal wires.
 * Use [copper conductivity, Table IV](https://hajim.rochester.edu/ece/sites/friedman/papers/TCPMT_21_RDL.pdf#page=5)
   and [the 20 °C temperature coefficient](https://nvlpubs.nist.gov/nistpubs/Legacy/circ/nbscircular31e4.pdf#page=12)
   to get ρ = (1 + 0.00393 × 65) / (5.88 × 10⁷) Ω m.
-  On the back use two 9 µm planes per polarity, each with
-  52% effective width after clearances. Hot equivalent sheet
-  resistance is 2.281 mΩ/square, rounded up to 2.3. One further
+  On the back use two 12 µm planes per polarity, each with
+  60% effective width after clearances. Hot equivalent sheet
+  resistance is 1.483 mΩ/square, rounded up to 1.5. One further
   layer for escape makes six with the leads. Compare
+  [JCET's 12 µm RDL](https://www.jcetglobal.com/uploads/pdf/20200110154628_99305.pdf#page=2),
   [Amkor's trace dimensions](https://www.semiconductorpackagingnews.com/uploads/2/2025_SPN_White_Paper_-_Current_Characterization_Of_Various_Cu_RDL_Designs_In_WLP.pdf#page=2),
   [Table 1 for polymer vias](https://pmc.ncbi.nlm.nih.gov/articles/PMC10575375/)
   and [Lau, Fig. 11](https://imapsource.org/article/74588-state-of-the-art-and-outlooks-for-2-3d-ic-integration/attachment/157004.pdf#page=4)
@@ -678,24 +736,24 @@ credit to the additional contacts used around signal wires.
   each 0.5 µm thick with 36% width per polarity would suffice
   in bulk. These are in addition to the array and data layers.
   Fine wiring, vias and barriers can raise sheet resistance.
-* In each band put 64 package vias at 12 µm pitch.
+* In each band put 64 package vias at 11 µm pitch.
   For port i, band j and position t, centers in µm are
-  x = 30 + 768 (i mod 4) + 12 t and
+  x = 31.5 + 708 (i mod 4) + 11 t and
   y = 30 + 1,248 floor(i/4) + 156 j. The 8,192 sites include
-  3,952 supplies, 3,934 returns and 306 signals. A 5 µm
-  copper core has 3.5 µm to the edge of its reservation.
+  3,950 supplies, 3,936 returns and 306 signals. A 7 µm
+  copper core has 2 µm to the edge of its reservation.
   See [Fraunhofer IZM](https://www.izm.fraunhofer.de/content/dam/izm/de/documents/Abteilungen/ASSID_All_Silicon_System_Integration_Dresden/ASSID_flyer_online%282a%29.pdf#page=4)
   and [UMC p. 18](https://old.hotchips.org/wp-content/uploads/hc_archives/hc24/HC24-Tut2-Die-Stack/HC24.27.210-Foundry-Yu-UMC.pdf#page=18)
   for different via geometries and stress. Each requires
   local clearance and a new stress study.
 * Scale [CEA-Leti's via](https://www.leti-cea.com/cea-tech/leti/english/Pages/What%27s-On/News/Heterogeneous-packaging-Optimizing-performance-and-power-consumption.aspx)
   at 1 µm diameter, 10 µm height and 0.7 Ω median. For
-  5 µm diameter and 25 µm height this gives 0.07 Ω. Double
-  it to 0.14 Ω across the memory films. Add 0.0392 Ω through
-  the 7 µm memory substrate. The hot bulk value is 0.03480 Ω
-  for the full 32 µm. Charge a further 0.099/4 Ω between
-  the memory substrate and logic. Put four contacts in a square per
-  supply via within the 12 µm slot. The joint estimate
+  7 µm diameter and 29 µm height this gives 0.04143 Ω.
+  Double it and round to 0.083 Ω across the memory films.
+  Add 0.02003 Ω through the 7 µm memory substrate. The hot
+  bulk value is 0.01997 Ω for the full 36 µm. Charge a
+  further 0.099/4 Ω between the memory substrate and logic. Put four contacts in a square per
+  supply via within the 11 µm slot. The joint estimate
   allows more than twice the [44.2 mΩ hybrid bond model
   at 2 µm pitch](https://gtcad.gatech.edu/www/papers/tvlsi23-gauthaman.pdf#page=4)
   for a short common landing and contact variation. The contact
@@ -710,7 +768,7 @@ the sum of all resistive losses against the current-weighted
 drop. Deposit each edge loss equally at its endpoints and the
 entire external branch loss at its tap. The [thermal
 model](PROCESS.md#internal-contacts) uses a reduced thermal
-conductance on the 25 µm path.
+conductance on the 29 µm path.
 
 ### Current and temperature limits
 
@@ -719,7 +777,7 @@ as a 200 mA comparison. The 105 °C projections to 0.1% failures
 vary from 41,000 to 290,000 hours across their tests. This
 does not rate the proposed joints. For copper vias compare
 the [10⁶ A/cm² design target](https://hajim.rochester.edu/ece/sites/kose/files/journals/3D_power_2013.pdf#page=8).
-That gives 196 mA for a 5 µm copper core and 7.85 mA for
+That gives 385 mA for a 7 µm copper core and 7.85 mA for
 1 µm before temperature, liner and crowding corrections.
 At 200 mA the lead carries 8.33 × 10⁵ A/cm². These checks are
 insufficient to predict electromigration life.
@@ -738,24 +796,25 @@ within a joint remain open.
 
 | 8 µm mesh | Pillar mA | Via mA | −20% branch bound mA | Drop mV | Loss W |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Nominal | 137.07 | 56.16 | 171.34 | 43.30 | 4.54 |
-| Stress, half of array draw on logic | 149.75 | 61.08 | 187.19 | 46.65 | 5.43 |
-| Stress, all on memory wafer | 149.98 | 61.86 | 187.47 | 45.62 | 5.30 |
-| Stress, all on memory wafer, SRAM local | 153.24 | 63.34 | 191.55 | 46.77 | 5.34 |
+| Nominal | 140.57 | 59.73 | 175.72 | 36.29 | 3.69 |
+| Stress, half of array draw on logic | 154.08 | 64.79 | 192.60 | 39.17 | 4.43 |
+| Stress, all on memory wafer | 154.28 | 65.74 | 192.85 | 38.30 | 4.35 |
+| Stress, all on memory wafer, SRAM local | 157.70 | 67.52 | 197.13 | 39.24 | 4.38 |
 
-The heat split within the memory wafer does not affect its
-supply current. Across the 24, 12 and 8 µm meshes the local case
-gives a maximum branch bound of 191.70 mA. The direct check
-at 24 µm gives 189.91 mA. Taking 192 mA gives 99.58049 ×
-200 / 192 = 103.73 W. The lower [thermal limit](PROCESS.md#local-heating)
-sets the 102 W cap.
+Use the larger return or supply current. Across the 24, 12 and
+8 µm meshes the local case gives a maximum branch bound of
+197.23 mA (12 µm). The direct check at 24 µm gives 195.82 mA.
+Taking 198 mA gives 97.28673 × 200 / 198 = 98.27 W. The
+[thermal check](PROCESS.md#local-heating) also limits power.
+Use 98 W.
 
-The 24 µm controls in `rails.py --controls` exceed 200 mA
-with 0.60 V or with short direct pillar leads in the local case.
-With all array draw on the memory wafer and SRAM spread, drop
-is 50.82 mV with a 30 mΩ logic sheet, 49.22 mV with a 240 mΩ
-memory sheet and 62.63 mV with 0.28 Ω top vias. The last
-exceeds the 60 mV used for charge sharing. The logic supply
+The 24 µm controls in `rails.py --controls` exceed 200 mA with
+0.60 V, with short direct pillar leads or with the older
+2.3 mΩ outer sheet in the local case. With all array draw on
+the memory wafer and SRAM spread, drop is 43.23 mV with a
+30 mΩ logic sheet, 44.25 mV with a 240 mΩ memory sheet and
+61.84 mV with 0.28 Ω top vias. The last exceeds the 60 mV
+used for charge sharing. The logic supply
 must deliver the slow-corner voltage after the drop. No
 regulator, rail separation, inductance, transient response
 or qualification of the physical supply paths is implied.

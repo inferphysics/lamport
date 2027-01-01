@@ -15,12 +15,12 @@ from pathlib import Path
 import numpy as np
 from scipy.fft import dctn, idctn
 
-W, H, BAY = 0.768, 1.248, 0.018
+W, H, BAY = 0.708, 1.248, 0.018
 M = 3.75
-WIDTH, HEIGHT = 3.120, 5.040
+WIDTH, HEIGHT = 2.880, 5.040
 AREA = WIDTH * HEIGHT
 COOLER = 3.8
-PANEL_W = 8.192 * 0.45
+PANEL_W = 8.192 * 0.43
 PREFETCH_W = 16 * 1056 * 2.157468e-5 * 4
 STATIC_W = 15.0
 FIXED_W = STATIC_W + 8 * (8.192 * 0.143 + 0.1848 * 1.22)
@@ -93,10 +93,13 @@ def heat(
     prefetch: float = PREFETCH_W,
     cells: float = 0.50,
     factory: float = 0.0,
+    logic_test: float = 0.0,
     bias: float = 0.5,
 ) -> Array:
-    """During factory test stop the arithmetic array but charge all other blocks."""
+    """Allow independent activity in the arithmetic panels during grouped test."""
     if panels != 14 or not 0 <= dram_fraction <= 1 or not 0 <= bias <= 1 or factory < 0:
+        raise ValueError
+    if logic_test < 0 or (logic_test and not factory):
         raise ValueError
     vacant = (5, 10)
     forms: dict[str, Array] = {}
@@ -133,19 +136,20 @@ def heat(
             for j in range(6):
                 place("links", x if not i else x + W - 0.1, y + 0.6 * (1 + j), 0.1, 0.6)
         if i in (1, 2):
-            place("links", x + (W - 0.604 if i == 1 else 0.004), y, 0.60, 0.10)
-        offset = (W - 0.1 - 0.48060) / 2
+            place("links", x + (W - 0.544 if i == 1 else 0.004), y, 0.54, 0.06 / 0.54)
+        offset = (W - 0.1 - 0.40284) / 2
         left = x + offset + (0.1 if col < 2 else 0)
         top = y + H - panel_width
-        edge = x + (0.008 if i == 1 else 0.650 if i == 2 else 0.18)
+        # Keep each north codec in its own port, beside the host block.
+        edge = x + (0.006 if i == 1 else W - 0.120 if i == 2 else 0.18)
         place("ecc", edge, y + 0.065, 0.114048, 0.11394)
         place("select", edge + (-0.04 if i == 2 else 0.116), y + 0.110, 0.035424, 0.03564)
         depth = macro_area * (1 - frac) / (32 * panel_width)
-        for pos in (left - depth, left + 0.48060):
+        for pos in (left - depth, left + 0.40284):
             place("bands", pos, top, depth, panel_width)
         if i in vacant:
             if move:
-                place("bands", left + 0.009, top + 0.28, 0.44, macro_area / 3.52)
+                place("bands", left + 0.002, top + 0.12, 0.398, macro_area * frac / 0.796)
             continue
         # Four groups of eight rows feeding one converter strip.
         # Only the attention panels need all four rows of stagger blocks.
@@ -153,7 +157,7 @@ def heat(
             if not j or index < 8:
                 place("stagger", left, top, 0.00297, panel_width)
             left += 0.00297
-            for name, h, w in (("feed", 0.00270, 32 * 0.159318), ("patch", 0.10152, 128 * 6.62679)):
+            for name, h, w in (("feed", 0.00270, 32 * 0.159318), ("patch", 0.08208, 128 * 6.33082)):
                 place(name, left, top, h, panel_width)
                 panel += mesh.scale(mesh.box(left, top, h, panel_width), w)
                 left += h
@@ -173,10 +177,10 @@ def heat(
         + 0.04
         + 6 * 0.035424 * 0.03564
         + (1 - 16 * 45.43 / 800) * (WIDTH - 0.048) * (HEIGHT - 0.048)
-        + 0.06
+        + 0.36
         + 0.05
         + 0.10
-        + 0.60
+        + 0.55
         + (15 - panels) * 0.00297 * panel_width
     )
     assert mesh.integrate(spare) >= remaining
@@ -201,7 +205,7 @@ def heat(
     memory = MEMORY_W + extra(panels) if stress else 8 * 1.6 * 0.77 * HEIGHT_FACTOR
     if factory:
         memory = factory
-    compute = 0.0 if factory else panels * PANEL_W
+    compute = logic_test if factory else panels * PANEL_W
     if not 0 <= cells <= 1:
         raise ValueError
     q = np.zeros((4, *mesh.shape))
@@ -215,7 +219,7 @@ def heat(
     return q
 
 
-def links(mesh: Mesh, sites: dict, res: float = 0.14, *, keep: float = 0.50):
+def links(mesh: Mesh, sites: dict, res: float = 0.083, *, keep: float = 0.50):
     """Parallel conduction at power paths through the two cell films only.
 
     Interpolate each via on exactly the electrical mesh, here in mm.
@@ -247,7 +251,7 @@ def bridge(
     from scipy.sparse.linalg import LinearOperator, cg
 
     t, credit = link
-    g = max(credit - math.pi * 0.0025**2 / resistance, 0.0)
+    g = max(credit - math.pi * 0.0035**2 / resistance, 0.0)
     pos = np.zeros_like(diag)
     pos[7] = 1
     pos[3] = -1
@@ -288,7 +292,7 @@ def solve(
     *,
     logic: float = 0.030,
     silicon: float = SILICON,
-    cells: float = 0.01024,
+    cells: float = 0.01128,
     k: float = 0.120,
     oxide: float = 0.0012,
     plate: float = COOLER,
@@ -297,7 +301,7 @@ def solve(
     metal_memory: float = 1.5,
     link=None,
     credit: float = 0.10,
-    sheets: tuple[float, float, float] = (0.0023, 0.120, 0.015),
+    sheets: tuple[float, float, float] = (0.0015, 0.120, 0.015),
 ) -> Array:
     """Compute temperature rise in the cooling, logic, cell and backside planes.
 
@@ -369,7 +373,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--scale", type=int, default=1, choices=(1, 2, 3))
     args = ap.parse_args()
-    mesh = Mesh(130 * args.scale, 210 * args.scale)
+    mesh = Mesh(120 * args.scale, 210 * args.scale)
     for label, opts in (
         ("nominal", dict(stress=False)),
         ("normal", {}),

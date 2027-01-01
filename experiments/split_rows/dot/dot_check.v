@@ -1,17 +1,17 @@
 module dot_check(
     input wire clk,
     input wire [7:0] l,u,
-    input wire start,take,
+    input wire take,
     input wire [49:0] dra,fa,
     input wire [48:0] drb,fb,
     input wire [7:0] scale,
     output wire [49:0] aout,xa0,xa1,
     output wire [48:0] bout,xb0,xb1,
     output wire [7:0] r,d,
-    output wire new_start,new_take,
+    output wire new_take,
     output wire [31:0] fout,
     input wire [15:0] p,q,
-    input wire [1:0] init,move,
+    input wire [1:0] move,
     output wire [15:0] east,south
 );
     function [48:0] expand;
@@ -32,10 +32,10 @@ module dot_check(
     assign bout = expand(carry);
     assign xb0 = expand(partial[11:0]);
     assign xb1 = expand(partial[23:12]);
-    wire [1:0] more,go;
-    dot_lane standalone(clk,l,u,dra,incoming,start,take,r,d,new_start,new_take,aout,carry);
+    wire [1:0] go;
+    dot_lane standalone(clk,l,u,dra,incoming,take,r,d,new_take,aout,carry);
     finish_dot rounder(.clk(clk),.a(fa),.b(fb),.scale(scale),.value(fout));
     patch group4(.clk(clk),.left(p),.up(q),.drain_a(100'b0),.drain_b(24'b0),
-                 .first(init),.shift(move),.right(east),.down(south),
-                 .next_first(more),.next_shift(go),.row_a({xa1,xa0}),.row_b(partial));
+                 .shift(move),.right(east),.down(south),
+                 .next_shift(go),.row_a({xa1,xa0}),.row_b(partial));
 endmodule

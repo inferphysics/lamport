@@ -89,27 +89,36 @@ def lines(
     cw: float = 1.0,
     extra: float = 0.0,
     cell: float = S["cup"]()[0],
+    word_switch: float = S["WL_PATH"],
+    finger_ff: float = 1.0,
 ) -> tuple[float, ...]:
-    if parts < 1 or min(cell, line, drive, switch, cw) <= 0 or extra < 0:
+    if (
+        parts < 1
+        or min(cell, line, drive, switch, cw, word_switch) <= 0
+        or min(extra, finger_ff) < 0
+    ):
         raise ValueError
     s = 40 * switch
     r, c = S["word_feed"]()
     wl = Ladder(0.0)
     a = wl.append(0, r * line, c * cw, parts)
-    b = wl.append(a, s, 0, 1)
+    wl.c[a] += (S["WL_SWITCHES"] - 1) * finger_ff * cw
+    b = wl.append(a, word_switch * switch, finger_ff * cw, 1)
     end = wl.append(b, 19.9 * S["TAPS"] / 1024 * line, (94.4 + 33.2) * S["TAPS"] / 1024 * cw, parts)
     word = wl.times(end)
 
     r, c = S["post"](outside=S["elevator"]()[1])
     lands = max(S["land"](), 0.8)
-    bl = Ladder(1.4 * 128 / 87 + extra + lands / 2)
+    bl = Ladder(1.4 * S["LEVELS"] / 87 + extra + lands / 2)
     v = bl.append(0, r * line, c, parts)
     bl.c[v] += lands / 2
-    near, far = [bl.append(i, 2.7 * 12 / 8 * line, 1.1 * 12 / 8, parts) for i in (0, v)]
+    near, far = [
+        bl.append(i, 2.7 * S["SELECT"] / 8 * line, 1.1 * S["SELECT"] / 8, parts) for i in (0, v)
+    ]
     # Only one selector conducts. Charge the two strap capacitances
     # independently. One feeds the cell and the other is a stub.
     hit = bl.append(far if upper else near, s, 0, 1)
-    end = bl.append(hit, 0.0167 * 128 * line, 0.128 * 128, parts)
+    end = bl.append(hit, 0.0167 * S["LEVELS"] * line, 0.128 * S["LEVELS"], parts)
     target = bl.append(end, 1100 / (10.4 * drive), 0, 1)
     bl.c[target] = cell
     total = S["bitline"](extra=extra)
@@ -134,10 +143,12 @@ def reserve(
         raise ValueError
     cs, _, _, area = S["cup"]()
     bl = S["bitline"](extra=extra)
-    # Include both arms for a full gap. 255 idle cells on a live BL,
-    # 256 on the reference BL and 23 unselected switches per arm.
+    # Include both arms for a full gap. Only one cell out of two
+    # bitlines is active. One of two decks drives each strap.
     leak = area * 2e8 + switch
-    residual = (2 * 23 * off + 511 * switch) * 0.000120
+    idle = 4 * S["LEVELS"] - 1
+    unselected = 2 * (2 * S["SELECT"] - 1)
+    residual = (unselected * off + idle * switch) * 0.000120
     c = cs * (1 - loss)
     q = supply / 2 * c - leak * hold - residual
     drop = 2 + 2 * S["OFFSET"]
@@ -164,13 +175,14 @@ def film_energy(
     c = S["cup"]()[0]
     cap = S["bitline"](extra=extra)
     bit_nj = count * (2 * cap + c) * swing**2 * 1e-6
-    # One 12-column arm plus its reference per sense position. Count 24
+    # One 11-column arm plus its reference per sense position. Bound by 24
     # WL lines, although only one is enabled for the selected storage side.
-    lead = S["word_feed"]()[1] + (94.4 + 33.2) * taps / 1024
+    lead = S["word_feed"]()[1] + (94.4 + 33.2) * taps / 1024 + S["WL_SWITCHES"]
     drive_nj = 16 * 24 * lead * word**2 * 1e-6
     # Full voltage on local selects in both arms and control lead. Allow
     # the same capacitance on every BL tap as on a local WL plus margin.
-    pick_nj = 16 * 2 * (gate * taps + lead) * word**2 * 1e-6
+    # Include both fingers on a selected side line across the full height.
+    pick_nj = 16 * 2 * (gate * (taps + 2 * S["LEVELS"]) + 2 * lead) * word**2 * 1e-6
     return bit_nj, drive_nj, pick_nj, bit_nj + drive_nj + pick_nj
 
 
@@ -209,6 +221,9 @@ if __name__ == "__main__":
         {"cw": 1.2},
         {"extra": 2.0},
         {"switch": 2.0},
+        {"switch": 2.5},
+        {"word_switch": 40, "finger_ff": 0},
+        {"finger_ff": 2.0},
         {"drive": 0.25, "line": 1.25, "switch": 1.1, "extra": 1.0, "cw": 1.1},
         {"drive": 0.25, "line": 1.5, "switch": 1.25, "extra": 2.0, "cw": 1.2},
     ]:

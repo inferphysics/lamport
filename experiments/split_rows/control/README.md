@@ -220,11 +220,15 @@ reset. An external halt and recovery path is outside this block.
 
 The [test top](quadrant_test.v) fans the 31-bit command out to
 four logical planes. Bit 0 of the plane selects the deck and
-bit 1 selects the sense arm. For the physical row r it supplies
-a four-bit selector 2 × floor(r/244) + bank[4], and an eight-bit
-word r mod 244. In the mat, word[7:1] selects the level. Compute
-word[0] XOR word[1] XOR mat[0] for the side. The C++ check
-reconstructs rows across the 244-row boundaries independently.
+bit 1 selects the sense arm. Form u = r + 1456 × bank[4]
+after row repair. Ten threshold comparisons select one column.
+Give the mat floor(u/266) in four bits and u mod 266 in nine
+bits. The local subtractors need only the low nine bits because
+the correct remainder is less than 266. Word[8:1] selects the
+level in the logical order. Compute word[0] XOR word[1] XOR
+mat[0] for the side. The C++ check independently reconstructs
+the map using integer division. The shared column serves rows
+1330–1455 of the first half and 0–139 of the second.
 The level and side switches are requirements on memory. Only
 the issue, redirect and row group have local layout checks here.
 The [column timing model](../columns/schedule.py) accounts for

@@ -32,8 +32,9 @@ The pulses need registered one-hot inputs for physical use.
 For a 1 ns clock let u mark the start of one four-beat group
 on a read. On a write let u be the end of collection of that
 group. The first pulse follows the row timing budget. The next
-group starts 4 ns later. Use the same local schedule at the
-2 ns test clock, with groups spaced 8 ns apart.
+group starts 4 ns later. The 500 MHz factory command
+clock delivers two beats per tick through the same 1 GHz path.
+Keep the same 4 ns spacing within each test page.
 
 | From u, ns | Required action |
 | ---: | --- |
@@ -80,14 +81,15 @@ both global layers. At 210 nm the data tracks no longer fit.
 
 Fold groups by eights from left to right and back over eight
 blocks per mat. [bonds.py](../bonds.py) assigns up to nine
-streams per block. The longest shift hop is 48 µm and the
+streams per block. The longest shift hop is 44.25 µm and the
 longest rectilinear path from register centroid to tie end is
 120.4 µm. [square.py](../square.py) enumerates orthogonal jogs
 from taps to registers. At most 16 spans overlap at one cut.
-The longest jog is 15.30 µm. At 100 nm pitch the 12.2 µm strip
-fits 122 tracks. Reserve 16 page lines, 8 phase trunks, 8 branch
-lines and 18 serial tracks. That leaves 56 tracks with local
-jogs and zero taking all 72 jogs full height. At 250 nm even
+The longest jog is 15.30 µm. At a target 72 nm pitch the 9.05 µm strip
+fits 125 tracks. This pitch is between the 64 and 80 nm routing
+pitches in the [ASAP7 LEF](https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/3dd5892cd1d7559b1c9a1efadd25adde5b6c2820/flow/platforms/asap7/lef/asap7_tech_1x_201209.lef). The process transfer is a design target. Reserve 16 page lines, 8 phase trunks, 8 branch
+lines and 18 serial tracks. That leaves 59 tracks with local
+jogs and three taking all 72 jogs full height. At 250 nm even
 local spans fail. These are directional counts on separate
 layers. Blockages, contacts, shielding, power access, clock
 distribution and the final route to each pin remain open.
@@ -97,6 +99,9 @@ distribution and the final route to each pin remain open.
 [bus.py](bus.py) models one leg at 0.63 V using the
 [ASAP7 M8 estimate](https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/3dd5892cd1d7559b1c9a1efadd25adde5b6c2820/flow/platforms/asap7/setRC.tcl).
 Use 8.44765 Ω/µm, 0.103962 fF/µm and a 768 µm line.
+Retain the old span to allow 60 µm for detours on this 708 µm
+port. With no detours the nominal and heavier 6 fF, 8 kΩ
+cases give 429.18 and 322.17 mV.
 At each block center allow 4 fF for a bank tap, plus 4 fF
 at the selected register and 3 fF at each of four reset
 points. Add a 36 µm π branch at the register, longer than
@@ -166,7 +171,8 @@ logical input idle and disregard its output.
 and fF. Interpolate delay and transition at the full load and
 take the worse polarity. Double both cell times on the memory
 wafer as a sensitivity to moving from the predictive 7 nm
-library to a 14 nm peripheral target. For resistance R, wire
+library to the periphery. Keep the earlier 14/7 timing penalty
+at the stricter 12 nm area target. For resistance R, wire
 capacitance C and far load L, add ln(2) × τ to delay and
 combine ln(9) × τ with the library transition in quadrature,
 where τ = R(C/2 + L) + 24 Ω × (C + L). The added 24 Ω is a
@@ -224,7 +230,7 @@ trim range and mixed-voltage switches need circuit validation.
 Count 8 × (4 × 0.17496 + 66 × 0.08748) µm² per tile. Add
 24 decode terms with a latch allowance of 0.2916 µm² and a
 0.10206 µm² logic gate each, plus 16 × 0.17496 µm² for the
-page buffers. Use the same 4× and 40% placement factors as
+page buffers. Use the same (12/7)² and 40% placement factors as
 [the register budget](../ARRAY.md#circuits-under-the-cells).
 Charge one phase tree per tile per group, all 66 enabled leaves
 per band and worst-case page activity. At 0.77 V that adds
@@ -268,9 +274,9 @@ drivers. Use the largest estimate for each circuit.
 
 * On the memory side there are 16 × 1,056 burst units.
   Charge each 5.05926 µm² and two 0.4374 µm² drivers before
-  a factor of four in area at 14 nm, then apply 40% placement.
+  a factor (12/7)² for the 12 nm target, then apply 40% placement.
   Include local receivers in [the body budget](../ARRAY.md#circuits-under-the-cells).
-  Multiply register power by four and keep all units at full
+  Retain 4× register power as in the 14 nm comparison. Run at full
   duty, charging 1.4581 W.
 * On logic use 256 × (36.66870 + 8 × 0.2916 + 66 × 4 × 0.10206)
   µm² for shift groups, configuration and buffers. At 40% this

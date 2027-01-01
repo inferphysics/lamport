@@ -10,7 +10,7 @@ import numpy as np
 
 @dataclass(frozen=True)
 class Pair:
-    length: float = 768.0
+    length: float = 768.0  # Keep the older width to include 60 um for bends.
     r: float = 8.44765
     c: float = 0.103962
     tap: float = 4.0
@@ -142,6 +142,8 @@ def cases() -> None:
     q = Pair()
     for label, p in (
         ("proposed", q),
+        ("straight", replace(q, length=708)),
+        ("heavier straight", replace(q, length=708, tap=6, drive=8000)),
         ("M4", replace(q, r=18.0365, c=0.178475)),
         ("heavier", replace(q, tap=6)),
         ("slow", replace(q, drive=8000)),

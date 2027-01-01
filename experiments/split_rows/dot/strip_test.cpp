@@ -44,7 +44,7 @@ static void check(U want,U seen,int j,int row,int t) {
 }
 struct Frame {
     Inputs data{};
-    U first=0,shift=0;
+    U shift=0;
 };
 using Word=std::array<U,4>;
 using Top=std::array<std::uint64_t,32>;
@@ -109,6 +109,21 @@ static std::vector<Top> steer(const Matrix& b,int n,int span,int last,
     }
     return top;
 }
+// Disturb every accumulator and its pipeline first, then drive a
+// column of zeros down the chain. Mirror the job change preamble.
+// In a panel give the last column 63 more edges for propagation.
+static void prime() {
+    chip.scale_even=chip.scale_odd=0;
+    for(int t=0;t<144;t++) {
+        chip.clk=chip.even_clk=chip.odd_clk=0;
+        chip.shift=t>=72 && t<104;
+        chip.top=t<72 ? 0x3838383838383838ULL : 0;
+        for(int i=0;i<8;i++)chip.left[i]=t<72 ? 0x38383838u : 0;
+        chip.eval();
+        chip.clk=1; chip.even_clk=!(t&1); chip.odd_clk=t&1;
+        chip.eval();
+    }
+}
 static void test(int k,bool paths,bool gaps) {
     int n=paths ? 4:1;
     std::vector<std::vector<U>> a(32,std::vector<U>(k));
@@ -129,7 +144,6 @@ static void test(int k,bool paths,bool gaps) {
     std::vector<Frame> stream(last+1);
     for(int i=0;i<32;i++){
         int lag=(paths?i%8:i+i/8)+1;
-        stream[lag].first |= 1u<<i;
         for(int p=0;p<k;p++)
             stream[lag+at[p]].data[i/4] |= a[i][p] << (8*(i%4));
     }
@@ -147,6 +161,7 @@ static void test(int k,bool paths,bool gaps) {
                 if(i==8*path) up[at[p]+c+j] |= std::uint64_t(w)<<(16*path+8*j);
             }
         }
+        prime();
         Frame previous{},wire{};
         for(int t=0;t<=last;t++) {
             chip.clk=chip.even_clk=chip.odd_clk=0;
@@ -154,7 +169,6 @@ static void test(int k,bool paths,bool gaps) {
             check(U(up[t]),U(chip.top),c,-4,t);
             check(U(up[t]>>32),U(chip.top>>32),c,-5,t);
             chip.shift=stream[t].shift==0xffffffffu;
-            chip.first=stream[t].first;
             for (int i=0;i<8;i++) chip.left[i]=stream[t].data[i];
             int edge=t-base-c;
             int row=31-(edge/2);
@@ -163,14 +177,13 @@ static void test(int k,bool paths,bool gaps) {
             chip.clk=1;chip.even_clk=!(t&1);chip.odd_clk=t&1;
             chip.eval();
             Frame out;
-            out.first=chip.next_first;out.shift=chip.next_shift;
+            out.shift=chip.next_shift;
             for(int i=0;i<8;i++) {
                 out.data[i]=chip.east[i];
                 if(t) check(previous.data[i],out.data[i],c,-1,t);
             }
             if(t) {
                 check(previous.shift,out.shift,c,-2,t);
-                check(previous.first,out.first,c,-3,t);
             } else out={};
             previous=stream[t];stream[t]=wire;wire=out;
             if (edge>=30 && edge<30+64) {
@@ -252,7 +265,6 @@ static void consecutive(const std::vector<int>& depths, int gap, bool pauses) {
     std::vector<Frame> stream(last+1);
     for(int i=0;i<32;i++) {
         int lag=1+i+i/8;
-        for(auto& w:waves)stream[w.start+lag].first|=1u<<i;
         for(int j=0;j<k;j++)stream[lag+at[j]].data[i/4] |= a[i][j] << (8*(i%4));
     }
     for(auto& w:waves)
@@ -275,6 +287,7 @@ static void consecutive(const std::vector<int>& depths, int gap, bool pauses) {
                 start+=w.k;
             }
         }
+        prime();
         Frame previous{},wire{};
         int cap=0,reply=0,current=0;
         for(int t=0;t<=last;t++) {
@@ -284,7 +297,6 @@ static void consecutive(const std::vector<int>& depths, int gap, bool pauses) {
             chip.clk=chip.even_clk=chip.odd_clk=0;
             chip.top=driven[t][c/2];
             chip.shift=stream[t].shift==0xffffffffu;
-            chip.first=stream[t].first;
             for(int i=0;i<8;i++)chip.left[i]=stream[t].data[i];
             int sample=cap<int(waves.size())?t-waves[cap].base-c:-1;
             chip.scale_even=chip.scale_odd=sample>=0?(waves[cap].scale[31-sample/2]&255):0;
@@ -292,14 +304,13 @@ static void consecutive(const std::vector<int>& depths, int gap, bool pauses) {
             chip.clk=1;chip.even_clk=!(t&1);chip.odd_clk=t&1;
             chip.eval();
             Frame out;
-            out.first=chip.next_first;out.shift=chip.next_shift;
+            out.shift=chip.next_shift;
             for (int i=0;i<8;i++) {
                 out.data[i]=chip.east[i];
                 if(t)check(previous.data[i],out.data[i],c,-1,t);
             }
             if(t) {
                 check(previous.shift,out.shift,c,-2,t);
-                check(previous.first,out.first,c,-3,t);
             } else out={};
             previous=stream[t];stream[t]=wire;wire=out;
             const int done=reply<int(waves.size())?t-waves[reply].base-c-30:-1;

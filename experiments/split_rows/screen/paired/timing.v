@@ -9,7 +9,7 @@ module test_timing (
     input wire [3:0] bank_group, input wire short_chain, input wire force_cold, input wire full_open,
     output wire complete,
     output wire [2:0] tier, output wire [10:0] line,
-    output wire [5:0] bank, output wire [3:0] col,
+    output wire [5:0] bank, output wire [2:0] col,
     output wire [3:0] code,
     output wire [15:0] activate, output wire restore,
     output wire [15:0] reads, output wire [15:0] writes,
@@ -31,19 +31,22 @@ module test_timing (
     wire [6:0] pos = cold ? tick-7'd60 : tick;
     wire [15:0] selected = enabled && !refresh ? mask : 0;
     wire last = force_cold || last_in_group;
-    // Use a 16 ns gap only between reads. Writes and closing get 36 ns.
-    wire short_gap = short_chain && !last && !write_page;
-    assign complete = enabled && (refresh ? end_sweep && !dwell : (short_gap ? pos==39 : pos==49));
+    // Two consecutive service beats per tick. Retain 36 ns whenever
+    // a row may close. Inside one burst group, reserve 12 ns on
+    // reads and 24 ns on writes, with no direction changes.
+    wire chain = short_chain && !last;
+    wire finish = chain ? (write_page ? pos==27 : pos==21) : pos==33;
+    assign complete = enabled && (refresh ? end_sweep && !dwell : finish);
     assign activate = (tick==0 && cold) ? selected : 0;
     assign restore = enabled && refresh && !delay_hold && tick==0;
-    assign reads = (!write_page && pos<32) ? selected : 0;
-    assign writes = (write_page && pos<32) ? selected : 0;
-    assign close_after = (pos==31 && last) ? selected : 0;
+    assign reads = (!write_page && pos<16) ? selected : 0;
+    assign writes = (write_page && pos<16) ? selected : 0;
+    assign close_after = (pos==15 && last) ? selected : 0;
     assign code = (full_open || refresh) ? 4'd15 : bank_group;
     assign line = refresh ? which : row[10:0];
     assign tier = refresh ? layer : plane;
-    assign bank = refresh ? {1'b0,half,4'b0000} : {pos[4],pair_id};
-    assign col = pos[3:0];
+    assign bank = refresh ? {1'b0,half,4'b0000} : {pos[3],pair_id};
+    assign col = pos[2:0];
     always @(posedge clk) begin
         if (!enabled) begin
             tick<=0;

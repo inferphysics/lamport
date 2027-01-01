@@ -35,14 +35,20 @@ panel() {
     "${folder}_strip/Vstrip"
 }
 panel plain rotate_ports.v stagger.v
+if command -v iverilog >/dev/null && command -v vvp >/dev/null; then
+    iverilog -g2012 -s boot -o boot pair.v lane.v patch.v finish.v strip.v boot.v
+    vvp boot
+    vvp boot +short
+fi
 if [[ -z "${PDK7:-}" ]]; then exit 0; fi
 
-# Bound one full register update from arbitrary state, including drain and restart.
+# Check unconstrained one-edge updates, prefix clearing and both input delays.
 cat > carry.ys <<'EOF'
 read_verilog -formal -sv -D CHECK_STEP lane.v
 prep -top dot_lane -flatten
 chformal -lower
 sat -seq 2 -prove-asserts -verify
+sat -seq 8 -prove-asserts -prove-skip 7 -verify
 EOF
 yosys -Q -T -s carry.ys >carry.log
 grep 'SAT proof finished' carry.log

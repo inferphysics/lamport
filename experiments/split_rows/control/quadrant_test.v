@@ -24,7 +24,7 @@ module quadrant_test (
     output reg [10:0] intended, output wire replaced,
     output wire [39:0] delivered,
     output wire [3:0] readers, writers, openings, restores,
-    output wire [7:0] local_word, output wire [3:0] phase_code
+    output wire [8:0] local_word, output wire [3:0] phase_code
 );
     stream_issue src(.*);
     wire [10:0] physical;
@@ -64,17 +64,30 @@ module quadrant_test (
     wire [30:0] trunk = {4'hf,activate[0],refresh[0],receive_data[0],
                          send_data[0],tier[1:0],line,bank,column};
     wire [10:0] rel = trunk[20:10];
-    // Six row blocks, two interleaved banks each. Keep the low
-    // bit of the local word. XOR with the next bit and the
-    // local mat parity for the final left/right cell select.
-    wire [2:0] block_no = rel >= 11'd1220 ? 3'd5 :
-                          rel >= 11'd976 ? 3'd4 :
-                          rel >= 11'd732 ? 3'd3 :
-                          rel >= 11'd488 ? 3'd2 :
-                          rel >= 11'd244 ? 3'd1 : 3'd0;
-    wire [10:0] offset = rel - 11'd244 * block_no;
-    assign phase_code = {block_no,trunk[8]};
-    assign local_word = offset[7:0];
+    // Concatenate the two half-banks before chopping into 266-word
+    // columns. The central column serves the tail and the next head.
+    wire [11:0] code = {1'b0,rel} + (trunk[8] ? 12'd1456 : 12'd0);
+    wire [9:0] hit;
+    for (genvar c=1; c<=10; c=c+1) begin : boundary
+        localparam [11:0] FIRST = 266*c;
+        assign hit[c-1] = code >= FIRST;
+    end
+    // One hot at the selected column. Subtract each constant
+    // independently in a local nine-bit word.
+    wire [10:0] pick = {hit,1'b1} ^ {1'b0,hit};
+    reg [3:0] index;
+    reg [8:0] address;
+    integer n;
+    always @* begin
+        index = 0;
+        address = 0;
+        for (n=0; n<=10; n=n+1) begin
+            index = index | ({4{pick[n]}} & n[3:0]);
+            address = address | ({9{pick[n]}} & (code[8:0] - 9'd266 * n[8:0]));
+        end
+    end
+    assign phase_code = index;
+    assign local_word = address;
     for (genvar d=0; d<4; d=d+1) begin : planes
         wire match_plane = (trunk[22] == d[1]) && (trunk[21] == d[0]);
         assign readers[d] = match_plane && trunk[24];

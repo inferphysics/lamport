@@ -142,7 +142,7 @@ def select(
     tree = 8 * (a.area + branches * b.area + pairs * g.area)
     # 16 group and 8 phase registers, each preceded by one decode
     # gate, plus 16 buffers for the vertical page nets.
-    area = (tree + 24 * (0.2916 + 0.10206) + 16 * b.area) * 4 / 0.4
+    area = (tree + 24 * (0.2916 + 0.10206) + 16 * b.area) * (12 / 7) ** 2 / 0.4
     cap = f + h * branches
     active = 16 * cap + pairs * leaf
     # Worst page address activity including unbalanced group sets.

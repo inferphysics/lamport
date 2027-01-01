@@ -16,13 +16,13 @@ HOME = Path(__file__).resolve().parent
 IM = runpy.run_path(str(HOME / "control/image.py"))
 R = IM["R"]
 # Physical cell coordinates (per port): two decks, eight strips, 64 sense pairs
-# per strip, two arms per pair, twelve vertical bitlines per arm and tap.
+# per strip, two arms per pair, eleven vertical bitlines per arm and tap.
 DECKS, STRIPS, PAIRS = 2, 8, 64
-ARMS, SELECT, LEVELS, USED = 2, 12, 128, 122
+ARMS, SELECT, LEVELS, USED = 2, 11, 141, 133
 TAPS, SPARE, CHECK = 1064, 65, 12
 WIRE = 1024 + CHECK
 ROWS = int(R["ROWS"])
-WIDTH, HEIGHT, BAY = 768, 1248, 18
+WIDTH, HEIGHT, BAY = 708, 1248, 18
 ALL = (1 << 16) - 1
 
 
@@ -30,23 +30,23 @@ def position(plane: int, pair: int, row: int, mat: int) -> tuple[int, ...]:
     """The mat includes the bank half. Coordinates exclude the tap along the bitline row."""
     if not (0 <= plane < 4 and 0 <= pair < 32 and 0 <= row < ROWS and 0 <= mat < 32):
         raise ValueError((plane, pair, row, mat))
-    block, local = divmod(row, 2 * USED)
-    level, odd = divmod(local, 2)
+    slot, odd = divmod(row + ROWS * (pair // 16), 2)
+    column, level = divmod(slot, USED)
     # Reverse side order on alternate levels. Odd sense pairs exchange
     # their left/right connections once, preserving the raw test pattern.
     side = (odd ^ level ^ mat) & 1
     sense = 4 * (pair % 16) + 2 * (mat // 16) + mat % 2
-    return plane % 2, (mat % 16) // 2, sense, plane // 2, 2 * block + pair // 16, level, side
+    return plane % 2, (mat % 16) // 2, sense, plane // 2, column, level, side
 
 
 def inverse(d: int, s: int, x: int, a: int, k: int, z: int, side: int) -> tuple[int, ...]:
     """Physical section to plane, low bank number, row, mat. Reject all guard addresses."""
     dims = (DECKS, STRIPS, PAIRS, ARMS, SELECT, USED, 2)
     p = d, s, x, a, k, z, side
-    row = 2 * USED * (k // 2) + 2 * z + ((side ^ z ^ x) & 1)
-    if row >= ROWS or any(not 0 <= q < n for q, n in zip(p, dims, strict=True)):
+    half, row = divmod(2 * (USED * k + z) + ((side ^ z ^ x) & 1), ROWS)
+    if half >= 2 or any(not 0 <= q < n for q, n in zip(p, dims, strict=True)):
         raise ValueError(p)
-    return d + 2 * a, x // 4 + 16 * (k % 2), row, 16 * (x // 2 % 2) + 2 * s + x % 2
+    return d + 2 * a, x // 4 + 16 * half, row, 16 * (x // 2 % 2) + 2 * s + x % 2
 
 
 def permute(wire: int) -> int:
@@ -176,38 +176,82 @@ def address(
 
 
 def geometry() -> tuple[int, int, int]:
-    """Count physical cells, primary cells including check bits and payload bytes per port."""
+    """Count pitch sites, primary cells with check bits and payload bytes per port."""
     raw = DECKS * STRIPS * PAIRS * ARMS * SELECT * LEVELS * 2 * TAPS
     primary = 4 * 32 * ROWS * 32 * WIRE
     payload = 4 * 32 * ROWS * 4096
-    # Each arm contains six 244-row blocks per bank half.
-    assert 2 * USED * (SELECT // 2) == ROWS + 8
-    assert raw > primary > 8 * payload
+    # Half-bank zero ends partway through column 5. Seven level pairs remain.
+    assert USED * SELECT == ROWS + 7 and LEVELS == USED + 6 + 2
+    assert raw * (LEVELS - 2) // LEVELS > primary > 8 * payload
     return raw, primary, payload
+
+
+def cuts() -> list[tuple[int, int, int]]:
+    """First logical row in each nonempty intersection of a half and a column."""
+    return [
+        (half, k, 2 * max(0, k * USED - half * (ROWS // 2)))
+        for half in (0, 1)
+        for k in range(SELECT)
+        if k * USED < (half + 1) * (ROWS // 2) and (k + 1) * USED > half * (ROWS // 2)
+    ]
+
+
+def physical_level(z: int) -> int:
+    """Two lost pitches at the section joins. z keeps logical parity."""
+    if not 0 <= z < LEVELS - 2:
+        raise ValueError(z)
+    return z + (z >= 47) + (z >= 93)
+
+
+def row_code() -> tuple[int, int]:
+    """Exhaust both half-banks and every guard on one sense pair."""
+    seen = set()
+    for h, row in product(range(2), range(ROWS)):
+        args = 0, 16 * h, row, 0
+        coord = position(*args)
+        assert coord not in seen and inverse(*coord) == args
+        seen.add(coord)
+    rejects = 0
+    for k, z, side in product(range(SELECT), range(LEVELS), range(2)):
+        coord = (0, 0, 0, 0, k, z, side)
+        if coord not in seen:
+            try:
+                inverse(*coord)
+            except ValueError:
+                rejects += 1
+            else:
+                raise AssertionError(coord)
+    # Map the payload and the six reserve levels around both seams.
+    pitches = {physical_level(z) for z in range(LEVELS - 2)}
+    assert pitches == set(range(LEVELS)) - {47, 94}
+    positions = {(k, physical_level(z), side) for _, _, _, _, k, z, side in seen}
+    assert len(positions) == len(seen)
+    assert len(seen) + rejects == 2 * SELECT * LEVELS
+    return len(seen), rejects
 
 
 def array_check() -> tuple[int, int, int]:
     """Each level/side is local to a column. Check the endpoints and incomplete last block."""
     cols = 0
-    for idx in product(range(2), range(8), range(64), range(2), range(12)):
+    for idx in product(range(2), range(8), range(64), range(2), range(SELECT)):
         base = inverse(*idx, 0, 0)
         assert position(*base) == (*idx, 0, 0)
         cols += 1
-        for z, side in ((117, 1), (118, 0), (121, 1)):
-            if idx[-1] >= 10 and z >= 118:
+        for z, side in ((62, 1), (63, 0), (125, 1), (132, 1)):
+            if idx[-1] * USED + z >= ROWS:
                 continue
             assert position(*inverse(*idx, z, side)) == (*idx, z, side)
-    assert cols == 24576
+    assert cols == 22528 and len(cuts()) == 12
     coverage = runpy.run_path(str(HOME / "screen/paired/coverage.py"))
     masks = [ALL] + [x ^ y for x in coverage["partitions"]() for y in (0, ALL)]
     checks = active = 0
-    for p, half, block in product(range(4), range(2), range(6)):
+    for p, (half, column, row) in product(range(4), cuts()):
         dest: dict[tuple[int, int], tuple[int, ...]] = {}
         for low, m in product(range(16), range(32)):
-            args = p, 16 * half + low, block * 244, m
+            args = p, 16 * half + low, row, m
             d, s, x, a, k, z, side = position(*args)
             assert inverse(d, s, x, a, k, z, side) == args
-            assert (s, x) not in dest
+            assert (s, x) not in dest and k == column
             dest[s, x] = low, a, k, side ^ (x % 2)
         assert len(dest) == 512
         for mask in masks:
@@ -235,12 +279,12 @@ def transfers() -> tuple[int, int]:
         seen.add((s, local, beat))
     assert len(seen) == 33152
     parts = 0
-    for p, h, block, low, high in product(range(4), range(2), range(6), range(16), range(2)):
+    for p, (h, column, row), low, high in product(range(4), cuts(), range(16), range(2)):
         used = set()
         for m in range(16):
-            _, s, x, a, k, _, _ = position(p, 16 * h + low, block * 244, 16 * high + m)
+            _, s, x, a, k, _, _ = position(p, 16 * h + low, row, 16 * high + m)
             assert (s, x % 2) == divmod(m, 2)
-            assert (x // 4, x // 2 % 2, a, k) == (low, high, p // 2, 2 * block + h)
+            assert (x // 4, x // 2 % 2, a, k) == (low, high, p // 2, column)
             used.add((s, x % 2))
         assert len(used) == 16
         parts += len(used)
@@ -255,9 +299,9 @@ def burst_check() -> tuple[int, int, int]:
     at most one bit to it per 512 taps. Include check and spare positions.
     """
     widths = []
-    for arm, k in product(range(2), range(12)):
-        start = 12 * arm + k
-        seq = [24 * x + start for x in range(64)]
+    for arm, k in product(range(2), range(SELECT)):
+        start = SELECT * arm + k
+        seq = [2 * SELECT * x + start for x in range(64)]
         widths.extend(y - x for x, y in pairwise(seq))
     # Overcount all 66 groups in their physical order, even though
     # the skip always removes one. Check the seam between bands too.
@@ -393,7 +437,7 @@ def checkerboard() -> int:
     for row, mat, beat in product(range(ROWS), range(2), range(16)):
         wire = 32 * mat
         _, _, x, a, k, z, side, bit = cell(0, 0, row, beat, wire, raw=True)
-        physical_x = 2 * (24 * x + 12 * a + k) + side
+        physical_x = 2 * ((2 * x + a) * SELECT + k) + side
         assert ((physical_x ^ z ^ bit) & 1) == ((row ^ mat ^ beat) & 1)
         n += 1
     for beat, wire in product(range(32), range(WIRE)):
@@ -498,14 +542,14 @@ def pad_map() -> dict[tuple[int, int], str]:
 
 def staggered() -> dict[tuple[float, float], str]:
     """Counterpart of pad_map. Coordinates from upper left, micrometres."""
-    cols, rows = 43, 62
+    cols, rows = 41, 62
     sx, sy, height = 69.5, 80, 5040
     square = pad_map()
     pads: dict[tuple[float, float], str] = {}
 
     def center(x: int, y: int) -> tuple[float, float]:
         assert 0 <= x < cols and 0 <= y < rows - x % 2
-        return 1560 + sx * (x - (cols - 1) / 2), height / 2 + sy * (y - (rows - 1 - x % 2) / 2)
+        return 1440 + sx * (x - (cols - 1) / 2), height / 2 + sy * (y - (rows - 1 - x % 2) / 2)
 
     def assign(x: int, y: int, name: str) -> None:
         point = center(x, y)
@@ -553,7 +597,8 @@ def opens(panels: int = 14, frequent: bool = False) -> tuple[int, int]:
 
 
 def main() -> None:
-    print("Cells per port, raw and with checks, payload B", geometry())
+    print("row codes and reserved", row_code())
+    print("Pitch sites per port, primary cells with checks, payload B", geometry())
     print("Column addresses, openings and active mats", array_check())
     print("Burst pins and mat selects", transfers())
     print("Minimum X spacing, Y windows, failures at length 513", burst_check())

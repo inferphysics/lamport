@@ -38,11 +38,34 @@ static T last_start=0, worst_refresh=0;
 static T pulse[groups]{};
 static U events=0, active=0, owner=0, left=0, position=0, prior=0, batch=0;
 static bool held=false;
+// Time in ns from a command slot at the root. The column path adds
+// eight ns for prefetch and alignment plus eight ns of transport.
+// A pair sampled at t and t+1 is compared on t+4 and flagged on t+6.
+static T pair_free=0, compare_free=0, last_flag=0;
+static T shared_ns=0, window=0, windows=0;
+static void check_path(bool write_page) {
+    const T start=now*2;
+    const T pads=start+16+(write_page?0:4);
+    const T work=start+(write_page?0:36);
+    REQUIRE(pads>=pair_free && work>=compare_free);
+    // All active ports are synchronous. The same comparisons are safe
+    // for a change of port mask as for reuse of a single port.
+    pair_free=pads+32;
+    compare_free=work+32;
+    if (!write_page) last_flag=work+30+2;
+}
 static void ensure_quiet() {
     REQUIRE(!d.writes && !d.reads && !d.close_after);
 }
 static void sweep(bool hold) {
     REQUIRE(!active && events<=batch_stride);
+    REQUIRE(last_flag<=now*2 && compare_free<=now*2 && pair_free<=now*2+16);
+    if (window) {
+        REQUIRE(window>2000);
+        shared_ns+=window-2000;
+        window=0;
+        ++windows;
+    }
     events=0;
     ++refreshes;
     last_start=now;
@@ -65,7 +88,7 @@ static void sweep(bool hold) {
                 const T diff=now-pulse[j];
                 if(pass) REQUIRE(diff==hold_ticks);
                 else {
-                    REQUIRE(diff<=stride*110+groups*60);
+                    REQUIRE(diff<=stride*94+groups*60);
                     worst_refresh=std::max(worst_refresh,diff);
                 }
             }
@@ -127,17 +150,25 @@ static inline void page(bool cold, bool unmasked) {
     if(m==0 && mask!=full && !cold)
         REQUIRE(position<=8 && close==(position==8));
     if(!cold && !unmasked && position==8) REQUIRE(!left);
-    const U data_cycles=(d.short_chain && !close && !dir)?40:50;
+    const U data_cycles=(d.short_chain && !close)?(dir?28:22):34;
+    check_path(dir);
     for (U i=0;i<data_cycles;++i) {
         REQUIRE(!d.refresh && !d.restore && !d.activate && d.complete==(i==data_cycles-1));
-        REQUIRE(d.reads==(!dir && i<32?mask:0));
-        REQUIRE(d.writes==(dir && i<32?mask:0));
-        REQUIRE(d.close_after==(i==31 && close?mask:0));
+        REQUIRE(d.reads==(!dir && i<16?mask:0));
+        REQUIRE(d.writes==(dir && i<16?mask:0));
+        REQUIRE(d.close_after==(i==15 && close?mask:0));
         REQUIRE(d.tier==p && d.line==a && d.mask==mask && d.write_page==dir);
-        if(i<32) REQUIRE(d.bank==(b+32*(i>>4)) && d.col==(i&15));
+        if(i<16) {
+            // The two edges have one bank, two successive column numbers.
+            for(U j=0;j<2;++j) {
+                U beat=2*i+j;
+                REQUIRE(d.bank==(b+32*(beat/16)) && 2*d.col+j==beat%16);
+            }
+        }
         next();
     }
     REQUIRE(now-start==(reuse?0:60)+data_cycles);
+    if (mask!=full && m==0 && !cold && !unmasked) window+=2*(now-start);
     if (close) active=0;
     ++pages;
     writes+=dir;
@@ -182,7 +213,7 @@ int main(int argc, char **argv) {
     if (links) {
         REQUIRE(pages==265232 && writes==132616 && refreshes==68 && !stamps);
         REQUIRE(opens==pages && !hits && !selective && !first_tag);
-        REQUIRE(now*2==153398720ULL && beats==32*pages);
+        REQUIRE(now*2==144911296ULL && beats==32*pages);
         REQUIRE(part_beats==32*(265216+16*16));
         REQUIRE(rows==512*(68*groups+16)+32*265216);
     } else {
@@ -190,8 +221,12 @@ int main(int argc, char **argv) {
         REQUIRE(hits==(cold?0:22830080));
         REQUIRE(opens+hits==pages && beats==32*pages);
         REQUIRE(selective==(unmasked?0:(cold?26091520:3261440)));
-        REQUIRE(now*2==(cold?7242540480ULL:fast?3968986560ULL:4242947520ULL));
+        REQUIRE(now*2==(cold?6303704000ULL:fast?2865773504ULL:3304111040ULL));
     }
+    if (links || cold || unmasked) REQUIRE(windows==0 && shared_ns==0);
+    else REQUIRE(windows==213 && shared_ns==(fast?1726832624ULL:2165170160ULL));
+    REQUIRE(!window && last_flag<=2*now);
+    std::cout<<"eligible ns "<<shared_ns<<" windows "<<windows<<"\n";
     std::cout<<"links "<<links<<" cold "<<cold<<" short "<<fast<<" full "<<unmasked<<" swap "<<swap
              <<" pages "<<pages<<" writes "<<writes<<" opens "<<opens
              <<" partial "<<selective<<" hits "<<hits<<" beats "<<beats

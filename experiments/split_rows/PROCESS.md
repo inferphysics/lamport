@@ -1,4 +1,4 @@
-# Cost and process limits for four memory planes
+# Cost and process limits for two decks on one wafer
 
 [Design](README.md) · [Prices](../../silicon/etched-rows.yaml) · [Field placement](singulation.py) · [Recompute](replay.py)
 
@@ -10,19 +10,31 @@ Use an equal-area square for gross sites in the engine, then check
 the actual rectangles against a [field map](singulation.py).
 
 ~~~text
-A = 3.120 × 5.040 = 15.7248 mm²
+A = 2.880 × 5.040 = 14.5152 mm²
 r = (150 − 2) / (√A + 0.0125)
-N = floor(π r (r − √2)) = 4,183 sites per 300 mm wafer
-W = 8576 + 7962 + 1570 = 18,108 USD per wafer set
-G = 0.969 × 0.99 × 0.995 × (1 + 0.09 A/1000)⁻²⁰ = 0.927893631
-P = 8 × 0.025253 × A = 3.176787 USD
-C = 8 × (W/N + 0.36) / G + P = 43.603408 USD
+N = floor(π r (r − √2)) = 4,537 sites per 300 mm wafer
+W = 8576 + 7512 + 1570 = 17,658 USD per wafer set
+G = 0.969 × 0.99 × 0.995 × (1 + 0.09 A/1000)⁻²⁰ = 0.929913364
+P = 8 × 0.025253 × A = 2.932419 USD
+C = 8 × (W/N + 0.24) / G + P = 38.479809 USD
 ~~~
 
 At the same area, rates and test time, perfect yield gives
-**$40.69**. These are recurring silicon, test and package
+**$35.99**. These are recurring silicon, test and package
 estimates. They exclude the cooler, board, power supply, masks,
 software, licensing, labor beyond the unit rates and margin.
+
+Here is how the changes from [a585138](https://github.com/strongkeep-debug/lamport/tree/a58513878139236d80f0c4553b9089a3fea505a7/experiments/split_rows)
+affect the unrounded score. Each step keeps the earlier changes.
+Intermediate steps are price comparisons.
+
+| Change | mm² | Memory wafer USD | Test USD | USD per card |
+| --- | ---: | ---: | ---: | ---: |
+| Previous entry | 15.7248 | 7,962 | 0.36 | 43.6034 |
+| Eleven columns per arm, smaller logic | 14.5152 | 7,962 | 0.36 | 40.3654 |
+| Shorter test sequence, still serial | 14.5152 | 7,962 | 0.29 | 39.7632 |
+| Concurrent panel tests | 14.5152 | 7,962 | 0.24 | 39.3331 |
+| Count complete D1a reference dies | 14.5152 | 7,512 | 0.24 | 38.4798 |
 
 ### What goes into a wafer set?
 
@@ -40,19 +52,19 @@ software, licensing, labor beyond the unit rates and margin.
   [CPI-U](https://www.bls.gov/regions/northeast/data/consumerpriceindex_us_table.htm)
   gives $190 × 321.943 / 215.303 from 2008 to 2025. Round up
   to $285. See also the [stack cost analysis](https://link.springer.com/article/10.1007/s10836-011-5270-3).
-  The 5 µm supply paths and 1 µm signal vias have different
+  The 7 µm supply paths and 1 µm signal vias have different
   depths and materials. Some operations could overlap thinning
   or redistribution in another quote. See the [pad field](README.md#two-paths-per-signal)
   and [supply paths](ARRAY.md#supply-and-return).
 * Charge one dual-deck wafer. The [periphery](ARRAY.md#circuits-under-the-cells)
   must fit underneath. A separate $5,992 wafer at the AccelStack
   10 nm rate, a $1,285 join and via module and another 0.5% loss
-  would give $58.88 before any extra device loss.
+  would give $52.53 before any extra device loss.
 
 All wiring charges enter before yield. Omitting the vias and
-redistribution gives $41.24. Vias only give $42.42 and doubling
-both charges gives $45.97. A third via module at $285 gives
-$44.19. The process needs aligned openings, diffusion barriers
+redistribution gives $36.31. Vias only give $37.39 and doubling
+both charges gives $40.65. A third via module at $285 gives
+$39.02. The process needs aligned openings, diffusion barriers
 and planarization compatible with both wafer faces.
 
 ### Memory wafer price
@@ -66,13 +78,17 @@ buying finished stacks should expect other terms.
    [TrendForce and KGI Research, April 30, 2025, Fig. 13](https://www.kgi.com.hk/en/-/media/files/kgishk/research-reports/tw-reports/2024/01/memory-sector_30042025.pdf#page=6).
    The figure separately shows the contract price and cash
    cost. Use the solid 1α production line at about $2.0.
-2. Take the 53.27 mm² **full** die size for an
+2. Take the 7.45 × 7.15 mm **full** die for an
    [SK hynix 16 Gb DDR5 D1a, final paragraph](https://www.techinsights.com/ko/node/51799).
-   This supplies a geometry for the technology generation,
-   without assuming the analyst used that particular product.
-   Charge a full unit cost for every equivalent piece of
-   a 300 mm disk, including sites lost at edges, in streets
-   and to defects. This deliberately overcounts saleable units.
+   This supplies a geometry without assuming the analyst used
+   that particular product. Follow @Neutize's [#460, 32e932c](https://github.com/Neutize/lamport/tree/32e932cd28c132769d28dd25a586abf190f54209/experiments/parallel_ring/striped)
+   in counting 1,252 whole dies. In [reference()](replay.py)
+   take center coordinates (7.45 i + 3.125, 7.15 j) mm for
+   integer i and j. Count a site if its farthest corner lies
+   within 150 mm of the origin. Use the full disk without a
+   street, edge exclusion or yield deduction at this stage.
+   Production cost per good die times this idealized output
+   can overstate the dollars spent per wafer start.
 3. [Applied Materials, p. 16](https://ir.appliedmaterials.com/static-files/2e2e3831-97bb-439c-a469-14b855b6d4f0#page=16)
    compares wafer fab equipment spending per wafer start.
    Use the ratio of 3D DRAM to D1a on all cost, even embedded
@@ -80,24 +96,23 @@ buying finished stacks should expect other terms.
    cost of going from 1.0 to 2.0 for **each** array deck.
 
 ~~~text
-D1a equivalent = ceil(π × 150² / 53.27) × $2.0 = $2,654
-One deck = $2,654 × 2.0 = $5,308
-Two decks = $2,654 × (1 + 2 × (2.0 − 1.0)) = $7,962
+D1a basis = 1,252 × $2.0 = $2,504
+One deck = $2,504 × 2.0 = $5,008
+Two decks = $2,504 × (1 + 2 × (2.0 − 1.0)) = $7,512
 ~~~
 
 The second array adds films, switches, stairs, registration and
 wiring. Reuse the substrate and underlying CMOS. The equipment
 chart specifies neither the level count nor the share common to
 both decks. Mapping the increment onto the extra deck is the
-central price assumption here. A full duplicate at $10,616
-and independent losses are separate controls.
+central price assumption. A full duplicate at $10,016 and
+independent losses are separate controls.
 
-In [#460](https://github.com/Neutize/lamport/tree/32e932cd28c132769d28dd25a586abf190f54209/experiments/parallel_ring/striped)
-@Neutize counts 1,252 **whole** 7.45 × 7.15 mm dies instead of
-1,327 area equivalents. The implied rates are $5,008 and
-$7,512. This counts complete reference units on one offset
-grid in a full disk. Our cost control keeps the higher rates
-to charge for all lost output in the conversion.
+The earlier calculation took ceil(π × 150² / 53.27) = 1,327
+area equivalents, including material outside complete dies.
+Keeping that basis gives $5,308 and $7,962. It puts this entry
+at $39.33 with the proposed test or $39.76 with a serial test.
+Those are both under the [#474 snapshot](#common-inputs).
 
 **Reproducing the graph reading.** Extract the 1,406 × 974
 pixel image on page 6 (Image46). Count from the top left
@@ -112,7 +127,7 @@ line. A one-pixel read error corresponds to about $0.078 per
 die. The table below varies the primary price by ±10% as well.
 
 **Independent checks.** A [Micron 1β DDR5 part, Y52K](https://www.techinsights.com/ko/node/57875)
-has a 36.00 mm² full die. The same method gives
+has a 36.00 mm² full die. Using the earlier area method gives
 ceil(π × 150² / 36) × $1.7 × 2.0/1.1 = **$6,070.55** per
 single-deck wafer. This uses a denser reference and the less
 distinct dashed line. Apply the same 1.5× multiplier for a
@@ -147,19 +162,20 @@ Equipment intensity misses differences in materials, cycle
 time, depreciation and yield. One possible change is to use
 the [AccelStack 10 nm](https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini)
 price of $5,992 and apply 2.0/1.5 before the deck multiplier.
-That gives $11,984 and **$51.89** per card. Using the 1β basis
+That gives $11,984 and **$46.96** per card. Using the 1β basis
 with two full charges and separate losses on both decks gives
-$54.51. These are higher than either comparison price below.
+$49.28.
 
 | USD per dual-deck wafer | USD per card | Extra 1% stack loss | Extra 5% |
 | ---: | ---: | ---: | ---: |
-| 7,165.80 (−10%) | 41.96 | 42.35 | 44.00 |
-| 7,377.16 (capacity proxy) | 42.40 | 42.79 | 44.46 |
-| **7,962** | **43.60** | 44.01 | 45.73 |
-| 8,758.20 (+10%) | 45.24 | 45.67 | 47.46 |
-| 9,105.82 (1β) | 45.96 | 46.39 | 48.21 |
-| 10,616 (twice 1α) | 49.07 | 49.54 | 51.49 |
-| 12,141.09 (twice 1β) | 52.22 | 52.71 | 54.80 |
+| 6,760.80 (−10%) | 37.06 | 37.40 | 38.85 |
+| 7,377.16 (capacity proxy) | 38.22 | 38.58 | 40.08 |
+| **7,512** | **38.48** | 38.84 | 40.35 |
+| 7,962 (earlier method) | 39.33 | 39.70 | 41.25 |
+| 8,263.20 (+10%) | 39.90 | 40.28 | 41.85 |
+| 9,105.82 (1β) | 41.50 | 41.89 | 43.53 |
+| 10,016 (twice 1α) | 43.23 | 43.63 | 45.35 |
+| 12,141.09 (twice 1β) | 47.26 | 47.71 | 49.59 |
 
 **Cross-check by bit.** [ASM Investor Day 2021, slide 49](https://www.asm.com/media/bmqmre3a/asmi-investor-day-2021-presentation.pdf#page=49)
 plots a possible path to 128 stacks. The illustration uses
@@ -171,14 +187,14 @@ by usable content as a commodity instead of by wafer area.
 
 ~~~text
 USD per 16 Gb = 2 × 0.46 / 0.95
-Wafer equivalent = 4183 × (12213813248 / 2³¹) × 2 × 0.46 / 0.95 = 23039.52
+Wafer equivalent = 4537 × (12213813248 / 2³¹) × 2 × 0.46 / 0.95 = 24989.32
 ~~~
 
-Keeping the scorer's yields gives **$74.68**. Charging the
+Keeping the scorer's yields gives **$71.62**. Charging the
 finished memory content outside the yield division gives
-**$71.26**. The 0.44 and 0.52 controls give $72.62 and
-$80.87 with scorer yields. For #474, using 0.46 for the same
-number of bits spread over two wafers gives $76.89 or $73.16.
+**$68.30**. The 0.44 and 0.52 controls give $69.56 and
+$77.80 with scorer yields. For #474 at 0.46 the same payload
+on a different site area gives $72.33 or $68.94.
 This view removes most of the benefit from making the memory
 denser. It ignores the process behind a roadmap estimate and
 any commodity premium for I/O. The score uses wafer pricing.
@@ -194,36 +210,35 @@ shipped fault.
 
 | Entry | Site mm² | Memory wafers | Price per wafer | Test | USD/card |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| This version | 15.7248 | 1 | 7,962 | 0.36 | 43.60 |
-| [Earlier #455](https://github.com/strongkeep-debug/lamport/tree/b43a55bb4c3f567dfca15ec93686b3b91c873939/experiments/split_rows) | 17.712 | 2 | 5,308 | 0.37 | 57.86 |
+| This version | 14.5152 | 1 | 7,512 | 0.24 | 38.48 |
+| [Earlier #455](https://github.com/strongkeep-debug/lamport/tree/a58513878139236d80f0c4553b9089a3fea505a7/experiments/split_rows) | 15.7248 | 1 | 7,962 | 0.36 | 43.60 |
 | #460 [463e7db](https://github.com/Neutize/lamport/tree/463e7db29903ef5e77351d48f384916234e84ed6/experiments/parallel_ring/striped) | 16.64832 | 2 | 5,008 | 0.16 | 51.29 |
-| #474 [968ef09](https://github.com/sdwous/lamport/tree/968ef09b3df03160546e11beaa0213c6999d30d5/experiments/sf7_split_rows) | 16.5548544 | 2 | 5,008 | 0.16 | 50.99 |
+| #474 [07b6115](https://github.com/sdwous/lamport/tree/07b6115f32abbb893ce53727b810336612e3963c/experiments/sf7_split_rows) | 15.405312 | 1 | 7,512 | 0.15 | 40.03 |
 
-The two concurrent-test entries overlap scan with array work.
-#460 keeps four check bits. #474 has no parity or column repair.
-The serial program here checks the shipping map and verifies
-two settings of the redundant path. The [common test](#test-time)
-rows price the same dollar allowance on all four geometries.
-They say nothing about the relative coverage per tester second.
+The previous #455 prices serial tests. This version includes two
+wire settings and a service-rate check, with partial overlap on
+the arithmetic side. #460 keeps four check bits. #474 drops
+parity and column repair. A common test fee isolates costs other
+than test. It cannot establish equal coverage.
 
 | Common inputs, USD per card | Here | Earlier #455 | #460 | #474 |
 | --- | ---: | ---: | ---: | ---: |
-| $5,308, no test, 1.5× here | 40.50 | 54.64 | 51.22 | 50.91 |
-| As above, $0.36 test | 43.60 | 57.77 | 54.34 | 54.04 |
-| Same with $5,008 | 42.68 | 56.36 | 53.02 | 52.73 |
-| Same with $6,070.55 | 45.96 | 61.35 | 57.70 | 57.37 |
-| $5,308, $0.36, 2× here | 49.07 | 57.77 | 54.34 | 54.04 |
-| As above, independent losses | 51.22 | 60.40 | 56.77 | 56.44 |
-| Both penalties and $0.72 tests | 54.47 | 63.69 | 60.04 | 59.72 |
-| Scored wafer rates here on all, $0.36, 95% join | 45.52 | 63.03 | 59.29 | 58.95 |
-| Scored wafer rates here on all, $0.36, $9,500 logic | 46.70 | 61.29 | 57.64 | 57.32 |
-| **Each as submitted**, common substrate replacement | 49.51 | 65.15 | 57.91 | 57.58 |
+| $5,008, no test, 1.5× on dual decks | 36.42 | 39.57 | 49.90 | 38.74 |
+| As above, $0.24 test | 38.48 | 41.64 | 51.98 | 40.81 |
+| Same with $5,308 | 39.33 | 42.57 | 53.30 | 41.71 |
+| Same with $6,070.55 | 41.50 | 44.93 | 56.65 | 44.02 |
+| $5,008, $0.24, 2× on dual decks | 43.23 | 46.80 | 51.98 | 45.86 |
+| As above, independent losses | 45.06 | 48.84 | 54.29 | 47.84 |
+| Both penalties and $0.48 tests | 47.22 | 51.01 | 56.48 | 50.00 |
+| $5,008, $0.24, 1.5×, 95% join | 40.16 | 43.46 | 56.70 | 42.59 |
+| $5,008, $0.24, 1.5×, $9,500 logic | 41.32 | 44.73 | 55.28 | 43.83 |
+| **Each as submitted**, common substrate replacement | 43.80 | 49.51 | 57.91 | 45.62 |
 
-At common prices, moving from two wafers to one
-removes the second join. Even if the second deck costs as much
-as a full wafer, the smaller site and avoided join matter.
-Charging the full second price and full loss here alone would
-put us $0.23 above the as-submitted #474 snapshot.
+Among the one-wafer designs, the smaller site saves $2.32
+against #474 before test at equal rates. That advantage would
+survive full duplication of cost and independent losses on all
+two-deck wafers. If those penalties apply here alone, the
+$45.06 result loses to the $40.03 reference.
 
 At 99.5% per bond two joins give 99.0025%. Applying the
 [XMC figure](https://www.xmcwh.com/en/site/3D-IC-platform)
@@ -247,9 +262,9 @@ fixed and exclude test charges.
 
 | Stacks | Site mm × mm | Gross sites | USD before test | Engine ms/token |
 | ---: | ---: | ---: | ---: | ---: |
-| 8 | 3.120 × 5.040 | 4,183 | 40.50 | 9.627486 |
-| 4 | 6.192 × 5.040 | 2,077 | 41.80 | 9.410123 |
-| 2 | 6.192 × 10.032 | 1,020 | 44.72 | 9.107397 |
+| 8 | 2.880 × 5.040 | 4,537 | 36.42 | 9.627486 |
+| 4 | 5.712 × 5.040 | 2,256 | 37.45 | 9.410123 |
+| 2 | 5.712 × 10.032 | 1,110 | 39.84 | 9.107397 |
 
 Combining stacks saves time in the engine, even as gross sites
 per card and yield decline. The larger stacks have no physical
@@ -264,18 +279,18 @@ G × (1 − f). The table gives break-even values.
 
 | Reference | Extra USD/set at f = 0 | At f = 1% | f at x = 0 |
 | --- | ---: | ---: | ---: |
-| Earlier #455 | 6,916.70 | 6,651.40 | 26.07% |
-| #460 | 3,727.87 | 3,494.45 | 15.97% |
-| #474 | 3,584.02 | 3,352.04 | 15.45% |
+| Earlier #455 | 2,702.07 | 2,487.58 | 12.60% |
+| #460 | 6,754.22 | 6,499.21 | 26.49% |
+| #474 | 817.38 | 621.74 | 4.18% |
 
 If the whole surcharge goes to the memory wafer, the break-even
-prices against #474 are $11,546 at no extra loss, $11,314 at
-1%, $10,386 at 5% and $9,226 at 10%. At $10,616 even a 5%
-loss gives $51.49. Separately, multiplying the area defect
-density on memory by five and ten gives $45.95 and $49.05.
+prices against #474 are $8,329 at no extra loss, $8,134 at
+1%, $7,351 at 5% and $6,373 at 10%. Even at $7,512, a further
+5% loss gives $40.35. Separately, multiplying the area defect
+density on memory by five and ten gives $40.38 and $42.88.
 
 As an example, $500 extra per set and 1% additional stack loss
-give $45.05. With no extra losses, $7.39 of *differential*
+give $39.80. With no extra losses, $1.55 of *differential*
 cooling cost per card, outside the scorer, would use the entire
 modeled advantage over #474. No claim is made about the cost of
 building either cooler.
@@ -286,65 +301,68 @@ Use [Taouil et al., sections III and IV-A](https://pure.tue.nl/ws/portalfiles/po
 at 0.0382 × 321.943 / 218.056 dollars per second, with
 [CPI-U for 2010 and 2025](https://www.bls.gov/regions/northeast/data/consumerpriceindex_us_table.htm).
 At six seconds per 50 mm², one interval on this die takes
-1.886976 s. Keep the [prior allowances](https://github.com/strongkeep-debug/lamport/blob/cbc8b84b3e0532b9eca5c4fe45999ddc8b734f6c/experiments/split_rows/PROCESS.md#test-time)
+1.741824 s. Keep the [prior allowances](https://github.com/strongkeep-debug/lamport/blob/cbc8b84b3e0532b9eca5c4fe45999ddc8b734f6c/experiments/split_rows/PROCESS.md#test-time)
 of one logic interval, fourteen array intervals divided by
 eight and 10.8% of a logic interval for links.
 For each bucket charge at least the time for enumerated work.
 
 ~~~text
-Array = max(14 × 1.886976 / 8, 4.099855168) = 4.099855168 s
-Links = max(0.108 × 1.886976, 0.17379312 + 0.15339872 + 0.005 + 0.000003)
-      = 0.33219484 s
-Total = 1.886976 + 4.099855168 + 0.33219484 = 6.319026008 s
-6.319026008 × 0.0382 × 321.943 / 218.056 = 0.356389... USD
+Array = max(14 × 1.741824 / 8, 2.865773504 − 0.144911296 + 0.284267328)
+      = max(3.048192, 3.005129536) = 3.048192 s
+Links = max(0.108 × 1.741824, 2 × 0.144911296 + 0.0203944 + 0.005003)
+      = 0.315219992 s
+Total = 1.741824 × (1 − 0.50) + 3.048192 + 0.315219992 = 4.234323992 s
+4.234323992 × 0.0382 × 321.943 / 218.056 = 0.238813... USD
 ~~~
 
-Round up to **$0.36 per stack** before yield. In the [selected
-program](screen/paired/README.md) run the wire test on the
-alternate setting, then the complete program including a second
-wire test on the shipping map. This takes 29,603,872 page
-transfers and 402 refresh sweeps, including two extra sweeps for
-the [32 ms holds](screen/README.md#holding-both-values). The
-4.12238528 s raw interval includes 2 × 0.15339872 s for wires.
-Bypass correction and directly check all 1,036 logical bits.
-Then use the [service path at 1 GHz](screen/README.md#service-rate-burst).
-Add 0.284267328 s for the array, 0.0203944 s for links and
-5.003 ms for additional setup and configuration traffic. This
-uses 4 µs of control per 2,048 ns trip, 1 ms per setup slot
-and 512 MB/s tester traffic.
+Round up once to **$0.24 per stack** before yield. The [selected
+program](screen/paired/README.md) runs the wire test on the
+alternate setting, then the full program including a second
+wire test on the shipping map. It uses 29,603,872 page transfers
+and 402 refresh sweeps including two extra sweeps for the
+[32 ms holds](screen/README.md#holding-both-values). During
+3.0106848 s of raw testing, bypass correction and directly
+compare all 1,036 logical bits. Then exercise the [service path
+at 1 GHz](screen/README.md#service-rate-burst). The latter uses
+4 µs of control per 2,048 ns trip, 1 ms per setup slot and
+512 MB/s tester traffic.
 
-| Program | USD per stack | USD per card |
+Count 0.870912 s of [concurrent tests](screen/paired/README.md#concurrent-work)
+on isolated logic blocks. The cycle simulation finds over
+1.72 s of suitable array reads. The amount of independent test
+work and isolation still require design for test. The serial
+alternative below has the same planned patterns.
+
+| Test configuration | USD per stack | USD per card |
 | --- | ---: | ---: |
-| All 16 ports together | 0.25 | 42.66 |
-| Eight rotating, always reopen | 0.36 | 43.60 |
-| Eight rotating, add same-value writes and always reopen | 0.45 | 44.38 |
-| Eight, bank-selective, 80 ns inside a read burst | 0.36 | 43.60 |
-| Same, 100 ns inside a read burst | 0.38 | 43.78 |
-| Same, 20 MB/s tester | 0.40 | 43.95 |
-| Same, always reopen | 0.55 | 45.24 |
-| Four ports, always reopen | 0.58 | 45.50 |
+| Selected, 50% overlap | 0.24 | 38.48 |
+| Same patterns, 30% | 0.26 | 38.65 |
+| Same patterns, serial | 0.29 | 38.91 |
+| Same, reopen on every transfer and run serially | 0.48 | 40.54 |
+| Two complete selected tests at different conditions | 0.48 | 40.54 |
+| Two complete map tests plus final check | 0.70 | 42.44 |
+| Older all-active test, 16 ports together | 0.25 | 38.57 |
+| Older eight-port test, always reopen | 0.36 | 39.51 |
+| Older four-port test, always reopen | 0.58 | 41.40 |
 
-The all-active option saves $0.9484 per card. It can miss
-disturbances that require another port to be idle at
-the same address. The selected test changes both port and
-bank masks to expose such errors. Its time depends on a row
-remaining open across eight transfers. If that fails, repeat
-the same program with cold opens. The four-port option may
-help with supply limits. Only the eight-port versions have
-RTL. See the [time model](screen/paired/budget.py) and
-[unbatched controls](replay.py).
+The old all-active test can miss disturbances that require
+a neighboring port to be idle at the same address. The selected
+test varies both port and bank masks to expose such errors.
+The four-port option may help with supply limits. Only the
+eight-port versions have RTL. See the [time model](screen/paired/budget.py)
+and [other controls](replay.py).
 
 For a stack with an alarm, [diagnostics](screen/README.md#locating-an-error)
 can identify a suspect group. Reject that stack under the scored
 policy. A separate recovery option would inspect the fault, qualify
 a spare, program the [lookup](control/README.md#replacing-damaged-groups)
 and retest. At a repeat fraction f the extra test alone costs
-8 × $0.36 × f / G per card. Diagnosis, map programming, recovery
+8 × $0.24 × f / G per card. Diagnosis, map programming, recovery
 yield and warranty effects are unknown.
 
 For illustration, at $150 incremental cost per failed card,
-the selected test pays for itself over the all-active case if
-it avoids 6.32 incidents per 1,000 cards. That threshold ignores
+a second condition adds $2.065 per card and pays for itself
+if it avoids 13.76 incidents per 1,000 cards. That threshold ignores
 scrap and repair costs. Simulated fault coverage does not give
 a field failure rate. More screening can reduce shipped yield
 by finding faults the factory cannot repair. Choosing a production
@@ -367,33 +385,34 @@ widths described by [Lishan and Lazerand](https://imapsource.org/api/v1/articles
 Apply the [imec aligned-openings concept, paragraphs 12–18](https://data.epo.org/publication-server/rest/v1.2/publication-dates/20200603/patents/EP3171399NWB1/document.pdf#page=4)
 to a two-wafer cut. That extrapolation needs demonstration.
 
-At 3.1325 × 5.0525 mm pitch, an eight-by-six field occupies
-25.060 × 30.4175 mm with the added strip, within a
+At 2.8925 × 5.0525 mm pitch, an eight-by-six field occupies
+23.140 × 30.4175 mm with the added strip, within a
 [26 × 33 mm reticle](https://www.asml.com/en/products/euv-lithography-systems/twinscan-nxe-3600d).
-Use x₀ = 1,425 and y₀ = 2,525 µm in the [map](singulation.py).
+Use x₀ = 9 and y₀ = 139 µm in the [map](singulation.py).
 Keep all corners of every site including half streets at
-least 200 µm inside a 148 mm radius. With the monitor strip,
-68 full shots and 38 partial shots give 4,183 sites, the number
-charged by the scorer. Minimum clearance is 200.13 µm.
+least 125 µm inside a 148 mm radius. With the monitor strip,
+76 full shots and 40 partial shots give 4,537 sites, the number
+charged by the scorer. Minimum clearance is 132.19 µm.
 
 | Extra x / y per field, µm | Whole sites here | USD/card with count capped at scorer sites |
 | --- | ---: | ---: |
-| 0 / 0 | 4,189 | 43.60 |
-| 0 / 102.5 | 4,183 | 43.60 |
-| 0 / 150 | 4,172 | 43.70 |
-| 0 / 200 | 4,161 | 43.80 |
-| 102.5 / 102.5 | 4,159 | 43.82 |
+| 0 / 0 | 4,543 | 38.48 |
+| 0 / 102.5 | 4,537 | 38.48 |
+| 0 / 150 | 4,526 | 38.56 |
+| 0 / 200 | 4,511 | 38.67 |
+| 102.5 / 102.5 | 4,514 | 38.65 |
 
-At a 150 µm margin the alternate x₀ = 915 and y₀ = 5,120 µm
-give 4,184 sites. At 12.5 µm streets a 3 mm edge costs $44.13
-in the scorer, and a 5 mm edge costs $45.19.
+With the prior 200 µm margin the alternate x₀ = 1,445 and
+y₀ = 405 µm give 4,534 sites at $38.50. At 12.5 µm streets a
+3 mm edge costs $38.94 in the scorer, and a 5 mm edge $39.90.
 
 Stop redistribution and other metal before the streets. Pre-open
 the dielectrics. Budget 105 µm for through depth. Logic silicon
-and the memory wafer consume 30 + 7 + 2 × 10.24 = 57.48 µm
-including both cell films. That leaves 47.52 µm for wiring,
-bond and process tolerance, excluding the pre-opened outer
-wiring. See [Jourdain et al., p. 1](https://www.set-sas.fr/wp-content/uploads/electricallyyieldingcollectivehybridbondingfor3dstackingofics.pdf)
+and the memory wafer consume 30 + 7 + 2 × 11.28 = 59.56 µm
+including both cell films. That leaves 45.44 µm for wiring,
+bond and process tolerance. Reserving the entire 29 µm via
+height for films and their wiring leaves 39 µm. Pre-open
+the outer redistribution layers in either case. See [Jourdain et al., p. 1](https://www.set-sas.fr/wp-content/uploads/electricallyyieldingcollectivehybridbondingfor3dstackingofics.pdf)
 for thinning context on a different process. Check independent
 registration errors at the bond and final cut, both signs on
 each axis for two offsets of 0.20 µm. With 0.30 µm
@@ -440,15 +459,15 @@ From coolant to the substrate the model has these elements.
 1. Cooler and bond at 3.8 mm² K/W. Logic silicon 30 µm thick.
    Logic devices and power, then 3.5 + 1.2 mm² K/W.
 2. The [memory back bonded to the logic face](https://doi.org/10.1109/ECTC51909.2023.00025).
-   Silicon 7 µm, then peripheral devices, then one 128 × 80 nm
-   cell deck. Give the 10.24 µm film
+   Silicon 7 µm, then peripheral devices, then one 141 × 80 nm
+   cell deck. Give the 11.28 µm film
    1.2 W/(m K), near [1.23 for SiO₂](https://jzus.zju.edu.cn/article.php?comnowpage=0&doi=10.1631%2Fjzus.A0820493).
 3. Inter-deck wiring with 1.5 mm² K/W, another identical
    cell film and a further 1.5 mm² K/W of wiring.
 4. Put outer distribution losses at the package side. Reject
    no heat through the package in this calculation.
 
-Both films and wiring contribute 20.0667 mm² K/W between
+Both films and wiring contribute 21.8 mm² K/W between
 the memory CMOS and outer wiring. For each of the 7,886
 [power and return paths](ARRAY.md#supply-and-return) add a
 local parallel path only between those surfaces. Use
@@ -459,9 +478,9 @@ resistance. Subtract the background displaced by the hole.
 Give no credit for signal copper.
 
 ~~~text
-G per path in W/K = 0.25 × 2.44e−8 × 290.15 / 0.14
-                    − π × 0.0025² / 20.0667
-                  ≈ 0.00001166
+G per path in W/K = 0.25 × 2.44e−8 × 290.15 / 0.083
+                    − π × 0.0035² / 21.8
+                  ≈ 0.00001956
 ~~~
 
 ### Local heating
@@ -488,25 +507,27 @@ is 0.10 × 2 × 2.44e−8 × 290.15 / sheet resistance in ohms.
 
 | 8 µm mesh at 17 °C | Internal W | Loss W | Without vertical paths °C | Quarter credit °C |
 | --- | ---: | ---: | ---: | ---: |
-| Nominal | 90.40 | 4.54 | 61.22 | 60.45 |
-| Stress | 99.58 | 5.43 | 68.91 | 67.79 |
-| Stress, all array draw on memory | 99.58 | 5.30 | 77.49 | 75.93 |
-| As above with all SRAM local | 99.58 | 5.34 | 78.74 | 77.17 |
-| 55% of film heat on far deck | 99.58 | 5.30 | 77.84 | 76.26 |
-| All film heat on far deck | 99.58 | 5.30 | 81.02 | 79.19 |
-| **75% in films, 55% of that on far deck** | **99.58** | **5.30** | **83.35** | **81.31** |
-| 100% in films, 55% on far deck | 99.58 | 5.30 | 88.92 | 86.36 |
-| Manufacture, arithmetic stopped, 21 W array, films on far deck | 47.18 | 1.18 | 66.53 | 65.23 |
-| Manufacture, continuous refresh at 32.768 W | 58.94 | 1.82 | 76.92 | 75.30 |
+| Nominal | 88.11 | 3.69 | 62.35 | 61.03 |
+| Stress | 97.29 | 4.43 | 70.69 | 68.75 |
+| Stress, all array draw on memory | 97.29 | 4.35 | 80.59 | 77.59 |
+| As above with all SRAM local | 97.29 | 4.38 | 81.96 | 78.97 |
+| 55% of film heat on far deck | 97.29 | 4.35 | 81.00 | 77.94 |
+| All film heat on far deck | 97.29 | 4.35 | 84.78 | 81.09 |
+| **75% in films, 55% of that on far deck** | **97.29** | **4.35** | **87.51** | **83.36** |
+| 100% in films, 55% on far deck | 97.29 | 4.35 | 94.03 | 88.79 |
+| Manufacture, arithmetic stopped, 25 W array, film draw on far deck | 51.18 | 1.20 | 74.37 | 71.09 |
+| Manufacture, continuous refresh at 32.768 W | 58.94 | 1.59 | 79.74 | 76.40 |
+| Manufacture, 7 W array and 10 W concurrent logic | 43.18 | 0.86 | 49.11 | 48.38 |
 
 For a separate check put every delivery loss at the outside and
 omit the vertical paths. At the selected 75% and 55% fractions
-the peak reaches 87.00 °C. In [the controls](rails.py) on the
-24 µm mesh, start at 80.89 °C with the vertical paths. With
-half the lateral sheet credit it reaches 82.30 °C. Without
-that credit it reaches 101.89 °C. With a 5.0 mm² K/W plate
-it reaches 90.48 °C. These controls make the heat exchanger,
-copper continuity and heat split material to this design.
+the peak reaches 90.17 °C. In [the controls](rails.py) on the
+24 µm mesh, start at 83.03 °C with the vertical paths. With
+half the lateral sheet credit it reaches 84.75 °C before pulses.
+Without that credit it reaches 108.25 °C. With a 5.0 mm² K/W
+plate it reaches 93.00 °C. Doubling the top via resistance
+gives 86.91 °C. The cooler, copper paths and heat split can
+each decide whether this fits the operating temperature.
 Maintaining 17 °C inlet can require a chiller and dew point
 control.
 
@@ -531,18 +552,19 @@ constant. Diagonalize the capacity-normalized conductance
 matrix. Integrate each constant-power segment exactly in each
 mode, choosing the initial state to match the final one. The
 largest rise at segment boundaries above the period average
-with 75% in the films is 0.3811 K or less on frequent refresh
-and 0.3734 K or less with the normal image. Allow 0.382 K plus
-0.108 K guard. This misses local device peaks, subsegment peaks
+with 75% in the films is 0.407 K or less on frequent refresh
+and 0.396 K or less with the normal image. Allow 0.407 K plus
+0.093 K guard. This misses local device peaks, subsegment peaks
 and changes in delivery loss during a transient.
 
 At fixed power fractions and voltage the heat from circuits
 scales linearly in power and the losses quadratically. For
 scaling **up**, apply the quadratic factor to both. At the
 selected heat split the thermal limit in watts is
-99.58049 × √((85 − 17 − 0.49)/(81.31 − 17)) = 102.03.
-Use **102 W**. The [current check](ARRAY.md#current-and-temperature-limits)
-is looser. At stress the remaining margin is about 3.2 K.
+97.28673 × √((85 − 17 − 0.50)/(83.37 − 17)) = 98.11.
+Use **98 W**. The [current check](ARRAY.md#current-and-temperature-limits)
+gives 98.27 W. At stress the remaining temperature margin
+after the 0.50 K allowance is about 1.14 K.
 The power limit applies only to the specified heat map, duty
 and material assumptions.
 
@@ -561,9 +583,9 @@ interpolator. Check residuals and net power leaving the plate.
 
 From this directory use SciPy and NumPy with Python 3.11.
 Run `python rails.py --scale 1`, then scales 2 and 3. Widths
-are 130, 260 and 390 cells and heights 210, 420 and 630.
+are 120, 240 and 360 cells and heights 210, 420 and 630.
 For 75% in films and 55% of that on the far deck the three
-meshes give 80.89, 81.12 and 81.31 °C with vertical conduction.
+meshes give 83.03, 83.22 and 83.36 °C with vertical conduction.
 Grid refinement cannot validate
 the assumed material properties or resolve individual cells.
 Use `--direct` at scale 1 to check the electrical solution

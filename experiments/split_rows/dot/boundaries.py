@@ -10,7 +10,7 @@ from itertools import pairwise
 from pathlib import Path
 
 PATCH, FEED, END = "patch", "feed", "finish_dot"
-SIZES = {PATCH: (32832, 25380), FEED: (32832, 2700), END: (16416, 51840)}
+SIZES = {PATCH: (32832, 20520), FEED: (32832, 2700), END: (16416, 51840)}
 MOVE, ALIGN = "rotate_ports", "stagger"
 SIZES.update({MOVE: (24192, 25920), ALIGN: (131328, 2970)})
 CORNERS = ("ss", "ff", "tt")
@@ -70,10 +70,9 @@ def along_strip(p: dict[str, tuple[str, int, int]], f: dict[str, tuple[str, int,
 def wiring() -> None:
     p, f, e = (pins(d) for d in (PATCH, FEED, END))
     along_strip(p, f)
-    assert (len(p), len(f), len(e)) == (321, 50, 140)
+    assert (len(p), len(f), len(e)) == (317, 50, 140)
     for left, right, n in (
         ("left", "right", 16),
-        ("first", "next_first", 2),
         ("shift", "next_shift", 2),
     ):
         for i in range(n):
@@ -84,7 +83,7 @@ def wiring() -> None:
     def pair(lo: str, hi: str, j: int) -> int:
         layer, x, y = p[f"{lo}[{j}]"]
         assert layer == "M5" and y == 42
-        assert p[f"{hi}[{j}]"] == (layer, x, 25380 - y)
+        assert p[f"{hi}[{j}]"] == (layer, x, 20520 - y)
         return x
 
     occupied = set()
@@ -126,7 +125,7 @@ def wiring() -> None:
             assert sep >= (144 if "STRIPE" in line else 96)
             n += 1
     assert n >= 96
-    print("160 repeated pins checked, including 124 drain wires reserved on M5")
+    print("158 repeated pins checked, including 124 drain wires reserved on M5")
 
 
 def timing(name: str) -> dict[str, tuple[float, float, float, float]]:
@@ -143,12 +142,12 @@ def timing(name: str) -> dict[str, tuple[float, float, float, float]]:
         assert len(slacks) == 2 and min(map(float, slacks)) >= 0
         lib = (folder / f"{c}.lib").read_text()
         caps = re.findall(r'pin\("(.*?)"\) \{\s*direction : input;\s*capacitance : ([0-9.]+)', lib)
-        inputs = {PATCH: 160, FEED: 33, END: 107, MOVE: 132, ALIGN: 130}
+        inputs = {PATCH: 158, FEED: 33, END: 107, MOVE: 132, ALIGN: 130}
         assert len(caps) == inputs[name] + 2  # VDD and VSS are present, clock excluded.
         load = max(float(val) for key, val in caps if key not in ("paths", "clk"))
         slew = (folder / f"out-{c}-max.txt").read_text()
         transitions = [float(s.split()[0]) for s in slew.splitlines() if "(out)" in s]
-        assert len(transitions) == 2 * {PATCH: 160, FEED: 16, END: 32, MOVE: 128, ALIGN: 64}[name]
+        assert len(transitions) == 2 * {PATCH: 158, FEED: 16, END: 32, MOVE: 128, ALIGN: 64}[name]
         if name != END:
             assert max(transitions) <= 150
         basis = []
@@ -161,7 +160,19 @@ def timing(name: str) -> dict[str, tuple[float, float, float, float]]:
         bounds[c] = (period - basis[0], basis[1], basis[2], -basis[3])
         print(name, c, "input fF", load, "slew ps", max(transitions))
         if name in (PATCH, FEED, END):
-            assert load + 5.67 * 0.164264 < 3.5
+            # East-west joins are face to face on M4. They never
+            # cross either of the two horizontal strips. Allow 1 um
+            # against the nominal 0.084 um pin-center separation.
+            # All other joins keep the longer M5 budget.
+            worst = 0.0
+            for key, val in caps:
+                if key == "paths" or key in ("VDD", "VSS", "clk"):
+                    continue
+                side = name == PATCH and key.startswith(("left[", "shift["))
+                length, wire = (1.0, 0.178475) if side else (5.67 + 0.084, 0.164264)
+                worst = max(worst, float(val) + length * wire)
+            print("with wire", name, c, worst)
+            assert worst < 3.5
     return bounds
 
 

@@ -341,7 +341,7 @@ def extended_budget(
     rate: int = 512,
     control_ns: int = 4000,
     setup_ns: int = 1_000_000,
-    area: float = 3.120 * 5.040,
+    area: float = 2.880 * 5.040,
     hit_ns: int | None = None,
     close_after_write: bool = False,
 ) -> tuple[int, int, int]:
@@ -430,7 +430,7 @@ def compare_screens() -> None:
     assert sensitivity(extended=False, style="read")[0] == 4416
     assert extended_budget(16) == (2_331_222_848, 173_793_120, 25)
     assert extended_budget(8) == (4_291_814_208, 173_793_120, 36)
-    assert extended_budget(8, extended=True) == (5_715_665_728, 173_793_120, 45)
+    assert extended_budget(8, extended=True) == (5_715_665_728, 173_793_120, 44)
     assert page_hits(False) == (5_963_776, 0)
     assert page_hits(True) == (5_963_776, 5_963_536)
     for target in (100, 102, 120, 220):

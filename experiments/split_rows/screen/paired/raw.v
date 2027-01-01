@@ -3,7 +3,7 @@ module raw_test (
     input wire links_only, input wire short_chain, input wire force_cold, input wire full_open,
     output wire run, output wire refresh, output wire done,
     output wire complete, output wire [2:0] tier,
-    output wire [10:0] line, output wire [5:0] bank, output wire [3:0] col,
+    output wire [10:0] line, output wire [5:0] bank, output wire [2:0] col,
     output wire [3:0] code, output wire [15:0] enabled,
     output wire [15:0] activate, output wire restore,
     output wire [15:0] reads, output wire [15:0] writes, output wire [15:0] close_after,

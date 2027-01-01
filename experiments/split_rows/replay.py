@@ -37,15 +37,25 @@ META_AT = INPUT_AT + math.ceil(TABLE / PORTS)
 END_AT = META_AT + 2
 PANELS, SLICES, GROUPS = 14, 3, 16
 WAFERS = 1  # Physical. The command stream still sees four logical planes.
-DX, DY = 3.120, 5.040
+DX, DY = 2.880, 5.040
 SIDE = math.sqrt(DX * DY)  # Lamport uses the square root of die area.
-PRIOR = math.sqrt(3.000 * 5.904)  # #455 b43a55b
+PRIOR = math.sqrt(3.120 * 5.040)  # #455 a585138
 STRIPED = math.sqrt(2.760 * 6.032)  # #460 463e7db
-PEER = math.sqrt(2.768 * 5.9808)  # #474 968ef09
-WHOLE = 1252 * 2 * 2.0
-# 300 mm disk, full 16 Gb die area and D1a production cost (PROCESS.md).
-# Bill all edge and fabrication losses at the cost of a finished part.
-D1A = math.ceil(math.pi * 150**2 / 53.27)
+PEER = math.sqrt(3.120 * 4.9376)  # #474 07b6115
+
+
+# Count whole 16 Gb dies in a 300 mm disk, no edge loss, no streets.
+# #460, 32e932c. Shift centers 3.125 mm in x. Count both signs explicitly.
+def reference() -> int:
+    return sum(
+        (abs(i * 7450 + 3125) + 3725) ** 2 + (abs(j * 7150) + 3575) ** 2 <= 150_000**2
+        for i in range(-22, 23)
+        for j in range(-22, 23)
+    )
+
+
+D1A = reference()
+DISK = math.ceil(math.pi * 150**2 / 53.27)
 SINGLE = D1A * 2 * 2.0
 WAFER = SINGLE + D1A * 2
 D1B = math.ceil(math.pi * 150**2 / 36.00) * 1.70 * 2.0 / 1.1
@@ -230,18 +240,18 @@ def shared(cost: float, side: float = SIDE) -> float:
 
 
 def examples() -> tuple[float, float, float]:
-    """As submitted. Earlier #455, then #460 and #474 on two memory wafers."""
+    """As submitted. Earlier #455, then #460 (two memory wafers) and #474."""
     return (
-        card(PRIOR, wafers=2, test=0.37, wafer=SINGLE),
-        card(STRIPED, wafers=2, test=0.16, wafer=WHOLE),
-        card(PEER, wafers=2, test=0.16, wafer=WHOLE),
+        card(PRIOR, test=0.36, wafer=6 * DISK),
+        card(STRIPED, wafers=2, test=0.16, wafer=SINGLE),
+        card(PEER, test=0.15, wafer=WAFER),
     )
 
 
 def matched(
     single: float = SINGLE,
     *,
-    fee: float = 0.36,
+    fee: float = 0.24,
     logic: float = 8000,
     independent: bool = False,
     bond: float = 0.995,
@@ -256,7 +266,7 @@ def matched(
     if min(fee, repeat) < 0 or min(single, logic) <= 0:
         raise ValueError
     out = []
-    for side, n in ((SIDE, 1), (PRIOR, 2), (STRIPED, 2), (PEER, 2)):
+    for side, n in ((SIDE, 1), (PRIOR, 1), (STRIPED, 2), (PEER, 1)):
         price = single * (1 + repeat) if n == 1 else single
         result = card(
             side, wafers=n, bond=bond, test=fee, logic=logic, wafer=price, independent=independent
@@ -282,6 +292,7 @@ def comparison(
         ("before test", 0),
         ("all ports", SCREEN["extended_budget"](16)[2]),
         ("partition", BATCH_TEST["budget"]().price),
+        ("no overlap", BATCH_TEST["budget"](overlap=0).price),
         ("four ports", SCREEN["extended_budget"](4)[2]),
         ("cold", BATCH_TEST["budget"](cold=True).price),
         ("two full tests", BATCH_TEST["price_options"]()["second corner"]),
@@ -351,21 +362,21 @@ def product_cost(
 def sensitivity() -> None:
     """Price bridge. Intermediate configurations are arithmetic controls."""
     for side, count, price, test in (
-        (PRIOR, 2, SINGLE, 0.37),
-        (PRIOR, 1, 2 * SINGLE, 0.37),
-        (SIDE, 1, 2 * SINGLE, 0.37),
-        (SIDE, 1, 2 * SINGLE, 0.36),
-        (SIDE, 1, WAFER, 0.36),
+        (PRIOR, 1, 6 * DISK, 0.36),
+        (SIDE, 1, 6 * DISK, 0.36),
+        (SIDE, 1, 6 * DISK, 0.29),
+        (SIDE, 1, 6 * DISK, 0.24),
+        (SIDE, 1, WAFER, 0.24),
     ):
         print(
             "bridge", side**2, count, price, test, card(side, wafers=count, test=test, wafer=price)
         )
     print(
         "earlier 32e932c and 7aa8149",
-        card(math.sqrt(2.784 * 6.032), wafers=2, test=0.33, wafer=WHOLE),
-        card(math.sqrt(2.784 * 5.9808), wafers=2, test=0.23, wafer=WHOLE),
+        card(math.sqrt(2.784 * 6.032), wafers=2, test=0.33, wafer=SINGLE),
+        card(math.sqrt(2.784 * 5.9808), wafers=2, test=0.23, wafer=SINGLE),
     )
-    for base in (WHOLE, SINGLE, D1B, 7110):
+    for base in (SINGLE, 4 * DISK, D1B, 7110):
         for repeated in (0.5, 1.0):
             for loss in (False, True):
                 print(
@@ -375,31 +386,31 @@ def sensitivity() -> None:
                     loss,
                     *matched(base, repeat=repeated, independent=loss),
                 )
-    print("both charges plus two tests", *matched(repeat=1, independent=True, fee=0.72))
+    print("both charges plus two tests", *matched(repeat=1, independent=True, fee=0.48))
     for label, condition in (("D1b", D1B), ("scaled", 5992 * 2 / 1.5)):
         print("alternate basis", label, *matched(condition))
     for relative in (0.44, 0.46, 0.52):
-        print("by bit, one", relative, *product_cost(SIDE, 1, relative, 0.36))
-        print("by bit, two", relative, *product_cost(PEER, 2, relative, 0.16))
+        print("by bit, one", relative, *product_cost(SIDE, 1, relative, 0.24))
+        print("by bit, peer", relative, *product_cost(PEER, 1, relative, 0.15))
     for loss in (0, 0.01, 0.05, 0.10, 0.15):
         extra, _ = headroom(examples()[-1], loss)
         print("break-even vs #474 at loss", loss, WAFER + extra)
-    for level in (87, 96, 112, 120, 128):
+    for level in (87, 96, 112, 120, 128, 138, 139):
         print("level count", level, *levels_control(level))
 
 
 def levels_control(levels: int) -> tuple[int, float, float]:
     """Layer-count sensitivity, with the same guards per BL and bay size.
 
-    Allocate pairs of 122-row halves in the selected design. At reduced
+    Pack two banks in 266-row groups in the selected design. At reduced
     depth add columns to both arms, growing tile width at fixed pitch
     without shrinking any peripheral space. New X area and price only.
     No credit for a cheaper process, smaller staircase or fewer wires.
     """
-    if levels <= 6 or levels > 128:
+    if levels <= 6 or levels > 139:
         raise ValueError
-    blocks = math.ceil(ROWS / (2 * (levels - 6)))
-    width = DX + 4 * 16 * 4 * 2 * 2 * (blocks - 6) * 0.000476
+    blocks = math.ceil(ROWS / (levels - 6))
+    width = DX + 4 * 16 * 4 * 2 * (blocks - 11) * 0.000476
     area = width * DY
     return blocks, area, etched(math.sqrt(area))
 
@@ -438,7 +449,7 @@ def prices() -> None:
     print("one additional via module", etched(extra=TSV))
     for f in [1, 2, 5, 10]:
         print("area defect factor", f, etched(defects=0.09 * f))
-    for sites_left in (4183, 4172, 4161, 4159):
+    for sites_left in (4543, 4537, 4534, 4526, 4511, 4514, 4512):
         print("mapped sites", sites_left, etched(counted=sites_left))
     for label, cents in BATCH_TEST["price_options"]().items():
         print("factory", label, cents, etched(test=cents / 100))
@@ -454,7 +465,16 @@ def prices() -> None:
         print("unbatched", w, ext, speed, ns, ar, io, cents, etched(test=cents / 100))
     print("N7 quote", matched(logic=9500))
     print("factory proxy, scaled, D1a units and D1b single", FAB, SCALED, D1A, D1B)
-    for price in (WAFER * 0.9, 1.5 * SCALED, WAFER, 1.5 * D1B, WAFER * 1.1, 2 * SINGLE, 2 * D1B):
+    for price in (
+        WAFER * 0.9,
+        1.5 * SCALED,
+        WAFER,
+        6 * DISK,
+        1.5 * D1B,
+        WAFER * 1.1,
+        2 * SINGLE,
+        2 * D1B,
+    ):
         print(
             "memory USD",
             price,
@@ -467,7 +487,7 @@ def prices() -> None:
         0.625,
         0.8,
         1.26,
-        4.57 - (1 - 16 * 45.43 / 800) * 3.072 * 4.992,
+        4.57 - (1 - 16 * 45.43 / 800) * 2.832 * 4.992,
         4.375,
     ):
         print("mm2 added", extra, area_control(extra=extra))
@@ -479,7 +499,7 @@ def area_control(*, extra: float = 0, ctrl: float = 0.274) -> tuple[float, float
     """Increase the active area. Keep the old non-core area and interface budgets."""
     width, height = DX - 0.048, DY - 0.048
     # Start with the 14 panels and the provisioned 15-way steering.
-    occupied = 14.9488705792
+    occupied = 13.94561475584
     need = occupied + extra + (ctrl - 0.274) * 3.75 * 2**20 * 1e-6
     factor = max(1.0, math.sqrt(need / (width * height)))
     area = (factor * width + 0.048) * (factor * height + 0.048)
@@ -886,7 +906,7 @@ def uniform(
         raise ValueError
     common = (cooler + 30 / 120) * power
     near_drop = (3.5 + joint + 7 / 120) * memory
-    far_drop = (10.24 / oxide + 1.5) * cells * (1 + far) * memory
+    far_drop = (11.28 / oxide + 1.5) * cells * (1 + far) * memory
     return inlet + (common + near_drop + far_drop) / SIDE**2
 
 

@@ -6,7 +6,7 @@ import math
 from dataclasses import dataclass
 from itertools import accumulate, product
 
-X_UM, Y_UM = 3120, 5040
+X_UM, Y_UM = 2880, 5040
 STREET_NM = 12_500
 STREET_UM = STREET_NM / 1000
 EDGE_UM = 2000
@@ -26,12 +26,12 @@ class Map:
 
 def wafer(
     extra_um: float = EXTRA_UM,
-    margin_um: int = 200,
+    margin_um: int = 125,
     *,
     street_nm: int = STREET_NM,
     across: float = 0,
-    x0: int = 1425,
-    y0: int = 2525,
+    x0: int = 9,
+    y0: int = 139,
 ) -> Map:
     """Count full pitch cells. Offset the field boundary from the wafer center.
 
@@ -120,7 +120,7 @@ def main() -> None:
     for extra in (0, EXTRA_UM, 150, 200):
         print("extra um", extra, wafer(extra))
     print("two strips", wafer(across=EXTRA_UM))
-    print("150 um margin", wafer(margin_um=150, x0=915, y0=5120))
+    print("200 um margin", wafer(margin_um=200, x0=1445, y0=405))
     for shift in (200, 699, 700):
         c = cut(shift)
         print("shift nm", shift, c, c.usable)

@@ -119,8 +119,9 @@ static void monitor() {
     if(op || beat<32) {
         const auto &active=beat<32?moving:rec;
         U row=corrected_row(active);
-        check(dut.phase_code==2*(row/244)+(active.pair>>4));
-        check(dut.local_word==row%244);
+        U code=row+1456*(active.pair>>4);
+        check(dut.phase_code==code/266);
+        check(dut.local_word==code%266);
         check((dut.local_word&1)==(corrected_row(active)&1));
     }
     if (beat<32) {

@@ -16,11 +16,11 @@ module switching;
     begin finite = (&x[6:0]) ? (x ^ 8'd1) : x; end
   endfunction
   reg [15:0] p=0, q=0;
-  reg [1:0] init=3, move=0;
+  reg [1:0] move=0;
   reg [99:0] a=0;
   reg [97:0] b=0;
   wire [15:0] east, south;
-  wire [1:0] next_init, next_move;
+  wire [1:0] next_move;
   wire [99:0] ra;
   wire [23:0] rb;
   wire [31:0] value;
@@ -30,8 +30,8 @@ module switching;
   finish_dot uut(.clk(clk),.scale(8'h0),.a(a[49:0]),.b(b[48:0]),.value(value));
 `else
   localparam HALF=250;
-  patch uut(.clk(clk),.left(p),.up(q),.first(init),.shift(move),
-    .drain_a(a),.drain_b(b[23:0]),.right(east),.down(south),.next_first(next_init),
+  patch uut(.clk(clk),.left(p),.up(q),.shift(move),
+    .drain_a(a),.drain_b(b[23:0]),.right(east),.down(south),
     .next_shift(next_move),.row_a(ra),.row_b(rb));
 `endif
   initial begin
@@ -43,7 +43,7 @@ module switching;
       state=advance(state);
       p={finite(state[31:24]),finite(state[23:16])};
       q={finite(state[15:8]),finite(state[7:0])};
-      init={t==1,t==0};
+      move={2{t<16}};
       for (i=0;i<7;i=i+1) begin
         state=advance(state);
         {a,b}={a[67:0],b,state};

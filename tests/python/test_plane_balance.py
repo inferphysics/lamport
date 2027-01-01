@@ -266,7 +266,8 @@ def test_four_plane_cooling(four: ModuleType) -> None:
     assert hot.watts == pytest.approx(100.406496)
     assert hot.rise == pytest.approx(54.259094, abs=1e-6)
     assert hot.cap(25) == 111.03
-    assert hot.cap(25) == yaml.safe_load(PRICES.read_text())["power"]["cap_w"]["value"]
+    prices = yaml.safe_load(PRICES.read_text(encoding="utf-8"))
+    assert hot.cap(25) == prices["power"]["cap_w"]["value"]
     assert hot.cap(31) < x.power(15) < hot.cap(30)
     with pytest.raises(ValueError, match="panel exceeds"):
         four.screen(replace(x, cell=x.cell / 2), 15)
@@ -392,7 +393,7 @@ def test_process_prices(four: ModuleType, study: ModuleType) -> None:
 
 def test_machine_and_saved_score(study: ModuleType, four: ModuleType) -> None:
     prices = load_silicon(PRICES)
-    d = json.loads((STUDY / "sizing.json").read_text())
+    d = json.loads((STUDY / "sizing.json").read_text(encoding="utf-8"))
     assert machine.check(STUDY / "machine.yaml").ok
     assert d["grid_size"] == 8 and not d["warnings"]
     assert d["prices_sha256"] == prices.sha256
@@ -403,7 +404,7 @@ def test_machine_and_saved_score(study: ModuleType, four: ModuleType) -> None:
         x, 15, concentrated=True, scale=4, parts=16, vacant=four.EMPTY
     ).cap(25)
     assert prices.static_w == pytest.approx(x.static)
-    raw = yaml.safe_load(PRICES.read_text())
+    raw = yaml.safe_load(PRICES.read_text(encoding="utf-8"))
     wb = raw["wafer_bonded"]
     assert wb["layer_per_area"]["value"] * x.area * x.planes == pytest.approx(x.capacity)
     assert wb["dram_wafer_price"]["value"] == four.WAFER
@@ -415,7 +416,7 @@ def test_machine_and_saved_score(study: ModuleType, four: ModuleType) -> None:
     invoice = four.cost()
     assert wb["test_price"]["value"] == invoice.test
     # Include attachment exactly once, also in the displayed worked example.
-    invoice_text = (STUDY / "README.md").read_text().split("## Card bill", 1)[1]
+    invoice_text = (STUDY / "README.md").read_text(encoding="utf-8").split("## Card bill", 1)[1]
     assert f"  = {invoice.good:.8f}\n" in invoice_text
     assert f"= {invoice.card:.6f} USD" in invoice_text
     assert invoice.card == pytest.approx(112.62, abs=0.005)

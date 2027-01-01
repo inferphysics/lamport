@@ -1,0 +1,45 @@
+# SambaNova SN50 RDU, 8 RDUs (one node). Per-chip figures from SambaNova's RDU page
+# (https://sambanova.ai/products/rdu-ai-chips), the SN50 datasheet
+# (https://sambanova.ai/hubfs/SambaNova%20SN50%20RDU.pdf) and the Hot Chips 2026 post
+# (https://sambanova.ai/blog/hot-chips-2026-dataflow-at-scale), read 2027-01-01 (#338).
+#
+# Modelled: HBM (weights and hot KV) and the scale-up links. Left out until SambaNova publishes
+# their bandwidths: the 432 MB on-chip SRAM tier and the DDR5 tier (the datasheet says up to
+# 2 TB, the RDU page up to 512 GB). So this file has no multi-model residency (no store tier)
+# and no prompt-cache tier; sn40l-*.yaml's assumed 200 TB/s SRAM is not extended here.
+schema: machine-v1
+name: sn50-8
+description: "SambaNova SN50, 8 RDUs (one node)"
+cost_kind: dataflow
+device_count: 8
+device:
+  paths:
+    - id: hbm
+      read_bytes_per_s: 1.84TB/s
+      source:
+        ref: "Not published by SambaNova. 1.84 TB/s per chip, 'kept roughly the same' as SN40L, is from press coverage of the February 2026 launch (The Next Platform, 2026-02-25; The Register, 2026-02-24, '1.8 TB/s'), not checked against the articles here; SN40L's HBM2E is 1.8 TB/s (arXiv 2405.07518v2 Table II)."
+        confidence: assumed
+  tiers:
+    - name: hbm
+      kind: hbm
+      path: hbm
+      capacity_bytes: 64GB
+      kv_formats: [bf16]
+      uses: [weights, kv, scratch]
+      source: {ref: "SN50 datasheet and RDU page: HBM2E 64 GB, for active model weights and hot KV cache (working set)", confidence: vendor_doc}
+  compute:
+    peak_flops_per_s: {bf16: 1600e12, fp8: 3200e12}
+    efficiency: {decode: 0.6, prefill: 0.7, attention: 0.5}
+    source: {ref: "RDU page spec table: 1600 TFLOPS at BF16, 3200 TFLOPS at FP8 (per chip implied by the table; dense or sparse not stated). Efficiencies as sn40l-16.yaml. Block marked assumed because the decode/prefill/attention efficiencies are uncalibrated defaults; the peaks are from the vendor document.", confidence: assumed}
+topology:
+  - level: node
+    devices: 8
+    bytes_per_s: 700GB/s
+    hop_ns: 1000
+    shared: false
+    source: {ref: "Hot Chips 2026 post: 'seven integrated 800G Ethernet links form a fully connected topology' in an eight-socket node = 7 x 100 GB/s per direction per RDU. Hop latency not published; 1 us assumed for an Ethernet hop", confidence: assumed}
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+vendor_rules:
+  - {rule: "active model weights and hot KV cache in HBM", source: "SN50 datasheet"}

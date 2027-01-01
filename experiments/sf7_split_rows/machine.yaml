@@ -1,11 +1,11 @@
 # Challenge 8. Hypothetical, not a shipping accelerator.
 # Eight stacks with 16 shared 1024-pin ports and four bonded memory planes each.
-# Square 24 nm four-plane geometry from #455 (credit strongkeep-debug),
+# Staggered-capacitor four-plane geometry from #455 (credit strongkeep-debug),
 # without check wires or repair; see README.md here. SRAM path 8192 GB/s
 # follows the #455 accounting (2048 fill + 2048 FIFO reads + 4096 local).
 schema: machine-v1
 name: sf7-split-rows
-description: "Four square 24 nm memory planes on SF7, no ECC or repair, TP8. One KV head per stack, 64 KiB row groups and a two-way ring."
+description: "Four staggered-capacitor memory planes on SF7, no ECC or repair, TP8. One KV head per stack, 64 KiB row groups and a two-way ring."
 cost_kind: layerwise
 device_count: 8
 source: {ref: "Hypothetical design from #455. See silicon/sf7-split-rows.yaml for the price inputs.", confidence: assumed}

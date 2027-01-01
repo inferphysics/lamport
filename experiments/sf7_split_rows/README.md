@@ -1,10 +1,10 @@
-# Four square 24 nm planes on Samsung SF7, no ECC or repair
+# Four staggered-capacitor planes on Samsung SF7, no ECC or repair
 
 [Machine](machine.yaml) · [Prices](../../silicon/sf7-split-rows.yaml) ·
 [Search result](sizing.json) · [Tests](../../tests/python/test_sf7_split_rows.py) ·
 [Registration](https://github.com/inferphysics/lamport/issues/39#issuecomment-8190057052)
 
-**$97.74 per card at 9.627 ms/token**, 0 of 36 silicon figures assumed,
+**$68.18 per card at 9.627 ms/token**, 0 of 36 silicon figures assumed,
 for the [Challenge 8](../../HACKATHON.md#8-design-the-cheapest-chip)
 workload: Llama-3.1-70B, FP8 weights/KV/compute, 32 concurrent requests,
 4,096-token context. The engine picks TP8, DP1, PP1 with no host spill;
@@ -12,6 +12,50 @@ the bottleneck is compute. This is a hypothetical accelerator, not a
 shipping product, and the machine file itself is marked `assumed` — the
 36 figures are the silicon file's.
 
+
+## Update: staggered capacitors, cheaper DRAM wafer (#455 geometry, no ECC or repair)
+
+#455 by @strongkeep-debug moved to $70.97 with staggered storage
+capacitors on a 21 x 24 nm transistor grid (nearest capacitor
+spacing stays 24 nm; site 3.072 x 4.848 mm = 14.893056 mm2,
+SECDED and repair retained, explicit schedule 9.876 ms), a
+sparser 50-bit accumulator (compute area 60.11334 mm2/PFLOP/s,
+0.45 pJ/FLOP) and a repriced memory wafer: $4,777.20 from
+$2.00 per 16 Gb DDR5 die equivalent (KGI/TrendForce Fig. 13)
+over the full disk, scaled by the 1.8 equipment-intensity
+ratio, replacing the $7,190.40 proxy; test $0.35 selected-mask,
+cap 97 W. This update adopts that geometry and **all of those
+process prices** with credit, and drops the check and repair
+bitlines (physical bitlines per port 33,792 -> 32,896; spare/
+dummy wordlines retained, no height credit). Port array width
+738 um = 33,792 x 21 nm + 28.368 um fixed remainder, so the
+narrower array is 719.184 um; port width is rounded up to
+722 um, retaining 2.816 um per port of the freed width as
+routing/growth margin so the logic fits; site 3.008 x 4.848 mm
+= **14.582784 mm2**. Fixed area is #455's ledger recomputed at
+this site minus SECDED blocks/selectors: 4.882403 mm2; logic at
+14 panels totals 14.558 mm2 (0.025 mm2 margin; 15 panels do not
+fit, so the grid winner stays 114.688 TFLOP/s, engine TPOT
+9.627 ms, and #455's explicit 9.876 ms schedule carries over
+with no check traffic added). Test keeps this entry's 16-port
+broadcast: (1 + 14/16 + 4 x 0.018) x 14.582784 x 6/50 x 0.0382
+x 321.943/218.056 = $0.1922, rounded up to $0.20, losing #455's
+paired-mask idle-neighbor checks. Static 11.30 W (check terms
+removed), total 86.70 W under a 94 W cap (#455's 97 W scaled
+by area, spatial model not rerun on this rectangle; at 25 C
+inlet it fails as #455 does). Result: **$68.18/card**, 0/36
+assumed, $2.79 under #455. What is given up, as before:
+in-service correction and column repair; no yield credit was
+taken for either in #455 or here, defect charge stands in
+full, and the process dependence #455 flags (capacitor pitch
+and charge margin, wafer-price extrapolation, independent
+wafer losses) applies unchanged. Sensitivity: #455 test $0.35
+-> $69.49, #455 site area alone -> $69.66, bond 95% $81.45
+(#455 $84.79 under the same control), defect 2x $69.04, logic
+wafer $9,576 $70.11, edge 3 mm $69.06, scribe 17.5 um $68.35,
+old DRAM wafer $7,190.40 -> $86.85 (#455 $90.05 at that rate)
+— the lead does not rest on the test figure alone. The square
+24 nm history below is retained for provenance.
 
 ## Update: square 24 nm planes (#455 geometry, no ECC or repair)
 
@@ -307,7 +351,7 @@ up outgrows the memory footprint and costs more.
 Scorer output:
 
 ~~~text
-cost 98 USD at TPOT 9.63 ms; 0 of 36 silicon figures assumed; 4 published as a range, taken at the midpoint
+cost 68 USD at TPOT 9.63 ms; 0 of 36 silicon figures assumed; 5 published as a range, taken at the midpoint
 ~~~
 
 ## Reproduce

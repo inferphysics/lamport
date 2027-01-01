@@ -37,7 +37,7 @@ device:
   compute:
     peak_flops_per_s: {bf16: 165.2e12, fp16: 165.2e12}
     efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
-    source: {ref: "Ada whitepaper v2.1 App. A, dense tensor with FP32 accumulate. FP8 omitted until checked against the PDF", confidence: vendor_doc}
+    source: {ref: "Ada whitepaper v2.1 App. A, dense tensor with FP32 accumulate. FP8 omitted until checked against the PDF. Block marked assumed because the decode/prefill/attention efficiencies are uncalibrated defaults; the peaks are from the vendor document.", confidence: assumed}
 topology:
   - level: node
     devices: 4

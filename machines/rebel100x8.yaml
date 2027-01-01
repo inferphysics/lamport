@@ -25,7 +25,7 @@ device:
   compute:
     peak_flops_per_s: {fp8: 2048e12, fp16: 1024e12, bf16: 1024e12}
     efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
-    source: {ref: "FP8 2048 and FP16 1024 TFLOPS dense per package (Rebel100 brochure v1.6); BF16 assumed equal to FP16 (not published). Efficiencies are defaults until calibrated", confidence: vendor_doc}
+    source: {ref: "FP8 2048 and FP16 1024 TFLOPS dense per package (Rebel100 brochure v1.6); BF16 assumed equal to FP16 (not published). Efficiencies are defaults until calibrated. Block marked assumed because the decode/prefill/attention efficiencies are uncalibrated defaults; the peaks are from the vendor document.", confidence: assumed}
 topology:
   - level: server
     devices: 8

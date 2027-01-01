@@ -71,13 +71,16 @@ def test_power_is_validated(tmp_path: Path) -> None:
         machine.load(_with_power(tmp_path, "power:\n  device_idle_w: 0\n  device_max_w: 700\n"))
     assert not [i for i in machine.check(H100X8).issues if i.at.startswith("power")]
     # Assumed power figures don't weaken the performance figures' confidence.
-    gh = tmp_path / "gh200.yaml"
-    gh.write_text((ROOT / "machines" / "gh200.yaml").read_text(encoding="utf-8").rstrip()
-                  + "\npower:\n  device_idle_w: 100\n  device_max_w: 900\n  " + src + "\n",
+    base = ROOT / "machines" / "t4-fp16-1.yaml"
+    weakest = machine.check(base).weakest_confidence
+    assert weakest not in (None, "assumed")
+    t4 = tmp_path / base.name
+    t4.write_text(base.read_text(encoding="utf-8").rstrip()
+                  + "\npower:\n  device_idle_w: 10\n  device_max_w: 70\n  " + src + "\n",
                   encoding="utf-8")  # fmt: skip
-    r = machine.check(gh)
-    assert r.machine.data["power"]["device_max_w"] == 900
-    assert r.weakest_confidence == "vendor_doc"
+    r = machine.check(t4)
+    assert r.machine.data["power"]["device_max_w"] == 70
+    assert r.weakest_confidence == weakest
 
 
 @pytest.fixture(scope="module")

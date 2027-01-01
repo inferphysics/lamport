@@ -29,8 +29,8 @@ device:
       fp16: 71e12
     efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
     source:
-      ref: "NVIDIA Ampere GA102 GPU architecture whitepaper v2.1, Table 7: peak BF16 and FP16 tensor TFLOPS with FP32 accumulate 71 dense (142 with sparsity); the dense figure is used. Efficiencies are the schema defaults until calibrated; this file makes no measured-compute claim."
-      confidence: vendor_doc
+      ref: "NVIDIA Ampere GA102 GPU architecture whitepaper v2.1, Table 7: peak BF16 and FP16 tensor TFLOPS with FP32 accumulate 71 dense (142 with sparsity); the dense figure is used. Efficiencies are the schema defaults until calibrated; this file makes no measured-compute claim. Block marked assumed because the decode/prefill/attention efficiencies are uncalibrated defaults; the peaks are from the vendor document."
+      confidence: assumed
 topology:
   - level: node
     devices: 1

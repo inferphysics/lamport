@@ -36,7 +36,7 @@ device:
   compute:
     peak_flops_per_s: {bf16: 256e12, fp8: 512e12, int8: 512e12, int4: 1024e12}
     efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
-    source: {ref: "BF16 256 TFLOPS, FP8 512 TFLOPS, INT8 512 TOPS, INT4 1024 TOPS per chip (developer.furiosa.ai; Hot Chips 2024). Server: 4096 TFLOPS FP8 for 8 cards, so dense. Efficiencies are defaults until calibrated", confidence: vendor_doc}
+    source: {ref: "BF16 256 TFLOPS, FP8 512 TFLOPS, INT8 512 TOPS, INT4 1024 TOPS per chip (developer.furiosa.ai; Hot Chips 2024). Server: 4096 TFLOPS FP8 for 8 cards, so dense. Efficiencies are defaults until calibrated. Block marked assumed because the decode/prefill/attention efficiencies are uncalibrated defaults; the peaks are from the vendor document.", confidence: assumed}
 topology:                       # innermost first
   - level: switch
     devices: 4

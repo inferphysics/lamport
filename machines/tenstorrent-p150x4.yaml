@@ -38,7 +38,7 @@ device:
   compute:
     peak_flops_per_s: {mxint8: 664e12}
     efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
-    source: {ref: "664 TFLOPS BLOCKFP8 per chip (docs.tenstorrent.com/aibs/blackhole/); dense/sparse not stated; no other per-format peak published. Efficiencies are defaults until calibrated", confidence: vendor_doc}
+    source: {ref: "664 TFLOPS BLOCKFP8 per chip (docs.tenstorrent.com/aibs/blackhole/); dense/sparse not stated; no other per-format peak published. Efficiencies are defaults until calibrated. Block marked assumed because the decode/prefill/attention efficiencies are uncalibrated defaults; the peaks are from the vendor document.", confidence: assumed}
 topology:
   - level: card
     devices: 4

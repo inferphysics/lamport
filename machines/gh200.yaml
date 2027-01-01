@@ -40,7 +40,7 @@ device:
   compute:
     peak_flops_per_s: {bf16: 990e12, fp16: 990e12, fp8: 1979e12}
     efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
-    source: {ref: "NVIDIA GH200 Grace Hopper Superchip datasheet (\"Read the Datasheet\" on the GH200 product page), spec table: dense (without sparsity) BFLOAT16 and FP16 Tensor Core 990 teraFLOPS, FP8 1,979 teraFLOPS. Efficiencies are defaults until calibrated", confidence: vendor_doc}
+    source: {ref: "NVIDIA GH200 Grace Hopper Superchip datasheet (\"Read the Datasheet\" on the GH200 product page), spec table: dense (without sparsity) BFLOAT16 and FP16 Tensor Core 990 teraFLOPS, FP8 1,979 teraFLOPS. Efficiencies are defaults until calibrated. Block marked assumed because the decode/prefill/attention efficiencies are uncalibrated defaults; the peaks are from the vendor document.", confidence: assumed}
 topology:
   - {level: node, devices: 1, bytes_per_s: 0, hop_ns: 0, source: {ref: "single superchip", confidence: measured}}
 # On the 480 GB part Grace LPDDR5X delivers up to 384 GB/s (datasheet), below C2C's 450 GB/s per

@@ -36,7 +36,7 @@ device:
   compute:
     peak_flops_per_s: {bf16: 989.5e12, fp16: 989.5e12, fp8: 1979e12}
     efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
-    source: {ref: "NVIDIA H100 datasheet (sparse / 2). Efficiencies are defaults until calibrated", confidence: vendor_doc}
+    source: {ref: "NVIDIA H100 datasheet (sparse / 2). Efficiencies are defaults until calibrated. Block marked assumed because the decode/prefill/attention efficiencies are uncalibrated defaults; the peaks are from the vendor document.", confidence: assumed}
 topology:
   - level: node
     devices: 8

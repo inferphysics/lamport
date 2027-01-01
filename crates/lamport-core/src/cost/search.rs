@@ -327,6 +327,8 @@ impl CostModel<'_> {
             mut cost,
         } = self.stage_keys(&one, &st, pp)?;
         let mut exact = vec![false; cost.len()];
+        // Rank partitions by the cycle the step charges, engine stage overhead included (#493).
+        let stage_c0 = self.stage_overhead(split, mode == Mode::Hal);
         let costs = |cost: &[f64]| -> Vec<Vec<f64>> {
             index
                 .iter()
@@ -344,7 +346,8 @@ impl CostModel<'_> {
                 .collect()
         };
         loop {
-            let Some((lower, sizes)) = self.best_partition(split, &st, &costs(&cost), l, pp)?
+            let Some((lower, sizes)) =
+                self.best_partition(split, &st, &costs(&cost), l, pp, stage_c0)?
             else {
                 return Ok(None);
             };
@@ -495,7 +498,10 @@ impl CostModel<'_> {
 
     /// The partition of `l` layers into `pp` stages minimising the step time for stage costs
     /// `cost[i][j]` (layers `[i, j)`): a min-sum programme with one group in flight; with `G`
-    /// groups, every distinct stage cost tried as the largest allowed.
+    /// groups, every distinct stage cost tried as the largest allowed. `stage_c0` is the engine
+    /// overhead each stage pays ([`CostModel::stage_overhead`]), so the objective is the cycle
+    /// the step charges; the cycle rises with both the slowest stage and the sum, so the
+    /// min-sum partition under each cap still reaches its optimum.
     fn best_partition(
         &self,
         split: &Plan,
@@ -503,6 +509,7 @@ impl CostModel<'_> {
         cost: &[Vec<f64>],
         l: usize,
         pp: usize,
+        stage_c0: f64,
     ) -> Result<Option<(f64, Vec<usize>)>, CostError> {
         let caps: Vec<f64> = if split.groups_in_flight <= 1 {
             vec![f64::INFINITY]
@@ -529,7 +536,7 @@ impl CostModel<'_> {
                 a += n;
             }
             let total: f64 = times.iter().sum();
-            let obj = self.pipeline_bound(split, st, &times, total)?;
+            let obj = self.pipeline_cycle_bound(split, st, &times, total, stage_c0)?;
             if best.as_ref().is_none_or(|(b, _)| obj < *b) {
                 best = Some((obj, sizes));
             }
@@ -603,12 +610,26 @@ impl CostModel<'_> {
         stage_times: &[f64],
         total: f64,
     ) -> Result<f64, CostError> {
+        self.pipeline_cycle_bound(plan, st, stage_times, total, 0.0)
+    }
+
+    /// TPOT of the pipeline cycle `step` charges for these stage times:
+    /// `max(G·(slowest + c0), G·host, sum + hops + host + (pp − 1)·c0)` with `c0 = stage_c0`.
+    /// [`Self::pipeline_bound`] passes zero, a lower bound in every mode.
+    fn pipeline_cycle_bound(
+        &self,
+        plan: &Plan,
+        st: &State,
+        stage_times: &[f64],
+        total: f64,
+        stage_c0: f64,
+    ) -> Result<f64, CostError> {
         #[allow(clippy::cast_precision_loss)]
         let t_cpu = self.calib.c0_s + self.calib.c1_s * st.batch() as f64;
         let hop = self.hop_time(plan, st)?;
         let g = f64::from(plan.groups_in_flight);
         let loop_t = if plan.pp > 1 {
-            total + f64::from(plan.pp) * hop + t_cpu
+            total + f64::from(plan.pp) * hop + t_cpu + f64::from(plan.pp - 1) * stage_c0
         } else {
             total + t_cpu
         };
@@ -616,7 +637,7 @@ impl CostModel<'_> {
             .iter()
             .copied()
             .fold(f64::NEG_INFINITY, f64::max);
-        Ok((g * max_stage).max(g * t_cpu).max(loop_t) / st.tokens_per_step()?)
+        Ok((g * (max_stage + stage_c0)).max(g * t_cpu).max(loop_t) / st.tokens_per_step()?)
     }
 
     /// Directed-downward-rounded [`Self::pipeline_bound`], guaranteeing the returned TPOT bound

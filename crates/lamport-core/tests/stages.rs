@@ -29,7 +29,7 @@ fn compositions(l: u32, pp: u32) -> Vec<Vec<u32>> {
         .collect()
 }
 
-fn brute(cm: &CostModel, split: &Plan, state: &State) -> Option<(f64, Vec<u32>)> {
+fn brute(cm: &CostModel, split: &Plan, state: &State, mode: Mode) -> Option<(f64, Vec<u32>)> {
     let l = u32::try_from(cm.model.layers.len()).unwrap();
     let st = group_state(state, split);
     let mut best: Option<(f64, Vec<u32>)> = None;
@@ -38,7 +38,7 @@ fn brute(cm: &CostModel, split: &Plan, state: &State) -> Option<(f64, Vec<u32>)>
             stage_layers: Some(sizes.clone()),
             ..split.clone()
         };
-        if let Ok(Some(r)) = cm.place(&plan, &st, Mode::Hal)
+        if let Ok(Some(r)) = cm.place(&plan, &st, mode)
             && r.step.feasible
             && best.as_ref().is_none_or(|(b, _)| r.step.tpot < *b)
         {
@@ -73,7 +73,7 @@ fn exact_stages_equal_brute_force() {
             kv_format: NumFormat::Fp8,
             ..Plan::default()
         };
-        let want = brute(&cm, &split, &state);
+        let want = brute(&cm, &split, &state, Mode::Hal);
         let got = cm.exact_stages(&split, &state, Mode::Hal, None).unwrap();
         match (want, got) {
             (None, None) => {}
@@ -104,6 +104,55 @@ fn exact_stages_equal_brute_force() {
         }
     }
     assert!(beat_even, "some case should prefer an uneven split");
+}
+
+#[test]
+fn exact_stages_equal_brute_force_in_engine_mode() {
+    // Engine mode charges every stage the engine step overhead c0 (decision 0013): the slowest
+    // stage costs `G·(slowest + c0)` and the loop `(pp − 1)·c0` more, so the partition search
+    // must minimise that cycle (#493). Before the fix, Llama-3.1-8B on two Corsair cards at
+    // tp8 pp2 G2 with c0 = 1 ms chose 16/16 at 6.25 ms/token; 17/15 is 5.66 ms.
+    let spec =
+        ModelSpec::from_hf_config_path(root().join("models/llama-3.1-8b/config.json")).unwrap();
+    let inv = Inventory::from_spec(&spec);
+    let m = Machine::load(root().join("machines/corsair-2card-bridged.yaml"))
+        .unwrap()
+        .machine;
+    let state = State {
+        contexts: vec![4096.0; 8],
+        ..State::default()
+    };
+    for c0 in [1e-3, 4e-3] {
+        let cm = CostModel::new(
+            &inv,
+            &m,
+            Calib {
+                c0_s: c0,
+                ..Calib::default()
+            },
+        );
+        for groups in [2, 4] {
+            let split = Plan {
+                tp: 8,
+                pp: 2,
+                groups_in_flight: groups,
+                weight_format: NumFormat::Mxint4,
+                kv_format: NumFormat::Fp8,
+                ..Plan::default()
+            };
+            let (t, sizes) = brute(&cm, &split, &state, Mode::Engine).expect("feasible");
+            let r = cm
+                .exact_stages(&split, &state, Mode::Engine, None)
+                .unwrap()
+                .expect("exact_stages finds a plan");
+            assert!(
+                (r.step.tpot - t).abs() <= 1e-6 * t,
+                "c0 {c0} G{groups}: exact {} {:?} vs brute {t} {sizes:?}",
+                r.step.tpot,
+                r.plan.stage_layers
+            );
+        }
+    }
 }
 
 #[test]

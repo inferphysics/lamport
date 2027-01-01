@@ -13,7 +13,7 @@
 
 1. **Screen.**
    - The analytic sizer finds every colocated and disaggregated layout on the machine.
-   - The best `--candidates` of each kind (by analytic rate) go on.
+   - In order of analytic rate, the first `--candidates` of each kind that pass at their floor rate go on (#340). The floor rate is the lowest rate the bisection tries (1.5 times the analytic rate over 2^12), where queues are empty, so a P99 there is the layout's own latency: its longest prompts' prefill, the hand-off and its steps. A layout rejected there certifies at zero at any rate, so skipping it loses nothing. The result's `method.skipped_at_floor` counts them.
    - The screen ranks and brackets; it never accepts.
 2. **Replications.** At a rate, `--replications` independent runs of `--requests` requests each.
    - **Workload file:** seeded lengths, with Poisson arrivals, or gamma with coefficient of variation `--cv`.
@@ -42,7 +42,7 @@ Requests with no prompt are dropped. Prompts are capped at `--max-model-len`. La
 ## Mixed machines
 
 With `--decode-machine`, `lamport pd --tail` certifies paired layouts: prefill instances on `--machine`, decode instances on the other machine, the KV crossing the link.
-- **Screen.** Every paired layout (prefill pool size by decode pool size) is ranked by its analytic rate. The best `--candidates` go on.
+- **Screen.** Every paired layout (prefill pool size by decode pool size) is ranked by its analytic rate, fewer devices first on ties. The first `--candidates` that pass at their floor rate go on, as above.
 - **Simulation.** Each instance runs on its own machine's cost model. Each request waits for its KV hand-off on the link, including any connector overhead, re-blocking and layer-wise overlap ([cost model](cost-model.md)).
 - **Queued link** (#310). The link is a shared resource, not a fixed delay. Each hand-off crosses the prefill instance's lanes and the decode instance's lanes (its devices times the link's bandwidth per device), and transfers in flight together share them max-min fairly. A hand-off alone takes exactly the delay it took before, so the link only matters when it is busy. The decode instance is chosen when the prompt finishes, as engines' routers do. Layer-wise hand-offs keep their overlap as a credit on the transfer's time, but all their bytes cross after the prompt finishes, which overstates contention slightly, never understates it.
 - **Each machine alone.** Each machine is tail-planned on its own, as above, and its best certified rate (colocated or disaggregated) is kept.
@@ -110,7 +110,7 @@ This took about four minutes on a laptop, at 432 simulations.
 
 ## Limits
 
-- **The candidates come from a mean-target screen.** A layout the screen ranks low is not checked, so increase `--candidates` when the leaders are close. The certified answer is exact over the candidates checked, not over every layout.
+- **The candidates come from a mean-target screen.** Layouts that can't pass at any rate are skipped, but among the rest a layout the screen ranks low is not checked, so increase `--candidates` when the leaders are close. The certified answer is exact over the candidates checked, not over every layout. Deployment graphs (`--deployment-graph --tail`) don't use the floor screen yet.
 - **Engine settings are fixed:** the colocated token budget (`--budget`) and the prefill chunk (`--chunk`). A smaller budget may rescue colocated tails (Sarathi-Serve's argument), but it isn't searched yet.
 - **Stability is a heuristic:** every request must complete, and late TTFTs must not be far above early ones. A burst at the end of a trace window can trip it.
 - **The replications must be alike.** Trace windows are scaled to the same mean rate, but they still differ in their bursts. The bound treats them as draws from one process.

@@ -198,6 +198,7 @@ class TailPlanner:
         self.level = 1.0 - (1.0 - confidence) / self.metrics
         self.step_time = simulate.cached(sizer.cm.step_time)
         self.simulations = 0
+        self.floor_skipped = 0  # layouts rejected at their floor rate before certification
 
     def _runs(self, rate: float) -> list[list[simulate.Req]]:
         """The replications' requests at ``rate``: the same random numbers at every rate."""
@@ -297,11 +298,30 @@ class TailPlanner:
                 hi = mid
         return lo, at, lowest
 
+    def floor_rate(self, lay: disagg.Layout | _Solved) -> float:
+        """The lowest rate :meth:`certify` tries: a layout rejected here certifies at zero."""
+        return 1.5 * lay.requests_per_s / 2.0**self.halvings
+
+    def screen(self, layouts: Sequence[disagg.Layout]) -> list[disagg.Layout]:
+        """The ``candidates`` highest-rate layouts that can pass at all: each must be accepted
+        at :meth:`floor_rate`, where queues are empty, so the P99 there is the layout's own
+        latency floor (its longest prompts' prefill, the hand-off, its steps). A layout
+        rejected there certifies at zero whatever its mean rate (#340), so skipping it loses
+        nothing and lets a slower layout that can pass take its place."""
+        out: list[disagg.Layout] = []
+        for lay in sorted(layouts, key=lambda x: -x.requests_per_s):
+            if len(out) >= self.candidates:
+                break
+            if self.check(lay, self.floor_rate(lay)).accepted:
+                out.append(lay)
+            else:
+                self.floor_skipped += 1
+        return out
+
     def run(self) -> dict[str, Any]:
         s = self.sizer
         colo, dis = s.layouts()
-        screened = (sorted(colo, key=lambda x: -x.requests_per_s)[: self.candidates]
-                    + sorted(dis, key=lambda x: -x.requests_per_s)[: self.candidates])  # fmt: skip
+        screened = self.screen(colo) + self.screen(dis)
         found = []
         for lay in screened:
             rate, at, lowest = self.certify(lay)
@@ -320,6 +340,7 @@ class TailPlanner:
                 "replications": self.replications, "requests": self.requests,
                 "warmup": self.warmup, "iterations": self.iterations,
                 "candidates_per_kind": self.candidates,
+                "skipped_at_floor": self.floor_skipped,
                 "arrivals": ("trace" if self.trace is not None
                              else f"workload, gamma cv {self.cv:g}"),
                 "seed": self.seed, "simulations": self.simulations,
@@ -414,9 +435,9 @@ class HeteroTailPlanner(TailPlanner):
         hs = self.hs
         pairs = [x for p in hs.prefill.sizes() for d in hs.decode.sizes()
                  if (x := hs.paired(p, d)) is not None]  # fmt: skip
-        screened = sorted(pairs, key=lambda x: (-x.requests_per_s, x.devices_used))
+        pairs.sort(key=lambda x: x.devices_used)  # ties on the rate: fewer devices first
         found = []
-        for lay in screened[: self.candidates]:
+        for lay in self.screen(pairs):
             rate, at, lowest = self.certify(lay)
             found.append(Candidate("paired", lay.requests_per_s, rate, at, lay, lowest))
         best = max(found, key=lambda c: c.certified_rate, default=None)
@@ -439,6 +460,7 @@ class HeteroTailPlanner(TailPlanner):
                 "replications": self.replications, "requests": self.requests,
                 "warmup": self.warmup, "iterations": self.iterations,
                 "candidates": self.candidates, "seed": self.seed,
+                "skipped_at_floor": self.floor_skipped,
                 "simulations": self.simulations + sum(v["method"]["simulations"]
                                                       for v in alone.values()),
                 "covers": "simulated P99 sampling noise under Lamport's model, not the model's "

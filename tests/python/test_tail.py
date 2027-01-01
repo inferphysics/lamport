@@ -167,3 +167,28 @@ def test_rejected_requests_are_misses_not_failures() -> None:
     assert tp._p99s(reqs(0, unfinished=1)) == (math.inf, math.inf)
     assert tail._p99([0.1] * 990 + [math.inf] * 10) == math.inf  # interpolates into the misses
     assert tail._p99([0.1] * 991 + [math.inf] * 9) == pytest.approx(0.1)
+
+
+def test_screen_skips_layouts_that_cannot_pass_at_any_rate() -> None:
+    """A layout rejected at the floor rate (certify's lowest try, queues empty) certifies at
+    zero, so the screen skips it and the next layout by analytic rate takes its place (#340)."""
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    tp = tail.TailPlanner.__new__(tail.TailPlanner)
+    tp.candidates, tp.halvings, tp.iterations, tp.floor_skipped = 2, 12, 6, 0
+    tried: list[tuple[float, float]] = []
+
+    def check(lay: SimpleNamespace, rate: float) -> SimpleNamespace:
+        tried.append((lay.requests_per_s, rate))
+        return SimpleNamespace(accepted=lay.floor_ok and rate <= lay.p99_rate)
+
+    tp.check = check  # type: ignore[method-assign,assignment]
+    lays = [SimpleNamespace(requests_per_s=r, floor_ok=ok, p99_rate=0.5 * r)
+            for r, ok in ((10.0, False), (6.0, True), (8.0, True), (4.0, True))]  # fmt: skip
+    got = tp.screen(lays)  # type: ignore[arg-type]
+    assert [x.requests_per_s for x in got] == [8.0, 6.0]
+    assert tp.floor_skipped == 1
+    assert tried[0] == (10.0, 1.5 * 10.0 / 2**12)  # the exact rate certify tries last
+    assert all(r != 4.0 for r, _ in tried)  # stops once it has enough
+    assert tp.certify(lays[0])[0] == 0.0  # type: ignore[arg-type]  # skipped: certifies at zero
+    assert tp.certify(lays[2])[0] > 0.0  # type: ignore[arg-type]

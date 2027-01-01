@@ -1,4 +1,4 @@
-"""SF7 four-plane split-rows card: cost, grid, controls."""
+"""SF7 square 24 nm four-plane card, no ECC or repair: cost, grid, controls."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from lamport.silicon import load_silicon
 ROOT = Path(__file__).resolve().parents[2]
 EXP = ROOT / "experiments/sf7_split_rows"
 PRICES = ROOT / "silicon/sf7-split-rows.yaml"
-COST = 109.33982252059903
+COST = 97.74296856318806
 TPOT_S = 0.009627485774754346
 
 
@@ -47,14 +47,15 @@ def _variant_cost(tmp_path: Path, *subs: tuple[str, str]) -> float:
 def test_wafer_price_is_the_sf7_midpoint() -> None:
     raw = yaml.safe_load(PRICES.read_text(encoding="utf-8"))
     price = raw["wafer"]["price"]
-    assert price["value"] == 8000
-    assert price["range"] == [7000, 9000]
+    # SF7 midpoint 8000 plus 3 x 192 RDL from #455, range shifted alike.
+    assert price["value"] == 8576
+    assert price["range"] == [7576, 9576]
     assert price["value"] == sum(price["range"]) / 2
     assert "siliconanalysts.com/data/wafer-pricing" in price["source"]["ref"]
     edge = raw["wafer_bonded"]["edge_loss_mm"]
     assert edge["value"] == 2  # Bensalem trim-before-bonding point, via #455
     assert raw["wafer_bonded"]["max_layers"]["value"] == 4
-    assert raw["wafer_bonded"]["test_price"]["value"] == 0.26  # 16-port BIST broadcast
+    assert raw["wafer_bonded"]["test_price"]["value"] == 0.22  # 16-port BIST broadcast
     scribe = raw["wafer_bonded"]["scribe_mm"]
     assert scribe["value"] == 0.0125
     assert scribe["range"] == [0.010, 0.015]
@@ -72,9 +73,9 @@ def test_card_cost_and_breakdown() -> None:
     assert m["device_count"] == 8
     assert book.cost(m) == pytest.approx(COST)
     breakdown = book.breakdown(m)
-    assert breakdown["area_mm2"] == pytest.approx(19.06624)
-    assert breakdown["power_w"] == pytest.approx(98.456496)
-    assert breakdown["power_w"] < 108.04  # area-scaled #505 cap
+    assert breakdown["area_mm2"] == pytest.approx(16.337682432)
+    assert breakdown["power_w"] == pytest.approx(97.022496)
+    assert breakdown["power_w"] < 109  # #455 internal cap
     assert breakdown["total"] * 8 == pytest.approx(COST)
     assert book.excluded(m) is None
 
@@ -106,21 +107,24 @@ def test_sizing_grid_winner() -> None:
 def test_sensitivity_controls(tmp_path: Path) -> None:
     # Common 95% bond-yield control (AccelStack), as #455 reports.
     assert _variant_cost(tmp_path, ("value: 0.995", "value: 0.95")) == pytest.approx(
-        130.79254022083276
+        116.94937768565374
     )
-    # Test program at #505's eight-port screen instead of sixteen.
-    assert _variant_cost(tmp_path, ("value: 0.26", "value: 0.38")) == pytest.approx(
-        110.39271479359789
+    # Test program at #455's selected paired-mask price instead of broadcast.
+    assert _variant_cost(tmp_path, ("value: 0.22", "value: 0.36")) == pytest.approx(
+        98.96964212505581
     )
-    # Doubled logic defect density.
-    assert _variant_cost(tmp_path, ("value: 0.09", "value: 0.18")) == pytest.approx(
-        111.16084854071659
-    )
+    # Doubled logic defect density (first 0.09 in the file is the logic one;
+    # the DRAM plane carries the same figure further down).
+    assert _variant_cost(
+        tmp_path,
+        ("edge_exclusion_mm: 2\n  defect_density_per_cm2:\n    value: 0.09",
+         "edge_exclusion_mm: 2\n  defect_density_per_cm2:\n    value: 0.18"),
+    ) == pytest.approx(99.13879960868593)
     # Wafer price at the high end of its range, repriced as a range.
     assert _variant_cost(
-        tmp_path, ("value: 8000", "value: 9000"), ("range: [7000, 9000]", "range: [8000, 10000]")
-    ) == pytest.approx(111.89191742315589)
+        tmp_path, ("value: 8576", "value: 9576"), ("range: [7576, 9576]", "range: [8576, 10576]")
+    ) == pytest.approx(99.92093376660372)
     # Edge-loss control: 3 mm DISCO trim; the submitted figure is 2 mm.
     assert _variant_cost(
         tmp_path, ("edge_loss_mm:\n    value: 2", "edge_loss_mm:\n    value: 3")
-    ) == pytest.approx(110.77029015238662)
+    ) == pytest.approx(99.02530485599388)

@@ -1,10 +1,10 @@
-# Four 27 nm planes on Samsung SF7, no ECC or repair
+# Four square 24 nm planes on Samsung SF7, no ECC or repair
 
 [Machine](machine.yaml) · [Prices](../../silicon/sf7-split-rows.yaml) ·
 [Search result](sizing.json) · [Tests](../../tests/python/test_sf7_split_rows.py) ·
 [Registration](https://github.com/inferphysics/lamport/issues/39#issuecomment-8190057052)
 
-**$109.34 per card at 9.627 ms/token**, 0 of 36 silicon figures assumed,
+**$97.74 per card at 9.627 ms/token**, 0 of 36 silicon figures assumed,
 for the [Challenge 8](../../HACKATHON.md#8-design-the-cheapest-chip)
 workload: Llama-3.1-70B, FP8 weights/KV/compute, 32 concurrent requests,
 4,096-token context. The engine picks TP8, DP1, PP1 with no host spill;
@@ -12,6 +12,42 @@ the bottleneck is compute. This is a hypothetical accelerator, not a
 shipping product, and the machine file itself is marked `assumed` — the
 36 figures are the silicon file's.
 
+
+## Update: square 24 nm planes (#455 geometry, no ECC or repair)
+
+#455 by @strongkeep-debug moved to $101.53 with four planes of
+square 24 nm cells (circuits under the cells, 1,456 rows per bank,
+site 3.456 x 4.848 mm = 16.754688 mm2, SECDED and repair retained,
+explicit schedule 9.907 ms), repricing the process honestly:
+logic wafer $8,576 (SF7 midpoint plus RDL), DRAM wafer $7,190.40
+(4F2 equipment-intensity proxy), bond $1,285 (plus through vias),
+test $0.36, links 0.84 mm2, cap 109 W. This update adopts that
+geometry and **all of those process prices** with credit, and
+drops the check and repair bitlines (physical bitlines per port
+33,792 -> 32,896; spare/dummy wordlines retained, no height
+credit). Port array width 834 um = 33,792 x 24 nm + 22.992 um
+fixed remainder, so the narrower array is 812.496 um; site
+3.369984 x 4.848 mm = **16.337682 mm2**. Fixed area is #455's
+ledger recomputed at this site minus SECDED blocks/selectors:
+5.058588 mm2; logic at 14 panels totals 15.878 mm2 (0.460 mm2
+margin; 15 panels no longer fit, so the grid winner stays
+114.688 TFLOP/s, engine TPOT 9.627 ms, and #455's explicit
+9.907 ms schedule carries over with no check traffic added).
+Test keeps this entry's 16-port broadcast: (1 + 14/16 + 4 x 0.018)
+x 16.337682 x 6/50 x 0.0382 x 321.943/218.056 = $0.2153, rounded
+up to $0.22, losing #455's paired-mask idle-neighbor checks.
+Static 11.30 W (check terms removed), total 97.02 W under
+#455's 109 W cap transferred unchanged (spatial model not rerun
+on this rectangle). Result: **$97.74/card**, 0/36 assumed, $3.79 under
+#455. What is given up, as before: in-service correction and
+column repair; no yield credit was taken for either in #455 or
+here, defect charge stands in full, and the process dependence
+#455 flags (25 nm pitch, charge margin, independent wafer losses)
+applies unchanged. Sensitivity: #455 test $0.36 -> $98.97,
+#455 site area alone -> $100.31, bond 95% $116.95, defect 2x
+$99.14, wafer $9,576 $99.92, edge 3 mm $99.03, scribe 17.5 um
+$97.97 — the lead does not rest on the test figure alone. The
+27 nm history below is retained for provenance.
 
 ## Update: four planes at 27 nm (#505 geometry, no ECC or repair)
 
@@ -271,7 +307,7 @@ up outgrows the memory footprint and costs more.
 Scorer output:
 
 ~~~text
-cost 114 USD at TPOT 9.63 ms; 0 of 36 silicon figures assumed; 4 published as a range, taken at the midpoint
+cost 98 USD at TPOT 9.63 ms; 0 of 36 silicon figures assumed; 4 published as a range, taken at the midpoint
 ~~~
 
 ## Reproduce
@@ -296,5 +332,5 @@ pytest -q tests/python/test_sf7_split_rows.py
 
 Prepared by an AI agent acting on @sdwous's authorization. Per
 HACKATHON.md, credit and responsibility go to @sdwous as the
-submitting GitHub user. Design credit: @strongkeep-debug (#455) and
+submitting GitHub user. Design credit: @strongkeep-debug (#455), @yonabeya (#505) and
 @Neutize (#460).

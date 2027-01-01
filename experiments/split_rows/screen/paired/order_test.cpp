@@ -183,7 +183,8 @@ static U grouping(U scan, U id) {
     check(__builtin_popcount(bits)==8);
     return bits;
 }
-static void run(bool swap, bool cold) {
+static void run(bool swap, bool cold, bool links=false) {
+    controller.links_only=links;
     controller.force_cold=cold;
     transfers=refreshes=block=0;
     visits.fill(0);
@@ -197,52 +198,55 @@ static void run(bool swap, bool cold) {
     controller.start=1;
     clock_step(false);
     controller.start=0;
-    controller.swap=!swap; // pin may change after the start pulse
-    constexpr U pages=32*1456;
-    for(U plane=0;plane<4;++plane)
-        for(U i=0;i<pages;++i) emit(plane,i,full,0,0,swap,true);
-    flush();
-    for(U k=0;k<7;++k) {
-        U subsets[2]={grouping(k,0),grouping(k,1)};
-        for (U inv=0;inv<2;++inv)
-          for (U tier=0;tier<4;++tier)
-            for(U i=0;i<pages/16;++i) {
-                const U plane=k%2 ? 3-tier : tier;
-                const U x=(k%2 ? pages/16-1-i : i)*16;
-                for(U mask: subsets)
-                    for(U pageset: subsets)
-                        for(U op=0;op<5;++op)
-                            for(U j=0;j<16;++j)
-                                if(pageset>>j&1)
-                                    emit(plane,x+j,mask,0,inv^(op==4),swap,
-                                         op==1 || op==4, 2*k+(pageset==subsets[1]));
-            }
-    }
-    flush();
-    for(U plane=0;plane<4;++plane)
-        for(U i=0;i<pages;++i) emit(plane,i,full,0,0,swap,false);
-    flush();
-    for(U pass=0;pass<6;++pass) {
-      for(U tier=0;tier<4;++tier)
-        for(U i=0;i<pages;++i) {
-            const U plane=(pass==3 || pass==4)?3-tier:tier;
-            const auto n=(pass==3 || pass==4)?pages-1-i:i;
-            if(pass!=0) emit(plane,n,full,0,pass==2 || pass==4,!swap,false);
-            if(pass!=5) emit(plane,n,full,0,pass%2,!swap,true);
+    controller.swap=!swap; // pins may change after the start pulse
+    controller.links_only=!links;
+    if (!links) {
+        constexpr U pages=32*1456;
+        for(U plane=0;plane<4;++plane)
+            for(U i=0;i<pages;++i) emit(plane,i,full,0,0,swap,true);
+        flush();
+        for(U k=0;k<7;++k) {
+            U subsets[2]={grouping(k,0),grouping(k,1)};
+            for (U inv=0;inv<2;++inv)
+              for (U tier=0;tier<4;++tier)
+                for(U i=0;i<pages/16;++i) {
+                    const U plane=k%2 ? 3-tier : tier;
+                    const U x=(k%2 ? pages/16-1-i : i)*16;
+                    for(U mask: subsets)
+                        for(U pageset: subsets)
+                            for(U op=0;op<5;++op)
+                                for(U j=0;j<16;++j)
+                                    if(pageset>>j&1)
+                                        emit(plane,x+j,mask,0,inv^(op==4),swap,
+                                             op==1 || op==4, 2*k+(pageset==subsets[1]));
+                }
         }
-    }
-    flush();
-    for (U v : visits) check(v==82*4*pages);
-    std::cout<<"march "<<transfers<<" refresh "<<refreshes<<"\n";
-    for(U flip=0;flip<2;++flip) {
-        for (bool write : {true,false}) {
-            for(U plane=0;plane<4;++plane) {
-                for(U i=0;i<pages;++i) emit(plane,i,full,1,flip,0,write);
-                flush();
+        flush();
+        for(U plane=0;plane<4;++plane)
+            for(U i=0;i<pages;++i) emit(plane,i,full,0,0,swap,false);
+        flush();
+        for(U pass=0;pass<6;++pass) {
+          for(U tier=0;tier<4;++tier)
+            for(U i=0;i<pages;++i) {
+                const U plane=(pass==3 || pass==4)?3-tier:tier;
+                const auto n=(pass==3 || pass==4)?pages-1-i:i;
+                if(pass!=0) emit(plane,n,full,0,pass==2 || pass==4,!swap,false);
+                if(pass!=5) emit(plane,n,full,0,pass%2,!swap,true);
             }
         }
+        flush();
+        for (U v : visits) check(v==82*4*pages);
+        std::cout<<"march "<<transfers<<" refresh "<<refreshes<<"\n";
+        for(U flip=0;flip<2;++flip) {
+            for (bool write : {true,false}) {
+                for(U plane=0;plane<4;++plane) {
+                    for(U i=0;i<pages;++i) emit(plane,i,full,1,flip,0,write);
+                    flush();
+                }
+            }
+        }
+        retention.finish();
     }
-    retention.finish();
     for(U plane=0;plane<4;++plane) {
         for(U port=0;port<16;++port) {
             for(U wire=0;wire<1036;++wire)
@@ -258,6 +262,12 @@ static void run(bool swap, bool cold) {
     }
     check(!controller.run && controller.done && !controller.reuse_row);
     std::cout<<"hits "<<recent.hits[0]<<" "<<recent.hits[1]<<" total "<<transfers<<" refresh "<<refreshes<<"\n";
+    if (links) {
+        check(transfers==265232 && refreshes==68);
+        check(transfers*page_ns + refreshes*sweep_ns == 153398720);
+        check(!retention.holds && !recent.hits[0] && !recent.hits[1]);
+        return;
+    }
     check(transfers==29338640 && refreshes==(cold?518:332));
     const T cold_ns=transfers*page_ns + refreshes*sweep_ns + 2*dwell;
     if(cold) check(cold_ns==7242540480ULL);
@@ -271,6 +281,7 @@ static void run(bool swap, bool cold) {
     std::cout<<"commands "<<transfers<<" requests "<<refreshes<<" sweeps "<<refreshes+retention.holds
              <<" total ns "<<raw_ns<<"\n";
     controller.start=1;
+    controller.links_only=0;
     clock_step(false);
     check(controller.run && !controller.done && controller.mask==full);
     controller.reset=1;
@@ -278,6 +289,7 @@ static void run(bool swap, bool cold) {
     check(!controller.run && !controller.done && !controller.refresh);
 }
 int main() {
+    run(false,false,true);
     run(false,false);
     run(true,false);
     run(false,true);

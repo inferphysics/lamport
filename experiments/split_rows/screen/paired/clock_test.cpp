@@ -150,16 +150,18 @@ static inline void page(bool cold, bool unmasked) {
     if(hold || events==limit) REQUIRE(d.refresh);
 }
 int main(int argc, char **argv) {
-    bool cold=false, unmasked=false, swap=false, fast=false;
+    bool cold=false, unmasked=false, swap=false, fast=false, links=false;
     for(int i=1;i<argc;++i) {
         const std::string arg=argv[i];
         if(arg=="cold") cold=true;
+        else if(arg=="links") links=true;
         else if(arg=="all") unmasked=true;
         else if(arg=="short") fast=true;
         else if(arg=="swap") swap=true;
         else error("argument",__LINE__);
     }
     for(U i=0;i<16;++i) selected[i]=i<14 || i==15?group_mask(i):0;
+    d.links_only=links;
     d.short_chain=fast;
     d.reset=1; d.start=0; d.swap=swap; d.force_cold=cold; d.full_open=unmasked;
     d.clk=0; d.eval(); next();
@@ -177,12 +179,20 @@ int main(int argc, char **argv) {
     }
     REQUIRE(!active && !events && d.done && !d.complete);
     ensure_quiet();
-    REQUIRE(pages==29338640 && refreshes==(cold?518:332) && stamps==2);
-    REQUIRE(hits==(cold?0:22830080));
-    REQUIRE(opens+hits==pages && beats==32*pages);
-    REQUIRE(selective==(unmasked?0:(cold?26091520:3261440)));
-    REQUIRE(now*2==(cold?7242540480ULL:fast?3968986560ULL:4242947520ULL));
-    std::cout<<"cold "<<cold<<" short "<<fast<<" full "<<unmasked<<" swap "<<swap
+    if (links) {
+        REQUIRE(pages==265232 && writes==132616 && refreshes==68 && !stamps);
+        REQUIRE(opens==pages && !hits && !selective && !first_tag);
+        REQUIRE(now*2==153398720ULL && beats==32*pages);
+        REQUIRE(part_beats==32*(265216+16*16));
+        REQUIRE(rows==512*(68*groups+16)+32*265216);
+    } else {
+        REQUIRE(pages==29338640 && refreshes==(cold?518:332) && stamps==2);
+        REQUIRE(hits==(cold?0:22830080));
+        REQUIRE(opens+hits==pages && beats==32*pages);
+        REQUIRE(selective==(unmasked?0:(cold?26091520:3261440)));
+        REQUIRE(now*2==(cold?7242540480ULL:fast?3968986560ULL:4242947520ULL));
+    }
+    std::cout<<"links "<<links<<" cold "<<cold<<" short "<<fast<<" full "<<unmasked<<" swap "<<swap
              <<" pages "<<pages<<" writes "<<writes<<" opens "<<opens
              <<" partial "<<selective<<" hits "<<hits<<" beats "<<beats
              <<" port-beats "<<part_beats<<" rows "<<rows

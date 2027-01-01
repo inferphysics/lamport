@@ -10,8 +10,9 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-SITE = 3.072 * 4.848
+SITE = 3 * 5.904
 WIDTH = 1036
+PHYSICAL = 1056
 PAGES = 32 * 1456 * 4
 MARCH = 14 * 2 * 5 * PAGES
 WALK = 4 * 16 * 4 * WIDTH
@@ -33,6 +34,16 @@ class Result:
     link_ns: int
     floor_s: float
     price: int
+
+
+def extra_links(rate: int = 512, setup: int = 1_000_000) -> int:
+    """Extra raw walk, signature, setup per logical plane and map transfer.
+
+    Pull 256 bytes for the alternate setting and read the same bytes back.
+    Leave 512 additional bytes for status and another millisecond to restore
+    the final setting. Run the normal test on that setting.
+    """
+    return RAW_LINK + 5 * setup + math.ceil(1536 * 1000 / rate)
 
 
 def budget(
@@ -64,10 +75,40 @@ def budget(
     array = raw - RAW_LINK + trips * (2048 + control) + 4 * setup
     array += math.ceil((2 * 2**20 + 8192 + 64 * trips) * 1000 / rate)
     link = RAW_LINK + 4 * (1600 + setup) + math.ceil(4 * (2 * 2**20 + 512) * 1000 / rate)
+    # The preceding calculations charge a full sweep on the final map.
+    # At the other steering limit, rerun both raw link programs.
+    link += extra_links(rate, setup)
+    raw += RAW_LINK
+    requests += 68
+    total += WALK + ID
     interval = area * 6 / 50
     reserve = 14 * interval / 8 * max(1.0, transfer_ns / BASE)
     charge = interval + max(reserve, array * 1e-9) + max(0.108 * interval, link * 1e-9)
     return Result(requests, total, hits, raw, array, link, reserve, math.ceil(RATE * charge))
+
+
+def price_options(
+    read: int = 80, rate: int = 512, area: float = SITE, cold: bool = False
+) -> dict[str, int]:
+    """Cents. Compare no spare check, the shipped test and full repeats.
+
+    Each repeat includes another logic slot and setup time. Do not assume
+    any savings for reusing the test fixture or address templates.
+    """
+    r = budget(read=read, rate=rate, area=area, cold=cold)
+    walk = extra_links(rate)
+    interval = area * 6 / 50
+    front = interval + max(r.floor_s, r.array_ns * 1e-9)
+    links = max(0.108 * interval, r.link_ns * 1e-9)
+    normal = front + links
+    single = front + max(0.108 * interval, (r.link_ns - walk) * 1e-9)
+    return {
+        "one map": math.ceil(RATE * single),
+        "two walks": math.ceil(RATE * normal),
+        "two complete maps": math.ceil(RATE * 2 * single),
+        "second corner": math.ceil(RATE * 2 * normal),
+        "two maps and final": math.ceil(RATE * 3 * single),
+    }
 
 
 def energy(cold: bool = False, unmasked: bool = False) -> tuple[int, int, float, float]:
@@ -79,10 +120,10 @@ def energy(cold: bool = False, unmasked: bool = False) -> tuple[int, int, float,
     """
     r = budget(cold=cold)
     rows = (r.requests + 2) * GROUPS * 512
-    rows += (16 * PAGES + ID) * 512 + WALK * 32
+    rows += (16 * PAGES + 2 * ID) * 512 + 2 * WALK * 32
     rows += (MARCH - r.hits) * (256 if unmasked else 128)
-    beats = (MARCH * 8 + (16 * PAGES + ID) * 16 + WALK) * 32
-    traffic = beats * WIDTH * 0.88 * 1.28 / 1000
+    beats = (MARCH * 8 + (16 * PAGES + 2 * ID) * 16 + 2 * WALK) * 32
+    traffic = beats * PHYSICAL * 0.88 * 1.28 / 1000
     return (
         rows,
         beats,
@@ -94,9 +135,9 @@ def energy(cold: bool = False, unmasked: bool = False) -> tuple[int, int, float,
 def card(cents: int, area: float = SITE) -> float:
     r = 148 / (math.sqrt(area) + 0.0125)
     sites = math.floor(math.pi * r * (r - math.sqrt(2)))
-    good = 0.99 * 0.995**4 * (1 + area * 0.09 / 1000) ** -10
+    good = 0.99 * 0.995**2 * (1 + area * 0.09 / 1000) ** -10
     good *= 0.969 * (1 + area * 0.09 / 1000) ** -10
-    wafers = 8576 + 4 * (4777.2 + 1285)
+    wafers = 8576 + 2 * (5308 + 1285)
     return 8 * ((wafers / sites + cents / 100) / good + area * 0.025253)
 
 
@@ -107,7 +148,7 @@ def check() -> None:
     assert RAW_LINK == 153398720
     for read, cold, rate in (
         (80, False, 512),
-        (89, False, 512),
+        (81, False, 512),
         (90, False, 512),
         (100, False, 512),
         (100, True, 512),
@@ -117,20 +158,24 @@ def check() -> None:
         print(read, cold, rate, r, f"card {card(r.price):.6f}")
     for cold, unmasked in ((False, False), (False, True), (True, False)):
         print("cold", cold, "unmasked", unmasked, "energy inputs", energy(cold, unmasked))
-    assert energy()[:2] == (3944587264, 8214650880)
-    assert energy(True)[:2] == (7976099840, 8214650880)
+    assert energy()[:2] == (4358619136, 8223145984)
+    assert energy(True)[:2] == (8390131712, 8223145984)
     assert budget() == Result(
-        332, 29338640, 22830080, 3968986560, 4099855168, 173793120, SITE * 6 / 50 * 14 / 8, 35
+        400, 29603872, 22830080, 4122385280, 4099855168, 332194840, SITE * 6 / 50 * 14 / 8, 37
     )
-    assert budget(read=100).raw_ns == 4242947520
-    assert budget(cold=True).raw_ns == 7242540480
-    assert budget(cold=True).requests == 518
-    assert budget(cold=True).price == 53
-    assert (
-        budget(read=89).price == 35 and budget(read=90).price == 36 and budget(read=96).price == 36
-    )
-    assert budget(read=100).price == 36
-    assert budget(rate=20).price == 38
+    assert budget(read=100).raw_ns == 4396346240
+    assert budget(cold=True).raw_ns == 7395939200
+    assert budget(cold=True).requests == 586
+    assert budget(cold=True).price == 56
+    assert budget(read=81).price == budget(read=90).price == 38
+    assert budget(read=100).price == 39
+    assert budget(rate=20).price == 41
+    for name, cents in price_options().items():
+        print(name, cents, f"card {card(cents):.6f}")
+    assert price_options()["two walks"] == budget().price
+    assert price_options()["two complete maps"] == 73
+    assert price_options()["second corner"] == 74
+    assert price_options()["two maps and final"] == 110
 
 
 if __name__ == "__main__":

@@ -32,7 +32,7 @@
           8.0,
           114688000000000.0
         ],
-        "cost": 70.96873643390036,
+        "cost": 57.859582286370134,
         "tpot_s": 0.009627485774754346,
         "split": {
           "tp": 8,
@@ -51,7 +51,7 @@
           "direction": "down",
           "value": 4.0,
           "tpot_s": 0.9383830293151936,
-          "cost_delta": -35.48436821695018,
+          "cost_delta": -28.929791143185067,
           "binding": true
         },
         {
@@ -67,7 +67,7 @@
           "direction": "up",
           "value": 122880000000000.0,
           "tpot_s": 0.009211137997883596,
-          "cost_delta": 2.113136680213927,
+          "cost_delta": 0.0,
           "binding": false
         }
       ],
@@ -80,19 +80,19 @@
         1.0,
         139264000000000.0
       ],
-      "cost": 9.72289856163679,
+      "cost": 7.591954453821059,
       "tpot_s": null,
       "split": null,
       "bottleneck": null,
       "ttft_s": null,
-      "excluded": "power 99 W exceeds the 97 W cap"
+      "excluded": "power 105 W exceeds the 104 W cap"
     },
     {
       "values": [
         2.0,
         139264000000000.0
       ],
-      "cost": 19.44579712327358,
+      "cost": 15.183908907642119,
       "tpot_s": 2.827046354251849,
       "split": {
         "tp": 2,
@@ -103,14 +103,14 @@
       },
       "bottleneck": "read:host_link",
       "ttft_s": null,
-      "excluded": "power 99 W exceeds the 97 W cap"
+      "excluded": "power 105 W exceeds the 104 W cap"
     },
     {
       "values": [
         4.0,
         139264000000000.0
       ],
-      "cost": 38.89159424654716,
+      "cost": 30.367817815284237,
       "tpot_s": 0.9380824606577786,
       "split": {
         "tp": 4,
@@ -121,14 +121,14 @@
       },
       "bottleneck": "read:host_link",
       "ttft_s": null,
-      "excluded": "power 99 W exceeds the 97 W cap"
+      "excluded": "power 105 W exceeds the 104 W cap"
     },
     {
       "values": [
         8.0,
         139264000000000.0
       ],
-      "cost": 77.78318849309431,
+      "cost": 60.735635630568474,
       "tpot_s": 0.009199641661749143,
       "split": {
         "tp": 8,
@@ -139,14 +139,14 @@
       },
       "bottleneck": "read:stack",
       "ttft_s": null,
-      "excluded": "power 99 W exceeds the 97 W cap"
+      "excluded": "power 105 W exceeds the 104 W cap"
     },
     {
       "values": [
         8.0,
         81920000000000.0
       ],
-      "cost": 70.96873643390036,
+      "cost": 57.859582286370134,
       "tpot_s": 0.012647463788359802,
       "split": {
         "tp": 8,
@@ -164,7 +164,7 @@
         8.0,
         90112000000000.0
       ],
-      "cost": 70.96873643390036,
+      "cost": 57.859582286370134,
       "tpot_s": 0.011686561693121694,
       "split": {
         "tp": 8,
@@ -182,7 +182,7 @@
         8.0,
         98304000000000.0
       ],
-      "cost": 70.96873643390036,
+      "cost": 57.859582286370134,
       "tpot_s": 0.010885809947089948,
       "split": {
         "tp": 8,
@@ -200,7 +200,7 @@
         8.0,
         106496000000000.0
       ],
-      "cost": 70.96873643390036,
+      "cost": 57.859582286370134,
       "tpot_s": 0.010208250777370798,
       "split": {
         "tp": 8,
@@ -218,7 +218,7 @@
         8.0,
         114688000000000.0
       ],
-      "cost": 70.96873643390036,
+      "cost": 57.859582286370134,
       "tpot_s": 0.009627485774754346,
       "split": {
         "tp": 8,
@@ -236,7 +236,7 @@
         4.0,
         114688000000000.0
       ],
-      "cost": 35.48436821695018,
+      "cost": 28.929791143185067,
       "tpot_s": 0.9383830293151936,
       "split": {
         "tp": 4,
@@ -254,7 +254,7 @@
         8.0,
         122880000000000.0
       ],
-      "cost": 73.08187311411429,
+      "cost": 57.859582286370134,
       "tpot_s": 0.009211137997883596,
       "split": {
         "tp": 8,
@@ -272,5 +272,5 @@
   "ttft_target_s": null,
   "prompt_tokens": null,
   "calibration_sha256": null,
-  "prices_sha256": "932375b25f84f66c2715908f43747e871d96ae47d0569c1234a5b24263c0ef26"
+  "prices_sha256": "9d3bf659a11f41f4426afdbf133262bad07ad36bbe288ac4a21416b7e6df9eaf"
 }

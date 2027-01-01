@@ -20,7 +20,7 @@ BASE = runpy.run_path(str(HERE.parent / "synth.py"))
 ORDER = "stage group_id scan sweep address port elapsed extra step sub burst index last"
 ROOT = "tick layer which half dwell wait_left"
 STATE = ["o_" + k for k in ORDER.split()] + ["t_" + k for k in ROOT.split()]
-INPUTS = "reset start swap force_cold full_open short_chain"
+INPUTS = "reset start swap force_cold full_open short_chain links_only"
 CONTROL = "raw_test"
 DECODE = "test_decode"
 LIBS = "-liberty SIMPLE_TT.lib -liberty INVBUF_TT.lib"
@@ -154,7 +154,7 @@ def timing(work: Path, top: str, corner: str) -> tuple[float, float]:
     out = subprocess.check_output(
         ["sta", "-no_init", "-exit", "case.tcl"], cwd=work, text=True, stderr=subprocess.STDOUT
     )
-    count = 6 if ctl else 4
+    count = 7 if ctl else 4
     if f"count {count}\n" not in out or re.search(r"warning|error|unsupported|violated", out, re.I):
         raise RuntimeError(out)
     setup, hold = re.findall(r"(-?[\d.]+)\s+slack \(MET\)", out)

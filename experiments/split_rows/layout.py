@@ -1,4 +1,4 @@
-"""Geometric and access checks for the paired-edge proposal.
+"""Geometric and access checks for the two-wafer proposal.
 
 Run with Python from the project root. Units are um and ns unless noted.
 These are checks on budgets and logical addressing, not a routed die.
@@ -9,187 +9,246 @@ from __future__ import annotations
 import math
 import runpy
 from collections import Counter
-from itertools import product
+from itertools import pairwise, product
 from pathlib import Path
 
 HOME = Path(__file__).resolve().parent
 IM = runpy.run_path(str(HOME / "control/image.py"))
 R = IM["R"]
-NX, NY = 32, 65
-WIDTH, HEIGHT = 738, 1200
-COLS, LINES = 1024, 728
-CHECK, REPAIR, DUMMY = 12, 16, 4
-WIRE = COLS + CHECK
-PHYSICAL = LINES + 4 + 4
-SPAN = NY - 1
-DENSITY = (16 / 37.47) * 1.30 * 1.25
-X, Y = 0.021, 0.024
-CELL = X * Y
-FILL = 0.921
-PORT = WIDTH * HEIGHT
+# Physical cell coordinates (per port): two wafers, eight strips, 64 sense pairs
+# per strip, two arms per pair, twelve vertical bitlines per arm and tap.
+WAFERS, STRIPS, PAIRS = 2, 8, 64
+ARMS, SELECT, LEVELS, USED = 2, 12, 128, 122
+TAPS, SPARE, CHECK = 1064, 65, 12
+WIRE = 1024 + CHECK
 ROWS = int(R["ROWS"])
+WIDTH, HEIGHT, BAY = 738, 1464, 24
+ALL = (1 << 16) - 1
 
 
-def mat_lines(x: int, *, checks: int = 16) -> int:
-    """Data and check bitlines for one vertical column including the paired ends."""
-    if not 0 <= x < NX:
-        raise ValueError(x)
-    return COLS + (checks if x % 16 < CHECK else 0)
+def position(plane: int, pair: int, row: int, mat: int) -> tuple[int, ...]:
+    """The mat includes the bank half. Coordinates exclude the tap along the bitline row."""
+    if not (0 <= plane < 4 and 0 <= pair < 32 and 0 <= row < ROWS and 0 <= mat < 32):
+        raise ValueError((plane, pair, row, mat))
+    block, local = divmod(row, 2 * USED)
+    level, odd = divmod(local, 2)
+    # Reverse side order on alternate levels. Odd sense pairs exchange
+    # their left/right connections once, preserving the raw test pattern.
+    side = (odd ^ level ^ mat) & 1
+    sense = 4 * (pair % 16) + 2 * (mat // 16) + mat % 2
+    return plane % 2, (mat % 16) // 2, sense, plane // 2, 2 * block + pair // 16, level, side
 
 
-def packing() -> tuple[int, int, int]:
-    """Account for every used bitline at one local wordline. All LINES repeat it."""
-    start = unused = 0
-    for x in range(NX):
-        n = mat_lines(x)
-        for y in range(NY):
-            for bit in range(n):
-                if (y == 0 and bit % 2 == 0) or (y == NY - 1 and bit % 2 == 1):
-                    unused += 1
-                    continue
-                assert cell(*address(x, y, 0, bit)) == (x, y, 0, bit)
-        # Physical bitlines have the same coordinates in all rows of a column.
-        # Charge both end halves and all spare and dummy bitlines.
-        start += n + REPAIR + DUMMY
-    assert start == 24 * 1060 + 8 * 1044
-    assert unused == start - (REPAIR + DUMMY) * NX
-    assert unused * SPAN * LINES == 64 * ROWS * 16 * WIRE
-    return start, unused, start * NY * PHYSICAL
+def inverse(d: int, s: int, x: int, a: int, k: int, z: int, side: int) -> tuple[int, ...]:
+    """Physical section to plane, low bank number, row, mat. Reject all guard addresses."""
+    dims = (WAFERS, STRIPS, PAIRS, ARMS, SELECT, USED, 2)
+    p = d, s, x, a, k, z, side
+    row = 2 * USED * (k // 2) + 2 * z + ((side ^ z ^ x) & 1)
+    if row >= ROWS or any(not 0 <= q < n for q, n in zip(p, dims, strict=True)):
+        raise ValueError(p)
+    return d + 2 * a, x // 4 + 16 * (k % 2), row, 16 * (x // 2 % 2) + 2 * s + x % 2
 
 
-def stripe(bank: int, row: int) -> int:
-    """Logical stripe within a side. The other side supplies the upper bank."""
-    return 4 * (bank % 16) + 2 * (bank // 16 % 2) + row // LINES
+def lane(wire: int) -> tuple[int, int]:
+    if not 0 <= wire < WIRE:
+        raise ValueError(wire)
+    if wire >= 1024:
+        return wire - 1024, 64
+    upper, col = divmod(wire, 512)
+    mat, group = divmod(col, 32)
+    return mat, group + upper * 32
 
 
-def wordline(bank: int, row: int) -> int:
-    return row % LINES
+def skip(group: int, fault: int) -> int:
+    """A static steering code per shared path. The same skip on both wafers."""
+    if not (0 <= group < SPARE and 0 <= fault <= SPARE):
+        raise ValueError
+    return group + int(group >= fault)
 
 
-def cell(bank: int, row: int, beat: int, wire: int) -> tuple[int, int, int, int]:
-    """Return mat (x,y), wordline and bitline for one bit in a bank."""
-    if not (0 <= bank < 64 and 0 <= row < ROWS and 0 <= beat < 16 and 0 <= wire < WIRE):
-        raise ValueError((bank, row, beat, wire))
-    y = stripe(bank, row)
-    if wire < COLS:
-        upper, local = divmod(wire, 512)
-        mat, group = divmod(local, 32)
-        group += 32 * upper
-    else:
-        mat, group = wire - COLS, 64
-    x = bank // 32 * 16 + mat
-    bit = 16 * group + (beat ^ (mat & 1))
-    if y == 0 and bit % 2 == 0:
-        y = SPAN
-    return x, y, wordline(bank, row), bit
+def unskip(physical: int, fault: int) -> int:
+    if not (0 <= physical <= SPARE and 0 <= fault <= SPARE) or physical == fault:
+        raise ValueError
+    return physical - int(physical > fault)
 
 
-def address(x: int, y: int, line: int, bit: int) -> tuple[int, int, int, int]:
-    if not (0 <= x < NX and 0 <= y < NY and 0 <= line < LINES and 0 <= bit < mat_lines(x)):
-        raise ValueError((x, y, line, bit))
-    if (y == 0 and bit % 2 == 0) or (y == SPAN and bit % 2 == 1):
-        raise ValueError("unused half of edge mat")
-    k = y % SPAN
-    side, mat = divmod(x, 16)
-    half, row = divmod((k % 4) * LINES + line, ROWS)
-    bank = side * 32 + half * 16 + k // 4
-    group, tap = divmod(bit, 16)
-    if group < 64:
-        upper, low = divmod(group, 32)
-        wire = 512 * upper + 32 * mat + low
-    else:
-        assert mat < CHECK and group == 64
-        wire = COLS + mat
-    return bank, row, tap ^ (mat & 1), wire
+def repair_check() -> tuple[int, int, int]:
+    """Map every possible omission including used spares and reserved check bits.
 
-
-def burst_check() -> tuple[int, int]:
-    """All starting offsets in each used row type, including the half-occupied ends."""
-    windows = worst = 0
-    for x, y in product(range(16), (0, 1, SPAN)):
-        n = mat_lines(x)
-        beats: list[int | None] = []
-        for bit in range(n):
-            if y in (0, SPAN) and bit % 2 == (y == SPAN):
-                beats.append(None)
-                continue
-            bank, row, beat, wire = address(x, y, 0, bit)
-            assert cell(bank, row, beat, wire) == (x, y, 0, bit)
-            beats.append(beat)
-        for start in range(n - 15):
-            active = [b for b in beats[start : start + 16] if b is not None]
-            assert len(set(active)) == len(active)
-            windows += 1
-            if y == 1 and start + 16 < n:
-                worst += beats[start] == beats[start + 16]
-    return windows, worst
-
-
-def repair_check(*, guard: int = DUMMY) -> tuple[int, int]:
-    """Check a sufficient column-repair rule, including across mat boundaries.
-
-    A select can replace a line only with the same tap in a spare group
-    on that mat. Include *every* spare and primary in the check. Disabling
-    unused lines, replaced originals or an end half only removes terms.
+    A shared skip applies to all rows, banks and logical planes on a given
+    mat and port. Permit one unusable DQ path there. It is legal to skip
+    the spare and to ship without a repair.
     """
-    assert REPAIR == 16 and guard >= 0
-    beats: list[int | None] = []
-    for x in range(16):
-        n = mat_lines(x)
-        assert n % 16 == 0
-        for bit in range(n + REPAIR):
-            tap = bit % 16
-            if bit < n:
-                _, _, j, _ = address(x, 1, 0, bit)
-                assert j == tap ^ (x & 1)
-                assert (bit - (n + tap)) % 16 == 0
-            beats.append(tap ^ (x & 1))
-        beats.extend([None] * guard)
-    windows = failures = 0
-    for start in range(len(beats) - 15):
-        occupied = [j for j in beats[start : start + 16] if j is not None]
-        failures += len(occupied) != len(set(occupied))
-        windows += 1
-    return windows, failures
+    bonds = runpy.run_path(str(HOME / "bonds.py"))
+    contacts = set(bonds["wiring"]().values())
+    assert set(range(16 * 66)) <= contacts
+    directed = live = cases = 0
+    for fault in range(SPARE + 1):
+        signals = set()
+        for wire in range(WIRE):
+            m, g = lane(wire)
+            dest = skip(g, fault)
+            pin = m * 66 + dest
+            assert dest != fault and unskip(dest, fault) == g
+            assert pin in contacts and pin not in signals
+            signals.add(pin)
+            directed += 1
+        assert len(signals) == WIRE
+        for m in range(16):
+            groups = 64 + int(m < CHECK)
+            targets = {skip(g, fault) for g in range(groups)}
+            assert fault not in targets and len(targets) == groups
+            for g in targets:
+                for i in range(16):
+                    # Same beat, same physical mat. Higher bank is 16 beats later.
+                    assert (16 * g + i) % 16 == i
+                    live += 1
+            cases += 1
+    return directed, live, cases
 
 
-def conflicts(open_rows: list[int]) -> int:
-    """Each interior mat taps the strips before and after it. The ends share a code."""
-    taps = Counter(t for k in open_rows for t in ((k - 1) % SPAN, k))
-    return sum(n - 1 for n in taps.values())
+def cell(
+    plane: int, pair: int, row: int, beat: int, wire: int, *, fault: int = SPARE
+) -> tuple[int, ...]:
+    """One of 32 beats at this port. Omit physical group fault on this mat."""
+    if not 0 <= beat < 32:
+        raise ValueError(beat)
+    mat, group = lane(wire)
+    head = position(plane, pair, row, mat + 16 * (beat // 16))
+    return (*head, 16 * skip(group, fault) + beat % 16)
 
 
-def array_check() -> int:
-    """Factor the row and column permutations. Exhaust both sides and both edge polarities."""
-    assert ROWS == 2 * LINES
-    coords = set()
-    for bank, row in product(range(64), range(ROWS)):
-        k = stripe(bank, row)
-        coords.add((bank // 32, k, wordline(bank, row)))
-        assert wordline(bank, row) % 2 == row % 2
-        for bit in (0, 1):
-            assert address(*cell(bank, row, 0, bit)) == (bank, row, 0, bit)
-    assert len(coords) == 64 * ROWS
-    # The beat and wire mapping depends only on the side and on k == 0.
-    for bank, row in product((0, 32), (0, LINES)):
-        bits = set()
-        for beat, wire in product(range(16), range(WIRE)):
-            c = cell(bank, row, beat, wire)
-            assert address(*c) == (bank, row, beat, wire)
-            bits.add(c)
-        assert len(bits) == WIRE * 16
-    group: set[tuple[int, int]] = set()
-    for half, row in product(range(2), range(ROWS)):
-        banks = [16 * half + i for i in range(16)]
-        codes = [stripe(bank, row) for bank in banks]
-        assert codes == [stripe(bank + 32, row) for bank in banks]
-        assert conflicts(codes) == 0
-        group.update((k, wordline(b, row)) for k, b in zip(codes, banks, strict=True))
-    assert len(group) == 32 * ROWS
-    assert group == set(product(range(SPAN), range(LINES)))
-    assert conflicts(list(range(16))) == 15
-    assert conflicts([0, SPAN - 1]) == 1
-    return len(coords) * 2048
+def address(
+    d: int, s: int, x: int, a: int, k: int, z: int, side: int, bit: int, *, fault: int = SPARE
+) -> tuple[int, ...]:
+    """Invert steering. An omitted group or guard has no address."""
+    plane, pair, row, col = inverse(d, s, x, a, k, z, side)
+    half, mat = divmod(col, 16)
+    physical, beat = divmod(bit, 16)
+    group = unskip(physical, fault)
+    if 0 <= group < 64:
+        wire = 512 * (group // 32) + 32 * mat + group % 32
+    elif group == 64 and mat < CHECK:
+        wire = 1024 + mat
+    else:
+        raise ValueError((col, bit))
+    return plane, pair, row, 16 * half + beat, wire
+
+
+def geometry() -> tuple[int, int, int]:
+    """Count physical cells, primary cells including check bits and payload bytes per port."""
+    raw = WAFERS * STRIPS * PAIRS * ARMS * SELECT * LEVELS * 2 * TAPS
+    primary = 4 * 32 * ROWS * 32 * WIRE
+    payload = 4 * 32 * ROWS * 4096
+    # Each arm contains six 244-row blocks per bank half.
+    assert 2 * USED * (SELECT // 2) == ROWS + 8
+    assert raw > primary > 8 * payload
+    return raw, primary, payload
+
+
+def array_check() -> tuple[int, int, int]:
+    """Each level/side is local to a column. Check the endpoints and incomplete last block."""
+    cols = 0
+    for idx in product(range(2), range(8), range(64), range(2), range(12)):
+        base = inverse(*idx, 0, 0)
+        assert position(*base) == (*idx, 0, 0)
+        cols += 1
+        for z, side in ((117, 1), (118, 0), (121, 1)):
+            if idx[-1] >= 10 and z >= 118:
+                continue
+            assert position(*inverse(*idx, z, side)) == (*idx, z, side)
+    assert cols == 24576
+    coverage = runpy.run_path(str(HOME / "screen/paired/coverage.py"))
+    masks = [ALL] + [x ^ y for x in coverage["partitions"]() for y in (0, ALL)]
+    checks = active = 0
+    for p, half, block in product(range(4), range(2), range(6)):
+        dest: dict[tuple[int, int], tuple[int, ...]] = {}
+        for low, m in product(range(16), range(32)):
+            args = p, 16 * half + low, block * 244, m
+            d, s, x, a, k, z, side = position(*args)
+            assert inverse(d, s, x, a, k, z, side) == args
+            assert (s, x) not in dest
+            dest[s, x] = low, a, k, side ^ (x % 2)
+        assert len(dest) == 512
+        for mask in masks:
+            drivers: dict[tuple[int, int], list[tuple[int, ...]]] = {}
+            for (s, x), source in dest.items():
+                if mask >> source[0] & 1:
+                    drivers.setdefault((s, x // 4), []).append(source)
+            assert len(drivers) == 8 * mask.bit_count()
+            assert all(len(v) == 4 and len(set(v)) == 1 for v in drivers.values())
+            checks += 1
+            active += sum(len(v) for v in drivers.values())
+    return cols, checks, active
+
+
+def transfers() -> tuple[int, int]:
+    """A lane always uses the same burst register and global wires in its strip."""
+    seen: set[tuple[int, ...]] = set()
+    for beat, wire in product(range(32), range(WIRE)):
+        key = 3, 31, ROWS - 1, beat, wire
+        data = cell(*key)
+        assert address(*data) == key
+        _, s, x, _, _, _, _, bit = data
+        local = (bit // 16) * 2 + x % 2
+        assert local < (130 if s < 6 else 128)
+        seen.add((s, local, beat))
+    assert len(seen) == 33152
+    parts = 0
+    for p, h, block, low, high in product(range(4), range(2), range(6), range(16), range(2)):
+        used = set()
+        for m in range(16):
+            _, s, x, a, k, _, _ = position(p, 16 * h + low, block * 244, 16 * high + m)
+            assert (s, x % 2) == divmod(m, 2)
+            assert (x // 4, x // 2 % 2, a, k) == (low, high, p // 2, 2 * block + h)
+            used.add((s, x % 2))
+        assert len(used) == 16
+        parts += len(used)
+    return len(seen), parts
+
+
+def burst_check() -> tuple[int, int, int]:
+    """At fixed beat, active x indices are 24 columns apart and taps have stride 16.
+
+    Count the vulnerable next sizes too. Include spare sites even if the original
+    and spare cannot both be used. A rectangle spanning strips or levels can
+    only remove bits for the current codeword, which goes to just one level.
+    """
+    widths = []
+    for arm, k, bank in product(range(2), range(12), range(2)):
+        start = 12 * arm + k
+        seq = [24 * (4 * low + 2 * bank + m) + start for low in range(16) for m in range(2)]
+        widths.extend(y - x for x, y in pairwise(seq))
+    # Allow adjacent strips to address the same x. Their active Y bands
+    # are separated by 183 - 106.4 um, far over sixteen 0.100 um pitches.
+    assert HEIGHT / 8 - TAPS * 0.1 > 1.6
+    count = failures = 0
+    for mat in range(16):
+        seq2 = [i % 16 if (i // 16 <= 64 or mat < CHECK) else -1 for i in range(16 * (SPARE + 1))]
+        for i in range(len(seq2) - 15):
+            selected = [v for v in seq2[i : i + 16] if v >= 0]
+            assert len(set(selected)) == len(selected)
+            count += 1
+            if i + 16 < len(seq2):
+                failures += seq2[i] >= 0 and seq2[i] == seq2[i + 16]
+    return min(widths), count, failures
+
+
+def checkerboard() -> int:
+    """The raw generator uses beat XOR row XOR mat. Check against 3-D cell parity."""
+    n = 0
+    # Selector, physical wafer and burst half change only even offsets.
+    for row, mat, beat in product(range(ROWS), range(2), range(16)):
+        wire = 32 * mat
+        _, _, x, a, k, z, side, bit = cell(0, 0, row, beat, wire)
+        physical_x = 2 * (24 * x + 12 * a + k) + side
+        assert ((physical_x ^ z ^ bit) & 1) == ((row ^ mat ^ beat) & 1)
+        n += 1
+    for beat, wire in product(range(32), range(WIRE)):
+        _, _, x, a, k, z, side, bit = cell(3, 31, 1455, beat, wire)
+        j = wire // 32 if wire < 1024 else wire - 1024
+        assert (x ^ j) & 1 == 0 and bit % 16 == beat % 16
+    return n
 
 
 def fifo(
@@ -250,47 +309,6 @@ def fifo(
     return moved, overlap, collisions
 
 
-def size(
-    cell_area: float = CELL,
-    fill: float = FILL,
-    spare_col: int = REPAIR,
-    sideband: int = 16,
-    mats: int = NY,
-) -> float:
-    lines = sum(mat_lines(x, checks=sideband) + spare_col + 4 for x in range(NX))
-    return lines * mats * PHYSICAL * cell_area / fill
-
-
-def pitch_budget() -> tuple[float, float]:
-    """Band width per local word driver and height per sensing strip."""
-    extent = sum(mat_lines(x) + REPAIR + DUMMY for x in range(NX))
-    return (WIDTH - extent * X) / (NX + 1), (HEIGHT - NY * PHYSICAL * Y) / (NY - 1)
-
-
-def sell(need: float) -> tuple[float, float]:
-    """Isotropically grow the core with unchanged strip and rim, fixed process and test rule."""
-    k = max(1.0, math.sqrt(need / PORT))
-    area = (4 * (WIDTH * k + 18) + 48) * (4 * HEIGHT * k + 48) * 1e-6
-    return area, R["etched"](math.sqrt(area))
-
-
-def density_check(fraction: float, density: float = DENSITY) -> float:
-    return 64 * ROWS * 2048 * 8 * fraction * (WIRE / 1024) * 1e6 / (density * 2**30)
-
-
-def cross_check(
-    fraction: float = 0.83,
-    *,
-    uniform: bool = False,
-    spare: tuple[int, int] = (0, 0),
-    die: float = 36.0,
-) -> float:
-    """DDR5 comparison. 'spare' adds row and column repairs per 512 to the reference."""
-    raw = NY * PHYSICAL * sum(1060 if uniform else mat_lines(x) + REPAIR + DUMMY for x in range(NX))
-    ddr = 16 * 2**30 * (136 / 128) * math.prod(1 + x / 512 for x in spare)
-    return die * 1e6 * fraction * (raw / ddr) / (1.30 * 1.25)
-
-
 def pad_map() -> dict[tuple[int, int], str]:
     """Map external signal sites from the top. Opposite sides reverse clockwise order."""
     result: dict[tuple[int, int], str] = {}
@@ -337,8 +355,8 @@ def staggered() -> dict[tuple[float, float], str]:
     pads: dict[tuple[float, float], str] = {}
 
     def center(x: int, y: int) -> tuple[float, float]:
-        assert 0 <= x < 43 and 0 <= y < 60 - x % 2
-        return 55.5 + 70.5 * x, 64 + 80 * y + 40 * (x % 2)
+        assert 0 <= x < 41 and 0 <= y < 73 - x % 2
+        return 90 + 70.5 * x, 72 + 80 * y + 40 * (x % 2)
 
     def assign(x: int, y: int, name: str) -> None:
         point = center(x, y)
@@ -350,10 +368,10 @@ def staggered() -> dict[tuple[float, float], str]:
             continue
         if name.startswith("H"):
             k = 2 * (x - 6) + y // 2
-            assign(11 + k // 2, 4 * (k % 2), name)
+            assign(10 + k // 2, 4 * (k % 2), name)
         elif name.startswith("C"):
             k = int(name[1:])
-            assign(8 + k, 57 - 5 * ((k + 5) % 8), name)
+            assign(7 + k, 70 - 2 * ((k + 5) % 4), name)
         else:
             side = name.startswith("E")
             # Six groups of 20, with the same site permutation on each edge.
@@ -362,12 +380,12 @@ def staggered() -> dict[tuple[float, float], str]:
             block = 3 * half + lane
             k, m = divmod(2 * offset + tap // 2, 4)
             depth = 3 * m + (k + block) % 3
-            assign(42 - depth if side else depth, 4 + 9 * block + 2 * k + m % 2, name)
+            assign(40 - depth if side else depth, 4 + 9 * block + 2 * k + m % 2, name)
     assert len(pads) == 306 and set(pads.values()) == set(square.values()) - {"P", "G"}
-    for x in range(43):
-        for y in range(60 - x % 2):
+    for x in range(41):
+        for y in range(73 - x % 2):
             pads.setdefault(center(x, y), "PG"[(x + x // 2 + y) % 2])
-    assert len(pads) == 2559
+    assert len(pads) == 2973
     return pads
 
 
@@ -386,67 +404,24 @@ def opens(panels: int = 14, frequent: bool = False) -> tuple[int, int]:
 
 
 def main() -> None:
-    print("physical bitlines across port, half-row slots, cells", packing())
-    print("bytes per port", array_check(), "um between mats", pitch_budget())
-    print("16-cell windows, failing 17-cell controls", burst_check())
-    print("repair envelope, violations, no guard", repair_check(), repair_check(guard=0))
-    print("max cell um2", CELL * PORT / size(), "min fill", size(fill=1) / PORT)
-    print("port um2, die mm2 and USD per card at fixed rates")
-    for case, need in (
-        ("selected", size()),
-        ("32 spares", size(spare_col=32)),
-        ("extra mat row", size(mats=NY + 1)),
-        ("32 check positions on wired mats", size(sideband=32)),
-        ("82% cell fill", size(fill=0.82)),
-        ("staggered 22 x 25 nm", size(0.022 * 0.025)),
-        ("24 nm square", size(0.024**2)),
-        ("25 nm square", size(0.025**2)),
-        ("27 nm square", size(0.027**2)),
-        ("same 800 nm2 baseline", size(0.0008)),
-        ("D1c at 0.59, 83/100 bank fraction", density_check(0.83, 0.59)),
-        ("LPDDR comparison at 83%", density_check(0.83)),
-        ("DDR5 comparison at 83%, only wired checks", cross_check()),
-        ("DDR5 Ha HBM height credit", cross_check() * (1 - 0.021)),
-        ("DDR5 Ha LPDDR4 height credit", cross_check() * (1 - 0.037)),
-        ("DDR5 with redundant columns", cross_check(spare=(0, 16))),
-        ("DDR5 with redundant lines", cross_check(spare=(8, 16))),
-        ("DDR5 at 32 Gb, seals", cross_check(die=70.35 / 2)),
-        ("DDR5 uniform mats", cross_check(uniform=True)),
-        ("DDR5 comparison at 85%", cross_check(0.85)),
-    ):
-        print(case, need, sell(need))
-    for field in (pad_map, staggered):
-        print(field.__name__, Counter(k if k in ("P", "G") else "signal" for k in field().values()))
+    print("Cells per port, raw and with checks, payload B", geometry())
+    print("Column addresses, openings and active mats", array_check())
+    print("Burst pins and mat selects", transfers())
+    print("Minimum X spacing, Y windows, failures at length 17", burst_check())
+    print("Raw pattern, row/parity/beat combinations", checkerboard())
+    print("External contacts", len(staggered()))
+    print("Repair paths, taps, settings", repair_check())
     for panels, head in product((14, 15), (False, True)):
         print(
             panels,
             head,
-            "undelayed control, beats, overlaps, conflicts",
+            "beats, overlaps, conflicts",
             fifo(head, 0, panels),
             "one ns slip",
             fifo(head, 1, panels),
         )
-    m = R["machine"].load(R["MACHINE"]).data
-    book = R["load_silicon"](R["PRICES"])
     for panels in (14, 15):
-        counts = opens(panels)
-        print("short retention, refresh and excess rows", opens(panels, True))
-        c = R["Config"](panels=panels)
-        _, ms, _, _ = R["replay"](R["simulated"](m, c), c)
-        point = R["sizing"].vary(m, "peak.fp8", panels * 8192e9)
-        nominal = book.breakdown(point)["power_w"]
-        upper = nominal + 8 * (2.048 * 0.88 - 1.6 * 0.77) * 1.28
-        print("ms", ms, "W", nominal, upper, "refresh rows, excess rows", counts)
-        for nj in (1.8 * 1.28, 6.0 * 1.28):
-            rr, wr = [n * nj * 1e-6 / ms for n in counts]
-            print(
-                "nJ, W refresh, excess, total, C",
-                nj,
-                rr,
-                wr,
-                upper + rr + wr,
-                R["temperature"](upper + rr + wr),
-            )
+        print(panels, "extra rows with both programs", opens(panels), opens(panels, True))
 
 
 if __name__ == "__main__":

@@ -36,23 +36,24 @@ INPUT_AT = HEAD_AT + math.ceil(TABLE / PORTS)
 META_AT = INPUT_AT + math.ceil(TABLE / PORTS)
 END_AT = META_AT + 2
 PANELS, SLICES, GROUPS = 14, 3, 16
-DX, DY = 3.072, 4.848
+WAFERS = 2  # Physical. The command stream still sees four logical planes.
+DX, DY = 3.000, 5.904
 SIDE = math.sqrt(DX * DY)  # Lamport uses the square root of die area.
-PRIOR = math.sqrt(3.456 * 4.848)  # #455 at f41542c0
-PEER = math.sqrt(3.369984 * 4.848)  # #474 at 5a5f4b33
+PRIOR = math.sqrt(3.072 * 4.848)  # #455 at d42f384c
+PEER = math.sqrt(3.008 * 4.848)  # #474 at 32fc467f
 CHECKED = math.sqrt(3.944 * 4.968)  # #505 at fb2c4002
-OLD_WAFER = 5992 * 1.8 / 1.5
+OLD_WAFER = 4777.2
 # 300 mm disk, full 16 Gb die area and D1a production cost (PROCESS.md).
 # Bill all edge and fabrication losses at the cost of a finished part.
 D1A = math.ceil(math.pi * 150**2 / 53.27)
-WAFER = D1A * 2 * 1.8
-D1B = math.ceil(math.pi * 150**2 / 36.00) * 1.70 * 1.8 / 1.1
+WAFER = D1A * 2 * 2.0
+D1B = math.ceil(math.pi * 150**2 / 36.00) * 1.70 * 2.0 / 1.1
 # Independent check only. Product and node mixes differ.
 FAB = (44_749_462 + 99_449 + 581_627) / 644 / 31.166
-SCALED = FAB * (5992 / 3677) * (1.8 / 1.5)
+SCALED = FAB * (5992 / 3677) * (2.0 / 1.5)
 RDL = 3 * 192
 TSV = math.ceil(190 * 321.943 / 215.303)
-BACK = RDL + PLANES * TSV
+BACK = RDL + WAFERS * TSV
 
 # Consecutive 16-pair groups touch different planes, including at wraparound.
 
@@ -145,7 +146,7 @@ def probe_budget(ports: int, pairs: int, planes: int, rows: int) -> tuple[int, i
 def card(
     side: float = SIDE,
     devices: int = 8,
-    planes: int = PLANES,
+    wafers: int = WAFERS,
     *,
     test: float | None = None,
     wafer: float = WAFER,
@@ -155,6 +156,7 @@ def card(
     street: float = 0.0125,
     wafer_yield: float = 0.969,
     defects: float = 0.09,
+    counted: int | None = None,
     wiring: bool = True,
     independent: bool = False,
 ) -> float:
@@ -162,12 +164,16 @@ def card(
     area = side**2
     r = (150 - edge) / (side + street)
     sites = math.floor(math.pi * r * (r - math.sqrt(2)))
+    if counted is not None:
+        if counted < 1:
+            raise ValueError("no usable site")
+        sites = min(counted, sites)
     gpu = (1 + area * 0.09 / 1000) ** -10
     memory = wafer_yield * (1 + area * defects / 1000) ** -10
-    good = gpu * memory ** (planes if independent else 1) * bond**planes * 0.99
-    additions = RDL + planes * TSV if wiring else 0
-    cost = (logic + planes * (wafer + 1000) + additions) / sites
-    price = fee(side, planes) if test is None else test
+    good = gpu * memory ** (wafers if independent else 1) * bond**wafers * 0.99
+    additions = RDL + wafers * TSV if wiring else 0
+    cost = (logic + wafers * (wafer + 1000) + additions) / sites
+    price = fee(side, PLANES) if test is None else test
     return devices * ((cost + price) / good + area * 0.025253)
 
 
@@ -183,6 +189,9 @@ def etched(
     independent: bool = False,
     extra: float = 0,
     loss: float = 0,
+    counted: int | None = None,
+    wafer_yield: float = 0.969,
+    defects: float = 0.09,
 ) -> float:
     """Selected process. Extra USD per wafer set, fractional loss on finished stacks."""
     if not 0 <= loss < 1:
@@ -196,6 +205,9 @@ def etched(
         edge=edge,
         bond=bond,
         independent=independent,
+        counted=counted,
+        wafer_yield=wafer_yield,
+        defects=defects,
     )
     package = 8 * side**2 * 0.025253
     return (base - package) / (1 - loss) + package
@@ -220,9 +232,9 @@ def examples() -> tuple[float, float, float]:
     """Reproduce the published central estimates, including their cross-layer yield rule."""
     common = {"wafer_yield": 0.9711818181818181, "defects": 1 / 12}
     return (
-        card(PRIOR, test=0.36, wafer=OLD_WAFER),
-        card(CHECKED, wiring=False, wafer=7110, test=0.28, **common),
-        card(PEER, test=0.22, wafer=OLD_WAFER),
+        card(PRIOR, wafers=4, test=0.35, wafer=OLD_WAFER),
+        card(CHECKED, wafers=4, wiring=False, wafer=7110, test=0.28, **common),
+        card(PEER, wafers=4, test=0.20, wafer=OLD_WAFER),
     )
 
 
@@ -233,7 +245,7 @@ def comparison(
     logic: float = 8000,
     wafer: float = WAFER,
 ) -> list[tuple[str, float, float, float]]:
-    """Same process inputs and same dollars per test across three four-plane layouts."""
+    """Match process and test prices on three layouts with four logical planes."""
     rows = []
     for label, cents in (
         ("before test", 0),
@@ -241,15 +253,22 @@ def comparison(
         ("partition", BATCH_TEST["budget"]().price),
         ("four ports", SCREEN["extended_budget"](4)[2]),
         ("cold", BATCH_TEST["budget"](cold=True).price),
+        ("two full tests", BATCH_TEST["price_options"]()["second corner"]),
         ("flat $10", 1000),
     ):
 
-        def price(side: float, fee: float = cents / 100) -> float:
+        def price(side: float, wafers: int, fee: float = cents / 100) -> float:
             return card(
-                side, test=fee, bond=bond, independent=independent, logic=logic, wafer=wafer
+                side,
+                wafers=wafers,
+                test=fee,
+                bond=bond,
+                independent=independent,
+                logic=logic,
+                wafer=wafer,
             )
 
-        rows.append((label, price(SIDE), price(CHECKED), price(PEER)))
+        rows.append((label, price(SIDE, WAFERS), price(CHECKED, 4), price(PEER, 4)))
     return rows
 
 
@@ -277,11 +296,79 @@ def stack_count(m: dict[str, Any], devices: int) -> tuple[float, float, float]:
     return width * height, price, 1000 * result["tpot"]
 
 
+def product_cost(
+    side: float, wafers: int, relative: float, test: float, *, base: float = 0.95
+) -> tuple[float, float, float]:
+    """Price by payload bit using the ASM slide in PROCESS.md, at fixed capacity.
+
+    Return the equivalent of a wafer, the card with that input, then
+    the card without charging a second yield penalty to the finished
+    memory content. This comparison assumes commodity density and a
+    mature combination of yield and processing cost.
+    """
+    if min(side, wafers, relative, base) <= 0:
+        raise ValueError
+    r = 148 / (side + 0.0125)
+    sites = math.floor(math.pi * r * (r - math.sqrt(2)))
+    value = 2 * (relative / base) * (PAGES * PAGE / 2**31) / wafers
+    equivalent = value * sites
+    price = card(side, wafers=wafers, test=test, wafer=equivalent)
+    logic = card(side, wafers=wafers, test=test, wafer=0)
+    return equivalent, price, logic + 8 * wafers * value
+
+
+def sensitivity() -> None:
+    """Cost bridges. Intermediate designs are arithmetic controls, not proposals."""
+    for side, wafers, price, test in (
+        (PRIOR, 4, OLD_WAFER, 0.35),
+        (PRIOR, 4, OLD_WAFER, 0.37),
+        (PRIOR, 2, OLD_WAFER, 0.37),
+        (SIDE, 2, OLD_WAFER, 0.37),
+        (SIDE, 2, WAFER, 0.37),
+        (SIDE, 4, WAFER, 0.37),
+    ):
+        print(
+            "bridge",
+            side**2,
+            wafers,
+            price,
+            test,
+            card(side, wafers=wafers, test=test, wafer=price),
+        )
+    print("stacked penalties", etched(wafer=D1B, independent=True, extra=2 * TSV, test=0.74))
+    print("alternative, higher node basis", etched(wafer=5992 * 2 / 1.5))
+    for relative in (0.44, 0.46, 0.52):
+        print("by bit, two", relative, *product_cost(SIDE, 2, relative, 0.37))
+    print("by bit, four", 0.82, *product_cost(PEER, 4, 0.82, 0.20))
+    for loss in (0, 0.01, 0.05, 0.10):
+        extra, _ = headroom(examples()[-1], loss)
+        print("break-even vs #474 at loss", loss, WAFER + extra / WAFERS)
+    for level in (87, 96, 112, 120, 128):
+        print("level count", level, *levels_control(level))
+
+
+def levels_control(levels: int) -> tuple[int, float, float]:
+    """Layer-count sensitivity, with the same guards per BL and bay size.
+
+    Allocate pairs of 122-row halves in the selected design. At reduced
+    depth add columns to both arms, growing tile width at fixed pitch
+    without shrinking any peripheral space. New X area and price only.
+    No credit for a cheaper process, smaller staircase or fewer wires.
+    """
+    if levels <= 6 or levels > 128:
+        raise ValueError
+    blocks = math.ceil(ROWS / (2 * (levels - 6)))
+    width = DX + 4 * 16 * 4 * 2 * 2 * (blocks - 6) * 0.000476
+    area = width * DY
+    return blocks, area, etched(math.sqrt(area))
+
+
 def prices() -> None:
+    sensitivity()
     own, checked, peer = examples()
     current = etched()
     print("prior, #505, #474, selected", own, checked, peer, current)
-    print("matched costs, here and areas of #505 and #474")
+    print("matched process, this design vs four wafers at the areas of #505 and #474")
     for row in comparison():
         print(*row)
     package = 8 * SIDE**2 * 0.025253
@@ -289,13 +376,19 @@ def prices() -> None:
     sites = math.floor(math.pi * radius * (radius - math.sqrt(2)))
     print(
         "perfect card yield",
-        8 * ((8000 + BACK + PLANES * (WAFER + 1000)) / sites + grouped_fee()) + package,
+        8 * ((8000 + BACK + WAFERS * (WAFER + 1000)) / sites + grouped_fee()) + package,
     )
     print(
         "base, with vias, with complete wiring, double wiring",
         *(etched(extra=delta) for delta in (-BACK, -RDL, 0, BACK)),
     )
-    for other in (own, checked, peer, card(PEER, test=0.22)):
+    for other in (
+        own,
+        checked,
+        peer,
+        card(PEER, wafers=4, test=0.20),
+        card(PEER, wafers=4, test=grouped_fee(), wafer=OLD_WAFER),
+    ):
         print("break-even", other, headroom(other), "at 1%", headroom(other, 0.01)[0])
     for bond in (0.95, 0.97, 0.98, 0.99, 0.995, 1.0):
         for independent in (False, True):
@@ -305,9 +398,21 @@ def prices() -> None:
     print("extra USD 500, 1% loss", etched(extra=500, loss=0.01))
     print("shared substrate", shared(current), shared(checked, CHECKED), shared(peer, PEER))
     print(
-        "second peripheral wafer and bond per plane",
-        etched(extra=4 * (5992 + 1000 + TSV), loss=1 - 0.995**4),
+        "second peripheral wafer and bond per physical memory wafer",
+        etched(extra=WAFERS * (5992 + 1000 + TSV), loss=1 - 0.995**WAFERS),
     )
+    print("independent wafer losses", etched(independent=True))
+    print("separate etches", etched(extra=WAFERS * TSV))
+    for f in [1, 2, 5, 10]:
+        print(
+            "area defect factor",
+            f,
+            *(etched(defects=0.09 * f, independent=y) for y in [False, True]),
+        )
+    for sites_left in (3706, 3702, 3697, 3688, 3679):
+        print("mapped sites", sites_left, etched(counted=sites_left))
+    for label, cents in BATCH_TEST["price_options"]().items():
+        print("factory", label, cents, etched(test=cents / 100))
     for w, ext, speed, ns in (
         (16, False, 512, 220),
         (8, False, 512, 220),
@@ -322,7 +427,6 @@ def prices() -> None:
         ar, io, cents = SCREEN["extended_budget"](w, ns, extended=ext, rate=speed)
         print("unbatched", w, ext, speed, ns, ar, io, cents, etched(test=cents / 100))
     print("N7 quote", comparison(logic=9500)[2])
-    pitch = 5992 + (10 - 24 / 2.79) * (9346 - 5992) / 3
     print("factory proxy, scaled, D1a units, D1b", FAB, SCALED, D1A, D1B)
     for price in (
         WAFER * 0.9,
@@ -333,18 +437,16 @@ def prices() -> None:
         5992,
         7110,
         OLD_WAFER,
-        5992 * 7.5 / 6,
-        pitch,
+        5992 * 2 / 1.5,
         8000,
-        8228,
         9346,
     ):
         print(
             "same wafer USD, selected, prior, peer at their own test fees",
             price,
             etched(wafer=price),
-            card(PRIOR, test=0.36, wafer=price),
-            card(PEER, test=0.22, wafer=price),
+            card(PRIOR, wafers=4, test=0.35, wafer=price),
+            card(PEER, wafers=4, test=0.20, wafer=price),
         )
         print(
             "memory USD",
@@ -352,7 +454,15 @@ def prices() -> None:
             "base, 1% loss, 5% loss",
             *(etched(wafer=price, loss=loss) for loss in (0, 0.01, 0.05)),
         )
-    for extra in (0.20, 0.46, 0.625, 0.8, 1.26, 3.24331072, 4.375):
+    for extra in (
+        0.20,
+        0.46,
+        0.625,
+        0.8,
+        1.26,
+        4.57 - (1 - 16 * 45.43 / 800) * 2.952 * 5.856,
+        4.375,
+    ):
         print("mm2 added", extra, area_control(extra=extra))
     for ctrl in (0.35, 0.50):
         print("SRAM mm2/MB", ctrl, area_control(ctrl=ctrl))
@@ -362,7 +472,7 @@ def area_control(*, extra: float = 0, ctrl: float = 0.274) -> tuple[float, float
     """Increase the active area. Keep the old non-core area and interface budgets."""
     width, height = DX - 0.048, DY - 0.048
     # Start with the 14 panels and the provisioned 15-way steering.
-    occupied = 14.46950210560
+    occupied = 16.6943725824
     need = occupied + extra + (ctrl - 0.274) * 3.75 * 2**20 * 1e-6
     factor = max(1.0, math.sqrt(need / (width * height)))
     area = (factor * width + 0.048) * (factor * height + 0.048)
@@ -749,16 +859,27 @@ def surplus(steps: int = 2) -> int:
     return batch * 2 * LAYERS * steps - blocks
 
 
-def temperature(
+def uniform(
     power: float,
+    memory: float,
     *,
-    cooler: float = 3.8,
-    hotspot: float = 10.0,
+    far: float = 0.5,
     inlet: float = 17.0,
-    silicon: float = 58,
-    interface: float = 0.82,
+    cooler: float = 3.8,
+    joint: float = 1.2,
+    oxide: float = 1.2,
 ) -> float:
-    return inlet + hotspot + (cooler + PLANES * interface + silicon / 130) * power / SIDE**2
+    """Far memory temperature in C with uniform sources. Omit copper and supply losses.
+
+    Use mm2 K/W. All power flows through logic silicon to the cold plate.
+    See spreading.py and rails.py for the spatial calculation and local peaks.
+    """
+    if not (0 <= memory <= power and 0 <= far <= 1 and oxide > 0):
+        raise ValueError
+    common = (cooler + 30 / 120) * power
+    near_drop = (3.5 + joint + 7 / 120) * memory
+    far_drop = (2 * 10.24 / oxide + joint + 2 * 1.5) * far * memory
+    return inlet + (common + near_drop + far_drop) / SIDE**2
 
 
 def main() -> None:
@@ -770,15 +891,7 @@ def main() -> None:
     prices()
     for devices in (8, 4, 2):
         print("stacks, mm2, USD before test, engine ms", devices, *stack_count(m, devices))
-    print("card USD, peak W, C", book.cost(m), p, temperature(p))
-    for label, args in [
-        ("warm water", {"inlet": 25.0}),
-        ("1.2 interfaces", {"interface": 1.2}),
-        ("0.90 interfaces", {"interface": 0.90}),
-        ("thick stack", {"silicon": 350.0}),
-        ("warmer plate", {"cooler": 7.1}),
-    ]:
-        print(label, temperature(p, **args))
+    print("card USD, W, uniform far C", book.cost(m), p, uniform(p, 8 * 1.6 * 0.9856 + 5.540542))
     print("engine ms and placement", 1e3 * opt["tpot"], opt["capacity_used"])
     print("extra refresh commands", surplus())
     print("stack and scratch pages", END_AT * PORTS, scratch())

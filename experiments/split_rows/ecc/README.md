@@ -69,7 +69,7 @@ difference in the three invariant checks irrespective of the
 page. With equal rotations all page bits cancel, leaving distinct
 beat contributions. The proof checks all 496 unordered pairs.
 [Physical interleaving](../ARRAY.md#open-bitlines) spreads up to
-16 adjacent horizontal cell faults in one mat row across transfers.
+16 consecutive bitline taps in one band across different transfers.
 
 The receiver must keep the intended location independently of a
 misdirected read. A common fault changing both the request and

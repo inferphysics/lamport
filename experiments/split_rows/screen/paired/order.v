@@ -3,6 +3,7 @@
 // Refresh at most every 65536 cold or 122880 grouped transfers. Change planes within each sweep.
 module screen_order (
     input wire clk, input wire reset, input wire start, input wire complete,
+    input wire links_only, // start at the wire walks (alternate steering)
     input wire force_cold, input wire swap, // swap checkerboard and uniform roles at start
     output reg run, output reg refresh, output reg done,
     output wire reuse_row, // only within one eight-column operation
@@ -91,7 +92,8 @@ module screen_order (
         if (reset || (!run && start)) begin
             run<=!reset;
             done<=0; refresh<=0; last<=0;
-            stage<=MARCH; sweep<=0; scan<=0;
+            stage<=(!reset && links_only) ? WALK : MARCH;
+            sweep<=0; scan<=0;
             plane<=0; address<=0; group_id<=0; step<=0;
             sub<=0; burst<=0; extra<=!reset && swap;
             index<=0; port<=0; elapsed<=0;

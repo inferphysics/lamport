@@ -2,12 +2,13 @@
 
 [Design and costing](../README.md) · [Order](order.v) · [Datapath](lane.v) · [Fault cases](screen.py) · [Synthesis](synth.py)
 
-One 3.072 × 4.848 mm stack has 16 independent paths. Test
+One 3.000 × 5.904 mm stack has 16 independent paths. Test
 ports in parallel but share wires vertically across four
-planes. The **scored** program uses the [bank-selective
+logical planes on two memory wafers. The **scored** program uses the [bank-selective
 order](paired/README.md), the raw lane here and both 1 GHz
-checks below. The standard and extended programs here are
-controls with a simpler sequencer. Pick one sequencer at build
+checks below. It adds an alternate column map on a second
+wire test. The standard and extended programs here are
+controls with one column map and a simpler sequencer. Pick one sequencer at build
 time. [Duplicate contacts](../README.md#two-paths-per-signal)
 carry one logical signal. A single open can escape detection.
 
@@ -36,11 +37,10 @@ qualification at the corresponding temperature and voltage.
 | **Interfaces** | **265,232** | **68** | **0.173793** |
 
 The [price model](../PROCESS.md#test-time) charges at least
-3.12754176 s on arrays and 0.19301400576 s on interfaces.
-With 1.78716672 s for logic the standard test needs 6.27199493376 s.
-Round up to **$0.36 per stack**. For comparison the bank-selective
-version needs 6.08003589376 s and **$0.35**. Its extra patterns
-are affordable because hits avoid opening a row for every page.
+3.71952 s on arrays and 0.22954752 s on interfaces.
+With 2.12544 s for logic the standard test needs 6.646801728 s.
+Round up to **$0.38 per stack**. The bank-selective program
+needs 6.557490008 s and **$0.37** including a second wire walk.
 
 This is a command schedule on the normal 4 KiB transfer path. A
 page may open its entire 16-pair group. Read or write only the
@@ -68,11 +68,12 @@ provides this port schedule or a price for this device.
    by local page then by group. Reverse both on the way down.
    Use uniform, alternating, uniform and alternating backgrounds.
    For the second and fourth scans use the physical checkerboard
-   before spare remapping. The parity of a physical line equals that
-   of the logical row. The parity of a bitline is beat parity XOR
-   mat parity, including the twelve check positions. See the
-   [cell map](../ARRAY.md#open-bitlines). Unassigned spares, dummies
-   and half-occupied ends need separate process tests. The total is
+   with row substitution off. One side XOR the vertical level
+   gives logical row parity XOR mat parity. Tap parity equals
+   beat parity even when shifted by 16. This gives a checkerboard
+   in all three cell coordinates. See the
+   [cell map](../ARRAY.md#open-bitlines). Unassigned spares,
+   dummies and unused levels need separate process tests. The total is
    119,275,520 individual port accesses.
 2. Fill **all planes** with coordinate tags before reading them
    back. Repeat with complemented tags. In each 64-bit word the
@@ -193,8 +194,8 @@ The extended controller issues 22,629,392 commands with
 388 refresh requests. At 220 ns per command this takes
 5.58479712 s including both holds. Array work including
 service takes 5.715665728 s. Scale its floor by the 60/44
-raw page count ratio to 4.264829673 s. Charge the longer
-time. With logic and link time unchanged this gives **$0.44**.
+raw page count ratio to 5.072072727 s. Charge the longer
+time. With logic and link time unchanged this gives **$0.46**.
 
 There is a faster conditional option. Reuse a page **only** for
 a paired write at the same plane, row, pair and mask. Every
@@ -224,11 +225,11 @@ time below.
 
 | Extended control | Array incl. service, s | Stack test USD | Card USD |
 | --- | ---: | ---: | ---: |
-| All qualifying writes at 100 ns | 4.284388 | 0.36 | 71.06 |
-| 102 ns | 4.308243 | 0.36 | 71.06 |
-| 120 ns | 4.522935 | 0.37 | 71.14 |
-| 100 ns only immediately after reads | 5.000013 | 0.40 | 71.41 |
-| No reuse | 5.715666 | 0.44 | 71.76 |
+| All qualifying writes at 100 ns | 4.284388 | 0.38 | 57.95 |
+| 102 ns | 4.308243 | 0.38 | 57.95 |
+| 120 ns | 4.522935 | 0.39 | 58.03 |
+| 100 ns only immediately after reads | 5.000013 | 0.42 | 58.29 |
+| No reuse | 5.715666 | 0.46 | 58.64 |
 
 ## Holding both values
 
@@ -304,7 +305,7 @@ on a rejected stack. With the standard controller's 75,000
 commands per block that requires 19.09776 ms plus the ability
 to survive the two intentional holds. With the 1 GHz checks
 [the model](screen.py) gives 4.554220352 s of array work and
-0.178036832 s of link work. The test costs $0.37 if used in
+0.178036832 s of link work. The test costs $0.39 if used in
 place of the normal test. Recovery and retest are extra.
 On a part that cannot hold that long, reduce the block length
 before using diagnostic results.
@@ -587,8 +588,8 @@ each program and **512 MB/s** effective tester payload.
 The interface program sends two 1 MiB images plus 512 bytes
 of commands and status per plane, 8,390,656 bytes total.
 At 1,600 ns per local run, the four runs, setup and transfers
-add 20.3944 ms to 153.39872 ms raw. The 217.14075648 ms
-allowance still covers this at 256 MB/s.
+add 20.3944 ms to 153.39872 ms raw. The 229.54752 ms
+allowance still covers this single walk at 128 MB/s.
 
 The array program uses two images plus 8,192 bytes for commands
 and tables and 64 bytes per trip. Fit 128 slice flags and
@@ -604,8 +605,8 @@ Allow 4 µs of local control overhead per trip. In total,
 ~~~
 
 At 20 MB/s the standard controller consumes 4.530533 s on arrays
-and 0.576938 s on interfaces. This costs $0.39 per stack or
-**$71.32 per card**. See [paired timing](paired/README.md#timing)
+and 0.576938 s on interfaces. This costs $0.41 per stack or
+**$58.21 per card**. See [paired timing](paired/README.md#timing)
 for the corresponding sensitivity on the selected controller.
 
 ## Reproduce

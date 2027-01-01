@@ -37,9 +37,9 @@ module memory_lane #(
     // repeats the low two row bits, pair ID and beat in the same word.
     assign tagged_data[1035:1024] = address[11:0];
 
-    // The raw bitline within a mat has parity beat[0] XOR mat[0].
-    // Each local wordline sequence starts at an even row. Alternate
-    // physical neighbors within each mat before any spare remapping.
+    // The raw bitline has parity beat[0]. Side XOR level is
+    // row[0] XOR mat[0]. Alternate in all three dimensions
+    // before any spare remapping.
     wire phase = beat[0] ^ row[0];
     wire [1035:0] board;
     for (genvar j=0; j<1036; j=j+1) begin : columns

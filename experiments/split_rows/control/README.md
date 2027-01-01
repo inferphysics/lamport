@@ -160,9 +160,10 @@ Their 128 groups occupy 32,768 pages, within the existing
 shared across all planes and halves. Slot j changes the row of a
 matching group to 1,440 + j. Keep its plane, half, bank, port, mat
 column and beat. At most 16 MiB can be substituted per stack.
-The other reserved capacity remains uncredited. Both mat halves
-have the same beat order. Moving to a different mat row can change
-which sense strips are used, preserving the modulo-four spacing.
+The other reserved capacity remains uncredited. Both members of a
+pair use the same beat order. Changing the row can change column
+selector, level and side. The [physical map](../ARRAY.md#open-bitlines)
+preserves the bank, sense pair and shared steering for the mat.
 
 Exclude every bad target. Find a maximum bipartite matching between
 damaged live groups and allowable slots. The destination rows of
@@ -214,6 +215,20 @@ same-row and same-group checks reject a wrong selection. A
 collision flag catches missing activation, invalid address,
 unexpected mask or overlapping commands. The flag is sticky until
 reset. An external halt and recovery path is outside this block.
+
+The [test top](quadrant_test.v) fans the 31-bit command out to
+four logical planes. Bit 0 of the plane selects the wafer and
+bit 1 selects the sense arm. For the physical row r it supplies
+a four-bit selector 2 × floor(r/244) + bank[4], and an eight-bit
+word r mod 244. In the mat, word[7:1] selects the level. Compute
+word[0] XOR word[1] XOR mat[0] for the side. The C++ check
+reconstructs rows across the 244-row boundaries independently.
+The level and side switches are requirements on memory. Only
+the issue, redirect and row group have local layout checks here.
+The [column timing model](../columns/schedule.py) accounts for
+eight clocks of prefetch in the existing 16-clock path on reads.
+It separately checks a 16 ns local write tail. It has 24 ns
+left before the following open in service.
 
 The reader starts a packet lasting 32 or 64 clocks. Its unit
 selects metadata, QKV, attention, output, gate/up, down or head.

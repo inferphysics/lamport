@@ -1,9 +1,7 @@
-"""DC transfer check from the package contacts through the logic wafer.
+"""Steady current on a package sheet, two memory wafers and a logic die.
 
-Solve two coupled sheets for each polarity. Voltages are drops, relative to
-ideal package rails. Heat is returned where dissipation occurs in x and y.
-The projection onto logic in z is deliberate. See ARRAY.md for sources,
-limitations, units and the separate check on the memory risers.
+This DC screen uses local loads and fixed currents. There is no voltage
+regulator, Al routing, inductive response or feedback from temperature.
 """
 
 from __future__ import annotations
@@ -11,6 +9,7 @@ from __future__ import annotations
 import argparse
 import math
 import runpy
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -24,10 +23,12 @@ S = runpy.run_path(str(HOME / "spreading.py"))
 Field = dict[tuple[float, float], str]
 V = 0.63
 C4 = 0.0208
-LEAD = 0.064
+LEAD = 0.038
 BACK = 0.0023
 FRONT = 0.015
-VIA = 0.044
+MEMORY = 0.120
+VIA = 2 * 0.7 * 2 / 25  # Twice the length / area scaled resistance for each 20 um.
+JOINT = 0.099 / 4
 OFFSET = 34
 JOG = 12
 RHO = (1 + 0.00393 * (85 - 20)) / 5.88e7 * 1e6  # ohm um
@@ -40,13 +41,9 @@ def estimates() -> tuple[float, ...]:
     return (
         RHO / (2 * 9 * 0.52),
         RHO / (3.5 * 20 / 48),
-        RHO * 30 / (math.pi * 2.5**2),
-        C4 + RHO * ((OFFSET + JOG) / (8 * 3) + 6 / (math.pi * 5**2)),
+        RHO * 40 / (math.pi * 2.5**2),
+        C4 + RHO * ((OFFSET + JOG) / (16 * 4) + 6 / (math.pi * 7**2)),
     )
-
-
-def before() -> Field:
-    return {(96 + 90 * x, 84 + 90 * y): n for (x, y), n in L["pad_map"]().items()}
 
 
 def clearance(pads: Field) -> tuple[float, float]:
@@ -55,7 +52,7 @@ def clearance(pads: Field) -> tuple[float, float]:
     gap = math.inf
     prior: list[tuple[float, float]] = []
     for x, y in sorted(pads):
-        clearance_um = min(clearance_um, x - 25, 3072 - x - 25, y - 25, 4848 - y - 25)
+        clearance_um = min(clearance_um, x - 25, 3000 - x - 25, y - 25, 5904 - y - 25)
         for u, v in reversed(prior):
             if x - u > gap:
                 break
@@ -65,23 +62,22 @@ def clearance(pads: Field) -> tuple[float, float]:
 
 
 def vias() -> Field:
-    """Keep out squares below the SRAM, links, codec and rotated dot tiles."""
-    sites: Field = {}
+    """The first twelve micrometres of every strip carry external nets."""
+    out: Field = {}
     for i in range(16):
-        x, y = 24 + i % 4 * 756, 24 + i // 4 * 1200
-        left = 91.4 if i % 4 >= 2 else 166
-        for u in (left - 57, left + 480.60 + 57):
-            for t in range(87):
-                sites[x + u, y + 156 + SLOT * t] = "PG"[(i + t) % 2]
-        for t in range(44):
-            sites[x + 115 + SLOT * t, y + 143] = "PG"[t % 2]
-        # Separate reserved space for all external signal vias.
+        xbase, ybase = 24 + i % 4 * 738, 24 + i // 4 * 1464
         n = 30 if i % 4 in (0, 3) else 20 if i < 4 else 13 if i >= 12 else 0
-        for t in range(n):
-            u = 220 + SLOT * t
-            sites[x + (u if i % 4 < 2 else 738 - u), y + 126] = "S"
-    assert len(sites) == 3488 + 306
-    return sites
+        for j in range(8):
+            y = ybase + j * 183 + 6
+            for t in range(60):
+                x = xbase + 15 + SLOT * t
+                pos = (x, y)
+                assert pos not in out
+                depth = t if i % 4 < 2 else 59 - t
+                sig = 8 * (depth // 5) + j < n and depth % 5 == 1
+                out[pos] = "S" if sig else "PG"[(t + i + j) % 2]
+    assert len(out) == 16 * 8 * 60 and Counter(out.values())["S"] == 306
+    return out
 
 
 def taps(pads: Field, offset: int = OFFSET) -> Field:
@@ -90,7 +86,7 @@ def taps(pads: Field, offset: int = OFFSET) -> Field:
     out = {}
     for (x, y), name in pads.items():
         dy = offset if columns[x] % 2 == 0 else -offset
-        dx = (JOG if x >= 1536 else -JOG) if offset else 0
+        dx = (JOG if x >= 1500 else -JOG) if offset else 0
         point = (x + dx, y + dy) if name in ("P", "G") else (x, y)
         assert point not in out
         out[point] = name
@@ -107,7 +103,8 @@ class Limits:
     drop_mv: float
     heat_w: float
     peak_c: float
-    logic_c: float
+    copper_c: float
+    outer_c: float
     limit_w: float
 
 
@@ -155,7 +152,7 @@ def worst_branch(amps: np.ndarray, contacts, lu, lead: float) -> tuple[np.ndarra
         current = amps[ix]
         if all(np.all(current <= f * peak) for f, peak in zip(ratios, peaks, strict=True)):
             continue
-        x = np.r_[contacts.getrow(ix).toarray().ravel(), np.zeros(contacts.shape[1])]
+        x = np.r_[contacts.getrow(ix).toarray().ravel(), np.zeros(lu.shape[0] - contacts.shape[1])]
         z = float(x @ lu.solve(x) / lead)
         for f, peak in zip(ratios, peaks, strict=True):
             peak[:] = np.maximum(peak, np.array([changed(a, f, z) for a in current]))
@@ -163,18 +160,51 @@ def worst_branch(amps: np.ndarray, contacts, lu, lead: float) -> tuple[np.ndarra
     return peaks[0], peaks[1]
 
 
-def risers(watts: float, *, volts: float = V, active: float = 1.0) -> tuple[float, float, float]:
-    """Feed four equal draws. Charge four vias and four joins per path to the far plane."""
-    if not (0 < active <= 1 and volts > 0 and watts >= 0):
-        raise ValueError
-    contacts = 16 * 268 * 3 * active
-    peak = watts / volts / contacts
-    r = 0.70 + 0.099
-    return (
-        1000 * peak,
-        1000 * peak * 2 * r * (1 + 0.75 + 0.5 + 0.25),
-        contacts * peak**2 * 2 * r * (1 + 0.75**2 + 0.5**2 + 0.25**2),
-    )
+def loss_on_grid(v: np.ndarray, result: np.ndarray, res: float) -> None:
+    """Half the heat of each square on each adjacent node."""
+    for axis in (0, 1):
+        part = np.diff(v, axis=axis) ** 2 / (2 * res)
+        for end in (slice(1, None), slice(None, -1)):
+            view = (end, slice(None)) if axis == 0 else (slice(None), end)
+            result[view] += part
+
+
+def coupled_solve(system, mesh, sheets, lead, series, nw, nt, demand):
+    """PCG with the exact inverse of four *uniformly* tied planes.
+
+    Only the preconditioner smears contacts. The residual is against
+    every discrete edge, resistance and interpolation stencil.
+    """
+    from scipy.fft import dctn, idctn
+    from scipy.sparse.linalg import LinearOperator, cg
+
+    root = np.sqrt(sheets)
+    points = math.prod(mesh.shape)
+    # Factor out lateral conductance, diagonalize the 4x4 vertical block.
+    b = np.diff(np.eye(4), axis=0)
+    block = b.T @ np.diag(nt / np.asarray(series)) @ b
+    block[0, 0] += nw / lead
+    lam, basis = np.linalg.eigh(block * np.outer(root, root) / points)
+    assert lam.min() > 0
+    matrix = root[:, None] * basis
+    step = 24 * 125 / mesh.shape[1]
+    weights = 1 / (lam[:, None, None] + mesh.mu[None] * (step / 1000) ** 2)
+
+    def pre(v):
+        q = (matrix.T @ v.reshape(4, -1)).reshape(weights.shape)
+        q = dctn(q, norm="ortho", axes=(1, 2))
+        p = idctn(q * weights, norm="ortho", axes=(1, 2)).reshape(4, -1)
+        return (matrix @ p).ravel()
+
+    op = LinearOperator(system.shape, matvec=pre, dtype=float)
+    result = np.empty_like(demand)
+    for j in range(demand.shape[1]):
+        rhs = demand[:, j]
+        x, info = cg(system, rhs, M=op, rtol=2e-9, maxiter=500)
+        if info != 0:
+            raise ArithmeticError("Power mesh did not converge")
+        result[:, j] = x
+    return result
 
 
 def grid(
@@ -184,90 +214,104 @@ def grid(
     lead: float = LEAD,
     sheet: float = BACK,
     front: float = FRONT,
+    mem: float = MEMORY,
     via: float = VIA,
-    panels: int = 14,
+    joint: float = JOINT,
     offset: int = OFFSET,
-    filled: float = 0.88,
+    volts: float = V,
+    fast: bool = True,
     k: float = 0.120,
-    reserve: bool = False,
+    oxide: float = 0.0012,
+    plate: float = 3.8,
 ) -> list[Limits]:
-    """Two conducting faces on each polarity. Steady, fixed currents at the load."""
-    if scale < 1 or min(sheet, lead, front, via) <= 0:
+    """B outer metal, B CMOS, A CMOS, logic. No parallel feed via signal strips."""
+    if scale < 1 or min(sheet, lead, front, mem, via, joint, volts) <= 0:
         raise ValueError
     step = 24 / scale
-    nx, ny = 128 * scale, 202 * scale
+    nx, ny = 125 * scale, 246 * scale
     mesh = S["Mesh"](nx, ny)
-    assert math.isclose(nx * step, 3072) and math.isclose(ny * step, 4848)
-    lap = kron(_stencil(ny), eye(nx)) + kron(eye(ny), _stencil(nx))
+    assert nx * step == 3000 and ny * step == 5904
     feed = vias()
-    if reserve:
-        mesh.reserve(feed.keys())
-    nominal = S["heat"](mesh, panels, stress=False)
-    hard = S["heat"](mesh, panels, holes=feed.keys())
-    local = S["heat"](mesh, panels, move=False, holes=feed.keys())
-    sources = (nominal, hard, hard, local)
-    # In the distributed control charge memory directly below each cell.
-    # Otherwise draw that current at the internal power strips.
-    loads = np.stack(
-        [
-            q.sum(0) if j == 2 else q[0] + mesh.scale(mesh.strips, mesh.integrate(q[1:]))
-            for j, q in enumerate(sources)
-        ],
-        axis=-1,
-    )
-    load = loads.reshape(-1, len(sources)) * mesh.pixel / V
-    total = load.sum(axis=0)
-    demand = np.vstack((np.zeros_like(load), load))
-    drops = np.zeros_like(demand)
-    loss = np.zeros_like(load)
     contacts = taps(pads, offset)
+    cases = [
+        {"stress": False},
+        {},
+        {"dram_fraction": 1.0},
+        {"dram_fraction": 1.0, "move": False},
+        {"dram_fraction": 1.0, "focused": True},
+        {"dram_fraction": 1.0, "bias": 0.55},
+        {"dram_fraction": 1.0, "bias": 0.501},
+        {"dram_fraction": 1.0, "factory": 21.0, "focused": True},
+        {"dram_fraction": 1.0, "factory": 32.768},
+    ]
+    sources = [S["heat"](mesh, 14, **kw) for kw in cases]
+    loads = np.stack(sources, axis=-1)[::-1].reshape(3, nx * ny, -1) * mesh.pixel / volts
+    total = loads.sum((0, 1))
+    demand = np.vstack((np.zeros_like(loads[0]), *loads))
+    drops = np.zeros_like(demand)
+    loss = np.zeros_like(demand).reshape(4, nx * ny, -1)
     results = []
+    lap = kron(_stencil(ny), eye(nx)) + kron(eye(ny), _stencil(nx))
+    sheets = (sheet, mem, mem, front)
+    series = (via / 2, via + joint, via / 2 + joint)
     for rail in ("P", "G"):
-        c = _nodes(contacts, rail, nx, ny, step)
+        w = _nodes(contacts, rail, nx, ny, step)
         t = _nodes(feed, rail, nx, ny, step)
-        tie = t.T @ t / via
-        # No current through the edges. Each TSV transfers between sheets.
+        a, b, c = [t.T @ t / r for r in series]
         system = bmat(
-            [[lap / sheet + c.T @ c / lead + tie, -tie], [-tie, lap / front + tie]], format="csc"
+            [
+                [lap / sheet + w.T @ w / lead + a, -a, None, None],
+                [-a, lap / mem + a + b, -b, None],
+                [None, -b, lap / mem + b + c, -c],
+                [None, None, -c, lap / front + c],
+            ],
+            format="csc",
         )
-        lu = splu(system)
-        dv = lu.solve(demand)
-        back, top = np.split(dv, 2)
-        amps = c @ back / lead
-        transfer = t @ (top - back) / via
+        if fast:
+            lu = None
+            dv = coupled_solve(
+                system.tocsr(), mesh, sheets, lead, series, w.shape[0], t.shape[0], demand
+            )
+        else:
+            lu = splu(system)
+            dv = lu.solve(demand)
+        layers = np.split(dv, 4)
+        amps = w @ layers[0] / lead
         assert dv.min() > 0 and amps.min() > 0
         np.testing.assert_allclose(system @ dv, demand, atol=1e-9)
         np.testing.assert_allclose(amps.sum(0), total, rtol=1e-7)
-        np.testing.assert_allclose(transfer.sum(0), total, rtol=1e-7)
         drops += dv
-        loss += (c.T @ (amps**2)) * lead + (t.T @ (transfer**2)) * via
-        for voltage, res in ((back, sheet), (top, front)):
-            v = voltage.reshape(ny, nx, -1)
-            field = loss.reshape(v.shape)
-            for axis in (0, 1):
-                part = np.diff(v, axis=axis) ** 2 / (2 * res)
-                for one in (slice(1, None), slice(None, -1)):
-                    view = (one, slice(None)) if axis == 0 else (slice(None), one)
-                    field[view] += part
-        lower, whole = worst_branch(amps, c, lu, lead)
-        results.append(np.stack((amps.max(0), abs(transfer).max(0), lower, whole)))
-        del system, lu, dv, back, top
-
-    # Match I^2 R on every edge and via to load-weighted voltage drop.
-    np.testing.assert_allclose(loss.sum(0), (drops * demand).sum(0), rtol=1e-7)
+        loss[0] += (w.T @ (amps**2)) * lead
+        maxima = []
+        for i, r in enumerate(series):
+            transfer = t @ (layers[i + 1] - layers[i]) / r
+            np.testing.assert_allclose(transfer.sum(0), loads[i:].sum((0, 1)), rtol=1e-7)
+            maxima.append(abs(transfer).max(0))
+            loss[i : i + 2] += ((t.T @ (transfer**2)) * (r / 2))[None]
+        for index, (v, res) in enumerate(zip(layers, sheets, strict=True)):
+            loss_on_grid(v.reshape(ny, nx, -1), loss[index].reshape(ny, nx, -1), res)
+        peak = amps.max(0)
+        lower, whole = (
+            (peak / (1 - 0.2 * min(C4 / lead, 1)), peak / 0.8)
+            if fast
+            else worst_branch(amps, w, lu, lead)
+        )
+        results.append(np.stack((peak, np.max(maxima, axis=0), lower, whole)))
+        del system, lu, dv, layers
+    np.testing.assert_allclose(loss.sum((0, 1)), (drops * demand).sum(0), rtol=1e-7)
     peak, through, one, all_in = np.maximum(*results) * 1e3
     out = []
-    for j, case in enumerate(sources):
-        q = case.copy()
-        watts = float(total[j] * V)
-        rise = risers(mesh.integrate(q[1:]))[2]
-        q[0] += loss[:, j].reshape(mesh.shape) / mesh.pixel + mesh.scale(mesh.strips, rise)
-        heat = float(loss[:, j].sum() + rise)
-        assert math.isclose(mesh.integrate(q), watts + heat)
-        steady = S["solve"](mesh, q, k=k, filled=filled)
-        q[0] += q[1:].sum(axis=0)
-        q[1:] = 0
-        concentrated = S["solve"](mesh, q, k=k, filled=filled)
+    link = S["links"](mesh, feed, res=series[1], keep=0.25)
+    for j, q in enumerate(sources):
+        watts = float(total[j] * volts)
+        net = loss[::-1, :, j].reshape(4, *mesh.shape) / mesh.pixel
+        q2 = np.concatenate([q, np.zeros_like(net[:1])]) + net
+        heat = mesh.integrate(net)
+        assert math.isclose(mesh.integrate(q2), watts + heat)
+        steady = S["solve"](mesh, q2, k=k, oxide=oxide, plate=plate)
+        copper = S["solve"](mesh, q2, k=k, oxide=oxide, plate=plate, link=link)
+        outside = np.concatenate([q, net.sum(0, keepdims=True)])
+        outer = S["solve"](mesh, outside, k=k, oxide=oxide, plate=plate)
         out.append(
             Limits(
                 watts,
@@ -278,7 +322,8 @@ def grid(
                 float(1e3 * drops[:, j].max()),
                 heat,
                 float(17 + steady.max()),
-                float(17 + concentrated.max()),
+                float(17 + copper.max()),
+                float(17 + outer.max()),
                 float(watts * MA / all_in[j]),
             )
         )
@@ -288,41 +333,52 @@ def grid(
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--scale", default=1, type=int, choices=(1, 2, 3))
-    ap.add_argument("--reserve", action="store_true", help="remove thermal pads over vias")
+    ap.add_argument(
+        "--direct", action="store_true", help="Use LU and solve changed branches explicitly."
+    )
     ap.add_argument("--controls", action="store_true")
     args = ap.parse_args()
+    if args.scale > 1 and args.direct:
+        ap.error("Use scale 1 for direct branch checks")
     pads = L["staggered"]()
     print("edge, pitch", clearance(pads), "resistances, ohm", estimates())
-    for case in (0.5, 1):
-        w = S["MEMORY_W"] + S["extra"](14)
-        print("risers W, mA, mV, loss W", w * case, *risers(w * case))
     print(
-        "panels, case, chip W, bump mA, via mA, -20% pillar mA, -20% lead mA,",
-        "drop mV, heat W, C, logic C, branch limit W",
+        "package",
+        Counter(n if n in ("P", "G") else "S" for n in pads.values()),
+        "via",
+        Counter(vias().values()),
     )
-    cases: list[dict] = [{"panels": 14}]
+    print(
+        "case, chip W, bump mA, via mA, -20% pillar mA, -20% lead mA,",
+        "drop mV, loss W, max C, copper C, outer C, branch limit W",
+        flush=True,
+    )
+    options: list[dict] = [{}]
     if args.controls:
-        cases.extend(
+        options.extend(
             [
                 {"front": 0.030},
                 {"sheet": 0.0036},
                 {"lead": C4, "offset": 0},
-                {"via": 0.060},
-                {"filled": 1.2},
-                {"k": 0.1},
-                {"lead": 0.037},
-                {"offset": 0},
+                {"lead": 0.064},
+                {"via": 0.056},
+                {"via": 0.224},
+                {"mem": 0.240},
+                {"k": 0.100},
+                {"oxide": 0.001},
+                {"volts": 0.60},
+                {"plate": 5.0},
             ]
         )
-    for options in cases:
-        print(options)
-        result = grid(pads, scale=args.scale, reserve=args.reserve, **options)
-        for name, r in zip(("design", "stress", "distributed", "local"), result, strict=True):
-            print(
-                options.get("panels", 14), name, *(f"{x:.5f}" for x in vars(r).values()), flush=True
-            )
-    if args.controls:
-        print("90 um square", grid(before(), offset=0, scale=args.scale, reserve=args.reserve)[1])
+    for kw in options:
+        print(kw)
+        rows = grid(pads, scale=args.scale, fast=not args.direct, **kw)
+        for name, r in zip(
+            ("nominal", "stress", "cells", "local", "one", "55pc", "501", "raw", "refresh"),
+            rows,
+            strict=True,
+        ):
+            print(name, *(f"{x:.5f}" for x in vars(r).values()), flush=True)
 
 
 if __name__ == "__main__":

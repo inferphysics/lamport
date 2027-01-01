@@ -2,26 +2,53 @@
 
 [Controller](order.v) · [Timing and bank decoder](timing.v) · [Fault model](coverage.py) · [Time and cost](budget.py) · [Logic](gates.py)
 
-The [four-plane card](../../README.md) uses this screen on
-every stack. The **$70.97** estimate requires separate bank
-enables and the ability to reuse an open row across different
-page transfers. At 100 ns per transfer after opening, the card
-costs **$71.06**. With a new opening on every transfer it costs
-**$72.54**. These are three ways to run the same sequences.
-No change in yield or shipped failure rate is claimed.
+The [card](../../README.md) uses two raw link sweeps and a full
+bank-selective test. Both memory wafers use the same column
+steering. Only one logical plane drives a port at a time.
+The **$57.86** estimate needs a 120 ns opening and independent
+bank enables. The same sequences with 100 ns page hits cost
+**$58.03** per card. A fresh opening on every page gives
+**$59.51**. No change in yield or shipped defect rate is claimed.
 
-The comparison uses the [original raw lane](../lane.v), both
-[32 ms holds](../README.md#holding-both-values), and all the
-[service-rate tests](../README.md#service-rate-burst). Replace
-the earlier command generator for the scored test. The added control
-area fits under the same memory floor even with 15 panels.
+Keep the [raw lane](../lane.v), both [32 ms holds](../README.md#holding-both-values)
+and the two [service-rate checks](../README.md#service-rate-burst).
+Use the controller here in place of the standard sequencer.
+
+## Covering spares
+
+Let n be 65 logical streams in a mat with checks and 64 elsewhere.
+There are n+1 selectable physical columns, numbered 0 through n.
+At n = 64, pin 65 on the 66-pin cell is a dummy. Start with
+`links_only` asserted on the start pulse. On a clean device set
+all skips to zero so the walk and signature programs use columns
+1 through n. Then reset and run the full test with shipping maps,
+normally skip 65 for unshifted traffic. Static steering remains
+enabled in raw mode. The SECDED circuit and row redirects are off.
+
+On a device with a requested interior skip below n, run the first
+wire program unshifted on that mat. The final map will use the
+spare. Thus the union always includes 0 through n. Check every
+steering setting in [the tests](../../../../tests/python/test_split_rows.py).
+A faulty lane can fail the first program, as intended. Never
+use the timing or passing result on one map to certify a repair.
+The base estimate charges both programs on clean stacks, with no
+repair yield credit. Stop on any alarm. Diagnosis, provisioning
+and a complete new test on any repaired stack are additional.
+
+This sequence exercises every selectable wire. It checks storage
+at every address **on the final map**. It cannot rule out a weak
+cell on a disconnected column. Price two complete endpoint maps
+for $0.73 per stack ($60.99/card), or three full passes including
+an arbitrary final map at $1.10 ($64.21). Another option repeats
+both link tests and the full test at a second condition, $0.74
+($61.08). Temperature stabilization and fixture costs are extra.
 
 ## Why change the order?
 
 Consider A and B in different banks at the same port. Writing A
 might disturb B only when B's row is **closed**. Opening all sixteen
 pairs and leaving B's column idle misses that case. Similarly,
-if the controller finishes all tests on one wafer before starting
+if the controller finishes all tests on one logical plane before starting
 another, a later write can erase evidence of an earlier error.
 
 Use a seven-bit word for each position, in physical row-major order.
@@ -139,7 +166,7 @@ They stay on the same plane and port mask with a different
 bank pair. No gap before closing is shortened. The command
 stream does not await a remote reply per page.
 
-Price 29,338,640 page transfers, of which 265,232 are wire tests.
+The full program has 29,338,640 page transfers, including 265,232 wire tests.
 Of 26,091,520 transfers on partial masks, 13,698,048 reads and
 9,132,032 writes can skip the opening. Use all 16 ports for
 full patterns. The group never crosses a refresh.
@@ -162,35 +189,47 @@ each. During the two deliberate holds the second sweep starts
 exactly 32 ms after the first. The 332 requests therefore cause
 334 sweeps. The interface work consumes 153.39872 ms raw.
 
-The [budget](budget.py) retains the logic, link and 14/8
-array allowances and both service checks. Raise the array
-floor in proportion to page time above 16,400,384 × 220 ns,
-then charge any actual work beyond the floor. Apply the
-[same tester rate](../../PROCESS.md#test-time) throughout.
+Before that program, `links_only` issues 265,232 transfers,
+68 sweeps and no holds in 153.39872 ms. Both programs together
+use **29,603,872** page transfers, 400 refresh requests (402 sweeps)
+and **4.12238528 s** of raw time. The [clock test](clock_test.cpp)
+counts every cycle in the second mode separately. Between programs
+no data must survive. Reset flags and treat an aborted or incomplete
+test as a failure. The unit test does not drive a physical fixture.
+
+The [budget](budget.py) keeps the logic, link and 14/8 array
+allowances and both service checks. Increase the array floor
+in proportion to page time above 16,400,384 × 220 ns. Pay for
+the longer of that floor and the measured command count at the
+chosen clock plus overhead. Apply the [same tester rate](../../PROCESS.md#test-time)
+throughout. Charge another five 1 ms setup slots for the extra link
+program and return to the shipping map. Transfer 1,536 bytes for
+the two 256-byte map writes and readbacks plus
+512 bytes of status. The final setup fits the ordinary command
+budget. With the extra link work, charge 332.19484 ms for interfaces.
 
 | Time per internal read, ns | Array incl. service, s | Stack test USD | Card USD |
 | ---: | ---: | ---: | ---: |
-| 80 | 4.099855 | 0.35 | 70.97 |
-| 89 | 4.223138 | 0.35 | 70.97 |
-| 90 | 4.236836 | 0.36 | 71.06 |
-| 100 | 4.373816 | 0.36 | 71.06 |
-| 220, all cold | 7.373409 | 0.53 | 72.54 |
-| 80, 20 MB/s tester | 4.338574 | 0.38 | 71.23 |
+| 80 | 4.099855 | 0.37 | 57.86 |
+| 81 | 4.113553 | 0.38 | 57.95 |
+| 90 | 4.236836 | 0.38 | 57.95 |
+| 100 | 4.373816 | 0.39 | 58.03 |
+| 220, all cold | 7.373409 | 0.56 | 59.51 |
+| 80, 20 MB/s tester | 4.338574 | 0.41 | 58.21 |
 
-89 and 90 ns are sensitivities. The RTL supports the 80, 100
-and cold settings. The first row has 125.70 ms left before
-the price rounds up another cent per stack. Effective tester
-traffic is 512 MB/s except in the final row. This assumes
-a continuous test clock and the [setup times](../README.md#tester-time).
-Allow pipeline fill and drain in setup.
+81 and 90 ns are sensitivities. The RTL supports 80, 100 and
+all cold. The first row has only 2.87 ms to the next cent per
+stack. Use 512 MB/s except in the last row, a continuous test
+clock within each program and [these setup times](../README.md#tester-time).
+Reserve setup for pipeline fill and drain.
 
-With selective access count 3,944,587,264 bank rows including
-refresh, and 8,214,650,880 port beats. Using 1.1264 pJ per bit
-on 1,036 wires plus [1.8 or 6 nJ per row scaled by 1.28](../../ARRAY.md#row-energy)
-gives 4.71 or 10.05 W averaged over raw time. The higher row
-rate means 32.768 W for 512 rows in a 120 ns refresh window.
-These partial estimates omit control, leakage and current
-spikes. The bit charge may already include array energy.
+Count 4,358,619,136 bank rows including refresh and 8,223,145,984
+port beats across the two runs. Charging 1.1264 pJ on all
+1,056 physical wires and [1.8 or 6 nJ per row times 1.28](../../ARRAY.md#row-energy)
+gives 4.81 or 10.49 W averaged over raw time. A full refresh
+requires 32.768 W for the rows alone. The bit charge may already
+include some of this work. [The stress calculation](../../columns/schedule.py)
+checks sustained transfer cases as well.
 
 ## Implementation boundary
 
@@ -224,16 +263,16 @@ at the boundary. Local ideal-wire setup and hold slack in ps are
 
 | Logic | TT | SS | FF |
 | --- | ---: | ---: | ---: |
-| Controller | 761.393 / 68.466 | 314.339 / 74.886 | 997.703 / 51.190 |
+| Controller | 783.846 / 69.879 | 350.176 / 75.186 | 1010.999 / 52.520 |
 | Decoder | 1,130.480 / 36.159 | 1,039.689 / 52.109 | 1,175.748 / 25.659 |
 
-The 166-register controller uses 206.044560 µm² after buffering.
+The 166-register controller uses 206.438220 µm² after buffering.
 Charge another 64 × 4.446900 µm² for one standalone decoder
 per port and plane, even counting the sample again. Use 16 ×
 1,031.199660 µm² for the lanes. At 40% placement with the
 three [routed monitor outlines](../README.md#service-test-hardware),
-allocate 0.050814362 mm² rounded up to **0.06 mm²**. This
-leaves 0.576678 mm² active at 14 panels but just 0.002533 mm²
+allocate 0.050815346 mm² rounded up to **0.06 mm²**. This
+leaves 0.592539 mm² active at 14 panels or 0.100091 mm²
 at 15. Local circuits on the DRAM and global distribution
 have no physical sign-off.
 
@@ -251,6 +290,7 @@ out=$(mktemp -d)
 verilator --cc --exe --build -j 1 --top-module screen_order --Mdir "$out/order" order.v "$PWD/order_test.cpp"
 "$out/order/Vscreen_order"
 verilator --cc --exe --build -j 1 --top-module raw_test --Mdir "$out/time" -O3 -CFLAGS "-O3" order.v timing.v raw.v "$PWD/clock_test.cpp"
+"$out/time/Vraw_test" links
 "$out/time/Vraw_test" short
 "$out/time/Vraw_test" swap
 "$out/time/Vraw_test" cold

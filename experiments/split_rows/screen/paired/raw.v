@@ -1,6 +1,6 @@
 module raw_test (
     input wire clk, input wire reset, input wire start, input wire swap,
-    input wire short_chain, input wire force_cold, input wire full_open,
+    input wire links_only, input wire short_chain, input wire force_cold, input wire full_open,
     output wire run, output wire refresh, output wire done,
     output wire complete, output wire [2:0] tier,
     output wire [10:0] line, output wire [5:0] bank, output wire [3:0] col,

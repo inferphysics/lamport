@@ -10,7 +10,7 @@
 # Dense matrix figures are AMD's own "Peak ... Matrix Performance" rows (no sparsity), not halved.
 # BF16 is not a separately published row; it is given equal to FP16 (same 16-bit matrix path) and
 # labelled assumed in the ref text below. Efficiencies are uncalibrated defaults as in
-# arc-pro-b60-1.yaml / tpu-v6e-1.yaml.
+# arc-pro-b60-1.yaml / tpu-v6e-1.yaml, so the compute block is confidence: assumed.
 #
 # The 64 MB Infinity Cache is not modelled as a tier: the planner's tier list is capacity the
 # model owns, and the card exposes no user-visible way to pin weights in it.
@@ -40,8 +40,8 @@ device:
     peak_flops_per_s: {fp16: 195e12, bf16: 195e12, fp8: 389e12, int8: 389e12, int4: 779e12}
     efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
     source:
-      ref: "AMD Radeon RX 9070 XT product page: FP16 Matrix 195 TFLOPs, FP8 Matrix 389 TFLOPs, INT8 Matrix 389 TOPs, INT4 Matrix 779 TOPs (all dense). BF16 not published separately; set equal to FP16 (assumed). Efficiencies are uncalibrated defaults."
-      confidence: vendor_doc
+      ref: "AMD Radeon RX 9070 XT product page: FP16 Matrix 195 TFLOPs, FP8 Matrix 389 TFLOPs, INT8 Matrix 389 TOPs, INT4 Matrix 779 TOPs (all dense). BF16 not published separately; set equal to FP16 (assumed). Efficiencies are uncalibrated defaults (assumed), as arc-pro-b60-1.yaml."
+      confidence: assumed
 topology:
   - level: node
     devices: 1

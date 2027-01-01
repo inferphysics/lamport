@@ -1,6 +1,6 @@
 # Hackathon leaderboard
 
-Scores come from `python experiments/hackathon/score.py`, re-run by a maintainer on each merged pull request. Challenges 3 and 4 are re-scored after the end date on published runs that nobody saw during the hackathon. Rules, challenges and the ₹5,00,000 prize pool: [HACKATHON.md](../../HACKATHON.md). The hackathon runs from 13 December 2026 to 10 January 2027.
+Scores come from `python experiments/hackathon/score.py`, re-run by a maintainer on each merged pull request. Challenges 3 and 4 are re-scored after the end date on published runs that nobody saw during the hackathon. Rules, challenges and the ₹5,00,000 prize pool: [HACKATHON.md](../../HACKATHON.md). The hackathon runs from 13 December 2026 to 7 February 2027.
 
 ## Baselines (main at 6864c14)
 
@@ -18,7 +18,7 @@ Scores come from `python experiments/hackathon/score.py`, re-run by a maintainer
 
 ## Entries
 
-Merged entries only, scored by a maintainer's re-run on `main`. A place isn't a prize: prizes are decided after the hackathon closes on 10 January 2027, and someone can still beat any entry before then. Challenges 3 and 4 are also re-scored on held-out runs after the close.
+Merged entries only, scored by a maintainer's re-run on `main`. A place isn't a prize: prizes are decided after the hackathon closes on 7 February 2027, and someone can still beat any entry before then. Challenges 3 and 4 are also re-scored on held-out runs after the close.
 
 | Challenge | Who | Score | Notes | PR | Merged |
 |---|---|---|---|---|---|

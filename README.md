@@ -276,7 +276,7 @@ Predictions are uncalibrated by default; calibrations fitted to published result
 
 ## Contribute
 
-- 🏆 **[Hackathon](HACKATHON.md)**, 13 Dec 2026 – 10 Jan 2027, ₹5,00,000 in prizes: nine scored challenges, most need only a laptop. [Leaderboard](docs/hackathon/leaderboard.md).
+- 🏆 **[Hackathon](HACKATHON.md)**, 13 Dec 2026 – 7 Feb 2027, ₹5,00,000 in prizes: nine scored challenges, most need only a laptop. [Leaderboard](docs/hackathon/leaderboard.md).
 - 🔬 **Open research problems** ([`help wanted`](https://github.com/inferphysics/lamport/labels/help%20wanted)): goodput, chunked prefill, prefix caching, speculative decoding, mixed GPU fleets.
 - 🖥️ **Have a GPU?** Run `lamport bench ab` and send the result, good or bad.
 - 💬 **Questions, ideas, team-ups:** [Discord](https://discord.gg/d2A7356kfC) or [GitHub Discussions](https://github.com/inferphysics/lamport/discussions).

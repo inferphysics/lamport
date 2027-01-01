@@ -5,6 +5,7 @@ running each separately on the same devices."""
 from __future__ import annotations
 
 import json
+from dataclasses import asdict
 from pathlib import Path
 
 import pytest
@@ -162,6 +163,10 @@ def test_the_link_caps_a_paired_layout(tmp_path: Path) -> None:
                 free.decode.n // 2 * lay.pools["decode"].rate)  # fmt: skip
     assert free.link_rate() > pools
     assert 0.9 * pools <= lay.requests_per_s <= pools
+    # The link's waits trim the rate (link_bound), but a pool still limits it: the report
+    # names the pool, not the link.
+    assert lay.link_bound
+    assert disagg.paired_binding(asdict(lay), free.link_rate()) in ("prefill", "decode")
     assert free.link_capacity_for() == LINK[1] * min(free.prefill.n, free.decode.n)
 
     cap = 0.5 * pools * free.kv_bytes_per_request()  # half what the pools could send
@@ -169,6 +174,7 @@ def test_the_link_caps_a_paired_layout(tmp_path: Path) -> None:
                                ttft_target_s=0.3, tpot_target_s=0.02)  # fmt: skip
     capped = tight.paired(2, 2)
     assert capped is not None and capped.link_bound
+    assert disagg.paired_binding(asdict(capped), tight.link_rate()) == "the link"
     assert 0.5 * cap < capped.requests_per_s * tight.kv_bytes_per_request() < cap
     result = tight.run()
     assert result["link"]["capacity_source"] == "given"

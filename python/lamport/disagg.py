@@ -1834,6 +1834,17 @@ def _handoff_words(h: dict[str, Any]) -> str:
     return "; " + ", ".join(parts) if parts else "; hand-off after prefill, no connector cost"
 
 
+def paired_binding(lay: dict[str, Any], link_requests_per_s: float) -> str:
+    """What limits a paired layout (``asdict(Layout)``): ``prefill``, ``decode`` or ``the link``,
+    whichever capacity is least. The link's waits can lower the rate slightly below the pools'
+    own (``link_bound``) while a pool is still what limits it, so the link is named only when
+    its capacity is the least."""
+    inst = lay["instances"]
+    cap = {k: inst[k] * lay["pools"][k]["rate"] for k in ("prefill", "decode")}
+    cap["the link"] = link_requests_per_s
+    return min(cap, key=lambda k: cap[k])
+
+
 def hetero_report(r: dict[str, Any]) -> str:
     """Plain-text summary of a paired-machine sizing."""
     t = r["targets"]
@@ -1863,9 +1874,10 @@ def hetero_report(r: dict[str, Any]) -> str:
     else:
         inst = lay["instances"]
         cap = {k: inst[k] * lay["pools"][k]["rate"] for k in ("prefill", "decode")}
-        bind = min(cap, key=lambda k: cap[k])
-        if lay.get("link_bound"):
-            bind = "the link"
+        bind = paired_binding(lay, link["requests_per_s"])
+        if lay.get("link_bound") and bind != "the link":
+            # The link's waits trim the rate below the pools' own, but a pool binds.
+            bind += " (the link's waits trim the rate)"
         out.append(f"paired: {lay['requests_per_s']:.2f} req/s ({inst['prefill']} prefill "
                    f"instances on the prefill machine, {inst['decode']} decode instances on the "
                    f"decode machine; {bind} binds: prefill {cap['prefill']:.2f}, decode "

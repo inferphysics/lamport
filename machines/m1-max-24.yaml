@@ -1,0 +1,45 @@
+# Resident inference on the 24-core GPU variant. The CPU, display and GPU
+# share one pool. The nominal capacity includes memory in use by macOS.
+# No second offload tier or separate CPU-to-GPU transfer is implied.
+schema: machine-v1
+name: m1-max-24
+description: "Apple M1 Max, 24 GPU cores, 32 GB unified memory, resident FP16"
+cost_kind: layerwise
+device_count: 1
+device:
+  paths:
+    - id: fabric
+      read_bytes_per_s: 400GB/s
+      source:
+        ref: "Apple M1 Max, 400 GB/s unified memory bandwidth, https://support.apple.com/en-us/111901"
+        confidence: vendor_doc
+  tiers:
+    - name: unified
+      kind: lpddr
+      path: fabric
+      capacity_bytes: 32GB
+      kv_formats: [fp16]
+      uses: [weights, kv, scratch]
+      source:
+        ref: "Apple 32 GB M1 Max option, https://support.apple.com/en-us/111901. LPDDR5 verified by system_profiler SPMemoryDataType on the measured host."
+        confidence: vendor_doc
+  compute:
+    peak_flops_per_s: {fp16: 7.10e12}
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+    source:
+      ref: "Dense FP16 attained rate (best size median, three significant digits) from experiments/m1_max/probe.json and probe.py. Efficiencies assumed as in rtx4060-1.yaml."
+      confidence: assumed
+topology:
+  - level: node
+    devices: 1
+    bytes_per_s: 0
+    hop_ns: 0
+    source:
+      ref: "Measured as one Metal GPU, no inter-device traffic."
+      confidence: measured
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+source:
+  ref: "Apple M1 Max 24-core GPU configuration, https://support.apple.com/en-us/111901"
+  confidence: vendor_doc

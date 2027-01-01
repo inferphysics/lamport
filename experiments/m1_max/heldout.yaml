@@ -1,0 +1,253 @@
+points:
+- id: m1max-heldout-c3-p96
+  source:
+    url: https://github.com/A2ed/lamport/blob/a716c83dae0270aa622db256a730dfaee30d7274/experiments/m1_max/heldout.csv
+    kind: open-benchmark
+    evidence: raw-file
+    date: '2026-12-21'
+  engine: mlx-lm
+  engine_version: 0.32.2 (MLX 0.33.0)
+  model: qwen3-0.6b-base
+  machine: m1-max-24
+  weight_format: fp16
+  kv_format: fp16
+  tp: 1
+  single_batch: true
+  concurrency: 3
+  isl: 96
+  osl: 64
+  metric: tpot
+  statistic: median
+  value: 0.012196689453125
+  unit: s
+- id: m1max-heldout-c3-p144
+  source:
+    url: https://github.com/A2ed/lamport/blob/a716c83dae0270aa622db256a730dfaee30d7274/experiments/m1_max/heldout.csv
+    kind: open-benchmark
+    evidence: raw-file
+    date: '2026-12-21'
+  engine: mlx-lm
+  engine_version: 0.32.2 (MLX 0.33.0)
+  model: qwen3-0.6b-base
+  machine: m1-max-24
+  weight_format: fp16
+  kv_format: fp16
+  tp: 1
+  single_batch: true
+  concurrency: 3
+  isl: 144
+  osl: 64
+  metric: tpot
+  statistic: median
+  value: 0.0122980345078125
+  unit: s
+- id: m1max-heldout-c3-p288
+  source:
+    url: https://github.com/A2ed/lamport/blob/a716c83dae0270aa622db256a730dfaee30d7274/experiments/m1_max/heldout.csv
+    kind: open-benchmark
+    evidence: raw-file
+    date: '2026-12-21'
+  engine: mlx-lm
+  engine_version: 0.32.2 (MLX 0.33.0)
+  model: qwen3-0.6b-base
+  machine: m1-max-24
+  weight_format: fp16
+  kv_format: fp16
+  tp: 1
+  single_batch: true
+  concurrency: 3
+  isl: 288
+  osl: 64
+  metric: tpot
+  statistic: median
+  value: 0.01256116634375
+  unit: s
+- id: m1max-heldout-c3-p352
+  source:
+    url: https://github.com/A2ed/lamport/blob/a716c83dae0270aa622db256a730dfaee30d7274/experiments/m1_max/heldout.csv
+    kind: open-benchmark
+    evidence: raw-file
+    date: '2026-12-21'
+  engine: mlx-lm
+  engine_version: 0.32.2 (MLX 0.33.0)
+  model: qwen3-0.6b-base
+  machine: m1-max-24
+  weight_format: fp16
+  kv_format: fp16
+  tp: 1
+  single_batch: true
+  concurrency: 3
+  isl: 352
+  osl: 64
+  metric: tpot
+  statistic: median
+  value: 0.0126657161484375
+  unit: s
+- id: m1max-heldout-c5-p96
+  source:
+    url: https://github.com/A2ed/lamport/blob/a716c83dae0270aa622db256a730dfaee30d7274/experiments/m1_max/heldout.csv
+    kind: open-benchmark
+    evidence: raw-file
+    date: '2026-12-21'
+  engine: mlx-lm
+  engine_version: 0.32.2 (MLX 0.33.0)
+  model: qwen3-0.6b-base
+  machine: m1-max-24
+  weight_format: fp16
+  kv_format: fp16
+  tp: 1
+  single_batch: true
+  concurrency: 5
+  isl: 96
+  osl: 64
+  metric: tpot
+  statistic: median
+  value: 0.012558124343750001
+  unit: s
+- id: m1max-heldout-c5-p144
+  source:
+    url: https://github.com/A2ed/lamport/blob/a716c83dae0270aa622db256a730dfaee30d7274/experiments/m1_max/heldout.csv
+    kind: open-benchmark
+    evidence: raw-file
+    date: '2026-12-21'
+  engine: mlx-lm
+  engine_version: 0.32.2 (MLX 0.33.0)
+  model: qwen3-0.6b-base
+  machine: m1-max-24
+  weight_format: fp16
+  kv_format: fp16
+  tp: 1
+  single_batch: true
+  concurrency: 5
+  isl: 144
+  osl: 64
+  metric: tpot
+  statistic: median
+  value: 0.01267651953125
+  unit: s
+- id: m1max-heldout-c5-p288
+  source:
+    url: https://github.com/A2ed/lamport/blob/a716c83dae0270aa622db256a730dfaee30d7274/experiments/m1_max/heldout.csv
+    kind: open-benchmark
+    evidence: raw-file
+    date: '2026-12-21'
+  engine: mlx-lm
+  engine_version: 0.32.2 (MLX 0.33.0)
+  model: qwen3-0.6b-base
+  machine: m1-max-24
+  weight_format: fp16
+  kv_format: fp16
+  tp: 1
+  single_batch: true
+  concurrency: 5
+  isl: 288
+  osl: 64
+  metric: tpot
+  statistic: median
+  value: 0.013055597656250001
+  unit: s
+- id: m1max-heldout-c5-p352
+  source:
+    url: https://github.com/A2ed/lamport/blob/a716c83dae0270aa622db256a730dfaee30d7274/experiments/m1_max/heldout.csv
+    kind: open-benchmark
+    evidence: raw-file
+    date: '2026-12-21'
+  engine: mlx-lm
+  engine_version: 0.32.2 (MLX 0.33.0)
+  model: qwen3-0.6b-base
+  machine: m1-max-24
+  weight_format: fp16
+  kv_format: fp16
+  tp: 1
+  single_batch: true
+  concurrency: 5
+  isl: 352
+  osl: 64
+  metric: tpot
+  statistic: median
+  value: 0.013229935875000001
+  unit: s
+- id: m1max-heldout-c7-p96
+  source:
+    url: https://github.com/A2ed/lamport/blob/a716c83dae0270aa622db256a730dfaee30d7274/experiments/m1_max/heldout.csv
+    kind: open-benchmark
+    evidence: raw-file
+    date: '2026-12-21'
+  engine: mlx-lm
+  engine_version: 0.32.2 (MLX 0.33.0)
+  model: qwen3-0.6b-base
+  machine: m1-max-24
+  weight_format: fp16
+  kv_format: fp16
+  tp: 1
+  single_batch: true
+  concurrency: 7
+  isl: 96
+  osl: 64
+  metric: tpot
+  statistic: median
+  value: 0.0128586295546875
+  unit: s
+- id: m1max-heldout-c7-p144
+  source:
+    url: https://github.com/A2ed/lamport/blob/a716c83dae0270aa622db256a730dfaee30d7274/experiments/m1_max/heldout.csv
+    kind: open-benchmark
+    evidence: raw-file
+    date: '2026-12-21'
+  engine: mlx-lm
+  engine_version: 0.32.2 (MLX 0.33.0)
+  model: qwen3-0.6b-base
+  machine: m1-max-24
+  weight_format: fp16
+  kv_format: fp16
+  tp: 1
+  single_batch: true
+  concurrency: 7
+  isl: 144
+  osl: 64
+  metric: tpot
+  statistic: median
+  value: 0.013023814453125001
+  unit: s
+- id: m1max-heldout-c7-p288
+  source:
+    url: https://github.com/A2ed/lamport/blob/a716c83dae0270aa622db256a730dfaee30d7274/experiments/m1_max/heldout.csv
+    kind: open-benchmark
+    evidence: raw-file
+    date: '2026-12-21'
+  engine: mlx-lm
+  engine_version: 0.32.2 (MLX 0.33.0)
+  model: qwen3-0.6b-base
+  machine: m1-max-24
+  weight_format: fp16
+  kv_format: fp16
+  tp: 1
+  single_batch: true
+  concurrency: 7
+  isl: 288
+  osl: 64
+  metric: tpot
+  statistic: median
+  value: 0.013585251953124999
+  unit: s
+- id: m1max-heldout-c7-p352
+  source:
+    url: https://github.com/A2ed/lamport/blob/a716c83dae0270aa622db256a730dfaee30d7274/experiments/m1_max/heldout.csv
+    kind: open-benchmark
+    evidence: raw-file
+    date: '2026-12-21'
+  engine: mlx-lm
+  engine_version: 0.32.2 (MLX 0.33.0)
+  model: qwen3-0.6b-base
+  machine: m1-max-24
+  weight_format: fp16
+  kv_format: fp16
+  tp: 1
+  single_batch: true
+  concurrency: 7
+  isl: 352
+  osl: 64
+  metric: tpot
+  statistic: median
+  value: 0.01381820475
+  unit: s

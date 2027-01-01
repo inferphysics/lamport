@@ -46,6 +46,22 @@ def _synthetic(x_true: np.ndarray, names: tuple[str, ...]) -> list[public.Point]
     return [replace(p, value=pr.predict(p, x_true)) for p in _grid()]
 
 
+def test_unified_weight_tier() -> None:
+    base = machine.load(ROOT / "machines/m1-max-24.yaml").data
+    sp = public.space(base, ("bw",))
+    assert sp.tier == "unified"
+    assert sp.nominal_bw == 400e9
+    base["device"]["tiers"][0]["uses"] = ["kv"]
+    with pytest.raises(ValueError, match="no fast weight tier"):
+        public.space(base, ())
+
+
+@pytest.mark.parametrize(("name", "tier"), [("gh200", "hbm"), ("corsair-1card", "sram")])
+def test_larger_lpddr_does_not_displace_fast_tier(name: str, tier: str) -> None:
+    base = machine.load(ROOT / "machines" / f"{name}.yaml").data
+    assert public.space(base, ("bw",)).tier == tier
+
+
 def test_fit_recovers_known_parameters() -> None:
     names = ("bw", "hop", "c0")
     x_true = np.array([0.72, 1.5e-5, 1.4e-3])

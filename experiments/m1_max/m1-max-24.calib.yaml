@@ -1,0 +1,26 @@
+schema: calib-v1
+machine: m1-max-24
+data_sha256: 73325135464e56b9aff8ea715977734492dc3c4f33ecf394bbfadd18bc988986
+environment: >-
+  macOS 27.0.1, Metal, MLX-LM 0.32.2 (MLX 0.33.0), FP16 weights and KV,
+  synchronous decode
+tier_read_bytes_per_s:
+  unified:
+    value: 196680645350.79688
+    lo: 185786458702.47455
+    hi: 207574831999.1192
+    "n": 33
+efficiency: {}
+overhead_layer_s: null
+c0_s:
+  value: 0.005529481550907534
+  lo: 0.005379133184484915
+  hi: 0.005679829917330154
+  "n": 12
+c1_s:
+  value: 0.00005390425447372524
+  lo: 0.000026454523882484913
+  hi: 0.00008135398506496557
+  "n": 12
+alpha_s: {}
+beta_bytes_per_s: {}

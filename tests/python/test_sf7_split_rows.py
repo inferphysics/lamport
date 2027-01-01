@@ -1,7 +1,8 @@
-"""SF7 eleven-column two-wafer card, four logical planes, no ECC or repair.
+"""SF7 one-wafer dual-deck card, four logical planes, no ECC or repair.
 
-Narrowed 680 um port and concurrent scan/array test adopted from #460;
-parity lanes dropped. See experiments/sf7_split_rows/README.md.
+One-wafer two-deck geometry adopted from #455, SECDED and shift-repair
+groups dropped, concurrent scan/array test kept. See
+experiments/sf7_split_rows/README.md.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from lamport.silicon import load_silicon
 ROOT = Path(__file__).resolve().parents[2]
 EXP = ROOT / "experiments/sf7_split_rows"
 PRICES = ROOT / "silicon/sf7-split-rows.yaml"
-COST = 50.9905224274883
+COST = 40.029707458108426
 TPOT_S = 0.009627485774754346
 
 
@@ -58,8 +59,8 @@ def test_wafer_price_is_the_sf7_midpoint() -> None:
     assert "siliconanalysts.com/data/wafer-pricing" in price["source"]["ref"]
     edge = raw["wafer_bonded"]["edge_loss_mm"]
     assert edge["value"] == 2  # Bensalem trim-before-bonding point, via #455
-    assert raw["wafer_bonded"]["max_layers"]["value"] == 2
-    assert raw["wafer_bonded"]["test_price"]["value"] == 0.16  # #460 concurrent test
+    assert raw["wafer_bonded"]["max_layers"]["value"] == 1
+    assert raw["wafer_bonded"]["test_price"]["value"] == 0.15  # concurrent test on #455 geometry
     scribe = raw["wafer_bonded"]["scribe_mm"]
     assert scribe["value"] == 0.0125
     assert scribe["range"] == [0.010, 0.015]
@@ -77,9 +78,9 @@ def test_card_cost_and_breakdown() -> None:
     assert m["device_count"] == 8
     assert book.cost(m) == pytest.approx(COST)
     breakdown = book.breakdown(m)
-    assert breakdown["area_mm2"] == pytest.approx(16.5548544)
-    assert breakdown["power_w"] == pytest.approx(94.650576)
-    assert breakdown["power_w"] < 97  # #455 cap scaled by area, as #460 scaled it
+    assert breakdown["area_mm2"] == pytest.approx(15.405312)
+    assert breakdown["power_w"] == pytest.approx(90.400576)
+    assert breakdown["power_w"] < 99  # #455 cap scaled by area to this site
     assert breakdown["total"] * 8 == pytest.approx(COST)
     assert book.excluded(m) is None
 
@@ -111,15 +112,15 @@ def test_sizing_grid_winner() -> None:
 def test_sensitivity_controls(tmp_path: Path) -> None:
     # Common 95% bond-yield control (AccelStack), as #455 reports.
     assert _variant_cost(tmp_path, ("value: 0.995", "value: 0.95")) == pytest.approx(
-        55.6112648616202
+        41.77842947052729
     )
-    # Serial test (no scan/array overlap) instead of #460's concurrent screen.
-    assert _variant_cost(tmp_path, ("value: 0.16", "value: 0.23")) == pytest.approx(
-        51.597978237074614
+    # Serial test (no scan/array overlap) instead of the concurrent screen.
+    assert _variant_cost(tmp_path, ("value: 0.15", "value: 0.21")) == pytest.approx(
+        40.54671114448521
     )
-    # Memory wafer at the common 5308 area-equivalent price (#460: 54.55).
-    assert _variant_cost(tmp_path, ("value: 5008", "value: 5308")) == pytest.approx(
-        52.30204990410501
+    # Memory wafer at #455's own 7962 disk-area-equivalent price.
+    assert _variant_cost(tmp_path, ("value: 7512", "value: 7962")) == pytest.approx(
+        40.93758094156099
     )
     # Doubled logic defect density (first 0.09 in the file is the logic one;
     # the DRAM plane carries the same figure further down).
@@ -129,12 +130,12 @@ def test_sensitivity_controls(tmp_path: Path) -> None:
             "edge_exclusion_mm: 2\n  defect_density_per_cm2:\n    value: 0.09",
             "edge_exclusion_mm: 2\n  defect_density_per_cm2:\n    value: 0.18",
         ),
-    ) == pytest.approx(51.704126672885)
+    ) == pytest.approx(40.54404779954149)
     # Wafer price at the high end of its range, repriced as a range.
     assert _variant_cost(
         tmp_path, ("value: 8576", "value: 9576"), ("range: [7576, 9576]", "range: [8576, 10576]")
-    ) == pytest.approx(53.17640155518281)
+    ) == pytest.approx(42.04720408800301)
     # Edge-loss control: 3 mm DISCO trim; the submitted figure is 2 mm.
     assert _variant_cost(
         tmp_path, ("edge_loss_mm:\n    value: 2", "edge_loss_mm:\n    value: 3")
-    ) == pytest.approx(51.64037340463132)
+    ) == pytest.approx(40.52872748991043)

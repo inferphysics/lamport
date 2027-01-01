@@ -1,13 +1,13 @@
-# Challenge 8. Eight equal stacks, four logical planes on two memory wafers
-# each, logic on Samsung SF7. Eleven-column, 140-level two-wafer geometry
-# and ALL process prices from #460 (credit Neutize, building on #455 by
-# strongkeep-debug and #505 by yonabeya), without its four striped parity
-# lanes: the no-ECC stance of this entry (#474) since its seven-plane
-# revision. Latest revision adopts #460's narrowed 678 um port (rounded
-# up to 680 um so the logic fits) and its concurrent scan/array test.
-# See experiments/sf7_split_rows/README.md.
+# Challenge 8. Eight equal stacks, four logical planes on one dual-deck
+# memory wafer each, logic on Samsung SF7. One-wafer two-deck geometry
+# and process prices from #455 (credit strongkeep-debug, building on
+# #505 by yonabeya and #460 by Neutize), without its SECDED check group
+# or shift-repair spare group: the no-ECC stance of this entry (#474)
+# since its seven-plane revision. The memory-wafer conversion counts
+# whole reference dies as in #460; the concurrent scan/array test is
+# this entry's, following #460. See experiments/sf7_split_rows/README.md.
 schema: silicon-v1
-description: "Four logical planes on two 140-level, eleven-column vertical bitline wafers over SF7 logic, no ECC or repair."
+description: "Four logical planes on one dual-deck 128-level vertical bitline wafer over SF7 logic, no ECC or repair."
 currency: USD
 wafer:
   price:
@@ -22,7 +22,7 @@ wafer:
         block areas. No Samsung library or foundry quote was used.
         https://siliconanalysts.com/data/wafer-pricing
         Add 3 x 192 USD to both ends for six redistribution layers
-        on the outer memory back. Use the 300 mm wafer equivalent of two
+        on the outer cell side. Use the 300 mm wafer equivalent of two
         2/2 um semi-additive layers from SavanSys, p. 11. Transfer
         this modeled price to four power layers, pad leads and escape.
         Extra thickness, registration and yield are risks. Replay the
@@ -55,10 +55,26 @@ wafer:
       confidence: vendor_doc
 wafer_bonded:
   dram_wafer_price:
-    value: 5008
+    value: 7512
     source:
       ref: >-
-        Adopted from #460 by @Neutize (credit): count whole reference
+        Latest revision: adopt the one-wafer two-deck price model of
+        #455 by @strongkeep-debug (credit): one common base plus a
+        full 2.0 - 1.0 equipment-intensity increment per array deck,
+        i.e. a factor 1 + 2 x (2 - 1) = 3 on the D1a equivalent,
+        with the second increment covering repeated film, stair,
+        selector and local wiring steps on the same wafer. #455
+        counts 1327 disk-area die equivalents and gets 7962; this
+        entry instead counts whole reference dies as #460 by
+        @Neutize does (credit; 1252 complete 7.45 x 7.15 mm sites
+        on a translated grid, no streets or edge exclusion and
+        every complete site counted good in this conversion only,
+        the accelerator itself still paying edge, streets and
+        yield): 1252 x 2 x 3 = 7512. At #455's own 7962 this
+        design still costs less than #455 (README sensitivity),
+        so the ranking does not rest on the conversion. The chart
+        specifies neither deck count nor layer count; no process
+        quote. Prior revision follows. Adopted from #460 by @Neutize (credit): count whole reference
         dies instead of disk-area equivalents. 1252 complete 7.45 x
         7.15 mm sites fit one translated rectangular grid in a 300 mm
         disk (no streets, no edge exclusion and every complete site
@@ -87,10 +103,14 @@ wafer_bonded:
         https://ir.appliedmaterials.com/static-files/2e2e3831-97bb-439c-a469-14b855b6d4f0#page=16
       confidence: estimate
   bond_wafer_price:
-    value: 1285
+    value: 1570
     source:
       ref: >-
-        AccelStack, ICCAD 2025, parameter.ini [WoW] uses 1000 USD per
+        Latest revision, from #455 (credit): one bond, two via
+        modules for package I/O and power through the films and
+        the thinned memory substrate; the array uses its own
+        internal posts. 1000 + 2 x 285 = 1570. Prior revision
+        follows. AccelStack, ICCAD 2025, parameter.ini [WoW] uses 1000 USD per
         bonding step, as in n7-wow-25gb.yaml. Add one through-via
         process per step through each memory wafer, for external
         I/O, power and inter-tier traffic. The 2 and 5 um holes
@@ -115,7 +135,7 @@ wafer_bonded:
         bonding. https://www.xmcwh.com/en/site/3D-IC-platform
         Use their stated 99.5% bonding yield as an optimistic proxy per
         interface. The denominator, pitch and stack depth need not match.
-        Two applications give 99.0025% for the bonds alone. No further
+        One physical bond; the two decks share the wafer. No further
         credit for parallel contacts. See the 0.95 AccelStack control in experiments/split_rows.
       confidence: estimate
   dram_wafer_yield:
@@ -146,12 +166,42 @@ wafer_bonded:
         https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
       confidence: estimate
   layer_per_area:
-    value: 368889177.54540926
+    value: 792831281.0542233
     source:
       ref: >-
         Payload B per mm2 per bonded memory wafer before the 5%
+        service reserve. Four logical planes on one physical wafer.
+        4 x 16 x 64 x 1456 x 2048 / (3.120 x 4.9376). Latest
+        revision: adopt the one-wafer two-deck geometry of #455
+        by @strongkeep-debug (credit; sixteen 768 x 1248 um ports
+        in a 4 x 4 grid inside a 24 um rim, site 3.120 x 5.040 mm
+        = 15.7248 mm2, eight 156 um bands per port reserving
+        18 um for vias/contacts and a 138 um array region, 1064
+        bitlines per column of which 66 groups of 16 usable
+        positions hold 64 data groups, one SECDED check group and
+        one shift-repair spare, eight guards retained) and drop
+        the check and spare groups: taps fall 1064 -> 1032, the
+        array body shrinks 106.4 -> 103.2 um, band 156 -> 152.8 um
+        (18 um via/contact reserve, 30.8 um end and 0.8 um contact
+        end unchanged), port 768 x 1222.4 um, site 3.120 x 4.9376
+        mm = 15.405312 mm2. Physical streams per port fall
+        1056 -> 1028 (1024 data + 4 dummies; no check or shift
+        streams). Tile body fit at the smaller size by #455's own
+        allocation rates: control strip 7.5 x 103.2 + sense
+        amplifiers 4 x 1032 x 0.50 + I/O 514 x 1.66 + nine burst
+        registers 585.905 + phase/page selection 640.354 (kept in
+        full) = 4917.499 um2 in a 48 x 103.2 um tile body of
+        4953.6 um2; the 30.8 um end budget is unchanged. No yield
+        credit for repair or correction was taken in #455 or
+        here; factory screen rejects faulty stacks, defect charge
+        in full. Given up: #455's SECDED correction/detection and
+        column shift repair; a flipped bit in service is neither
+        corrected nor detected. The 128 levels (122 used, vs the
+        87 simulated), sequential decks and projected capacitor
+        #455 flags apply unchanged. Prior revision follows.
+        Payload B per mm2 per bonded memory wafer before the 5%
         service reserve. Two logical planes on one physical wafer.
-        16 x 2 x 64 x 1456 x 2048 / (2.768 x 5.9808). Latest
+        16 x 2 x 64 x 1456 x 2048 / (2.768 x 5.9808). Prior
         revision: adopt #460's narrowed port (credit @Neutize:
         678 um, tile 42.375 um, site 2.760 x 6.032 mm with parity
         retained) together with this entry's no-parity band
@@ -241,10 +291,16 @@ wafer_bonded:
         https://www.freepatentsonline.com/y2020/0185337.html
       confidence: estimate
   max_layers:
-    value: 2
+    value: 1
     source:
       ref: >-
-        Fixed three-wafer stack. One memory wafer per bond on a
+        Latest revision, from #455 (credit): bond the one memory
+        wafer back to the logic face; the two monolithic cell
+        decks share one CMOS layer and have the bandwidth of a
+        single interface. Deck count follows Hsu et al. (TED
+        2026) dual-deck proposal, single bit per cell.
+        https://doi.org/10.1109/TED.2026.3719267
+        Prior revision follows. Fixed three-wafer stack. One memory wafer per bond on a
         logic base with no bandwidth credit for the second wafer.
         Two physical memory layers per CEA-Leti's three-layer
         integration example. Combine face-to-back and face-to-face
@@ -254,19 +310,30 @@ wafer_bonded:
         https://doi.org/10.1557/mrc.2020.77
       confidence: estimate
   test_price:
-    value: 0.16
+    value: 0.15
     source:
       ref: >-
-        USD per diced stack before attach. Concurrent test
+        USD per diced stack before attach. Latest revision: the
+        concurrent broadcast test of this entry, following #460
+        by @Neutize (credit), on the #455 one-wafer geometry:
+        all 16 ports tested together with different bank enables,
+        60% of the logic scan interval overlapped with the
+        autonomous array test, #460's 10.8% path allowance
+        retained (isolated scan chains, tester bandwidth and
+        probe power unverified; serial fallback $0.21 in README).
+        (1 + 14/16 + 0.108 - 0.60) x 15.405312 x 6/50 x 0.0382 x
+        321.943/218.056 = $0.1442, rounded up to $0.15. This
+        loses #455's paired-mask idle-neighbor checks and second
+        wire setting ($0.36 selected program, sensitivity in
+        README); no shipped defect rate is inferred and no yield
+        credit is taken. Prior revision follows. Concurrent test
         adopted from #460 (credit @Neutize): all 16 ports tested
         with different bank enables, 60% of the logic scan
         interval overlapped with the autonomous array test (area
-        proxy 62.7% on this site, rounded down to 60% as #460
-        rounds its 62.31%; isolated scan chains, tester
-        bandwidth and probe power unverified, serial fallback
-        $0.23 in README). (1 + 14/16 + 0.108 - 0.60) x
-        16.5548544 x 6/50 x 0.0382 x 321.943/218.056 = $0.1550,
-        rounded up to $0.16. Prior revision follows.
+        proxy 62.7% on the prior site, rounded down to 60% as
+        #460 rounds its 62.31%; serial fallback $0.23).
+        (1 + 14/16 + 0.108 - 0.60) x 16.5548544 x 6/50 x 0.0382 x
+        321.943/218.056 = $0.1550, rounded up to $0.16.
         Sixteen-port broadcast
         as priced in this entry (#474) before, keeping #460's
         10.8% path allowance: (1 + 14/16 + 0.108) x 16.6505472
@@ -327,7 +394,7 @@ wafer_bonded:
         faces and leave the cut free of metal. Use the midpoint of the
         10 to 15 um typical street widths in Lishan and Lazerand,
         Wafer Dicing Using Dry Etching on Standard Tapes and Frames,
-        as in #474. Apply to three wafers here. See the registration budget,
+        as in #474. Apply to both wafers here. See the registration budget,
         process cost and yield limits in the study.
         https://data.epo.org/publication-server/rest/v1.2/publication-dates/20200603/patents/EP3171399NWB1/document.pdf#page=4
         https://imapsource.org/api/v1/articles/56056-wafer-dicing-using-dry-etching-on-standard-tapes-and-frames.pdf#page=4
@@ -339,16 +406,31 @@ wafer_bonded:
         Bensalem and Chabourel (Ebara, with CEA-Leti), pp. 2-4,
         Figs. 3, 6 and 7. They set a 2 mm exclusion for a trim before
         bonding, followed by cleaning, bonding and grinding. Use that
-        width on all three wafers. This extends a process example to a
+        width on both wafers. This extends a process example to a
         stack and requires a matching front-end exclusion. See 3 mm
         and 5 mm alternatives. Credit to #474 for revisiting the edge.
         https://nccavs-usergroups.avs.org/wp-content/uploads/2023/01/P26-SBensalem.pdf
       confidence: estimate
 area:
   fixed:
-    mm2: 6.8739479424
+    mm2: 5.32077459968
     source:
       ref: >-
+        Latest revision: #455 fixed ledger rebuilt at this
+        15.405312 mm2 site by its own per-block rates (credit
+        @strongkeep-debug), minus the dropped SECDED blocks and
+        page selectors (0.20791406592 + 16 x 0.00126251136 mm2)
+        and static column selectors (0.05 mm2), test logic at
+        this entry's all-active 0.041 mm2 in place of #455's
+        0.06 mm2 paired-mask controller: non-core
+        (1 - 16 x 45.43 / 800) x 3.072 x 4.8896 = 1.372906 +
+        supervisors 0.46 + control 6 x 0.00126251136 + vectors
+        1.92 + rim 15.405312 - 3.072 x 4.8896 = 0.384461 +
+        landing 0.60 + drivers/registers 0.10 (kept in full) +
+        test 0.041 + feed 0.39483293184 + commands 0.04, total
+        5.32077459968 mm2. Logic at 14 panels totals 14.996 mm2
+        on the 15.405 mm2 site, a 0.409 mm2 margin; 15 panels
+        (15.489 mm2) do not fit. Prior revision follows.
         #460 fixed ledger rebuilt at this site by its own
         per-block rates (credit @Neutize; ledger.py areas()):
         feed 0.39483293184 + control 6 x 0.00126251136 +
@@ -481,7 +563,8 @@ area:
           plus their local steering. Add four more register-equivalents
           per wire for local steering. Count 1024 data wires on each
           of the 16 ports, no check or shift wires (#455 counts 1056
-          with SECDED and spares, 0.875 mm2 total). Round 0.23887872
+          with SECDED and spares, 0.875 mm2 total; the 4 dummy
+          streams are not charged, as before). Round 0.23887872
           up to 0.239 mm2; total 0.625 + 0.239 = 0.864 mm2.
           This assumes shared control dominates. See README for the
           additional datapath allowance and full-controller case.
@@ -554,10 +637,16 @@ packaging:
         (https://people.iiis.tsinghua.edu.cn/~gaomy/pubs/gemini.hpca24.pdf#page=8).
 power:
   static_w:
-    value: 19.25
+    value: 15.0
     source:
       ref: >-
-        Adopted unchanged from #460 (credit @Neutize): the full
+        Latest revision: adopted unchanged from #455 (credit
+        @strongkeep-debug), the full 15 W fixed budget including
+        its shared column buffers, check and spare wires, command
+        paths and duplicated bond contacts, so no power credit is
+        taken for dropping the check/spare groups; total power
+        90.40 W under the 99 W cap below (README). Prior
+        revision follows. Adopted unchanged from #460 (credit @Neutize): the full
         18.75 W #455 control/fixed/prefetch/test allowance plus
         0.5 W provision for the two parity paths per port and row
         indexing. The parity paths are dropped here but the whole
@@ -678,14 +767,17 @@ power:
         https://www.prnewswire.com/news-releases/blue-cheetah-demonstrates-industry-leading-silicon-proven-die-to-die-interconnect-solution-for-chiplets-301831103.html
       confidence: estimate
   cap_w:
-    value: 97
+    value: 99
     source:
       ref: >-
+        Latest revision: #455 ceiling 102 W on its 15.7248 mm2
+        site scaled by area to this 15.405312 mm2 site: 99.93 W,
+        rounded down to 99 W (spatial model not rerun on this
+        rectangle, total power 90.40 W under the cap, 17 C inlet;
+        at a 25 C inlet it fails as #455 does). Prior revision:
         #455 ceiling 104 W on its 17.712 mm2 site scaled by area
-        to this 16.5548544 mm2 site: 97.21 W, rounded down to
-        97 W (the same scaling #460 used; spatial model not
-        rerun on this rectangle, total power 94.65 W under the
-        cap; at a 25 C inlet it fails as #460/#455 do). Prior revision: scaled
+        to the 16.5548544 mm2 site: 97.21 W, rounded down to
+        97 W. Earlier revision: scaled
         to the 17.4048 mm2 site, 102.20 W, rounded down to 102 W
         (spatial model not rerun on this rectangle; total power
         here is under the cap, see README). Per-stack ceiling on
@@ -752,13 +844,13 @@ power:
 chiplets:
   max: 4
   overhead_mm2:
-    mm2: 0.84
+    mm2: 0.771
     source:
       ref: >-
         Unused. One logic die wins. For a split, use the two-die
         reference from Feng and Ma, Chiplet Actuary, section 4.2,
         scaled to this design. 10% D2D overhead on half the chosen
-        16.6505472 mm2 die gives 0.84 mm2 per chiplet rounded up.
+        15.405312 mm2 die gives 0.771 mm2 per chiplet rounded up.
         https://arxiv.org/pdf/2203.12268#page=4
       confidence: estimate
   assembly:

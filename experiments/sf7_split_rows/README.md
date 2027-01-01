@@ -1,10 +1,10 @@
-# Eleven columns per arm on two vertical-bitline wafers over Samsung SF7, no ECC or repair
+# Four logical planes on one dual-deck vertical-bitline wafer over Samsung SF7, no ECC or repair
 
 [Machine](machine.yaml) · [Prices](../../silicon/sf7-split-rows.yaml) ·
 [Search result](sizing.json) · [Tests](../../tests/python/test_sf7_split_rows.py) ·
 [Registration](https://github.com/inferphysics/lamport/issues/39#issuecomment-8190057052)
 
-**$50.99 per card at 9.627 ms/token**, 0 of 36 silicon figures assumed,
+**$40.03 per card at 9.627 ms/token**, 0 of 36 silicon figures assumed,
 for the [Challenge 8](../../HACKATHON.md#8-design-the-cheapest-chip)
 workload: Llama-3.1-70B, FP8 weights/KV/compute, 32 concurrent requests,
 4,096-token context. The engine picks TP8, DP1, PP1 with no host spill;
@@ -12,6 +12,52 @@ the bottleneck is compute. This is a hypothetical accelerator, not a
 shipping product, and the machine file itself is marked `assumed` — the
 36 figures are the silicon file's.
 
+
+## Update: one wafer, two decks (#455 geometry, no SECDED or repair)
+
+#455 by @strongkeep-debug moved to $43.60 by sharing one memory wafer
+across two monolithic cell decks (four logical planes, 128 levels,
+sixteen 768 x 1248 um ports in a 4 x 4 grid, site 3.120 x 5.040 mm =
+15.7248 mm2, one SECDED check group and one shift-repair spare group
+per mat, memory wafer $7,962 by disk-area equivalents, test $0.36).
+This update adopts that geometry and its process prices with credit
+and drops the check and spare groups — the no-ECC stance of this entry
+since its seven-plane revision. Taps fall 1064 -> 1032 (eight guards
+retained), the array body shrinks 106.4 -> 103.2 um, each band
+156 -> 152.8 um (18 um via/contact reserve and both ends unchanged),
+port 768 x 1222.4 um, site 3.120 x 4.9376 mm = **15.405312 mm2**;
+physical streams per port fall 1056 -> 1028 (1024 data + 4 dummies).
+Tile-body fit by #455's own allocation rates is stated in the price
+file (4917.499 um2 in a 4953.6 um2 tile body); the fixed ledger is
+rebuilt at this site by #455's per-block rates minus the dropped
+SECDED blocks, page selectors and static column selectors, test logic
+at this entry's all-active 0.041 mm2: fixed 5.32077459968 mm2, logic
+at 14 panels 14.996 mm2, a 0.409 mm2 margin (15 panels do not fit, so
+the grid winner stays 114.688 TFLOP/s and engine TPOT 9.627 ms). The
+memory wafer follows #455's factor-3 dual-deck model (one base plus a
+full equipment-intensity increment per deck) but counts whole
+reference dies as #460 by @Neutize does (1252 complete sites):
+1252 x 2 x 3 = **$7,512**; at #455's own $7,962 this design costs
+$40.94, still under #455, so the ranking does not rest on the
+conversion. One bond with two via modules: $1,570. The concurrent
+scan/array test of this entry (following #460) is kept on this
+geometry: (1 + 14/16 + 0.108 - 0.60) x 15.405312 x 6/50 x 0.0382 x
+321.943/218.056 = $0.1442, rounded up to **$0.15**; serial fallback
+$0.21 gives $40.55, and #455's $0.36 selected program gives $41.84,
+both still under #455. Static power keeps #455's full 15 W with no
+credit for the dropped groups; total 90.40 W under a 99 W cap (#455's
+102 W ceiling scaled by area, rounded down; spatial model not rerun,
+25 C inlet fails as #455 does). Result: **$40.03/card**, 0/36 assumed,
+$3.57 under #455's $43.60. What is given up: #455's SECDED
+correction/detection and column shift repair — a flipped bit in
+service is neither corrected nor detected; no yield credit for either
+was taken in #455 or here, and the defect charge stays in full. The
+process dependence #455 flags (128 levels vs the 87 simulated,
+sequential decks, projected capacitor, unquoted extra steps) applies
+unchanged. Sensitivity: memory wafer at #455's $7,962 -> $40.94,
+bond 95% $41.78, defect 2x $40.54, logic wafer $9,576 $42.05, edge
+3 mm $40.53, serial test $40.55, #455 test program $41.84. The
+two-wafer history below is retained for provenance.
 
 ## Update: narrowed port, concurrent test (#460 geometry and screen, no parity lanes)
 

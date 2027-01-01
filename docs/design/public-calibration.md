@@ -44,6 +44,7 @@ All three are machine parameters that published results pin down.
 | `inferencemax.yaml` (downloaded) | SemiAnalysis InferenceMAX (InferenceX) public API, 49 benchmark runs (2026-12-17) | **fit** | 1,273 TPOT (vLLM, SGLang, TensorRT-LLM) |
 | `sglang.yaml` | SGLang Cookbook (`sgl-project/sglang`, Apache-2.0) & LMSYS blog, 9 pages | **fit** (SGLang) | 163 (B200, H200, MI300X, A100, H100; 10 models) |
 | `l40s-sessions.yaml` | [llm-serving-bench-runs](../../experiments/l40s_sessions/), two L40S | **fit** (SGLang) | 28 (median decode-window ITL, 9 sessions) |
+| `pipeweave.yaml` | [PipeWeave, ISCA 2026](../../experiments/pipeweave/), A100 and H100 | separate SGLang diagnostic | 12 fixed-batch median TPOT (8 in Table IX, 4 matched checks) |
 | `maxq.yaml` | rlaope, single-card sweeps on 2026-11-25 | **fit** (SGLang) | 192 (64 each of TPOT, TTFT and throughput) |
 | `serveroofline-test.yaml` | [ServeRoofline-Bench](https://huggingface.co/datasets/ymoslem/ServeRoofline-Bench/tree/871a1817bfd58ad8d9c1c14522ca8163c10472af), batch 5 | validation only | 12 (SGLang, one H100 SXM, 3 models) |
 | `serveroofline-vllm.yaml` | [ServeRoofline-Bench, training split](../../experiments/public_calibration/single_gpu_transfer.md) | separate single-GPU experiment | 339 (113 runs, L40S and H100 SXM) |

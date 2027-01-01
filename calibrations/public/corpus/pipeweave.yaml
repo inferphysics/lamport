@@ -1,0 +1,281 @@
+# Zhang et al., PipeWeave (ISCA 2026, Apache-2.0). Derived by experiments/pipeweave.
+# Median of five reported medians per fixed batch. ISL is rounded tokens per prompt.
+# SGLang version from paper ref. 59, BF16 and intra-node NVLink assumed from configs.
+# Diagnostic only. The extra Qwen 16/64 batches are reserved for matched checks.
+points:
+- id: pw-a100-tp2-arxiv_12
+  source:
+    url: https://github.com/zksainx/pipeweave/blob/6cac920915b59947150f1d6d5732d29ef2948fe6/e2e/real/e2e_tp2_A100.jsonl
+    kind: academic
+    date: '2026-09-02'
+    evidence: raw-file
+  engine: sglang
+  engine_version: 0.5.3 (paper ref. 59)
+  machine: a100x8-nvlink
+  model: qwen3-32b
+  tp: 2
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  value: 0.02751986077055335
+  unit: s
+  concurrency: 12
+  isl: 2696
+  osl: 182
+  single_batch: true
+  notes: Qwen3-32B-arxiv_12, Table IX, 32350 input tokens, max 3851. workload/Qwen3-32B_arxiv_12_fa2_tp2_pp1.json. BF16 and topology
+    assumed.
+- id: pw-a100-tp2-splitwise_48
+  source:
+    url: https://github.com/zksainx/pipeweave/blob/6cac920915b59947150f1d6d5732d29ef2948fe6/e2e/real/e2e_tp2_A100.jsonl
+    kind: academic
+    date: '2026-09-02'
+    evidence: raw-file
+  engine: sglang
+  engine_version: 0.5.3 (paper ref. 59)
+  machine: a100x8-nvlink
+  model: qwen3-32b
+  tp: 2
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  value: 0.02832668903283775
+  unit: s
+  concurrency: 48
+  isl: 339
+  osl: 143
+  single_batch: true
+  notes: Qwen3-32B-splitwise_48, Table IX, 16266 input tokens, max 887. workload/Qwen3-32B_splitwise_48_fa2_tp2_pp1.json. BF16 and
+    topology assumed.
+- id: pw-a100-tp2-arxiv_16
+  source:
+    url: https://github.com/zksainx/pipeweave/blob/6cac920915b59947150f1d6d5732d29ef2948fe6/e2e/real/e2e_tp2_A100.jsonl
+    kind: academic
+    date: '2026-09-02'
+    evidence: raw-file
+  engine: sglang
+  engine_version: 0.5.3 (paper ref. 59)
+  machine: a100x8-nvlink
+  model: qwen3-32b
+  tp: 2
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  value: 0.02809643349610269
+  unit: s
+  concurrency: 16
+  isl: 2197
+  osl: 41
+  single_batch: true
+  notes: Qwen3-32B-arxiv_16, additional batch, 35152 input tokens, max 3846. workload/Qwen3-32B_arxiv_16_fa2_tp2_pp1.json. BF16 and
+    topology assumed.
+- id: pw-a100-tp2-splitwise_64
+  source:
+    url: https://github.com/zksainx/pipeweave/blob/6cac920915b59947150f1d6d5732d29ef2948fe6/e2e/real/e2e_tp2_A100.jsonl
+    kind: academic
+    date: '2026-09-02'
+    evidence: raw-file
+  engine: sglang
+  engine_version: 0.5.3 (paper ref. 59)
+  machine: a100x8-nvlink
+  model: qwen3-32b
+  tp: 2
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  value: 0.03424909501336515
+  unit: s
+  concurrency: 64
+  isl: 942
+  osl: 18
+  single_batch: true
+  notes: Qwen3-32B-splitwise_64, additional batch, 60296 input tokens, max 4090. workload/Qwen3-32B_splitwise_64_fa2_tp2_pp1.json.
+    BF16 and topology assumed.
+- id: pw-a100-tp4-arxiv_16
+  source:
+    url: https://github.com/zksainx/pipeweave/blob/6cac920915b59947150f1d6d5732d29ef2948fe6/e2e/real/e2e_tp4_A100.jsonl
+    kind: academic
+    date: '2026-09-02'
+    evidence: raw-file
+  engine: sglang
+  engine_version: 0.5.3 (paper ref. 59)
+  machine: a100x8-nvlink
+  model: llama-3.1-70b
+  tp: 4
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  value: 0.03336004354059696
+  unit: s
+  concurrency: 16
+  isl: 2197
+  osl: 41
+  single_batch: true
+  notes: Llama-3.1-70B-arxiv_16, Table IX, 35152 input tokens, max 3846. workload/Llama-3.1-70B_arxiv_16_fa2_tp4_pp1.json. BF16 and
+    topology assumed.
+- id: pw-a100-tp4-splitwise_64
+  source:
+    url: https://github.com/zksainx/pipeweave/blob/6cac920915b59947150f1d6d5732d29ef2948fe6/e2e/real/e2e_tp4_A100.jsonl
+    kind: academic
+    date: '2026-09-02'
+    evidence: raw-file
+  engine: sglang
+  engine_version: 0.5.3 (paper ref. 59)
+  machine: a100x8-nvlink
+  model: llama-3.1-70b
+  tp: 4
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  value: 0.03682010085321963
+  unit: s
+  concurrency: 64
+  isl: 942
+  osl: 18
+  single_batch: true
+  notes: Llama-3.1-70B-splitwise_64, Table IX, 60296 input tokens, max 4090. workload/Llama-3.1-70B_splitwise_64_fa2_tp4_pp1.json.
+    BF16 and topology assumed.
+- id: pw-h100-tp2-arxiv_12
+  source:
+    url: https://github.com/zksainx/pipeweave/blob/6cac920915b59947150f1d6d5732d29ef2948fe6/e2e/real/e2e_tp2_H100.jsonl
+    kind: academic
+    date: '2026-09-02'
+    evidence: raw-file
+  engine: sglang
+  engine_version: 0.5.3 (paper ref. 59)
+  machine: h100x8-nvlink
+  model: qwen3-32b
+  tp: 2
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  value: 0.016788823064416647
+  unit: s
+  concurrency: 12
+  isl: 2696
+  osl: 182
+  single_batch: true
+  notes: Qwen3-32B-arxiv_12, Table IX, 32350 input tokens, max 3851. workload/Qwen3-32B_arxiv_12_fa3_tp2_pp1.json. BF16 and topology
+    assumed.
+- id: pw-h100-tp2-splitwise_48
+  source:
+    url: https://github.com/zksainx/pipeweave/blob/6cac920915b59947150f1d6d5732d29ef2948fe6/e2e/real/e2e_tp2_H100.jsonl
+    kind: academic
+    date: '2026-09-02'
+    evidence: raw-file
+  engine: sglang
+  engine_version: 0.5.3 (paper ref. 59)
+  machine: h100x8-nvlink
+  model: qwen3-32b
+  tp: 2
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  value: 0.016855514608323574
+  unit: s
+  concurrency: 48
+  isl: 339
+  osl: 143
+  single_batch: true
+  notes: Qwen3-32B-splitwise_48, Table IX, 16266 input tokens, max 887. workload/Qwen3-32B_splitwise_48_fa3_tp2_pp1.json. BF16 and
+    topology assumed.
+- id: pw-h100-tp2-arxiv_16
+  source:
+    url: https://github.com/zksainx/pipeweave/blob/6cac920915b59947150f1d6d5732d29ef2948fe6/e2e/real/e2e_tp2_H100.jsonl
+    kind: academic
+    date: '2026-09-02'
+    evidence: raw-file
+  engine: sglang
+  engine_version: 0.5.3 (paper ref. 59)
+  machine: h100x8-nvlink
+  model: qwen3-32b
+  tp: 2
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  value: 0.017168628983199596
+  unit: s
+  concurrency: 16
+  isl: 2197
+  osl: 41
+  single_batch: true
+  notes: Qwen3-32B-arxiv_16, additional batch, 35152 input tokens, max 3846. workload/Qwen3-32B_arxiv_16_fa3_tp2_pp1.json. BF16 and
+    topology assumed.
+- id: pw-h100-tp2-splitwise_64
+  source:
+    url: https://github.com/zksainx/pipeweave/blob/6cac920915b59947150f1d6d5732d29ef2948fe6/e2e/real/e2e_tp2_H100.jsonl
+    kind: academic
+    date: '2026-09-02'
+    evidence: raw-file
+  engine: sglang
+  engine_version: 0.5.3 (paper ref. 59)
+  machine: h100x8-nvlink
+  model: qwen3-32b
+  tp: 2
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  value: 0.019538220018148422
+  unit: s
+  concurrency: 64
+  isl: 942
+  osl: 18
+  single_batch: true
+  notes: Qwen3-32B-splitwise_64, additional batch, 60296 input tokens, max 4090. workload/Qwen3-32B_splitwise_64_fa3_tp2_pp1.json.
+    BF16 and topology assumed.
+- id: pw-h100-tp4-arxiv_16
+  source:
+    url: https://github.com/zksainx/pipeweave/blob/6cac920915b59947150f1d6d5732d29ef2948fe6/e2e/real/e2e_tp4_H100.jsonl
+    kind: academic
+    date: '2026-09-02'
+    evidence: raw-file
+  engine: sglang
+  engine_version: 0.5.3 (paper ref. 59)
+  machine: h100x8-nvlink
+  model: llama-3.1-70b
+  tp: 4
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  value: 0.018307015299797058
+  unit: s
+  concurrency: 16
+  isl: 2197
+  osl: 41
+  single_batch: true
+  notes: Llama-3.1-70B-arxiv_16, Table IX, 35152 input tokens, max 3846. workload/Llama-3.1-70B_arxiv_16_fa3_tp4_pp1.json. BF16 and
+    topology assumed.
+- id: pw-h100-tp4-splitwise_64
+  source:
+    url: https://github.com/zksainx/pipeweave/blob/6cac920915b59947150f1d6d5732d29ef2948fe6/e2e/real/e2e_tp4_H100.jsonl
+    kind: academic
+    date: '2026-09-02'
+    evidence: raw-file
+  engine: sglang
+  engine_version: 0.5.3 (paper ref. 59)
+  machine: h100x8-nvlink
+  model: llama-3.1-70b
+  tp: 4
+  weight_format: bf16
+  kv_format: bf16
+  metric: tpot
+  statistic: median
+  value: 0.02064896933734417
+  unit: s
+  concurrency: 64
+  isl: 942
+  osl: 18
+  single_batch: true
+  notes: Llama-3.1-70B-splitwise_64, Table IX, 60296 input tokens, max 4090. workload/Llama-3.1-70B_splitwise_64_fa3_tp4_pp1.json.
+    BF16 and topology assumed.

@@ -166,9 +166,28 @@ wafer_bonded:
         https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
       confidence: estimate
   layer_per_area:
-    value: 792831281.0542233
+    value: 858900554.4754088
     source:
       ref: >-
+        Payload B per mm2 per bonded memory wafer before the 5%
+        service reserve. Four logical planes on one physical wafer.
+        4 x 16 x 64 x 1456 x 2048 / (2.880 x 4.9376). Latest
+        revision: adopt the eleven-column geometry of #455 by
+        @strongkeep-debug (credit; sixteen 708 x 1248 um ports,
+        site 2.880 x 5.040 mm = 14.5152 mm2, eight 156 um bands,
+        64 pairs of 11-column arms, 1064 bitlines per column,
+        139 levels per deck with 133 payload + 6 reserve, SECDED
+        check group and shift-repair spare retained there) and
+        drop the check and spare groups: taps 1064 -> 1032,
+        array body 106.4 -> 103.2 um, band 156 -> 152.8 um,
+        port 708 x 1222.4 um, site 2.880 x 4.9376 mm =
+        14.220288 mm2. Streams 1056 -> 1028. No yield credit
+        for repair/correction in #455 or here; screen rejects
+        faulty stacks, defect charge in full. Given up: SECDED
+        correction/detection and column shift repair. The
+        139-level decks (vs 87/128 simulated), sequential decks
+        and projected capacitor #455 flags apply unchanged.
+        Prior revision follows.
         Payload B per mm2 per bonded memory wafer before the 5%
         service reserve. Four logical planes on one physical wafer.
         4 x 16 x 64 x 1456 x 2048 / (3.120 x 4.9376). Latest
@@ -310,7 +329,7 @@ wafer_bonded:
         https://doi.org/10.1557/mrc.2020.77
       confidence: estimate
   test_price:
-    value: 0.15
+    value: 0.14
     source:
       ref: >-
         USD per diced stack before attach. Latest revision: the
@@ -321,10 +340,10 @@ wafer_bonded:
         autonomous array test, #460's 10.8% path allowance
         retained (isolated scan chains, tester bandwidth and
         probe power unverified; serial fallback $0.21 in README).
-        (1 + 14/16 + 0.108 - 0.60) x 15.405312 x 6/50 x 0.0382 x
-        321.943/218.056 = $0.1442, rounded up to $0.15. This
-        loses #455's paired-mask idle-neighbor checks and second
-        wire setting ($0.36 selected program, sensitivity in
+        (1 + 14/16 + 0.108 - 0.60) x 14.220288 x 6/50 x 0.0382 x
+        321.943/218.056 = $0.1331, rounded up to $0.14. This
+        loses #455's grouped-transfer idle-neighbor checks
+        ($0.24 selected program, sensitivity in
         README); no shipped defect rate is inferred and no yield
         credit is taken. Prior revision follows. Concurrent test
         adopted from #460 (credit @Neutize): all 16 ports tested
@@ -413,24 +432,26 @@ wafer_bonded:
       confidence: estimate
 area:
   fixed:
-    mm2: 5.32077459968
+    mm2: 5.15199633408
     source:
       ref: >-
-        Latest revision: #455 fixed ledger rebuilt at this
-        15.405312 mm2 site by its own per-block rates (credit
-        @strongkeep-debug), minus the dropped SECDED blocks and
-        page selectors (0.20791406592 + 16 x 0.00126251136 mm2)
-        and static column selectors (0.05 mm2), test logic at
-        this entry's all-active 0.041 mm2 in place of #455's
-        0.06 mm2 paired-mask controller: non-core
-        (1 - 16 x 45.43 / 800) x 3.072 x 4.8896 = 1.372906 +
-        supervisors 0.46 + control 6 x 0.00126251136 + vectors
-        1.92 + rim 15.405312 - 3.072 x 4.8896 = 0.384461 +
-        landing 0.60 + drivers/registers 0.10 (kept in full) +
-        test 0.041 + feed 0.39483293184 + commands 0.04, total
-        5.32077459968 mm2. Logic at 14 panels totals 14.996 mm2
-        on the 15.405 mm2 site, a 0.409 mm2 margin; 15 panels
-        (15.489 mm2) do not fit. Prior revision follows.
+        Latest revision: #455 fixed ledger (5.78053148928 mm2
+        at its 14.5152 mm2 site, credit @strongkeep-debug)
+        rebuilt at this 14.220288 mm2 site by its own rates,
+        minus dropped SECDED blocks 0.20791406592, 16 page
+        selectors 16 x 0.00126251136 and shift-repair groups
+        0.05 mm2, test logic at this entry's all-active
+        0.041 mm2 in place of #455's 0.36 mm2 program:
+        non-core (1 - 16 x 45.43 / 800) x 2.832 x 4.8896 =
+        1.265648 + supervisors 0.46 + control
+        6 x 0.00126251136 + vectors 1.92 + rim
+        14.220288 - 2.832 x 4.8896 = 0.372941 + landing 0.55 +
+        drivers/registers 0.10 + test 0.041 + feed
+        0.39483293184 + commands 0.04, total 5.15199633408 mm2.
+        Prior revision follows.
+        #455 fixed ledger rebuilt at the 15.405312 mm2 site
+        minus SECDED/page selectors/shift groups, total
+        5.32077459968 mm2, logic 14 panels 14.996 mm2.
         #460 fixed ledger rebuilt at this site by its own
         per-block rates (credit @Neutize; ledger.py areas()):
         feed 0.39483293184 + control 6 x 0.00126251136 +
@@ -516,11 +537,15 @@ area:
       confidence: estimate
   compute:
     format: fp8
-    mm2: 60.11334
+    mm2: 50.14062
     per: 1e15
     source:
       confidence: estimate
       ref: >-
+        Latest revision: adopt #455's eleven-column accumulator
+        compute area 50.14062 mm2/PFLOP (credit @strongkeep-debug;
+        512 x 32.832 x 25.380 um2 patches as below, conversion
+        and steering shrunk by the reused output shifts).
         Estimate from placed and routed blocks on the predictive ASAP7
         RVT library at a 500 ps cell clock and 1 ns conversion clock.
         Each 8.192 TFLOP/s panel uses 512 x 32.832 x 25.380 um2 for
@@ -702,12 +727,12 @@ power:
       confidence: estimate
   pj_per_flop:
     format: fp8
-    value: 0.45
+    value: 0.43
     source:
       ref: >-
         ASAP7 RVT OpenROAD power analysis with extracted parasitics
         and a switching trace. Use the fast corner and all converters
-        active, (512 x 6.62679 + 64 x 3.66836 + 128 x 0.159318) mW / 8.192 TFLOP/s
+        active, (512 x 6.33082 + 64 x 3.66836 + 128 x 0.159318) mW / 8.192 TFLOP/s, adopted from #455 (credit)
         rounded up to the next 0.01 pJ. See experiments/split_rows/dot.
         This is a block estimate for an unbuilt device. Include the
         other two libraries separately in the sensitivity study.
@@ -767,14 +792,14 @@ power:
         https://www.prnewswire.com/news-releases/blue-cheetah-demonstrates-industry-leading-silicon-proven-die-to-die-interconnect-solution-for-chiplets-301831103.html
       confidence: estimate
   cap_w:
-    value: 99
+    value: 96
     source:
       ref: >-
-        Latest revision: #455 ceiling 102 W on its 15.7248 mm2
-        site scaled by area to this 15.405312 mm2 site: 99.93 W,
-        rounded down to 99 W (spatial model not rerun on this
-        rectangle, total power 90.40 W under the cap, 17 C inlet;
-        at a 25 C inlet it fails as #455 does). Prior revision:
+        Latest revision: #455 ceiling 98 W on its 14.5152 mm2
+        site scaled by area to this 14.220288 mm2 site: 96.01 W,
+        rounded down to 96 W (spatial model not rerun on this
+        rectangle, 17 C inlet; at 25 C it fails as #455 does).
+        Prior revision: #455 ceiling 102 W scaled to 99 W.
         #455 ceiling 104 W on its 17.712 mm2 site scaled by area
         to the 16.5548544 mm2 site: 97.21 W, rounded down to
         97 W. Earlier revision: scaled
@@ -844,7 +869,7 @@ power:
 chiplets:
   max: 4
   overhead_mm2:
-    mm2: 0.771
+    mm2: 0.726
     source:
       ref: >-
         Unused. One logic die wins. For a split, use the two-die

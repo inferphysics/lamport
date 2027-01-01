@@ -4,7 +4,7 @@
 [Search result](sizing.json) · [Tests](../../tests/python/test_sf7_split_rows.py) ·
 [Registration](https://github.com/inferphysics/lamport/issues/39#issuecomment-8190057052)
 
-**$40.03 per card at 9.627 ms/token**, 0 of 36 silicon figures assumed,
+**$36.85 per card at 9.627 ms/token**, 0 of 36 silicon figures assumed,
 for the [Challenge 8](../../HACKATHON.md#8-design-the-cheapest-chip)
 workload: Llama-3.1-70B, FP8 weights/KV/compute, 32 concurrent requests,
 4,096-token context. The engine picks TP8, DP1, PP1 with no host spill;
@@ -12,6 +12,34 @@ the bottleneck is compute. This is a hypothetical accelerator, not a
 shipping product, and the machine file itself is marked `assumed` — the
 36 figures are the silicon file's.
 
+
+## Update: eleven columns per arm (#455 geometry, no SECDED or repair)
+
+#455 by @strongkeep-debug moved to $38.48 with eleven columns per arm
+(sixteen 708 x 1248 um ports, site 2.880 x 5.040 mm = 14.5152 mm2,
+139 levels per deck, accumulator compute 50.14062 mm2/PFLOP at
+0.43 pJ/FLOP, SECDED + shift repair retained, test $0.24, cap 98 W).
+This update adopts that geometry and all its process prices with
+credit and drops the check and spare groups: taps 1064 -> 1032,
+array body 106.4 -> 103.2 um, band 156 -> 152.8 um, port
+708 x 1222.4 um, site 2.880 x 4.9376 mm = **14.220288 mm2**,
+streams 1056 -> 1028. Fixed ledger rebuilt by #455's rates minus
+SECDED blocks, page selectors and shift groups, test logic at this
+entry's 0.041 mm2: fixed 5.15199633408 mm2, logic at 14 panels
+13.684 mm2 (0.536 mm2 margin; 15 panels also fit). Concurrent
+scan/array test kept: (1 + 14/16 + 0.108 - 0.60) x 14.220288 x
+6/50 x 0.0382 x 321.943/218.056 = $0.1331, rounded up to **$0.14**;
+serial $0.19 gives $37.28 and #455's $0.24 program $37.71, both
+under #455. Static keeps #455's full 15 W; total 88.11 W under a
+96 W cap (#455's 98 W scaled by area, rounded down; spatial model
+not rerun, 25 C inlet fails as #455 does). Result: **$36.85/card**,
+0/36 assumed, $1.63 under #455's $38.48. Given up: SECDED
+correction/detection and column shift repair; no yield credit was
+taken in #455 or here. Process dependence #455 flags (139 levels
+vs 87/128 simulated, sequential decks, projected capacitor)
+applies unchanged. Sensitivity: bond 95% $38.46, memory wafer at
+$7,962 $37.68, defect 2x $37.28, logic wafer $9,576 $38.70, edge
+3 mm $37.31, scribe 17.5 um $36.94. History below retained.
 
 ## Update: one wafer, two decks (#455 geometry, no SECDED or repair)
 

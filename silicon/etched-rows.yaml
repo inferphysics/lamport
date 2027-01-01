@@ -1,8 +1,8 @@
-# Challenge 8. Sixteen ports, four logical planes, two memory wafers per stack.
+# Challenge 8. Sixteen ports, four logical planes, two decks, one memory wafer.
 # For area, sources and limitations see experiments/split_rows/README.md.
 # Reuse the workload and digital blocks of #455. See comparisons with #460, #474 and #505.
 schema: silicon-v1
-description: "Two 128-level vertical bitline wafers over SF7 logic. Static column repair and SECDED."
+description: "One bonded memory wafer with two 128-level vertical bitline decks over SF7 logic. Static column repair and SECDED."
 currency: USD
 wafer:
   price:
@@ -17,7 +17,7 @@ wafer:
         block areas. No Samsung library or foundry quote was used.
         https://siliconanalysts.com/data/wafer-pricing
         Add 3 x 192 USD to both ends for six redistribution layers
-        on the outer memory back. Use the 300 mm wafer equivalent of two
+        on the outer cell side. Use the 300 mm wafer equivalent of two
         2/2 um semi-additive layers from SavanSys, p. 11. Transfer
         this modeled price to four power layers, pad leads and escape.
         Extra thickness, registration and yield are risks. Replay the
@@ -50,7 +50,7 @@ wafer:
       confidence: vendor_doc
 wafer_bonded:
   dram_wafer_price:
-    value: 5308
+    value: 7962
     source:
       ref: >-
         Estimate in USD at mature volume. KGI and TrendForce,
@@ -60,31 +60,32 @@ wafer_bonded:
         DDR5, final paragraph of the public description, 53.27
         mm2 full die. Charge even lost output at this unit cost,
         ceil(pi x 150^2 / 53.27) = 1327 die equivalents per 300 mm
-        wafer. Scale the entire cost by Applied Materials, p. 16,
-        WFE dollars per wafer start for 3D DRAM relative to D1a.
-        1327 x 2 x 2 / 1.0 = 5308. The ratio measures tool
-        intensity. Transfer to other costs, utilization, wafer mix
-        and the layer count of this future process are uncertain.
-        The chart does not specify levels. No wafer quote or
-        spot price. See PROCESS.md for the chart reading and controls.
+        wafer. Applied Materials, p. 16, relative WFE dollars
+        per wafer start, 1.0 for D1a and 2.0 for 3D DRAM. Model one
+        common base plus a full 2.0 - 1.0 increment per array deck.
+        1327 x 2 x (1 + 2 x (2 - 1)) = 7962. The second increment
+        covers repeated film, stair, selector and local wiring steps
+        on the same wafer. This extrapolates tool intensity to total
+        cost. The chart specifies neither deck count nor layer count.
+        See PROCESS.md for chart reading, controls including 10616 USD
+        and two independent yield penalties, and the 1252 whole-unit
+        comparison from @Neutize in #460. No process quote.
         https://www.kgi.com.hk/en/-/media/files/kgishk/research-reports/tw-reports/2024/01/memory-sector_30042025.pdf#page=6
         https://www.techinsights.com/ko/node/51799
         https://ir.appliedmaterials.com/static-files/2e2e3831-97bb-439c-a469-14b855b6d4f0#page=16
       confidence: estimate
   bond_wafer_price:
-    value: 1285
+    value: 1570
     source:
       ref: >-
         AccelStack, ICCAD 2025, parameter.ini [WoW] uses 1000 USD per
-        bonding step, as in n7-wow-25gb.yaml. Add one through-via
-        process per step through each memory wafer, for external
-        I/O, power and inter-tier traffic. The 2 and 5 um holes
-        must share process steps or incur additional costs. Price a
-        second via module on each wafer as a sensitivity in replay.py.
-        Use the 2008 EMC-3D 190 USD
-        reference for 5 um vias, adjusted to 2025 CPI-U and rounded
-        up to dollars, 190 x 321.943 / 215.303 = 284.11. Transfer to
-        finer, shorter vias in memory. This may overlap thinning and
+        bonding step, as in n7-wow-25gb.yaml. Add two via modules
+        for package I/O and power through the films and the thinned
+        memory substrate. The array uses its own internal posts.
+        Scale the 2008 EMC-3D 190 USD reference for 5 um vias to
+        2025 CPI-U and round up per module. 190 x 321.943 /
+        215.303 = 284.11. Transfer to different depths and materials.
+        Total 1000 + 2 x 285. This may overlap thinning and
         redistribution or miss costs of the fine process. See PROCESS.md.
         https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
         https://link.springer.com/article/10.1007/s10836-011-5270-3
@@ -100,7 +101,7 @@ wafer_bonded:
         bonding. https://www.xmcwh.com/en/site/3D-IC-platform
         Use their stated 99.5% bonding yield as an optimistic proxy per
         interface. The denominator, pitch and stack depth need not match.
-        Two applications give 99.0025% for the bonds alone. No further
+        One physical bond. The two decks share the wafer. No further
         credit for parallel contacts. See the 0.95 AccelStack control in experiments/split_rows.
       confidence: estimate
   dram_wafer_yield:
@@ -110,7 +111,7 @@ wafer_bonded:
         AccelStack, parameter.ini [5] wafer_yield 0.969. Take the
         advanced-node example for the new process. The [7] and
         [10] entries omit this factor. Keep it distinct from area
-        defects and also show independent wafer losses.
+        defects and show separate losses on both decks in a control.
         https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
       confidence: estimate
   defect_density_per_cm2:
@@ -131,59 +132,58 @@ wafer_bonded:
         https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
       confidence: estimate
   layer_per_area:
-    value: 344789217.7055104
+    value: 776722962.962963
     source:
       ref: >-
         Payload B per mm2 per bonded memory wafer before the 5%
-        service reserve. Two logical planes on one physical wafer.
-        2 x 16 x 64 x 1456 x 2048 / (3.000 x 5.904). All guards,
-        checks, local spares, contacts and rim excluded from payload.
-        Credit @yonabeya in #505 for 1456 rows per logical bank.
-        Use K. Lee et al., Fig. 1 AOS column and Figs. 3, 6 and 9.
+        service reserve. Four logical planes on one physical wafer.
+        4 x 16 x 64 x 1456 x 2048 / (3.120 x 5.040). Exclude guards,
+        checks, spares, contacts and rim. Credit @yonabeya in #505
+        for 1456 rows per bank. Use K. Lee et al., Fig. 1 AOS
+        column and Figs. 3, 6 and 9. Two 238 nm sides per vertical
+        bitline, 100 nm transverse pitch and 80 nm per level.
         https://arxiv.org/pdf/2603.12461#page=2
-        Two 238 nm sides on a vertical bitline, 100 nm transverse
-        pitch and 80 nm per level. Extend the simulated 87 levels
-        to 128. For a separate 128-stack forecast using silicon, see
-        ASM Investor Day 2021, slide 49. No production claim.
-        https://www.asm.com/media/bmqmre3a/asmi-investor-day-2021-presentation.pdf#page=49
-        Each 738 x 1464 um port has 8 bands of 183 um with
-        24 um per band for vias and contacts. Per band, 64 pairs
-        of 12-column arms with 1064 bitlines per column and 256
-        cells per bitline. Use 122 levels and six blocks of up to
-        244 rows. See experiments/split_rows/layout.py for the bijection.
-        Share one sense amplifier between selectors on opposite
-        arms, with only one logical plane addressed at a time.
-        Unlike Lee, adapt the selector to CMOS under the array.
-        See US20260031132A1 Figs. 1e and 1f, and Stratum Sec. 6.1.1.
-        https://patents.google.com/patent/US20260031132A1/en
-        https://arxiv.org/pdf/2510.05245#page=10
-        This mixes processes and needs tighter integration than
-        those examples. Require area, staircase, timing and analog
-        margins as in square.py and ARRAY.md, not demonstrated silicon.
+        Combine the 128-layer IWO simulation of Hsu et al. (IMW
+        2025) with the two sequential arrays in their dual-deck
+        proposal (TED 2026). Single bit per cell throughout.
+        https://doi.org/10.1109/IMW61990.2025.11026931
+        https://doi.org/10.1109/TED.2026.3719267
+        Each 768 x 1248 um port has eight bands of 156 um with
+        18 um per band for vias and contacts. Per band and deck,
+        64 pairs of 12-column arms, 1064 bitlines per column
+        and 256 cells per bitline. Use 122 levels in six blocks
+        of up to 244 rows. See experiments/split_rows/layout.py.
+        Share a sense circuit between four arms, selecting only
+        one plane per port. Adapt local thin-film bitline selectors
+        from US11017843B2 and use a vertical feed past the first deck.
+        https://patents.google.com/patent/US11017843B2/en
+        See square.py, coupling.py and ARRAY.md for integration
+        requirements. The combined process is unproven.
         For the 2 KiB bank row see ATLAS Table 3.
         https://arxiv.org/pdf/2604.08044#page=7
-        Use 4 um inter-wafer pitch scaled from CEA-Leti's 2 um
-        test and twice the diameter and depth on signal vias.
+        Use 2 um pitch on the single wafer bond, inspired by
+        CEA-Leti's 2 um bonding demonstration.
         https://www.leti-cea.com/cea-tech/leti/english/Pages/What%27s-On/News/Heterogeneous-packaging-Optimizing-performance-and-power-consumption.aspx
         Use a 24 um rim per edge, allowing for the example 20 um
         seal in Dialog, US20200185337A1, Background.
         https://www.freepatentsonline.com/y2020/0185337.html
       confidence: estimate
   max_layers:
-    value: 2
+    value: 1
     source:
       ref: >-
-        Fixed three-wafer stack. One memory wafer per bond on a
-        logic base with no bandwidth credit for the second wafer.
-        Two physical memory layers per CEA-Leti's three-layer
-        integration example. Combine face-to-back and face-to-face
-        bonds on different silicon. See also Arnaud et al. Three
-        wafers at this memory density and yield are a projection.
-        https://www.leti-cea.com/cea-tech/leti/english/Pages/What%27s-On/News/Achieving%203-layer%20stacking%20integration%20for%20future%20smart%20imagers.aspx
-        https://doi.org/10.1557/mrc.2020.77
+        Bond the memory wafer back to the logic face. The two
+        monolithic cell decks share one CMOS layer and have the
+        bandwidth of a single interface. Model one instance of the
+        bumpless join with thinned vias demonstrated on a different
+        process by CEA-Leti, reference 4 in the linked article.
+        https://doi.org/10.1109/ECTC51909.2023.00025
+        The deck count follows Hsu et al., without multilevel cells.
+        https://doi.org/10.1109/TED.2026.3719267
+        https://www.leti-cea.com/cea-tech/leti/english/Pages/What%27s-On/News/Heterogeneous-packaging-Optimizing-performance-and-power-consumption.aspx
       confidence: estimate
   test_price:
-    value: 0.37
+    value: 0.36
     source:
       ref: >-
         USD per diced stack before attach. Scale the example of Taouil
@@ -205,8 +205,8 @@ wafer_bonded:
         Add 2 x 32 ms to hold each tag pattern between same-order
         refresh sweeps per Liu et al., ISCA 2013, Fig. 3.
         https://pdl.cmu.edu/ftp/NVM/dram-retention_isca13.pdf#page=4
-        The target gap is the 32 ms comparison from ISSI Table 4.21,
-        not a measured specification for this stack.
+        Use 32 ms from ISSI Table 4.21 as a comparison. Retention
+        on the new process still requires measurement.
         https://www.issi.com/WW/pdf/43-46LQ16512A.pdf#page=104
         screen/paired/budget.py charges 3.96898656 s in raw
         mode on the final map, including 0.15339872 s of wire
@@ -218,7 +218,7 @@ wafer_bonded:
         for links. Add a raw walk and identification program with
         alternate steering and setup, 0.15840172 s. Both link
         programs together exceed the retained 10.8% link allowance.
-        Round up to cents on (2.12544 + 4.099855168 + 0.33219484)
+        Round up to cents on (1.886976 + 4.099855168 + 0.33219484)
         x 0.0382 x 321.943 / 218.056. See screen/ for alternate
         programs and the price of a full second pass. These are
         design times, not measured production throughput.
@@ -235,7 +235,7 @@ wafer_bonded:
         faces and leave the cut free of metal. Use the midpoint of the
         10 to 15 um typical street widths in Lishan and Lazerand,
         Wafer Dicing Using Dry Etching on Standard Tapes and Frames,
-        as in #474. Apply to three wafers here. See the registration budget,
+        as in #474. Apply to both wafers. See the registration budget,
         process cost and yield limits in the study.
         https://data.epo.org/publication-server/rest/v1.2/publication-dates/20200603/patents/EP3171399NWB1/document.pdf#page=4
         https://imapsource.org/api/v1/articles/56056-wafer-dicing-using-dry-etching-on-standard-tapes-and-frames.pdf#page=4
@@ -247,14 +247,14 @@ wafer_bonded:
         Bensalem and Chabourel (Ebara, with CEA-Leti), pp. 2-4,
         Figs. 3, 6 and 7. They set a 2 mm exclusion for a trim before
         bonding, followed by cleaning, bonding and grinding. Use that
-        width on all three wafers. This extends a process example to a
+        width on both wafers. This extends a process example to a
         stack and requires a matching front-end exclusion. See 3 mm
         and 5 mm alternatives. Credit to #474 for revisiting the edge.
         https://nccavs-usergroups.avs.org/wp-content/uploads/2023/01/P26-SBensalem.pdf
       confidence: estimate
 area:
   fixed:
-    mm2: 7.43277000448
+    mm2: 5.65155600128
     source:
       ref: >-
         Li et al., ATLAS, Tables 3-4 and the Stratum comparison at 7 nm.
@@ -266,11 +266,13 @@ area:
         GF22FDX Ariane area reference, a different architecture,
         Zaruba et al. slide 19. Take no credit for node scaling.
         https://riscv.org/wp-content/uploads/2018/05/14.15-14.40-FlorianZaruba_riscv_workshop-1.pdf#page=19
-        (1 - 16 x 45.43 / 800) x 2.952 x 5.856 + 2 x 0.23 + (6 + 16) x 0.00126251136
-        + 1.25 + 0.67 + (17.712 - 2.952 x 5.856)
-        + 16 x 8 x 0.738 x 0.024 + 0.06 + 0.05 mm2.
-        Reserve the full 24 um bay above logic in all eight bands
-        per port even though some vias end on the memory wafer.
+        (1 - 16 x 45.43 / 800) x 3.072 x 4.992 + 2 x 0.23 + (6 + 16) x 0.00126251136
+        + 1.25 + 0.67 + (15.7248 - 3.072 x 4.992)
+        + 0.60 + 0.10 + 0.06 + 0.05 mm2.
+        Only memory has through vias. Reserve 0.60 mm2 on logic
+        for local access to the metal above the circuits. Add 0.10 mm2
+        for two BUFx24 equivalents per net and four alignment
+        registers per data wire at 40 percent placement. See ARRAY.md.
         The 0.05 mm2 covers 256 shift repair groups including
         36.66870 um2 each for mapped logic, 8 configuration registers
         per group and four 0.10206 um2 buffers on each of 66 wires
@@ -433,7 +435,7 @@ packaging:
         (https://people.iiis.tsinghua.edu.cn/~gaomy/pubs/gemini.hpca24.pdf#page=8).
 power:
   static_w:
-    value: 18.75
+    value: 15.0
     source:
       ref: >-
         Charge idle plus control, vectors and two whole fabric allowances,
@@ -442,37 +444,43 @@ power:
         bound on reference idle power density.
         https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf#page=2
         ATLAS Table 4(b), https://arxiv.org/pdf/2604.08044#page=10.
-        55 x 17.712 / 400 + 0.73 + 0.38 + 0.20 + 2 x 0.48 W,
-        rounded up to 4.71 W. Use 264576 steering and alignment
+        55 x 15.7248 / 400 + 0.73 + 0.38 + 0.20 + 2 x 0.48 W,
+        rounded up to 4.44 W. Use 264576 steering and alignment
         stages, 270336 interface registers at half rate and 49152
         command distribution stages at 0.159318 mW per 16-bit feed.
         Fast corner at full duty in experiments/split_rows/dot.
         This adds 4.469826 W. From routed activity in the same library
         add (128 x 2.42303 + 312 x 2.29805) mW for rotation at 1 GHz
         and output alignment at 2 GHz.
-        Add 0.92185068 W for duplicate paths at 36.64 fF, 1 GHz, 1.2 V
+        Add 0.18416886 W for duplicate paths at 7.32 fF, 1 GHz, 1.2 V
         on all 17472 nets per experiments/split_rows/bonds.py.
+        Use 3 fF per 1 x 10 um TSV, 4 x 0.08 fF per 2 um pitch
+        pad as a loading allowance and two 10 um ties at 0.2 fF/um.
+        https://pure.manchester.ac.uk/ws/portalfiles/portal/83387042/FULL_TEXT.PDF#page=105
+        https://gtcad.gatech.edu/www/papers/tvlsi23-gauthaman.pdf#page=4
+        https://pages.hmc.edu/harris/class/hal/lect4.pdf#page=2
         Add 0.5767168 W for 512 extra bits at 1 Gb/s and the
         1.1264 pJ/bit upper stress for the array. Charge the 16 SECDED
-        blocks and page selectors at (38.6184 + 0.325105) mW per port.
+        blocks and page selectors at (38.7016 + 0.325105) mW per port.
         Use the largest of the three post-route switching estimates,
-        the fast library at a 1 GHz issue rate, 0.62309608 W total.
+        the fast library at a 1 GHz issue rate, 0.62442728 W total.
         https://asap.asu.edu/
         See experiments/split_rows/ecc. Add the highest of the three
         OpenROAD vectorless reports for the row substitution block,
         1.02562 mW at FF per experiments/split_rows/control. Add
         4 x (0.0979809 + 0.0480217) + 128 x 0.0301012 mW for the
-        test monitors from that flow. Add 2 x 16 x 1056 prefetch
-        units, each 40.99004 uW times four (area scaling to a
-        14 nm proxy) even on the unselected wafer. Add 256 column
+        test monitors from that flow. Add 16 x 1056 prefetch
+        units, each 21.57468 uW times four (area scaling to a
+        14 nm proxy) on the shared base. Add 256 column
         selectors at 50.83379 uW. See columns/check.py and
         columns/skip_check.py for the local fast-corner simulations.
         Charge 110 um additional logic wire per physical bit, 16 x
         1056 x 110 x 0.0928446 fF at 0.77 V and 1 GHz, 0.10231 W.
         https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/3dd5892cd1d7559b1c9a1efadd25adde5b6c2820/flow/platforms/asap7/setRC.tcl
-        With the 4.71 W allowance and unrounded products, the total
-        is 17.989956 W. Keep 18.75 W including the 0.76 W difference
-        for command steering, drivers and load uncertainty.
+        With the 4.44 W allowance and unrounded products, the total
+        is 12.963574 W including 0.062407 W for the phase and
+        page drivers in columns/wires.py. Keep 15 W with the
+        2.036 W balance for drivers, steering and load uncertainty.
         See tests/python/test_split_rows.py.
       confidence: estimate
   pj_per_flop:
@@ -512,7 +520,7 @@ power:
           Ha, section 4.8.2, reports 28 percent higher refresh energy
           at 768 versus 512 cells on an LPDDR4 bitline. Keep this
           overhead from #455 as a separate allowance for longer data
-          runs and different selectors, not as a cell count ratio.
+          runs and different selectors. Keep the multiplier fixed.
           The increment at midpoint is 0.2156 pJ per bit. See
           columns/bus.py, columns/wires.py and ARRAY.md for a
           capacitance check. Additional row traffic is included in the
@@ -542,10 +550,10 @@ power:
         https://www.prnewswire.com/news-releases/blue-cheetah-demonstrates-industry-leading-silicon-proven-die-to-die-interconnect-solution-for-chiplets-301831103.html
       confidence: estimate
   cap_w:
-    value: 104
+    value: 102
     source:
       ref: >-
-        Per-stack ceiling on a 17.712 mm2 site. Allow 85 C per
+        Per-stack ceiling on a 15.7248 mm2 site. Allow 85 C per
         Li et al., Fig. 12, https://arxiv.org/pdf/2604.08044#page=9.
         Require a 17 C cooler inlet and account for local heating.
         Apply the W17 facility limit as a cold plate target, including
@@ -563,7 +571,7 @@ power:
         https://arxiv.org/pdf/2601.03106#page=8
         https://engineering.purdue.edu/oxidemems/conferences/mems2008/PDFs/Papers/113_0695.pdf#page=3
         This requires a separate direct bond after singulation.
-        Model two interfaces at 1.2 mm2 K/W each, the larger
+        Model one interface at 1.2 mm2 K/W, the larger
         resistance for hybrid Cu/dielectric W2W bonds reported by
         Oprins et al., as summarized in Sec. 2.6 at
         https://www.mdpi.com/2079-9292/14/13/2682
@@ -579,22 +587,25 @@ power:
         logic wiring stack respectively. See ARRAY.md and Table 1.3.
         https://jzus.zju.edu.cn/article.php?comnowpage=0&doi=10.1631%2Fjzus.A0820493
         https://cuvillier.de/get/ebook/89/9783954040346.pdf#page=25
-        Allow only one quarter of Wiedemann-Franz conduction on
-        the 7374 supply and return paths between memory circuits,
-        after subtracting displaced background. Use Eq. 1 at
+        Allow one quarter of Wiedemann-Franz conduction on
+        the 7886 supply and return paths through the array,
+        net of displaced background, and 10 percent laterally
+        on the power sheets. Use Eq. 1 at
         https://link.aps.org/accepted/10.1103/PhysRevApplied.13.024007#page=5
-        With at most 55 percent of array traffic on the far wafer
-        and the selected SRAM positions, rails.py gives at most
-        83.26 C on grids down to 8 um, including supply losses,
-        at 103.33049 W internal stress. Add 0.47 K ripple from
-        columns/schedule.py. For this map scale internal power
-        and supply losses together as power squared. Limit to
-        103.33049 x sqrt((68 - 0.47) / (83.26 - 17)) = 104.32 W.
-        Check 1333 supplies and 1334 returns at 0.63 V equivalent,
-        the ASAP7 slow corner. Bound 20 percent lower whole branch
-        resistance on any one feed by scaling peak current by 1.25.
-        Even the hotter local placement stays below 191.44 mA,
-        giving 103.33049 x 200 / 191.44 = 107.95 W. Use the lower
+        Put all memory heat on the memory wafer, 75 percent of
+        array heat in the films and up to 55 percent of that on
+        the far deck. With the selected SRAM positions, rails.py
+        gives at most 81.31 C on grids down to 8 um including
+        supply losses at 99.58049 W internal stress. Add 0.49 K
+        for the 0.382 K rounded-up pulse check in columns/schedule.py
+        plus 0.108 K guard. For this map scale internal power and
+        supply losses together as power squared. Limit to
+        99.58049 x sqrt((68 - 0.49) / (81.31 - 17)) = 102.03 W.
+        Check 1169 supplies and 1170 returns at 0.63 V equivalent,
+        the ASAP7 slow corner. Bound 20 percent lower resistance
+        on any one feed by scaling peak current by 1.25.
+        Even the hotter local placement stays below 192 mA,
+        giving 99.58049 x 200 / 192 = 103.73 W. Use the lower
         limit rounded down to whole W.
         Delivery losses are additional at package input.
         Use Table 4 as a comparison for Cu pillar stress. No
@@ -608,13 +619,13 @@ power:
 chiplets:
   max: 4
   overhead_mm2:
-    mm2: 0.886
+    mm2: 0.787
     source:
       ref: >-
         Unused. One logic die wins. For a split, use the two-die
         reference from Feng and Ma, Chiplet Actuary, section 4.2,
         scaled to this design. 10% D2D overhead on half the chosen
-        17.712 mm2 die gives 0.886 mm2 per chiplet rounded up.
+        15.7248 mm2 die gives 0.787 mm2 per chiplet rounded up.
         https://arxiv.org/pdf/2203.12268#page=4
       confidence: estimate
   assembly:

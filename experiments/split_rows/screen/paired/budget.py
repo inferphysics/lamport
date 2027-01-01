@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-SITE = 3 * 5.904
+SITE = 3.120 * 5.040
 WIDTH = 1036
 PHYSICAL = 1056
 PAGES = 32 * 1456 * 4
@@ -135,9 +135,9 @@ def energy(cold: bool = False, unmasked: bool = False) -> tuple[int, int, float,
 def card(cents: int, area: float = SITE) -> float:
     r = 148 / (math.sqrt(area) + 0.0125)
     sites = math.floor(math.pi * r * (r - math.sqrt(2)))
-    good = 0.99 * 0.995**2 * (1 + area * 0.09 / 1000) ** -10
+    good = 0.99 * 0.995 * (1 + area * 0.09 / 1000) ** -10
     good *= 0.969 * (1 + area * 0.09 / 1000) ** -10
-    wafers = 8576 + 2 * (5308 + 1285)
+    wafers = 8576 + 7962 + 1570
     return 8 * ((wafers / sites + cents / 100) / good + area * 0.025253)
 
 
@@ -161,21 +161,21 @@ def check() -> None:
     assert energy()[:2] == (4358619136, 8223145984)
     assert energy(True)[:2] == (8390131712, 8223145984)
     assert budget() == Result(
-        400, 29603872, 22830080, 4122385280, 4099855168, 332194840, SITE * 6 / 50 * 14 / 8, 37
+        400, 29603872, 22830080, 4122385280, 4099855168, 332194840, SITE * 6 / 50 * 14 / 8, 36
     )
     assert budget(read=100).raw_ns == 4396346240
     assert budget(cold=True).raw_ns == 7395939200
     assert budget(cold=True).requests == 586
-    assert budget(cold=True).price == 56
-    assert budget(read=81).price == budget(read=90).price == 38
-    assert budget(read=100).price == 39
-    assert budget(rate=20).price == 41
+    assert budget(cold=True).price == 55
+    assert budget(read=81).price == 36 and budget(read=90).price == 37
+    assert budget(read=100).price == 38
+    assert budget(rate=20).price == 40
     for name, cents in price_options().items():
         print(name, cents, f"card {card(cents):.6f}")
     assert price_options()["two walks"] == budget().price
-    assert price_options()["two complete maps"] == 73
-    assert price_options()["second corner"] == 74
-    assert price_options()["two maps and final"] == 110
+    assert price_options()["two complete maps"] == 70
+    assert price_options()["second corner"] == 72
+    assert price_options()["two maps and final"] == 105
 
 
 if __name__ == "__main__":

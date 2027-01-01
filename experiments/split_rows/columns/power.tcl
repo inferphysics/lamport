@@ -5,7 +5,7 @@ foreach c {SS FF TT} {
     foreach lib [lsort [glob "*_$c.lib"]] { read_liberty $lib }
 }
 read_verilog post.v
-link_design burst8
+link_design burst4
 foreach c {SS FF TT} { define_scene [string tolower $c] -liberty [lsort [glob "*_$c.lib"]] }
 report_units
 create_clock -period 1000 [get_ports clk]

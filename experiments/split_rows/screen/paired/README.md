@@ -3,12 +3,12 @@
 [Controller](order.v) · [Timing and bank decoder](timing.v) · [Fault model](coverage.py) · [Time and cost](budget.py) · [Logic](gates.py)
 
 The [card](../../README.md) uses two raw link sweeps and a full
-bank-selective test. Both memory wafers use the same column
+bank-selective test. Both memory decks use the same column
 steering. Only one logical plane drives a port at a time.
-The **$57.86** estimate needs a 120 ns opening and independent
+The **$43.60** estimate needs a 120 ns opening and independent
 bank enables. The same sequences with 100 ns page hits cost
-**$58.03** per card. A fresh opening on every page gives
-**$59.51**. No change in yield or shipped defect rate is claimed.
+**$43.78** per card. A fresh opening on every page gives
+**$45.24**. No change in yield or shipped defect rate is claimed.
 
 Keep the [raw lane](../lane.v), both [32 ms holds](../README.md#holding-both-values)
 and the two [service-rate checks](../README.md#service-rate-burst).
@@ -38,10 +38,10 @@ and a complete new test on any repaired stack are additional.
 This sequence exercises every selectable wire. It checks storage
 at every address **on the final map**. It cannot rule out a weak
 cell on a disconnected column. Price two complete endpoint maps
-for $0.73 per stack ($60.99/card), or three full passes including
-an arbitrary final map at $1.10 ($64.21). Another option repeats
-both link tests and the full test at a second condition, $0.74
-($61.08). Temperature stabilization and fixture costs are extra.
+for $0.70 per stack ($46.53/card), or three full passes including
+an arbitrary final map at $1.05 ($49.55). Another option repeats
+both link tests and the full test at a second condition, $0.72
+($46.71). Temperature stabilization and fixture costs are extra.
 
 ## Why change the order?
 
@@ -70,7 +70,14 @@ or diagonally, A gets a turn by itself in both orders. Only these
 three positions matter to that statement. Seven other
 ports are active at the same time. The same masks divide the sixteen
 bank pairs of a half. A group is one plane, half and row, including
-all ports.
+all ports. Use **physical** pairs in the raw program. At a
+partial bank mask the service pair XOR could select an idle
+tile. [The address check](../../layout.py) verifies this
+bypass for all 14 masks, 66 groups and eight selected tiles
+per mask, and checks that the raw and service maps reach
+the same cells. For example mask 8787 hex enables tile zero.
+The service XOR for group 3 would send pair zero to the
+disabled tile 3. The bypass selects tile zero.
 
 1. Fill all addresses with zero. Each command uses all ports.
 2. For each mask, visit all groups twice in the same direction.
@@ -129,7 +136,7 @@ represented by each distinct trace.
   disappear if merely leaving the column idle is sufficient.
 * Two planes test both relative plane orders, using the same
   parity, state and fault combinations. This is a separate
-  illustration of how the wafer traversal changes.
+  illustration of how the plane traversal changes.
 * In the last row A can disturb B only if C is also quiet. C
   does not store another simulated data value. The 408 directed
   placements each use four parity pairs, four starting states and
@@ -210,15 +217,15 @@ budget. With the extra link work, charge 332.19484 ms for interfaces.
 
 | Time per internal read, ns | Array incl. service, s | Stack test USD | Card USD |
 | ---: | ---: | ---: | ---: |
-| 80 | 4.099855 | 0.37 | 57.86 |
-| 81 | 4.113553 | 0.38 | 57.95 |
-| 90 | 4.236836 | 0.38 | 57.95 |
-| 100 | 4.373816 | 0.39 | 58.03 |
-| 220, all cold | 7.373409 | 0.56 | 59.51 |
-| 80, 20 MB/s tester | 4.338574 | 0.41 | 58.21 |
+| 80 | 4.099855 | 0.36 | 43.60 |
+| 81 | 4.113553 | 0.36 | 43.60 |
+| 90 | 4.236836 | 0.37 | 43.69 |
+| 100 | 4.373816 | 0.38 | 43.78 |
+| 220, all cold | 7.373409 | 0.55 | 45.24 |
+| 80, 20 MB/s tester | 4.338574 | 0.40 | 43.95 |
 
 81 and 90 ns are sensitivities. The RTL supports 80, 100 and
-all cold. The first row has only 2.87 ms to the next cent per
+all cold. The first row has 64.02 ms to the next cent per
 stack. Use 512 MB/s except in the last row, a continuous test
 clock within each program and [these setup times](../README.md#tester-time).
 Reserve setup for pipeline fill and drain.
@@ -272,9 +279,10 @@ per port and plane, even counting the sample again. Use 16 ×
 1,031.199660 µm² for the lanes. At 40% placement with the
 three [routed monitor outlines](../README.md#service-test-hardware),
 allocate 0.050815346 mm² rounded up to **0.06 mm²**. This
-leaves 0.592539 mm² active at 14 panels or 0.100091 mm²
-at 15. Local circuits on the DRAM and global distribution
-have no physical sign-off.
+leaves 0.386553 mm² in the active region at 14 panels.
+A 15th would exceed the selected footprint by 0.105895 mm².
+Local circuits on the memory wafer and global distribution
+still need physical sign-off.
 
 ## Reproduce
 

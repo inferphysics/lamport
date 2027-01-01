@@ -6,12 +6,12 @@ import math
 from dataclasses import dataclass
 from itertools import accumulate, product
 
-X_UM, Y_UM = 3000, 5904
+X_UM, Y_UM = 3120, 5040
 STREET_NM = 12_500
 STREET_UM = STREET_NM / 1000
 EDGE_UM = 2000
 PX_UM, PY_UM = X_UM + STREET_UM, Y_UM + STREET_UM
-NX, NY = 8, 5
+NX, NY = 8, 6
 EXTRA_UM = 90 + STREET_UM
 RADIUS_UM = 150_000 - EDGE_UM
 
@@ -26,12 +26,12 @@ class Map:
 
 def wafer(
     extra_um: float = EXTRA_UM,
-    margin_um: int = 150,
+    margin_um: int = 200,
     *,
     street_nm: int = STREET_NM,
     across: float = 0,
-    x0: int = 702,
-    y0: int = 20759,
+    x0: int = 1425,
+    y0: int = 2525,
 ) -> Map:
     """Count full pitch cells. Offset the field boundary from the wafer center.
 
@@ -91,8 +91,10 @@ def cut(
     *,
     street_nm: int = STREET_NM,
 ) -> Cut:
-    """Worst through-opening and seal clearance over both bond offsets.
+    """Worst through-opening and seal clearance over both mask offsets.
 
+    Count two independent registrations, from one die to the other
+    at the single bond and to the final opening at the rear.
     Consider one axis at a time. The limiting separation is convex in the
     signed offsets, so it attains a maximum on the corners of their box.
     Each edge may move independently by error_nm. Bound inward errors for
@@ -118,12 +120,12 @@ def main() -> None:
     for extra in (0, EXTRA_UM, 150, 200):
         print("extra um", extra, wafer(extra))
     print("two strips", wafer(across=EXTRA_UM))
-    print("tighter margin", wafer(margin_um=200, x0=2280, y0=20592))
+    print("150 um margin", wafer(margin_um=150, x0=915, y0=5120))
     for shift in (200, 699, 700):
         c = cut(shift)
         print("shift nm", shift, c, c.usable)
     print("wider cut", cut(depth_nm=110_000, street_nm=15_000))
-    print("wider map", wafer(105, 175, street_nm=15_000, x0=969, y0=26738))
+    print("wider map", wafer(105, 150, street_nm=15_000, x0=1500, y0=2525))
 
 
 if __name__ == "__main__":

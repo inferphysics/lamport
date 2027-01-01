@@ -1,4 +1,4 @@
-"""Steady current on a package sheet, two memory wafers and a logic die.
+"""Steady current on a package sheet, a dual-deck memory wafer and logic.
 
 This DC screen uses local loads and fixed currents. There is no voltage
 regulator, Al routing, inductive response or feedback from temperature.
@@ -23,12 +23,12 @@ S = runpy.run_path(str(HOME / "spreading.py"))
 Field = dict[tuple[float, float], str]
 V = 0.63
 C4 = 0.0208
-LEAD = 0.038
+LEAD = 0.063
 BACK = 0.0023
 FRONT = 0.015
 MEMORY = 0.120
-VIA = 2 * 0.7 * 2 / 25  # Twice the length / area scaled resistance for each 20 um.
-JOINT = 0.099 / 4
+VIA = 2 * 0.7 * 2.5 / 25  # Upper section, 25 um. See ARRAY.md.
+JOINT = 0.099 / 4  # 44.2 milliohm hybrid contacts with series allowance, ARRAY.md.
 OFFSET = 34
 JOG = 12
 RHO = (1 + 0.00393 * (85 - 20)) / 5.88e7 * 1e6  # ohm um
@@ -41,8 +41,8 @@ def estimates() -> tuple[float, ...]:
     return (
         RHO / (2 * 9 * 0.52),
         RHO / (3.5 * 20 / 48),
-        RHO * 40 / (math.pi * 2.5**2),
-        C4 + RHO * ((OFFSET + JOG) / (16 * 4) + 6 / (math.pi * 7**2)),
+        RHO * 32 / (math.pi * 2.5**2),
+        C4 + RHO * ((OFFSET + JOG) / (12 * 2) + 6 / (math.pi * 7**2)),
     )
 
 
@@ -52,7 +52,7 @@ def clearance(pads: Field) -> tuple[float, float]:
     gap = math.inf
     prior: list[tuple[float, float]] = []
     for x, y in sorted(pads):
-        clearance_um = min(clearance_um, x - 25, 3000 - x - 25, y - 25, 5904 - y - 25)
+        clearance_um = min(clearance_um, x - 25, 3120 - x - 25, y - 25, 5040 - y - 25)
         for u, v in reversed(prior):
             if x - u > gap:
                 break
@@ -61,22 +61,105 @@ def clearance(pads: Field) -> tuple[float, float]:
     return clearance_um, gap
 
 
+Point = tuple[float, float]
+Box = tuple[float, float, float, float]
+
+
+def gap(a: Box, b: Box) -> float:
+    """Euclidean distance between closed boxes, allowing zero area."""
+    u = max(0, a[0] - b[2], b[0] - a[2])
+    v = max(0, a[1] - b[3], b[1] - a[3])
+    return math.hypot(u, v)
+
+
+def routes(pads: Field, sites: Field, offset: int = OFFSET) -> dict[Point, Point]:
+    """One bend per signal in the escape layer below the pad leads.
+
+    Use the nearest site by rectilinear length within a local strip.
+    Do not allow close approaches at the lower via endpoint. Prove
+    trace separation independently by checking bounding boxes.
+    """
+    from scipy.spatial import cKDTree
+
+    tops = taps(pads, offset)
+    supply = cKDTree([xy for xy, k in tops.items() if k in ("P", "G")])
+    xy = np.array(list(sites), dtype=float)
+    candidates = xy[supply.query(xy)[0] >= 16]
+    result = {}
+    for point, name in pads.items():
+        if name in ("P", "G"):
+            continue
+        dx, dy = np.abs(candidates - point).T
+        d = np.where(dx <= 22, dx + dy, np.inf)
+        i = d.argmin()
+        assert d[i] <= 90
+        x, y = candidates[i]
+        result[point] = (float(x), float(y))
+    assert len(result) == len(set(result.values())) == 306
+    return result
+
+
+def clear_paths(pads: Field, signal: dict[Point, Point]) -> tuple[float, ...]:
+    """Return worst excursions, box gaps, signal spacings and lead-to-lead gap.
+
+    2 um wide signal, 8 um land at either end, 14 um feed post.
+    Use exact line-to-point distance for every neighboring power tap.
+    """
+    from scipy.spatial import cKDTree
+
+    tops = taps(pads)
+    power = np.array([xy for xy, k in tops.items() if k in ("P", "G")])
+    tree = cKDTree(power)
+    lb = []
+    wires: list[Box] = []
+    longest = dx = dy = 0.0
+    landing = path = separate = post = math.inf
+    for (x, y), (u, v) in signal.items():
+        dx = max(dx, abs(x - u))
+        dy = max(dy, abs(y - v))
+        longest = max(longest, abs(x - u) + abs(y - v))
+        bottom, top = sorted((y, v))
+        left, right = sorted((x, u))
+        center = (left, bottom, right, top)
+        for box in wires:
+            separate = min(separate, gap(center, box))
+        wires.append(center)
+        for end in ((x, y), (u, v)):
+            landing = min(landing, tree.query(end)[0])
+        for i in tree.query_ball_point((x, y), 130):
+            a, b = power[i]
+            dot = (a, b, a, b)
+            path = min(path, gap(dot, (x, bottom, x, top)), gap(dot, (left, v, right, v)))
+    # Charge every lead (even absent ones) the full 14 um diameter.
+    # Use exact boxes on staggered columns. Check right and left jogs.
+    for x, y in sorted(pads):
+        shift = OFFSET if round((x - 100.5) / 69.5) % 2 == 0 else -OFFSET
+        end = x + (JOG if x >= 1560 else -JOG)
+        box = min(x, end), min(y, y + shift), max(x, end), max(y, y + shift)
+        for old in reversed(lb):
+            if box[0] - old[2] > 100:
+                break
+            post = min(post, gap(old, box))
+        lb.append(box)
+    assert longest <= 90 and min(landing - 11, path - 8, separate - 8, post - 14) >= 2
+    return longest, dx, dy, landing, path, separate, post
+
+
 def vias() -> Field:
     """The first twelve micrometres of every strip carry external nets."""
     out: Field = {}
     for i in range(16):
-        xbase, ybase = 24 + i % 4 * 738, 24 + i // 4 * 1464
-        n = 30 if i % 4 in (0, 3) else 20 if i < 4 else 13 if i >= 12 else 0
+        xbase, ybase = 24 + i % 4 * 768, 24 + i // 4 * 1248
         for j in range(8):
-            y = ybase + j * 183 + 6
-            for t in range(60):
-                x = xbase + 15 + SLOT * t
+            y = ybase + j * 156 + 6
+            for t in range(64):
+                x = xbase + 6 + SLOT * t
                 pos = (x, y)
                 assert pos not in out
-                depth = t if i % 4 < 2 else 59 - t
-                sig = 8 * (depth // 5) + j < n and depth % 5 == 1
-                out[pos] = "S" if sig else "PG"[(t + i + j) % 2]
-    assert len(out) == 16 * 8 * 60 and Counter(out.values())["S"] == 306
+                out[pos] = "PG"[(t + i + j) % 2]
+    for xy in routes(L["staggered"](), out).values():
+        out[xy] = "S"
+    assert len(out) == 16 * 8 * 64 and Counter(out.values())["S"] == 306
     return out
 
 
@@ -86,7 +169,7 @@ def taps(pads: Field, offset: int = OFFSET) -> Field:
     out = {}
     for (x, y), name in pads.items():
         dy = offset if columns[x] % 2 == 0 else -offset
-        dx = (JOG if x >= 1500 else -JOG) if offset else 0
+        dx = (JOG if x >= 1560 else -JOG) if offset else 0
         point = (x + dx, y + dy) if name in ("P", "G") else (x, y)
         assert point not in out
         out[point] = name
@@ -170,7 +253,7 @@ def loss_on_grid(v: np.ndarray, result: np.ndarray, res: float) -> None:
 
 
 def coupled_solve(system, mesh, sheets, lead, series, nw, nt, demand):
-    """PCG with the exact inverse of four *uniformly* tied planes.
+    """PCG with the exact inverse of three *uniformly* tied planes.
 
     Only the preconditioner smears contacts. The residual is against
     every discrete edge, resistance and interpolation stencil.
@@ -180,20 +263,20 @@ def coupled_solve(system, mesh, sheets, lead, series, nw, nt, demand):
 
     root = np.sqrt(sheets)
     points = math.prod(mesh.shape)
-    # Factor out lateral conductance, diagonalize the 4x4 vertical block.
-    b = np.diff(np.eye(4), axis=0)
+    # Factor out lateral conductance, diagonalize the 3x3 vertical block.
+    b = np.diff(np.eye(3), axis=0)
     block = b.T @ np.diag(nt / np.asarray(series)) @ b
     block[0, 0] += nw / lead
     lam, basis = np.linalg.eigh(block * np.outer(root, root) / points)
     assert lam.min() > 0
     matrix = root[:, None] * basis
-    step = 24 * 125 / mesh.shape[1]
+    step = 24 * 130 / mesh.shape[1]
     weights = 1 / (lam[:, None, None] + mesh.mu[None] * (step / 1000) ** 2)
 
     def pre(v):
-        q = (matrix.T @ v.reshape(4, -1)).reshape(weights.shape)
+        q = (matrix.T @ v.reshape(3, -1)).reshape(weights.shape)
         q = dctn(q, norm="ortho", axes=(1, 2))
-        p = idctn(q * weights, norm="ortho", axes=(1, 2)).reshape(4, -1)
+        p = idctn(q * weights, norm="ortho", axes=(1, 2)).reshape(3, -1)
         return (matrix @ p).ravel()
 
     op = LinearOperator(system.shape, matvec=pre, dtype=float)
@@ -223,14 +306,15 @@ def grid(
     k: float = 0.120,
     oxide: float = 0.0012,
     plate: float = 3.8,
+    credit: float = 0.10,
 ) -> list[Limits]:
-    """B outer metal, B CMOS, A CMOS, logic. No parallel feed via signal strips."""
+    """Outer metal, memory CMOS, logic. No parallel feed via signal strips."""
     if scale < 1 or min(sheet, lead, front, mem, via, joint, volts) <= 0:
         raise ValueError
     step = 24 / scale
-    nx, ny = 125 * scale, 246 * scale
+    nx, ny = 130 * scale, 210 * scale
     mesh = S["Mesh"](nx, ny)
-    assert nx * step == 3000 and ny * step == 5904
+    assert nx * step == 3120 and ny * step == 5040
     feed = vias()
     contacts = taps(pads, offset)
     cases = [
@@ -241,29 +325,33 @@ def grid(
         {"dram_fraction": 1.0, "focused": True},
         {"dram_fraction": 1.0, "bias": 0.55},
         {"dram_fraction": 1.0, "bias": 0.501},
+        {"dram_fraction": 1.0, "cells": 1.0, "bias": 0.55},
+        {"dram_fraction": 1.0, "cells": 0.0},
         {"dram_fraction": 1.0, "factory": 21.0, "focused": True},
         {"dram_fraction": 1.0, "factory": 32.768},
+        {"dram_fraction": 1.0, "cells": 0.75, "bias": 0.55},
     ]
     sources = [S["heat"](mesh, 14, **kw) for kw in cases]
-    loads = np.stack(sources, axis=-1)[::-1].reshape(3, nx * ny, -1) * mesh.pixel / volts
+    # All memory draw is fed from periphery even if heat is in the films.
+    loads = np.stack([np.stack([x[1:].sum(0), x[0]]) for x in sources], axis=-1)
+    loads = loads.reshape(2, nx * ny, -1) * mesh.pixel / volts
     total = loads.sum((0, 1))
     demand = np.vstack((np.zeros_like(loads[0]), *loads))
     drops = np.zeros_like(demand)
-    loss = np.zeros_like(demand).reshape(4, nx * ny, -1)
+    loss = np.zeros_like(demand).reshape(3, nx * ny, -1)
     results = []
     lap = kron(_stencil(ny), eye(nx)) + kron(eye(ny), _stencil(nx))
-    sheets = (sheet, mem, mem, front)
-    series = (via / 2, via + joint, via / 2 + joint)
+    sheets = (sheet, mem, front)
+    series = (via, via * 7 / 25 + joint)
     for rail in ("P", "G"):
         w = _nodes(contacts, rail, nx, ny, step)
         t = _nodes(feed, rail, nx, ny, step)
-        a, b, c = [t.T @ t / r for r in series]
+        a, b = [t.T @ t / r for r in series]
         system = bmat(
             [
-                [lap / sheet + w.T @ w / lead + a, -a, None, None],
-                [-a, lap / mem + a + b, -b, None],
-                [None, -b, lap / mem + b + c, -c],
-                [None, None, -c, lap / front + c],
+                [lap / sheet + w.T @ w / lead + a, -a, None],
+                [-a, lap / mem + a + b, -b],
+                [None, -b, lap / front + b],
             ],
             format="csc",
         )
@@ -275,7 +363,7 @@ def grid(
         else:
             lu = splu(system)
             dv = lu.solve(demand)
-        layers = np.split(dv, 4)
+        layers = np.split(dv, 3)
         amps = w @ layers[0] / lead
         assert dv.min() > 0 and amps.min() > 0
         np.testing.assert_allclose(system @ dv, demand, atol=1e-9)
@@ -301,17 +389,23 @@ def grid(
     np.testing.assert_allclose(loss.sum((0, 1)), (drops * demand).sum(0), rtol=1e-7)
     peak, through, one, all_in = np.maximum(*results) * 1e3
     out = []
-    link = S["links"](mesh, feed, res=series[1], keep=0.25)
+    link = S["links"](mesh, feed, res=series[0], keep=0.25)
     for j, q in enumerate(sources):
         watts = float(total[j] * volts)
-        net = loss[::-1, :, j].reshape(4, *mesh.shape) / mesh.pixel
-        q2 = np.concatenate([q, np.zeros_like(net[:1])]) + net
+        net = loss[::-1, :, j].reshape(3, *mesh.shape) / mesh.pixel
+        q2 = q.copy()
+        q2[[0, 1, 3]] += net
         heat = mesh.integrate(net)
         assert math.isclose(mesh.integrate(q2), watts + heat)
-        steady = S["solve"](mesh, q2, k=k, oxide=oxide, plate=plate)
-        copper = S["solve"](mesh, q2, k=k, oxide=oxide, plate=plate, link=link)
-        outside = np.concatenate([q, net.sum(0, keepdims=True)])
-        outer = S["solve"](mesh, outside, k=k, oxide=oxide, plate=plate)
+        steady = S["solve"](mesh, q2, k=k, oxide=oxide, credit=credit, sheets=sheets, plate=plate)
+        copper = S["solve"](
+            mesh, q2, k=k, oxide=oxide, credit=credit, sheets=sheets, plate=plate, link=link
+        )
+        outside = q.copy()
+        outside[-1] += net.sum(0)
+        outer = S["solve"](
+            mesh, outside, k=k, oxide=oxide, credit=credit, sheets=sheets, plate=plate
+        )
         out.append(
             Limits(
                 watts,
@@ -341,6 +435,7 @@ def main() -> None:
     if args.scale > 1 and args.direct:
         ap.error("Use scale 1 for direct branch checks")
     pads = L["staggered"]()
+    print("escape", clear_paths(pads, routes(pads, vias())))
     print("edge, pitch", clearance(pads), "resistances, ohm", estimates())
     print(
         "package",
@@ -368,13 +463,30 @@ def main() -> None:
                 {"oxide": 0.001},
                 {"volts": 0.60},
                 {"plate": 5.0},
+                {"credit": 0.0},
+                {"credit": 0.05},
+                {"credit": 0.20},
+                {"via": 0.28},
             ]
         )
     for kw in options:
         print(kw)
         rows = grid(pads, scale=args.scale, fast=not args.direct, **kw)
         for name, r in zip(
-            ("nominal", "stress", "cells", "local", "one", "55pc", "501", "raw", "refresh"),
+            (
+                "nominal",
+                "stress",
+                "cells",
+                "local",
+                "one",
+                "55pc",
+                "501",
+                "hot",
+                "bottom",
+                "raw",
+                "refresh",
+                "75pc",
+            ),
             rows,
             strict=True,
         ):

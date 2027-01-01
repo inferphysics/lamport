@@ -2,9 +2,9 @@
 
 [Design and costing](../README.md) · [Order](order.v) · [Datapath](lane.v) · [Fault cases](screen.py) · [Synthesis](synth.py)
 
-One 3.000 × 5.904 mm stack has 16 independent paths. Test
+One 3.120 × 5.040 mm stack has 16 independent paths. Test
 ports in parallel but share wires vertically across four
-logical planes on two memory wafers. The **scored** program uses the [bank-selective
+logical planes on one memory wafer. The **scored** program uses the [bank-selective
 order](paired/README.md), the raw lane here and both 1 GHz
 checks below. It adds an alternate column map on a second
 wire test. The standard and extended programs here are
@@ -37,18 +37,20 @@ qualification at the corresponding temperature and voltage.
 | **Interfaces** | **265,232** | **68** | **0.173793** |
 
 The [price model](../PROCESS.md#test-time) charges at least
-3.71952 s on arrays and 0.22954752 s on interfaces.
-With 2.12544 s for logic the standard test needs 6.646801728 s.
-Round up to **$0.38 per stack**. The bank-selective program
-needs 6.557490008 s and **$0.37** including a second wire walk.
+3.302208 s on arrays and 0.203793408 s on interfaces.
+With 1.886976 s for logic the standard test needs 6.382583616 s,
+within half a millisecond of another cent of test cost.
+Round up to **$0.36 per stack**. The bank-selective program
+needs 6.319026008 s and **$0.36** including a second wire walk.
 
 This is a command schedule on the normal 4 KiB transfer path. A
 page may open its entire 16-pair group. Read or write only the
 specified pair. Require a write to settle before the next access.
 The controller must supply raw row and spare access, independent
 port enables, burst counters, uncached reads, data direction,
-turnaround and refresh. Bypass repair remapping and correction
-during the raw test. Handling, loading, repair, retest and any
+turnaround and refresh. Bypass row remapping, the pair XOR
+and correction during the raw test. Keep the column shift
+and beat permutation. Handling, loading, repair, retest and any
 extra process corners need quotes. None of these times measures
 a production tester.
 
@@ -69,8 +71,9 @@ provides this port schedule or a price for this device.
    Use uniform, alternating, uniform and alternating backgrounds.
    For the second and fourth scans use the physical checkerboard
    with row substitution off. One side XOR the vertical level
-   gives logical row parity XOR mat parity. Tap parity equals
-   beat parity even when shifted by 16. This gives a checkerboard
+   gives logical row parity XOR mat parity. Beat remapping
+   changes only bit 4. The payload permutation and column
+   shift preserve mat parity. This gives a checkerboard
    in all three cell coordinates. See the
    [cell map](../ARRAY.md#open-bitlines). Unassigned spares,
    dummies and unused levels need separate process tests. The total is
@@ -194,8 +197,8 @@ The extended controller issues 22,629,392 commands with
 388 refresh requests. At 220 ns per command this takes
 5.58479712 s including both holds. Array work including
 service takes 5.715665728 s. Scale its floor by the 60/44
-raw page count ratio to 5.072072727 s. Charge the longer
-time. With logic and link time unchanged this gives **$0.46**.
+raw page count ratio to 4.503010909 s. Charge the longer
+time. With logic and link time unchanged this gives **$0.45**.
 
 There is a faster conditional option. Reuse a page **only** for
 a paired write at the same plane, row, pair and mask. Every
@@ -225,11 +228,11 @@ time below.
 
 | Extended control | Array incl. service, s | Stack test USD | Card USD |
 | --- | ---: | ---: | ---: |
-| All qualifying writes at 100 ns | 4.284388 | 0.38 | 57.95 |
-| 102 ns | 4.308243 | 0.38 | 57.95 |
-| 120 ns | 4.522935 | 0.39 | 58.03 |
-| 100 ns only immediately after reads | 5.000013 | 0.42 | 58.29 |
-| No reuse | 5.715666 | 0.46 | 58.64 |
+| All qualifying writes at 100 ns | 4.284388 | 0.36 | 43.60 |
+| 102 ns | 4.308243 | 0.37 | 43.69 |
+| 120 ns | 4.522935 | 0.38 | 43.78 |
+| 100 ns only immediately after reads | 5.000013 | 0.40 | 43.95 |
+| No reuse | 5.715666 | 0.45 | 44.38 |
 
 ## Holding both values
 
@@ -305,7 +308,7 @@ on a rejected stack. With the standard controller's 75,000
 commands per block that requires 19.09776 ms plus the ability
 to survive the two intentional holds. With the 1 GHz checks
 [the model](screen.py) gives 4.554220352 s of array work and
-0.178036832 s of link work. The test costs $0.39 if used in
+0.178036832 s of link work. The test costs $0.38 if used in
 place of the normal test. Recovery and retest are extra.
 On a part that cannot hold that long, reduce the block length
 before using diagnostic results.
@@ -408,7 +411,17 @@ every group that can serve the workload, including replacements.
 Run both before loading the model. Neither needs to preserve other
 DRAM data. Each trip writes and reads one group of 16 pages per
 port, 1 MiB in all. The checks are destructive.
-
+Raw storage and service addresses differ. [layout.py](../layout.py)
+checks the correspondence across 66 physical groups, 32 pairs
+and 32 beats. For group g the physical pair of a service
+transfer to pair b is b XOR (g mod 16). The raw test names it
+directly. Both modes reverse the beat halves on the same groups.
+The [selector](../columns/README.md#prefetch-and-drain) enforces
+that distinction. The check includes 547,008 end-row examples
+over all skip codes and both directions of the address map.
+The raw test covers storage on the programmed map even though
+an individual raw transfer generally mixes service words.
+For this reason use the field path for the ECC tests.
 ### Four interface bursts
 
 1. Load one 1 MiB pattern and 50 command words. Start with empty
@@ -588,8 +601,9 @@ each program and **512 MB/s** effective tester payload.
 The interface program sends two 1 MiB images plus 512 bytes
 of commands and status per plane, 8,390,656 bytes total.
 At 1,600 ns per local run, the four runs, setup and transfers
-add 20.3944 ms to 153.39872 ms raw. The 229.54752 ms
-allowance still covers this single walk at 128 MB/s.
+add 20.3944 ms to 153.39872 ms raw. The 203.793408 ms
+allowance covers this single walk at 192 MB/s. At 128 MB/s
+the work takes 222.95712 ms, above the allowance.
 
 The array program uses two images plus 8,192 bytes for commands
 and tables and 64 bytes per trip. Fit 128 slice flags and
@@ -605,8 +619,8 @@ Allow 4 µs of local control overhead per trip. In total,
 ~~~
 
 At 20 MB/s the standard controller consumes 4.530533 s on arrays
-and 0.576938 s on interfaces. This costs $0.41 per stack or
-**$58.21 per card**. See [paired timing](paired/README.md#timing)
+and 0.576938 s on interfaces. This costs $0.40 per stack or
+**$43.95 per card**. See [paired timing](paired/README.md#timing)
 for the corresponding sensitivity on the selected controller.
 
 ## Reproduce

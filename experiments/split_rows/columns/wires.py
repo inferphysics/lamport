@@ -35,7 +35,7 @@ class Cell:
         return max(vals[:2]), max(vals[2:])
 
 
-def parse(raw: str, name: str) -> Cell:
+def parse(raw: str, name: str, arc: int = 0) -> Cell:
     body = raw.split(f"  cell ({name}_ASAP7_75t_R) {{", 1)[1].split("\n  }", 1)[0]
 
     def number(key: str) -> float:
@@ -49,14 +49,19 @@ def parse(raw: str, name: str) -> Cell:
     def row(line: str) -> np.ndarray:
         return np.array([float(x) for x in line.split('"')[1].split(",")])
 
+    caps = [
+        float(v.split(":")[1].strip().rstrip(";"))
+        for v in body.splitlines()
+        if v.strip().startswith("capacitance : ")
+    ]
     blocks = {}
     for tbl in ("cell_rise", "cell_fall", "rise_transition", "fall_transition"):
-        section = body.split(" " + tbl + " (", 1)[1].split("}", 1)[0]
+        section = body.split(" " + tbl + " (")[arc + 1].split("}", 1)[0]
         x, y = [row(v) for v in section.splitlines() if "index_" in v]
         z = np.stack([row(v) for v in section.split("values (", 1)[1].splitlines() if '"' in v])
         assert z.shape == (len(x), len(y))
         blocks[tbl] = (x, y, z)
-    return Cell(number("area"), number("capacitance"), number("max_capacitance"), blocks)
+    return Cell(number("area"), caps[arc], number("max_capacitance"), blocks)
 
 
 def load_lib(root: Path) -> dict[str, Cell]:
@@ -65,7 +70,11 @@ def load_lib(root: Path) -> dict[str, Cell]:
         d = Path(tmp)
         tools["libraries"](root, d)
         text = (d / "INVBUF_SS.lib").read_text()
-        return {k: parse(text, k) for k in ("BUFx4", "BUFx8", "BUFx12", "BUFx16f", "BUFx24")}
+        lib = {k: parse(text, k) for k in ("BUFx4", "BUFx8", "BUFx12", "BUFx16f", "BUFx24")}
+        other = (d / "SIMPLE_SS.lib").read_text()
+        for arc in (0, 1):
+            lib[f"AND{arc}"] = parse(other, "AND2x2", arc)
+        return lib
 
 
 def hop(
@@ -89,50 +98,59 @@ def hop(
 def trunk(
     length: float, *, copies: int = 2, tap: float = 4.0, resistance: float = 24.0
 ) -> tuple[float, float, float, float]:
-    """One active run and an equal-length idle-wafer stub.
+    """One pair of pads and through-silicon vias, plus a cross-tie at each end.
 
-    Put the whole unused branch capacitance at the far end, plus both
-    sides of each join, three ties and four inactive/receiver pins.
-    Return far load in fF, distributed R and C per um, lumped series ohm.
+    Count both receivers and two inactive outputs. Put the entire tap
+    load at the far end for timing even on a wire driven from that end.
     """
     if length <= 0 or copies not in (1, 2) or min(tap, resistance) < 0:
         raise ValueError
     r, c = 8.89556 / copies, 0.0928446 * copies
-    lands = 2 * 2 * (12 + 0.32) + 3 * 20 * 0.2
-    return lands + 4 * tap + length * c, r, c, resistance
+    lands = 2 * (3 + 0.32) + 2 * 10 * 0.2
+    return lands + 4 * tap, r, c, resistance
 
 
-def serial(lib: dict[str, Cell]) -> None:
-    """Length and pin-loading sensitivity at the worst tabulated input edge."""
-    for copies, tap, length in (
-        (1, 4, 145),
-        (2, 4, 145),
-        (2, 4, 156),
-        (2, 4, 168),
-        (2, 6, 145),
-        (2, 6, 156),
-        (2, 8, 145),
-    ):
-        extra, r, c, resistance = trunk(length, copies=copies, tap=tap)
-        d, s, load = hop(lib["BUFx24"], 320, length, extra, r=r, c=c, scale=2, via=resistance)
-        print(
-            "two runs, copies/pin/um",
-            copies,
-            tap,
-            length,
-            "ps delay/edge, fF",
-            round(d, 3),
-            round(s, 3),
-            round(load, 3),
-        )
-        # A check on this specific library. Not a process guarantee.
-        assert (s <= 320) == (
-            copies == 2 and ((length <= 156 and tap == 4) or (length <= 145 and tap == 6))
-        )
+def select(
+    lib: dict[str, Cell],
+    *,
+    pairs: int = 66,
+    gate: float = 1.5,
+    branches: int = 3,
+    span: float = 50,
+    arc: int = 0,
+) -> tuple[float, ...]:
+    """One pulse tree per physical phase, eight in each tile.
+
+    A root buffer feeds local branches along the tile. One AND per
+    physical group masks this phase with the stable page decode. Each
+    AND drives four switches on each of two mats. Count wire capacitance
+    across the full tile width. Conservative series resistance to the
+    far endpoint, including the load on the other side of the source.
+    """
+    if min(branches, pairs, span, gate) <= 0 or arc not in (0, 1):
+        raise ValueError
+    a, b, g = lib["BUFx8"], lib["BUFx8"], lib[f"AND{arc}"]
+    opt = dict(r=11.8796, c=0.187426, scale=2.0)
+    pin = max(lib["AND0"].cap, lib["AND1"].cap) * 2
+    # Root, then one branch per section, then a local leaf.
+    d, s, f = hop(a, 320, 108, 2 * b.cap * branches, **opt)
+    n = math.ceil(pairs / branches)
+    u, t, h = hop(b, s, 108 / branches, n * pin, **opt)
+    p, e, leaf = hop(g, t, span, 8 * gate, **opt)
+    # The static page select sees at most five groups per tile.
+    w, j, k = hop(b, 320, 108, 8 * math.ceil(pairs / 16) * pin, **opt)
+    tree = 8 * (a.area + branches * b.area + pairs * g.area)
+    # 16 group and 8 phase registers, each preceded by one decode
+    # gate, plus 16 buffers for the vertical page nets.
+    area = (tree + 24 * (0.2916 + 0.10206) + 16 * b.area) * 4 / 0.4
+    cap = f + h * branches
+    active = 16 * cap + pairs * leaf
+    # Worst page address activity including unbalanced group sets.
+    watts = 16 * 8 * (active / 4 + 16 * k / 32) * 0.77**2 / 1e6
+    return d, s, u, t, p, e, w, j, cap, leaf, k, area, watts
 
 
 def sweep(lib: dict[str, Cell]) -> None:
-    """Side inputs are at the 7 nm cell pins. Scale the memory buffer delays by two."""
     buf = lib["BUFx4"]
     a, b = buf.evaluate(80, 23.04), buf.evaluate(80, 46.08)
     print(
@@ -140,57 +158,47 @@ def sweep(lib: dict[str, Cell]) -> None:
         (b[0] - a[0]) * 1000 / 23.04 / math.log(2),
         (b[1] - a[1]) * 1000 / 23.04 / math.log(9),
     )
-    serial(lib)
-    # Control: isolate the idle branch and retain its tap.
-    # Two contacts on each of two boundaries, three cross-ties,
-    # two wafer taps and two logic-side loads (4 fF each).
-    pads = 2 * 2 * (12 + 0.32) + 3 * 20 * 0.2
-    full = pads + 4 * 4
-    for length in (145, 156, 168):
-        for transition in (120, 320):
-            d, s, load = hop(
-                lib["BUFx24"],
-                transition,
-                length,
-                full,
-                r=8.89556,
-                c=0.0928446,
-                scale=2,
-                via=24,
-            )
-            print(
-                "loaded",
-                length,
-                "um, input",
-                transition,
-                "ps, delay and edge ps",
-                round(d, 3),
-                round(s, 3),
-                "fF",
-                round(load, 3),
-            )
-            assert (s <= 320) == (length < 168)
-    # 1.2 V is the switching energy check for the risers only.
-    # M9 0.63 V test with the 10-90% transition from the library.
-    for length, extra, key in (
-        (168, 61.28, "BUFx24"),
-        (196, 61.28, "BUFx24"),
-        (210, 61.28, "BUFx24"),
-        (168, 61.28, "BUFx8"),
-        (168, 2 * 61.28, "BUFx24"),
+    for copies, tap, length in (
+        (1, 4, 132),
+        (2, 4, 132),
+        (2, 4, 156),
+        (2, 8, 132),
+        (2, 8, 168),
+        (1, 12, 240),
+        (2, 12, 240),
     ):
-        d, s, load = hop(lib[key], 120, length, extra, r=8.89556, c=0.0928446, scale=2, via=24.0)
-        print("serial", key, length, "um", load, "fF", round(d, 3), "ps", round(s, 3), "ps edge")
-    print(
-        "Logic skip buffer, 110 um, ps, ps, fF",
-        hop(lib["BUFx4"], 120, 110, 4, r=8.89556, c=0.0928446),
-    )
-    # Longest trunk, with no tap loads at all, still has a slew problem.
-    print(
-        "Single-ended M6, no taps, ps, ps and fF",
-        hop(lib["BUFx24"], 120, 738, 0, r=11.8796, c=0.187426, scale=2),
-    )
-    for k in ("BUFx4", "BUFx24"):
+        far, r, c, via = trunk(length, copies=copies, tap=tap)
+        d, s, load = hop(lib["BUFx24"], 320, length, far, r=r, c=c, scale=2, via=via)
+        print("serial copies/pin/um", copies, tap, length, "ps delay/edge, fF", d, s, load)
+        if tap == 4 and length <= 156:
+            assert d < 500 and s < 320
+
+    for opts in ({}, {"branches": 2}, {"branches": 4}, {"gate": 2.0}, {"gate": 3}, {"span": 64}):
+        for arc in (0, 1):
+            result = select(lib, arc=arc, **opts)
+            d, s, u, t, p, e, w, j, cap, leaf, page, area, power = result
+            print("select", opts, arc, "edges", s, t, e, j)
+            print(
+                "ps to last edge, page edge, fF, um2, W",
+                d + u + p + e,
+                w + j,
+                cap,
+                leaf,
+                page,
+                area,
+                power,
+            )
+            if not opts:
+                # Launch the nominal phase ~0.21 ns after the pack
+                # boundary, then trim by path. Before trim, check
+                # the nominal delay and the full transition length.
+                print("phase flight, AND input / output 50% ps", d + u, d + u + p)
+                assert max(s, t, e, j) < 320 and w + j < 750
+                assert abs(212.5 + d + u + p - 937.5) < 90
+                assert 937.5 - 90 - p - t > 375
+                assert 212.5 + d + u + p + e < 1312.5
+    print("Logic skip buffer, 110 um, ps, ps, fF", hop(buf, 120, 110, 4, r=8.89556, c=0.0928446))
+    for k in ("BUFx4", "BUFx12", "BUFx16f", "BUFx24"):
         print(k, "area", lib[k].area, "um2, input", lib[k].cap, "fF")
 
 

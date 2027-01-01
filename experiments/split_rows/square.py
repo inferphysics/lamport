@@ -19,10 +19,12 @@ B = runpy.run_path(str(HERE / "bonds.py"))
 LEVELS = L["LEVELS"]
 STEP = 0.180
 TAPS = L["TAPS"]
-TILE_X = 4 * 2 * 12 * 0.476
+TILE_X = 4 * 2 * (12 * 0.476 + 0.288)
 TILE_Y = L["HEIGHT"] / 8 - L["BAY"]
 ACTIVE = TAPS * 0.100
-GIO = 66 * 16
+GIO = 66 * 8
+CONTROL_WIDTH = 7.5
+TAIL = 0.8
 OFFSET = 40.4
 BLSA = 0.50
 DRIVE = 0.17
@@ -36,6 +38,7 @@ class Space:
     sense: float
     io: float
     staging: float
+    select: float
     ends: float
     body: float
     slack: float
@@ -51,34 +54,42 @@ def budget(
     extra: float = 0.0,
     edge_scale: float = 0.90,
 ) -> Space:
-    """Allocate the high-voltage blocks at both ends and the data circuits in the middle."""
+    """One end holds the row drivers. Distribute part of shared control into the body."""
     if min(sa, sw, io, feature, edge_scale) <= 0 or extra < 0:
         raise ValueError
     assert math.isclose(B["UNIT"], TILE_X)
-    assert 0.476 * 4 * 2 * 12 * 16 <= L["WIDTH"] == B["WIDTH"]
+    assert TILE_X * 16 <= L["WIDTH"] == B["WIDTH"]
     assert (B["HEIGHT"] / 8 - L["BAY"]) == TILE_Y
-    assert TAPS == GIO + 8
+    assert TAPS == 2 * GIO + 8
     scale = (feature / 26) ** edge_scale
     control = scale * (165 * L["HEIGHT"] + 150 * L["WIDTH"]) / 128
     # Four sets, two arms, two groups of six BL columns with a pair
-    # of WLs each, at each of two ends and all levels. Count the
+    # of WLs each, driven at one end on all levels. Count the
     # decoded side enables as well as the bitline select controls.
-    n = 4 * 2 * 2 * 2 * LEVELS
-    drivers = (n + 4 * 2 * 12 * 2 + 4 * 2 * 12) * sw
-    ends = TILE_X * (TILE_Y - ACTIVE) - drivers - control
+    n = 4 * 2 * 2 * LEVELS
+    drivers = 2 * (n + 4 * 2 * 12 * 2 + 4 * 2 * 12) * sw
+    distributed = min(CONTROL_WIDTH * ACTIVE, control)
+    ends = TILE_X * (TILE_Y - ACTIVE - TAIL) - drivers - (control - distributed)
     sense = 4 * TAPS * sa
-    per = io + 2 * sw + extra
-    local = GIO * per + GIO // 4 * 0.44
+    # Eight latches per I/O. Four switch equivalents per lane and
+    # one precharge per four. Reserve strips for pipelined controls.
+    per = io + 4 * sw + extra
+    local = GIO * per + GIO // 4 * 0.88
     # Reserve nine serial groups under every tile, including those
-    # with only eight. Each has two drivers and eight extra receivers.
-    register = (10.13310 + 2 * 0.4374) * (feature / 7) ** 2 / 0.4 + 8 * per
+    # with only eight. Each has two drivers and four extra receivers.
+    register = (5.05926 + 2 * 0.4374) * (feature / 7) ** 2 / 0.4 + 4 * per
     stage = 9 * register
-    body = TILE_X * ACTIVE - sense - local - stage
+    # Eight phases, three branches, one AND per group, then 16
+    # buffered page selects. Include decoded and latched inputs.
+    tree = 8 * (4 * 0.17496 + 66 * 0.08748)
+    control_cells = 24 * (0.2916 + 0.10206) + 16 * 0.17496
+    select = (tree + control_cells) * (feature / 7) ** 2 / 0.4
+    body = TILE_X * ACTIVE - sense - local - stage - distributed - select
     # At every 1.6 um slice allocate four sets of 16 sense
-    # amplifiers, sixteen GIO circuits and four precharge taps.
-    width = TILE_X - (4 * 16 * sa + 16 * per + 4 * 0.44) / 1.6
-    slack = width * 11.6 - register
-    return Space(control, drivers, sense, local, stage, ends, body, slack, width)
+    # amplifiers, eight GIO circuits and two double precharge taps.
+    width = TILE_X - CONTROL_WIDTH - (4 * 16 * sa + 8 * per + 2 * 0.88) / 1.6
+    slack = width * 11.6 - register - select / 9
+    return Space(control, drivers, sense, local, stage, select, ends, body, slack, width)
 
 
 def stairs(
@@ -88,10 +99,10 @@ def stairs(
     if not 0 < diameter <= min(step, feed):
         raise ValueError
     # Keep one feed pitch in reserve. Return remaining space before that reserve.
-    height = (TILE_Y - ACTIVE) / 2 - LEVELS * step
+    height = TILE_Y - ACTIVE - TAIL - LEVELS * step
     across = math.floor(TILE_X / feed)
     rows = math.floor((height - feed) / feed)
-    need = 4 * 2 * 2 * LEVELS + 4 * 2 * 2 * 12
+    need = 2 * 16 * (LEVELS + 18)
     if min(across, rows) <= 0:
         raise ValueError
     return (
@@ -104,40 +115,108 @@ def stairs(
 
 
 def assignment(step: float = STEP, feed: float = 0.240) -> tuple[int, int, int]:
-    """Count the WL drives and select feeds in each independent end block."""
+    """Map both sets of row drivers, the WL selects and the BL selects.
+
+    A strip of six vertical BLs on each side of a pair of sets
+    needs 12 (WL) and six (BL) select lines. Reserve 12 columns
+    of row selects and an additional six for bitline selection.
+    """
     capacity, required, *_ = stairs(step, feed)
-    if capacity < required:
+    per = math.floor((TILE_X / 16) / feed)
+    rows = math.ceil((LEVELS + 18) / per)
+    tail = TILE_Y - ACTIVE - TAIL - LEVELS * step
+    if capacity < required or (2 * rows + 1) * feed > tail:
         raise ValueError
-    per = math.floor(TILE_X / feed)
-    # First map the straps, then the 12 per-side select lines.
     sites = set()
     stops = set()
-    for m, arm, tile in product(range(4), range(2), range(2)):
-        group = 4 * m + 2 * arm + tile
-        for level in range(LEVELS + 12):
-            i = 16 * level + group
-            pos = i % per, i // per
+    for d, group in product(range(2), range(16)):
+        for idx in range(LEVELS + 18):
+            pos = group * per + idx % per, d * rows + idx // per
             assert pos not in sites
             sites.add(pos)
         for k, side, z in product(range(6), range(2), range(LEVELS)):
-            # Two staircase contacts per bitline column on each level.
-            key = group * 12 + 2 * k + side, z
+            key = d, group * 12 + 2 * k + side, z
             assert key not in stops
             stops.add(key)
-    assert len(sites) == required and len(stops) == 4 * 2 * 12 * 2 * LEVELS
-    return len(sites), len(stops), len({i for i, _ in stops})
+    assert len(sites) == required and len(stops) == 2 * 4 * 2 * 12 * 2 * LEVELS
+    return len(sites), len(stops), len({i for _, i, _ in stops})
 
 
-def tracks(*, horizontal: float = 0.100, cross: float = 0.100) -> tuple[int, int, int, float]:
-    """Gross tracks on two horizontal and one orthogonal layer. No congestion credit."""
+def routing(lead: float = 0.1, layers: int = 6) -> tuple[int, int, int]:
+    """Conservative cut across steps for one deck and one group of six BLs.
+
+    Count every lead crossing the narrowest cut. Add the BL selects
+    and allow one blank track at both edges of each metal plane.
+    """
+    if lead <= 0 or layers < 1:
+        raise ValueError
+    width = TILE_X / 16
+    tracks = math.floor(width / lead) - 2
+    return tracks, layers * tracks, layers * tracks - (LEVELS + 18)
+
+
+def elevator(width: float = 288.0, bore: float = 40.0, shift: float = 10.0) -> tuple[float, ...]:
+    """One post per arm and tap. Distances in nm, clearance to an arm edge."""
+    # Place pairs in the unused stripe, staggering every other hit.
+    if width <= 0 or shift < 0 or bore <= 0 or shift >= bore:
+        raise ValueError
+    pos = [(width / 4 * (1 + 2 * (i % 2)), 50 + 100 * i) for i in range(TAPS)]
+    spacing = min(math.dist(pos[i], pos[i + d]) for d in (1, 2) for i in range(TAPS - d))
+    outer = min(width / 4, spacing / 2) - shift
+    if outer <= bore / 2:
+        raise ValueError
+    return spacing, outer, outer - bore / 2, bore - shift
+
+
+def post(
+    length: float = 12.0,
+    *,
+    bore: float = 40.0,
+    outside: float = 80.0,
+    resistivity: float = 2 * (19.3 + 23.4) / 2,
+    er: float = 3.9,
+) -> tuple[float, float]:
+    """Cylinder with a surrounding grounded shell. Length um, radii nm, rho uOhm cm."""
+    if min(length, bore, er, resistivity) <= 0 or 2 * outside <= bore:
+        raise ValueError
+    r = 0.01 * resistivity * length / (math.pi * (0.0005 * bore) ** 2)
+    c = 2 * math.pi * 8.8541878128e-3 * er * length / math.log(2 * outside / bore)
+    return r / 1000, c
+
+
+def land(edge: float = 90.0, gap: float = 20.0, count: int = 4) -> float:
+    """Square metal landing. Charge two faces, then double for fringing."""
+    if min(edge, gap, count) <= 0:
+        raise ValueError
+    return count * 4 * 3.9 * 8.8541878128e-6 * edge**2 / gap
+
+
+def lift() -> tuple[float, float]:
+    """Via and local strap. Include the unselected deck in both cases."""
+    r, c = post(outside=elevator()[1])
+    return r + 2.7 * 12 / 8, c + 1.1 * 12 / 8 + max(land(), 0.8)
+
+
+def word_feed() -> tuple[float, float]:
+    """24 um post. Then go all the way across and down the steps at M6 RC."""
+    r, c = post(24, bore=110, outside=110)
+    route = TILE_X / 16 + (TILE_Y - ACTIVE - TAIL)
+    return r + route * 11.8796e-3, c + route * 0.187426 + land(160, count=5) + 1.1 * 12 / 8
+
+
+def tracks(*, horizontal: float = 0.160, cross: float = 0.100) -> tuple[int, int, int, float]:
+    """Two horizontal data layers, a phase layer and one orthogonal layer."""
     if min(horizontal, cross) <= 0:
         raise ValueError
     # Each GIO pair occupies one track per horizontal layer.
-    # For each block reserve 9 x 8 x 2 orthogonal jogs to the
+    # For each block reserve 9 x 4 x 2 orthogonal jogs to the
     # registers, plus prefetch selectors and two serial tracks per unit.
     h = math.floor(ACTIVE / horizontal + 1e-8)
-    n = 9 * 8 * 2 + 16 + 2 * 9
+    n = 9 * 4 * 2 + 16 + 2 * 8 + 2 * 9
     v = math.floor(budget().width / cross)
+    # Count eight phase trunks AND eight phase branches, as well
+    # as sixteen page nets and two lines per register. Cross-section below includes this
+    # number even for lines which need only part of the height.
     # Maximum simultaneous differential jogs at any cross-section.
     # Add spans between the local receiver cluster center and every
     # physical port bit. All spans are in hundredths of a micrometre.
@@ -150,8 +229,8 @@ def tracks(*, horizontal: float = 0.100, cross: float = 0.100) -> tuple[int, int
             register = 580 + 1160 * (idx // 16)
             lane, group = divmod(wire, 66)
             assert lane in (0, 1)
-            for b in range(8):
-                tap = 160 * group + 80 * lane + 10 * b + 5
+            for b in range(4):
+                tap = 160 * group + 80 * lane + 20 * b + 10
                 u, z = sorted((tap, register))
                 longest = max(longest, z - u)
                 lines[u] += 2
@@ -161,7 +240,7 @@ def tracks(*, horizontal: float = 0.100, cross: float = 0.100) -> tuple[int, int
             a += change
             peak = max(peak, a)
         assert a == 0
-    return h - GIO, v - n, v - peak - 16 - 2 * 9, longest / 100
+    return h - GIO, v - n, v - peak - 16 - 2 * 8 - 2 * 9, longest / 100
 
 
 def decks(
@@ -186,12 +265,12 @@ def decks(
 
 def cup(
     *,
-    length: float = 135.0,
-    width: float = 80.0,
-    height: float = 60.0,
+    length: float = 140.0,
+    width: float = 79.0,
+    height: float = 59.0,
     wall: float = 5.5,
-    film: float = 6.5,
-    eot: float = 0.41,
+    film: float = 7.5,
+    eot: float = 0.37,
     covered: float = 0.90,
     folded: bool = True,
 ) -> tuple[float, float, float, float]:
@@ -217,7 +296,7 @@ def bitline(levels: int = LEVELS, selector: int = 12, extra: float = 0.0) -> flo
     """Use the full 0.128 fF slope and extra parasitics increasing with height."""
     if min(levels, selector) <= 0 or extra < 0:
         raise ValueError
-    return 0.128 * levels + 1.1 * selector / 8 + 1.4 * levels / 87 + extra
+    return 0.128 * levels + 1.1 * selector / 8 + 1.4 * levels / 87 + lift()[1] + extra
 
 
 def margin(
@@ -254,7 +333,7 @@ def settle(
     cell: float,
     bl: float,
     drive: float = 1.0,
-    series: float = 46.1876,
+    series: float = 46.1876 + lift()[0],
     *,
     driver: float = 6.0,
     share: bool = False,
@@ -310,9 +389,10 @@ def wire(
     # 2 V / 50 uA treated as a series switch. 2.7 kOhm scaled
     # to twelve bitlines may already include part of that resistance.
     switch = 40 * select
-    word_r = 19.9 * cols / 1024 * line + switch
-    word_c = (94.4 + 33.2) * cols / 1024 * cw
-    bl_r = (0.0167 * levels + 2.7 * 12 / 8) * line + switch
+    r, c = word_feed()
+    word_r = (19.9 * cols / 1024 + r) * line + switch + 6
+    word_c = ((94.4 + 33.2) * cols / 1024 + c) * cw
+    bl_r = (0.0167 * levels + 2.7 * 12 / 8 + lift()[0]) * line + switch
     bl_c = bitline(levels, extra=extra)
     # Times to 1%, including IV sensitivity at the storage device.
     # mV/uA is kOhm. Change this independently of the selector.
@@ -344,6 +424,16 @@ def main() -> None:
         print(opts, "end, body, register slack", z.ends, z.body, z.slack)
     print("feed sites, needed, clearance, aspect, step relief", stairs())
     print("drives, taps, X positions", assignment())
+    print("stair tracks", routing())
+    print(
+        "post window",
+        elevator(),
+        "kOhm, fF",
+        post(outside=elevator()[1]),
+        "with landing and strap",
+        lift(),
+    )
+    print("word feed", word_feed())
     print("track slacks and furthest jog", tracks())
     for width in (40, 60, 80):
         for count in (1, 2, 3, 4):
@@ -357,6 +447,17 @@ def main() -> None:
     leak = 0.02 + side * 2e8
     print("fF, gap, end, cm2, fA", *cup(), leak)
     print("strict bitline fF", bitline())
+    for eot, film in ((0.41, 6.5), (0.37, 8.7), (0.37, 7.5)):
+        for size in (78, 79, 80):
+            cap, gap, _, leak_area = cup(width=size, height=size - 20, film=film, eot=eot)
+            print(
+                "film, width, fF, plate nm, mV",
+                film,
+                size,
+                cap,
+                gap,
+                margin(cap, offset=2 * OFFSET, leak=0.02 + 2e8 * leak_area),
+            )
     for c in (cs, 4.0, 3.55, cup(folded=False)[0]):
         for opts in (
             {"leak": leak},

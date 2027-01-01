@@ -73,10 +73,32 @@ module protect (
         even_half <= ^rows[15:0];
         odd_half <= ^rows[31:16];
     end
-    // Column i>0 is {1, parity(i), i[9:0]}. Replace 0x800 at
-    // position zero with 0x007. Reserve all units for check bits.
+    // Use another set of odd columns for 18 data positions. Fold
+    // their changes in parallel with the standard partial reductions.
+    // Mark them with bits 11:10 = 01. Fold parity into digit 4.
+    function automatic [17:0] delta(input [1023:0] q);
+        integer j;
+        begin
+            delta = {15'b0,q[354:352]};
+            for (j=0; j<16; j=j+1)
+                if (j!=11) delta[(j<11 ? 3 : 2)+j] = q[543 + 32*j];
+        end
+    endfunction
+    wire [17:0] special = delta(q1);
+    reg [3:0] middle;
+    reg flip3, fill3;
+    reg [11:0] adjust;
+    always @(posedge clk) begin
+        middle[0] <= ^(special[8:0] & 9'h0b1);
+        middle[1] <= ^(special[8:0] & 9'h14e);
+        middle[2] <= ^(special[17:9] & 9'h0c6);
+        middle[3] <= ^(special[17:9] & 9'h139);
+        flip3 <= middle[0] ^ middle[2];
+        fill3 <= middle[1] ^ middle[3];
+        adjust <= {flip3 ^ fill3 ^ q3[0],fill3,5'd0,flip3,1'b0,{3{q3[0]}}};
+    end
     wire [11:0] parity = {even_half ^ odd_half, left[5] ^ right[5],
-                          left[4:0],right[4:0]} ^ (12'h807 & {12{q4[0]}});
+                          left[4:0],right[4:0]} ^ adjust;
     // The 30 address columns have one bit in each of three fields.
     // An address-only mismatch may alias but cannot trigger correction.
     reg [29:0] addr;
@@ -102,10 +124,15 @@ module protect (
     reg [31:0] hi, lo;
     reg [11:0] unit_bit;
     reg wrong, data_bit, any_error;
+    wire lo_slot = s[9:5]==11 && !s[3] && !s[2] && !(&s[1:0]);
+    wire hi_slot = s[9] && &s[3:0] && s[8:5]!=11;
+    wire alternate = (lo_slot && !s[4]) || (hi_slot && s[4]);
+    wire [4:0] digit = s[11] ? s[4:0] :
+                       s[10] ? {s[9],s[3:0]} : 5'd0;
     for (genvar j=0; j<32; j=j+1) begin : decode
         always @(posedge clk) begin
             hi[j] <= s[9:5]==j;
-            lo[j] <= s[11] ? s[4:0]==j : j==0;
+            lo[j] <= digit==j;
         end
     end
     for (genvar k=0; k<12; k=k+1) begin : units
@@ -114,7 +141,8 @@ module protect (
     always @(posedge clk) begin
         wrong <= ^s;
         any_error <= |s;
-        data_bit <= (s[11] && |s[9:0]) || s==12'h007;
+        data_bit <= (s[11] && |s[9:0] && !alternate) ||
+                    (!s[11] && s[10] && (lo_slot || hi_slot)) || s==12'h007;
         c6 <= r5 ? c5 : s;
     end
     reg [31:0] hit_row, hit_col;
@@ -122,7 +150,7 @@ module protect (
     wire valid_change = wrong && data_bit;
     always @(posedge clk) begin
         hit_row <= hi & {32{r6 && valid_change}};
-        // Only syndrome 0x007 maps to position 0 without bit 11.
+        // The exception for position 0 has syndrome 0x007.
         hit_col <= lo;
         c7 <= c6 ^ (r6 ? unit_bit : 12'b0);
         fixed_error <= r6 && (valid_change || |unit_bit);

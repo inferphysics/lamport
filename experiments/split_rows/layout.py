@@ -1,4 +1,4 @@
-"""Geometric and access checks for the two-wafer proposal.
+"""Geometric and access checks for the dual-deck proposal.
 
 Run with Python from the project root. Units are um and ns unless noted.
 These are checks on budgets and logical addressing, not a routed die.
@@ -15,14 +15,14 @@ from pathlib import Path
 HOME = Path(__file__).resolve().parent
 IM = runpy.run_path(str(HOME / "control/image.py"))
 R = IM["R"]
-# Physical cell coordinates (per port): two wafers, eight strips, 64 sense pairs
+# Physical cell coordinates (per port): two decks, eight strips, 64 sense pairs
 # per strip, two arms per pair, twelve vertical bitlines per arm and tap.
-WAFERS, STRIPS, PAIRS = 2, 8, 64
+DECKS, STRIPS, PAIRS = 2, 8, 64
 ARMS, SELECT, LEVELS, USED = 2, 12, 128, 122
 TAPS, SPARE, CHECK = 1064, 65, 12
 WIRE = 1024 + CHECK
 ROWS = int(R["ROWS"])
-WIDTH, HEIGHT, BAY = 738, 1464, 24
+WIDTH, HEIGHT, BAY = 768, 1248, 18
 ALL = (1 << 16) - 1
 
 
@@ -41,7 +41,7 @@ def position(plane: int, pair: int, row: int, mat: int) -> tuple[int, ...]:
 
 def inverse(d: int, s: int, x: int, a: int, k: int, z: int, side: int) -> tuple[int, ...]:
     """Physical section to plane, low bank number, row, mat. Reject all guard addresses."""
-    dims = (WAFERS, STRIPS, PAIRS, ARMS, SELECT, USED, 2)
+    dims = (DECKS, STRIPS, PAIRS, ARMS, SELECT, USED, 2)
     p = d, s, x, a, k, z, side
     row = 2 * USED * (k // 2) + 2 * z + ((side ^ z ^ x) & 1)
     if row >= ROWS or any(not 0 <= q < n for q, n in zip(p, dims, strict=True)):
@@ -49,18 +49,27 @@ def inverse(d: int, s: int, x: int, a: int, k: int, z: int, side: int) -> tuple[
     return d + 2 * a, x // 4 + 16 * (k % 2), row, 16 * (x // 2 % 2) + 2 * s + x % 2
 
 
+def permute(wire: int) -> int:
+    """A fixed involution inside a single mat on the logic die."""
+    if wire in (0, 4):
+        return wire ^ 4
+    if 512 <= wire < 1024 and wire % 32 in (0, 1, 12, 13):
+        return wire ^ 12
+    return wire
+
+
 def lane(wire: int) -> tuple[int, int]:
     if not 0 <= wire < WIRE:
         raise ValueError(wire)
     if wire >= 1024:
         return wire - 1024, 64
-    upper, col = divmod(wire, 512)
+    upper, col = divmod(permute(wire), 512)
     mat, group = divmod(col, 32)
     return mat, group + upper * 32
 
 
 def skip(group: int, fault: int) -> int:
-    """A static steering code per shared path. The same skip on both wafers."""
+    """A static steering code per shared path. The same skip on both decks."""
     if not (0 <= group < SPARE and 0 <= fault <= SPARE):
         raise ValueError
     return group + int(group >= fault)
@@ -107,19 +116,50 @@ def repair_check() -> tuple[int, int, int]:
     return directed, live, cases
 
 
+def rotated(pair: int, physical: int, *, raw: bool = False) -> int:
+    """Choose one of sixteen open pairs by the as-wired group number.
+
+    Decode the low four pair bits once per 4 KiB page. Each tile drives one group
+    in sixteen. The selective raw controller can still open an arbitrary
+    subset in physical order. Reads need no data transpose.
+    """
+    if not 0 <= pair < 32 or not 0 <= physical <= SPARE:
+        raise ValueError
+    return pair if raw else pair ^ (physical & 15)
+
+
+def phase(beat: int, physical: int) -> int:
+    """Exchange the 16-beat halves on alternate runs of 16 groups."""
+    if not 0 <= beat < 32 or not 0 <= physical <= SPARE:
+        raise ValueError
+    return beat ^ (physical & 16)
+
+
 def cell(
-    plane: int, pair: int, row: int, beat: int, wire: int, *, fault: int = SPARE
+    plane: int, pair: int, row: int, beat: int, wire: int, *, fault: int = SPARE, raw: bool = False
 ) -> tuple[int, ...]:
     """One of 32 beats at this port. Omit physical group fault on this mat."""
     if not 0 <= beat < 32:
         raise ValueError(beat)
     mat, group = lane(wire)
-    head = position(plane, pair, row, mat + 16 * (beat // 16))
-    return (*head, 16 * skip(group, fault) + beat % 16)
+    physical = skip(group, fault)
+    half = phase(beat, physical) // 16
+    head = position(plane, rotated(pair, physical, raw=raw), row, mat + 16 * half)
+    return (*head, 16 * physical + beat % 16)
 
 
 def address(
-    d: int, s: int, x: int, a: int, k: int, z: int, side: int, bit: int, *, fault: int = SPARE
+    d: int,
+    s: int,
+    x: int,
+    a: int,
+    k: int,
+    z: int,
+    side: int,
+    bit: int,
+    *,
+    fault: int = SPARE,
+    raw: bool = False,
 ) -> tuple[int, ...]:
     """Invert steering. An omitted group or guard has no address."""
     plane, pair, row, col = inverse(d, s, x, a, k, z, side)
@@ -127,17 +167,17 @@ def address(
     physical, beat = divmod(bit, 16)
     group = unskip(physical, fault)
     if 0 <= group < 64:
-        wire = 512 * (group // 32) + 32 * mat + group % 32
+        wire = permute(512 * (group // 32) + 32 * mat + group % 32)
     elif group == 64 and mat < CHECK:
         wire = 1024 + mat
     else:
         raise ValueError((col, bit))
-    return plane, pair, row, 16 * half + beat, wire
+    return plane, rotated(pair, physical, raw=raw), row, phase(16 * half + beat, physical), wire
 
 
 def geometry() -> tuple[int, int, int]:
     """Count physical cells, primary cells including check bits and payload bytes per port."""
-    raw = WAFERS * STRIPS * PAIRS * ARMS * SELECT * LEVELS * 2 * TAPS
+    raw = DECKS * STRIPS * PAIRS * ARMS * SELECT * LEVELS * 2 * TAPS
     primary = 4 * 32 * ROWS * 32 * WIRE
     payload = 4 * 32 * ROWS * 4096
     # Each arm contains six 244-row blocks per bank half.
@@ -208,44 +248,156 @@ def transfers() -> tuple[int, int]:
 
 
 def burst_check() -> tuple[int, int, int]:
-    """At fixed beat, active x indices are 24 columns apart and taps have stride 16.
+    """Minimum X separation in BL columns, Y windows, then failures one tap past.
 
-    Count the vulnerable next sizes too. Include spare sites even if the original
-    and spare cannot both be used. A rectangle spanning strips or levels can
-    only remove bits for the current codeword, which goes to just one level.
+    A physical Y run is on a single BL column, and can span multiple
+    levels and sides. Each codeword uses only one row. A mat contributes
+    at most one bit to it per 512 taps. Include check and spare positions.
     """
     widths = []
-    for arm, k, bank in product(range(2), range(12), range(2)):
+    for arm, k in product(range(2), range(12)):
         start = 12 * arm + k
-        seq = [24 * (4 * low + 2 * bank + m) + start for low in range(16) for m in range(2)]
+        seq = [24 * x + start for x in range(64)]
         widths.extend(y - x for x, y in pairwise(seq))
-    # Allow adjacent strips to address the same x. Their active Y bands
-    # are separated by 183 - 106.4 um, far over sixteen 0.100 um pitches.
-    assert HEIGHT / 8 - TAPS * 0.1 > 1.6
+    # Overcount all 66 groups in their physical order, even though
+    # the skip always removes one. Check the seam between bands too.
+    pitch = round(HEIGHT / 8 * 10)
+    assert pitch == 1560
     count = failures = 0
-    for mat in range(16):
-        seq2 = [i % 16 if (i // 16 <= 64 or mat < CHECK) else -1 for i in range(16 * (SPARE + 1))]
-        for i in range(len(seq2) - 15):
-            selected = [v for v in seq2[i : i + 16] if v >= 0]
+    for half in range(2):
+        ids = [
+            (rotated(0, i // 16), phase(16 * half + i % 16, i // 16))
+            for i in range(16 * (SPARE + 1))
+        ]
+        seq2 = ids + [None] * (pitch - len(ids)) + ids
+        for i in range(pitch):
+            selected = [v for v in seq2[i : i + 512] if v is not None]
             assert len(set(selected)) == len(selected)
             count += 1
-            if i + 16 < len(seq2):
-                failures += seq2[i] >= 0 and seq2[i] == seq2[i + 16]
+            failures += seq2[i] is not None and seq2[i] == seq2[i + 512]
     return min(widths), count, failures
+
+
+def windows() -> tuple[int, int, int]:
+    """Exhaust all repair settings and nonempty corruptions on one X line.
+
+    Up to three positions in one codeword can be hit in a full strip.
+    Cross-check the physical permutation, endpoint classes and decoder.
+    """
+    from itertools import combinations
+
+    ecc = runpy.run_path(str(HOME / "ecc/check.py"))
+    check = ecc["classify"]
+    col = ecc["data_column"]
+    faults = seen = 0
+    triples = set()
+    for mat in range(16):
+        wires = {g: w for w in range(WIRE) for m, g in [lane(w)] if m == mat}
+        assert len(wires) == 64 + int(mat < CHECK)
+        for fault in range(SPARE + 1):
+            by_word: dict[tuple[int, int], list[int]] = {}
+            for g, w in wires.items():
+                # At a fixed X and physical beat, undo the permutation.
+                # All other X and beat choices translate these labels by
+                # the same XOR. They give the same sets of wire numbers.
+                p = skip(g, fault)
+                pair = rotated(0, p)
+                beat = phase(0, p)
+                loc = cell(0, pair, 0, beat, w, fault=fault)
+                assert loc[1:3] == (mat // 2, mat % 2) and loc[-1] == p * 16
+                assert address(*loc, fault=fault) == (0, pair, 0, beat, w)
+                by_word.setdefault((pair, beat), []).append(w)
+                seen += 1
+            assert len(by_word) == 32
+            for word in by_word.values():
+                assert 1 <= len(word) <= 3
+                for n in range(1, len(word) + 1):
+                    for error in combinations(word, n):
+                        s = 0
+                        for w in error:
+                            s ^= col(w) if w < 1024 else 1 << (w - 1024)
+                        expected = "data" if error[0] < 1024 else "check"
+                        assert check(s) == (expected if n == 1 else "poison")
+                        faults += 1
+                        if n == 3:
+                            triples.add(tuple(sorted(error)))
+    # More than one physical X line can defeat the code. The first
+    # four groups of a mat now use distinct tiles on this beat.
+    assert col(1) ^ col(2) ^ col(4) == col(7)
+    assert len({cell(0, 0, 0, 0, w)[2] for w in (1, 2, 4)}) == 3
+    return seen, faults, len(triples)
+
+
+def service_coverage() -> tuple[int, int, int, int]:
+    """Do the factory programs reach every in-service bit after repair?
+
+    At fixed plane, half, row, mat and physical group g, changing the
+    raw pair by g mod 16 sends it to the same cell as service. The half
+    and tap permutations are common. Exhaust the independent domains
+    below instead of iterating over whole stacks or content patterns.
+    """
+    coverage = runpy.run_path(str(HOME / "screen/paired/coverage.py"))
+    masks = [x ^ y for x in coverage["partitions"]() for y in (0, ALL)]
+    assert len(masks) == 14
+    reached = [sum((mask >> tile) & 1 for mask in masks) for tile in range(16)]
+    assert reached == [7] * 16
+
+    # The controller selects a physical tile in raw mode. The access
+    # is single-driver and on an enabled tile, including shifted lanes.
+    pins = pairs = gates = 0
+    for g in range(66):
+        for pair, beat in product(range(32), range(32)):
+            raw = pair ^ (g % 16)
+            assert rotated(pair, g) == rotated(raw, g, raw=True)
+            assert raw // 16 == pair // 16
+            assert phase(beat, g) == (beat + 16 * (g // 16)) % 32
+            pairs += 1
+        for mask in masks:
+            for raw in range(16):
+                if not (mask >> raw & 1):
+                    continue
+                assert rotated(raw, g, raw=True) == raw
+                gates += 1
+
+    # Iterate all skip settings and data/check paths. Use end rows
+    # from both the first and truncated final block on all four planes.
+    live = 0
+    for w, fault in product(range(WIRE), range(66)):
+        mat, group = lane(w)
+        g = group + int(group >= fault)
+        assert g != fault and g < 65 + int(mat < CHECK)
+        # Pin plus the 16-way pair and 32-beat bijection covers this
+        # many cells per fixed row, bank half and plane, for this test.
+        live += 16 * 32
+        for plane, row in product(range(4), (243, 1455)):
+            low = (w + 3 * fault + plane) % 16
+            pair = low + 16 * (plane % 2)
+            beat = (w + fault + row) % 32
+            raw = pair ^ (g % 16)
+            a = cell(plane, pair, row, beat, w, fault=fault)
+            b = cell(plane, raw, row, beat, w, fault=fault, raw=True)
+            assert a == b and a[-1] // 16 == g and a[2] // 4 == raw % 16
+            assert address(*a, fault=fault, raw=True) == (plane, raw, row, beat, w)
+            assert address(*a, fault=fault) == (plane, pair, row, beat, w)
+            pins += 1
+    # Omitting the bypass with a partial mask would select a closed tile.
+    assert masks[0] == 0x8787
+    assert masks[0] & 1 and not (masks[0] >> rotated(0, 3) & 1)
+    return pins, pairs, gates, live
 
 
 def checkerboard() -> int:
     """The raw generator uses beat XOR row XOR mat. Check against 3-D cell parity."""
     n = 0
-    # Selector, physical wafer and burst half change only even offsets.
+    # Selector, physical deck and burst half change only even offsets.
     for row, mat, beat in product(range(ROWS), range(2), range(16)):
         wire = 32 * mat
-        _, _, x, a, k, z, side, bit = cell(0, 0, row, beat, wire)
+        _, _, x, a, k, z, side, bit = cell(0, 0, row, beat, wire, raw=True)
         physical_x = 2 * (24 * x + 12 * a + k) + side
         assert ((physical_x ^ z ^ bit) & 1) == ((row ^ mat ^ beat) & 1)
         n += 1
     for beat, wire in product(range(32), range(WIRE)):
-        _, _, x, a, k, z, side, bit = cell(3, 31, 1455, beat, wire)
+        _, _, x, a, k, z, side, bit = cell(3, 31, 1455, beat, wire, raw=True)
         j = wire // 32 if wire < 1024 else wire - 1024
         assert (x ^ j) & 1 == 0 and bit % 16 == beat % 16
     return n
@@ -345,18 +497,15 @@ def pad_map() -> dict[tuple[int, int], str]:
 
 
 def staggered() -> dict[tuple[float, float], str]:
-    """80 um staggered array. Logical connections are those of pad_map.
-
-    Centers in um. Full columns alternate with columns inset at both
-    ends. The host faces north and the ring directions complement each
-    other across the vertical centerline. Reflections keep the row phase.
-    """
+    """Counterpart of pad_map. Coordinates from upper left, micrometres."""
+    cols, rows = 43, 62
+    sx, sy, height = 69.5, 80, 5040
     square = pad_map()
     pads: dict[tuple[float, float], str] = {}
 
     def center(x: int, y: int) -> tuple[float, float]:
-        assert 0 <= x < 41 and 0 <= y < 73 - x % 2
-        return 90 + 70.5 * x, 72 + 80 * y + 40 * (x % 2)
+        assert 0 <= x < cols and 0 <= y < rows - x % 2
+        return 1560 + sx * (x - (cols - 1) / 2), height / 2 + sy * (y - (rows - 1 - x % 2) / 2)
 
     def assign(x: int, y: int, name: str) -> None:
         point = center(x, y)
@@ -368,24 +517,24 @@ def staggered() -> dict[tuple[float, float], str]:
             continue
         if name.startswith("H"):
             k = 2 * (x - 6) + y // 2
-            assign(10 + k // 2, 4 * (k % 2), name)
+            assign((cols - 21) // 2 + k // 2, 4 * (k % 2), name)
         elif name.startswith("C"):
             k = int(name[1:])
-            assign(7 + k, 70 - 2 * ((k + 5) % 4), name)
+            assign((cols - 27) // 2 + k, rows - 2 - 2 * ((k + 5) % 3), name)
         else:
             side = name.startswith("E")
-            # Six groups of 20, with the same site permutation on each edge.
             lane, tap = divmod(32 - x if side else x, 3)
             half, offset = divmod(y - 16, 10)
             block = 3 * half + lane
             k, m = divmod(2 * offset + tap // 2, 4)
-            depth = 3 * m + (k + block) % 3
-            assign(40 - depth if side else depth, 4 + 9 * block + 2 * k + m % 2, name)
+            depth = 3 * m + (k + 2 * block) % 3
+            assign(cols - 1 - depth if side else depth, 5 + 8 * block + 2 * k + m % 2, name)
     assert len(pads) == 306 and set(pads.values()) == set(square.values()) - {"P", "G"}
-    for x in range(41):
-        for y in range(73 - x % 2):
-            pads.setdefault(center(x, y), "PG"[(x + x // 2 + y) % 2])
-    assert len(pads) == 2973
+    for x in range(cols):
+        for y in range(rows - x % 2):
+            phase = x + x // 2
+            pads.setdefault(center(x, y), "PG"[(phase + y) % 2])
+    assert len(pads) == cols * rows - cols // 2
     return pads
 
 
@@ -407,8 +556,10 @@ def main() -> None:
     print("Cells per port, raw and with checks, payload B", geometry())
     print("Column addresses, openings and active mats", array_check())
     print("Burst pins and mat selects", transfers())
-    print("Minimum X spacing, Y windows, failures at length 17", burst_check())
+    print("Minimum X spacing, Y windows, failures at length 513", burst_check())
+    print("Line endpoints, corruption cases and distinct triples", windows())
     print("Raw pattern, row/parity/beat combinations", checkerboard())
+    print("Service vs raw, endpoints, phase classes, mask checks, cells", service_coverage())
     print("External contacts", len(staggered()))
     print("Repair paths, taps, settings", repair_check())
     for panels, head in product((14, 15), (False, True)):

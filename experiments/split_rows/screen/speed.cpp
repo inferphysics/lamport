@@ -58,6 +58,8 @@ static U tag(U i) {
 }
 
 static U signature(U n) {
+    if ((n>=352 && n<=354) || ((n&543)==543 && n!=895))
+        return 1024 + (n ^ (16 * __builtin_parity(n)));
     return n ? 2048 + 1024 * __builtin_parity(n) + n : 7;
 }
 

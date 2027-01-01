@@ -23,6 +23,10 @@ BUNDLES = (
 
 
 def data_column(i: int) -> int:
+    # Change 18 columns. Move their marker from bit 11 to bit 10,
+    # and store even parity on the low ten bits by toggling bit 4.
+    if 352 <= i <= 354 or (i & 543 == 543 and i != 895):
+        return 1024 | (i ^ ((i.bit_count() & 1) << 4))
     return 2048 | (i.bit_count() % 2 << 10) | i if i else 7
 
 
@@ -64,8 +68,17 @@ def classify(syndrome: int) -> str:
         return "clean"
     if syndrome.bit_count() == 1:
         return "check"
-    if syndrome == 7 or (syndrome & 2048 and syndrome & 1023 and syndrome.bit_count() % 2):
+    if syndrome == 7:
         return "data"
+    if syndrome.bit_count() % 2:
+        i = syndrome & 1023
+        if syndrome & 2048:
+            if i and not (352 <= i <= 354 or (i & 543 == 543 and i != 895)):
+                return "data"
+        elif syndrome & 1024:
+            j = i & ~16
+            if 352 <= j <= 354 or (j & 527 == 527 and j != 879):
+                return "data"
     return "poison"
 
 
@@ -81,7 +94,7 @@ def exhaust() -> tuple[int, int, int]:
 
     # A wrong address alone contributes one parity per field. Even errors
     # can be zero. Odd errors always affect all three fields and cannot
-    # equal the special 7, a unit column or any column with bit 11.
+    # equal the special 7, a unit column or a column with either marker bit.
     assert all(
         (a & 7).bit_count() == (a >> 3 & 7).bit_count() == (a >> 6 & 15).bit_count() == 1
         for a in address

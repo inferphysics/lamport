@@ -18,10 +18,10 @@ TOOLS = runpy.run_path(str(HERE.parent / "screen/synth.py"))
 def synth(work: Path, abc: str) -> float:
     (work / "constraint").write_text("set_driving_cell BUFx4_ASAP7_75t_R\nset_load 4\n")
     lib = "-liberty SIMPLE_TT.lib -liberty INVBUF_TT.lib"
-    (work / "map.ys").write_text(f"""read_verilog -sv burst8.v
-hierarchy -check -top burst8
-setattr -set keep 1 burst8/w:bits
-synth -top burst8 -noabc
+    (work / "map.ys").write_text(f"""read_verilog -sv burst4.v
+hierarchy -check -top burst4
+setattr -set keep 1 burst4/w:bits
+synth -top burst4 -noabc
 check -assert
 dfflibmap -liberty SEQ_TT.lib
 abc -D 400 -constr constraint -exe {abc} {lib}
@@ -40,40 +40,40 @@ write_verilog -noattr -noexpr -nodec -simple-lhs net.v
 
     pattern = r"(DFFHQNx1_ASAP7_75t_R \w+ \([^;]*?\.QN\()(\w+(?:\[\d+\])?)\)"
     out, n = re.subn(pattern, protect, (work / "net.v").read_text())
-    if n != 16:
-        raise ValueError(f"Expected 16 registered outputs, found {n}")
+    if n != 8:
+        raise ValueError(f"Expected 8 registered outputs, found {n}")
     (work / "post.v").write_text(out.replace("endmodule", "\n".join(pads) + "\nendmodule"))
     return float(area) + n * 0.10206
 
 
 def prove(work: Path) -> None:
-    # No reset required. After one parallel load followed by eight
+    # No reset required. After one parallel load followed by four
     # serial inputs and a commit both state vectors are defined.
     # Expose 'bits' and 'to_array' (already a port) for the inductive step.
     proof = """read_liberty -ignore_miss_func -ignore_miss_dir -ignore_miss_data_latch SEQ_TT.lib
 read_liberty -ignore_miss_func -ignore_miss_dir SIMPLE_TT.lib
 read_liberty -ignore_miss_func -ignore_miss_dir INVBUF_TT.lib
 read_verilog post.v
-hierarchy -top burst8
+hierarchy -top burst4
 proc
 flatten
-expose burst8/w:bits
+expose burst4/w:bits
 opt_clean
-rename burst8 gate
+rename burst4 gate
 design -stash netlist
-read_verilog -sv burst8.v
-hierarchy -top burst8
+read_verilog -sv burst4.v
+hierarchy -top burst4
 proc
-expose burst8/w:bits
+expose burst4/w:bits
 opt_clean
-rename burst8 gold
+rename burst4 gold
 design -copy-from netlist -as gate gate
 miter -equiv -flatten -make_outputs gold gate check
 hierarchy -top check
 opt -full
 check -assert
-sat -seq 10 -set in_fetch 0 -set-at 1 in_fetch 1 -set-at 9 in_commit 1 \
--prove trigger 0 -verify -prove-skip 9 check
+sat -seq 6 -set in_fetch 0 -set-at 1 in_fetch 1 -set-at 5 in_commit 1 \
+-prove trigger 0 -verify -prove-skip 5 check
 sat -seq 2 -set-at 1 trigger 0 -prove trigger 0 -verify -prove-skip 1 check
 """
     (work / "proof.ys").write_text(proof)
@@ -102,13 +102,13 @@ exit
 """
     header = (
         f"foreach f [glob *_{corner}.lib] {{read_liberty $f}}\n"
-        "read_verilog post.v\nlink_design burst8\n"
+        "read_verilog post.v\nlink_design burst4\n"
     )
     (work / "case.tcl").write_text(header + setup)
     out = subprocess.check_output(
         ["sta", "-no_init", "-exit", "case.tcl"], cwd=work, text=True, stderr=subprocess.STDOUT
     )
-    if "count 11\n" not in out or re.search(r"warning|error|unsupported|violated", out, re.I):
+    if "count 7\n" not in out or re.search(r"warning|error|unsupported|violated", out, re.I):
         raise RuntimeError(out)
     maximum, minimum = re.findall(r"(-?[\d.]+)\s+slack \(MET\)", out)
     return float(maximum), float(minimum)
@@ -122,7 +122,7 @@ def simulate(work: Path, model: list[str], *, power: bool = False) -> None:
     )
     mode = ["+power"] if power else []
     out = subprocess.check_output(["vvp", "trace", *mode], cwd=work, text=True)
-    expect = "PASS switching 1024 bytes each way" if power else "PASS bytes per direction 24576"
+    expect = "PASS switching 2048 nibbles each way" if power else "PASS nibbles per direction 49152"
     if expect not in out:
         raise RuntimeError(out)
     print(expect)
@@ -165,12 +165,12 @@ def run(root: Path, power: bool) -> None:
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
         TOOLS["libraries"](root, work)
-        shutil.copyfile(HERE / "burst8.v", work / "burst8.v")
+        shutil.copyfile(HERE / "burst4.v", work / "burst4.v")
         shutil.copyfile(HERE / "test.v", work / "test.v")
-        simulate(work, ["burst8.v"])
+        simulate(work, ["burst4.v"])
         area = synth(work, abc)
         prove(work)
-        print("Gate proof passed. Area including sixteen hold buffers", area)
+        print("Gate proof passed. Area including eight hold buffers", area)
         for c in TOOLS["CORNERS"]:
             print(c, "setup and hold slack in ps", timing(work, c))
         if power:

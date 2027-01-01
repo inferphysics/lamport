@@ -20,7 +20,11 @@ module toggle;
         begin
             encode=0;
             for (j=0; j<1024; j=j+1)
-                if (payload[j]) encode=encode^(j==0 ? 12'h007 : {1'b1,^j[9:0],j[9:0]});
+                if (payload[j]) begin
+                    if ((j>=352 && j<=354) || ((j&543)==543 && j!=895))
+                        encode = encode ^ {2'b01,j[9:5],j[4] ^ (^j[9:0]),j[3:0]};
+                    else encode=encode^(j==0 ? 12'h007 : {1'b1,^j[9:0],j[9:0]});
+                end
         end
     endfunction
     initial begin

@@ -104,7 +104,7 @@ exit
             return
         assert "PASS switching" in run("vvp", "trace", "+power")
         t = (HERE / "power.tcl").read_text()
-        t = t.replace("burst8", "skip_group").replace("check_burst/uut", "check_skip/dut")
+        t = t.replace("burst4", "skip_group").replace("check_burst/uut", "check_skip/dut")
         t = t.replace("[get_ports clk]", "-name ref")
         t = t.replace("[get_ports {fetch commit from_logic from_array*}]", "[all_inputs]")
         (work / "timing.tcl").write_text(t)

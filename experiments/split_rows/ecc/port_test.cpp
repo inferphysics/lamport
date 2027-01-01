@@ -25,6 +25,8 @@ static unsigned encode(const Payload& data) {
         for (uint32_t v=data[k]; v; v&=v-1) {
             unsigned j=32*k+__builtin_ctz(v);
             unsigned h=j ? 2048u+1024u*__builtin_parity(j)+j : 7u;
+            if ((j>=352 && j<=354) || ((j&543)==543 && j!=895))
+                h=1024u+(j^(16u*__builtin_parity(j)));
             parity^=h;
         }
     }
@@ -43,14 +45,14 @@ static unsigned tag(unsigned address) {
     return bits;
 }
 
-static void step(Payload data, unsigned check, bool read, int i=-1, int j=-1) {
+static void step(Payload data, unsigned check, bool read, int i=-1, int j=-1, int z=-1) {
     // All 30 inputs vary freely here. page_test.cpp checks the upstream permutation.
     unsigned address=rng()&0x3fffffffu;
     check ^= tag(address);
     const bool bad = j>=0 || i>=1036;
     Result want{data,check,read && !bad && i>=0,read && bad};
     if (!read) check=rng()&4095u;
-    for (int k : {i,j}) if (k>=0) {
+    for (int k : {i,j,z}) if (k>=0) {
         if (k<1024) data[k/32]^=1u<<(k%32);
         else if (k<1036) check^=1u<<(k-1024);
         else address^=1u<<(k-1036);
@@ -104,6 +106,22 @@ int main(int argc, char** argv) {
             ++doubles;
         }
     }
+    // Every triple possible on a single physical x line. Use an
+    // independent table of logical group numbers for all skip codes.
+    unsigned triples=0;
+    for (int m=0; m<16; ++m) {
+        int a=32*m, b=512+a;
+        step(data,check,true,a==0 ? 4 : a,a+31,b+31);
+        step(data,check,true,a==0 ? 4 : a,b+12,b+31);
+        triples+=2;
+        if (m<12) {
+            step(data,check,true,a==0 ? 4 : a,b+12,1024+m);
+            step(data,check,true,a+1,b+12,1024+m);
+            step(data,check,true,a+1,b+13,1024+m);
+            triples+=3;
+        }
+    }
+    if (triples!=68) fail();
     for (int t=0; t<8192; ++t) {
         for (auto& w:data) w=rng();
         check=encode(data);
@@ -117,7 +135,7 @@ int main(int argc, char** argv) {
     }
     for (int k=0; k<7; ++k) step({},0,false);
     if (all && doubles!=567645) fail();
-    std::printf("PASS %u clocks, 1024 basis, 1036 corrected, 30 address alarms, %u double, 8192 mixed\n",
+    std::printf("PASS %u clocks, 1024 basis, 1036 corrected, 30 address alarms, %u double, 68 triples, 8192 mixed\n",
                 cycles,doubles);
     dut.final();
 }

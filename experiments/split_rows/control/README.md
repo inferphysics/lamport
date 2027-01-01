@@ -206,18 +206,20 @@ case.
 
 ## Destinations and checks
 
-The group controller opens or refreshes 32 banks at once. Do
-not overlap a new request with the 120 ns turnaround. On each
-transfer, spend 16 cycles on the lower numbered bank and 16 on
-the bank 32 higher. Each has sixteen 128-byte columns. The slot
-selects the FIFO entry or the outgoing KV block. The same-plane,
+The group controller opens or refreshes 32 banks at once. Allow
+120 ns for that operation before a column transfer. For each page,
+send sixteen logical beats for bank b and sixteen for b + 32.
+The low four bits identify a column within a half. In memory
+the [physical selection](../ARRAY.md#open-bitlines) applies
+a different permutation to each wire group. The slot selects
+the FIFO entry or the outgoing KV block. The same-plane,
 same-row and same-group checks reject a wrong selection. A
 collision flag catches missing activation, invalid address,
 unexpected mask or overlapping commands. The flag is sticky until
 reset. An external halt and recovery path is outside this block.
 
 The [test top](quadrant_test.v) fans the 31-bit command out to
-four logical planes. Bit 0 of the plane selects the wafer and
+four logical planes. Bit 0 of the plane selects the deck and
 bit 1 selects the sense arm. For the physical row r it supplies
 a four-bit selector 2 × floor(r/244) + bank[4], and an eight-bit
 word r mod 244. In the mat, word[7:1] selects the level. Compute
@@ -226,9 +228,9 @@ reconstructs rows across the 244-row boundaries independently.
 The level and side switches are requirements on memory. Only
 the issue, redirect and row group have local layout checks here.
 The [column timing model](../columns/schedule.py) accounts for
-eight clocks of prefetch in the existing 16-clock path on reads.
-It separately checks a 16 ns local write tail. It has 24 ns
-left before the following open in service.
+a four-clock fetch, four clocks of alignment and the remaining
+eight of the 16-clock transport path. The local write tail is
+20 ns, leaving 20 ns before the next opening in service.
 
 The reader starts a packet lasting 32 or 64 clocks. Its unit
 selects metadata, QKV, attention, output, gate/up, down or head.

@@ -1,4 +1,4 @@
-"""Column timing at the interface and the energy split between wafers.
+"""Column timing at the interface and the energy split between decks.
 
 The service side uses the command images issued to row_group.v.
 The factory examples use the shortest gaps in the two test programs.
@@ -28,7 +28,7 @@ DATA_W = 16 * 1056 * 0.88 * 1.28 / 1000
 class Event:
     time: int
     op: int
-    die: int
+    deck: int
     pair: int = 0
 
     def duration(self, tick: int) -> int:
@@ -39,7 +39,7 @@ class Event:
 def stream(
     panels: int = 14, frequent: bool = True, lookup: int = 1
 ) -> tuple[tuple[Event, ...], int]:
-    """Worst same-wafer broadcasts for all embeddings and scales, then the 81 programs.
+    """Worst same-deck broadcasts for all embeddings and scales, then the 81 programs.
 
     Concatenate without the engine's additional idle time. Include distribution
     and the cost of the input exchange. Refreshes follow stream_issue.v.
@@ -79,7 +79,15 @@ def stream(
 
 
 def timing(
-    events: tuple[Event, ...], span: int, tick: int = 1, *, drain: float = 16.0, clear: float = 3.0
+    events: tuple[Event, ...],
+    span: int,
+    tick: int = 1,
+    *,
+    drain: float = 20.0,
+    clear: float = 1.0,
+    skew: float = 0.090,
+    slew: float = 0.320,
+    page_delay: float = 0.75,
 ) -> tuple[int, int, float, float]:
     """Check shared pads and column buses. Distinct nets are used for commands.
 
@@ -87,48 +95,68 @@ def timing(
     the shift register drains. Neither a new bus drive nor a new fetch
     may overwrite the outgoing word. Writes use a separate parallel hold.
     """
-    if tick not in (1, 2) or drain < 8 or clear <= 0:
+    if tick not in (1, 2) or drain < 8 or min(clear, page_delay, slew) <= 0 or skew < 0:
         raise ValueError
+    # Calibration target for each switch. Center the whole 10-90%
+    # transition window, not just the 50% crossing, on the phase.
+    radius = skew + slew / 2
     opened = None
     serial = free = 0
-    restore = [0.0, 0.0]
-    bus = [0.0, 0.0]
-    local: dict[tuple[int, int, int], float] = {}
+    restore = bus = 0.0
+    drop = -1.0
+    local: dict[tuple[int, int], float] = {}
     counts = [0, 0]
     closest = idle = math.inf
     for e in events:
-        t, op, d = e.time, e.op, e.die
+        t, op, d = e.time, e.op, e.deck
         assert t >= free and d in (0, 1)
         free = t + e.duration(tick)
         if op in (OPEN, REFRESH):
-            assert t >= max(restore)
+            assert t >= restore
             opened = d if op == OPEN else None
             continue
         assert op in (READ, WRITE) and opened == d
         reading = op == READ
-        # At the serial port: reads begin after one prefetch group.
-        # On write, sample eight incoming bits before using the local pair.
-        begin = t + (8 * tick if reading else 0)
+        # The first group takes four ticks. Continue to charge eight
+        # for delivery to the queue, including a four-tick deskew buffer.
+        begin = t + (4 * tick if reading else 0)
         assert begin >= serial
         serial = begin + 32 * tick
-        for u in range(t, t + 32 * tick, 8 * tick):
-            pulse = u + 8 * tick - 3 if reading else u + 8 * tick
-            # 5 ns select, 2.5 ns drive and half a clock to capture.
-            # The selected BLSAs hold independently after the write pulse.
-            # The same 8 taps in one bank must be idle before a new select.
-            pack = (u - t) // (8 * tick)
-            key = d, e.pair, pack
+        # Both directions use the same pulses. Writes start after
+        # collecting four serial beats. Read data at the register must
+        # be stable before precharge and held across the capture edge.
+        anchor = t if reading else t + 4 * tick
+        change = anchor - 0.5
+        assert change >= drop + 0.0625 and change + page_delay + 0.125 <= anchor + 0.375
+        for pack in range(8):
+            u = anchor + 4 * tick * pack
+            first, last = u + 0.9375, u + 3.1875
+            early, late = first - radius, last + radius
+            # Effective drive from FULL enable until receiver capture.
+            # No credit for the opening or closing edge.
+            assert first + radius + 1.6875 <= u + 2.875
+            assert last - radius >= u + 2.9375
+            assert early >= bus
+            closest = min(closest, early - bus)
+            # Gate off the receiver before reset. Leave 125 ps for
+            # turn-on and 62.5 ps for turn-off, plus reported slack.
+            assert late + 0.125 <= u + 3.5625
+            assert late + 0.5 <= u + 4 * tick
+            bus = u + 3.5625 + clear + 0.0625
+            # The permutation of the 128 (pair, pack) keys is a
+            # bijection for each physical g. Equality of keys is the
+            # exact condition for touching the same four latches.
+            key = e.pair % 16, pack
             assert u >= local.get(key, 0)
-            assert pulse >= bus[d]
-            closest = min(closest, pulse - bus[d])
-            bus[d] = pulse + 2.5 + clear
-            finish = pulse + 3 if reading else pulse + drain
+            finish = u + 4 if reading else u + drain
+            assert reading or finish - late >= 12
+            drop = late
             local[key] = finish
-            restore[d] = max(restore[d], finish)
+            restore = max(restore, finish)
             counts[int(not reading)] += 1
         if not reading:
-            assert restore[d] <= free + 16
-    assert span >= max(free, serial, *restore, *bus)
+            assert restore <= free + 20
+    assert span >= max(free, serial, restore, bus)
     for x, y in pairwise(events):
         if x.op == WRITE and y.op in (OPEN, REFRESH):
             idle = min(idle, y.time - x.time - 32 * tick - drain)
@@ -172,7 +200,7 @@ def energy(events: tuple[Event, ...], span: int) -> tuple[np.ndarray, np.ndarray
         dt.append(ns)
         last = e.time + ns
         p = ROW_W if ns == 120 else DATA_W
-        power.append((0.0, p) if e.die else (p, 0.0))
+        power.append((0.0, p) if e.deck else (p, 0.0))
     assert last <= span
     if last < span:
         dt.append(span - last)
@@ -182,27 +210,32 @@ def energy(events: tuple[Event, ...], span: int) -> tuple[np.ndarray, np.ndarray
 
 
 def pulse(
-    dt: np.ndarray, power: np.ndarray, *, coupling: float = 0.0, flat: float = 0.0
-) -> tuple[float, float, float]:
-    """Periodic, uniform three-slab temperature ripple at pulse boundaries.
+    dt: np.ndarray, power: np.ndarray, *, cells: float = 0.5, flat: float = 0.0
+) -> tuple[float, ...]:
+    """Periodic, uniform four-slab temperature ripple at pulse boundaries.
 
-    Lump the heat capacity of silicon only, use DC resistances for the
-    other films. No plate or via capacity. Constant logic and losses
-    cancel on subtraction. These are not spatial or device peak bounds.
+    Lump silicon and oxide heat capacities at their far surfaces.
+    Retain DC thermal resistance for wiring. No credit for metal,
+    plate or via capacity. Remove the constant heat sources.
     """
-    area = 16 * 0.738 * 8 * 0.159
-    c = np.array([0.030, 0.007, 0.007]) * area * 0.00163
+    if not 0 <= cells <= 1 or flat < 0 or power.shape != (len(dt), 2) or min(dt) <= 0:
+        raise ValueError
+    area = 16 * 0.768 * 8 * 0.138
+    silica = 0.01024 * 2.203 * 703e-6
+    c = area * np.array([0.030 * 0.00163, 0.007 * 0.00163, silica, silica])
     up = area / (3.8 + 0.030 / 0.120)
     a = area / (3.5 + 1.2 + 0.007 / 0.120)
-    b = area / (2 * 0.01024 / 0.0012 + 1.2 + 3.0) + coupling
-    g = np.array([[up + a, -a, 0.0], [-a, a + b, -b], [0.0, -b, b]])
+    b = area / (0.01024 / 0.0012 + 1.5)
+    g = np.array([[up + a, -a, 0, 0], [-a, a + b, -b, 0], [0, -b, 2 * b, -b], [0, 0, -b, b]])
     root = np.sqrt(c)
     rates, v = np.linalg.eigh(g / np.outer(root, root))
     assert rates.min() > 0
     transform = v / root[:, None]
     # One vector per pulse, the exact stationary solution in each mode.
     extra = power.T @ dt / dt.sum() if not flat else np.full(2, flat / 2)
-    target = (power - extra) @ transform[1:] / rates
+    change = power - extra
+    loads = np.column_stack(((1 - cells) * change.sum(1), cells * change))
+    target = loads @ transform[1:] / rates
     out = np.zeros_like(target)
     # Summing exponentially weighted inputs gives the stationary state just before the
     # period. Evaluate forward and verify closure at that boundary.
@@ -230,7 +263,7 @@ def stress_test() -> dict[str, float]:
         "partial reads": (row / 4 + 4 * raw_bytes) / (120 + 7 * 80 + 100),
         "full cold": (row + raw_bytes) / 220,
         "service": (2 * row + 32 * raw_bytes) / 2048,
-        "refresh per wafer": ROW_W / 2,
+        "refresh": ROW_W,
     }
 
 
@@ -241,12 +274,15 @@ def main() -> None:
         print("frequent", frequent, "time", span, "commands", len(events))
         print("read, write groups, slack and drain to opening ns", timing(events, span))
         avg = p.T @ dt / dt.sum()
-        print("W per wafer", avg, "B share", avg[1] / sum(avg))
+        print("W per deck", avg, "B share", avg[1] / sum(avg))
         print("rise over average at pulse boundaries K", pulse(dt, p))
         high = 8 * 2.048 * 0.88 * 1.28
         opens = runpy.run_path(str(HERE / "layout.py"))["opens"]
         high += sum(opens(14, True)) * 6.0e-6 * 1.28 / 9.627485
         print("over balanced stress K", pulse(dt, p, flat=high))
+        print("75% cell heat, rise over average K", pulse(dt, p, cells=0.75))
+        print("75% cell heat, over balanced stress K", pulse(dt, p, cells=0.75, flat=high))
+        print("all cell heat, over balanced stress K", pulse(dt, p, cells=1.0, flat=high))
     print("factory", factory(), stress_test())
 
 

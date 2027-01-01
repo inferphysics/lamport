@@ -1,10 +1,10 @@
 # Challenge 8. Hypothetical, not a shipping accelerator.
-# Eight stacks with 16 shared 1036-bit ports and two bonded memory wafers each.
+# Eight stacks with 16 shared 1036-bit ports and one bonded memory wafer each.
 # tests/python/test_split_rows.py rebuilds this from machines/fractile-like.yaml.
 # See README.md here for page order, wire budget and sensitivity to bandwidth.
 schema: machine-v1
 name: checked-edge-stack
-description: "Four logical planes on two 128-level vertical bitline wafers with SECDED, TP8. One KV head per stack, 64 KiB row groups and a two-way ring."
+description: "Four logical planes on one dual-deck vertical bitline wafer with SECDED, TP8. One KV head per stack, 64 KiB row groups and a two-way ring."
 cost_kind: layerwise
 device_count: 8
 source: {ref: "Hypothetical design. See silicon/etched-rows.yaml for the price inputs.", confidence: assumed}

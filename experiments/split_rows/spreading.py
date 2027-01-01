@@ -15,19 +15,19 @@ from pathlib import Path
 import numpy as np
 from scipy.fft import dctn, idctn
 
-W, H, BAY = 0.738, 1.464, 0.024
+W, H, BAY = 0.768, 1.248, 0.018
 M = 3.75
-WIDTH, HEIGHT = 3.000, 5.904
+WIDTH, HEIGHT = 3.120, 5.040
 AREA = WIDTH * HEIGHT
 COOLER = 3.8
 PANEL_W = 8.192 * 0.45
-PREFETCH_W = 2 * 16 * 1056 * 4.099004e-5 * 4
-STATIC_W = 18.75
+PREFETCH_W = 16 * 1056 * 2.157468e-5 * 4
+STATIC_W = 15.0
 FIXED_W = STATIC_W + 8 * (8.192 * 0.143 + 0.1848 * 1.22)
 HEIGHT_FACTOR = 1.28
 MEMORY_W = 8 * 2.048 * 0.88 * HEIGHT_FACTOR
 SILICON = 0.007
-WAFERS = 2
+WAFERS = 1
 Array = np.ndarray
 
 
@@ -63,9 +63,9 @@ class Mesh:
             self.banks += self.box(x, y, W, H)
             for i in range(8):
                 top = y + i * H / 8
-                self.strips += self.box(x, top + 0.012, W, 0.012)
+                self.strips += self.box(x, top + 0.012, W, 0.006)
                 self.memory += self.box(x, top + BAY, W, H / 8 - BAY)
-        assert math.isclose(self.integrate(self.strips), 16 * 8 * W * 0.012)
+        assert math.isclose(self.integrate(self.strips), 16 * 8 * W * 0.006)
         assert math.isclose(self.integrate(self.memory), 16 * W * (H - 8 * BAY))
         assert math.isclose(self.integrate(self.banks), (WIDTH - 0.048) * (HEIGHT - 0.048))
 
@@ -91,6 +91,7 @@ def heat(
     move: bool = True,
     focused: bool = False,
     prefetch: float = PREFETCH_W,
+    cells: float = 0.50,
     factory: float = 0.0,
     bias: float = 0.5,
 ) -> Array:
@@ -136,9 +137,9 @@ def heat(
         offset = (W - 0.1 - 0.48060) / 2
         left = x + offset + (0.1 if col < 2 else 0)
         top = y + H - panel_width
-        edge = x + 0.18
-        place("ecc", edge, y + 0.110, 0.114048, 0.11394)
-        place("select", edge + 0.116, y + 0.110, 0.035424, 0.03564)
+        edge = x + (0.008 if i == 1 else 0.650 if i == 2 else 0.18)
+        place("ecc", edge, y + 0.065, 0.114048, 0.11394)
+        place("select", edge + (-0.04 if i == 2 else 0.116), y + 0.110, 0.035424, 0.03564)
         depth = macro_area * (1 - frac) / (32 * panel_width)
         for pos in (left - depth, left + 0.48060):
             place("bands", pos, top, depth, panel_width)
@@ -174,22 +175,24 @@ def heat(
         + (1 - 16 * 45.43 / 800) * (WIDTH - 0.048) * (HEIGHT - 0.048)
         + 0.06
         + 0.05
+        + 0.10
+        + 0.60
         + (15 - panels) * 0.00297 * panel_width
     )
     assert mesh.integrate(spare) >= remaining
 
-    # External vias pass through the two memory wafers and land
+    # External vias pass through one memory wafer and land
     # on logic. There is no through-silicon keepout on this die.
     watts_per_stage = 0.159318e-3 / 16
     blocks = {
         "bands": 8 * 8.192 * 0.143 + (264576 + 270336 / 2) * watts_per_stage + 128 * 0.00242303,
-        "ecc": 16 * 0.0386184,
+        "ecc": 16 * 0.0387016,
         "select": 16 * 0.000325105,
         "links": 8 * 0.1848 * 1.22,
         "stagger": 312 * 0.00229805,
     }
     idle = 55 * AREA / 400
-    other = idle / AREA + mesh.scale(mesh.strips, 0.921851 + 0.25)
+    other = idle / AREA + mesh.scale(mesh.strips, 0.184169 + 0.25)
     for name, watts in blocks.items():
         other += mesh.scale(forms[name], watts)
     rest = FIXED_W - PREFETCH_W - mesh.integrate(other)
@@ -199,21 +202,20 @@ def heat(
     if factory:
         memory = factory
     compute = 0.0 if factory else panels * PANEL_W
-    q = np.zeros((1 + WAFERS, *mesh.shape))
+    if not 0 <= cells <= 1:
+        raise ValueError
+    q = np.zeros((4, *mesh.shape))
     q[0] = other + mesh.scale(panel, compute) + mesh.scale(mesh.banks, memory * (1 - dram_fraction))
-    # All burst registers counted at full duty on both wafers.
-    # Localize half of the column heat on the more distant face
-    # in the default case, or all of it in the one-sided stress.
-    q[1:] = mesh.scale(mesh.memory, prefetch / WAFERS)
+    q[1] = mesh.scale(mesh.memory, prefetch + memory * dram_fraction * (1 - cells))
     loads = (0.0, 1.0) if focused else (1.0 - bias, bias)
     for i, f in enumerate(loads):
-        q[i + 1] += mesh.scale(mesh.memory, f * memory * dram_fraction)
+        q[i + 2] = mesh.scale(mesh.memory, f * memory * dram_fraction * cells)
     total = FIXED_W - PREFETCH_W + prefetch + compute + memory
     assert q.min() >= 0 and math.isclose(mesh.integrate(q), total)
     return q
 
 
-def links(mesh: Mesh, sites: dict, res: float = 0.08075, *, keep: float = 0.50):
+def links(mesh: Mesh, sites: dict, res: float = 0.14, *, keep: float = 0.50):
     """Parallel conduction at power paths through the two cell films only.
 
     Interpolate each via on exactly the electrical mesh, here in mm.
@@ -247,10 +249,10 @@ def bridge(
     t, credit = link
     g = max(credit - math.pi * 0.0025**2 / resistance, 0.0)
     pos = np.zeros_like(diag)
-    pos[6] = 1
+    pos[7] = 1
     pos[3] = -1
     resp = tridiagonal(pos, inv, cross)
-    diff = resp[6] - resp[3]
+    diff = resp[7] - resp[3]
     assert diff.min() > 0
 
     def inject(x):
@@ -262,7 +264,7 @@ def bridge(
     def evaluate(x):
         return x + g * pull(diff * inject(x))
 
-    baseline = g * pull(a[6] - a[3])
+    baseline = g * pull(a[7] - a[3])
     op = LinearOperator((len(baseline),) * 2, matvec=evaluate, dtype=float)
     flows, info = cg(op, baseline, rtol=1e-10)
     assert info == 0
@@ -294,17 +296,22 @@ def solve(
     metal_logic: float = 3.5,
     metal_memory: float = 1.5,
     link=None,
+    credit: float = 0.10,
+    sheets: tuple[float, float, float] = (0.0023, 0.120, 0.015),
 ) -> Array:
     """Compute temperature rise in the cooling, logic, cell and backside planes.
 
-    From the cooled surface: logic Si, logic wiring + joint, A Si,
-    A deposit, two DRAM wiring allowances + joint, B deposit, B Si.
-    Move the DRAM wiring drops to the joint for the lateral calculation.
-    Apply four source fields. Only optional A-B links bypass the films.
+    Logic Si, wiring plus bond, memory Si, first memory deposit,
+    intermediate wiring, second deposit and outside wiring.
+    Assign cell heat at the far end of each deposit. The last source
+    also includes any power lost on the package plane.
     """
     if (
         min(logic, silicon, cells, k, oxide, plate, joint) <= 0
-        or min(metal_logic, metal_memory) < 0
+        or metal_logic < 0
+        or metal_memory <= 0
+        or not 0 <= credit <= 1
+        or min(sheets) <= 0
     ):
         raise ValueError
     layers = [
@@ -312,17 +319,19 @@ def solve(
         (0.0, 1 / (joint + metal_logic)),
         (silicon, k),
         (cells, oxide),
-        (0.0, 1 / (joint + 2 * metal_memory)),
+        (0.0, 1 / metal_memory),
         (cells, oxide),
-        (silicon, k),
+        (0.0, 1 / metal_memory),
     ]
     v = np.sqrt(mesh.mu)
     axes = (-2, -1)
     src = np.zeros((8, *mesh.shape))
     assert sources.shape == (4, *mesh.shape)
-    src[[1, 3, 6, 7]] = sources
+    src[[1, 3, 5, 7]] = sources
     diag = np.zeros_like(src)
     diag[0] = 1 / plate
+    for plane, resistance in zip((7, 3, 1), sheets, strict=True):
+        diag[plane] += credit * 2 * 2.44e-8 * 290.15 * mesh.mu / resistance
     cross = np.zeros_like(src[:-1])
     for i, (t, g) in enumerate(layers):
         if t:
@@ -344,7 +353,7 @@ def solve(
         inv[i] = 1 / (diag[i] - cross[i - 1] ** 2 * inv[i - 1])
     a = tridiagonal(rhs, inv, cross)
     if link is not None:
-        r = 2 * cells / oxide + joint + 2 * metal_memory
+        r = 2 * (cells / oxide + metal_memory)
         rhs -= bridge(mesh, link, diag, cross, inv, a, r)
         a = tridiagonal(rhs, inv, cross)
     residual = diag * a - rhs
@@ -360,7 +369,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--scale", type=int, default=1, choices=(1, 2, 3))
     args = ap.parse_args()
-    mesh = Mesh(125 * args.scale, 246 * args.scale)
+    mesh = Mesh(130 * args.scale, 210 * args.scale)
     for label, opts in (
         ("nominal", dict(stress=False)),
         ("normal", {}),
@@ -371,7 +380,7 @@ def main() -> None:
         q = heat(mesh, 14, **opts)
         watts = mesh.integrate(q)
         print(label, "W", watts, "layers", [round(mesh.integrate(x), 5) for x in q])
-        t = solve(mesh, np.concatenate([q, np.zeros((1, *mesh.shape))]))
+        t = solve(mesh, q)
         print("C at 17 C inlet, before distribution losses", np.round(17 + t.max(axis=(1, 2)), 3))
 
 

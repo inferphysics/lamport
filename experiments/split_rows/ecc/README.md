@@ -18,9 +18,13 @@ address follows the approach in [ST AN4446, p. 101](https://www.st.com/resource/
 The following matrix, permutation and implementation are specific
 to this design.
 
-* Data position 0 gets column 7. For positions i from 1 to 1,023
-  use 2048 + 1024 × parity(i) + i. Reserve the twelve unit vectors
-  for the stored checks.
+* Give data position 0 column 7. For positions i from 1 to 1,023
+  start from `2048 | (parity(i) << 10) | i`. For i = 352, 353, 354
+  and the fifteen indices satisfying `(i & 543) == 543 && i != 895`,
+  use `1024 | (i ^ (parity(i) << 4))`. Here parity is one for
+  odd weight. These eighteen columns have prefix 01. They share
+  the low-bit decoder after undoing the toggle on bit 4.
+  Reserve the twelve unit vectors for the stored checks.
 * Location bit j, 0 through 29, has a column with ones at j mod 3,
   3 + floor(j/3) mod 3 and 6 + floor(j/9). All other bits are zero.
   These 30 columns use three fields of widths 3, 3 and 4.
@@ -36,13 +40,36 @@ single stored bit and detects all double errors, including mixed
 data and address errors at the 30 location inputs. No multiple
 address-only difference can select a correction. An odd number
 of address flips leaves at least one bit set in each field and
-bit 11 clear. An even number has even syndrome weight.
+both bits 10 and 11 clear. An even number has even syndrome weight.
 
 Address bits 0, 1, 3 and 4 together give a zero syndrome on one
 beat. Flipping data bits 1, 2 and 4 mimics a single error in bit 7.
 [check.py](check.py) includes both counterexamples. There is no
 guarantee for three or more arbitrary errors or for simultaneous
 wrong-page substitution and corruption of the delivered payload.
+
+### Physical line errors
+
+The eighteen substitutions and the [column permutation](../layout.py)
+go together. Fix a strip, deck and physical bitline column.
+Groups 0 through 65 split into 32 classes according to their
+low five bits. For one codeword only one tap within a group can
+be used. Removing any one group for repair can leave at most
+three bits on this line. The first four group indices go to
+different physical tiles in service mode.
+
+`windows()` computes the sets after each of the 66 steering
+choices in each mat. This includes a possible check bit.
+Translating the pair and half by XOR permutes the class labels,
+so the sets do not depend on either. Of the 106,480 nonempty
+cases, single errors select the right correction and all other
+cases raise poison. The 68 distinct triples are also injected in
+the RTL and gate tests. For runs of at most **512 consecutive tap
+positions** the [layout check](../ARRAY.md#open-bitlines) excludes
+even the second hit, including across a band boundary. This gives
+correction for those runs. The longer-line detection result is
+limited to one band and one X column. The 1, 2, 4 counterexample
+above spans three X positions.
 
 ## Binding an intact page
 
@@ -113,17 +140,17 @@ per block and three library corners.
 | Block | Registers | Mapped µm² | Routed cells µm² | Charged outline µm² |
 | --- | ---: | ---: | ---: | ---: |
 | page_key | 60 | 30.968 | 53 | 1,262.511 |
-| protect | 8,841 | 3,408.658 | 4,606 | 12,994.629 |
+| protect | 8,850 | 3,414.388 | 4,615 | 12,994.629 |
 
 | Corner | Selector setup / hold ps | Codec setup / hold ps | Selector mW | Codec mW |
 | --- | ---: | ---: | ---: | ---: |
-| SS | 98.272 / 99.831 | 34.865 / 41.302 | 0.198942 | 23.5922 |
-| TT | 255.457 / 68.004 | 204.407 / 53.196 | 0.251940 | 29.8756 |
-| FF | 341.036 / 39.273 | 299.848 / 31.209 | 0.325105 | 38.6184 |
+| SS | 98.272 / 99.831 | 38.009 / 46.672 | 0.198942 | 23.6421 |
+| TT | 255.457 / 68.004 | 205.744 / 48.934 | 0.251940 | 29.9387 |
+| FF | 341.036 / 39.273 | 300.181 / 27.565 | 0.325105 | 38.7016 |
 
 Charge the full outlines for all 16 ports, including space left
 over in the smaller block. The two outlines give 0.22811424768 mm²
-per stack. Count 16 × (38.6184 + 0.325105) mW as a fixed worst
+per stack. Count 16 × (38.7016 + 0.325105) mW as a fixed worst
 corner charge. Add 192 × 1 Gb/s × 1.1264 pJ/bit = 0.2162688 W for the
 extra stored bits at the upper end of the array range. Interface registers and secondary contacts also
 count those wires. There is no extrapolation from a single code
@@ -134,7 +161,7 @@ cycles. The selector gets 160 clocks of page traffic and 160 of
 inverted inputs. The codec gets 256 clocks of writes, clean reads
 and single faults, then 64 of alternating inputs. These separate
 traces stress switching. They are not a measured workload or
-an upper bound. VCD annotation covers 1,154 and 78,339 pins,
+an upper bound. VCD annotation covers 1,154 and 78,526 pins,
 with zero unannotated in each report. Earlier vectorless reports
 limit some activity to 1/slew. The physical flow also warns about
 LEF grid rounding, empty macro grids, output timing groups and
@@ -162,9 +189,9 @@ RTL and routed logic by simulation, with ideal wires between them.
 
 * [page_test.cpp](page_test.cpp) checks 34,432 permutations,
   including all basis and complementary page bits on every beat.
-* [port_test.cpp](port_test.cpp) runs 578,974 clocks, including
+* [port_test.cpp](port_test.cpp) runs 579,042 clocks, including
   1,024 data basis vectors, 1,036 single corrections, 30 single
-  location alarms, 567,645 distinct pairs and 8,192 mixed trials.
+  location alarms, 567,645 distinct pairs, 68 physical triples and 8,192 mixed trials.
 * [io_test.cpp](io_test.cpp) connects the two blocks using
   [memory_io.v](memory_io.v) for 412,009 clocks. Write sixteen
   pages into a behavioral store and check 512 clean, 512 corrected

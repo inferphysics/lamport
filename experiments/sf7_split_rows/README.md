@@ -4,7 +4,7 @@
 [Search result](sizing.json) · [Tests](../../tests/python/test_sf7_split_rows.py) ·
 [Registration](https://github.com/inferphysics/lamport/issues/39#issuecomment-8190057052)
 
-**$51.91 per card at 9.627 ms/token**, 0 of 36 silicon figures assumed,
+**$50.99 per card at 9.627 ms/token**, 0 of 36 silicon figures assumed,
 for the [Challenge 8](../../HACKATHON.md#8-design-the-cheapest-chip)
 workload: Llama-3.1-70B, FP8 weights/KV/compute, 32 concurrent requests,
 4,096-token context. The engine picks TP8, DP1, PP1 with no host spill;
@@ -12,6 +12,55 @@ the bottleneck is compute. This is a hypothetical accelerator, not a
 shipping product, and the machine file itself is marked `assumed` — the
 36 figures are the silicon file's.
 
+
+## Update: narrowed port, concurrent test (#460 geometry and screen, no parity lanes)
+
+#460 by @Neutize moved to $51.29 by narrowing each port from
+684 to 678 um (tile 42.375 um, site 2.760 x 6.032 mm =
+16.64832 mm2, parity lanes retained) and overlapping 60% of
+the logic scan interval with the autonomous array test (test
+$0.33 -> $0.16; serial fallback $51.89 on their geometry).
+This update adopts both with credit and keeps this entry's
+no-parity band (185.4 um, port height 1483.2 um). At 678 um
+the combined site would be 2.760 x 5.9808 = 16.507008 mm2,
+but the 14-panel logic ledger rebuilt by #460's own per-block
+rates totals 16.539 mm2 there and does not fit, so the port
+is rounded up to 680 um (tile 42.5 um): site 2.768 x 5.9808
+= **16.5548544 mm2**, fixed 6.8739479424 mm2 (no parity
+trees; row indexing and the full 0.06 mm2 test logic
+retained), logic 16.550 mm2, a 0.005 mm2 margin stated
+rather than rounded away (15 panels do not fit, so the grid
+winner stays 114.688 TFLOP/s, engine TPOT 9.627 ms, and
+#460's explicit 9.876 ms schedule carries over with no
+parity traffic added). Tile body 42.5 x 103.2 = 4386 um2
+against the 4372.951 um2 allocation of the prior revision;
+both ends 2473.5 um2 against #460's 2366.33 um2 use; the
+41.888 um column width is unchanged. Test: (1 + 14/16 +
+0.108 - 0.60) x 16.5548544 x 6/50 x 0.0382 x 321.943 /
+218.056 = $0.1550, rounded up to **$0.16**; the overlap
+area proxy on this site is 62.7%, rounded down to 60% as
+#460 rounds its 62.31%. Isolated scan chains, tester
+bandwidth and probe power are unverified; with no overlap
+(serial $0.23 test) this design costs $51.60 against #460's
+$51.89 serial figure, so the geometry lead does not rest on
+the overlap alone. Static power keeps #460's full 19.25 W;
+total 94.65 W under a 97 W cap (area-scaled as #460 scaled
+it, spatial model not rerun; 25 C inlet fails as #460/#455
+do). Result: **$50.99/card**, 0/36 assumed, $0.30 under
+#460's $51.29. What is given up is unchanged: #460's burst
+detection — a flipped bit in service is neither corrected
+nor detected; no yield credit for parity was taken in #460
+or here. The process dependence #460 flags (140 levels vs
+the 87 simulated, unquoted extra layers, whole-die wafer
+conversion, independent wafer losses) applies unchanged.
+Sensitivity: common memory wafer $5,308 -> $52.30, bond 95%
+$55.61, defect 2x $51.70, logic wafer $9,576 $53.18, edge
+3 mm $51.64, scribe 17.5 um $51.11, serial test $51.60.
+Checked and not taken: the unrounded 678 um port (logic
+does not fit), overlap above 60% (proxy supports 62.7% and
+the cent rounding absorbs it), a 20 um rim, fewer guard
+taps, supervisor node scaling, ten columns per arm. The
+eleven-column history below is retained for provenance.
 
 ## Update: eleven columns, 140 levels (#460 geometry, no parity lanes)
 

@@ -3,8 +3,9 @@
 # and ALL process prices from #460 (credit Neutize, building on #455 by
 # strongkeep-debug and #505 by yonabeya), without its four striped parity
 # lanes: the no-ECC stance of this entry (#474) since its seven-plane
-# revision. Test broadcast to all 16 ports also from this entry. See
-# experiments/sf7_split_rows/README.md.
+# revision. Latest revision adopts #460's narrowed 678 um port (rounded
+# up to 680 um so the logic fits) and its concurrent scan/array test.
+# See experiments/sf7_split_rows/README.md.
 schema: silicon-v1
 description: "Four logical planes on two 140-level, eleven-column vertical bitline wafers over SF7 logic, no ECC or repair."
 currency: USD
@@ -145,11 +146,25 @@ wafer_bonded:
         https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
       confidence: estimate
   layer_per_area:
-    value: 366769124.800895
+    value: 368889177.54540926
     source:
       ref: >-
         Payload B per mm2 per bonded memory wafer before the 5%
         service reserve. Two logical planes on one physical wafer.
+        16 x 2 x 64 x 1456 x 2048 / (2.768 x 5.9808). Latest
+        revision: adopt #460's narrowed port (credit @Neutize:
+        678 um, tile 42.375 um, site 2.760 x 6.032 mm with parity
+        retained) together with this entry's no-parity band
+        (185.4 um, port height 1483.2 um). At 678 um the site is
+        2.760 x 5.9808 = 16.507008 mm2 and the 14-panel logic
+        ledger (fixed below) totals 16.539 mm2, which does not
+        fit, so the port is rounded up to 680 um (tile 42.5 um,
+        body 42.5 x 103.2 = 4386 um2 against the 4372.951 um2
+        allocation below; both ends 2 x 29.1 x 42.5 = 2473.5 um2
+        against #460's 2366.33 um2 use; the 41.888 um column
+        width is unchanged). Site 2.768 x 5.9808 = 16.5548544
+        mm2, logic margin 0.005 mm2, stated rather than rounded
+        away. Prior revision follows.
         16 x 2 x 64 x 1456 x 2048 / (2.784 x 5.9808). Adopt the
         eleven-column, 140-level geometry of #460 by @Neutize
         (credit; port 684 x 1496 um in eight 187 um bands, tile
@@ -239,10 +254,20 @@ wafer_bonded:
         https://doi.org/10.1557/mrc.2020.77
       confidence: estimate
   test_price:
-    value: 0.23
+    value: 0.16
     source:
       ref: >-
-        USD per diced stack before attach. Sixteen-port broadcast
+        USD per diced stack before attach. Concurrent test
+        adopted from #460 (credit @Neutize): all 16 ports tested
+        with different bank enables, 60% of the logic scan
+        interval overlapped with the autonomous array test (area
+        proxy 62.7% on this site, rounded down to 60% as #460
+        rounds its 62.31%; isolated scan chains, tester
+        bandwidth and probe power unverified, serial fallback
+        $0.23 in README). (1 + 14/16 + 0.108 - 0.60) x
+        16.5548544 x 6/50 x 0.0382 x 321.943/218.056 = $0.1550,
+        rounded up to $0.16. Prior revision follows.
+        Sixteen-port broadcast
         as priced in this entry (#474) before, keeping #460's
         10.8% path allowance: (1 + 14/16 + 0.108) x 16.6505472
         x 6/50 x 0.0382 x 321.943/218.056 = 0.2235, rounded up
@@ -321,17 +346,29 @@ wafer_bonded:
       confidence: estimate
 area:
   fixed:
-    mm2: 6.9109412736
+    mm2: 6.8739479424
     source:
       ref: >-
-        #460 fixed ledger 6.9279412736 mm2 (credit @Neutize: feed,
+        #460 fixed ledger rebuilt at this site by its own
+        per-block rates (credit @Neutize; ledger.py areas()):
+        feed 0.39483293184 + control 6 x 0.00126251136 +
+        supervisors 0.46 + commands 0.04 + vectors 1.92 + pads
+        16 x 8 x 24 x 680 / 1e6 = 2.08896 + noncore
+        16 x 0.680 x 1.4832 x (1 - 16 x 45.43 / 800) =
+        1.4749415424 + screen 0.06 + index 0.01 + rim
+        16.5548544 - 16.137216 = 0.4176384, total
+        6.8739479424 mm2; no parity trees (dropped in the prior
+        revision), row indexing and the full 0.06 mm2 test
+        logic retained. Logic at 14 panels totals 16.550 mm2
+        on the 16.555 mm2 site, a 0.005 mm2 margin; 15 panels
+        do not fit. Prior revision follows. #460 fixed ledger
+        6.9279412736 mm2 (credit @Neutize: feed,
         control and vector modules from #455, 0.017 mm2 striped
         parity, 0.01 mm2 row indexing, 0.06 mm2 test logic) minus
         the 0.017 mm2 parity trees dropped here = 6.9109412736
         mm2; row indexing and test logic retained. Logic at 14
         panels totals 16.587 mm2 on the 16.651 mm2 site, a
-        0.064 mm2 margin; 15 panels do not fit. Prior revision
-        follows. Li et al., ATLAS, Tables 3-4 and the Stratum
+        0.064 mm2 margin; 15 panels do not fit. Li et al., ATLAS, Tables 3-4 and the Stratum
         comparison at 7 nm.
         Transfer the non-core fraction, two vector groups, 24 um rim,
         pad fields on logic and one smaller control complex.
@@ -645,11 +682,10 @@ power:
     source:
       ref: >-
         #455 ceiling 104 W on its 17.712 mm2 site scaled by area
-        to this 16.6505472 mm2 site: 97.77 W, rounded down to
-        97 W (the same scaling #460 used to reach 98 W on its
-        16.793088 mm2 site; spatial model not rerun on this
-        rectangle, total power 94.65 W under the cap; at a 25 C
-        inlet it fails as #460/#455 do). Prior revision: scaled
+        to this 16.5548544 mm2 site: 97.21 W, rounded down to
+        97 W (the same scaling #460 used; spatial model not
+        rerun on this rectangle, total power 94.65 W under the
+        cap; at a 25 C inlet it fails as #460/#455 do). Prior revision: scaled
         to the 17.4048 mm2 site, 102.20 W, rounded down to 102 W
         (spatial model not rerun on this rectangle; total power
         here is under the cap, see README). Per-stack ceiling on

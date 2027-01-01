@@ -1,10 +1,10 @@
-# Four staggered-capacitor planes on Samsung SF7, no ECC or repair
+# Four logical planes on two vertical-bitline wafers over Samsung SF7, no ECC or repair
 
 [Machine](machine.yaml) · [Prices](../../silicon/sf7-split-rows.yaml) ·
 [Search result](sizing.json) · [Tests](../../tests/python/test_sf7_split_rows.py) ·
 [Registration](https://github.com/inferphysics/lamport/issues/39#issuecomment-8190057052)
 
-**$68.18 per card at 9.627 ms/token**, 0 of 36 silicon figures assumed,
+**$55.66 per card at 9.627 ms/token**, 0 of 36 silicon figures assumed,
 for the [Challenge 8](../../HACKATHON.md#8-design-the-cheapest-chip)
 workload: Llama-3.1-70B, FP8 weights/KV/compute, 32 concurrent requests,
 4,096-token context. The engine picks TP8, DP1, PP1 with no host spill;
@@ -12,6 +12,51 @@ the bottleneck is compute. This is a hypothetical accelerator, not a
 shipping product, and the machine file itself is marked `assumed` — the
 36 figures are the silicon file's.
 
+
+## Update: two wafers, open bitlines (#455 geometry, no ECC or repair)
+
+#455 by @strongkeep-debug moved to $57.86 by putting two logical
+planes on each of two memory wafers (open bitline arms, the idle
+arm as sense reference; 128 levels, 122 used, site 3.000 x 5.904
+mm = 17.712 mm2, SECDED and shift repair retained, explicit
+schedule 9.876 ms), repricing the memory wafer to $5,308 (the 3D
+DRAM equipment-intensity ratio 2.0 replacing 1.8) and test to
+$0.37 selected-mask, cap 104 W. This update adopts that geometry
+and **all of those process prices** with credit, and drops the
+check group and the shift-repair spare group: of the 66 groups
+of 16 taps per column, 64 carry payload, so taps per column fall
+1064 -> 1032 (eight guard positions retained), the array body
+shrinks 106.4 -> 103.2 um per band, band height 183 -> 179.8 um
+(via/contact bay and both end regions unchanged), port 738 x
+1438.4 um, site 3.000 x 5.8016 mm = **17.4048 mm2**; physical
+streams per port fall 1056 -> 1028. Body fit at the smaller
+size uses #455's own allocation rates (sense amplifiers
+4 x 1032 x 0.50 + I/O 1028 x 1.21 + burst registers 1069.911 =
+4377.791 um2 in a 4715.827 um2 tile body). Fixed area is #455's
+ledger recomputed at this site minus SECDED blocks, page
+selectors and shift repair groups: 7.103112 mm2; logic at 14
+panels totals 16.779 mm2 (0.626 mm2 margin; 15 panels also fit,
+so the grid winner stays 114.688 TFLOP/s, engine TPOT 9.627 ms,
+and #455's explicit 9.876 ms schedule carries over with no
+check traffic added). Test keeps this entry's 16-port
+broadcast: (1 + 14/16 + 4 x 0.018) x 17.4048 x 6/50 x 0.0382
+x 321.943/218.056 = $0.2293, rounded up to $0.23, losing #455's
+paired-mask idle-neighbor checks and second wire setting.
+Static 17.44 W (check/shift terms removed), total 92.84 W under
+a 102 W cap (#455's 104 W scaled by area, spatial model not
+rerun on this rectangle; without the supply-via heat path or at
+25 C inlet it fails as #455 does). Result: **$55.66/card**,
+0/36 assumed, $2.20 under #455. What is given up, as before:
+in-service correction and column shift repair; no yield credit
+was taken for either in #455 or here, defect charge stands in
+full, and the process dependence #455 flags (128 levels vs the
+87 simulated, memory-wafer price extrapolation, independent
+wafer losses) applies unchanged. Sensitivity: #455 test $0.37
+-> $56.87, #455 site area alone -> $56.64, bond 95% $60.71
+(#455 $63.12 under the same control), defect 2x $56.48, logic
+wafer $9,576 $57.96, edge 3 mm $56.35, scribe 17.5 um $55.78
+— the lead does not rest on the test figure alone. The
+staggered-capacitor history below is retained for provenance.
 
 ## Update: staggered capacitors, cheaper DRAM wafer (#455 geometry, no ECC or repair)
 

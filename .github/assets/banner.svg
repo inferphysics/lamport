@@ -19,7 +19,29 @@
     <path d="M150 0V320M300 0V320M450 0V320M600 0V320M750 0V320M900 0V320M1050 0V320"/>
   </g>
 
-  <text x="64" y="126" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="76" font-weight="800" fill="#ffffff" letter-spacing="-2">Lamport</text>
+  <svg x="64" y="60" width="72" height="72" viewBox="0 0 512 512" aria-hidden="true">
+    <clipPath id="logo-clip"><rect width="512" height="512" rx="96"/></clipPath>
+    <g clip-path="url(#logo-clip)">
+  <defs>
+    <linearGradient id="logo-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0f1a08"/>
+      <stop offset="0.55" stop-color="#1c3009"/>
+      <stop offset="1" stop-color="#3F6B12"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#logo-bg)"/>
+  <g fill="none" stroke="#ffffff" stroke-opacity="0.05" stroke-width="2">
+    <path d="M0 128H512M0 256H512M0 384H512M128 0V512M256 0V512M384 0V512"/>
+  </g>
+  <!-- L monogram -->
+  <path d="M136 112h56v232h184v56H136z" fill="#ffffff"/>
+  <!-- memory tiers: SRAM, HBM, Host -->
+  <rect x="216" y="128" width="160" height="40" rx="9" fill="#8fc24f"/>
+  <rect x="216" y="196" width="118" height="40" rx="9" fill="#c9e3a6"/>
+  <rect x="219" y="267" width="74" height="34" rx="8" fill="none" stroke="#c9e3a6" stroke-width="6" stroke-dasharray="12 8"/>
+</g>
+  </svg>
+  <text x="154" y="126" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="76" font-weight="800" fill="#ffffff" letter-spacing="-2">Lamport</text>
   <g font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="24" fill="#e6efd9">
     <text x="66" y="174">Decide which machine runs what</text>
     <text x="66" y="206">and where every byte lives,</text>

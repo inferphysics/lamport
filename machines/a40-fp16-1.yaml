@@ -1,0 +1,59 @@
+# One resident device. Compare the published operator times with
+# python experiments/a40_fp16/replay.py (no GPU or network needed).
+schema: machine-v1
+name: a40-fp16-1
+description: "One NVIDIA A40, nominal 48 GB GDDR6. Resident FP16, TP=1."
+cost_kind: layerwise
+device_count: 1
+device:
+  paths:
+    - id: local
+      read_bytes_per_s: 696GB/s
+      source:
+        ref: >-
+          NVIDIA A40 datasheet p. 1, Memory bandwidth, 696 GB/s nominal.
+          https://images.nvidia.com/content/Solutions/data-center/a40/nvidia-a40-datasheet.pdf
+        confidence: vendor_doc
+  tiers:
+    - name: vram
+      kind: gddr
+      path: local
+      capacity_bytes: 48GB
+      kv_formats: [fp16]
+      uses: [weights, kv, scratch]
+      source:
+        ref: >-
+          NVIDIA A40 datasheet p. 1, GPU memory, 48 GB GDDR6 with ECC.
+          https://images.nvidia.com/content/Solutions/data-center/a40/nvidia-a40-datasheet.pdf
+          Nominal decimal capacity. Check free memory before deployment.
+        confidence: vendor_doc
+  compute:
+    peak_flops_per_s: {fp16: 149700000000000}
+    efficiency: {decode: 0.381144, prefill: 0.701630, attention: 0.110033}
+    source:
+      ref: >-
+        NVIDIA A40 datasheet p. 1, dense FP16 Tensor with FP16 accumulate, 149.7 TFLOP/s.
+        Efficiencies from the Vidur research artifact (arXiv:2405.05465), TP=1 FP16
+        Llama-2-7B projection medians at 128 and 1024 rows and causal attention at
+        1024 tokens. The A40 timings are in the authors' CSVs. See
+        experiments/a40_fp16/README.md for source rows, units and replay.
+        https://github.com/microsoft/vidur/tree/abae7f63aa857300f5cdc6f5e0d27860cd24721b/data/profiling/compute/a40/meta-llama/Llama-2-7b-hf
+      confidence: paper
+topology:
+  - level: node
+    devices: 1
+    bytes_per_s: 0
+    hop_ns: 0
+    source:
+      ref: >-
+        Vidur TP=1 operator profiles, experiments/a40_fp16/README.md.
+        One GPU, hence no inter-device transfers or hops in this allocation.
+      confidence: paper
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+source:
+  ref: >-
+    NVIDIA A40 datasheet and Microsoft Vidur's public A40 profiling data.
+    experiments/a40_fp16/README.md documents the single-device scope.
+  confidence: paper

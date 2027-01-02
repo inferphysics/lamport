@@ -695,6 +695,20 @@ impl Workload {
         }
     }
 
+    /// Mean prompt and output length of a request, tokens.
+    #[allow(clippy::cast_precision_loss)]
+    pub fn mean_lengths(&self) -> (f64, f64) {
+        match (&self.prompt_tokens, &self.output_tokens, &self.requests) {
+            (Some(p), Some(o), _) => (p.moment(1), o.moment(1)),
+            (_, _, Some(r)) => {
+                let n = r.len().max(1) as f64;
+                let sum = |i: usize| r.iter().map(|x| f64::from(x[i])).sum::<f64>();
+                (sum(0) / n, sum(1) / n)
+            }
+            _ => (0.0, 0.0),
+        }
+    }
+
     /// The planner state for a model whose first MoE layer has `moe = (experts, top_k)`.
     ///
     /// # Errors

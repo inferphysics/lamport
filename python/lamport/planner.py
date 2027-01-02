@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from lamport.simulate import ReplacementTiming
 
 Mode = Literal["hal", "engine"]
+RankBy = Literal["tpot", "serving"]
 
 
 def _config_path(model: str | Path) -> Path:
@@ -59,6 +60,7 @@ def plan(
     knobs: Sequence[str] = (),
     speculative: Speculative | None = None,
     include_engine_groups: bool = False,
+    rank_by: RankBy = "tpot",
 ) -> dict[str, Any] | None:
     """Best plan for ``concurrency`` requests at ``context`` tokens, or for a ``workload-v1``
     file (steady-state batch contexts, expert skew, TPOT target); ``None`` if nothing fits.
@@ -79,6 +81,10 @@ def plan(
 
     ``speculative`` plans speculative decoding: its draft length and acceptance go into the
     state, and its draft model (else the MTP layers) is costed and placed on the last stage.
+
+    ``rank_by="serving"`` (with a workload) ranks splits by time per token with prompt reading
+    counted (``cost-model.md`` §12), not by one decode step. The result then has a ``serving``
+    record; the plan's prediction is still the decode step.
     """
     m = machine.load(machine_path)
     n = devices or int(m.data["device_count"])
@@ -100,6 +106,7 @@ def plan(
         base["lora"] = dict(lora)
     workload_sha256 = None
     images = 0.0
+    ws: dict[str, Any] = {}
     if workload is not None:
         if concurrency is not None or context is not None:
             raise ValueError("give a workload file or concurrency and context, not both")
@@ -123,6 +130,7 @@ def plan(
         usd_per_device_hour=usd_per_device_hour, workload_sha256=workload_sha256,
         redundant_per_rank=redundant_per_rank, uneven_stages=uneven_stages,
         images_per_request=images, exact_stages=exact_stages, knobs=knobs,
+        serving_lengths=_serving_lengths(ws) if rank_by == "serving" else None,
     )  # fmt: skip
     result = _resident_or_offload(
         search_state(cm, base, state, n, **kw),
@@ -143,6 +151,17 @@ def plan(
         except ValueError as e:
             result["load"] = {"error": str(e)}
     return _include_engine_groups(result, include_engine_groups)
+
+
+def _serving_lengths(ws: Mapping[str, Any]) -> tuple[int, float]:
+    """Mean prompt and output length of a workload (``CostModel.workload_state``), to count
+    prompt reading with."""
+    if not ws:
+        raise ValueError("ranking by serving needs a workload file (its prompt and output lengths)")
+    if ws["prefix_cache"]:
+        raise ValueError("ranking by serving doesn't model a prefix cache yet: it would charge "
+                         "reading for cached tokens")  # fmt: skip
+    return max(round(ws["mean_prompt_tokens"]), 1), float(ws["mean_output_tokens"])
 
 
 def _offloaded(result: dict[str, Any]) -> float:
@@ -187,7 +206,7 @@ def _resident_or_offload(
 
     def rate(r: dict[str, Any]) -> float:
         p = r["ir"]["prediction"]
-        tp = float(p["throughput_tok_s"])
+        tp = float(r.get("serving", p)["throughput_tok_s"])
         return tp if tpot_target_s is None or float(p["tpot_s"]) <= tpot_target_s else 0.0
 
     def summary(r: dict[str, Any], slots: int) -> dict[str, Any]:
@@ -268,6 +287,7 @@ def search_state(
     images_per_request: float = 0.0,
     exact_stages: bool = False,
     knobs: Sequence[str] = (),
+    serving_lengths: tuple[int, float] | None = None,
 ) -> dict[str, Any] | None:
     """The best plan on ``n`` devices for an explicit cost-model ``state`` (e.g. a prefill
     chunk); ``cm`` is a ``_core.CostModel``. Same result shape as :func:`plan`, plus ``plan``
@@ -290,6 +310,7 @@ def search_state(
         images_per_request,
         exact_stages,
         list(knobs),
+        serving_lengths,
     )
     if out is None:
         return None

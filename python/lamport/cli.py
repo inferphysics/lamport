@@ -95,6 +95,9 @@ def _plan(args: argparse.Namespace) -> int:
         if len(set(args.engine or [])) > 1 and (
             args.calibration == "public" or args.engine_calibration
         ):
+            if args.rank_by != "tpot":
+                raise ValueError("engines are compared by decode step: with --rank-by serving, "
+                                 "plan one --engine at a time")  # fmt: skip
             return _plan_engine_comparison(args)
         return _plan_checked(args)
     except ValueError as e:
@@ -254,6 +257,7 @@ def _plan_options(
         "knobs": args.knob or (),
         "include_engine_groups": include_engine_groups,
         "speculative": spec,
+        "rank_by": args.rank_by,
     }
 
 
@@ -565,6 +569,27 @@ def _print_admission(adm: dict[str, Any] | None) -> None:
     print(f"admission ({adm['compared_on']}): chose {first}; rather than {second}")
 
 
+def _ranked_s(tie: Mapping[str, Any]) -> float:
+    """The time per token a tied plan was ranked by."""
+    return float(tie.get("serving_tpot_s", tie["tpot_s"]))
+
+
+def _print_serving(serving: Mapping[str, Any] | None, split: Mapping[str, Any]) -> None:
+    if not serving:
+        return
+    print(
+        f"ranked with prompt reading ({serving['prompt_tokens']} prompt, "
+        f"{serving['output_tokens']:.0f} output tokens): {serving['tpot_s'] * 1e3:.3f} ms/token, "
+        f"{serving['throughput_tok_s']:.0f} tok/s"
+    )
+    d = serving["decode_choice"]
+    if any(d[k] != split[k] for k in d):
+        print(
+            f"  a decode step alone would rank tp={d['tp']} dp={d['dp']} pp={d['pp']} "
+            f"ep={d['expert_parallel']} groups={d['groups_in_flight']} first"
+        )
+
+
 def _plan_checked(args: argparse.Namespace) -> int:
     spec = speculative.from_args(args)
     if args.engine_calibration:
@@ -603,6 +628,7 @@ def _plan_checked(args: argparse.Namespace) -> int:
         print(f"placement not proven optimal: its solver stopped at the node limit within "
               f"{100 * g:.2g}% of the best placement (#416)")  # fmt: skip
     _print_admission(result.get("admission"))
+    _print_serving(result.get("serving"), split)
     a = ir["analysis"]
     b = a["breakdown"]
     parts = {
@@ -638,12 +664,13 @@ def _plan_checked(args: argparse.Namespace) -> int:
     s = result["search"]
     print(f"search: {s['candidates']} splits, {s['placed']} placed, {s['pruned']} pruned")
     ties = result["ties"]
+    best_s = float(result.get("serving", pred)["tpot_s"])
     if ties["plans"]:
         print(f"ties (within the {ties['band']:.0%} paired-error band, count as no difference):")
         for t in ties["plans"]:
             print(
                 f"  tp={t['tp']} dp={t['dp']} pp={t['pp']} ep={t['expert_parallel']} "
-                f"groups={t['groups_in_flight']}: {t['tpot_s'] / pred['tpot_s']:.3f}x"
+                f"groups={t['groups_in_flight']}: {_ranked_s(t) / best_s:.3f}x"
             )
     Path(args.output).write_text(json.dumps(ir, indent=2), encoding="utf-8")
     print(f"wrote {args.output}")
@@ -2775,6 +2802,13 @@ def _add_plan_parser(sub: Any) -> None:
     p.add_argument("--concurrency", type=int)
     p.add_argument("--context", type=float, help="tokens per request")
     p.add_argument("--workload", help="workload-v1 file (instead of --concurrency and --context)")
+    p.add_argument(
+        "--rank-by",
+        choices=["tpot", "serving"],
+        default="tpot",
+        help="what the best split is fastest at: one decode step (tpot, default), or with "
+        "--workload, decode steps plus reading each prompt (serving)",
+    )
     _add_replacement_timing(p)
     p.add_argument(
         "--sim-requests",

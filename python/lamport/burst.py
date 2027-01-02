@@ -20,13 +20,19 @@ makes hits, and so recovery, conservative.
 
 from __future__ import annotations
 
+import json
 import math
 import random
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
+from lamport import prefix
 from lamport import simulate as sim
+
+if TYPE_CHECKING:
+    from lamport import disagg
 
 
 @dataclass(frozen=True)
@@ -149,3 +155,86 @@ def recovery(step_time: sim.StepTime, make: Callable[[], list[sim.Instance]],
         "range_s": [done[0], done[-1]] if done else None,
         "estimate": "model replay; not a guarantee",
     }  # fmt: skip
+
+
+def load_sessions(path: str | Path) -> list[dict[str, Any]]:
+    """A session trace: JSON lines, each a request with ``start_s``, ``complete_s``,
+    ``session``, ``input_length``, ``output_length`` and ``hash_ids`` (prefix-chained, one per
+    ``hash_tokens`` tokens), as ``experiments/prefix_cache/sessions.py`` reads the FreeInference
+    trace and :func:`lamport.prefix.curve_from_sessions` takes."""
+    out = []
+    with Path(path).open(encoding="utf-8") as f:
+        for n, line in enumerate(f, 1):
+            if not line.strip():
+                continue
+            r = json.loads(line)
+            missing = [k for k in ("start_s", "complete_s", "session", "input_length",
+                                   "output_length", "hash_ids") if k not in r]  # fmt: skip
+            if missing:
+                raise ValueError(f"{path}:{n}: no {', '.join(missing)}")
+            out.append(r)
+    if not out:
+        raise ValueError(f"{path}: no requests")
+    return out
+
+
+def templates(requests: Sequence[dict[str, Any]], *, block_tokens: int,
+              hash_tokens: int = 16) -> list[list[Turn]]:  # fmt: skip
+    """Session templates from a session trace (:func:`load_sessions`): each session's turns in
+    the order they started, blocks regrouped to ``block_tokens`` (:func:`prefix.reblock`), and
+    each turn's think time the gap from the previous turn's completion to its start (at least
+    0). A request with no session is a session of one turn."""
+    by: dict[Any, list[dict[str, Any]]] = {}
+    for i, r in enumerate(requests):
+        by.setdefault(r["session"] if r["session"] is not None else ("one", i), []).append(r)
+    out = []
+    for turns in by.values():
+        turns.sort(key=lambda r: (r["start_s"], r["complete_s"]))
+        t: list[Turn] = []
+        for k, r in enumerate(turns):
+            x = int(r["input_length"])
+            think = 0.0 if k == 0 else max(0.0, r["start_s"] - turns[k - 1]["complete_s"])
+            t.append(Turn(prompt=x, output=max(1, int(r["output_length"])),
+                          blocks=tuple(prefix.reblock(r["hash_ids"], x, hash_tokens,
+                                                      block_tokens)),
+                          think_s=think))  # fmt: skip
+        out.append(t)
+    return out
+
+
+def layout_recovery(sizer: disagg.Sizer, lay: disagg.Layout, trace: Sequence[dict[str, Any]], *,
+                    burst: int, tau_s: float, horizon_s: float, window_s: float = 10.0,
+                    hash_tokens: int = 16, seeds: Sequence[int] = (0, 1, 2),
+                    block_tokens: int | None = None) -> dict[str, Any]:  # fmt: skip
+    """:func:`recovery` for a sized layout: its instances with LRU block caches of the size
+    the sizer solved (:func:`lamport.disagg.block_instances`), sessions from ``trace`` started
+    so that requests arrive at the layout's rate, and ``burst`` more sessions at a third of
+    the horizon (the first sixth a warm-up)."""
+    from lamport import disagg as d  # noqa: PLC0415
+
+    bt = block_tokens or (sizer.prefix.block_tokens if sizer.prefix is not None else None)
+    if not bt:
+        raise ValueError("the replay needs the cache's block size: a prefix_cache curve with "
+                         "block_tokens")  # fmt: skip
+    tpl = templates(trace, block_tokens=bt, hash_tokens=hash_tokens)
+    turns = sum(len(t) for t in tpl) / len(tpl)
+    rate = lay.requests_per_s / turns
+    step = sim.cached(sizer.cm.step_time)
+    _, xfer = d.block_instances(sizer, lay, bt)
+    out = recovery(step, lambda: d.block_instances(sizer, lay, bt)[0], tpl, rate=rate,
+                   burst=burst, burst_at_s=horizon_s / 3, horizon_s=horizon_s,
+                   window_s=window_s, tau_s=tau_s, seeds=seeds, warmup_s=horizon_s / 6,
+                   transfer_s=xfer)  # fmt: skip
+    return {"layout": lay.kind, "requests_per_s": lay.requests_per_s,
+            "sessions_per_s": rate, "turns_per_session": turns, "block_tokens": bt,
+            "templates": len(tpl), **out}  # fmt: skip
+
+
+def report(r: dict[str, Any]) -> str:
+    times = ", ".join("never" if t is None else f"{t:.0f} s" for t in r["recovery_s"])
+    return (
+        f"burst recovery ({r['layout']}, {r['requests_per_s']:.3g} req/s, "
+        f"{r['burst']} more sessions at {r['burst_at_s']:.0f} s): back within "
+        f"{r['tau_s']:.0f} s in {r['recovered_within_tau']:.0%} of {len(r['seeds'])} "
+        f"replays ({times}); {r['estimate']}"
+    )

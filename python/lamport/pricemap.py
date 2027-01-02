@@ -282,7 +282,10 @@ def report(result: dict[str, Any]) -> str:
     note = (
         ""
         if result["certified"]
-        else ("\n  not certified: a solve was limited, or the configurations kept growing")
+        else (
+            "\n  not certified: a solve was limited (more than five pools or six pinned targets; "
+            "--exact lifts it), or the configurations kept growing"
+        )
     )
     if "pieces" in result:
         lo, hi = result["range"]

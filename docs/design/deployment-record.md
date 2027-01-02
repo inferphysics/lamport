@@ -78,7 +78,7 @@ lamport export deployment.json --to dynamo --model meta-llama/Llama-3.1-70B-Inst
 
 - **Workers:** each role with a vLLM launch becomes `replicas` pods of `devices_per_replica` accelerators, running exactly the launch's arguments.
 - **Plan-only roles:** they become pods with the plan's replicas and accelerators, an image placeholder, no command, and a `lamport.inferphysics.dev/plan-only` annotation saying why. The operator supplies the worker; for example, a non-GPU decode machine's own serving stack.
-- **Cluster details the record doesn't hold:** given as flags. `--image ROLE=IMAGE`, `--node-selector ROLE=KEY=VALUE` (to put each role on its machine type) and `--gpu-resource ROLE=NAME` (default `nvidia.com/gpu`; a placeholder for plan-only roles).
+- **Cluster details the record doesn't hold:** given as flags. `--image ROLE=IMAGE`, `--node-selector ROLE=KEY=VALUE` (to put each role on its machine type) and `--gpu-resource ROLE=NAME`. Without the flag, a vLLM role takes its machine's [serving profile](serving-profile.md)'s device resource (`nvidia.com/gpu` when the machine has none) and its KV connector; plan-only roles get a placeholder.
 - **`peakPrefillThroughput`** is Lamport's prediction for one prefill instance. llm-d measures the same quantity (`chunk / median TTFT`); re-measure it with llm-d's calibration recipe.
 - **Refused, with the reason:**
   - colocated records (one `lamport serve`);

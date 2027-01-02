@@ -1,0 +1,47 @@
+schema: serving-v1
+name: nvidia-vllm
+description: >-
+  Upstream vLLM on NVIDIA GPUs, as llm-d's P/D guide and Dynamo's vLLM example deploy it:
+  the NVIDIA device plugin's GPU resource, and NIXL over UCX from CUDA memory for P/D.
+  These are the values lamport export assumed before serving profiles existed.
+machines:
+  - a10-1
+  - a100x8-nvlink
+  - a40-fp16-1
+  - b200x8-nvlink
+  - gb200-nvl72
+  - gb300-nvl72
+  - gh200
+  - gh200x8-nvlink
+  - h100-host
+  - h100x8-nvlink
+  - h100x8-pcie
+  - h200x8-nvlink
+  - l4-1
+  - l4-bf16-1
+  - l40sx2-pcie
+  - l40sx8-pcie
+  - rtx-pro-6000-maxq-1
+  - rtx-pro-6000-maxq-x2-pcie
+  - rtx3090-bf16-1
+  - rtx4060-1
+  - rtx4060-laptop-1
+  - rtx4060ti-16g-1
+  - rtx4090x4
+  - rtx5060-laptop-bf16-1
+  - rtx5060ti-16g-1
+  - rtx5070ti-laptop-1
+  - t4-fp16-1
+  - t4x2-pcie-fp16
+family: upstream
+engine: vllm
+device_resource: nvidia.com/gpu
+kv_connector:
+  name: NixlConnector
+  buffer_device: cuda
+  backends: [UCX]
+source:
+  ref: >-
+    llm-d v1.1.0 guides/pd-disaggregation (https://github.com/llm-d/llm-d/tree/v1.1.0/guides/pd-disaggregation)
+    and Dynamo v1.8.0 examples/backends/vllm/deploy/disagg.yaml
+  confidence: vendor_doc

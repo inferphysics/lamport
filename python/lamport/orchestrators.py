@@ -28,7 +28,7 @@ from typing import Any
 
 import yaml
 
-from lamport import machine
+from lamport import machine, serving
 
 # The upstream files each export follows, pinned.
 DYNAMO = {
@@ -64,11 +64,18 @@ class Options:
     def image(self, role: str) -> str:
         return self.images.get(role, f"REPLACE_{role.upper()}_IMAGE")
 
-    def gpu(self, role: str, plan_only: bool = False) -> str:
-        """The accelerator resource: given, else ``nvidia.com/gpu`` for a vLLM role and a
-        placeholder for a plan-only one (Lamport doesn't know its device plugin)."""
-        default = "REPLACE_ACCELERATOR_RESOURCE" if plan_only else "nvidia.com/gpu"
-        return self.gpu_resources.get(role, default)
+    def gpu(self, role: str, plan_only: bool = False,
+            profile: serving.Profile | None = None) -> str:  # fmt: skip
+        """The accelerator resource: given; else, for a vLLM role, its machine's vLLM serving
+        profile's, or ``nvidia.com/gpu`` without one; else a placeholder for a plan-only role
+        (no vLLM runs it, so the vLLM profile says nothing about its device plugin)."""
+        if role in self.gpu_resources:
+            return self.gpu_resources[role]
+        if plan_only:
+            return "REPLACE_ACCELERATOR_RESOURCE"
+        if profile is not None and profile.device_resource is not None:
+            return profile.device_resource
+        return "nvidia.com/gpu"
 
 
 @dataclass
@@ -80,6 +87,7 @@ class _Role:
     env: dict[str, str]
     machine: str
     why_plan_only: str = ""
+    profile: serving.Profile | None = None  # the machine's shipped vLLM serving profile
 
 
 def _devices_per_node(path: str) -> int | None:
@@ -119,6 +127,10 @@ def _roles(rec: dict[str, Any]) -> tuple[list[_Role], list[str]]:
     for name in _ROLES:
         r = by_kind[name]
         machine_name = r["plan"]["provenance"]["machine"]
+        profile = serving.for_machine(machine_name, "vllm")
+        if profile is None:
+            notes.append(f"{name}: no vLLM serving profile for {machine_name} (serving/); "
+                         "assumed nvidia.com/gpu and NIXL over UCX from CUDA memory")  # fmt: skip
         launch = r.get("launch", {})
         lv = launch.get("vllm")
         if lv is None:
@@ -126,7 +138,7 @@ def _roles(rec: dict[str, Any]) -> tuple[list[_Role], list[str]]:
             why = (f"no vLLM launch for {machine_name} (engines in the record: {engines}); "
                    "supply the worker that runs it")  # fmt: skip
             out.append(_Role(name, int(r["instances"]), int(r["devices_per_instance"]), None, {},
-                             machine_name, why))  # fmt: skip
+                             machine_name, why, profile))  # fmt: skip
             notes.append(f"{name}: plan-only, {why}")
             continue
         if not lv["realisable"]:
@@ -142,7 +154,7 @@ def _roles(rec: dict[str, Any]) -> tuple[list[_Role], list[str]]:
                          "fits one node")  # fmt: skip
         env = {k: v for k, v in lv["env"].items() if k not in _DROP_ENV}
         out.append(_Role(name, int(lv["replicas"]), int(lv["devices_per_replica"]),
-                         list(lv["args"]), env, machine_name))  # fmt: skip
+                         list(lv["args"]), env, machine_name, profile=profile))  # fmt: skip
         notes.extend(f"{name}: {a}" for a in lv["approximations"] if not a.startswith(_ROUTED))
     return out, notes
 
@@ -179,7 +191,7 @@ def dynamo(rec: dict[str, Any], opts: Options) -> tuple[dict[str, Any], list[str
                                                  "image": opts.image("frontend")}]}},
     }]  # fmt: skip
     for role in roles:
-        res = _resources(opts.gpu(role.name, role.args is None), role.devices)
+        res = _resources(opts.gpu(role.name, role.args is None, role.profile), role.devices)
         c: dict[str, Any] = {"name": "main", "image": opts.image(role.name), "resources": res}
         meta: dict[str, Any] = {}
         if role.args is None:
@@ -241,8 +253,14 @@ def _llmd_args(role: _Role, model: str) -> list[str]:
             skip = True
             continue
         args.append(a)
-    kv = {"kv_connector": "NixlConnector", "kv_role": _KV[role.name], "kv_buffer_device": "cuda",
-          "kv_connector_extra_config": {"backends": ["UCX"]}}  # fmt: skip
+    kc = role.profile.kv_connector if role.profile is not None else None
+    if kc is None:
+        kc = serving.KvConnector("NixlConnector", "cuda", ("UCX",))
+    kv: dict[str, Any] = {"kv_connector": kc.name, "kv_role": _KV[role.name]}
+    if kc.buffer_device is not None:
+        kv["kv_buffer_device"] = kc.buffer_device
+    if kc.backends:
+        kv["kv_connector_extra_config"] = {"backends": list(kc.backends)}
     args += ["--kv-transfer-config", json.dumps(kv, separators=(",", ":"))]
     if role.name == "decode":
         args.append("--port=8200")
@@ -251,7 +269,7 @@ def _llmd_args(role: _Role, model: str) -> list[str]:
 
 def _llmd_role(role: _Role, opts: Options) -> dict[str, Any]:
     port = 8200 if role.name == "decode" else 8000
-    res = _resources(opts.gpu(role.name, role.args is None), role.devices)
+    res = _resources(opts.gpu(role.name, role.args is None, role.profile), role.devices)
     c: dict[str, Any] = {"name": "modelserver", "image": opts.image(role.name), "resources": res}
     meta: dict[str, Any] = {"labels": _llmd_labels(opts, opts.model, role.name)}
     if role.args is None:

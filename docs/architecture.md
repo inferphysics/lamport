@@ -136,6 +136,7 @@ There is no runtime half. Engines serve, orchestrators run pools, and Lamport's 
 - **Workload** (`workload-v1`): length distributions, arrivals, expert popularity, targets and goal. Timestamped public traces (Azure, BurstGPT, Mooncake) can be replayed by the simulator.
 - **Graph file** (`deployment-graph-v1`, `design/heterogeneous-graph.md`): machine pools, each a machine file and a count, with optional prices, calibration and formats, and what each pool may run. Also the links between pools, each with its bandwidth and source.
 - **Prices** (`prices-v1`, or `silicon-v1` for a build-cost model; `design/sizing.md`, `design/silicon-cost.md`).
+- **Serving profile** (`serving-v1`, `design/serving-profile.md`): the stack that runs a plan on a machine (engine, plugin, device resource, KV connector), read by `lamport export`. Separate from the machine file, so one machine can have several stacks and no plan changes.
 - **Calibration** (`calib-v1`): fitted from micro-benchmarks (the vendor kit) or from published end-to-end results (`design/public-calibration.md`).
 
 ### 4.2 Cost model
@@ -380,6 +381,7 @@ golden/ tests/ tools/ docs/
 | Machine file | `schemas/machine-v1.json` | Same |
 | Deployment record | `schemas/deployment-v2.json` (`deployment-v1.json` frozen) | v1 is read and converted for at least two minor releases; v2 changes are additive until a v3 with a written migration (0018) |
 | Engine launch | `schemas/engine-launch-v1.json` | Same as the plan IR |
+| Serving profile | `schemas/serving-v1.json` | Same as the plan IR |
 | Calibration | `schemas/calib-v1.json`, `calib-measurements-v1.json` | Same |
 | Graph file, workload, prices, silicon, engine profile | `deployment-graph-v1`, `workload-v1`, `prices-v1`, `silicon-v1`, `engine-profile-v1` (documented in the design docs; validated in Rust with unknown fields refused) | Same |
 | HAL | `hal.md` + conformance; wire protocol (0010) | Python spec until a pilot, then a C ABI with a version handshake |

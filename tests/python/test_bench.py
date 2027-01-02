@@ -129,6 +129,28 @@ def test_compare_needs_the_interval_to_exclude_no_change() -> None:
     assert "mean TPOT" in text and "better" in text
 
 
+def _shifted(res: dict[str, Any], ttft_scale: float) -> dict[str, Any]:
+    """``res`` with every request's TTFT scaled, the rest of its timeline kept."""
+    recs = []
+    for r in res["records"]:
+        first = r["start_s"] + (r["first_s"] - r["start_s"]) * ttft_scale
+        recs.append(bench.Record(**{**r, "first_s": first}))
+    return {"records": [r.__dict__ for r in recs], "summary": bench.summarise(recs)}
+
+
+def test_a_change_below_the_minimum_effect_earns_no_verdict() -> None:
+    """A deterministic replay resolves tiny changes: restarting the same engine moved median
+    TTFT by 0.1-0.4% (#489's controls). Those are "within 1%", not "worse"; a 5% change with
+    the same spread still is."""
+    base = _result(0.02, 300, 1)
+    small = bench.compare(base, _shifted(base, 1.004))["metrics"]["ttft_p50_s"]
+    assert small["ci95"][0] > 1  # the interval excludes no change
+    assert small["verdict"] == "within 1%"
+    big = bench.compare(base, _shifted(base, 1.05))["metrics"]["ttft_p50_s"]
+    assert big["verdict"] == "worse"
+    assert bench.compare(base, _shifted(base, 0.95))["metrics"]["ttft_p50_s"]["verdict"] == "better"
+
+
 def test_baseline_is_tensor_parallel_over_all_devices_with_the_plans_formats() -> None:
     b = bench.baseline_launch(LAUNCH)
     assert b["replicas"] == 1 and b["devices_per_replica"] == 8 and b["env"] == {}

@@ -79,6 +79,11 @@ machine, which was stopped and started again in between: one `NVIDIA L4`, `g2-st
 stop the machine may be given another L4 card of the same type. `-c` is 3328 cells x the largest
 batch of the split.
 
+An automatic update had installed a newer Linux kernel without the NVIDIA driver, so the machine was
+set to start the first study's kernel again (`6.8.0-1077-gcp`). Before this plan was published we
+checked there that the kit works: the engine ran on one 32-token prompt and the probe ran, without
+showing or keeping a timing.
+
 ## Repeats, gates and limits
 
 - 8 paired blocks in one go. Each is two fresh processes, one per split, in alternating order. Prompt

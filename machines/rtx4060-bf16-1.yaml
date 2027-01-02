@@ -1,0 +1,47 @@
+# One desktop card. A BF16 empirical roofline for resident tensors only.
+# Rebuild every measured rate from the original CUDA-event times with
+# python experiments/rtx4060_bf16/check.py. See its README for shape sensitivity,
+# the vendor bounds and a comparison with a published device-to-device transfer.
+schema: machine-v1
+name: rtx4060-bf16-1
+description: "GeForce RTX 4060 desktop, one card, resident BF16 (Windows CUDA, empirical peaks)"
+cost_kind: layerwise
+device_count: 1
+device:
+  paths:
+    - id: local
+      read_bytes_per_s: 219.551GB/s
+      source:
+        ref: "experiments/rtx4060_bf16/timings.json, stream. Effective weight bytes/s for a BF16 row times an 8192-square matrix. Bulk time includes launch. No separate dependent-access term."
+        confidence: measured
+  tiers:
+    - name: vram
+      kind: gddr
+      path: local
+      capacity_bytes: 8585216000
+      kv_formats: [bf16]
+      uses: [weights, kv, scratch]
+      source:
+        ref: "experiments/rtx4060_bf16/timings.json, memory_bytes from the CUDA device properties. Total visible bytes, before workspace and other processes. The kernels use BF16."
+        confidence: measured
+  compute:
+    peak_flops_per_s:
+      bf16: 31.031e12
+    efficiency: {decode: 0.803530, prefill: 0.980219, attention: 0.523461}
+    source:
+      ref: "experiments/rtx4060_bf16/timings.json. Best median dense BF16 GEMM rate (square), then measured decode, prefill and causal SDPA rates divided by that rate. Shape-specific, without structured sparsity."
+      confidence: measured
+topology:
+  - level: node
+    devices: 1
+    bytes_per_s: 0
+    hop_ns: 0
+    source:
+      ref: "One visible CUDA device checked by experiments/rtx4060_bf16/capture.py. No inter-device hop or traffic inside this allocation."
+      confidence: measured
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+source:
+  ref: "experiments/rtx4060_bf16/README.md and timings.json. Single desktop RTX 4060 measured with PyTorch 2.14.1 and CUDA 13.2. Device-only scope excludes host memory, PCIe and offload."
+  confidence: measured

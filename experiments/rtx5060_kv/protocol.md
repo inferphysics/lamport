@@ -82,3 +82,13 @@ leaving out each process in turn, without tuning or selecting a subset.
   submission branch before starting the held-out sweep. Fit and evaluation
   therefore run at different times. The within-process paired comparisons
   reduce sensitivity to drift, but the absolute errors may include that drift.
+
+### Collection incident before the fit
+
+The first invocation on the fit grid ended in a parser error before writing
+any observations. The process completed, but the collector tried to parse
+the [final blank line](https://github.com/ggml-org/llama.cpp/blob/237d04487aef89b40e1b564bda5843308ac71b48/tools/batched-bench/batched-bench.cpp#L240-L244)
+as JSON. The output was lost before inspection. The collector now saves
+stdout locally first and skips whitespace-only lines, with a regression
+test for malformed nonblank records. Collection restarted at fit block 0
+with the same design. No held-out measurement had been attempted.

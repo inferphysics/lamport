@@ -1,6 +1,7 @@
 """These tests need the standard Lamport build. They never run a benchmark."""
 
 import csv
+import json
 from itertools import product
 
 import pytest
@@ -70,6 +71,16 @@ def test_reject_invalid_benchmark_data(key, bad):
     rows[-1][key] = bad
     with pytest.raises(ValueError):
         cap.check_rows(rows, "fit", 0)
+
+
+def test_jsonl_terminator_does_not_hide_corrupt_records():
+    capacity = cap.CELLS * 12
+    data = [json.dumps({**r, **cap.bench.EXPECTED, "n_kv_max": capacity}) for r in fake_block()]
+    payload = ("\r\n".join(data) + "\r\n\r\n").encode()
+    decoded = cap.parse(payload, "fit", 0, capacity)
+    assert [{**r, "speed": float(r["speed"])} for r in decoded] == list(fake_block())
+    with pytest.raises(json.JSONDecodeError):
+        cap.parse(payload + b"broken", "fit", 0, capacity)
 
 
 def test_reject_missing_duplicate_or_reordered_samples():

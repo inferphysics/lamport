@@ -102,16 +102,25 @@ def sample(wait=False):
         time.sleep(3)
 
 
-def run(exe, model, split, block):
+def run(exe, model, split, block, out):
     prompts, batches = design(split, block)
     capacity = CELLS * max(batches)
     cmd = [str(exe), "-m", str(model), *FLAGS.split(), "-c", str(capacity)]
     cmd += ["-npp", ",".join(map(str, prompts)), "-npl", ",".join(map(str, batches))]
     cmd += ["-ntg", str(STEPS)]
     proc = subprocess.run(cmd, capture_output=True, check=True, timeout=300)
+    # Preserve the original JSONL locally even if a later validation fails.
+    with (out / f"{split}-{block}.jsonl").open("xb") as stream:
+        stream.write(proc.stdout)
     check_log(proc.stderr.decode(errors="replace"), max(batches))
+    return parse(proc.stdout, split, block, capacity)
+
+
+def parse(stdout, split, block, capacity):
     rows = []
-    for raw in proc.stdout.splitlines():
+    for raw in stdout.splitlines():
+        if not raw.strip():  # b13708 ends its JSONL output with a blank line.
+            continue
         row = json.loads(raw, parse_float=str)
         if row["n_kv_max"] != capacity or any(row[k] != v for k, v in bench.EXPECTED.items()):
             raise ValueError("unexpected engine configuration")
@@ -137,7 +146,7 @@ def main():
     split, out = args.split, args.out
     out.mkdir(exist_ok=True, parents=True)
     raw, sensors = out / f"{split}.csv", out / f"{split}-gpu.csv"
-    if raw.exists() or sensors.exists():
+    if raw.exists() or sensors.exists() or any(out.glob(f"{split}-*.jsonl")):
         cli.error("refusing to overwrite a capture")
     if split == "heldout" and not (out / "forecast.csv").is_file():
         cli.error("run the fit and freeze its forecast first")
@@ -152,7 +161,7 @@ def main():
     for block in range(RUNS):
         before = sample(wait=True)
         print(f"{split} {block + 1}/{RUNS} {before['utc']}", flush=True)
-        rows = run(exe, model, split, block)
+        rows = run(exe, model, split, block, out)
         after = sample()
         append(raw, bench.FIELDS, rows, block == 0)
         append(

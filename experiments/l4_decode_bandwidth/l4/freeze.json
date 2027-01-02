@@ -1,0 +1,12 @@
+{
+  "utc": "2027-01-02T11:39:07Z",
+  "sha256": {
+    "fit.csv": "1d98c971e9f37ddb29179dc8005491d7e94a4231e8faa857599d3b8299c932bb",
+    "heldout.csv": "11a7ca541b4d3b2be6f9a8a2f4eb1043ede470a8addfd2d495d3f81bf6206ed2",
+    "probe.json": "44b3f7a15756719611c5e6305c80b531ba2bf793239b453e901a6a4852d84286",
+    "run.json": "0c81febcb7dce53b5af4380d8e5e99b115a83a8ef25b27fc6ade2b6fe6b7f80a",
+    "measurements.yaml": "2f62fc931d6ec8f6b721d7bb2b4a786a0d0917dd314b2f36a34c8105e2fa1d84",
+    "l4-1.calib.yaml": "babdd497957ed0e54aa0b9083da9d1aeb11c430473b5a7df233e5e5355565258",
+    "l4-1.yaml": "35bc30372ae129971f50654763c23e9fc6315a5935f8815b7437b2ce4906b37b"
+  }
+}

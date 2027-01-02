@@ -1,0 +1,44 @@
+# Resident weights and KV on one NVIDIA L4. No host path.
+# ECC and the driver take part of the 24 GB. As in rtx4060-1.yaml, only bulk streaming is modelled.
+schema: machine-v1
+name: l4-1
+description: "One NVIDIA L4 24GB, resident inference"
+cost_kind: layerwise
+device_count: 1
+device:
+  paths:
+    - id: gddr
+      read_bytes_per_s: 300GB/s
+      source:
+        ref: "NVIDIA L4 product page, GPU memory bandwidth 300GB/s, https://www.nvidia.com/en-us/data-center/l4/. The Ada whitepaper v2.1, Table 5, gives the same figure."
+        confidence: vendor_doc
+  tiers:
+    - name: gddr
+      kind: gddr
+      path: gddr
+      capacity_bytes: 24GB
+      kv_formats: [fp16, bf16]
+      uses: [weights, kv, scratch]
+      source:
+        ref: "NVIDIA L4 product page, GPU memory 24GB."
+        confidence: vendor_doc
+  compute:
+    peak_flops_per_s: {fp16: 121e12, bf16: 121e12}
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+    source:
+      ref: "NVIDIA Ada GPU architecture whitepaper v2.1, Table 5: 121 TFLOPS dense FP16 tensor (242 with sparsity). The product page lists 242 for FP16 and BFLOAT16, both with sparsity. Block marked assumed because the efficiencies are unchanged assumptions from rtx4090x4.yaml."
+      confidence: assumed
+topology:
+  - level: node
+    devices: 1
+    bytes_per_s: 0
+    hop_ns: 0
+    source:
+      ref: "One card, hence no inter-device link or hop. The card is PCIe Gen4 x16 (product page)."
+      confidence: vendor_doc
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+source:
+  ref: "NVIDIA L4 product page, https://www.nvidia.com/en-us/data-center/l4/, and Ada whitepaper v2.1, https://images.nvidia.com/aem-dam/Solutions/Data-Center/l4/nvidia-ada-gpu-architecture-whitepaper-v2.1.pdf"
+  confidence: vendor_doc

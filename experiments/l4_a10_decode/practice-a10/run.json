@@ -1,0 +1,15 @@
+{
+  "card": "NVIDIA A10",
+  "practice": true,
+  "driver": "620.70.10",
+  "started_utc": "2027-01-01T17:29:29Z",
+  "model_sha256": "f263fcc871b353eecbbbe92a79d63716744af731cc9ecc0e5724e5486f9e85b3",
+  "kit_sha256": {
+    "PROTOCOL.md": "db32d03b2b84db3c1bdffbb907cfb6e00ad78375ff6ebe52aeb5d6e8c75ecf61",
+    "cards.py": "7b72ae260dfb0b060aa3f55eb2af0aa4fa49fd770b61a40874209e1cab583758",
+    "collect.py": "c7fe688ed01bbe20b2af0174e604d893bc259385cae3d65a46354e39d2febb23",
+    "modal_run.py": "5354c56aea43075300650e750dae4ec3ea5f06495b5dd94b61e1926a29f7d638",
+    "probe.py": "7658aeaddc9cdbb98f09e06dcdaa535a9cd23433170c4c861f7a592b32ffa0b2",
+    "replay.py": "1e6ca7d10cb1d16e684873fe04bbdba11c9acb52bc36820286b5d57f90e866c0"
+  }
+}

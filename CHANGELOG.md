@@ -4,6 +4,7 @@ Notable changes per release. Release notes with examples are on the [releases pa
 
 ## Unreleased
 ### Upgrade notes
+- **Rust search can reuse its last answer on the same cost model.** Each live `CostModel` can hold one request and its result. Changes to the inputs still run the search. A returned plan can be edited independently. The existing plan cache switch and clear operation also cover these results. Per-layer plan maps now share storage until changed. Copies of a placed plan also share its evaluation until the first write. Rust callers can convert between ordinary maps and `Plan::layer_placement`, or between `StepResult` and `Placed::step`, using `.into()`. The serialized forms are unchanged.
 - **Recheck plans on H100, H200, B200 and MI355X with the shipped vLLM calibrations** (#429). The planner and simulator now include activation traffic during prefill. In the [64-request Llama 3.1 8B example](experiments/public_calibration/README.md#the-same-cost-in-a-plan) on 8× H100, estimated split capacity falls from 287.7 to 203.8 req/s. A fitted prefill efficiency still takes precedence.
 
 ### Added

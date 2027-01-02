@@ -100,13 +100,16 @@ impl Table {
     }
 }
 
-/// Discard reusable placement solutions. In-flight searches may refill the table.
+/// Discard reusable placement solutions and invalidate model-local search results.
+/// A model releases its old result on replacement or drop. In-flight searches
+/// may refill the placement table.
 /// Set `LAMPORT_PLAN_CACHE=0` to bypass both lookups and inserts.
 pub fn clear_stage_cache() {
+    super::super::search::recent::invalidate();
     TABLE.clear();
 }
 
-fn enabled() -> bool {
+pub(in crate::cost) fn enabled() -> bool {
     #[cfg(test)]
     if super::TEST_SOLVER_PATH.with(std::cell::Cell::get) != (false, 0) {
         return false;

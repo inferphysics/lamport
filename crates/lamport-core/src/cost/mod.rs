@@ -8,6 +8,7 @@ mod activation;
 pub mod experts;
 pub mod inventory;
 mod machine_view;
+mod shared;
 pub mod stats;
 mod step;
 
@@ -20,6 +21,7 @@ use crate::machine::NumFormat;
 pub use activation::{PrefillProfile, PrefillShape};
 pub use inventory::{Inventory, Layer, Part, Shard, Tensor};
 pub use machine_view::MachineView;
+pub use shared::{LayerPlacement, PlacedStep};
 pub use step::{CostModel, LayerTerms, TierMap};
 pub mod placement;
 pub mod search;
@@ -127,7 +129,7 @@ pub struct Plan {
     /// In-flight groups (pipeline micro-batches).
     pub groups_in_flight: u32,
     /// Per-layer overrides: layer index (as a string key) → class → fractions.
-    pub layer_placement: BTreeMap<String, BTreeMap<String, Fractions>>,
+    pub layer_placement: LayerPlacement,
     /// Extra replicas of the hottest experts, with EP load balancing ([`experts`]); 0 keeps
     /// experts in contiguous blocks (vLLM's default `linear` placement).
     pub redundant_experts: u32,
@@ -190,7 +192,7 @@ impl Default for Plan {
             default_placement: None,
             expert_tiers: None,
             groups_in_flight: 1,
-            layer_placement: BTreeMap::new(),
+            layer_placement: BTreeMap::new().into(),
             redundant_experts: 0,
             lora: None,
         }

@@ -21,6 +21,7 @@
 
 mod cache;
 pub use cache::clear_stage_cache;
+pub(super) use cache::enabled as reuse_enabled;
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::{Bound, RangeBounds};
@@ -30,7 +31,7 @@ use highs::{HighsModelStatus, HighsSolutionStatus, RowProblem, Sense};
 use super::activation::OuterNorms;
 use super::inventory::Shard;
 use super::step::{StepLoad, UniformEmaxCache, UniformMemo};
-use super::{CostError, CostModel, Fractions, LayerTerms, Plan, State, StepResult};
+use super::{CostError, CostModel, Fractions, LayerTerms, PlacedStep, Plan, State};
 use crate::machine::{TierKind, Use};
 
 /// Seconds Ã¢â€ â€™ microseconds, for conditioning.
@@ -362,7 +363,7 @@ pub struct Placed {
     /// Plan with per-layer placement.
     pub plan: Plan,
     /// Cost-model evaluation of the placed plan.
-    pub step: StepResult,
+    pub step: PlacedStep,
     /// Solver objective, seconds.
     pub objective_s: f64,
     /// Largest relative MIP gap of the stage placements: 0 when every stage is proven optimal,
@@ -2624,7 +2625,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             }
         }
         let placed = Plan {
-            layer_placement,
+            layer_placement: layer_placement.into(),
             placement,
             default_placement: Some([(self.tiers[0].clone(), 1.0)].into_iter().collect()),
             expert_tiers: None,
@@ -2639,7 +2640,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
         let objective_s = fun / US + self.constant()?;
         Ok(Some(Placed {
             plan: placed,
-            step,
+            step: step.into(),
             objective_s,
             mip_gap,
         }))
@@ -3080,6 +3081,9 @@ fn solve_exact(
         HighsModelStatus::Optimal => Ok(Some(solved_values(&solved, 0.0))),
         _ if at_node_limit => {
             let gap = solved.mip_gap();
+            if !gap.is_finite() || gap > NODE_LIMIT_GAP {
+                super::search::recent::unproven();
+            }
             Ok(Some(solved_values(
                 &solved,
                 if gap <= NODE_LIMIT_GAP { 0.0 } else { gap },

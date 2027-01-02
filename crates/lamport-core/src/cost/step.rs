@@ -267,6 +267,7 @@ impl LayerGroups {
 /// The cost model for one (model, machine) pair.
 #[derive(Debug)]
 pub struct CostModel<'a> {
+    pub(super) recent: super::search::recent::Recent<'a>,
     /// Optional activation profile and rate resolved once per machine.
     prefill_cost: Option<PrefillCost>,
     /// The first tier alone (default placement).
@@ -324,6 +325,7 @@ impl<'a> CostModel<'a> {
             .as_deref()
             .map(|d| Box::new(CostModel::new(d, machine, calib.clone())));
         Self {
+            recent: super::search::recent::Recent::new(model, machine),
             prefill_cost,
             first_only,
             groups: LayerGroups::new(model, false),
@@ -367,7 +369,7 @@ impl<'a> CostModel<'a> {
             return Cow::Borrowed(plan);
         }
         let mut p = Plan {
-            layer_placement: BTreeMap::new(),
+            layer_placement: BTreeMap::new().into(),
             pp: 1,
             stage_layers: None,
             expert_tiers: if own_head {

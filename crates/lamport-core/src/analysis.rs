@@ -312,7 +312,7 @@ pub fn streaming_bounds(
     let first = cm.mv.first_tier();
     let fast = Plan {
         placement: BTreeMap::new(),
-        layer_placement: BTreeMap::new(),
+        layer_placement: BTreeMap::new().into(),
         default_placement: Some([(first.to_owned(), 1.0)].into_iter().collect()),
         expert_tiers: None,
         ..plan.clone()

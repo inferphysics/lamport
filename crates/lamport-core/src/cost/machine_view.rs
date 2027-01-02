@@ -11,6 +11,7 @@ use super::CostError;
 pub struct MachineView<'m> {
     /// The machine.
     pub m: &'m Machine,
+    indexed: &'m Machine,
     paths: HashMap<&'m str, &'m AccessPath>,
     tiers: HashMap<&'m str, &'m Tier>,
     nodes: HashMap<&'m str, &'m SharedNode>,
@@ -24,6 +25,10 @@ pub struct MachineView<'m> {
 }
 
 impl<'m> MachineView<'m> {
+    pub(super) fn indexes(&self, machine: &Machine) -> bool {
+        std::ptr::eq(self.indexed, machine) && std::ptr::eq(self.m, machine)
+    }
+
     /// Index a machine.
     pub fn new(m: &'m Machine) -> Self {
         let paths: HashMap<&'m str, &'m AccessPath> =
@@ -100,6 +105,7 @@ impl<'m> MachineView<'m> {
             m.cost_kind == CostKind::InMemoryCompute && m.device.weights_bound_to_compute;
         Self {
             m,
+            indexed: m,
             paths,
             tiers,
             nodes,

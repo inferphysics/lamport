@@ -6,6 +6,8 @@
 //! check D) while placing far fewer candidates. Errors from the solver propagate; only plan
 //! errors (a split the machine can't host) skip a candidate.
 
+pub(super) mod recent;
+
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
@@ -182,7 +184,7 @@ pub fn candidates(model: &Inventory, base: &Plan, space: &SplitSpace, batch: usi
                             redundant_experts: r,
                             placement: std::collections::BTreeMap::new(),
                             default_placement: None,
-                            layer_placement: std::collections::BTreeMap::new(),
+                            layer_placement: std::collections::BTreeMap::new().into(),
                             expert_tiers: None,
                             ..base.clone()
                         };
@@ -956,14 +958,8 @@ impl CostModel<'_> {
         self.search_within(base, state, space, mode, prune, tie_band, None)
     }
 
-    /// As [`CostModel::search_with_ties`], over the plans meeting `ttft` (if given): the
-    /// lowest-TPOT plan whose unloaded TTFT is within the limit, each split on its
-    /// TPOT-optimal placement. The bounds are TPOT bounds, so pruning stays exact.
-    ///
-    /// # Errors
-    /// If the solver fails.
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-    pub fn search_within(
+    fn run_search(
         &self,
         base: &Plan,
         state: &State,

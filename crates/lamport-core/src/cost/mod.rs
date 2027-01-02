@@ -108,6 +108,9 @@ pub struct Plan {
     /// MoE `block_size_m` rounding); `None` bills unpadded routed tokens.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expert_row_padding: Option<ExpertRowPadding>,
+    /// Local BF16 tensor-parallel all-reduce timing for the vLLM prefill fallback.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefill_allreduce: Option<PrefillAllreduce>,
     /// KV format.
     pub kv_format: NumFormat,
     /// Recurrent SSM-state format of linear-attention layers (Gated DeltaNet); BF16 when absent,
@@ -146,6 +149,16 @@ pub enum ExpertRowPadding {
     Marlin,
 }
 
+/// Fabric used for the incremental cost of prompt rows in a TP all-reduce.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrefillAllreduce {
+    /// H100 SXM timings, also assumed for H200 SXM.
+    Nvlink4,
+    /// B200 SXM timings.
+    Nvlink5,
+}
+
 /// LoRA serving (C1): `adapters` slots of rank `rank`, preallocated in every targeted layer
 /// (`inventory::LoraDims`), in BF16 (the model dtype engines default to).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -182,6 +195,7 @@ impl Default for Plan {
             expert_alignment: None,
             software_dequant: None,
             expert_row_padding: None,
+            prefill_allreduce: None,
             kv_format: NumFormat::Bf16,
             state_format: None,
             act_format: NumFormat::Bf16,

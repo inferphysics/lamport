@@ -180,6 +180,63 @@ to 11.00% and from 45.42% to 18.13%. Actual dispatch, other shapes, devices
 and engine versions remain assumptions. The [cost model](../../docs/design/cost-model.md#14-interpretations-fixed-by-the-reference-implementation-v01)
 uses this cap only with an active prefill profile.
 
+### Incremental TP all-reduce time
+
+```sh
+uv run --no-project --with duckdb==2.0.1 experiments/public_calibration/prefill_allreduce.py
+```
+
+The [script](prefill_allreduce.py) checks each download against its SHA-256.
+An optional directory supplies local copies named as in `TABLES`, with a
+`.parquet` suffix. The cost model has no dependency on DuckDB or these files.
+
+vLLM's [row-parallel output](https://github.com/vllm-project/vllm/blob/01efc7ef781391e744ed08c3292817a773d654e6/vllm/model_executor/layers/linear.py#L1300-L1328)
+reduces the partial hidden states. Adding P prompt rows to D decodes expands
+one BF16 message from `2HD` to `2H(D+P)` bytes per rank. The original model takes
+the minimum cost of one-shot and ring. Its ring estimate charges the fitted
+latency 2(TP−1) times. A short-message fit can include fixed overhead, so
+repeating that cost at each hop can overstate the growth in time.
+
+Keep the original cost for the decodes. Estimate the increment for the new
+bytes from [AIConfigurator](https://github.com/ai-dynamo/aiconfigurator/tree/6cd6f9686ab7de6e8fb28171d6e350ee0aa4ed39/aic-core/src/aiconfigurator_core/systems/data)
+operator timings. The [collector](https://github.com/ai-dynamo/aiconfigurator/blob/6cd6f9686ab7de6e8fb28171d6e350ee0aa4ed39/collector/network/collect_all_reduce.py#L548-L575)
+times vLLM's TP operation with CUDA graphs. Its [message size](https://github.com/ai-dynamo/aiconfigurator/blob/6cd6f9686ab7de6e8fb28171d6e350ee0aa4ed39/collector/network/collect_all_reduce.py#L700-L730)
+counts elements and its latency is in milliseconds. The label `vLLM_custom_graph`
+covers the [dispatcher](https://github.com/vllm-project/vllm/blob/2a69949bdadf0e8942b7a1619b229cb475beef20/vllm/distributed/device_communicators/cuda_communicator.py#L180-L235).
+The selected implementation can vary. vLLM 0.10.2's custom path has an
+[8 MiB buffer](https://github.com/vllm-project/vllm/blob/01efc7ef781391e744ed08c3292817a773d654e6/vllm/distributed/device_communicators/custom_all_reduce.py#L53-L58)
+and [excludes messages at or above its size](https://github.com/vllm-project/vllm/blob/01efc7ef781391e744ed08c3292817a773d654e6/vllm/distributed/device_communicators/custom_all_reduce.py#L221-L234).
+Use 8 MiB as a continuous breakpoint. Other versions and symmetric memory can
+change the actual transition.
+
+For each TP size use the vLLM 0.19.0 BF16 graph tables on H100 and B200.
+Subtract the 256-byte timing from the 8 MiB timing to estimate the rise
+to the breakpoint. Above it, take the median time per extra byte across
+the seven powers of two from 16 MiB to 1 GiB, each relative to 8 MiB. Round to
+0.1 µs and 1 decimal GB/s of payload. Extrapolation beyond 1 GiB and transfer to
+other versions and H200 are assumptions.
+
+| Source | TP 2 | TP 4 | TP 8 |
+|---|---:|---:|---:|
+| H100 SXM, µs / GB/s | 41.2 / 300 | 48.6 / 224 | 46.1 / 240 |
+| B200 SXM, µs / GB/s | 38.8 / 550 | 36.4 / 392 | 31.4 / 357 |
+
+Compare increments on separate graph tables for H100 (0.14.0, 0.24.0),
+B200 (0.24.0) and H200 (0.14.1.dev1+gd68209402, 0.19.0, 0.24.0).
+Also check the [nccl-tests](https://github.com/ai-dynamo/aiconfigurator/blob/6cd6f9686ab7de6e8fb28171d6e350ee0aa4ed39/collector/network/collect_nccl.py#L59-L112)
+half-precision tables for NCCL 2.29.2 as a separate cross-check.
+For each curve compare the smallest message and 0.5, 1, 2, 4 MiB to each
+power of two from 8 to 128 MiB. Use the shipped hop and machine bandwidth for
+the original estimate. No serving targets enter the derivation.
+
+| Median absolute relative error on increments | H100 | H200 | B200 | All |
+|---|---:|---:|---:|---:|
+| vLLM, 450 pairs | 44.71% → 10.11% | 35.15% → 4.35% | 41.45% → 7.48% | 38.14% → 6.22% |
+| NCCL, 225 pairs | 41.69% → 3.88% | 35.25% → 3.62% | 31.26% → 22.39% | 37.73% → 6.53% |
+
+Pairs share measurements. They check the [increment](../../docs/design/cost-model.md#6-sync)
+only. The H200 serving calibration already supplies a prefill fit and keeps its original costs.
+
 ## Which positions reach the vocabulary projection?
 
 For ordinary vLLM generation, every token goes through the transformer. The LM head only sees

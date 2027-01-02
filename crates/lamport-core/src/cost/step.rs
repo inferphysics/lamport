@@ -1216,6 +1216,17 @@ impl<'a> CostModel<'a> {
         state: &State,
         load: &StepLoad,
     ) -> Result<f64, CostError> {
+        Ok(self.compute_parts(layer, plan, state, load)?.0)
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn compute_parts(
+        &self,
+        layer: &Layer,
+        plan: &Plan,
+        state: &State,
+        load: &StepLoad,
+    ) -> Result<(f64, f64), CostError> {
         let peaks = &self.mv.m.device.compute.peak_flops_per_s;
         let peak = self.dense_peak(plan);
         let act_peak = peaks
@@ -1319,7 +1330,9 @@ impl<'a> CostModel<'a> {
             let rate = eff.prefill.min(0.50);
             dense_time += 2.0 * prefill as f64 * mm / peak * (rate.recip() - eff.prefill.recip());
         }
-        Ok(dense_time + gemm_time(expert_flops, expert_peak) + attn / (attn_peak * eff.attention))
+        let attention = attn / (attn_peak * eff.attention);
+        let total = dense_time + gemm_time(expert_flops, expert_peak) + attention;
+        Ok((total, attention))
     }
 
     fn sync_time(
@@ -1369,13 +1382,27 @@ impl<'a> CostModel<'a> {
             (t_cold, cold) = self.expert_reads(layer, plan, lp, state, inputs, &mut reads)?;
         }
         let (t_read, mut bottleneck) = self.read_time(plan, &reads);
-        let t_comp = self.compute_time(layer, plan, state, load)?;
+        let (t_comp, attention) = self.compute_parts(layer, plan, state, load)?;
+        // The single-tier replay runs QKV, attention, then output/FFN serially.
+        // Split the existing read and compute bills. Keep the path latency once.
+        let mut work = t_read.max(t_comp);
+        if state.separate_attention
+            && load.prefill
+            && layer.has_attention()
+            && reads.iter().count() == 1
+            && let Some((ti, _)) = reads.iter().next()
+            && self.mv.path_via_idx(self.mv.tier_path_idx(ti)).is_empty()
+        {
+            let kv =
+                Self::kv_read_bytes_with_load(layer, load, state, plan) / self.mv.tier_bw_idx(ti);
+            work = work.max(kv.max(attention) + (t_read - kv).max(t_comp - attention));
+        }
         if t_comp > t_read {
             bottleneck = "compute".into();
         }
         let t_sync = self.sync_time(layer, plan, state, load)?;
         let overhead = self.layer_overhead(layer, plan, state, load);
-        let t_layer = t_read.max(t_comp)
+        let t_layer = work
             + overhead
             + t_cold
             + t_sync

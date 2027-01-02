@@ -6,7 +6,7 @@
 //! | Adapter | `model_type` |
 //! |---|---|
 //! | dense GQA | `granite`, `llama`, `mistral`, `mistral3` (its `text_config`), `ministral3`, `olmo2`, `phi3`, `qwen` (MHA), `qwen2`, `qwen3`, `smollm3` |
-//! | MHA + affine LayerNorm + ungated MLP | `bloom`, `gptj`, `opt` |
+//! | MHA + affine LayerNorm + ungated MLP | `bloom`, `gptj`, `gpt2`, `opt` |
 //! | dense GQA + sandwich norms + sliding windows | `gemma2`, `gemma3_text`, `gemma3` (its `text_config`) |
 //! | as Gemma 3, wider global layers, optional parallel MoE | `gemma4`, `gemma4_unified` (their `text_config`), `gemma4_text`, `gemma4_unified_text` |
 //! | MoE | `qwen2_moe`, `qwen3_moe`, `mixtral` |
@@ -61,7 +61,7 @@ pub enum SpecError {
     },
 }
 
-const SUPPORTED: &str = "llama, mistral, mistral3, ministral3, granite, bloom, gptj, opt, olmo2, phi3, qwen, qwen2, qwen3, gemma2, gemma3, gemma3_text, gemma4, gemma4_unified, gemma4_text, gemma4_unified_text, qwen2_moe, qwen3_moe, mixtral, ernie4_5_moe, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_oss, glm4_moe, glm4_moe_lite, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2, kimi_linear, nemotron_h, deepseek_v4, minimax_m2";
+const SUPPORTED: &str = "llama, mistral, mistral3, ministral3, granite, bloom, gptj, gpt2, opt, olmo2, phi3, qwen, qwen2, qwen3, gemma2, gemma3, gemma3_text, gemma4, gemma4_unified, gemma4_text, gemma4_unified_text, qwen2_moe, qwen3_moe, mixtral, ernie4_5_moe, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_oss, glm4_moe, glm4_moe_lite, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2, kimi_linear, nemotron_h, deepseek_v4, minimax_m2";
 
 /// The subset of HF config fields the adapters read.
 #[derive(Debug, Default, Deserialize)]
@@ -675,7 +675,48 @@ fn original_qwen(c: &mut HfConfig, text: &str) -> Result<(), SpecError> {
     Ok(())
 }
 
-/// BLOOM and GPT-J mix legacy and Transformers names. These aliases apply
+/// Validate the base causal decoder and its learned absolute position table.
+fn gpt2_positions(raw: &serde_json::Value) -> Result<u32, SpecError> {
+    let invalid = |field, message: &str| SpecError::Field {
+        field,
+        message: message.into(),
+    };
+    // A position table is a learned tensor. Its size cannot be inferred from the prompt.
+    if raw["n_positions"].is_null() && raw["max_position_embeddings"].is_null() {
+        return Err(invalid(
+            "n_positions",
+            "unsupported model_type variant: GPT-2 requires a position table",
+        ));
+    }
+    let mut rows = None;
+    for key in ["n_positions", "max_position_embeddings", "n_ctx"] {
+        if !raw[key].is_null() {
+            let count = req(raw[key].as_u64().and_then(|v| u32::try_from(v).ok()), key)?;
+            if rows.is_some_and(|r| r != count) {
+                return Err(invalid(key, "inconsistent position dimensions"));
+            }
+            rows = Some(count);
+        }
+    }
+    for key in [
+        "add_cross_attention",
+        "scale_attn_by_inverse_layer_idx",
+        "reorder_and_upcast_attn",
+        "lm_head_bias",
+        "rotary",
+        "attn_output_gate",
+    ] {
+        if !raw[key].is_null() && raw[key].as_bool() != Some(false) {
+            return Err(invalid(key, "unsupported for GPT-2"));
+        }
+    }
+    if !raw["rotary_dim"].is_null() {
+        return Err(invalid("rotary_dim", "GPT-2 uses learned positions"));
+    }
+    req(rows, "n_positions")
+}
+
+/// BLOOM, GPT-J and GPT-2 mix legacy and Transformers names. These aliases apply
 /// only to their own family (notably n_embed vs n_embd).
 fn legacy_mha_config(c: &mut HfConfig, text: &str) -> Result<(), SpecError> {
     let raw: serde_json::Value =
@@ -699,7 +740,12 @@ fn legacy_mha_config(c: &mut HfConfig, text: &str) -> Result<(), SpecError> {
         Ok(value)
     };
     let gptj = c.model_type.as_deref() == Some("gptj");
-    let (hidden, arch) = if gptj {
+    let gpt2 = c.model_type.as_deref() == Some("gpt2");
+    // Validate learned positions before resolving the shared dense dimensions.
+    let positions = gpt2.then(|| gpt2_positions(&raw)).transpose()?;
+    let (hidden, arch) = if gpt2 {
+        ("n_embd", "GPT2LMHeadModel")
+    } else if gptj {
         ("n_embd", "GPTJForCausalLM")
     } else {
         ("n_embed", "BloomForCausalLM")
@@ -707,7 +753,7 @@ fn legacy_mha_config(c: &mut HfConfig, text: &str) -> Result<(), SpecError> {
     let h = alias("hidden_size", c.hidden_size, hidden)?;
     let q = alias("num_attention_heads", c.num_attention_heads, "n_head")?;
     let n = alias("num_hidden_layers", c.num_hidden_layers, "n_layer")?;
-    let width = if gptj && !raw["n_inner"].is_null() {
+    let width = if (gptj || gpt2) && !raw["n_inner"].is_null() {
         alias("intermediate_size", c.intermediate_size, "n_inner")?
     } else {
         h.checked_mul(4)
@@ -740,7 +786,13 @@ fn legacy_mha_config(c: &mut HfConfig, text: &str) -> Result<(), SpecError> {
     c.intermediate_size = Some(width);
     c.attention_bias = Some(!gptj);
     c.mlp_bias = Some(true);
-    c.outer_norm_vectors = Some(if gptj { 2 } else { 4 });
+    if let Some(position_rows) = positions {
+        c.learned_embeddings = Some(LearnedEmbeddings {
+            word_dim: h,
+            position_rows,
+        });
+    }
+    c.outer_norm_vectors = Some(if gptj || gpt2 { 2 } else { 4 });
     check_mha(c, &raw, arch)
 }
 
@@ -938,7 +990,7 @@ fn phi3_config(text: &str) -> Result<(), SpecError> {
 }
 
 /// Full MHA with two ungated MLP projections. GPT-J shares a pre-norm
-/// between its parallel branches. OPT and BLOOM have two norms per block.
+/// between its parallel branches. GPT-2, OPT and BLOOM have two norms per block.
 fn legacy_mha(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
     let gptj = mt == "gptj";
     let bias = c.attention_bias.unwrap_or(false);
@@ -2066,7 +2118,7 @@ fn parse_config(text: &str) -> Result<HfConfig, SpecError> {
         .map_err(|e| ernie_error(text).unwrap_or_else(|| SpecError::Parse(e.to_string())))?;
     match c.model_type.as_deref() {
         Some("qwen") => original_qwen(&mut c, text)?,
-        Some("bloom" | "gptj" | "opt") => legacy_mha_config(&mut c, text)?,
+        Some("bloom" | "gptj" | "gpt2" | "opt") => legacy_mha_config(&mut c, text)?,
         Some("phi3") => phi3_config(text)?,
         _ => {}
     }
@@ -2173,7 +2225,7 @@ impl ModelSpec {
         let adapter: Adapter = match mt {
             "llama" | "mistral" | "granite" | "olmo2" | "phi3" | "qwen" | "qwen2" | "qwen3"
             | "smollm3" => dense_gqa,
-            "bloom" | "gptj" | "opt" => legacy_mha,
+            "bloom" | "gptj" | "gpt2" | "opt" => legacy_mha,
             "qwen2_moe" | "qwen3_moe" | "mixtral" => moe_gqa,
             "gemma2" | "gemma3_text" => gemma,
             "gemma4_text" => gemma4,

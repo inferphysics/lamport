@@ -392,7 +392,7 @@ pub struct ModelSource {
     pub config_sha256: String,
 }
 
-/// A learned position table and possibly narrower input and output token vectors (OPT).
+/// A learned position table and possibly narrower input and output token vectors (GPT-2 and OPT).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LearnedEmbeddings {
     /// Width of each token embedding and LM-head row.

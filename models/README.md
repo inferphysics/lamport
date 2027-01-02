@@ -11,6 +11,11 @@ without network access. Each directory name is the model name used by Lamport.
 | `llama-3.1-70b` | `unsloth/Meta-Llama-3.1-70B-Instruct` (mirror of `meta-llama/Llama-3.1-70B-Instruct`) | `1fdd0a465a29664d155aee8a9f77c55a65cc8d5f` | 141,107,412,992 |
 | `granite-3.1-8b-instruct` | `ibm-granite/granite-3.1-8b-instruct` | `4009206d5fc95d2e65a7b7633e159d6e97e25d35` | 16,341,696,512 |
 | `smollm3-3b` | `HuggingFaceTB/SmolLM3-3B` (tied embeddings, 36 full-attention layers including nine NoPE layers) | `fcdab600285a1a9288ed2b08a38e2499bb9cca79` | 6,150,197,248 |
+| `distilgpt2` | [`distilbert/distilgpt2`](https://huggingface.co/distilbert/distilgpt2/blob/2290a62682d06624634c1f46a6ad5be0f47f38aa/config.json) | `2290a62682d06624634c1f46a6ad5be0f47f38aa` | [327,650,304](#gpt-2-and-distilgpt2) (FP32 parameter bytes) |
+| `gpt2` | [`openai-community/gpt2`](https://huggingface.co/openai-community/gpt2/blob/607a30d783dfa663caf39e06633721c8d4cfcd7e/config.json) | `607a30d783dfa663caf39e06633721c8d4cfcd7e` | [497,759,232](#gpt-2-and-distilgpt2) (FP32 parameter bytes) |
+| `gpt2-medium` | [`openai-community/gpt2-medium`](https://huggingface.co/openai-community/gpt2-medium/blob/6dcaa7a952f72f9298047fd5137cd6e4f05f41da/config.json) | `6dcaa7a952f72f9298047fd5137cd6e4f05f41da` | [1,419,292,672](#gpt-2-and-distilgpt2) (FP32 parameter bytes) |
+| `gpt2-large` | [`openai-community/gpt2-large`](https://huggingface.co/openai-community/gpt2-large/blob/32b71b12589c2f8d625668d2335a01cac3249519/config.json) | `32b71b12589c2f8d625668d2335a01cac3249519` | [3,096,120,320](#gpt-2-and-distilgpt2) (FP32 parameter bytes) |
+| `gpt2-xl` | [`openai-community/gpt2-xl`](https://huggingface.co/openai-community/gpt2-xl/blob/15ea56dee5df4983c59b2538573817e1667135e2/config.json) | `15ea56dee5df4983c59b2538573817e1667135e2` | [6,230,444,800](#gpt-2-and-distilgpt2) (FP32 parameter bytes) |
 | `gpt-j-6b` | [`EleutherAI/gpt-j-6b`](https://huggingface.co/EleutherAI/gpt-j-6b/blob/47e169305d2e8376be1d31e765533382721b2cc1/config.json) | `47e169305d2e8376be1d31e765533382721b2cc1` | [12,101,765,568](#gpt-j-6b) (FP16 parameter bytes) |
 | `opt-350m` | [`facebook/opt-350m`](https://huggingface.co/facebook/opt-350m/blob/08ab08cc4b72ff5593870b5d527cf4230323703c/config.json) | `08ab08cc4b72ff5593870b5d527cf4230323703c` | [662,392,832](#opt) (FP16 tensor bytes) |
 | `opt-13b` | [`facebook/opt-13b`](https://huggingface.co/facebook/opt-13b/blob/e515202d1e7750da62d245fbccb2723b9c1790f5/config.json) | `e515202d1e7750da62d245fbccb2723b9c1790f5` | [25,706,946,560](https://huggingface.co/facebook/opt-13b/blob/e515202d1e7750da62d245fbccb2723b9c1790f5/pytorch_model.bin.index.json) |
@@ -129,6 +134,40 @@ DeepSeek-V4 also has a published-latency check (`tests/python/test_model.py::tes
 
 The config files are model metadata only (no weights). The models themselves are under their own
 licences (Llama 3.1 and Llama 4 Community Licenses, the Gemma Terms of Use, [Qwen-7B-Chat terms](https://huggingface.co/Qwen/Qwen-7B-Chat/blob/93a65d34827a3cc269b727e67004743b723e2f83/LICENSE) for original Qwen, Apache-2.0 for Granite, Qwen2, Qwen3, Mistral and gpt-oss, the DeepSeek model licence, a modified MIT licence for Kimi-K2, the NVIDIA Open Model License for Nemotron Nano v2, MIT for GLM-4.5/4.7, a modified MIT licence for MiniMax-M2 and M2.5, MIT for Phi-3/Phi-4, Apache-2.0 for ERNIE 4.5).
+
+## GPT-2 and DistilGPT2
+
+The five `gpt2` checkpoints store a learned absolute position table in addition
+to the token table. Only the token table supplies the output weights.
+[OpenAI's model](https://github.com/openai/gpt-2/blob/9b63575ef42771a015060c964af2c3da4cf7c8ab/src/model.py#L145-L173)
+looks up one row from each at input and multiplies by the token table at output.
+Each block uses two affine layer norms, full attention and two GELU feed-forward
+projections. All four projections (fused QKV, output, up, down) have biases.
+For hidden size `h`, vocabulary `v`, position count `p` and `n` blocks of
+default inner width `4h`, the tied model has
+`(v + p + 2)h + n(12h² + 13h)` learned parameters.
+
+| Checkpoint | File bytes | Prefix and header bytes | Mask bytes | Learned elements |
+|---|---:|---:|---:|---:|
+| [distilgpt2](https://huggingface.co/distilbert/distilgpt2/blob/2290a62682d06624634c1f46a6ad5be0f47f38aa/model.safetensors) | 352,824,413 | 8,285 | 25,165,824 | 81,912,576 |
+| [gpt2](https://huggingface.co/openai-community/gpt2/blob/607a30d783dfa663caf39e06633721c8d4cfcd7e/model.safetensors) | 548,105,171 | 14,291 | 50,331,648 | 124,439,808 |
+| [gpt2-medium](https://huggingface.co/openai-community/gpt2-medium/blob/6dcaa7a952f72f9298047fd5137cd6e4f05f41da/model.safetensors) | 1,519,984,962 | 28,994 | 100,663,296 | 354,823,168 |
+| [gpt2-large](https://huggingface.co/openai-community/gpt2-large/blob/32b71b12589c2f8d625668d2335a01cac3249519/model.safetensors) | 3,247,159,078 | 43,814 | 150,994,944 | 774,030,080 |
+| [gpt2-xl](https://huggingface.co/openai-community/gpt2-xl/blob/15ea56dee5df4983c59b2538573817e1667135e2/model.safetensors) | 6,431,829,964 | 58,572 | 201,326,592 | 1,557,611,200 |
+
+The four OpenAI community configurations carry the MIT label. DistilGPT2
+is from Hugging Face's DistilBERT team under Apache 2.0. The checkpoints are
+single FP32 files. Each stores a causal mask per layer, shape `[1, 1, p, p]`.
+Transformers registers it as a [buffer](https://github.com/huggingface/transformers/blob/174890280b340b89c5bfa092f6b4fb0e2dc2d7fc/src/transformers/models/gpt2/modeling_gpt2.py#L124-L135).
+The learned QKV bias is a different tensor. The [vLLM loader](https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/vllm/model_executor/models/gpt2.py#L187-L211)
+also drops the saved masks. For each file the header, mask bytes and four
+bytes per learned element account for the exact file length.
+
+Run `python experiments/gpt2/checkpoint.py` to check the pinned revisions
+over HTTP byte ranges. It verifies all 1,658 tensor names, shapes, dtypes and
+offsets, including DistilGPT2's `transformer.` prefix, without loading weights.
+The [T4 latency comparison](../experiments/gpt2/README.md) uses public
+synthetic-weight measurements.
 
 ## GPT-J 6B
 

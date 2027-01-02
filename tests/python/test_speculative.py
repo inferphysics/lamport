@@ -152,6 +152,9 @@ def test_mtp_layers_take_memory_when_speculating() -> None:
 # ---- placement ------------------------------------------------------------------------------
 
 PLACE_CASES = [
+    # A tied draft shares token weights, but needs the full position table on both ranks.
+    ("gpt2", "distilgpt2", "a100x8-nvlink", Plan(tp=2),
+     State(contexts=np.full(2, 128.0), spec_k=1, acceptance=(1.0,))),
     # Shape check with identical target/draft: each LM head is larger than its embedding.
     ("gpt-j-6b", "gpt-j-6b", "a100x8-nvlink", Plan(tp=2),
      State(contexts=np.full(2, 128.0), spec_k=1, acceptance=(1.0,))),

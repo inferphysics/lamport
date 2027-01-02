@@ -65,6 +65,67 @@ fn dense_and_moe_totals_are_exact() {
     }
 }
 
+/// FP32 tensor bytes from each pinned safetensors header. Each archived
+/// attention mask is a buffer, distinct from the learned QKV bias.
+#[test]
+fn gpt2_checkpoint_inventories() {
+    for (name, bytes, learned) in [
+        ("distilgpt2", 352_816_128_u64, 81_912_576),
+        ("gpt2", 548_090_880, 124_439_808),
+        ("gpt2-medium", 1_519_955_968, 354_823_168),
+        ("gpt2-large", 3_247_115_264, 774_030_080),
+        ("gpt2-xl", 6_431_771_392, 1_557_611_200),
+    ] {
+        let m = spec(name);
+        let s = m.summary();
+        let h = u64::from(m.hidden);
+        let n = u64::from(s.layers);
+        let v = u64::from(m.vocab);
+        let p = u64::from(m.learned_embeddings.unwrap().position_rows);
+        assert!(m.tied_embeddings && !m.lm_head_bias);
+        assert_eq!(s.total_params, learned, "{name}");
+        assert_eq!(4 * (s.total_params + n * p * p), bytes, "{name}");
+        assert_eq!(m.params_by_class()[&TensorClass::Embedding], v * h);
+        assert_eq!(m.params_by_class()[&TensorClass::PositionEmbedding], p * h);
+        assert_eq!(m.learned_embeddings.unwrap().word_dim, m.hidden);
+        assert_eq!(m.params_by_class()[&TensorClass::Norm], (4 * n + 2) * h);
+        assert_eq!(s.active_matmul_params, v * h + n * (12 * h * h + 9 * h));
+        assert_eq!(s.kv_elements_per_token, n * 2 * h);
+    }
+}
+
+#[test]
+fn learned_positions_are_replicated_only_on_the_input_stage() {
+    use lamport_core::cost::{Calib, CostModel, Inventory, Plan};
+    use lamport_core::machine::Machine;
+
+    let m = spec("gpt2");
+    let mut shorter = m.clone();
+    shorter.learned_embeddings.as_mut().unwrap().position_rows = 512;
+    let full = Inventory::from_spec(&m);
+    let half = Inventory::from_spec(&shorter);
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../machines/a100x8-nvlink.yaml");
+    let machine = Machine::load(path).unwrap().machine;
+    for tp in [1, 2, 4] {
+        for pp in [1, 2] {
+            let plan = Plan {
+                tp,
+                pp,
+                ..Plan::default()
+            };
+            let bytes = |inv| {
+                CostModel::new(inv, &machine, Calib::default())
+                    .stage_weight_bytes(&plan)
+                    .unwrap()
+            };
+            let (a, b) = (bytes(&full), bytes(&half));
+            // Half the learned position table, BF16. No division by TP.
+            assert!((a[0]["hbm"] - b[0]["hbm"] - 512.0 * 768.0 * 2.0).abs() < 0.5);
+            assert_eq!(a[1..], b[1..]);
+        }
+    }
+}
+
 #[test]
 fn opt_position_lookup_is_stored_only_on_the_first_stage() {
     use lamport_core::cost::{Calib, CostModel, Inventory, Plan, State};

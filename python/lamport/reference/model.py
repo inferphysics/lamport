@@ -31,7 +31,7 @@ ERNIE = "ernie4_5_moe"
 """ERNIE 4.5 MoE: GQA, dense layers outside the MoE layer range, shared experts, a router bias,
 and dense MTP layers without a shared-head norm."""
 
-TIED_BY_DEFAULT = ("bloom", "qwen2", "qwen3", "smollm3", ERNIE, *GEMMA)
+TIED_BY_DEFAULT = ("bloom", "gpt2", "qwen2", "qwen3", "smollm3", ERNIE, *GEMMA)
 
 NEMOTRON_H = "nemotron_h"
 """Mamba-2 / GQA / relu² MLP hybrid: one mixer per layer behind one norm, as
@@ -46,7 +46,12 @@ def outer_norm_vectors(c: dict[str, Any], mt: str) -> int:
             if c.get("do_layer_norm_before", True) and not c.get("_remove_final_layer_norm")
             else 0
         )
-    return {"bloom": 4, "gptj": 2}.get(mt, 1)
+    return {"bloom": 4, "gptj": 2, "gpt2": 2}.get(mt, 1)
+
+
+def position_rows(c: dict[str, Any]) -> int:
+    """Only OPT reserves two extra entries in the learned position table."""
+    return int(c["max_position_embeddings"]) + (2 if c["model_type"] == "opt" else 0)
 
 
 def _mha_shapes(c: dict[str, Any], arch: str) -> tuple[dict[str, Any], int]:
@@ -65,7 +70,9 @@ def _mha_shapes(c: dict[str, Any], arch: str) -> tuple[dict[str, Any], int]:
 
     out = dict(
         c,
-        hidden_size=dim("hidden_size", {"gptj": "n_embd", "bloom": "n_embed"}.get(mt)),
+        hidden_size=dim(
+            "hidden_size", {"gptj": "n_embd", "gpt2": "n_embd", "bloom": "n_embed"}.get(mt)
+        ),
         num_attention_heads=dim("num_attention_heads", None if opt else "n_head"),
         num_hidden_layers=dim("num_hidden_layers", None if opt else "n_layer"),
         vocab_size=dim("vocab_size"),
@@ -83,10 +90,15 @@ def _mha_shapes(c: dict[str, Any], arch: str) -> tuple[dict[str, Any], int]:
                 out.pop(key, None)
             elif type(c[key]) is not bool:
                 raise ValueError(f"{key}: expected a boolean")
-    elif gptj and c.get("n_inner") is not None:
+    elif mt in ("gptj", "gpt2") and c.get("n_inner") is not None:
         width = dim("intermediate_size", "n_inner")
     else:
         width = 4 * h
+    if mt == "gpt2":
+        rows = dim("max_position_embeddings", "n_positions")
+        if c.get("n_ctx") is not None and dim("n_ctx") != rows:
+            raise ValueError("n_ctx disagrees with position dimensions")
+        out["max_position_embeddings"] = rows
     if h % heads or width >= 2**32:
         raise ValueError(f"invalid {arch} head or MLP width")
     if gptj and c.get("rotary_dim") is not None:
@@ -100,7 +112,12 @@ def _legacy_mha_config(c: dict[str, Any]) -> dict[str, Any]:
     """Resolve family-specific dense MHA dimensions without modifying the input."""
     mt = c["model_type"]
     gptj, opt = mt == "gptj", mt == "opt"
-    arch = {"gptj": "GPTJForCausalLM", "opt": "OPTForCausalLM", "bloom": "BloomForCausalLM"}[mt]
+    arch = {
+        "gpt2": "GPT2LMHeadModel",
+        "gptj": "GPTJForCausalLM",
+        "opt": "OPTForCausalLM",
+        "bloom": "BloomForCausalLM",
+    }[mt]
     if c.get("architectures") is not None and c["architectures"] != [arch]:
         raise ValueError(f"architectures: expected {arch}")
 
@@ -143,6 +160,17 @@ def _legacy_mha_config(c: dict[str, Any]) -> dict[str, Any]:
             lm_head_bias=False,
             rotary=False,
             attn_output_gate=False,
+        )
+    if mt == "gpt2":
+        if c.get("rotary_dim") is not None:
+            raise ValueError("rotary_dim: GPT-2 uses learned positions")
+        flags.update(
+            lm_head_bias=False,
+            rotary=False,
+            attn_output_gate=False,
+            add_cross_attention=False,
+            scale_attn_by_inverse_layer_idx=False,
+            reorder_and_upcast_attn=False,
         )
     if gptj:
         flags.update(
@@ -331,7 +359,7 @@ def dense_intermediate(c: dict[str, Any], mt: str) -> int:
 
 def text_config(c: dict[str, Any]) -> dict[str, Any]:  # noqa: PLR0912
     """Extract the language config and normalise family-specific dimensions."""
-    if c.get("model_type") in ("bloom", "gptj", "opt"):
+    if c.get("model_type") in ("bloom", "gptj", "gpt2", "opt"):
         return _legacy_mha_config(c)
     if c.get("model_type") == "qwen":
         return _qwen_config(c)
@@ -675,7 +703,7 @@ def _ffn(c: dict[str, Any], mt: str, moe: bool) -> tuple[Counter[str], int]:  # 
     p: Counter[str] = Counter()
     if not moe:
         i = dense_intermediate(c, mt)
-        mats = 2 if mt in (NEMOTRON_H, "bloom", "gptj", "opt") else 3
+        mats = 2 if mt in (NEMOTRON_H, "bloom", "gptj", "gpt2", "opt") else 3
         p["mlp"] += mats * h * i
         if c.get("mlp_bias"):
             p["mlp"] += (mats - 1) * i + h
@@ -819,8 +847,8 @@ def summary(c: dict[str, Any]) -> dict[str, Any]:
     outer = outer_norm_vectors(c, mt)
     word = c["word_embed_proj_dim"] if mt == "opt" else h
     total: Counter[str] = Counter({"embedding": v * word, "norm": outer * h})
-    if mt == "opt":
-        total["position_embedding"] = (c["max_position_embeddings"] + 2) * h
+    if mt in ("gpt2", "opt"):
+        total["position_embedding"] = position_rows(c) * h
         if word != h:
             total["embedding_proj"] = 2 * word * h
     head = v * (word + int(mt == "gptj"))
@@ -849,7 +877,9 @@ def summary(c: dict[str, Any]) -> dict[str, Any]:
         linear = is_linear(c, mt, i)
         ap, kvl, amm = _attention(layer_config(c, mt, i), mt, linear)
         fp, fa = _ffn(c, mt, _is_moe(c, mt, i))
-        total += ap + fp + Counter({"norm": (4 if mt in (*GEMMA, "bloom", "opt") else 2) * h})
+        total += (
+            ap + fp + Counter({"norm": (4 if mt in (*GEMMA, "bloom", "gpt2", "opt") else 2) * h})
+        )
         active += amm + fa
         kv += kvl
         if linear:

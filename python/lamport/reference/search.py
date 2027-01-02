@@ -14,6 +14,7 @@ It never exceeds the cost model's TPOT for any placement of that split.
 from __future__ import annotations
 
 import dataclasses
+import math
 from collections.abc import Iterator
 from dataclasses import dataclass
 
@@ -73,6 +74,29 @@ def group_state(state: State, plan: Plan) -> State:
     if g == 1:
         return state
     return dataclasses.replace(state, contexts=state.contexts[::g])
+
+
+def serving_tpot(
+    cm: CostModel, plan: Plan, state: State, prompt: int, output: float, *, images: float = 0.0,
+    hal: bool = False, chunk: int = 2048,
+) -> float:  # fmt: skip
+    """Time per output token of a placed plan with prompt reading counted (``cost-model.md`` §12):
+    each of a server's requests finishes once per ``output`` tokens and is replaced by a new
+    ``prompt``-token one, whose chunks lengthen the steps of everything on that server. Dense DP
+    replicas are separate servers; an MoE model's DP ranks step together, so they are one."""
+    group = group_state(state, plan)
+    alone = cm.step(plan, group, hal=hal)
+    starts = range(0, prompt, chunk)
+    mixed = [
+        cm.step(plan, dataclasses.replace(
+            group, prefill_tokens=min(chunk, prompt - at), prefill_context=at,
+            prefill_images=0.0 if at else images), hal=hal).cycle
+        for at in starts
+    ]  # fmt: skip
+    read = sum(max(c - alone.cycle, 0.0) for c in mixed)
+    moe = any(layer.moe is not None for layer in cm.model.layers)
+    per_server = group.batch if moe else math.ceil(group.batch / plan.dp)
+    return alone.tpot + per_server * read / output
 
 
 def split_bound(cm: CostModel, plan: Plan, state: State) -> float:

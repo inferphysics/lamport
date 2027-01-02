@@ -23,6 +23,7 @@ pub use machine_view::MachineView;
 pub use step::{CostModel, LayerTerms, TierMap};
 pub mod placement;
 pub mod search;
+pub mod serving;
 
 /// Tier fractions for one class: tier name → fraction (sums to 1).
 pub type Fractions = BTreeMap<String, f64>;

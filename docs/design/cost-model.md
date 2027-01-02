@@ -233,6 +233,16 @@ Every bound is stated at a defined state and recorded in the plan IR's provenanc
   - The band is 10%. Measured on GPUs: 1,280 pairs of tensor-parallel sizes from published InferenceMAX runs, each predicted by a public calibration that never saw its run ([public calibration](public-calibration.md#ranking-and-choices)). Predicted gaps of 10% or less are ordered correctly 79% of the time (43 pairs); gaps above 10%, 98.9% (1,237 pairs). Memory-centric chips are not yet measured.
 - Ranking ≥ 95% correct for pairs with a predicted gap > 20%: measured 98.8% on the same GPU pairs (1,086 pairs).
 
+**Ranking by serving speed** (`lamport plan --workload W --rank-by serving`). By default the search ranks splits by one decode step. A server that also reads its own prompts stops decoding while it reads, so this option ranks by
+
+  TPOT_serving = TPOT + n · t_read / E[output]
+
+- `t_read` is the extra cycle time of reading the mean prompt beside the server's decodes, in 2,048-token chunks (`cost/serving.rs`).
+- `n` is the requests one server holds: each finishes once per `E[output]` tokens and is replaced by a new prompt (a closed loop). Independent replicas of a dense model (decision 0012) are `dp` servers. The DP ranks of an MoE model are one: [vLLM aligns their forward passes](https://github.com/vllm-project/vllm/blob/v0.11.0/docs/serving/data_parallel_deployment.md), so each rank waits for every rank's prompts. With `G` groups in flight, `n` counts one group's requests.
+- No new constants. Each split keeps its TPOT-optimal placement. Reading only adds time, so a search by TPOT with a wide enough tie band returns every plan that can win, and the result matches scoring all splits.
+- It counts throughput, not queueing or time to first token; `--sim-requests` simulates those. Prompts of different ranks that share a step are charged separately: an upper bound that grows with `dp`, so MoE splits with many ranks look slower than they may be (measured only at `dp = 2`). Workloads with a prefix cache are refused.
+- Evidence and limits: [`experiments/rank_by_serving`](../../experiments/rank_by_serving/README.md).
+
 ## 13. Properties tested
 - At a **fixed placement**: time is non-decreasing in B, c and slow-tier bytes, and non-increasing in bandwidth. Re-placement may legitimately break monotonicity.
 - Lower bound ≤ prediction for every plan.
@@ -258,6 +268,7 @@ The NumPy reference (`python/lamport/reference/costmodel.py`) settles these poin
   - **Split legality** (#163): `tp` must split every whole-unit dimension of every layer group, decoder and MTP: query heads (GQA and MLA), KV heads (or a whole number of their copies), linear-attention key and value heads, the dense-MLP and shared-expert intermediates, and, without expert parallelism, the routed-expert intermediate (`Inventory::tp_units`, `layers.tp_units`). These are the sizes vLLM's layer constructors `divide()` by TP. Engine-specific rules come from the engine's profile (`engines/vllm/0.34.0.yaml`, `crate::profile`; `docs/design/engine-profiles.md`): vLLM's 64-padded vocabulary, gpt-oss's world size, FP8 block shapes and vision towers, among others, each with its source in vLLM's code. SGLang keeps a hand-coded check (`engine::refusals`: expert slots dividing over EP) until it has a profile. `plan --engine` searches only splits every listed engine accepts, and the launch settings report the same refusals.
   - **Expert placement over EP devices** (P18): contiguous blocks by default (vLLM's `linear`). With `redundant_experts = R > 0`, EPLB-style balancing (`balanced_experts`): `R` times, one more replica for the expert with the highest load per replica; then replicas, largest load first, to the least-loaded device with a free slot and no copy of that expert; `(E + R)/ep` slots per device, which must divide evenly. A replica with share `s` of expert `e` is touched with probability `1 − (1 − s·p_e)^(ρT)`; busiest-device load, EP dispatch and stored bytes (`(E+R)/ep` copies) follow. Not combinable with per-expert tiers. The search tries `R = r·ep` for `r` in `--redundant-experts-per-rank`.
 - **DP ranks:** requests are spread longest-first, round-robin. The busiest rank sets the step.
+- **Serving time per token** (§12, `reference/search.py` `serving_tpot`): one read per request of a server, each chunk timed beside the full decode batch. Dense DP replicas are separate servers; an MoE model's DP ranks are one.
 - **Cold experts:** with per-expert tiers, experts outside the first tier are read **only** in `t_cold_miss`, on the critical path after the gate. They are not also counted in `t_read`.
 - **Dataflow kind:** for one in-flight batch the step is `Σ_layers max(t_read, t_comp)` with no per-layer overhead (fused kernels). Concurrency across batches comes from the PP/G formula (§5).
 - **Collectives:** the cheaper of ring and one-shot all-reduce. EP dispatch and combine are charged to the most-loaded device.

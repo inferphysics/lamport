@@ -5,6 +5,7 @@
 
 use lamport_core::cost::placement::Mode;
 use lamport_core::cost::search::{DEFAULT_TIE_BAND, SplitSpace, Stages};
+use lamport_core::cost::serving::{PromptReads, Served, ServingResult};
 use lamport_core::cost::{Calib, CostModel, Inventory, Part, Plan, State};
 use lamport_core::machine::{self, Machine};
 use lamport_core::model::ModelSpec;
@@ -722,7 +723,8 @@ impl PyCostModel {
                         max_model_len = None, usd_per_device_hour = None,
                         workload_sha256 = None, redundant_per_rank = vec![0],
                         uneven_pp = true, launch_options_json = None,
-                        images_per_request = 0.0, exact_pp = false, knobs = vec![]))]
+                        images_per_request = 0.0, exact_pp = false, knobs = vec![],
+                        serving_lengths = None))]
     // PyO3 extracts Python lists as owned Vecs.
     #[allow(
         clippy::too_many_arguments,
@@ -749,6 +751,7 @@ impl PyCostModel {
         images_per_request: f64,
         exact_pp: bool,
         knobs: Vec<String>,
+        serving_lengths: Option<(u64, f64)>,
     ) -> PyResult<Option<String>> {
         let key = plan_cache_enabled().then(|| {
             format!(
@@ -774,6 +777,7 @@ impl PyCostModel {
                     images_per_request,
                     exact_pp,
                     &knobs,
+                    serving_lengths,
                 ),
             )
         });
@@ -799,6 +803,7 @@ impl PyCostModel {
             images_per_request,
             exact_pp,
             knobs,
+            serving_lengths,
         )?;
         if let Some(key) = key {
             plan_cache_put(key, out.as_deref());
@@ -883,11 +888,15 @@ impl PyCostModel {
         if let Some(p) = kv_probability {
             state.kv_reserve = Some(loaded.workload.kv_reserve(p).map_err(|e| bad(&e))?);
         }
+        let (prompt, output) = loaded.workload.mean_lengths();
         json(&serde_json::json!({
             "state": state,
             "sha256": loaded.sha256,
             "tpot_target_s": loaded.workload.tpot_target_ms.map(|t| t / 1e3),
             "images_per_request": loaded.workload.images_per_request.unwrap_or(0.0),
+            "mean_prompt_tokens": prompt,
+            "mean_output_tokens": output,
+            "prefix_cache": loaded.workload.prefix_cache.is_some(),
         }))
     }
 
@@ -988,6 +997,7 @@ impl PyCostModel {
         images_per_request: f64,
         exact_pp: bool,
         knobs: Vec<String>,
+        serving_lengths: Option<(u64, f64)>,
     ) -> PyResult<Option<String>> {
         use lamport_core::plan::{PlanExport, PlanIr, Provenance, Workload};
         let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
@@ -1010,8 +1020,13 @@ impl PyCostModel {
             Stages::Rebalanced => "even stages, rebalanced",
             Stages::Even => "even stages",
         };
+        let ranking = if serving_lengths.is_some() {
+            ", ranked by decode plus prompt reading"
+        } else {
+            ""
+        };
         let space_desc = format!(
-            "tp x dp x pp over {devices} devices, EP allowed for MoE, G in {groups:?}, mode {mode}, {stages_desc}"
+            "tp x dp x pp over {devices} devices, EP allowed for MoE, G in {groups:?}, mode {mode}, {stages_desc}{ranking}"
         );
         let targets = engines
             .iter()
@@ -1037,25 +1052,55 @@ impl PyCostModel {
         };
         let cm = CostModel::new(&self.inv, &self.machine, self.calib.clone());
         // The search is pure Rust: release the GIL so callers can plan machines in parallel.
+        let reads = serving_lengths.map(|(prompt_tokens, output_tokens)| PromptReads {
+            prompt_tokens,
+            output_tokens,
+            images: images_per_request,
+        });
         let r = py
-            .detach(|| {
-                cm.search_with_ties(&base, &state, &space, mode_v, true, DEFAULT_TIE_BAND)
-                    .map_err(|e| e.to_string())
+            .detach(|| match &reads {
+                Some(reads) => {
+                    cm.search_serving(&base, &state, &space, mode_v, DEFAULT_TIE_BAND, reads)
+                }
+                None => cm
+                    .search_with_ties(&base, &state, &space, mode_v, true, DEFAULT_TIE_BAND)
+                    .map(ServingResult::from),
             })
-            .map_err(PyValueError::new_err)?;
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let split = |p: &Plan| {
+            serde_json::json!({
+                "tp": p.tp, "dp": p.dp, "pp": p.pp, "expert_parallel": p.expert_parallel,
+                "groups_in_flight": p.groups_in_flight,
+            })
+        };
         let ties: Vec<serde_json::Value> = r
             .ties
             .iter()
             .map(|t| {
-                serde_json::json!({
-                    "tp": t.plan.tp, "dp": t.plan.dp, "pp": t.plan.pp,
-                    "expert_parallel": t.plan.expert_parallel,
-                    "groups_in_flight": t.plan.groups_in_flight,
-                    "tpot_s": t.step.tpot,
-                })
+                let mut tie = split(&t.placed.plan);
+                tie["tpot_s"] = t.placed.step.tpot.into();
+                if reads.is_some() {
+                    tie["serving_tpot_s"] = t.tpot_s.into();
+                }
+                tie
             })
             .collect();
-        let Some(best) = r.best else { return Ok(None) };
+        let Some(Served {
+            placed: best,
+            read_s,
+            tpot_s: serving_tpot,
+        }) = r.best
+        else {
+            return Ok(None);
+        };
+        let serving = reads.map(|reads| {
+            serde_json::json!({
+                "prompt_tokens": reads.prompt_tokens, "output_tokens": reads.output_tokens,
+                "read_s": read_s, "tpot_s": serving_tpot,
+                "throughput_tok_s": best.step.throughput * best.step.tpot / serving_tpot,
+                "decode_choice": r.decode_choice.as_ref().map(split),
+            })
+        });
         let n = state.contexts.len();
         #[allow(clippy::cast_precision_loss)]
         let mean_context = if n == 0 {
@@ -1158,12 +1203,15 @@ impl PyCostModel {
                 .map_err(|e| bad(&e))?;
             launch.insert(e, serde_json::to_value(l).map_err(|e| bad(&e))?);
         }
-        json(&serde_json::json!({
+        let mut out = serde_json::json!({
             "ir": ir, "export": export, "launch": launch, "plan": best.plan,
             "search": {"candidates": r.candidates, "placed": r.placed, "pruned": r.pruned},
             "engine_groups": engine_groups,
             "ties": {"band": DEFAULT_TIE_BAND, "plans": ties}
-        }))
-        .map(Some)
+        });
+        if let Some(serving) = serving {
+            out["serving"] = serving;
+        }
+        json(&out).map(Some)
     }
 }

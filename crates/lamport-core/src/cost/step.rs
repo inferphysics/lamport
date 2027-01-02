@@ -1297,6 +1297,9 @@ impl<'a> CostModel<'a> {
             + index_decode * layer.index_flops as f64)
             * per;
         if prefill > 0 {
+            if let Some(cost) = self.activation_cost(state) {
+                attn += (eff_sum - n_decode).max(0.0) * cost.mixed_extra(layer, state, plan.tp);
+            }
             let (n, c0) = (prefill as f64, state.prefill_context as f64);
             attn += layer.prefill_pairs(n, c0) * layer.attn_flops_prefill as f64
                 + index_prefill_queries(n, c0, layer) * layer.index_flops as f64;

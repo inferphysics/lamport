@@ -882,6 +882,26 @@ class CostModel:
             flops *= _expected_padded_row_ratio(moe_tokens, pop, moe.experts, moe.top_k, block_m)
         return float(flops)
 
+    def _mixed_extra(self, layer: Layer, plan: Plan, state: State) -> float:
+        """Extra work per visible prior key in the decode part of a mixed call."""
+        if (
+            state.prefill_tokens <= 1
+            or state.spec_k
+            or not layer.kv_heads
+            or not layer.kv_elements_per_token
+            or not self._uses_profile(state)
+        ):
+            return 0.0
+        head_dim = layer.kv_elements_per_token / (2 * layer.kv_heads)
+        tile_rows = 192.0 if head_dim <= 96 else 128.0 if head_dim <= 256 else 1.0
+        if self.calib.prefill_profile == "vllm_marlin":
+            # FA3 groups the rank's queries for the same KV head.
+            local_q = layer.attn_flops_decode / (4 * head_dim * plan.tp)
+            local_kv = max(1.0, layer.kv_heads / plan.tp)
+            per_kv = max(1.0, local_q / local_kv)
+            tile_rows = max(1.0, tile_rows / per_kv)
+        return (min(tile_rows, state.prefill_tokens) - 1) * layer.attn_flops_decode
+
     def _compute_time(self, layer: Layer, plan: Plan, state: State, load: RankLoad) -> float:
         """§3: active-parameter GEMMs plus attention, per kind and efficiency."""
         ctx, t_dev, t_ep = load
@@ -919,6 +939,8 @@ class CostModel:
             + float(np.sum(index_q)) * layer.index_flops
         ) * (1 + state.spec_k)
         if prefill:
+            previous = max(0.0, read_tokens(layer, ctx) - n_decode)
+            attn += previous * self._mixed_extra(layer, plan, state)
             n, c0 = prefill, state.prefill_context
             attn += prefill_pairs(layer, n, c0) * layer.attn_flops_prefill
             attn += index_prefill_queries(layer, n, c0) * layer.index_flops

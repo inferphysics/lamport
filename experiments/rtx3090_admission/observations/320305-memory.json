@@ -1,0 +1,36 @@
+{
+  "baseline": {
+    "blocks": 1400,
+    "committed": 0.07,
+    "fraction": 0.9,
+    "free": 14.84,
+    "graph": 0.54,
+    "growth": 0.55,
+    "initial": 23.23,
+    "payload": 12.3,
+    "peak": 0.23,
+    "requested": 21.2,
+    "reserve": 0.55,
+    "tokens": 89600,
+    "total": 23.56,
+    "transient": 0.31,
+    "weights_non_torch": 7.77
+  },
+  "plan": {
+    "blocks": 1400,
+    "committed": 0.07,
+    "fraction": 0.9,
+    "free": 14.84,
+    "graph": 0.54,
+    "growth": 0.55,
+    "initial": 23.23,
+    "payload": 12.3,
+    "peak": 0.23,
+    "requested": 21.2,
+    "reserve": 0.55,
+    "tokens": 89600,
+    "total": 23.56,
+    "transient": 0.31,
+    "weights_non_torch": 7.77
+  }
+}

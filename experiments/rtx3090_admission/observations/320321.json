@@ -1,0 +1,59 @@
+{
+  "attempt": "m",
+  "baseline": {
+    "active_intervals": 268,
+    "elapsed_ns": 107586515183,
+    "http_200": 96,
+    "launch_tail": [
+      "--tensor-parallel-size",
+      "1",
+      "--max-model-len",
+      "8192",
+      "--dtype",
+      "bfloat16",
+      "--kv-cache-dtype",
+      "bfloat16",
+      "--port",
+      "8231",
+      "--host",
+      "127.0.0.1",
+      "--gpu-memory-utilization",
+      "0.90",
+      "--num-gpu-blocks-override",
+      "1384"
+    ],
+    "metrics": 210
+  },
+  "coverage": true,
+  "order": "DP",
+  "peak_host_core_load": 11.390673575129535,
+  "plan": {
+    "active_intervals": 268,
+    "elapsed_ns": 107803406255,
+    "http_200": 96,
+    "launch_tail": [
+      "--tensor-parallel-size",
+      "1",
+      "--max-num-seqs",
+      "16",
+      "--max-model-len",
+      "8192",
+      "--dtype",
+      "bfloat16",
+      "--kv-cache-dtype",
+      "bfloat16",
+      "--port",
+      "8231",
+      "--host",
+      "127.0.0.1",
+      "--gpu-memory-utilization",
+      "0.90",
+      "--num-gpu-blocks-override",
+      "1384"
+    ],
+    "metrics": 210
+  },
+  "quiet": true,
+  "sample_count": 785,
+  "seed": 320321
+}

@@ -1,0 +1,73 @@
+seed	attempt	arms_started	last_sample_s	outcome
+320301	a	0		topology preflight error
+320301	b	0		monitor clock compatibility
+320301	c	1	56.48	competing use of selected core
+320301	d	1	29.81	host load
+320301	e	2	314.97	complete
+320302	a	1	77.04	host load
+320302	b	1	155.79	competing use of selected core
+320302	c	1	30.2	host load
+320302	d	2	238.85	competing use of selected core
+320302	e	1	64.14	competing use of selected core
+320302	f	2	224.7	competing use of selected core
+320302	g	1	86.65	competing use of selected core
+320302	h	0		no quiet pair
+320302	i	0		no quiet pair
+320302	j	1	109.21	competing use of selected core
+320302	k	1	43.1	competing use of selected core
+320302	l	1	114.84	competing use of selected core
+320302	m	2	309.41	complete
+320303	a	1	106.79	competing use of selected core
+320303	b	2	308.73	complete
+320304	a	1	63.32	host load
+320304	b	0		no quiet pair
+320304	j	0		no quiet pair
+320304	r	1	14.09	competing use of selected core
+320304	s	1	75.74	competing use of selected core
+320304	y	2	174.95	competing use of selected core
+320304	ac	1	60.85	host load
+320304	ai	1	70.27	competing use of selected core
+320304	ap	0		no quiet pair
+320304	ay	0		no quiet pair
+320304	fa	1	81.88	competing use of selected core
+320304	fg	0		no quiet pair
+320304	fl	0		no quiet pair
+320304	fp	0		no quiet pair
+320304	fq	2	308.26	complete
+320305	o	0		no quiet pair
+320305	p	0		no quiet pair
+320305	q	0		no quiet pair
+320305	ay	1	91.48	competing use of selected core
+320305	bf	0		no quiet pair
+320305	bg	1	60.44	competing use of selected core
+320305	cw	0		no quiet pair
+320305	ed	1	105.25	host load
+320305	ef	2	313.48	complete
+320311	c	0		no quiet pair
+320311	j	0		no quiet pair
+320311	l	2	117.99	complete
+320312	a	0		no quiet pair
+320312	c	0		no quiet pair
+320312	d	2	117.29	complete
+320321	a	1	85.22	competing use of selected core
+320321	b	2	182.92	competing use of selected core
+320321	d	1	70.1	competing use of selected core
+320321	h	0		no quiet pair
+320321	k	1	99.51	competing use of selected core
+320321	m	2	316.43	complete
+320322	n	0		no quiet pair
+320322	o	1	12.89	competing use of selected core
+320322	y	2	316.87	complete
+320401	b	0		no quiet pair
+320401	f	1	103.94	competing use of selected core
+320401	g	1	51.96	competing use of selected core
+320401	k	0		no quiet pair
+320401	l	2	237.81	competing use of selected core
+320401	r	0		no quiet pair
+320401	u	1	106.87	competing use of selected core
+320401	v	2	164.49	other GPU client detected
+320401	w	0		no quiet pair
+320401	y	2	308.32	complete
+320402	a	1	146.7	competing use of selected core
+320402	c	0		no quiet pair
+320402	d	2	313.32	complete

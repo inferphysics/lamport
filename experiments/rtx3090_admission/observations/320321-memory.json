@@ -1,0 +1,24 @@
+{
+  "baseline": {
+    "fraction": 0.9,
+    "graph": 0.23,
+    "initial": 23.23,
+    "override_blocks": 1384,
+    "peak": 0.68,
+    "requested": 21.2,
+    "tokens": 88576,
+    "total": 23.56,
+    "weights_non_torch": 7.77
+  },
+  "plan": {
+    "fraction": 0.9,
+    "graph": 0.06,
+    "initial": 23.23,
+    "override_blocks": 1384,
+    "peak": 0.24,
+    "requested": 21.2,
+    "tokens": 88576,
+    "total": 23.56,
+    "weights_non_torch": 7.59
+  }
+}

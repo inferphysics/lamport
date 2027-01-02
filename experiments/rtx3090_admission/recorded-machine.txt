@@ -1,0 +1,47 @@
+# One RTX 3090 on a rented single-GPU host. A BF16 empirical roofline for resident tensors only.
+# Rebuild every measured figure from the raw CUDA-event times with
+# python experiments/rtx3090_bf16/replay.py. See its README for the trust check and the scope.
+schema: machine-v1
+name: rtx3090-bf16-1
+description: "GeForce RTX 3090, one card, resident BF16 (measured on a rented single-GPU host, driver 620.70.06)"
+cost_kind: layerwise
+device_count: 1
+device:
+  paths:
+    - id: local
+      read_bytes_per_s: 863.5GB/s
+      source:
+        ref: "experiments/rtx3090_bf16/raw/raw.json, section gddr_read_sum. FP32 torch.sum input-read rate over 512 MiB, 21 CUDA-event samples, median 863.5 GB/s. The same measurement at 256 and 128 MiB gives 821.5 and 743.0 GB/s; the figure is the 512 MiB median, the size the shipped class files and the earlier P97 run use. Published GDDR6X rate 936 GB/s."
+        confidence: measured
+  tiers:
+    - name: vram
+      kind: gddr
+      path: local
+      capacity_bytes: 25316556800
+      kv_formats: [bf16]
+      uses: [weights, kv, scratch]
+      source:
+        ref: "experiments/rtx3090_bf16/raw/raw.json, section capacity. CUDA device properties and mem_get_info both report 25316556800 B (23.58 GiB) on the one visible device, before workspace and other processes; nvidia-smi reports 24576 MiB. The measured kernels use BF16."
+        confidence: measured
+  compute:
+    peak_flops_per_s:
+      bf16: 71e12
+      fp16: 71e12
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+    source:
+      ref: "NVIDIA Ampere GA102 GPU architecture whitepaper v2.1, Table 7: peak BF16 and FP16 tensor TFLOPS with FP32 accumulate 71 dense (142 with sparsity); the dense figure is used. Efficiencies are the schema defaults until calibrated; this file makes no measured-compute claim."
+      confidence: vendor_doc
+topology:
+  - level: node
+    devices: 1
+    bytes_per_s: 0
+    hop_ns: 0
+    source:
+      ref: "One visible CUDA device checked by experiments/rtx3090_bf16/capture.py (torch.cuda.device_count() == 1, raw.json gpu_count 1). No inter-device hop or traffic inside this allocation."
+      confidence: measured
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+source:
+  ref: "experiments/rtx3090_bf16/README.md and raw/raw.json. Single GeForce RTX 3090 measured 2026-12-19 19:48:42-19:49:55Z with PyTorch 2.16.0+cu132 (CUDA 13.2 runtime) on a rented host (Ryzen 7 5800XT, driver 620.70.06), no capture errors. Device-only scope: host memory, PCIe, offload and quantized weights are excluded."
+  confidence: measured

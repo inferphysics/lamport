@@ -1,0 +1,17 @@
+{
+  "cudart-llama-bin-win-cuda-13.5-x64.zip": {
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13708/cudart-llama-bin-win-cuda-13.5-x64.zip",
+    "size": 426314199,
+    "sha256": "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba"
+  },
+  "llama-b13708-bin-win-cuda-13.5-x64.zip": {
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13708/llama-b13708-bin-win-cuda-13.5-x64.zip",
+    "size": 229816815,
+    "sha256": "c8352a9b85b499369ad5a692971e2b648431ec20338c4eba86a0585c45968d19"
+  },
+  "Qwen3-0.6B-Base-BF16.gguf": {
+    "url": "https://huggingface.co/ggml-org/Qwen3-0.6B-Base-GGUF/resolve/8bae649e58f7379f305dbe6c02ae50c14f3b9897/Qwen3-0.6B-Base-BF16.gguf",
+    "size": 1198182080,
+    "sha256": "d3c55c0a89ef6d71f995f152a930fcb74c9d2291250b8c97d412db5437f4dd2b"
+  }
+}

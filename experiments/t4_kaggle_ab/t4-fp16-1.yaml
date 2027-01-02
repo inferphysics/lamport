@@ -1,0 +1,59 @@
+# Single-device profile. Replay its figures with python experiments/t4_fp16/replay.py.
+schema: machine-v1
+name: t4-fp16-1
+description: "NVIDIA T4 on Kaggle, one device with resident FP16 weights and KV"
+cost_kind: layerwise
+device_count: 1
+device:
+  paths:
+    - id: local
+      read_bytes_per_s: 267.9GB/s
+      source:
+        ref: >-
+          experiments/t4_fp16/raw.json, read. FP32 reduction over 64 MiB,
+          median of nine CUDA-event intervals of 24 calls. Effective input
+          bandwidth, rounded to 0.1 GB/s. The held-out 128 MiB read is separate.
+        confidence: measured
+  tiers:
+    - name: vram
+      kind: gddr
+      path: local
+      capacity_bytes: 15636037632
+      kv_formats: [fp16]
+      uses: [weights, kv, scratch]
+      source:
+        ref: >-
+          experiments/t4_fp16/raw.json, total_memory_bytes from PyTorch
+          get_device_properties(0).total_memory. Device-visible capacity
+          before allocating weights, KV, workspace and runtime buffers.
+        confidence: measured
+  compute:
+    peak_flops_per_s: {fp16: 65000000000000}
+    efficiency: {decode: 0.236690, prefill: 0.350363, attention: 0.180391}
+    source:
+      ref: >-
+        https://www.nvidia.com/content/dam/en-zz/Solutions/Data-Center/tesla-t4/t4-tensor-core-datasheet-951643.pdf
+        page 1, 65 TFLOP/s mixed FP16/FP32. Efficiencies are measurements:
+        experiments/t4_fp16/raw.json, decode, prefill and attention median
+        throughputs divided by that peak. See experiments/t4_fp16/replay.py.
+      confidence: vendor_doc
+topology:
+  - level: node
+    devices: 1
+    bytes_per_s: 0
+    hop_ns: 0
+    source:
+      ref: >-
+        experiments/t4_fp16/capture.py uses cuda:0 for every tensor and event.
+        Zero denotes no inter-device path in this single-GPU workload. The
+        host can expose other devices. No PCIe transfer was timed.
+      confidence: measured
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+source:
+  ref: >-
+    experiments/t4_fp16/raw.json and README.md. Tesla T4, SM 7.5, PyTorch
+    2.11.0+cu130, driver 580.178.04, CUDA runtime 13.0, 27 December 2026.
+    Resident tensors only. No host offload, quantized or BF16 performance data.
+  confidence: measured

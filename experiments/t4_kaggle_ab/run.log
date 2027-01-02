@@ -1,0 +1,803 @@
+
+>>> nvidia-smi
+Wed Dec 30 08:34:52 2026       
++-----------------------------------------------------------------------------------------+
+| NVIDIA-SMI 580.178.04             Driver Version: 580.178.04     CUDA Version: 13.0     |
++-----------------------------------------+------------------------+----------------------+
+| GPU  Name                 Persistence-M | Bus-Id          Disp.A | Volatile Uncorr. ECC |
+| Fan  Temp   Perf          Pwr:Usage/Cap |           Memory-Usage | GPU-Util  Compute M. |
+|                                         |                        |               MIG M. |
+|=========================================+========================+======================|
+|   0  Tesla T4                       Off |   00000000:00:04.0 Off |                    0 |
+| N/A   61C    P8             11W /   70W |       0MiB /  15360MiB |      0%      Default |
+|                                         |                        |                  N/A |
++-----------------------------------------+------------------------+----------------------+
+|   1  Tesla T4                       Off |   00000000:00:05.0 Off |                    0 |
+| N/A   60C    P8             13W /   70W |       0MiB /  15360MiB |      0%      Default |
+|                                         |                        |                  N/A |
++-----------------------------------------+------------------------+----------------------+
+
++-----------------------------------------------------------------------------------------+
+| Processes:                                                                              |
+|  GPU   GI   CI              PID   Type   Process name                        GPU Memory |
+|        ID   ID                                                               Usage      |
+|=========================================================================================|
+|  No running processes found                                                             |
++-----------------------------------------------------------------------------------------+
+<<< exit 0
+
+>>> command -v cargo || (curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y)
+info: downloading installer
+info: profile set to default
+info: default host tuple is x86_64-unknown-linux-gnu
+info: syncing channel updates for stable-x86_64-unknown-linux-gnu
+info: latest update on 2026-12-24 for version 1.101.0 (4fe83d837 2026-12-22)
+info: downloading 6 components
+info: default toolchain set to stable-x86_64-unknown-linux-gnu
+
+  stable-x86_64-unknown-linux-gnu installed - rustc 1.101.0 (4fe83d837 2026-12-22)
+
+
+Rust is installed now. Great!
+
+To get started you may need to restart your current shell.
+This would reload your PATH environment variable to include
+Cargo's bin directory ($HOME/.cargo/bin).
+
+To configure your current shell, you need to source the
+corresponding env file under $HOME/.cargo.
+
+Consider running the right command for your shell (note the leading DOT):
+. "$HOME/.cargo/env" # For sh/ash/dash/pdksh/bash
+cargo:rerun-if-env-changed=CC_x86_64-unknown-linux-gnu
+CC_x86_64-unknown-linux-gnu = None
+cargo:rerun-if-env-changed=CC_x86_64_unknown_linux_gnu
+CC_x86_64_unknown_linux_gnu = None
+cargo:rerun-if-env-changed=HOST_CC
+HOST_CC = None
+cargo:rerun-if-env-changed=CC
+CC = None
+cargo:rerun-if-env-changed=CC_ENABLE_DEBUG_OUTPUT
+cargo:rerun-if-env-changed=CPATH
+cargo:rerun-if-env-changed=C_INCLUDE_PATH
+cargo:rerun-if-env-changed=CPLUS_INCLUDE_PATH
+cargo:rerun-if-env-changed=OBJC_INCLUDE_PATH
+cargo:rerun-if-env-changed=OBJCPLUS_INCLUDE_PATH
+cargo:rerun-if-env-changed=COMPILER_PATH
+cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH
+cargo:rerun-if-env-changed=GCC_EXEC_PREFIX
+cargo:rerun-if-env-changed=CRATE_CC_NO_DEFAULTS
+CRATE_CC_NO_DEFAULTS = None
+cargo:rerun-if-env-changed=CPPFLAGS
+CPPFLAGS = None
+cargo:rerun-if-env-changed=HOST_CPPFLAGS
+HOST_CPPFLAGS = None
+cargo:rerun-if-env-changed=CPPFLAGS_x86_64_unknown_linux_gnu
+CPPFLAGS_x86_64_unknown_linux_gnu = None
+cargo:rerun-if-env-changed=CPPFLAGS_x86_64-unknown-linux-gnu
+CPPFLAGS_x86_64-unknown-linux-gnu = None
+cargo:rerun-if-env-changed=CFLAGS
+CFLAGS = None
+cargo:rerun-if-env-changed=HOST_CFLAGS
+HOST_CFLAGS = None
+cargo:rerun-if-env-changed=CFLAGS_x86_64_unknown_linux_gnu
+CFLAGS_x86_64_unknown_linux_gnu = None
+cargo:rerun-if-env-changed=CFLAGS_x86_64-unknown-linux-gnu
+CFLAGS_x86_64-unknown-linux-gnu = None
+<<< exit 0
+
+>>> rm -rf /tmp/lamport && git clone --depth 1 https://github.com/inferphysics/lamport.git /tmp/lamport
+Cloning into '/tmp/lamport'...
+<<< exit 0
+
+>>> pip install -q vllm
+ERROR: pip's dependency resolver does not currently take into account all the packages that are installed. This behaviour is the source of the following dependency conflicts.
+ydata-profiling 4.18.4 requires numba<0.63,>=0.60, but you have numba 0.65.0 which is incompatible.
+litellm 1.109.1 requires huggingface-hub<2.0,>=0.34.0, but you have huggingface-hub 2.8.0 which is incompatible.
+numba-cuda 0.28.2 requires cuda-core<1.0.0,>=0.5.1, but you have cuda-core 1.3.1 which is incompatible.
+datasets 4.8.5 requires huggingface-hub<2.0,>=0.25.0, but you have huggingface-hub 2.8.0 which is incompatible.
+cuml-cu13 26.6.0 requires numba<0.65.0,>=0.60.0, but you have numba 0.65.0 which is incompatible.
+cudf-cu13 26.6.0 requires numba<0.65.0,>=0.60.0, but you have numba 0.65.0 which is incompatible.
+gradio 6.30.0 requires pillow<13.0,>=8.0, but you have pillow 13.0.0 which is incompatible.
+google-adk 2.7.1 requires opentelemetry-api<=1.42.1,>=1.39, but you have opentelemetry-api 1.46.2 which is incompatible.
+google-adk 2.7.1 requires opentelemetry-sdk<=1.42.1,>=1.39, but you have opentelemetry-sdk 1.46.2 which is incompatible.
+<<< exit 0
+
+>>> apt-get update -qq && apt-get install -y -qq libclang-dev clang || true; pip install -q 'maturin>=1.16,<2' cmake patchelf libclang && LIBCLANG_PATH="$(python -c 'import glob, os, clang; cands = glob.glob("/usr/lib/llvm-*/lib/libclang*.so*") + glob.glob("/usr/lib/x86_64-linux-gnu/libclang*.so*") + glob.glob(os.path.dirname(clang.__file__) + "/native/libclang*.so*"); print(os.path.dirname(cands[0]) if cands else "")' 2>/dev/null || true)" && echo LIBCLANG_PATH=$LIBCLANG_PATH && env ${LIBCLANG_PATH:+LIBCLANG_PATH="$LIBCLANG_PATH"} maturin build --release -m crates/lamport-py/Cargo.toml -o /tmp/wheels && pip install --no-deps --force-reinstall /tmp/wheels/*.whl
+W: Skipping acquire of configured file 'main/source/Sources' as repository 'https://r2u.stat.illinois.edu/ubuntu noble InRelease' does not seem to provide it (sources.list entry misspelt?)
+Preconfiguring packages ...
+(Reading database ... 
+(Reading database ... 5%
+(Reading database ... 10%
+(Reading database ... 15%
+(Reading database ... 20%
+(Reading database ... 25%
+(Reading database ... 30%
+(Reading database ... 35%
+(Reading database ... 40%
+(Reading database ... 45%
+(Reading database ... 50%
+(Reading database ... 55%
+(Reading database ... 60%
+(Reading database ... 65%
+(Reading database ... 70%
+(Reading database ... 75%
+(Reading database ... 80%
+(Reading database ... 85%
+(Reading database ... 90%
+(Reading database ... 95%
+(Reading database ... 100%
+(Reading database ... 130198 files and directories currently installed.)
+Preparing to unpack .../00-libc6-dev_2.39-0ubuntu8.14_amd64.deb ...
+Unpacking libc6-dev:amd64 (2.39-0ubuntu8.14) over (2.39-0ubuntu8.9) ...
+Preparing to unpack .../01-libc-dev-bin_2.39-0ubuntu8.14_amd64.deb ...
+Unpacking libc-dev-bin (2.39-0ubuntu8.14) over (2.39-0ubuntu8.9) ...
+Preparing to unpack .../02-libasan8_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libasan8:amd64 (14.2.0-4ubuntu2~24.04.2) over (14.2.0-4ubuntu2~24.04.1) ...
+Preparing to unpack .../03-libubsan1_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libubsan1:amd64 (14.2.0-4ubuntu2~24.04.2) over (14.2.0-4ubuntu2~24.04.1) ...
+Preparing to unpack .../04-libstdc++-13-dev_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking libstdc++-13-dev:amd64 (13.3.0-6ubuntu2~24.04.2) over (13.3.0-6ubuntu2~24.04.1) ...
+Preparing to unpack .../05-libgfortran-13-dev_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking libgfortran-13-dev:amd64 (13.3.0-6ubuntu2~24.04.2) over (13.3.0-6ubuntu2~24.04.1) ...
+Preparing to unpack .../06-gfortran-13-x86-64-linux-gnu_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking gfortran-13-x86-64-linux-gnu (13.3.0-6ubuntu2~24.04.2) over (13.3.0-6ubuntu2~24.04.1) ...
+Preparing to unpack .../07-gfortran-13_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking gfortran-13 (13.3.0-6ubuntu2~24.04.2) over (13.3.0-6ubuntu2~24.04.1) ...
+Preparing to unpack .../08-gcc-13_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking gcc-13 (13.3.0-6ubuntu2~24.04.2) over (13.3.0-6ubuntu2~24.04.1) ...
+Preparing to unpack .../09-g++-13_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking g++-13 (13.3.0-6ubuntu2~24.04.2) over (13.3.0-6ubuntu2~24.04.1) ...
+Preparing to unpack .../10-g++-13-x86-64-linux-gnu_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking g++-13-x86-64-linux-gnu (13.3.0-6ubuntu2~24.04.2) over (13.3.0-6ubuntu2~24.04.1) ...
+Preparing to unpack .../11-gcc-13-x86-64-linux-gnu_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking gcc-13-x86-64-linux-gnu (13.3.0-6ubuntu2~24.04.2) over (13.3.0-6ubuntu2~24.04.1) ...
+Preparing to unpack .../12-cpp-13-x86-64-linux-gnu_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking cpp-13-x86-64-linux-gnu (13.3.0-6ubuntu2~24.04.2) over (13.3.0-6ubuntu2~24.04.1) ...
+Preparing to unpack .../13-cpp-13_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking cpp-13 (13.3.0-6ubuntu2~24.04.2) over (13.3.0-6ubuntu2~24.04.1) ...
+Preparing to unpack .../14-gcc-13-base_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking gcc-13-base:amd64 (13.3.0-6ubuntu2~24.04.2) over (13.3.0-6ubuntu2~24.04.1) ...
+Preparing to unpack .../15-libgcc-13-dev_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking libgcc-13-dev:amd64 (13.3.0-6ubuntu2~24.04.2) over (13.3.0-6ubuntu2~24.04.1) ...
+Preparing to unpack .../16-libtsan2_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libtsan2:amd64 (14.2.0-4ubuntu2~24.04.2) over (14.2.0-4ubuntu2~24.04.1) ...
+Preparing to unpack .../17-libquadmath0_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libquadmath0:amd64 (14.2.0-4ubuntu2~24.04.2) over (14.2.0-4ubuntu2~24.04.1) ...
+Preparing to unpack .../18-liblsan0_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking liblsan0:amd64 (14.2.0-4ubuntu2~24.04.2) over (14.2.0-4ubuntu2~24.04.1) ...
+Preparing to unpack .../19-libitm1_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libitm1:amd64 (14.2.0-4ubuntu2~24.04.2) over (14.2.0-4ubuntu2~24.04.1) ...
+Preparing to unpack .../20-libhwasan0_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libhwasan0:amd64 (14.2.0-4ubuntu2~24.04.2) over (14.2.0-4ubuntu2~24.04.1) ...
+Preparing to unpack .../21-libgomp1_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libgomp1:amd64 (14.2.0-4ubuntu2~24.04.2) over (14.2.0-4ubuntu2~24.04.1) ...
+Preparing to unpack .../22-libgfortran5_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libgfortran5:amd64 (14.2.0-4ubuntu2~24.04.2) over (14.2.0-4ubuntu2~24.04.1) ...
+Preparing to unpack .../23-gcc-14-base_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking gcc-14-base:amd64 (14.2.0-4ubuntu2~24.04.2) over (14.2.0-4ubuntu2~24.04.1) ...
+Setting up gcc-14-base:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+(Reading database ... 
+(Reading database ... 5%
+(Reading database ... 10%
+(Reading database ... 15%
+(Reading database ... 20%
+(Reading database ... 25%
+(Reading database ... 30%
+(Reading database ... 35%
+(Reading database ... 40%
+(Reading database ... 45%
+(Reading database ... 50%
+(Reading database ... 55%
+(Reading database ... 60%
+(Reading database ... 65%
+(Reading database ... 70%
+(Reading database ... 75%
+(Reading database ... 80%
+(Reading database ... 85%
+(Reading database ... 90%
+(Reading database ... 95%
+(Reading database ... 100%
+(Reading database ... 130198 files and directories currently installed.)
+Preparing to unpack .../libgcc-s1_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libgcc-s1:amd64 (14.2.0-4ubuntu2~24.04.2) over (14.2.0-4ubuntu2~24.04.1) ...
+Setting up libgcc-s1:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+(Reading database ... 
+(Reading database ... 5%
+(Reading database ... 10%
+(Reading database ... 15%
+(Reading database ... 20%
+(Reading database ... 25%
+(Reading database ... 30%
+(Reading database ... 35%
+(Reading database ... 40%
+(Reading database ... 45%
+(Reading database ... 50%
+(Reading database ... 55%
+(Reading database ... 60%
+(Reading database ... 65%
+(Reading database ... 70%
+(Reading database ... 75%
+(Reading database ... 80%
+(Reading database ... 85%
+(Reading database ... 90%
+(Reading database ... 95%
+(Reading database ... 100%
+(Reading database ... 130198 files and directories currently installed.)
+Preparing to unpack .../libcc1-0_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libcc1-0:amd64 (14.2.0-4ubuntu2~24.04.2) over (14.2.0-4ubuntu2~24.04.1) ...
+Preparing to unpack .../libatomic1_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libatomic1:amd64 (14.2.0-4ubuntu2~24.04.2) over (14.2.0-4ubuntu2~24.04.1) ...
+Preparing to unpack .../libstdc++6_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libstdc++6:amd64 (14.2.0-4ubuntu2~24.04.2) over (14.2.0-4ubuntu2~24.04.1) ...
+Setting up libstdc++6:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+(Reading database ... 
+(Reading database ... 5%
+(Reading database ... 10%
+(Reading database ... 15%
+(Reading database ... 20%
+(Reading database ... 25%
+(Reading database ... 30%
+(Reading database ... 35%
+(Reading database ... 40%
+(Reading database ... 45%
+(Reading database ... 50%
+(Reading database ... 55%
+(Reading database ... 60%
+(Reading database ... 65%
+(Reading database ... 70%
+(Reading database ... 75%
+(Reading database ... 80%
+(Reading database ... 85%
+(Reading database ... 90%
+(Reading database ... 95%
+(Reading database ... 100%
+(Reading database ... 130198 files and directories currently installed.)
+Preparing to unpack .../libc6_2.39-0ubuntu8.14_amd64.deb ...
+Unpacking libc6:amd64 (2.39-0ubuntu8.14) over (2.39-0ubuntu8.9) ...
+Setting up libc6:amd64 (2.39-0ubuntu8.14) ...
+(Reading database ... 
+(Reading database ... 5%
+(Reading database ... 10%
+(Reading database ... 15%
+(Reading database ... 20%
+(Reading database ... 25%
+(Reading database ... 30%
+(Reading database ... 35%
+(Reading database ... 40%
+(Reading database ... 45%
+(Reading database ... 50%
+(Reading database ... 55%
+(Reading database ... 60%
+(Reading database ... 65%
+(Reading database ... 70%
+(Reading database ... 75%
+(Reading database ... 80%
+(Reading database ... 85%
+(Reading database ... 90%
+(Reading database ... 95%
+(Reading database ... 100%
+(Reading database ... 130198 files and directories currently installed.)
+Preparing to unpack .../libc-bin_2.39-0ubuntu8.14_amd64.deb ...
+Unpacking libc-bin (2.39-0ubuntu8.14) over (2.39-0ubuntu8.9) ...
+Setting up libc-bin (2.39-0ubuntu8.14) ...
+/sbin/ldconfig.real: /usr/local/lib/libtbbbind_2_5.so.3 is not a symbolic link
+
+/sbin/ldconfig.real: /usr/local/lib/libur_adapter_level_zero.so.0 is not a symbolic link
+
+/sbin/ldconfig.real: /usr/local/lib/libtcm.so.1 is not a symbolic link
+
+/sbin/ldconfig.real: /usr/local/lib/libtbbbind.so.3 is not a symbolic link
+
+/sbin/ldconfig.real: /usr/local/lib/libur_adapter_level_zero_v2.so.0 is not a symbolic link
+
+/sbin/ldconfig.real: /usr/local/lib/libtbbbind_2_0.so.3 is not a symbolic link
+
+/sbin/ldconfig.real: /usr/local/lib/libur_loader.so.0 is not a symbolic link
+
+/sbin/ldconfig.real: /usr/local/lib/libtbb.so.12 is not a symbolic link
+
+/sbin/ldconfig.real: /usr/local/lib/libumf.so.1 is not a symbolic link
+
+/sbin/ldconfig.real: /usr/local/lib/libur_adapter_opencl.so.0 is not a symbolic link
+
+/sbin/ldconfig.real: /usr/local/lib/libtcm_debug.so.1 is not a symbolic link
+
+/sbin/ldconfig.real: /usr/local/lib/libtbbmalloc_proxy.so.2 is not a symbolic link
+
+/sbin/ldconfig.real: /usr/local/lib/libtbbmalloc.so.2 is not a symbolic link
+
+/sbin/ldconfig.real: /usr/local/lib/libhwloc.so.15 is not a symbolic link
+
+(Reading database ... 
+(Reading database ... 5%
+(Reading database ... 10%
+(Reading database ... 15%
+(Reading database ... 20%
+(Reading database ... 25%
+(Reading database ... 30%
+(Reading database ... 35%
+(Reading database ... 40%
+(Reading database ... 45%
+(Reading database ... 50%
+(Reading database ... 55%
+(Reading database ... 60%
+(Reading database ... 65%
+(Reading database ... 70%
+(Reading database ... 75%
+(Reading database ... 80%
+(Reading database ... 85%
+(Reading database ... 90%
+(Reading database ... 95%
+(Reading database ... 100%
+(Reading database ... 130198 files and directories currently installed.)
+Preparing to unpack .../00-locales_2.39-0ubuntu8.14_all.deb ...
+Unpacking locales (2.39-0ubuntu8.14) over (2.39-0ubuntu8.9) ...
+Selecting previously unselected package python3-pygments.
+Preparing to unpack .../01-python3-pygments_2.17.2+dfsg-1_all.deb ...
+Unpacking python3-pygments (2.17.2+dfsg-1) ...
+Selecting previously unselected package python3-yaml.
+Preparing to unpack .../02-python3-yaml_6.0.1-2build2_amd64.deb ...
+Unpacking python3-yaml (6.0.1-2build2) ...
+Selecting previously unselected package libllvm18:amd64.
+Preparing to unpack .../03-libllvm18_1%3a18.1.3-1ubuntu1_amd64.deb ...
+Unpacking libllvm18:amd64 (1:18.1.3-1ubuntu1) ...
+Selecting previously unselected package libclang-cpp18.
+Preparing to unpack .../04-libclang-cpp18_1%3a18.1.3-1ubuntu1_amd64.deb ...
+Unpacking libclang-cpp18 (1:18.1.3-1ubuntu1) ...
+Selecting previously unselected package libgc1:amd64.
+Preparing to unpack .../05-libgc1_1%3a8.2.6-1build1_amd64.deb ...
+Unpacking libgc1:amd64 (1:8.2.6-1build1) ...
+Selecting previously unselected package libobjc4:amd64.
+Preparing to unpack .../06-libobjc4_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libobjc4:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Selecting previously unselected package libobjc-13-dev:amd64.
+Preparing to unpack .../07-libobjc-13-dev_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking libobjc-13-dev:amd64 (13.3.0-6ubuntu2~24.04.2) ...
+Selecting previously unselected package libclang-common-18-dev:amd64.
+Preparing to unpack .../08-libclang-common-18-dev_1%3a18.1.3-1ubuntu1_amd64.deb ...
+Unpacking libclang-common-18-dev:amd64 (1:18.1.3-1ubuntu1) ...
+Selecting previously unselected package llvm-18-linker-tools.
+Preparing to unpack .../09-llvm-18-linker-tools_1%3a18.1.3-1ubuntu1_amd64.deb ...
+Unpacking llvm-18-linker-tools (1:18.1.3-1ubuntu1) ...
+Selecting previously unselected package libclang1-18.
+Preparing to unpack .../10-libclang1-18_1%3a18.1.3-1ubuntu1_amd64.deb ...
+Unpacking libclang1-18 (1:18.1.3-1ubuntu1) ...
+Selecting previously unselected package clang-18.
+Preparing to unpack .../11-clang-18_1%3a18.1.3-1ubuntu1_amd64.deb ...
+Unpacking clang-18 (1:18.1.3-1ubuntu1) ...
+Selecting previously unselected package clang.
+Preparing to unpack .../12-clang_1%3a18.0-59~exp2_amd64.deb ...
+Unpacking clang (1:18.0-59~exp2) ...
+Selecting previously unselected package libc6-i386.
+Preparing to unpack .../13-libc6-i386_2.39-0ubuntu8.14_amd64.deb ...
+Unpacking libc6-i386 (2.39-0ubuntu8.14) ...
+Selecting previously unselected package lib32gcc-s1.
+Preparing to unpack .../14-lib32gcc-s1_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking lib32gcc-s1 (14.2.0-4ubuntu2~24.04.2) ...
+Selecting previously unselected package libclang-18-dev.
+Preparing to unpack .../15-libclang-18-dev_1%3a18.1.3-1ubuntu1_amd64.deb ...
+Unpacking libclang-18-dev (1:18.1.3-1ubuntu1) ...
+Selecting previously unselected package libclang-dev.
+Preparing to unpack .../16-libclang-dev_1%3a18.0-59~exp2_amd64.deb ...
+Unpacking libclang-dev (1:18.0-59~exp2) ...
+Selecting previously unselected package lib32stdc++6.
+Preparing to unpack .../17-lib32stdc++6_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking lib32stdc++6 (14.2.0-4ubuntu2~24.04.2) ...
+Selecting previously unselected package libclang-rt-18-dev:amd64.
+Preparing to unpack .../18-libclang-rt-18-dev_1%3a18.1.3-1ubuntu1_amd64.deb ...
+Unpacking libclang-rt-18-dev:amd64 (1:18.1.3-1ubuntu1) ...
+Selecting previously unselected package llvm-18-runtime.
+Preparing to unpack .../19-llvm-18-runtime_1%3a18.1.3-1ubuntu1_amd64.deb ...
+Unpacking llvm-18-runtime (1:18.1.3-1ubuntu1) ...
+Selecting previously unselected package libpfm4:amd64.
+Preparing to unpack .../20-libpfm4_4.13.0+git32-g0d4ed0e-1ubuntu0.1_amd64.deb ...
+Unpacking libpfm4:amd64 (4.13.0+git32-g0d4ed0e-1ubuntu0.1) ...
+Selecting previously unselected package llvm-18.
+Preparing to unpack .../21-llvm-18_1%3a18.1.3-1ubuntu1_amd64.deb ...
+Unpacking llvm-18 (1:18.1.3-1ubuntu1) ...
+Selecting previously unselected package llvm-18-tools.
+Preparing to unpack .../22-llvm-18-tools_1%3a18.1.3-1ubuntu1_amd64.deb ...
+Unpacking llvm-18-tools (1:18.1.3-1ubuntu1) ...
+Selecting previously unselected package libz3-4:amd64.
+Preparing to unpack .../23-libz3-4_4.8.12-3.1build1_amd64.deb ...
+Unpacking libz3-4:amd64 (4.8.12-3.1build1) ...
+Selecting previously unselected package libz3-dev:amd64.
+Preparing to unpack .../24-libz3-dev_4.8.12-3.1build1_amd64.deb ...
+Unpacking libz3-dev:amd64 (4.8.12-3.1build1) ...
+Selecting previously unselected package llvm-18-dev.
+Preparing to unpack .../25-llvm-18-dev_1%3a18.1.3-1ubuntu1_amd64.deb ...
+Unpacking llvm-18-dev (1:18.1.3-1ubuntu1) ...
+Setting up python3-yaml (6.0.1-2build2) ...
+Setting up libgomp1:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up locales (2.39-0ubuntu8.14) ...
+Generating locales (this might take a while)...
+  en_US.UTF-8... done
+Generation complete.
+Setting up python3-pygments (2.17.2+dfsg-1) ...
+Setting up libz3-4:amd64 (4.8.12-3.1build1) ...
+Setting up libpfm4:amd64 (4.13.0+git32-g0d4ed0e-1ubuntu0.1) ...
+Setting up gcc-13-base:amd64 (13.3.0-6ubuntu2~24.04.2) ...
+Setting up libquadmath0:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up libatomic1:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up libclang-common-18-dev:amd64 (1:18.1.3-1ubuntu1) ...
+Setting up libgc1:amd64 (1:8.2.6-1build1) ...
+Setting up libgfortran5:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up libubsan1:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up libhwasan0:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up libasan8:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up libc6-i386 (2.39-0ubuntu8.14) ...
+Setting up libtsan2:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up libc-dev-bin (2.39-0ubuntu8.14) ...
+Setting up libcc1-0:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up liblsan0:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up libitm1:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up libllvm18:amd64 (1:18.1.3-1ubuntu1) ...
+Setting up libclang1-18 (1:18.1.3-1ubuntu1) ...
+Setting up libz3-dev:amd64 (4.8.12-3.1build1) ...
+Setting up cpp-13-x86-64-linux-gnu (13.3.0-6ubuntu2~24.04.2) ...
+Setting up libobjc4:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up llvm-18-tools (1:18.1.3-1ubuntu1) ...
+Setting up lib32gcc-s1 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up lib32stdc++6 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up llvm-18-linker-tools (1:18.1.3-1ubuntu1) ...
+Setting up libgcc-13-dev:amd64 (13.3.0-6ubuntu2~24.04.2) ...
+Setting up libc6-dev:amd64 (2.39-0ubuntu8.14) ...
+Setting up libgfortran-13-dev:amd64 (13.3.0-6ubuntu2~24.04.2) ...
+Setting up llvm-18-runtime (1:18.1.3-1ubuntu1) ...
+Setting up libclang-cpp18 (1:18.1.3-1ubuntu1) ...
+Setting up libclang-rt-18-dev:amd64 (1:18.1.3-1ubuntu1) ...
+Setting up libobjc-13-dev:amd64 (13.3.0-6ubuntu2~24.04.2) ...
+Setting up libstdc++-13-dev:amd64 (13.3.0-6ubuntu2~24.04.2) ...
+Setting up cpp-13 (13.3.0-6ubuntu2~24.04.2) ...
+Setting up gcc-13-x86-64-linux-gnu (13.3.0-6ubuntu2~24.04.2) ...
+Setting up clang-18 (1:18.1.3-1ubuntu1) ...
+Setting up gfortran-13-x86-64-linux-gnu (13.3.0-6ubuntu2~24.04.2) ...
+Setting up libclang-18-dev (1:18.1.3-1ubuntu1) ...
+Setting up clang (1:18.0-59~exp2) ...
+Setting up gcc-13 (13.3.0-6ubuntu2~24.04.2) ...
+Setting up llvm-18 (1:18.1.3-1ubuntu1) ...
+Setting up llvm-18-dev (1:18.1.3-1ubuntu1) ...
+Setting up libclang-dev (1:18.0-59~exp2) ...
+Setting up g++-13-x86-64-linux-gnu (13.3.0-6ubuntu2~24.04.2) ...
+Setting up gfortran-13 (13.3.0-6ubuntu2~24.04.2) ...
+Setting up g++-13 (13.3.0-6ubuntu2~24.04.2) ...
+Processing triggers for systemd (255.4-1ubuntu8.18) ...
+Processing triggers for man-db (2.12.0-4build2) ...
+Processing triggers for libc-bin (2.39-0ubuntu8.14) ...
+/sbin/ldconfig.real: /usr/local/lib/libtbbbind_2_5.so.3 is not a symbolic link
+
+/sbin/ldconfig.real: /usr/local/lib/libur_adapter_level_zero.so.0 is not a symbolic link
+
+/sbin/ldconfig.real: /usr/local/lib/libtcm.so.1 is not a symbolic link
+
+/sbin/ldconfig.real: /usr/local/lib/libtbbbind.so.3 is not a symbolic link
+
+/sbin/ldconfig.real: /usr/local/lib/libur_adapter_level_zero_v2.so.0 is not a symbolic link
+
+/sbin/ldconfig.real: /usr/local/lib/libtbbbind_2_0.so.3 is not a symbolic link
+
+/sbin/ldconfig.real: /usr/local/lib/libur_loader.so.0 is not a symbolic link
+
+/sbin/ldconfig.real: /usr/local/lib/libtbb.so.12 is not a symbolic link
+
+/sbin/ldconfig.real: /usr/local/lib/libumf.so.1 is not a symbolic link
+
+/sbin/ldconfig.real: /usr/local/lib/libur_adapter_opencl.so.0 is not a symbolic link
+
+/sbin/ldconfig.real: /usr/local/lib/libtcm_debug.so.1 is not a symbolic link
+
+/sbin/ldconfig.real: /usr/local/lib/libtbbmalloc_proxy.so.2 is not a symbolic link
+
+/sbin/ldconfig.real: /usr/local/lib/libtbbmalloc.so.2 is not a symbolic link
+
+/sbin/ldconfig.real: /usr/local/lib/libhwloc.so.15 is not a symbolic link
+
+LIBCLANG_PATH=/usr/lib/llvm-18/lib
+    Updating crates.io index
+ Downloading crates ...
+  Downloaded alloca v0.4.0
+  Downloaded cfg-if v1.0.5
+  Downloaded cfg_aliases v0.2.2
+  Downloaded cast v0.3.0
+  Downloaded ciborium-io v0.2.2
+  Downloaded block-buffer v0.12.1
+  Downloaded cpufeatures v0.3.1
+  Downloaded anstyle v1.0.15
+  Downloaded cmake v0.1.58
+  Downloaded ciborium-ll v0.2.2
+  Downloaded crypto-common v0.2.2
+  Downloaded fnv v1.0.7
+  Downloaded itoa v1.0.19
+  Downloaded page_size v0.6.0
+  Downloaded proc-macro-crate v3.5.0
+  Downloaded crunchy v0.2.4
+  Downloaded nohash-hasher v0.2.0
+  Downloaded ref-cast v1.0.27
+  Downloaded ref-cast-impl v1.0.27
+  Downloaded errno v0.3.15
+  Downloaded hex v0.4.3
+  Downloaded schemars v1.2.3
+  Downloaded quick-error v1.2.3
+  Downloaded scopeguard v1.2.0
+  Downloaded equivalent v1.0.3
+  Downloaded heck v0.5.0
+  Downloaded schemars_derive v1.2.3
+  Downloaded multiversion_no_op v1.0.0
+  Downloaded pyo3-macros v0.30.1
+  Downloaded same-file v1.0.6
+  Downloaded rand_xorshift v0.5.0
+  Downloaded anes v0.1.6
+  Downloaded arraydeque v0.5.1
+  Downloaded cexpr v0.6.0
+  Downloaded chacha20 v0.10.2
+  Downloaded clap_lex v1.1.2
+  Downloaded rustc-hash v2.1.4
+  Downloaded dyn-clone v1.0.20
+  Downloaded core_detect v1.0.0
+  Downloaded glob v0.3.4
+  Downloaded aho-corasick v1.1.5
+  Downloaded digest v0.11.3
+  Downloaded fastrand v2.5.0
+  Downloaded highs v2.4.0
+  Downloaded libloading v0.8.9
+  Downloaded oorandom v11.1.5
+  Downloaded quote v1.0.47
+  Downloaded rustversion v1.0.23
+  Downloaded rusty-fork v0.3.1
+  Downloaded annotate-snippets v0.12.18
+  Downloaded autocfg v1.5.1
+  Downloaded bit-set v0.11.1
+  Downloaded bit-vec v0.10.2
+  Downloaded borsh-derive v1.8.1
+  Downloaded clang-sys v1.9.1
+  Downloaded criterion-plot v0.8.2
+  Downloaded either v1.19.0
+  Downloaded once_cell v1.21.4
+  Downloaded pyo3-build-config v0.30.1
+  Downloaded rand_core v0.10.1
+  Downloaded unarray v0.1.4
+  Downloaded winapi-util v0.1.11
+  Downloaded windows-link v0.2.1
+  Downloaded encoding_rs_io v0.1.8
+  Downloaded r-efi v6.0.0
+  Downloaded bitflags v2.13.2
+  Downloaded ciborium v0.2.2
+  Downloaded clap v4.6.10
+  Downloaded const-oid v0.10.3
+  Downloaded find-msvc-tools v0.1.17
+  Downloaded getrandom v0.4.3
+  Downloaded half v2.7.1
+  Downloaded hybrid-array v0.4.15
+  Downloaded log v0.4.35
+  Downloaded num-traits v0.2.19
+  Downloaded proc-macro2 v1.0.107
+  Downloaded bytes v1.12.2
+  Downloaded wait-timeout v0.2.1
+  Downloaded prettyplease v0.2.37
+  Downloaded pyo3-macros-backend v0.30.1
+  Downloaded rand v0.10.4
+  Downloaded base64 v0.23.1
+  Downloaded borsh v1.8.1
+  Downloaded indexmap v2.14.2
+  Downloaded memchr v2.8.3
+  Downloaded minimal-lexical v0.2.1
+  Downloaded nom v7.1.3
+  Downloaded pyo3-ffi v0.30.1
+  Downloaded thiserror-impl v2.0.21
+  Downloaded toml_datetime v1.1.3+spec-1.1.0
+  Downloaded zmij v1.0.23
+  Downloaded shlex v2.0.1
+  Downloaded target-lexicon v0.13.6
+  Downloaded thiserror v2.0.21
+  Downloaded walkdir v2.5.1
+  Downloaded criterion v0.8.2
+  Downloaded serde_derive_internals v0.30.0
+  Downloaded shlex v1.3.0
+  Downloaded tinytemplate v1.2.1
+  Downloaded serde v1.0.229
+  Downloaded toml_parser v1.1.7+spec-1.1.0
+  Downloaded unicode-ident v1.0.27
+  Downloaded smallvec v1.16.6
+  Downloaded simdutf8 v0.1.5
+  Downloaded tempfile v3.27.0
+  Downloaded sha2 v0.11.3
+  Downloaded serde_core v1.0.229
+  Downloaded serde_derive v1.0.229
+  Downloaded toml_edit v0.25.21+spec-1.1.0
+  Downloaded hashbrown v0.17.2
+  Downloaded itertools v0.13.0
+  Downloaded libm v0.2.16
+  Downloaded regex v1.13.2
+  Downloaded cc v1.13.0
+  Downloaded clap_builder v4.6.10
+  Downloaded proptest v1.12.0
+  Downloaded typenum v1.20.1
+  Downloaded portable-atomic v1.15.0
+  Downloaded bindgen v0.72.1
+  Downloaded zerocopy-derive v0.8.66
+  Downloaded serde_json v1.0.154
+  Downloaded winnow v1.0.5
+  Downloaded granit-parser v2.2.0
+  Downloaded regex-syntax v0.8.12
+  Downloaded unicode-width v0.2.3
+  Downloaded syn v3.0.10
+  Downloaded rustix v1.1.6
+  Downloaded syn v2.0.119
+  Downloaded zerocopy v0.8.66
+  Downloaded encoding_rs v0.8.44
+  Downloaded regex-automata v0.4.19
+  Downloaded serde-saphyr v2.2.0
+  Downloaded libc v0.2.191
+  Downloaded winapi v0.3.9
+  Downloaded pyo3 v0.30.1
+  Downloaded windows-sys v0.61.2
+  Downloaded winapi-i686-pc-windows-gnu v0.4.0
+  Downloaded winapi-x86_64-pc-windows-gnu v0.4.0
+  Downloaded linux-raw-sys v0.12.1
+  Downloaded highs-sys v1.16.0
+📦 Including license file `LICENSE`
+🍹 Building a mixed python/rust project
+🐍 Found CPython 3.13 at /usr/bin/python3
+🔗 Found pyo3 bindings with abi3-py3.10 support
+📡 Using build options features from pyproject.toml
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling glob v0.3.4
+   Compiling prettyplease v0.2.37
+   Compiling clang-sys v1.9.1
+   Compiling target-lexicon v0.13.6
+   Compiling libc v0.2.191
+   Compiling regex-syntax v0.8.12
+   Compiling cfg-if v1.0.5
+   Compiling rustversion v1.0.23
+   Compiling minimal-lexical v0.2.1
+   Compiling memchr v2.8.3
+   Compiling syn v3.0.10
+   Compiling syn v2.0.119
+   Compiling nom v7.1.3
+   Compiling regex-automata v0.4.19
+   Compiling libloading v0.8.9
+   Compiling either v1.19.0
+   Compiling bindgen v0.72.1
+   Compiling find-msvc-tools v0.1.17
+   Compiling shlex v2.0.1
+   Compiling serde_core v1.0.229
+   Compiling cc v1.13.0
+   Compiling itertools v0.13.0
+   Compiling regex v1.13.2
+   Compiling pyo3-build-config v0.30.1
+   Compiling cexpr v0.6.0
+   Compiling log v0.4.35
+   Compiling bitflags v2.13.2
+   Compiling rustc-hash v2.1.4
+   Compiling zmij v1.0.23
+   Compiling typenum v1.20.1
+   Compiling shlex v1.3.0
+   Compiling encoding_rs v0.8.44
+   Compiling cmake v0.1.58
+   Compiling autocfg v1.5.1
+   Compiling num-traits v0.2.19
+   Compiling hybrid-array v0.4.15
+   Compiling pyo3-ffi v0.30.1
+   Compiling multiversion_no_op v1.0.0
+   Compiling serde_json v1.0.154
+   Compiling scopeguard v1.2.0
+   Compiling serde v1.0.229
+   Compiling pyo3-macros-backend v0.30.1
+   Compiling core_detect v1.0.0
+   Compiling simdutf8 v0.1.5
+   Compiling ref-cast v1.0.27
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.1
+   Compiling serde_derive v1.0.229
+   Compiling ref-cast-impl v1.0.27
+   Compiling serde_derive_internals v0.30.0
+   Compiling unicode-width v0.2.3
+   Compiling smallvec v1.16.6
+   Compiling anstyle v1.0.15
+   Compiling libm v0.2.16
+   Compiling itoa v1.0.19
+   Compiling const-oid v0.10.3
+   Compiling arraydeque v0.5.1
+   Compiling thiserror v2.0.21
+   Compiling heck v0.5.0
+   Compiling highs-sys v1.16.0
+   Compiling granit-parser v2.2.0
+   Compiling digest v0.11.3
+   Compiling annotate-snippets v0.12.18
+   Compiling schemars_derive v1.2.3
+   Compiling encoding_rs_io v0.1.8
+   Compiling pyo3 v0.30.1
+   Compiling thiserror-impl v2.0.21
+   Compiling base64 v0.23.1
+   Compiling dyn-clone v1.0.20
+   Compiling cpufeatures v0.3.1
+   Compiling nohash-hasher v0.2.0
+   Compiling sha2 v0.11.3
+   Compiling serde-saphyr v2.2.0
+   Compiling schemars v1.2.3
+   Compiling pyo3-macros v0.30.1
+   Compiling once_cell v1.21.4
+   Compiling hex v0.4.3
+   Compiling highs v2.4.0
+   Compiling lamport-core v0.5.0 (/tmp/lamport/crates/lamport-core)
+   Compiling lamport-py v0.5.0 (/tmp/lamport/crates/lamport-py)
+    Finished `release` profile [optimized] target(s) in 6m 34s
+📦 Built wheel for abi3 Python ≥ 3.10 to /tmp/wheels/lamport-0.5.0-cp310-abi3-manylinux_2_38_x86_64.whl
+Processing /tmp/wheels/lamport-0.5.0-cp310-abi3-manylinux_2_38_x86_64.whl
+Installing collected packages: lamport
+Successfully installed lamport-0.5.0
+<<< exit 0
+
+>>> python -c 'import json, torch, vllm, lamport; print(json.dumps({"vllm": vllm.__version__, "torch": torch.__version__, "cuda": torch.version.cuda, "gpu": torch.cuda.get_device_name(0), "gpu_count": torch.cuda.device_count(), "vram_bytes": torch.cuda.get_device_properties(0).total_memory, "lamport": lamport.__version__}, indent=2))' > /kaggle/working/challenge1_outputs/env.json
+<<< exit 0
+
+>>> cat /kaggle/working/challenge1_outputs/env.json
+{
+  "vllm": "0.36.0",
+  "torch": "2.14.0+cu130",
+  "cuda": "13.0",
+  "gpu": "Tesla T4",
+  "gpu_count": 2,
+  "vram_bytes": 15636037632,
+  "lamport": "0.5.0"
+}
+<<< exit 0
+
+>>> lamport plan --model models/qwen3-0.6b-base --machine /kaggle/working/challenge1_outputs/t4-fp16-1.yaml --calibration /kaggle/working/challenge1_outputs/t4-fp16-1.vllm.calib.yaml --weights fp16 --kv fp16 --concurrency 32 --context 2048 --engine vllm --max-model-len 2048 -o /kaggle/working/challenge1_outputs/plan.json
+split: tp=1 dp=1 pp=1 ep=False groups=1
+predicted: 66.933 ms/token, 478 tok/s, 1.00x its split's lower bound (calibrated model, 4a2b829149fb)
+stage 0 time: memory 95%, overhead 0%, head 4%, host 1%; layers limited by read:local 28
+unloaded TTFT (2048-token prompt): 0.162 s
+memory per device (vram, stage 0): weights 1.11, room for KV 12.00 of 13.11 GiB
+search: 1 splits, 1 placed, 0 pruned
+wrote /kaggle/working/challenge1_outputs/plan.json
+vllm (realisable; verified against vLLM v0.34.0 (62d4bc3c)), 1 x 1 devices:
+  vllm serve models/qwen3-0.6b-base --tensor-parallel-size 1 --max-num-seqs 32 --max-model-len 2048 --dtype float16 --kv-cache-dtype float16
+wrote /kaggle/working/challenge1_outputs/plan.vllm.json
+<<< exit 0
+
+>>> lamport bench ab /kaggle/working/challenge1_outputs/plan.vllm.json --baseline /kaggle/working/challenge1_outputs/baseline.vllm.json --model Qwen/Qwen3-0.6B-Base --prompt-tokens 512 --output-tokens 128 --concurrency 32 --requests 160 --seed 42 -o /kaggle/working/challenge1_outputs/ab.json
+metric              baseline        plan  plan/base  95% CI         verdict
+output tokens/s          425         403      0.947  [0.864, 1.036] no significant difference
+mean TPOT            68.5 ms     72.3 ms      1.055  [1.046, 1.065] worse
+median TTFT         803.7 ms    866.7 ms      1.078  [0.988, 1.122] no significant difference
+p99 TTFT           1133.5 ms   1229.9 ms      1.085  [1.044, 1.118] worse
+wrote /kaggle/working/challenge1_outputs/ab.json
+<<< exit 0
+
+>>> lamport bench ab /kaggle/working/challenge1_outputs/baseline.vllm.json --baseline /kaggle/working/challenge1_outputs/plan.vllm.json --model Qwen/Qwen3-0.6B-Base --prompt-tokens 512 --output-tokens 128 --concurrency 32 --requests 160 --seed 42 -o /kaggle/working/challenge1_outputs/reverse.json
+metric              baseline        plan  plan/base  95% CI         verdict
+output tokens/s          399         399      1.001  [0.898, 1.109] no significant difference
+mean TPOT            72.9 ms     72.8 ms      1.000  [0.989, 1.011] no significant difference
+median TTFT         876.7 ms    876.4 ms      1.000  [0.952, 1.052] no significant difference
+p99 TTFT           1251.6 ms   1243.6 ms      0.994  [0.971, 1.023] no significant difference
+wrote /kaggle/working/challenge1_outputs/reverse.json
+<<< exit 0
+
+>>> echo '=== ab.json ===' >> /kaggle/working/challenge1_outputs/scores_ch1.txt && python experiments/hackathon/score.py bench /kaggle/working/challenge1_outputs/ab.json >> /kaggle/working/challenge1_outputs/scores_ch1.txt
+<<< exit 0
+
+>>> echo '=== reverse.json ===' >> /kaggle/working/challenge1_outputs/scores_ch1.txt && python experiments/hackathon/score.py bench /kaggle/working/challenge1_outputs/reverse.json >> /kaggle/working/challenge1_outputs/scores_ch1.txt
+<<< exit 0
+
+>>> cat /kaggle/working/challenge1_outputs/scores_ch1.txt
+=== ab.json ===
+output tokens/s, plan / default: 0.947 (95% CI 0.864-1.036), no significant difference
+tpot_mean_s, plan / default: 1.055 (worse)
+ttft_p50_s, plan / default: 1.078 (no significant difference)
+Every honest result counts, including no difference or a loss.
+
+leaderboard row (paste into your PR):
+| 1 measured A/B | @<you> | 0.947x [0.86, 1.04] | Qwen/Qwen3-0.6B-Base, concurrency 32, <GPU> | <PR link> |
+=== reverse.json ===
+output tokens/s, plan / default: 1.001 (95% CI 0.898-1.109), no significant difference
+tpot_mean_s, plan / default: 1.000 (no significant difference)
+ttft_p50_s, plan / default: 1.000 (no significant difference)
+Every honest result counts, including no difference or a loss.
+
+leaderboard row (paste into your PR):
+| 1 measured A/B | @<you> | 1.001x [0.90, 1.11] | Qwen/Qwen3-0.6B-Base, concurrency 32, <GPU> | <PR link> |
+<<< exit 0

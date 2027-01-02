@@ -99,6 +99,15 @@ SGLANG_SHIPPED_EXCLUDE = {
         }
     ),
 }
+# The shipped MI325X vLLM fit leaves out the regressed v0.22.0 gpt-oss-120b sweep (InferenceX
+# PR #1622, run 26696264378, unchanged launcher gptoss_fp4_mi325x.sh): it adds a flat
+# +4.5-5.7 ms step cost across tp=2..8, c=4..64 (+8.2-10.9 ms at tp=1, and +5.68 ms in TTFT at
+# tp=8, c=4), whereas v0.21/v0.22 moved H100/H200 by +0.12 ms and made B200/MI355X faster.
+# Including it pulls c0_s from 1.57 ms to 6.51 ms and collapses alpha_s.xgmi from 24.2 us to
+# 1.6 us. All 32 points stay in the evaluation tables and are scored under the shipped fit.
+VLLM_SHIPPED_EXCLUDE = {
+    "mi325x8-xgmi": frozenset({"vllm/vllm-openai-rocm:v0.22.0"}),
+}
 ENGINE = "vllm"
 
 
@@ -633,7 +642,10 @@ def main() -> int:
     for name in sorted(TRTLLM_SHIPPED):
         _require_models(name, fit_pts, "trtllm", "TensorRT-LLM")
     ext = public.load_corpus(CORPUS / "nim.yaml") + public.load_corpus(CORPUS / "amd.yaml")
-    rows = [evaluate(m, vllm_pts, ext, ENGINE) for m in MACHINES]
+    rows = [
+        evaluate(m, vllm_pts, ext, ENGINE, exclude=VLLM_SHIPPED_EXCLUDE.get(m, frozenset()))
+        for m in MACHINES
+    ]
     sglang_rows = [
         evaluate(
             m,

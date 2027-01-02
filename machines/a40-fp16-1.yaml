@@ -1,5 +1,5 @@
 # One resident device. Compare the published operator times with
-# python experiments/a40_fp16/replay.py (no GPU or network needed).
+# python -m experiments.a40_fp16.replay (no GPU or network needed).
 schema: machine-v1
 name: a40-fp16-1
 description: "One NVIDIA A40, nominal 48 GB GDDR6. Resident FP16, TP=1."

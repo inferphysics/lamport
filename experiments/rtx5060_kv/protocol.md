@@ -92,3 +92,23 @@ as JSON. The output was lost before inspection. The collector now saves
 stdout locally first and skips whitespace-only lines, with a regression
 test for malformed nonblank records. Collection restarted at fit block 0
 with the same design. No held-out measurement had been attempted.
+
+### Separate follow-up, specified after scoring
+
+The held-out end points differ in prompt length **and** padded extent. Compare
+equal 64-token changes on either side as controls. New batch sizes 6 and 10
+share no measurements with either original split. Use the same collector
+and eight fresh processes with four prompts for each of B = 768 and 1280.
+
+| Interval | Δ prompt | Δ rounded extent |
+| --- | ---: | ---: |
+| B − 128 to B − 64 | 64 | 0 |
+| B − 64 to B | 64 | 256 |
+| B to B + 64 | 64 | 0 |
+
+For each process, boundary and batch, subtract the mean of the two flanking
+changes from the middle change. A smooth linear length effect predicts zero.
+If the rounded extent matters we expect a positive excess. Report the median
+and count of positive excesses per batch and boundary, including negative
+and null results. The hypotheses concern latency only. These data cannot
+distinguish a dispatch change from extra traffic. No refit or rescoring.

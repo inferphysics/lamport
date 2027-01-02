@@ -27,6 +27,8 @@ WARM, STEPS = bench.WARM, bench.STEPS
 GRID = {
     "fit": ([512, 1024, 1536], [4, 8, 12]),
     "heldout": ([704, 736, 768, 1216, 1248, 1280], [5, 7, 9, 11]),
+    # Follow-up only. No batches from either scored split, see protocol.md.
+    "control": ([640, 704, 768, 832, 1152, 1216, 1280, 1344], [6, 10]),
 }
 FLAGS = bench.OPTIONS.replace("-ctk f16 -ctv f16", "-ctk bf16 -ctv bf16")
 SENSORS = ["block", "phase", "utc", *bench.TELEMETRY_FIELDS[4:]]
@@ -150,6 +152,8 @@ def main():
         cli.error("refusing to overwrite a capture")
     if split == "heldout" and not (out / "forecast.csv").is_file():
         cli.error("run the fit and freeze its forecast first")
+    if split == "control" and not (out / "results.csv").is_file():
+        cli.error("complete the scored experiment before the follow-up")
     exe = args.assets / "build" / "llama-batched-bench.exe"
     model = args.assets / MODEL_FILE
     sources = json.loads((HERE / "downloads.json").read_text(encoding="utf-8"))

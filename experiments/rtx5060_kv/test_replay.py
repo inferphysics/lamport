@@ -7,6 +7,7 @@ from itertools import product
 import pytest
 
 from experiments.rtx5060_kv import capture as cap
+from experiments.rtx5060_kv import control
 from experiments.rtx5060_kv import replay as study
 
 
@@ -102,6 +103,23 @@ def test_differences_are_paired_before_aggregation():
         assert pair["observed_delta_s"] == 1
         assert pair["middle_residual_s"] == 0
         assert pair["positive_pairs"] == 3
+
+
+def test_equal_length_controls_cancel_slope_and_process_offset():
+    prompts, batches = cap.GRID["control"]
+    assert not set(batches) & set(cap.GRID["fit"][1] + cap.GRID["heldout"][1])
+    for jump in (0, 10, -5):
+        times = {}
+        for batch, prompt in product(batches, prompts):
+            level = (prompt + 256) // 256
+            times[batch, prompt] = [
+                3 * prompt + batch + 20 * k + jump * level for k in range(cap.RUNS)
+            ]
+        values = list(control.contrasts(times))
+        assert len(values) == 4
+        for _, _, medians, positive in values:
+            assert medians == [192, 192 + jump, 192, jump]
+            assert positive == (cap.RUNS if jump > 0 else 0)
 
 
 def test_replay_saved_study(tmp_path):

@@ -82,6 +82,26 @@ fn descriptor_units_equal_tp_units_for_every_model() {
 }
 
 #[test]
+fn opt_only_shards_the_token_table() {
+    let (spec, facts) = load("opt-350m");
+    let ds = descriptors(&spec, &facts);
+    let outside: Vec<_> = ds
+        .iter()
+        .filter(|d| d.group.is_none())
+        .map(|d| (d.module.as_str(), d.primitive, d.parts[0], d.in_dim))
+        .collect();
+    assert_eq!(
+        outside,
+        [
+            ("model.embed_tokens", Primitive::Vocab, 50_272, 512),
+            ("model.embed_positions", Primitive::Replicated, 2050, 1024),
+            ("model.project_in", Primitive::Replicated, 1024, 512),
+            ("model.project_out", Primitive::Replicated, 512, 1024),
+        ]
+    );
+}
+
+#[test]
 fn fp8_block_checkpoints() {
     for model in ["deepseek-v3", "kimi-k2"] {
         let (spec, facts) = load(model);

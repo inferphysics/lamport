@@ -56,7 +56,7 @@ _EXPERT_LAYOUT = {
 _SUPPORTED = (
     "llama", "mistral", "granite", "phi3", "qwen2", "qwen3", "smollm3", "gemma2", "gemma3_text",
     "gemma3",
-    *_EXPERT_LAYOUT, "llama4_text",
+    *_EXPERT_LAYOUT, "llama4_text", "opt",
 )  # fmt: skip
 
 
@@ -91,6 +91,10 @@ class _Ctx:
             self.notes.append(text)
 
     @property
+    def decoder(self) -> str:
+        return "model.decoder" if self.mt == "opt" else "model"
+
+    @property
     def ep_axis(self) -> Axis:
         return ("dp", "tp") if self.dp > 1 else "tp"
 
@@ -108,7 +112,7 @@ def _linear(
 
 
 def _attention(att: Mapping[str, Any], c: _Ctx, layers: tuple[int, int]) -> list[Param]:
-    a = "model.layers.{i}.self_attn"
+    a = f"{c.decoder}.layers.{{i}}.self_attn"
     kind = att["kind"]
     if kind == "mla":
         q = (
@@ -146,7 +150,8 @@ def _attention(att: Mapping[str, Any], c: _Ctx, layers: tuple[int, int]) -> list
     out = _linear(f"{a}.q_proj", _ATTN, "colwise", bias=bias, layers=layers)
     out += _linear(f"{a}.k_proj", _ATTN, kv_style, bias=bias, layers=layers)
     out += _linear(f"{a}.v_proj", _ATTN, kv_style, bias=bias, layers=layers)
-    out += _linear(f"{a}.o_proj", _OUT, "rowwise", bias=bool(att.get("out_bias")), layers=layers)
+    proj = "out_proj" if c.mt == "opt" else "o_proj"
+    out += _linear(f"{a}.{proj}", _OUT, "rowwise", bias=bool(att.get("out_bias")), layers=layers)
     if att.get("sinks"):
         out.append(Param(f"{a}.sinks", ("tp",), "norm", layers))
         if c.torch:
@@ -242,12 +247,27 @@ def _params(spec: Mapping[str, Any], c: _Ctx) -> list[Param]:
         ffn = g["ffn"]
         if ffn["kind"] == "moe":
             out += _moe(ffn, c, layers)
+        elif c.mt == "opt":
+            _check_div(ffn["intermediate"], c.tp, "FFN units", c)
+            block = f"{c.decoder}.layers.{{i}}"
+            out += _linear(f"{block}.fc1", _MLP, "colwise", bias=ffn["bias"], layers=layers)
+            out += _linear(f"{block}.fc2", _MLP, "rowwise", bias=ffn["bias"], layers=layers)
         else:
             out += _dense(c, layers, "feed_forward" if c.mt == "llama4" else "mlp")
     vocab = int(spec["vocab"])
     _check_div(vocab, c.tp, "vocabulary rows", c)
-    out.append(Param("model.embed_tokens.weight", _COL, "embedding", None,
-                     "model.embed_tokens", "vocab"))  # fmt: skip
+    embed = f"{c.decoder}.embed_tokens"
+    out.append(Param(f"{embed}.weight", _COL, "embedding", None, embed, "vocab"))
+    if c.mt == "opt":
+        # Single-layer ranges follow the stage and memory tier of the adjacent block.
+        pos = f"{c.decoder}.embed_positions.weight"
+        out.append(Param(pos, _REP, "position_embedding", (0, 1)))
+        if spec["learned_embeddings"]["word_dim"] != spec["hidden"]:
+            end = int(spec["groups"][-1]["end"])
+            out.append(Param(f"{c.decoder}.project_in.weight", _REP, "embedding_proj", (0, 1)))
+            out.append(
+                Param(f"{c.decoder}.project_out.weight", _REP, "embedding_proj", (end - 1, end))
+            )
     if spec.get("tied_embeddings"):
         c.note("lm_head shares the embedding's weight (tied): it takes the embedding's sharding")
     else:
@@ -386,7 +406,7 @@ def export(
     for p in _coalesce(_params(spec, c)):
         for q, s, kind in _split_ranges(p, ir, kinds, c):
             entry: dict[str, Any] = {"name": q.name, "stage": s, "class": q.cls}
-            if q.layers is not None:
+            if q.layers is not None and "{i}" in q.name:
                 entry["layers"] = list(q.layers)
             if framework == "jax-shardy":
                 entry["partition_spec"] = [list(a) if isinstance(a, tuple) else a for a in q.spec]

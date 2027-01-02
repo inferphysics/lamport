@@ -138,6 +138,47 @@ def test_granite_tied_uneven_vocabulary() -> None:
         assert one(doc, f"self_attn.{proj}.weight")["placements"] == ["Replicate()", "Shard(0)"]
 
 
+def test_opt_projected_vocabulary_and_positions() -> None:
+    plan = ir(4, pp=2, layers=24)
+    plan["placement"] = [
+        {"layers": {"start": 0, "end": 1}, "classes": {"position_embedding": {"host": 1.0}}},
+        {"layers": {"start": 23, "end": 24}, "classes": {"embedding_proj": {"host": 1.0}}},
+    ]
+    doc = export(plan, "opt-350m", "jax-shardy")
+    assert one(doc, "embed_tokens.weight")["partition_spec"] == ["tp", None]
+    assert "lm_head.weight" not in by_name(doc)
+    for name, stage, kind in (
+        ("embed_positions", 0, "pinned_host"),
+        ("project_in", 0, "device"),
+        ("project_out", 1, "pinned_host"),
+    ):
+        p = one(doc, f"model.decoder.{name}.weight")
+        assert (p["stage"], p["memory_kind"]) == (stage, kind)
+        assert p["partition_spec"] == [None, None]
+        assert list(frameworks.expand(p)) == [p["name"]]
+
+    full = export(ir(8, layers=40), "opt-13b", "torch-dtensor")
+    assert not any(".project_" in p["name"] for p in full["params"])
+    assert one(full, "self_attn.out_proj.weight")["style"] == "rowwise"
+    assert one(full, "self_attn.out_proj.bias")["placements"] == ["Replicate()", "Replicate()"]
+    assert one(full, "fc1.bias")["placements"] == ["Replicate()", "Shard(0)"]
+    assert one(full, "fc2.weight")["placements"] == ["Replicate()", "Shard(1)"]
+
+
+def test_opt_untied_head_and_no_projection_bias(tmp_path: Path) -> None:
+    cfg = json.loads((ROOT / "models/opt-350m/config.json").read_bytes())
+    cfg.update(enable_bias=False, tie_word_embeddings=False)
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+    model = lmodel.from_hf_config(path)
+    doc = frameworks.export(
+        ir(4, pp=2, layers=24), model.spec, mach("h100x8-nvlink"), "torch-dtensor"
+    )
+    assert not any(p["name"].endswith(".bias") for p in doc["params"])
+    head = one(doc, "lm_head.weight")
+    assert (head["stage"], head["style"]) == (1, "output")
+
+
 def test_smollm3_replicates_four_kv_heads_on_eight_ranks() -> None:
     doc = export(ir(8, layers=36), "smollm3-3b", "torch-dtensor")
     assert not any(p["name"] == "lm_head.weight" for p in doc["params"])

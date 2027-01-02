@@ -172,8 +172,10 @@ def _ffn_facts(tc: dict[str, Any]) -> tuple[list[int], list[int], int, int]:  # 
 
 
 def _text_config(c: dict[str, Any]) -> dict[str, Any]:
-    """Read BLOOM and GPT-J aliases. Only GPT-J can override the 4h up projection."""
+    """Resolve dense MHA widths directly from each family's configuration."""
     t: dict[str, Any] = c.get("text_config", c)
+    if t["model_type"] == "opt":
+        return dict(t, intermediate_size=t["ffn_dim"])
     if t["model_type"] not in ("bloom", "gptj"):
         return t
     gptj = t["model_type"] == "gptj"

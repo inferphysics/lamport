@@ -28,7 +28,6 @@ from lamport.reference.model import (
     KIMI_LINEAR,
     MODEL_TYPE_ALIASES,
     NEMOTRON_H,
-    OUTER_NORM_VECTORS,
     QWEN3_HYBRID,
     TIED_BY_DEFAULT,
     V4,
@@ -42,6 +41,7 @@ from lamport.reference.model import (
     mamba2_state,
     mtp_layers,
     nemotron_h_pattern,
+    outer_norm_vectors,
     text_config,
     v4_compressed,
     v4_indexer,
@@ -383,16 +383,22 @@ class ModelLayers:
     embedding_norm: bool = False
     lm_head_bias: bool = False
     outer_norm_vectors: int = 1
+    word_dim: int | None = None
+
+    @property
+    def word_width(self) -> int:
+        """Width of a token vector before the optional input projection."""
+        return self.hidden if self.word_dim is None else self.word_dim
 
     @property
     def head_width(self) -> int:
         """Elements per output row, including any bias."""
-        return self.hidden + int(self.lm_head_bias)
+        return self.word_width + int(self.lm_head_bias)
 
     @property
     def vocab_params(self) -> int:
         """Combined head and embedding storage, respecting tied matrices."""
-        return self.vocab * (self.head_width + (0 if self.tied else self.hidden))
+        return self.vocab * (self.head_width + (0 if self.tied else self.word_width))
 
 
 def _attention(
@@ -548,7 +554,7 @@ def _ffn(  # noqa: PLR0912
     h = c["hidden_size"]
     if not moe:
         i = dense_intermediate(c, mt)
-        mats = 2 if mt in (NEMOTRON_H, "bloom", "gptj") else 3  # relu² and GELU have no gate
+        mats = 2 if mt in (NEMOTRON_H, "bloom", "gptj", "opt") else 3
         p = mats * h * i + (((mats - 1) * i + h) if c.get("mlp_bias") else 0)
         return [Tensor("mlp", p, "intermediate")], None
     if mt == KIMI_LINEAR:
@@ -713,7 +719,17 @@ def _layer(
         return _v4_layer(c, i, mtp, window=window)
     at, kv, kvh, dec, pre = _attention(layer_config(c, mt, i) if not mtp else c, mt, linear)
     ft, m = _ffn(c, mt, moe, i)
-    extra = [Tensor("norm", (4 if mt in (*GEMMA, "bloom") else 2) * h, "replicate")]
+    extra = [Tensor("norm", (4 if mt in (*GEMMA, "bloom", "opt") else 2) * h, "replicate")]
+    if mt == "opt":
+        if i == 0:
+            rows = c["max_position_embeddings"] + 2
+            extra.append(Tensor("position_embedding", rows * h, "replicate"))
+        word = c["word_embed_proj_dim"]
+        if word != h:
+            # Both projections are present even in a one-layer decoder.
+            for boundary in (0, c["num_hidden_layers"] - 1):
+                if i == boundary:
+                    extra.append(Tensor("embedding_proj", h * word, "replicate"))
     if mtp:
         head_norms = 2 if mt == ERNIE else 3  # enorm, hnorm, and the shared head's final norm
         extra += [Tensor("norm", head_norms * h, "replicate"),
@@ -809,7 +825,7 @@ def lora_targets(
         out += [(h, gq * d, "col"), (h, nkv * d, "kv"), (h, nkv * d, "kv"), (nh * d, h, "row")]
     if mlp and not moe:
         i = dense_intermediate(c, mt)
-        if mt not in ("bloom", "gptj"):
+        if mt not in ("bloom", "gptj", "opt"):
             out.append((h, i, "col"))  # gate
         out += [(h, i, "col"), (i, h, "row")]
     return tuple(out)
@@ -878,7 +894,8 @@ def from_config(name: str, c: dict[str, Any]) -> ModelLayers:
         tied=c.get("tie_word_embeddings", mt in TIED_BY_DEFAULT),
         embedding_norm=mt == "bloom",
         lm_head_bias=mt == "gptj",
-        outer_norm_vectors=OUTER_NORM_VECTORS.get(mt, 1),
+        outer_norm_vectors=outer_norm_vectors(c, mt),
+        word_dim=c["word_embed_proj_dim"] if mt == "opt" else None,
         layers=layers,
         mtp_layers=mtp,
         vision=v,

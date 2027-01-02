@@ -571,6 +571,8 @@ pub struct Inventory {
     pub hidden: u64,
     /// Vocabulary size.
     pub vocab: u64,
+    /// Elements in the input token vector before any projection.
+    pub word_width: u64,
     /// Elements per LM-head row (including any output bias).
     pub head_width: u64,
     /// Normalization passes outside decoder blocks, excluding bias vectors.
@@ -1090,10 +1092,35 @@ impl Inventory {
         if let Some(first) = layers.first_mut() {
             first.prefill.norm_streams = first.prefill.norm_streams.saturating_sub(2);
         }
+        // Keep OPT's position lookup on the first stage. vLLM replicates both
+        // bias-free projections under TP. Attaching them to the adjacent blocks
+        // lets the same capacity and compute accounting follow pipeline slices.
+        if let Some(e) = spec.learned_embeddings
+            && let Some((first, rest)) = layers.split_first_mut()
+        {
+            first.tensors.push(Tensor {
+                class: TensorClass::PositionEmbedding,
+                params: u64::from(e.position_rows) * h,
+                shard: Shard::Replicate,
+                count: 1,
+            });
+            let params = spec.embedding_proj();
+            if params != 0 {
+                let proj = Tensor {
+                    class: TensorClass::EmbeddingProj,
+                    params,
+                    shard: Shard::Replicate,
+                    count: 1,
+                };
+                first.tensors.push(proj);
+                rest.last_mut().unwrap_or(first).tensors.push(proj);
+            }
+        }
         let affine = spec.groups.first().is_some_and(|g| g.norm_bias);
         Self {
             hidden: h,
             vocab: u64::from(spec.vocab),
+            word_width: spec.word_width(),
             head_width: spec.head_width(),
             outer_norms: spec
                 .outer_norm_vectors

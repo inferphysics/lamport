@@ -42,6 +42,10 @@ fn dense_and_moe_totals_are_exact() {
         ("bloom-560m", 1_118_429_184),
         ("bloom-7b1", 14_138_032_128),
         ("bloom-176b", 352_494_542_848),
+        // OPT-350M uses a single PyTorch archive (see models/README.md).
+        ("opt-350m", 662_392_832),
+        ("opt-13b", 25_706_946_560),
+        ("opt-30b", 59_949_080_576),
         // Float16 PyTorch archive, excluding the two shared buffers (models/README.md).
         ("gpt-j-6b", 12_101_765_568),
         ("olmo-2-0425-1b-instruct", 2_969_833_472),
@@ -59,6 +63,35 @@ fn dense_and_moe_totals_are_exact() {
         let s = spec(name).summary();
         assert_eq!(s.total_params, total_size_bytes / 2, "{name}");
     }
+}
+
+#[test]
+fn opt_position_lookup_is_stored_only_on_the_first_stage() {
+    use lamport_core::cost::{Calib, CostModel, Inventory, Plan, State};
+    use lamport_core::machine::{Machine, NumFormat};
+
+    let inv = Inventory::from_spec(&spec("opt-350m"));
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../machines/a100x8-nvlink.yaml");
+    let machine = Machine::load(path).unwrap().machine;
+    let cm = CostModel::new(&inv, &machine, Calib::default());
+    let plan = Plan {
+        tp: 4,
+        pp: 2,
+        weight_format: NumFormat::Fp16,
+        ..Plan::default()
+    };
+    let state = State {
+        contexts: vec![128.0],
+        ..State::default()
+    };
+    let first = cm.layer_terms(&inv.layers[0], &plan, &state).unwrap();
+    let last = cm.layer_terms(&inv.layers[23], &plan, &state).unwrap();
+    let table = 2.0 * 2050.0 * 1024.0;
+    assert!((first.stored[0] - first.read[0] - table).abs() < 1e-9);
+    assert_eq!(first.read, last.read);
+    // Equal halves each hold one token shard and one unsharded projection.
+    let stages = cm.stage_weight_bytes(&plan).unwrap();
+    assert!((stages[0]["hbm"] - stages[1]["hbm"] - table).abs() < 1e-9);
 }
 
 #[test]

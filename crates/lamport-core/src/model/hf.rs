@@ -6,7 +6,7 @@
 //! | Adapter | `model_type` |
 //! |---|---|
 //! | dense GQA | `granite`, `llama`, `mistral`, `olmo2`, `phi3`, `qwen` (MHA), `qwen2`, `qwen3`, `smollm3` |
-//! | MHA + affine LayerNorm + dense GELU | `bloom`, `gptj` |
+//! | MHA + affine LayerNorm + ungated MLP | `bloom`, `gptj`, `opt` |
 //! | dense GQA + sandwich norms + sliding windows | `gemma2`, `gemma3_text`, `gemma3` (its `text_config`) |
 //! | as Gemma 3, wider global layers, optional parallel MoE | `gemma4`, `gemma4_unified` (their `text_config`), `gemma4_text`, `gemma4_unified_text` |
 //! | MoE | `qwen2_moe`, `qwen3_moe`, `mixtral` |
@@ -27,8 +27,8 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::{
-    Attention, CompressedCache, Compressor, Ffn, Indexer, LayerGroup, LayerRole, ModelSource,
-    ModelSpec, OutLora, VisionEncoder,
+    Attention, CompressedCache, Compressor, Ffn, Indexer, LayerGroup, LayerRole, LearnedEmbeddings,
+    ModelSource, ModelSpec, OutLora, VisionEncoder,
 };
 
 /// Largest config accepted, in bytes.
@@ -61,7 +61,7 @@ pub enum SpecError {
     },
 }
 
-const SUPPORTED: &str = "llama, mistral, granite, bloom, gptj, olmo2, phi3, qwen, qwen2, qwen3, gemma2, gemma3, gemma3_text, gemma4, gemma4_unified, gemma4_text, gemma4_unified_text, qwen2_moe, qwen3_moe, mixtral, ernie4_5_moe, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_oss, glm4_moe, glm4_moe_lite, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2, kimi_linear, nemotron_h, deepseek_v4, minimax_m2";
+const SUPPORTED: &str = "llama, mistral, granite, bloom, gptj, opt, olmo2, phi3, qwen, qwen2, qwen3, gemma2, gemma3, gemma3_text, gemma4, gemma4_unified, gemma4_text, gemma4_unified_text, qwen2_moe, qwen3_moe, mixtral, ernie4_5_moe, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_oss, glm4_moe, glm4_moe_lite, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2, kimi_linear, nemotron_h, deepseek_v4, minimax_m2";
 
 /// The subset of HF config fields the adapters read.
 #[derive(Debug, Default, Deserialize)]
@@ -81,6 +81,11 @@ pub(crate) struct HfConfig {
     pub(crate) qkv_bias: Option<bool>,
     pub(crate) use_qk_norm: Option<bool>,
     pub(crate) mlp_bias: Option<bool>,
+    // Geometry resolved by the family-specific adapter, never accepted from raw JSON.
+    #[serde(skip)]
+    learned_embeddings: Option<LearnedEmbeddings>,
+    #[serde(skip)]
+    outer_norm_vectors: Option<u32>,
     // MoE (Qwen / Mixtral)
     pub(crate) num_experts: Option<u32>,
     pub(crate) num_local_experts: Option<u32>,
@@ -679,6 +684,9 @@ fn legacy_mha_config(c: &mut HfConfig, text: &str) -> Result<(), SpecError> {
         field,
         message: message.into(),
     };
+    if c.model_type.as_deref() == Some("opt") {
+        return opt_config(c, &raw);
+    }
     let alias = |field, long: Option<u32>, short: &'static str| {
         if raw[short].is_null() {
             return req(long, field);
@@ -699,21 +707,12 @@ fn legacy_mha_config(c: &mut HfConfig, text: &str) -> Result<(), SpecError> {
     let h = alias("hidden_size", c.hidden_size, hidden)?;
     let q = alias("num_attention_heads", c.num_attention_heads, "n_head")?;
     let n = alias("num_hidden_layers", c.num_hidden_layers, "n_layer")?;
-    if !h.is_multiple_of(q) {
-        return Err(invalid(
-            "hidden_size",
-            "must divide evenly across attention heads",
-        ));
-    }
     let width = if gptj && !raw["n_inner"].is_null() {
         alias("intermediate_size", c.intermediate_size, "n_inner")?
     } else {
         h.checked_mul(4)
             .ok_or_else(|| invalid("hidden_size", "4h overflows"))?
     };
-    if !raw["architectures"].is_null() && raw["architectures"] != serde_json::json!([arch]) {
-        return Err(invalid("architectures", &format!("expected {arch}")));
-    }
     if gptj {
         if !raw["rotary_dim"].is_null() {
             let dim = alias("rotary_dim", None, "rotary_dim")?;
@@ -735,14 +734,93 @@ fn legacy_mha_config(c: &mut HfConfig, text: &str) -> Result<(), SpecError> {
             }
         }
     }
+    c.hidden_size = Some(h);
+    c.num_attention_heads = Some(q);
+    c.num_hidden_layers = Some(n);
+    c.intermediate_size = Some(width);
+    c.attention_bias = Some(!gptj);
+    c.mlp_bias = Some(true);
+    c.outer_norm_vectors = Some(if gptj { 2 } else { 4 });
+    check_mha(c, &raw, arch)
+}
+
+/// OPT uses learned absolute positions. The two reserved rows belong to the
+/// position table only, even when the token vectors have a different width.
+fn opt_config(c: &mut HfConfig, raw: &serde_json::Value) -> Result<(), SpecError> {
+    let dim = |key: &'static str| req(raw[key].as_u64().and_then(|v| u32::try_from(v).ok()), key);
+    let flag = |key: &'static str, default| match &raw[key] {
+        serde_json::Value::Null => Ok(default),
+        serde_json::Value::Bool(b) => Ok(*b),
+        _ => Err(SpecError::Field {
+            field: key,
+            message: "expected a boolean".into(),
+        }),
+    };
+    for (field, expected) in [
+        ("layer_norm_elementwise_affine", true),
+        ("lm_head_bias", false),
+        ("attn_output_gate", false),
+        ("rotary", false),
+    ] {
+        if flag(field, expected)? != expected {
+            return Err(SpecError::Field {
+                field,
+                message: format!("expected {expected} for OPT"),
+            });
+        }
+    }
+    let h = req(c.hidden_size, "hidden_size")?;
+    let word_dim = if raw["word_embed_proj_dim"].is_null() {
+        h
+    } else {
+        dim("word_embed_proj_dim")?
+    };
+    let position_rows = dim("max_position_embeddings")?
+        .checked_add(2)
+        .ok_or_else(|| SpecError::Field {
+            field: "max_position_embeddings",
+            message: "position table offset overflows".into(),
+        })?;
+    let before = flag("do_layer_norm_before", true)?;
+    let remove = flag("_remove_final_layer_norm", false)?;
+    let bias = flag("enable_bias", true)?;
+    c.learned_embeddings = Some(LearnedEmbeddings {
+        word_dim,
+        position_rows,
+    });
+    c.outer_norm_vectors = Some(if before && !remove { 2 } else { 0 });
+    c.intermediate_size = Some(dim("ffn_dim")?);
+    c.attention_bias = Some(bias);
+    c.mlp_bias = Some(bias);
+    check_mha(c, raw, "OPTForCausalLM")
+}
+
+/// Reject overrides that would make the resolved dense MHA shapes inconsistent.
+fn check_mha(c: &HfConfig, raw: &serde_json::Value, arch: &str) -> Result<(), SpecError> {
+    let invalid = |field, message: &str| SpecError::Field {
+        field,
+        message: message.into(),
+    };
+    let h = req(c.hidden_size, "hidden_size")?;
+    let q = req(c.num_attention_heads, "num_attention_heads")?;
+    let width = req(c.intermediate_size, "intermediate_size")?;
+    if !h.is_multiple_of(q) {
+        return Err(invalid(
+            "hidden_size",
+            "must divide evenly across attention heads",
+        ));
+    }
+    if !raw["architectures"].is_null() && raw["architectures"] != serde_json::json!([arch]) {
+        return Err(invalid("architectures", &format!("expected {arch}")));
+    }
     for (field, value) in [
         ("num_key_value_heads", serde_json::json!(q)),
         ("head_dim", serde_json::json!(h / q)),
         ("n_inner", serde_json::json!(width)),
         ("intermediate_size", serde_json::json!(width)),
-        ("attention_bias", serde_json::Value::Bool(!gptj)),
-        ("qkv_bias", serde_json::Value::Bool(!gptj)),
-        ("mlp_bias", serde_json::Value::Bool(true)),
+        ("attention_bias", serde_json::json!(c.attention_bias)),
+        ("qkv_bias", serde_json::json!(c.attention_bias)),
+        ("mlp_bias", serde_json::json!(c.mlp_bias)),
         ("use_qk_norm", serde_json::Value::Bool(false)),
         ("use_sliding_window", serde_json::Value::Bool(false)),
     ] {
@@ -766,10 +844,6 @@ fn legacy_mha_config(c: &mut HfConfig, text: &str) -> Result<(), SpecError> {
             return Err(invalid(field, "unsupported for this decoder"));
         }
     }
-    c.hidden_size = Some(h);
-    c.num_attention_heads = Some(q);
-    c.num_hidden_layers = Some(n);
-    c.intermediate_size = Some(width);
     Ok(())
 }
 
@@ -863,24 +937,15 @@ fn phi3_config(text: &str) -> Result<(), SpecError> {
     Ok(())
 }
 
-/// Affine LayerNorm at the output, plus the embedding norm on BLOOM.
-fn outer_norm_vectors(mt: &str) -> Option<u32> {
-    match mt {
-        "bloom" => Some(4),
-        "gptj" => Some(2),
-        _ => None,
-    }
-}
-
-/// Full MHA without a position table (BLOOM ALiBi or GPT-J partial RoPE).
-/// Both have two biased MLP projections. GPT-J shares one pre-norm between
-/// the parallel branches and has no attention projection biases.
+/// Full MHA with two ungated MLP projections. GPT-J shares a pre-norm
+/// between its parallel branches. OPT and BLOOM have two norms per block.
 fn legacy_mha(c: &HfConfig, mt: &str, k: &Common) -> Result<(Vec<LayerGroup>, bool), SpecError> {
     let gptj = mt == "gptj";
-    let attention = k.gqa(!gptj, !gptj, false)?;
+    let bias = c.attention_bias.unwrap_or(false);
+    let attention = k.gqa(bias, bias, false)?;
     let ffn = Ffn::Dense {
         intermediate: req(c.intermediate_size, "intermediate_size")?,
-        bias: true,
+        bias: c.mlp_bias.unwrap_or(false),
         gated: false,
     };
     let mut groups = group_layers(
@@ -2001,7 +2066,7 @@ fn parse_config(text: &str) -> Result<HfConfig, SpecError> {
         .map_err(|e| ernie_error(text).unwrap_or_else(|| SpecError::Parse(e.to_string())))?;
     match c.model_type.as_deref() {
         Some("qwen") => original_qwen(&mut c, text)?,
-        Some("bloom" | "gptj") => legacy_mha_config(&mut c, text)?,
+        Some("bloom" | "gptj" | "opt") => legacy_mha_config(&mut c, text)?,
         Some("phi3") => phi3_config(text)?,
         _ => {}
     }
@@ -2083,7 +2148,7 @@ impl ModelSpec {
         let adapter: Adapter = match mt {
             "llama" | "mistral" | "granite" | "olmo2" | "phi3" | "qwen" | "qwen2" | "qwen3"
             | "smollm3" => dense_gqa,
-            "bloom" | "gptj" => legacy_mha,
+            "bloom" | "gptj" | "opt" => legacy_mha,
             "qwen2_moe" | "qwen3_moe" | "mixtral" => moe_gqa,
             "gemma2" | "gemma3_text" => gemma,
             "gemma4_text" => gemma4,
@@ -2102,7 +2167,6 @@ impl ModelSpec {
         let common = Common::from_config(&c)?;
         let (hidden, vocab) = (common.hidden, req(c.vocab_size, "vocab_size")?);
         let (groups, tied_default) = adapter(&c, mt, &common)?;
-        let groups = with_spans(groups, &spans(&c, mt, common.n_layers)?);
 
         Ok(ModelSpec {
             name: name.to_owned(),
@@ -2110,8 +2174,9 @@ impl ModelSpec {
             vocab,
             tied_embeddings: c.tie_word_embeddings.unwrap_or(tied_default),
             lm_head_bias: mt == "gptj",
-            outer_norm_vectors: outer_norm_vectors(mt),
-            groups,
+            learned_embeddings: c.learned_embeddings,
+            outer_norm_vectors: c.outer_norm_vectors,
+            groups: with_spans(groups, &spans(&c, mt, common.n_layers)?),
             vision,
             v4_extras: if mt == "deepseek_v4" {
                 let (main, mtp_) = super::v4::extras(&c);

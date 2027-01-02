@@ -501,9 +501,44 @@ pub fn descriptors(spec: &ModelSpec, facts: &CheckpointFacts) -> Vec<Descriptor>
     }
     let v = u64::from(spec.vocab);
     let dec = Role::Decoder;
-    b.push(None, "model.embed_tokens", Vocab, &[v], h, none, 0, dec);
+    let word = spec.word_width();
+    b.push(None, "model.embed_tokens", Vocab, &[v], word, none, 0, dec);
+    if let Some(e) = spec.learned_embeddings {
+        b.push(
+            None,
+            "model.embed_positions",
+            Replicated,
+            &[u64::from(e.position_rows)],
+            h,
+            none,
+            0,
+            dec,
+        );
+        if word != h {
+            b.push(
+                None,
+                "model.project_in",
+                Replicated,
+                &[h],
+                word,
+                none,
+                0,
+                dec,
+            );
+            b.push(
+                None,
+                "model.project_out",
+                Replicated,
+                &[word],
+                h,
+                none,
+                0,
+                dec,
+            );
+        }
+    }
     if !spec.tied_embeddings {
-        b.push(None, "lm_head", Vocab, &[v], h, none, 0, dec);
+        b.push(None, "lm_head", Vocab, &[v], word, none, 0, dec);
     }
     if let Some(vf) = facts.vision {
         let (vh, vi) = (u64::from(vf.hidden), u64::from(vf.intermediate));

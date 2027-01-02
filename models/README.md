@@ -12,6 +12,9 @@ without network access. Each directory name is the model name used by Lamport.
 | `granite-3.1-8b-instruct` | `ibm-granite/granite-3.1-8b-instruct` | `4009206d5fc95d2e65a7b7633e159d6e97e25d35` | 16,341,696,512 |
 | `smollm3-3b` | `HuggingFaceTB/SmolLM3-3B` (tied embeddings, 36 full-attention layers including nine NoPE layers) | `fcdab600285a1a9288ed2b08a38e2499bb9cca79` | 6,150,197,248 |
 | `gpt-j-6b` | [`EleutherAI/gpt-j-6b`](https://huggingface.co/EleutherAI/gpt-j-6b/blob/47e169305d2e8376be1d31e765533382721b2cc1/config.json) | `47e169305d2e8376be1d31e765533382721b2cc1` | [12,101,765,568](#gpt-j-6b) (FP16 parameter bytes) |
+| `opt-350m` | [`facebook/opt-350m`](https://huggingface.co/facebook/opt-350m/blob/08ab08cc4b72ff5593870b5d527cf4230323703c/config.json) | `08ab08cc4b72ff5593870b5d527cf4230323703c` | [662,392,832](#opt) (FP16 tensor bytes) |
+| `opt-13b` | [`facebook/opt-13b`](https://huggingface.co/facebook/opt-13b/blob/e515202d1e7750da62d245fbccb2723b9c1790f5/config.json) | `e515202d1e7750da62d245fbccb2723b9c1790f5` | [25,706,946,560](https://huggingface.co/facebook/opt-13b/blob/e515202d1e7750da62d245fbccb2723b9c1790f5/pytorch_model.bin.index.json) |
+| `opt-30b` | [`facebook/opt-30b`](https://huggingface.co/facebook/opt-30b/blob/ceea0a90ac0f6fae7c2c34bcb40477438c152546/config.json) | `ceea0a90ac0f6fae7c2c34bcb40477438c152546` | [59,949,080,576](https://huggingface.co/facebook/opt-30b/blob/ceea0a90ac0f6fae7c2c34bcb40477438c152546/pytorch_model.bin.index.json) |
 | `bloom-560m` | [`bigscience/bloom-560m`](https://huggingface.co/bigscience/bloom-560m/blob/ac2ae5fab2ce3f9f40dc79b5ca9f637430d24971/config.json) | `ac2ae5fab2ce3f9f40dc79b5ca9f637430d24971` | single FP16 file, 559,214,592 elements |
 | `bloom-7b1` | [`bigscience/bloom-7b1`](https://huggingface.co/bigscience/bloom-7b1/blob/6232703e399354503377bf59dfbb8397fd569e4a/config.json) | `6232703e399354503377bf59dfbb8397fd569e4a` | 14,138,032,128 |
 | `bloom-176b` | [`bigscience/bloom`](https://huggingface.co/bigscience/bloom/blob/7f10a99ce7c08f03c7719a586cb2cbda1433ac05/config.json) | `7f10a99ce7c08f03c7719a586cb2cbda1433ac05` | 352,494,542,848 |
@@ -183,6 +186,59 @@ state represents the input as a contiguous prefill, so it charges excess
 attention pairs across prompts. The small A100 batch-64 gap can therefore
 mask offsetting errors. The step lacks detailed engine launch and sampling
 costs. No overlap discount is assumed between the two parallel branches.
+
+## OPT
+
+[Transformers v4.56.2](https://github.com/huggingface/transformers/blob/v4.56.2/src/transformers/models/opt/modeling_opt.py)
+uses full multi-head attention, an ungated two-layer MLP and two affine LayerNorms
+per block. With hidden size `H`, feed-forward width `F` and projection biases
+enabled, a block has `4H² + 2HF + 9H + F` parameters. Each layer caches `2H`
+elements per token. The vocabulary matrix is tied by default.
+
+OPT-350M stores 50,272 token vectors of width 512. Its position table has
+2,050 rows of width 1,024, including two reserved rows. It projects from 512
+to 1,024 and back with separate bias-free matrices. The post-norm decoder
+has no extra final norm. OPT-13B and OPT-30B use full-width token vectors,
+no such projections and an affine final norm. See [the sharding rules](../docs/design/cost-model.md#14-interpretations-fixed-by-the-reference-implementation-v01).
+
+The three configs above are unchanged. For the two sharded checkpoints,
+divide the linked index's `metadata.total_size` by two for FP16. For
+[OPT-350M](https://huggingface.co/facebook/opt-350m/tree/08ab08cc4b72ff5593870b5d527cf4230323703c),
+the 388 uncompressed `archive/data/` entries sum to 662,392,832 bytes,
+or **331,196,416 parameters**. ZIP metadata and alignment padding are excluded.
+The optional online check verifies the configs and indices and reads the final
+64 KiB of the single-file archive to check the complete multiset of storage
+sizes. It never deserializes the checkpoint.
+
+```sh
+python -m experiments.opt.checkpoint
+uv run pytest -q -s tests/python/test_opt.py
+```
+
+### FP16 context latency
+
+[Xiao et al., SmoothQuant, Table 10](https://proceedings.mlr.press/v202/xiao23c/xiao23c.pdf#page=9)
+reports the PyTorch FP16 baseline for a batch of four on one A100 80 GB.
+The [context-stage protocol](https://proceedings.mlr.press/v202/xiao23c/xiao23c.pdf#page=7)
+times one forward pass for all hidden states. Each row below is milliseconds
+per batch. All four FP16 cases are shown.
+
+| Model | Tokens per prompt | Published ms | Estimated ms | Estimate / published − 1 |
+|---|---:|---:|---:|---:|
+| OPT-13B | 256 | 152.6 | 113.390 | −25.69% |
+| OPT-13B | 512 | 296.3 | 230.417 | −22.24% |
+| OPT-30B | 256 | 343.0 | 263.995 | −23.03% |
+| OPT-30B | 512 | 659.9 | 534.605 | −18.99% |
+
+Use one device from the stock [A100 SXM machine](../machines/a100x8-nvlink.yaml),
+TP = PP = DP = 1, FP16 weights, compute, activations and KV, with no calibration.
+The SXM variant and default efficiencies are assumptions. The test calls
+`sampled_step` once with `4 × length` prefill tokens, four output rows and no
+prior context. This approximates the paper's timing boundary. Lamport charges
+attention over one packed chunk and includes the four sampled logits. It
+does not simulate PyTorch's kernel dispatch or materialization of intermediate
+tensors. These are planner estimates, with a systematic underestimate on this
+comparison. No efficiency was fitted to the measurements.
 
 ## BLOOM
 

@@ -110,7 +110,7 @@ def totals(model: ModelLayers) -> ModelTotals:
         for t in layer.tensors:
             n = t.params * t.count
             weights += n
-            if t.shard != "expert":
+            if t.shard != "expert" and t.cls != "position_embedding":
                 dense += n
                 if t.cls != "norm":
                     active += n

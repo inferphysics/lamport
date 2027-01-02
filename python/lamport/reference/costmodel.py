@@ -616,7 +616,7 @@ class CostModel:
         wb = fmt_bytes(plan.weight_format)
         out: dict[str, dict[str, float]] = {}
         for t in layer.tensors:
-            if t.shard == "expert" or t.cls == "hash_table":
+            if t.shard == "expert" or t.cls in ("hash_table", "position_embedding"):
                 continue
             b = t.params * t.count * shard_factor(t, layer, plan.tp) * wb
             for tier, f in self._fractions(plan, t.cls, layer.index).items():
@@ -908,7 +908,7 @@ class CostModel:
         mm_params = sum(
             t.params * shard_factor(t, layer, plan.tp)
             for t in layer.tensors
-            if t.shard != "expert" and t.cls not in ("norm", "hash_table")
+            if t.shard != "expert" and t.cls not in ("norm", "hash_table", "position_embedding")
         )
         expert_flops = self._expert_flops(layer, plan, state, t_dev, t_ep)
         n_decode = len(ctx) * (1 + state.spec_k)
@@ -1025,7 +1025,10 @@ class CostModel:
             return 0.0, 0.0
         stream = self.model.hidden * fmt_bytes(plan.act_format) * state.prefill_tokens
         time = stream / self.activation_bw
-        return (2.0 * time if self.model.embedding_norm else 0.0), 4.0 * time
+        return (
+            2.0 * time if self.model.embedding_norm else 0.0,
+            4.0 * time if self.model.outer_norm_vectors else 0.0,
+        )
 
     def _ffn_streams(self, layer: Layer) -> tuple[int, int]:
         """Width of the dense/shared path and number of activation input/output streams.
@@ -1155,7 +1158,7 @@ class CostModel:
         ranks = self._rank_contexts(state, plan)
         kvb, sb = fmt_bytes(plan.kv_format), fmt_bytes(plan.states_format)
         vocab_bytes = fmt_bytes(vocab_format or plan.weight_format)
-        emb = self.model.vocab * self.model.hidden * vocab_bytes / plan.tp
+        emb = self.model.vocab * self.model.word_width * vocab_bytes / plan.tp
         head = self.model.vocab * self.model.head_width * vocab_bytes / plan.tp
         worst = {t: 0.0 for t in mv.tier_order}
         last = len(layers_by_stage) - 1
@@ -1216,7 +1219,7 @@ class CostModel:
         alpha, beta = self.mv.level_for(plan.tp)
         width = fmt_bytes(plan.act_format)
         inputs = len(state.contexts) + state.prefill_tokens
-        reduce = _allreduce(inputs * self.model.hidden * width, plan.tp, alpha, beta)
+        reduce = _allreduce(inputs * self.model.word_width * width, plan.tp, alpha, beta)
         logits = rows * self.model.vocab * width
         return reduce + (plan.tp - 1) * alpha + (1 - 1 / plan.tp) * logits / beta
 

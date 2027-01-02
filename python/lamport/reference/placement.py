@@ -84,6 +84,10 @@ def layer_terms(cm: CostModel, layer: Layer, plan: Plan, state: State) -> LayerT
         plan, placement={}, default_placement={first: 1.0}, layer_placement={}, expert_tiers=None
     )
     dense = sum(sum(by.values()) for by in cm._dense_bytes(layer, probe).values())
+    # The position lookup is replicated and stored with the first layer.
+    positions = fmt_bytes(plan.weight_format) * sum(
+        t.params * t.count for t in layer.tensors if t.cls == "position_embedding"
+    )
     share = cm._kv_share(layer, plan)
     kvb = fmt_bytes(plan.kv_format)
     prefill = t_dev > len(ctx) * (1 + state.spec_k)
@@ -112,7 +116,7 @@ def layer_terms(cm: CostModel, layer: Layer, plan: Plan, state: State) -> LayerT
     lora_stored = cm.lora_stored_bytes(layer, plan)
     return LayerTerms(
         read={"weights": dense + lora_read, "expert": e_read, "kv": kv_read},
-        stored={"weights": dense + lora_stored, "expert": e_stored, "kv": kv_stored},
+        stored={"weights": dense + positions + lora_stored, "expert": e_stored, "kv": kv_stored},
         t_comp=t_comp,
         t_const=t_const,
     )
@@ -161,7 +165,7 @@ class _Milp:
         self.max_tokens = max(tokens)
         wb = fmt_bytes(plan.weight_format)
         self.head_bytes = cm.model.vocab * cm.model.head_width * wb / plan.tp
-        self.emb_bytes = cm.model.vocab * cm.model.hidden * wb / plan.tp + cm.vision_bytes(plan)
+        self.emb_bytes = cm.model.vocab * cm.model.word_width * wb / plan.tp + cm.vision_bytes(plan)
 
     @staticmethod
     def _drafter_terms(cm: CostModel, plan: Plan, state: State) -> tuple[LayerTerms, bool] | None:

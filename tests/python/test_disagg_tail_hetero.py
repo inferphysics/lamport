@@ -126,3 +126,35 @@ def test_cli(
                   ["--target-rps", "10"]):  # fmt: skip
         assert main([*base, *small, *extra]) == 2
         assert "--tail" in capsys.readouterr().err
+
+
+def test_paired_tail_prefix_cache_uses_trial_rate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#494: HeteroTailPlanner passes the trial rate into paired_instances so higher trial
+    rates see fewer prefix hits."""
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    from lamport import simulate as sim  # noqa: PLC0415
+
+    mooncake = ROOT / "workloads" / "mooncake-conversation.yaml"
+    hs = disagg.HeteroSizer(LLAMA8, H100X8, SN40L8, mooncake, link=LINK,
+                            ttft_target_s=1.0, tpot_target_s=0.05)  # fmt: skip
+    lay = hs.paired(2, 2)
+    assert lay is not None
+    planner = tail.HeteroTailPlanner(hs, **SMALL)
+    prompt = round(hs.prefill.len.prompt_mean)
+    seen: dict[float, int] = {}
+
+    def fake_sim(step_time, insts, reqs, **kw):  # type: ignore[no-untyped-def]
+        fns = [i.prefix for i in insts if i.prefix is not None]
+        assert fns
+        seen[current_rate] = fns[0](prompt)
+        for r in reqs:
+            r.first_token = r.arrival + 0.01
+            r.finish = r.arrival + 0.05
+        return SimpleNamespace(stable=True, rejected=0)
+
+    monkeypatch.setattr(sim, "simulate", fake_sim)
+    r_an, r_hi = lay.requests_per_s, 4.0 * lay.requests_per_s
+    for current_rate in (r_an, r_hi):
+        planner.check(lay, current_rate)
+    assert seen[r_hi] < seen[r_an], seen

@@ -755,7 +755,8 @@ class GraphSizer:
         """The pools a prefill configuration's KV crosses between, or None (no link)."""
         return None if o.to is None else (o.pool, self.options()[o.to].pool)
 
-    def instances(self, sol: dict[str, Any]) -> list[simulate.Instance]:
+    def instances(self, sol: dict[str, Any],
+                  rate: float | None = None) -> list[simulate.Instance]:  # fmt: skip
         """A raw solution's simulator instances (decision 0018, step 7): every instance it
         runs, each on its own pool's cost model. A prefill instance hands its KV to its
         configuration's decode instances over a queued link (its pool pair's per-device
@@ -773,6 +774,21 @@ class GraphSizer:
             if x.bytes_per_s is not None:
                 for way in dict.fromkeys([x.between, x.between[::-1]]):
                     fabrics[way] = simulate.Fabric(x.bytes_per_s)
+        scale = 1.0
+        if rate is not None:
+            base = sol.get("requests_per_s")
+            if base is None:
+                base = sum(
+                    (
+                        ch["machines"]
+                        if opts[ch["config"]].kind == "disaggregated"
+                        else ch["instances"]
+                    )
+                    * opts[ch["config"]].rate
+                    for ch in sol["chosen"]
+                    if opts[ch["config"]].kind != "decode"
+                )
+            scale = rate / base if base > 0 else 1.0
         decode: dict[int, list[simulate.Instance]] = {}
         out: list[simulate.Instance] = []
         for ch in sol["chosen"]:  # configuration order: decode targets before prefill
@@ -791,13 +807,13 @@ class GraphSizer:
                 assert pl.batch is not None
                 plan = json.dumps(_plan(s.decode_plan(pl.devices, pl.batch)))
                 key = ("colocated", pl.devices, pl.batch)
-                fn, rs = s.prefix_fn(key, o.rate), s.restore_fn(key, o.rate)
+                fn, rs = s.prefix_fn(key, o.rate * scale), s.restore_fn(key, o.rate * scale)
                 out += [simulate.Instance("colocated", plan, pl.batch, s.budget, step_time=step,
                                           devices=o.devices, speed=o.rate * (pm + om), prefix=fn,
                                           restore=rs)
                         for _ in range(ch["instances"])]  # fmt: skip
             elif o.kind == "disaggregated":
-                out += self._in_machine(o, ch["machines"], step)
+                out += self._in_machine(o, ch["machines"], step, scale)
             else:
                 assert o.to is not None
                 t = opts[o.to]
@@ -805,13 +821,15 @@ class GraphSizer:
                                           1, s.chunk, step_time=step, devices=o.devices,
                                           link=self._sim_link(o, t, fabrics.get((o.pool, t.pool))),
                                           targets=decode[o.to], speed=o.rate * pm,
-                                          prefix=s.prefix_fn(("prefill", o.devices, 0), o.rate),
-                                          restore=s.restore_fn(("prefill", o.devices, 0), o.rate))
+                                          prefix=s.prefix_fn(("prefill", o.devices, 0),
+                                                             o.rate * scale),
+                                          restore=s.restore_fn(("prefill", o.devices, 0),
+                                                               o.rate * scale))
                         for _ in range(ch["instances"])]  # fmt: skip
         return out
 
-    def _in_machine(self, o: Option, machines: int,
-                    step: simulate.StepTime) -> list[simulate.Instance]:  # fmt: skip
+    def _in_machine(self, o: Option, machines: int, step: simulate.StepTime,
+                    scale: float = 1.0) -> list[simulate.Instance]:  # fmt: skip
         """Each machine's own prefill and decode instances; prefill hands off within it."""
         s, lay = self.sizers[o.pool], o.detail
         pre, dec = lay.pools["prefill"], lay.pools["decode"]
@@ -819,7 +837,7 @@ class GraphSizer:
         pp = json.dumps(_plan(s.prefill_plan(pre.devices)))
         dp = json.dumps(_plan(s.decode_plan(dec.devices, dec.batch)))
         out: list[simulate.Instance] = []
-        per = lay.requests_per_s / lay.instances["prefill"]  # requests/s per prefill instance
+        per = lay.requests_per_s / lay.instances["prefill"] * scale  # req/s per prefill instance
         for _ in range(machines):
             ds = [simulate.Instance("decode", dp, dec.batch, 0, step_time=step,
                                     devices=dec.devices, speed=dec.rate * s.len.output_mean)
@@ -974,7 +992,7 @@ def simulate_solution(gs: GraphSizer, sol: dict[str, Any], *, requests: int = 15
     def run(rate: float) -> simulate.SimResult:
         reqs = simulate.arrivals(str(s.workload), rate, requests, seed=seed,
                                  max_model_len=s.max_model_len, images=s.images)  # fmt: skip
-        return simulate.simulate(step, gs.instances(sol), reqs, ttft_target_s=s.ttft,
+        return simulate.simulate(step, gs.instances(sol, rate), reqs, ttft_target_s=s.ttft,
                                  tpot_target_s=s.tpot)  # fmt: skip
 
     def ok(r: simulate.SimResult) -> bool:

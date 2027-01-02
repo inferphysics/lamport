@@ -210,3 +210,36 @@ def test_graph_file_engines(tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
                "--engine", "vllm"])  # fmt: skip
     assert rc == 2
     assert "add --deployment FILE" in capsys.readouterr().err
+
+
+def test_graph_tail_prefix_cache_uses_trial_rate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#494: GraphTailPlanner scales each option rate to the trial rate so higher trial
+    rates see fewer prefix hits."""
+    mooncake = ROOT / "workloads" / "mooncake-conversation.yaml"
+    hs = disagg.HeteroSizer(LLAMA8, H100X8, SN40L8, mooncake, link=(10e-6, 50e9),
+                            ttft_target_s=1.0, tpot_target_s=0.05)  # fmt: skip
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    lay = hs.paired(2, 2)
+    assert lay is not None
+    gs = graph.GraphSizer.from_hetero(hs, counts={"prefill": 1, "decode": 1})
+    sol = {**_paired_solution(gs, lay), "requests_per_s": lay.requests_per_s}
+    planner = tail.GraphTailPlanner(gs, **SMALL)
+    prompt = round(hs.prefill.len.prompt_mean)
+    seen: dict[float, int] = {}
+
+    def fake_sim(step_time, insts, reqs, **kw):  # type: ignore[no-untyped-def]
+        fns = [i.prefix for i in insts if i.prefix is not None]
+        assert fns
+        seen[current_rate] = fns[0](prompt)
+        for r in reqs:
+            r.first_token = r.arrival + 0.01
+            r.finish = r.arrival + 0.05
+        return SimpleNamespace(stable=True, rejected=0)
+
+    monkeypatch.setattr(sim, "simulate", fake_sim)
+    solved = tail._Solved(sol["requests_per_s"], sol)
+    r_an, r_hi = solved.requests_per_s, 4.0 * solved.requests_per_s
+    for current_rate in (r_an, r_hi):
+        planner.check(solved, current_rate)
+    assert seen[r_hi] < seen[r_an], seen

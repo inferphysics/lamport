@@ -235,16 +235,17 @@ class TailPlanner:
                 if r.output > 1] + misses  # fmt: skip
         return _p99(ttft), _p99(tpot) if tpot else 0.0
 
-    def _instances(self, lay: disagg.Layout | _Solved) -> tuple[list[Any], Any]:
+    def _instances(self, lay: disagg.Layout | _Solved,
+                   rate: float | None = None) -> tuple[list[Any], Any]:  # fmt: skip
         assert isinstance(lay, disagg.Layout)
-        return disagg._instances(self.sizer, lay)
+        return disagg._instances(self.sizer, lay, rate)
 
     def check(self, lay: disagg.Layout | _Solved, rate: float) -> Check:
         """Simulate every replication at ``rate`` and apply the acceptance rule."""
         s = self.sizer
         ttfts, tpots, stable, rejected = [], [], True, 0
         for reqs in self._runs(rate):
-            insts, xfer = self._instances(lay)
+            insts, xfer = self._instances(lay, rate)
             res = simulate.simulate(self.step_time, insts, reqs, transfer_s=xfer)
             self.simulations += 1
             stable &= res.stable
@@ -427,9 +428,10 @@ class HeteroTailPlanner(TailPlanner):
         super().__init__(hs.prefill, **kw)
         self.hs, self.kw = hs, kw
 
-    def _instances(self, lay: disagg.Layout | _Solved) -> tuple[list[Any], Any]:
+    def _instances(self, lay: disagg.Layout | _Solved,
+                   rate: float | None = None) -> tuple[list[Any], Any]:  # fmt: skip
         assert isinstance(lay, disagg.Layout)
-        return disagg.paired_instances(self.hs, lay)
+        return disagg.paired_instances(self.hs, lay, rate)
 
     def run(self) -> dict[str, Any]:
         hs = self.hs
@@ -528,9 +530,10 @@ class GraphTailPlanner(TailPlanner):
         super().__init__(next(iter(gs.sizers.values())), **kw)
         self.gs, self.exact = gs, exact
 
-    def _instances(self, lay: disagg.Layout | _Solved) -> tuple[list[Any], Any]:
+    def _instances(self, lay: disagg.Layout | _Solved,
+                   rate: float | None = None) -> tuple[list[Any], Any]:  # fmt: skip
         assert isinstance(lay, _Solved)
-        return self.gs.instances(lay.sol), lambda _: 0.0
+        return self.gs.instances(lay.sol, rate), lambda _: 0.0
 
     def alternatives(self, sol: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
         """The re-solves to certify beside ``sol``, in order, without repeats (at most

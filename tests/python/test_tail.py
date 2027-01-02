@@ -192,3 +192,78 @@ def test_screen_skips_layouts_that_cannot_pass_at_any_rate() -> None:
     assert all(r != 4.0 for r, _ in tried)  # stops once it has enough
     assert tp.certify(lays[0])[0] == 0.0  # type: ignore[arg-type]  # skipped: certifies at zero
     assert tp.certify(lays[2])[0] > 0.0  # type: ignore[arg-type]
+
+
+def test_tail_prefix_cache_uses_trial_rate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#494: certifying above the analytic rate gives fewer prefix hits than at it."""
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    from lamport import simulate as sim  # noqa: PLC0415
+
+    mooncake = ROOT / "workloads" / "mooncake-conversation.yaml"
+    s = disagg.Sizer(LLAMA8, H100X8, mooncake, ttft_target_s=1.0, tpot_target_s=0.05)
+    lays = [x for x in (s.colocated(1), s.disaggregated(1, 1)) if x is not None]
+    assert lays
+    tp = tail.TailPlanner(s, replications=2, requests=20, iterations=1)
+    prompt = round(s.len.prompt_mean)
+    hits: list[int] = []
+
+    def fake_sim(step_time, insts, reqs, **kw):  # type: ignore[no-untyped-def]
+        fns = [i.prefix for i in insts if i.prefix is not None]
+        assert fns
+        hits.append(fns[0](prompt))
+        for r in reqs:
+            r.first_token = r.arrival + 0.01
+            r.finish = r.arrival + 0.05
+        return SimpleNamespace(stable=True, rejected=0)
+
+    monkeypatch.setattr(sim, "simulate", fake_sim)
+    for lay in lays:
+        seen: dict[float, int] = {}
+        for mult in (0.5, 1.0, 4.0):
+            hits.clear()
+            rate = mult * lay.requests_per_s
+            tp.check(lay, rate)
+            seen[rate] = hits[-1]
+        r_lo, r_an, r_hi = (
+            0.5 * lay.requests_per_s,
+            lay.requests_per_s,
+            4.0 * lay.requests_per_s,
+        )
+        assert seen[r_hi] < seen[r_an], (lay.kind, seen)
+        assert seen[r_lo] >= seen[r_an], (lay.kind, seen)
+
+
+def test_tail_session_curve_resolves_wait_at_trial_rate(tmp_path: Path) -> None:
+    """#494 / decision 0025: with a session curve, each trial rate reads the hit share at
+    the queue wait that trial rate gives, not the wait settled at the analytic rate."""
+    import yaml  # noqa: PLC0415
+
+    data = yaml.safe_load(CODE.read_text(encoding="utf-8"))
+    # Flat in cache size so any change in hits comes solely from re-solving the queue wait.
+    base = [[0.6] * 4, [0.6] * 4]
+    delays = [0.5, 1.0, 2.0]
+    grids = [[[round(max(0.0, v * (1 - 0.35 * d)), 6) for v in row] for row in base]
+             for d in delays]  # fmt: skip
+    data["prefix_cache"] = {
+        "block_tokens": 512,
+        "cache_s": [1.0, 64.0],
+        "hit": base,
+        "sessions": True,
+        "delay_s": delays,
+        "hit_delayed": grids,
+    }
+    w = tmp_path / "session.yaml"
+    w.write_text(yaml.safe_dump(data), encoding="utf-8")
+    s = disagg.Sizer(LLAMA8, H100X8, w, ttft_target_s=2.0, tpot_target_s=0.05)
+    pre_lay = s.disaggregated(1, 1)
+    col_lay = s.colocated(1)
+    assert pre_lay is not None and col_lay is not None
+    tp = tail.TailPlanner(s, replications=2, requests=20, iterations=1)
+    prompt = round(s.len.prompt_mean)
+    for lay in (pre_lay, col_lay):
+        r = lay.requests_per_s
+        lo = next(i.prefix(prompt) for i in tp._instances(lay, 0.4 * r)[0] if i.prefix is not None)
+        an = next(i.prefix(prompt) for i in tp._instances(lay, r)[0] if i.prefix is not None)
+        hi = next(i.prefix(prompt) for i in tp._instances(lay, 1.5 * r)[0] if i.prefix is not None)
+        assert lo > an > hi, (lay.kind, lo, an, hi)

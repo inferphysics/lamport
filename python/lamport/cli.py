@@ -2224,6 +2224,14 @@ def _pd_graph(args: argparse.Namespace, formats: dict[str, Any]) -> int:
 
 
 def _burst_refusal(args: argparse.Namespace) -> int | None:
+    """Flags ``pd`` refuses before sizing: --replacement-timing and --burst-trace misuse."""
+    if args.replacement_timing and (
+        args.simulate <= 0 or args.tail or args.mix or args.decode_machine or args.deployment_graph
+    ):
+        print(
+            "lamport pd: --replacement-timing needs --simulate on a single machine", file=sys.stderr
+        )
+        return 2
     if not (args.burst_trace or args.burst):
         return None
     why = None
@@ -2273,13 +2281,6 @@ def _pd_other(args: argparse.Namespace, formats: dict[str, Any]) -> int | None:
 
 
 def _pd(args: argparse.Namespace) -> int:
-    if args.replacement_timing and (
-        args.simulate <= 0 or args.tail or args.mix or args.decode_machine or args.deployment_graph
-    ):
-        print(
-            "lamport pd: --replacement-timing needs --simulate on a single machine", file=sys.stderr
-        )
-        return 2
     formats = _pd_formats(args)
     if (code := _burst_refusal(args) or _pd_speculative(args)) is not None:
         return code

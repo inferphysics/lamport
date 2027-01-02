@@ -106,8 +106,16 @@ def run(step: sim.StepTime, pj: str, tpl: list[list[burst.Turn]], *, rate: float
             "outstanding_mid_end": outstanding}  # fmt: skip
 
 
-def _stable(step: sim.StepTime, pj: str, tpl: list[list[burst.Turn]], rate: float, *,
-            batch: int, horizon_s: float, seeds: range) -> bool:
+def _stable(
+    step: sim.StepTime,
+    pj: str,
+    tpl: list[list[burst.Turn]],
+    rate: float,
+    *,
+    batch: int,
+    horizon_s: float,
+    seeds: range,
+) -> bool:
     """No cache: every seed ends the horizon with at most 10% (plus 8) more requests
     outstanding than at its middle."""
     for s in seeds:

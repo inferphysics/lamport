@@ -86,7 +86,7 @@ def _trace(sessions: int, turns: int, *, gap_s: float = 1.0) -> list[dict[str, A
     hashes), one session a second, each turn ``gap_s`` after the last one completes."""
     out, hid = [], 1
     for s in range(sessions):
-        start, base = float(s), []
+        start, base = float(s), list[int]()
         for k in range(turns):
             prompt = 4096 + 512 * k
             while len(base) < prompt // 16:

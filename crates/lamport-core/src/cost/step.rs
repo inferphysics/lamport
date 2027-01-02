@@ -1222,6 +1222,40 @@ impl<'a> CostModel<'a> {
             && self.compute_format(plan).unscaled() == NumFormat::Fp4
     }
 
+    /// Routed-expert FLOPs on the busiest rank for one step: per routed token and expert
+    /// element, 2 FLOPs, over the EP rank's tokens (with expert parallelism) or the TP share of
+    /// all tokens, padded to Marlin's row blocks when the plan says so. Zero for a dense layer.
+    fn expert_flops(
+        &self,
+        layer: &Layer,
+        plan: &Plan,
+        state: &State,
+        load: &StepLoad,
+    ) -> Result<f64, CostError> {
+        let Some(moe) = layer.moe else {
+            return Ok(0.0);
+        };
+        let (mut flops, moe_tokens) = if Self::ep_size(plan) > 1 {
+            let busiest = Self::busiest_load(layer, plan, state)?;
+            (
+                2.0 * load.ep_tokens * busiest * self.expert_elements(moe, plan),
+                load.ep_tokens,
+            )
+        } else {
+            (
+                2.0 * load.tokens * f64::from(moe.top_k) * self.expert_elements(moe, plan)
+                    / f64::from(plan.tp),
+                load.tokens,
+            )
+        };
+        if let Some(ExpertRowPadding::Marlin) = plan.expert_row_padding {
+            let pop = Self::validate_popularity(layer, state)?;
+            let block_m = marlin_block_m(moe_tokens, moe.top_k, moe.experts);
+            flops *= expected_padded_row_ratio(moe_tokens, pop, moe.experts, moe.top_k, block_m);
+        }
+        Ok(flops)
+    }
+
     #[allow(clippy::cast_precision_loss)]
     fn compute_time(
         &self,
@@ -1260,25 +1294,7 @@ impl<'a> CostModel<'a> {
             })
             .map(|t| t.params as f64 * layer.shard_factor(t, plan.tp))
             .sum();
-        let mut expert_flops = 0.0;
-        if let Some(moe) = layer.moe {
-            let moe_tokens = if Self::ep_size(plan) > 1 {
-                let busiest = Self::busiest_load(layer, plan, state)?;
-                expert_flops = 2.0 * load.ep_tokens * busiest * self.expert_elements(moe, plan);
-                load.ep_tokens
-            } else {
-                expert_flops =
-                    2.0 * load.tokens * f64::from(moe.top_k) * self.expert_elements(moe, plan)
-                        / f64::from(plan.tp);
-                load.tokens
-            };
-            if let Some(ExpertRowPadding::Marlin) = plan.expert_row_padding {
-                let pop = Self::validate_popularity(layer, state)?;
-                let block_m = marlin_block_m(moe_tokens, moe.top_k, moe.experts);
-                expert_flops *=
-                    expected_padded_row_ratio(moe_tokens, pop, moe.experts, moe.top_k, block_m);
-            }
-        }
+        let expert_flops = self.expert_flops(layer, plan, state, load)?;
         let per = f64::from(1 + state.spec_k);
         let n_decode = load.slow_len() as f64 * per;
         let prefill = if load.prefill {

@@ -39,6 +39,27 @@ def _ab(warnings: list[str]) -> dict[str, Any]:
     }
 
 
+def test_ttft_labels_only_the_history_score(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scorer = _score()
+    monkeypatch.setattr(scorer, "RESULTS", tmp_path)
+    metrics = {"ttft": 1.0, "tput_per_gpu": 10.0}
+    rows = [{"machine": "synthetic", "published": metrics, "calibrated": metrics}]
+    result = tmp_path / "serving.json"
+    result.write_text(json.dumps({"rows": rows}), encoding="utf-8")
+    assert scorer.ttft() == 0
+    default = capsys.readouterr().out
+    assert "| 3 TTFT under load |" in default and "history" not in default
+    result.write_text(
+        json.dumps({"rows": rows, "with_same_deployment_history": True}), encoding="utf-8"
+    )
+    assert scorer.ttft() == 0
+    history = capsys.readouterr().out
+    assert "| 3 TTFT under load with same-deployment history |" in history
+    assert default.splitlines()[0] in history
+
+
 def test_bench_scores_the_throughput_ratio(tmp_path: Path,
                                            capsys: pytest.CaptureFixture[str]) -> None:  # fmt: skip
     f = tmp_path / "ab.json"

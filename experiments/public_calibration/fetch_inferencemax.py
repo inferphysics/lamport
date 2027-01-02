@@ -15,7 +15,9 @@ records the mean, 0.9L. Repeated runs of one configuration on one engine image k
 Metrics: mean TPOT (decode fit), median TTFT (prefill fit) and output throughput
 (validation only, ``serving.py``), one point each per run.
 
-Every model uses the same 2026-12-17 API snapshot for serving, transfer and SGLang calibration.
+The scored corpus uses the same 2026-12-17 API snapshot for every model. With --history,
+inferencemax-history.yaml also records earlier vLLM medians for replacement timing only.
+The history never contributes points to the fit, transfer evaluation or scoring targets.
 For MI325X and MI355X SGLang, Qwen3.5 SGLang on B200 and MI300X, and TensorRT-LLM, retain only
 launches with verified checkpoint and KV formats; the B200, MI300X and mixed-format MI355X
 points also record the launch's ``kv_cache_dtype``. The two MI355X Qwen3.5 MXFP4 sweeps encode
@@ -26,6 +28,7 @@ are FP8 and its other linear layers are MXFP4.
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 import urllib.parse
@@ -37,6 +40,8 @@ ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "calibrations" / "public" / "corpus" / "inferencemax.yaml"
 API = "https://inferencex.semianalysis.com/api/v1/benchmarks?model="
 SNAPSHOT = "2026-12-17"
+# Earlier sweeps, kept separate from the scored corpus. See README.md for dates and limits.
+HISTORY = {"Llama-3.3-70B-Instruct-FP8": "2025-10-25", "gpt-oss-120b": "2026-04-01"}
 QWEN = "qwen3.5-397b-a17b"
 MODELS = {  # API model name -> (record model, Lamport model)
     "Llama-3.3-70B-Instruct-FP8": ("llama70b", "llama-3.1-70b"),
@@ -145,7 +150,9 @@ def formats(model: str, precision: str, machine: str) -> dict[str, Any]:
     return {"weight_format": "fp8", "kv_format": kv}
 
 
-def select(name: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def select(
+    name: str, records: list[dict[str, Any]], *, history: bool = False
+) -> list[dict[str, Any]]:
     record_model, model = MODELS[name]
     latest: dict[tuple[Any, ...], dict[str, Any]] = {}
     for r in records:
@@ -177,9 +184,20 @@ def select(name: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if int(r["num_decode_gpu"]) != tp or tp > 8 or r.get("decode_dp_attention"):
             continue
         metrics = r.get("metrics") or {}
-        tpot = metrics.get("mean_tpot")
-        if not tpot or tpot <= 0 or not (metrics.get("median_ttft") or 0) > 0:
-            continue
+        if history:
+            if (
+                engine != "vllm"
+                or r["decode_ep"] != 1
+                or r.get("pp") not in (None, 1)
+                or r.get("dp") not in (None, 1)
+                or int(r["conc"]) < 16
+                or not (metrics.get("median_itl") or 0) > 0
+            ):
+                continue
+        else:
+            tpot = metrics.get("mean_tpot")
+            if not tpot or tpot <= 0 or not (metrics.get("median_ttft") or 0) > 0:
+                continue
         key = (r["hardware"], engine, r["precision"], tp, r["decode_ep"], r["isl"], r["osl"],
                r["conc"], r["image"])  # fmt: skip
         if key not in latest or r["date"] > latest[key]["date"]:
@@ -232,9 +250,25 @@ def select(name: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "isl": round(0.9 * int(r["isl"])), "osl": round(0.9 * int(r["osl"])),
             "notes": notes,
         }  # fmt: skip
+        if history:
+            # The old untagged short-prompt MXFP4 launcher changes path above 16.
+            if (
+                model == "llama-3.1-70b"
+                and fmt["weight_format"] == "mxfp4"
+                and r["isl"] == 1024
+                and not r["image"]
+            ):
+                continue
+            out.append({"id": f"imax-{r['id']}-itl", **common, "metric": "itl",
+                        "statistic": "median", "value": float(r["metrics"]["median_itl"]),
+                        "unit": "s"})  # fmt: skip
+            if int(r["conc"]) != 16 or not (r["metrics"].get("median_ttft") or 0) > 0:
+                continue
         out.append({"id": f"imax-{r['id']}-ttft", **common, "metric": "ttft",
                     "statistic": "median", "value": float(r["metrics"]["median_ttft"]),
                     "unit": "s"})  # fmt: skip
+        if history:
+            continue
         tput = (r["metrics"].get("output_tput_per_gpu") or 0) * int(r["decode_tp"])
         if tput > 0:  # validation only (serving.py): never fitted
             out.append({"id": f"imax-{r['id']}-tput", **common, "metric": "throughput",
@@ -246,14 +280,26 @@ def select(name: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def main() -> int:
-    points = [p for name in MODELS for p in select(name, fetch(name))]
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--history", action="store_true", help="also fetch earlier replacement timings")
+    args = ap.parse_args()
+    files = {OUT: [p for name in MODELS for p in select(name, fetch(name))]}
+    if args.history:
+        history = []
+        for name, day in HISTORY.items():
+            rows = fetch(name, date=day)
+            if any(not r.get("date") or r["date"] > day for r in rows):
+                raise ValueError(f"{name}: unexpected dates in {day} snapshot")
+            history.extend(select(name, rows, history=True))
+        files[OUT.with_name("inferencemax-history.yaml")] = history
     OUT.parent.mkdir(parents=True, exist_ok=True)
     head = (
         "# SemiAnalysis InferenceMAX (InferenceX) results, downloaded by\n"
         "# experiments/public_calibration/fetch_inferencemax.py. Not redistributed.\n"
     )
-    OUT.write_bytes((head + json.dumps({"points": points}, indent=1) + "\n").encode("utf-8"))
-    print(f"wrote {OUT.relative_to(ROOT)}: {len(points)} points")
+    for path, data in files.items():
+        path.write_bytes((head + json.dumps({"points": data}, indent=1) + "\n").encode("utf-8"))
+        print(f"wrote {path.relative_to(ROOT)}: {len(data)} points")
     return 0
 
 

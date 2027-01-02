@@ -56,7 +56,7 @@ from pathlib import Path
 from typing import Any
 
 from lamport import _core, bench, energy, machine, planner, prefix
-from lamport.simulate import Wire
+from lamport.simulate import ReplacementTiming, Wire, replacement_summary
 from lamport.speculative import Speculative
 
 TIE_BAND = 0.10
@@ -1184,7 +1184,7 @@ class Sizer:
         ]
         return colo, dis
 
-    def run(self) -> dict[str, Any]:
+    def run(self, *, replacement: ReplacementTiming | None = None) -> dict[str, Any]:
         """Best colocated and best disaggregated layouts, and the verdict."""
         colo, dis = self.layouts()
         best_c = max(colo, key=lambda x: x.requests_per_s, default=None)
@@ -1195,14 +1195,21 @@ class Sizer:
         verdict = _verdict(rc, rd)
         simulation: dict[str, Any] | None = None
         if self.simulate_requests > 0:
-            simulation = {k: simulate_layout(self, lay, requests=self.simulate_requests)
-                          for k, lay in (("colocated", best_c), ("disaggregated", best_d))
-                          if lay is not None}  # fmt: skip
+            simulation = {
+                k: simulate_layout(
+                    self, lay, requests=self.simulate_requests, replacement=replacement
+                )
+                for k, lay in (("colocated", best_c), ("disaggregated", best_d))
+                if lay is not None
+            }
             sc = simulation.get("colocated", {}).get("simulated_requests_per_s", 0.0)
             sd = simulation.get("disaggregated", {}).get("simulated_requests_per_s", 0.0)
             simulation["ratio"] = sd / sc if sc else None
             simulation["analytic_verdict"] = verdict
-            verdict = _verdict(sc, sd)
+            if replacement is None:
+                verdict = _verdict(sc, sd)
+            else:
+                simulation["verdict_basis"] = "analytic"
         out = {
             "schema": "pd-sizing-v1",
             "targets": {
@@ -1332,6 +1339,30 @@ def _verdict(colocated: float, disaggregated: float) -> str:
     return "neither layout meets the targets"
 
 
+def _simulation_lines(sim: dict[str, Any], verdict: str) -> list[str]:
+    out = []
+    for kind in ("colocated", "disaggregated"):
+        if kind in sim:
+            v, a = sim[kind], sim[kind]["at_analytic_rate"]
+            if "prompt_scale" in v:
+                out.append(replacement_summary(v))
+            out.append(
+                f"simulated {kind}: {v['simulated_requests_per_s']:.2f} req/s meets the "
+                f"targets ({v['ratio']:.2f}x the analytic rate); at the analytic rate TTFT "
+                f"mean {a['ttft']['mean'] * 1e3:.0f} ms, p99 {a['ttft']['p99'] * 1e3:.0f} ms"
+            )
+    if sim.get("verdict_basis") == "analytic":
+        if "colocated" not in sim:
+            out.append("replacement timing skipped because no colocated layout is feasible")
+        out.append(
+            "Using the analytic verdict and ratio because replacement timing applies "
+            "only to the colocated simulation."
+        )
+    elif sim["analytic_verdict"] != verdict:
+        out.append(f"analytic verdict was: {sim['analytic_verdict']}")
+    return out
+
+
 def report(r: dict[str, Any]) -> str:
     """Plain-text summary."""
     out = [
@@ -1367,17 +1398,8 @@ def report(r: dict[str, Any]) -> str:
             out.append(e)
     sim = r.get("simulation")
     if sim:
-        for kind in ("colocated", "disaggregated"):
-            if kind in sim:
-                v, a = sim[kind], sim[kind]["at_analytic_rate"]
-                out.append(
-                    f"simulated {kind}: {v['simulated_requests_per_s']:.2f} req/s meets the "
-                    f"targets ({v['ratio']:.2f}x the analytic rate); at the analytic rate TTFT "
-                    f"mean {a['ttft']['mean'] * 1e3:.0f} ms, p99 {a['ttft']['p99'] * 1e3:.0f} ms"
-                )
-        if sim["analytic_verdict"] != r["verdict"]:
-            out.append(f"analytic verdict was: {sim['analytic_verdict']}")
-    ratio = sim["ratio"] if sim else r["ratio"]
+        out.extend(_simulation_lines(sim, r["verdict"]))
+    ratio = sim["ratio"] if sim and sim.get("verdict_basis") != "analytic" else r["ratio"]
     out.append(
         f"verdict: {r['verdict']}"
         + (f" (disaggregated / colocated = {ratio:.2f}x)" if ratio is not None else "")
@@ -1420,14 +1442,26 @@ def _instances(sizer: Sizer, lay: Layout,
 
 
 def simulate_layout(
-    sizer: Sizer, lay: Layout, *, requests: int = 1500, seed: int = 0, iterations: int = 7
+    sizer: Sizer,
+    lay: Layout,
+    *,
+    requests: int = 1500,
+    seed: int = 0,
+    iterations: int = 7,
+    replacement: ReplacementTiming | None = None,
 ) -> dict[str, Any]:
     """Check an analytic layout by simulation: its metrics at the analytic rate, and the
     highest simulated rate (bisection) at which mean TTFT and mean TPOT meet the targets and
     the queue stays stable."""
     from lamport import simulate  # noqa: PLC0415
 
-    step_time = simulate.cached(sizer.cm.step_time)
+    adjustment = None
+    if replacement is not None and lay.kind == "colocated":
+        instances, _ = _instances(sizer, lay)
+        adjustment = replacement.adjustment(sizer.cm.step_time, instances[0], images=sizer.images)
+    step_time = simulate.cached(
+        sizer.cm.step_time, prompt_scale=adjustment.scale if adjustment else 1.0
+    )
 
     def run(rate: float) -> simulate.SimResult:
         insts, xfer = _instances(sizer, lay, rate)
@@ -1450,6 +1484,7 @@ def simulate_layout(
         lo, hi = (mid, hi) if ok(run(mid)) else (lo, mid)
     return {"analytic_requests_per_s": analytic, "simulated_requests_per_s": lo,
             "ratio": lo / analytic if analytic > 0 else None,
+            **(adjustment.fields() if adjustment else {}),
             "at_analytic_rate": asdict(at), "requests": requests, "seed": seed}  # fmt: skip
 
 

@@ -6,10 +6,13 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from lamport import _core, machine
 from lamport.speculative import Speculative
+
+if TYPE_CHECKING:
+    from lamport.simulate import ReplacementTiming
 
 Mode = Literal["hal", "engine"]
 
@@ -50,6 +53,7 @@ def plan(
     redundant_per_rank: Sequence[int] = (0,),
     uneven_stages: bool = True,
     simulate_requests: int = 0,
+    replacement: ReplacementTiming | None = None,
     kv_probability: float | None = None,
     exact_stages: bool = False,
     knobs: Sequence[str] = (),
@@ -134,7 +138,7 @@ def plan(
                 concurrency=len(state["contexts"]),
                 tpot_s=float(result["ir"]["prediction"]["tpot_s"]),
                 requests=simulate_requests, max_model_len=max_model_len,
-                images_per_request=images,
+                images_per_request=images, replacement=replacement,
             )  # fmt: skip
         except ValueError as e:
             result["load"] = {"error": str(e)}

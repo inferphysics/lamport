@@ -1,6 +1,6 @@
 """Replay published high-concurrency runs through Lamport's serving simulator.
 
-Usage: ``python experiments/public_calibration/serving.py [--limit N] [--prefill-from PATH]`` (after
+Usage: ``python experiments/public_calibration/serving.py [--limit N] [--history]`` (after
 ``fetch_inferencemax.py``).
 
 ``lamport pd`` sizes capacity with the serving simulator (continuous batching, chunked prefill,
@@ -15,6 +15,8 @@ model, for comparison). It compares, per run:
 - mean TPOT: the decode fit used these runs' TPOT, so in sample for the calibrated model;
 - output tokens/s per GPU: never fitted.
 
+The default replay uses only the shipped costs. --history opts into the separate
+same-deployment history score. --prefill-from PATH runs the separate prefill experiment.
 Writes ``results/public_calibration/serving.json`` and prints a summary table.
 """
 
@@ -29,6 +31,7 @@ import sys
 import tempfile
 import zlib
 from collections import defaultdict
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -62,7 +65,9 @@ def requests(isl: int, osl: int, n: int, seed: int) -> list[sim.Req]:
             for _ in range(n)]  # fmt: skip
 
 
-def replay(p: public.Point, calibration: Path | None) -> dict[str, float]:
+def replay(
+    p: public.Point, calibration: Path | None, timing: sim.ReplacementTiming | None = None
+) -> dict[str, float]:
     """Simulate the run behind TPOT point ``p``: median TTFT, mean TPOT, output tok/s per GPU."""
     cfg = ROOT / "models" / p.model / "config.json"
     cm = _core.CostModel(str(cfg), str(ROOT / "machines" / f"{p.machine}.yaml"), "{}",
@@ -82,11 +87,16 @@ def replay(p: public.Point, calibration: Path | None) -> dict[str, float]:
     # seeded suffix, but let the first C measured requests compete for the full
     # prefill budget together. There is no persistent prefix cache in this model.
     measured = reqs[2 * c :]
-    r = sim.simulate(sim.cached(cm.step_time), [inst], measured, concurrency=c)
+    scale = timing.adjustment(cm.step_time, inst).scale if timing and calibration else 1.0
+    clock = sim.cached(cm.step_time, prompt_scale=scale)
+    r = sim.simulate(clock, [inst], measured, concurrency=c)
     t0 = min(q.arrival for q in measured)
     t1 = max(q.finish or 0.0 for q in measured)
     out = sum(q.output for q in measured)
-    return {"ttft": r.ttft["p50"], "tpot": r.tpot["mean"], "tput_per_gpu": out / (t1 - t0) / p.tp}
+    result = {"ttft": r.ttft["p50"], "tpot": r.tpot["mean"], "tput_per_gpu": out / (t1 - t0) / p.tp}
+    if timing and calibration:
+        result["prompt_scale"] = scale
+    return result
 
 
 ProfileKey = tuple[str, str, str, str, str, str | None, bool, int, int]
@@ -114,6 +124,65 @@ def _run_id(p: public.Point) -> str | None:
         p.source.url,
     )
     return m[1] if m else None
+
+
+def replacement_timings(
+    samples: list[public.Point], runs: list[public.Point], index: dict[str, Any]
+) -> dict[str, sim.ReplacementTiming]:
+    """Exclude entire Actions runs, including attempts and rows beyond --limit, before matching."""
+    held_out = {_run_id(p) for p in runs}
+    if None in held_out:
+        raise ValueError("replacement timing requires InferenceX run URLs for all replay points")
+
+    def supported(p: public.Point) -> bool:
+        return (p.engine == "vllm" and not p.single_batch and not p.expert_parallel
+                and p.pp == p.dp == 1 and bool(p.source.date))  # fmt: skip
+
+    def key(p: public.Point) -> tuple[Any, ...]:
+        return (p.machine, p.model, p.weight_format, p.expert_format, p.kv_format, p.tp,
+                p.isl, p.osl)  # fmt: skip
+
+    groups: dict[tuple[Any, ...], list[public.Point]] = defaultdict(list)
+    for p in samples:
+        if (
+            not supported(p)
+            or p.statistic != "median"
+            or p.concurrency < 16
+            or not (p.metric == "itl" or (p.metric == "ttft" and p.concurrency == 16))
+        ):
+            continue
+        source = _run_id(p)
+        if source is not None and source not in held_out:
+            groups[key(p)].append(p)
+
+    timings = {}
+    for p in runs:
+        if not supported(p):
+            continue
+        points = [
+            q
+            for q in groups[key(p)]
+            if date.fromisoformat(q.source.date) < date.fromisoformat(p.source.date)
+        ]
+        # Do not splice sweeps from different images, or choose among duplicate anchors.
+        if len({q.engine_version for q in points}) != 1:
+            continue
+        anchors = [q for q in points if q.metric == "ttft"]
+        reference = [q for q in points if q.metric == "itl" and q.concurrency == 16]
+        intervals = sorted((q.concurrency, q.value) for q in points if q.metric == "itl")
+        overhead = (index.get(p.machine + ".vllm", {}).get("ttft") or {}).get("serving_overhead_s")
+        if (
+            len(anchors) != 1
+            or len(reference) != 1
+            or reference[0].source.url != anchors[0].source.url
+            or overhead is None
+            or len({c for c, _ in intervals}) != len(intervals)
+        ):
+            continue
+        timings[p.id] = sim.ReplacementTiming(
+            p.tp, p.isl, p.osl, anchors[0].value, tuple(intervals), overhead
+        )
+    return timings
 
 
 def profile_groups(
@@ -184,7 +253,11 @@ def fit_profiles(
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=0, help="at most this many runs per machine")
-    ap.add_argument(
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--history", action="store_true", help="score separately with same-deployment history"
+    )
+    mode.add_argument(
         "--prefill-from",
         type=Path,
         help="experiment with model-specific prefill from a saved InferenceX corpus, "
@@ -196,6 +269,16 @@ def main() -> int:
     by_id = {p.id: p for p in pts}
     runs = [p for p in pts if p.engine == "vllm" and p.metric == "tpot"
             and p.concurrency >= MIN_CONCURRENCY and _nominal(p.osl) <= MAX_OSL]  # fmt: skip
+    if args.history:
+        history = CORPUS.with_name("inferencemax-history.yaml")
+        if not history.is_file():
+            ap.error(
+                "Missing inferencemax-history.yaml. Run fetch_inferencemax.py --history first."
+            )
+        timings = replacement_timings(public.load_corpus(history), runs, index)
+        print(f"Earlier replacement measurements match {len(timings)}/{len(runs)} runs.")
+        print(f"History SHA-256: {hashlib.sha256(history.read_bytes()).hexdigest()}")
+        return report(runs, by_id, index, args.limit, {}, timings)
     if args.prefill_from is None:
         return report(runs, by_id, index, args.limit, {})
     samples = public.load_corpus(args.prefill_from)
@@ -211,6 +294,7 @@ def report(
     index: dict[str, Any],
     limit: int,
     profiles: dict[ProfileKey, Path],
+    timings: dict[str, sim.ReplacementTiming] | None = None,
 ) -> int:
     per_machine: dict[str, list[public.Point]] = defaultdict(list)
     for p in sorted(runs, key=lambda q: q.id):
@@ -226,10 +310,13 @@ def report(
                 continue
             profile = profiles.get(profile_key(p), cal)
             try:
-                got = {"calibrated": replay(p, profile), "uncalibrated": replay(p, None)}
+                timing = (timings or {}).get(p.id)
+                calibrated = replay(p, profile, timing) if timing else replay(p, profile)
+                got = {"calibrated": calibrated, "uncalibrated": replay(p, None)}
             except ValueError:
                 skipped[name] += 1  # the plan doesn't fit at this batch on Lamport's reserve
                 continue
+            scale = calibrated.pop("prompt_scale", None)
             want = {"ttft": ttft.value, "tpot": p.value, "tput_per_gpu": tput.value / p.tp}
             t0 = (index.get(f"{name}.vllm", {}).get("ttft") or {}).get("serving_overhead_s", 0.0)
             got["calibrated_plus_overhead"] = got["calibrated"] | {
@@ -238,8 +325,15 @@ def report(
             rows.append({"machine": name, "id": p.id, "model": p.model, "tp": p.tp,
                          "concurrency": p.concurrency, "isl": _nominal(p.isl),
                          "osl": _nominal(p.osl), "published": want, **got})  # fmt: skip
+            if scale is not None:
+                rows[-1]["prompt_scale"] = scale
     RESULTS.mkdir(parents=True, exist_ok=True)
     result: dict[str, Any] = {"rows": rows, "skipped": skipped}
+    if timings is not None:
+        result["with_same_deployment_history"] = True
+        print("Separate replay with same-deployment history (--history).")
+        applied = sum(r.get("prompt_scale", 1.0) != 1.0 for r in rows)
+        print(f"Adjusted prompt increments in {applied}/{len(rows)} simulations.")
     if profiles:
         result["prefill_profiles"] = len(profiles)
     (RESULTS / "serving.json").write_bytes(json.dumps(result, indent=1).encode("utf-8"))

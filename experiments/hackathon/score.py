@@ -137,7 +137,12 @@ def ttft() -> int:
     path = RESULTS / "serving.json"
     if not path.is_file():
         return _fail("run experiments/public_calibration/serving.py first")
-    rows = json.loads(path.read_text(encoding="utf-8"))["rows"]
+    result = json.loads(path.read_text(encoding="utf-8"))
+    rows = result["rows"]
+    label = "3 TTFT under load"
+    if result.get("with_same_deployment_history"):
+        label += " with same-deployment history"
+        print(label)
     index = json.loads((ROOT / "calibrations" / "public" / "index.json").read_text("utf-8"))
     tt, tp = [], []
     for m in sorted({r["machine"] for r in rows}):
@@ -152,7 +157,7 @@ def ttft() -> int:
           f"(must stay <= {BASELINE_TPUT + GUARD_SLACK:.1%}); {len(rows)} runs")  # fmt: skip
     if g > BASELINE_TPUT + GUARD_SLACK:
         return _fail("throughput error got worse")
-    _row("3 TTFT under load", f"{s:.1%}", f"throughput {g:.1%}, {len(rows)} runs")
+    _row(label, f"{s:.1%}", f"throughput {g:.1%}, {len(rows)} runs")
     return 0
 
 

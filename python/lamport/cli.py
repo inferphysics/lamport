@@ -42,6 +42,7 @@ from lamport import (
     vendor,
 )
 from lamport.hal.api import HalError
+from lamport.simulate import ReplacementTiming, replacement_summary
 
 
 def _check(args: argparse.Namespace) -> int:
@@ -63,8 +64,34 @@ def _check(args: argparse.Namespace) -> int:
     return status
 
 
+def _replacement_timing(path: str) -> ReplacementTiming:
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        data["itl_s"] = tuple((c, t) for c, t in data["itl_s"])
+        return ReplacementTiming(**data)
+    except (OSError, KeyError, TypeError, ValueError, OverflowError) as e:
+        raise argparse.ArgumentTypeError(f"invalid replacement timing: {e}") from e
+
+
+def _add_replacement_timing(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--replacement-timing",
+        type=_replacement_timing,
+        metavar="FILE",
+        help="closed-loop median TTFT/ITL measurements for this deployment (JSON); "
+        "calibrate only simulated colocated prompt times",
+    )
+
+
 def _plan(args: argparse.Namespace) -> int:
     try:
+        if args.replacement_timing and (
+            not args.workload
+            or args.sim_requests <= 0
+            or args.mix
+            or len(set(args.engine or [])) > 1
+        ):
+            raise ValueError("--replacement-timing needs a simulated workload and one engine")
         if len(set(args.engine or [])) > 1 and (
             args.calibration == "public" or args.engine_calibration
         ):
@@ -78,6 +105,8 @@ def _plan(args: argparse.Namespace) -> int:
 def _print_load(load: dict[str, Any] | None) -> None:
     if not load:
         return
+    if "prompt_scale" in load:
+        print(replacement_summary(load))
     if "error" in load:
         print(f"TTFT under load: not simulated ({load['error']})")
     elif load["ttft_s"] is None:
@@ -544,6 +573,7 @@ def _plan_checked(args: argparse.Namespace) -> int:
         args.model,
         args.machine,
         **_plan_options(args, spec=spec),
+        replacement=args.replacement_timing,
     )
     if result is None:
         print("no feasible plan: the model and KV do not fit this machine", file=sys.stderr)
@@ -1809,7 +1839,7 @@ def _pd_tail(args: argparse.Namespace, sizer: disagg.Sizer) -> dict[str, Any]:
 def _pd_mean(args: argparse.Namespace, sizer: disagg.Sizer) -> dict[str, Any]:
     if args.trace is not None:
         raise ValueError("--trace goes with --tail")
-    return sizer.run()
+    return sizer.run(replacement=args.replacement_timing)
 
 
 def _write_record(path: str | None, record: dict[str, Any] | None) -> None:
@@ -2211,6 +2241,13 @@ def _pd_other(args: argparse.Namespace, formats: dict[str, Any]) -> int | None:
 
 
 def _pd(args: argparse.Namespace) -> int:
+    if args.replacement_timing and (
+        args.simulate <= 0 or args.tail or args.mix or args.decode_machine or args.deployment_graph
+    ):
+        print(
+            "lamport pd: --replacement-timing needs --simulate on a single machine", file=sys.stderr
+        )
+        return 2
     formats = _pd_formats(args)
     if (code := _pd_speculative(args)) is not None:
         return code
@@ -2432,6 +2469,18 @@ def _add_price_flags(p: Any) -> None:
     )
 
 
+def _add_pd_simulation_args(p: argparse.ArgumentParser) -> None:
+    _add_replacement_timing(p)
+    p.add_argument(
+        "--simulate",
+        type=int,
+        default=0,
+        metavar="N",
+        help="check both layouts by simulating N requests (verdict from the simulated rates "
+        "unless --replacement-timing is set)",
+    )
+
+
 def _add_pd_parser(sub: Any) -> None:
     p = sub.add_parser(
         "pd", help="size prefill and decode pools: disaggregate or colocate, and how many devices"
@@ -2547,13 +2596,7 @@ def _add_pd_parser(sub: Any) -> None:
     )
     _add_request_args(p)
     _add_mix_args(p, sizes=True)
-    p.add_argument(
-        "--simulate",
-        type=int,
-        default=0,
-        metavar="N",
-        help="check both layouts by simulating N requests (verdict from the simulated rates)",
-    )
+    _add_pd_simulation_args(p)
     p.add_argument(
         "--engine",
         action="append",
@@ -2732,6 +2775,7 @@ def _add_plan_parser(sub: Any) -> None:
     p.add_argument("--concurrency", type=int)
     p.add_argument("--context", type=float, help="tokens per request")
     p.add_argument("--workload", help="workload-v1 file (instead of --concurrency and --context)")
+    _add_replacement_timing(p)
     p.add_argument(
         "--sim-requests",
         type=int,

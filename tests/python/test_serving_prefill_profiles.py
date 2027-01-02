@@ -43,6 +43,70 @@ def _point(run: int, attempt: int = 1) -> public.Point:
     )
 
 
+def test_replay_requires_explicit_history_even_after_fetch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    corpus = tmp_path / "inferencemax.yaml"
+    history = tmp_path / "inferencemax-history.yaml"
+    history.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(serving, "CORPUS", corpus)
+    monkeypatch.setattr(serving, "RESULTS", tmp_path)
+    result = tmp_path / "serving.json"
+    with patch.object(public, "load_corpus", return_value=[]) as load:
+        monkeypatch.setattr("sys.argv", ["serving.py"])
+        assert serving.main() == 0
+        load.assert_called_once_with(corpus)
+        assert json.loads(result.read_bytes()) == {"rows": [], "skipped": {}}
+        assert "history" not in capsys.readouterr().out
+
+        monkeypatch.setattr("sys.argv", ["serving.py", "--history"])
+        assert serving.main() == 0
+        load.assert_called_with(history)
+        assert json.loads(result.read_bytes())["with_same_deployment_history"] is True
+        assert "with same-deployment history" in capsys.readouterr().out
+
+        history.unlink()
+        with pytest.raises(SystemExit, match="2"):
+            serving.main()
+        assert "fetch_inferencemax.py --history" in capsys.readouterr().err
+
+
+def test_replacement_history_excludes_entire_runs_and_future_observations() -> None:
+    target = replace(_point(1), metric="tpot", concurrency=32, value=float("nan"))
+    held = replace(_point(2), metric="tpot", concurrency=32)
+    earlier = replace(
+        _point(3), source=replace(_point(3).source, date="2025-12-01"), concurrency=16
+    )
+    interval = replace(earlier, metric="itl", value=0.01)
+    history = [earlier, interval, replace(interval, concurrency=32, value=0.015)]
+    other_attempt = replace(_point(2, 2).source, date="2025-12-01")
+    extra = [
+        replace(interval, source=other_attempt),
+        replace(interval, source=_point(3).source),  # same day
+        replace(interval, source=replace(earlier.source, date="2026-02-01")),
+        replace(interval, source=replace(earlier.source, url="unknown")),
+        replace(interval, metric="ttft", concurrency=32, value=float("nan")),
+        replace(interval, metric="throughput", value=float("nan")),
+        replace(interval, engine="sglang"),
+        replace(interval, tp=8),
+        replace(interval, isl=100),
+        replace(interval, kv_format="fp8"),
+        replace(interval, single_batch=True),
+    ]
+    got = serving.replacement_timings(history + extra, [target, held], INDEX)
+    assert got[target.id].itl_s == ((16, 0.01), (32, 0.015))
+    assert got[target.id].ttft_s == earlier.value
+    assert not serving.replacement_timings([earlier], [target], INDEX)
+    mismatched = replace(interval, source=replace(_point(4).source, date="2025-12-01"))
+    assert not serving.replacement_timings([earlier, mismatched], [target], INDEX)
+    assert not serving.replacement_timings([*history, interval], [target], INDEX)
+    assert not serving.replacement_timings(history, [target], {})
+    mixed = [earlier, replace(interval, engine_version="different")]
+    assert not serving.replacement_timings(mixed, [target], INDEX)
+    with pytest.raises(ValueError, match="run URLs"):
+        serving.replacement_timings(history, [replace(target, source=extra[3].source)], INDEX)
+
+
 def test_no_target_run_can_train_even_on_another_attempt() -> None:
     target = replace(_point(1), metric="tpot", concurrency=32, osl=922)
     clean = _point(2)

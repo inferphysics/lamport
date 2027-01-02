@@ -544,9 +544,16 @@ class InverseResult:
     ttft_target_s: float | None = None
     prompt_tokens: int | None = None
     calibration_sha256: str | None = None
+    # Machines ruled out by the TPOT floor without planning (#548).
+    cut: int = 0
 
 
 Idx = tuple[int, ...]
+
+
+def _cuts_on() -> bool:
+    """``LAMPORT_DESIGN_CUTS=0`` plans every machine the search reaches, for comparison."""
+    return os.environ.get("LAMPORT_DESIGN_CUTS", "1") != "0"
 
 
 def _formats(weight_format: str, kv_format: str, compute_format: str | None, *,
@@ -603,6 +610,12 @@ class _Inverse:
         self.pool = ThreadPoolExecutor(self.workers) if self.workers > 1 else None
         self.memo: dict[Idx, Point] = {}
         self.warnings: set[str] = set()
+        # Per machine: a lower bound on its best plan's TPOT, and the limit it was tightened to.
+        self.floors: dict[Idx, tuple[float, float]] = {}
+        self.cut: set[Idx] = set()
+        # The floor is checked against every search on plain decoding (#365); a drafter's
+        # speculative step is left to the planner.
+        self.cuts = _cuts_on() and draft is None
 
     def _check(self, param: str) -> bool:
         """Validate a varied parameter; ``True`` for a device count."""
@@ -711,6 +724,41 @@ class _Inverse:
                        best.get("ttft_s"), excluded)  # fmt: skip
         return pt
 
+    def floor_at(self, idx: Idx, target: float) -> float:
+        """A lower bound on the TPOT of every plan the search can return at ``idx``, without
+        planning it (#548): per split the search tries, its roofline bound, tightened below
+        ``target`` by the capacity-aware relaxation of its placement (the bound the search
+        itself prunes by, #365), minimised over the splits. Infinite if no split fits even
+        fractionally. A TTFT target only narrows the plans, so the bound holds with one."""
+        got = self.floors.get(idx)
+        # A floor tightened below a higher limit decides ``> target`` the same way.
+        if got is not None and (got[0] > target or got[1] >= target):
+            return got[0]
+        m = self.machine(idx)
+        cm = self._model_at(m)
+        f = cm.tpot_floor(self.plan_json, self.state_json, int(m["device_count"]),
+                          list(self.groups), [], [0], False, False, [], self.mode, target,
+                          None)  # fmt: skip
+        v = math.inf if f is None else float(f)
+        self.floors[idx] = (v, target)
+        return v
+
+    def _ruled_out(self, idx: Idx, target: float) -> bool:
+        """``idx`` misses ``target`` without planning: a machine at least as large misses it
+        (planned, or by its floor), or its own floor does."""
+        if any(_tpot(q) > target and self.le(idx, i) for i, q in self.memo.items()):
+            return True
+        if not self.cuts:
+            return False
+        if any(f > target and self.le(idx, i) for i, (f, _) in self.floors.items()):
+            return True
+        if idx in self.memo:
+            return False
+        if self.floor_at(idx, target) > target:
+            self.cut.add(idx)
+            return True
+        return False
+
     def _check_monotone(self, idx: Idx, pt: Point) -> None:
         """The pruning rests on TPOT never growing with resources: check every comparable pair."""
         for other, q in self.memo.items():
@@ -752,7 +800,7 @@ class _Inverse:
                         if nb not in seen:
                             seen.add(nb)
                             heapq.heappush(heap, (self.cost(nb), nb))
-                if not any(_tpot(q) > target and self.le(idx, i) for i, q in self.memo.items()):
+                if not self._ruled_out(idx, target):
                     batch.append(idx)
             self.evaluate_many(batch)
             for idx in batch:
@@ -850,6 +898,7 @@ def _result(inv: _Inverse, prices: Book, st: _Setup, results: list[Cheapest],
         None if st.ttft is None else st.ttft[0],
         None if st.ttft is None else st.ttft[1],
         None if cal is None else cal.sha256,
+        len(inv.cut - inv.memo.keys()),
     )
 
 
@@ -1069,6 +1118,8 @@ class FrontierResult:
     prompt_tokens: int | None = None
     calibration_sha256: str | None = None
     bracket: bool = False
+    # Machines ruled out by the TPOT floor without planning (#548).
+    cut: int = 0
 
 
 def _staircase(inv: _Inverse) -> list[Point]:
@@ -1171,6 +1222,7 @@ def frontier(
         None if st.ttft is None else st.ttft[1],
         None if est.calibration is None else est.calibration.sha256,
         bracket,
+        sum(len(inv.cut - inv.memo.keys()) for inv in invs.values()),
     )
 
 

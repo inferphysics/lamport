@@ -21,9 +21,11 @@
 
 mod cache;
 pub use cache::clear_stage_cache;
+pub(super) use cache::uniform_reads;
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::{Bound, RangeBounds};
+use std::sync::Arc;
 
 use highs::{HighsModelStatus, HighsSolutionStatus, RowProblem, Sense};
 
@@ -370,6 +372,46 @@ pub struct Placed {
     pub mip_gap: f64,
 }
 
+// Keep only one row per run while trying pipeline boundaries. A trial cannot
+// escape into the public API, TTFT or engine code before expanding its runs.
+pub(super) struct Trial {
+    placed: Placed,
+    representatives: Vec<u32>,
+}
+
+impl From<Placed> for Trial {
+    fn from(placed: Placed) -> Self {
+        Self {
+            placed,
+            representatives: Vec::new(),
+        }
+    }
+}
+
+impl Trial {
+    pub(super) fn step(&self) -> &StepResult {
+        &self.placed.step
+    }
+
+    pub(super) fn sizes(&self, layers: u32) -> Result<Vec<u32>, CostError> {
+        self.placed.plan.stages(layers)
+    }
+
+    pub(super) fn finish(mut self) -> Placed {
+        let rows = &mut self.placed.plan.layer_placement;
+        let mut source = String::new();
+        for (i, &rep) in self.representatives.iter().enumerate() {
+            if i == rep as usize {
+                source = rep.to_string();
+            } else {
+                let copy = rows[&source].clone();
+                rows.insert(i.to_string(), copy);
+            }
+        }
+        self.placed
+    }
+}
+
 /// Canonical key for a pipeline stage's aggregated LP (per-type counts + boundary roles).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct StageLpKey {
@@ -390,7 +432,7 @@ pub(crate) struct StageMilpKey {
 #[derive(Clone, Debug)]
 pub(crate) struct StageSolution {
     /// Per-layer `(weights, expert, kv)` tier fractions, length = stage layer count.
-    layers: Vec<[Fractions; 3]>,
+    layers: Vec<Arc<[Fractions; 3]>>,
     /// LM head tier fractions (present when `has_head`).
     head: Option<Fractions>,
     /// Embedding tier fractions (present when `has_emb`).
@@ -646,9 +688,10 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
 
     /// Analytical lower bound on the total stage compute+read time (seconds, plus `t_const`),
     /// proven `<= placement_relaxation` using directed downward rounding. Returns `None` if
-    /// capacity pre-check proves infeasibility.
+    /// capacity pre-check proves infeasibility. The second return value is
+    /// a cache hit, used only to decide whether to start helper threads.
     #[allow(clippy::too_many_lines)]
-    pub(crate) fn capacity_lower_bound(&self, sizes: &[u32]) -> Option<f64> {
+    pub(crate) fn capacity_lower_bound(&self, sizes: &[u32]) -> Option<(f64, bool)> {
         let mv = &self.cm.mv;
         let np = mv.num_paths();
         let all_bw_up =
@@ -678,6 +721,14 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             path_bw.push(bw);
         }
 
+        let cache_key = if cache::enabled() {
+            self.capacity_key(sizes, &path_bw, all_bw_up, weights_bound)
+        } else {
+            None
+        };
+        if let Some(v) = cache_key.as_deref().and_then(cache::known) {
+            return Some((v, true));
+        }
         let mut bw_levels: Vec<f64> = path_bw.iter().copied().filter(|&b| b > 0.0).collect();
         bw_levels.sort_by(|a, b| b.total_cmp(a));
         bw_levels.dedup();
@@ -788,7 +839,10 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             }
             total_s = add_down(total_s, add_down(stage_lb, stage_const));
         }
-        Some(total_s)
+        if let Some(k) = cache_key {
+            cache::remember(k, total_s);
+        }
+        Some((total_s, false))
     }
 
     /// Solve the continuous LP relaxation of one stage by aggregating identical layer types,
@@ -991,9 +1045,21 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
     /// Stage-decomposed continuous LP relaxation for `sizes` (summed across all stages, rounded
     /// strictly downward).
     pub(crate) fn relaxation_for_stages(&self, sizes: &[u32]) -> Result<Option<f64>, CostError> {
-        Ok(self
+        let key = if cache::enabled() {
+            self.continuous_key(sizes)
+        } else {
+            None
+        };
+        if let Some(v) = key.as_deref().and_then(cache::known) {
+            return Ok(Some(v));
+        }
+        let result = self
             .relaxation_stage_times(sizes)?
-            .map(|times| times.into_iter().fold(0.0, add_down)))
+            .map(|times| times.into_iter().fold(0.0, add_down));
+        if let (Some(k), Some(v)) = (key, result) {
+            cache::remember(k, v);
+        }
+        Ok(result)
     }
 
     /// Canonical weight of putting a class reading `read_bytes` per step on tier `t`, for a layer
@@ -1054,7 +1120,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
     fn tied_emb_fraction(
         &self,
         slice: &[usize],
-        layers: &[[Fractions; 3]],
+        layers: &[Arc<[Fractions; 3]>],
         head: Option<&Fractions>,
     ) -> Option<Fractions> {
         let Some(hf) = head else {
@@ -1464,22 +1530,35 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             (pb, all_mask_cols, xh_base, xe_base, xd_base, zd_idx)
         };
 
-        let (milp, all_mask_cols, xh_base, xe_base, xd_base, _) = build_pb();
-        let floors = type_infos
-            .iter()
-            .map(|t| self.mask_time_floor(t))
-            .collect::<Option<Vec<_>>>();
-        let Some((xs, obj_us, gap)) = cache::point(
-            &milp,
-            floors.as_deref().map(|v| (all_mask_cols.as_slice(), v)),
-        )?
+        let Some(projection) = self.columns(&type_infos, has_head, need_xe_vars, || {
+            let (milp, masks, head, embedding, draft, _) = build_pb();
+            let floors = type_infos
+                .iter()
+                .map(|t| self.mask_time_floor(t))
+                .collect::<Option<Vec<_>>>();
+            let Some(point) =
+                cache::point(&milp, floors.as_deref().map(|v| (masks.as_slice(), v)))?
+            else {
+                return Ok(None);
+            };
+            Ok(Some(cache::Columns {
+                masks,
+                head,
+                embedding,
+                draft,
+                point,
+            }))
+        })?
         else {
             return Ok(AggregatedSolve::Solved(None));
         };
+        let (xh_base, xe_base, xd_base) = (projection.head, projection.embedding, projection.draft);
+        let (ref xs, obj_us, gap) = projection.point;
+        let all_mask_cols = &projection.masks;
 
         // Reconstruct per-type layer lists in canonical order (decision 0017): groups that use
         // `first_slow_path` go to the type's latest layers, and within each, slower groups later.
-        let mut per_type_layers: Vec<Vec<[Fractions; 3]>> = vec![Vec::new(); n_types];
+        let mut per_type_layers = vec![Vec::new(); n_types];
         {
             let mut buf = vec![0.0; nt];
             for (ti, info) in type_infos.iter().enumerate() {
@@ -1526,21 +1605,18 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
                 groups.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
                 let out = &mut per_type_layers[info.tid];
                 out.reserve(info.cnt);
-                for (_, _, count, fracs) in groups {
-                    for _ in 0..count {
-                        out.push(fracs.clone());
-                    }
+                // Consume with pop below, so push in reverse canonical order.
+                for (_, _, count, fracs) in groups.into_iter().rev() {
+                    // All layers assigned to this mask share one immutable set of maps.
+                    out.extend(std::iter::repeat_n(Arc::new(fracs), count));
                 }
             }
         }
 
-        let mut cursors = vec![0usize; n_types];
-        let mut layers = Vec::with_capacity(slice.len());
-        for &tid in slice {
-            let idx = cursors[tid];
-            cursors[tid] += 1;
-            layers.push(per_type_layers[tid][idx].clone());
-        }
+        let layers: Vec<_> = slice
+            .iter()
+            .map(|&tid| per_type_layers[tid].pop().expect("mask counts checked"))
+            .collect();
 
         let head = has_head.then(|| self.to_fractions(&xs[xh_base..xh_base + nt]));
         let emb = if need_xe_vars {
@@ -1921,7 +1997,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
         let mut layers = Vec::with_capacity(nl);
         for l in order {
             let get = |c: usize| self.to_fractions(&xs[(l * 3 + c) * nt..(l * 3 + c + 1) * nt]);
-            layers.push([get(0), get(1), get(2)]);
+            layers.push(Arc::new([get(0), get(1), get(2)]));
         }
         let head = has_head.then(|| self.to_fractions(&xs[xh_base..xh_base + nt]));
         let emb = if need_xe_vars {
@@ -2518,9 +2594,36 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
         eval_state: &State,
         stage_cache: &mut StageMilpCache,
     ) -> Result<Option<Placed>, CostError> {
-        let nl = self.cm.model.layers.len();
-        #[allow(clippy::cast_possible_truncation)]
-        let sizes = plan_override.stages(nl as u32)?;
+        Ok(self
+            .trial_for_stages(plan_override, eval_state, stage_cache)?
+            .map(Trial::finish))
+    }
+
+    // Multiple tensors (Q, K, V, norms) may share one class. Clone its
+    // fractions only once when building a row.
+    fn layer_row(
+        layer: &super::inventory::Layer,
+        fracs: &[Fractions; 3],
+    ) -> BTreeMap<String, Fractions> {
+        let mut classes: BTreeMap<String, Fractions> = BTreeMap::new();
+        for t in &layer.tensors {
+            if t.shard != Shard::Expert {
+                let name = super::step::class_name(t.class);
+                if !classes.contains_key(name) {
+                    classes.insert(name.to_owned(), fracs[0].clone());
+                }
+            }
+        }
+        classes.insert("expert".into(), fracs[1].clone());
+        classes.insert("kv".into(), fracs[2].clone());
+        classes
+    }
+
+    fn solve_stages(
+        &self,
+        sizes: &[u32],
+        stage_cache: &mut StageMilpCache,
+    ) -> Result<Option<Vec<StageMilpKey>>, CostError> {
         let layer_types = self.layer_types;
         let last = sizes.len() - 1;
 
@@ -2556,30 +2659,58 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             }
             stage_keys.push(key);
         }
+        Ok(Some(stage_keys))
+    }
+
+    pub(super) fn trial_for_stages(
+        &self,
+        plan_override: &Plan,
+        eval_state: &State,
+        stage_cache: &mut StageMilpCache,
+    ) -> Result<Option<Trial>, CostError> {
+        let nl = self.cm.model.layers.len();
+        #[allow(clippy::cast_possible_truncation)]
+        let sizes = plan_override.stages(nl as u32)?;
+        let Some(stage_keys) = self.solve_stages(&sizes, stage_cache)? else {
+            return Ok(None);
+        };
 
         let mut fun = 0.0;
         let mut mip_gap: f64 = 0.0;
         let mut layer_placement = BTreeMap::new();
         let mut placement = plan_override.placement.clone();
         let mut layer_idx = 0usize;
+        // For hand-built inventories with unusual layer numbering, preserve
+        // the original map insertion and lookup semantics.
+        let dense = self
+            .cm
+            .model
+            .layers
+            .iter()
+            .enumerate()
+            .all(|(i, l)| l.index as usize == i);
+        let mut representatives = Vec::with_capacity(nl);
+        let mut last = None;
+        let mut rep = 0;
         for key in &stage_keys {
             let sol = stage_cache[key].as_ref().expect("stage solved");
             fun += sol.obj_us;
             mip_gap = mip_gap.max(sol.gap);
             for fracs in &sol.layers {
                 let layer = &self.cm.model.layers[layer_idx];
-                let mut classes: BTreeMap<String, Fractions> = BTreeMap::new();
-                for t in &layer.tensors {
-                    if t.shard != Shard::Expert {
-                        classes.insert(
-                            super::step::class_name(t.class).to_owned(),
-                            fracs[0].clone(),
-                        );
+                if dense {
+                    // Each shared row comes from a single mask of a single layer
+                    // type. All of its tensors and fractions are identical.
+                    if last.is_some_and(|prev| Arc::ptr_eq(prev, fracs)) {
+                        representatives.push(rep);
+                        layer_idx += 1;
+                        continue;
                     }
+                    last = Some(fracs);
+                    rep = layer.index;
+                    representatives.push(rep);
                 }
-                classes.insert("expert".into(), fracs[1].clone());
-                classes.insert("kv".into(), fracs[2].clone());
-                layer_placement.insert(layer.index.to_string(), classes);
+                layer_placement.insert(layer.index.to_string(), Self::layer_row(layer, fracs));
                 layer_idx += 1;
             }
             if let Some(head) = &sol.head {
@@ -2599,18 +2730,22 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             expert_tiers: None,
             ..plan_override.clone()
         };
-        let step = self.cm.step_with_cache(
+        let step = self.cm.step_with_representatives(
             &placed,
             eval_state,
             self.mode == Mode::Hal,
             self.emax_cache,
+            &representatives,
         )?;
         let objective_s = fun / US + self.constant()?;
-        Ok(Some(Placed {
-            plan: placed,
-            step,
-            objective_s,
-            mip_gap,
+        Ok(Some(Trial {
+            placed: Placed {
+                plan: placed,
+                step,
+                objective_s,
+                mip_gap,
+            },
+            representatives,
         }))
     }
 }
@@ -4485,6 +4620,90 @@ mod tests {
             .expect("machine")
             .machine;
         (Inventory::from_spec(&spec), m)
+    }
+
+    #[test]
+    fn early_keys_distinguish_order_boundaries_and_float_bits() {
+        let (model, machine) = load_case("llama-3.1-8b", "h100x8-nvlink");
+        let cm = CostModel::new(&model, &machine, Calib::default());
+        let state = State {
+            contexts: vec![2048.0; 8],
+            ..State::default()
+        };
+        let mut ctx = PlacementContext::new(&cm, &Plan::default(), &state, Mode::Hal).unwrap();
+        let mut info = [TypeMaskInfo {
+            tid: 0,
+            cnt: 16,
+            active_classes: vec![0, 2],
+            dummy_fracs: [None, None, None],
+            lat_paths: vec![0, 1],
+            masks: vec![1, 2, 3],
+        }];
+        let mask = ctx.mask_key(&info, true, false).unwrap();
+        assert_ne!(mask, ctx.mask_key(&info, false, true).unwrap());
+        info[0].masks.swap(0, 1);
+        assert_ne!(mask, ctx.mask_key(&info, true, false).unwrap());
+        info[0].masks.swap(0, 1);
+        let bw = [3.0, 1.0];
+        let cap = ctx.capacity_key(&[16, 16], &bw, 4.0, false).unwrap();
+        assert_ne!(cap, ctx.capacity_key(&[15, 17], &bw, 4.0, false).unwrap());
+        assert_ne!(cap, ctx.capacity_key(&[16, 16], &bw, 4.0, true).unwrap());
+        let cont = ctx.continuous_key(&[16, 16]).unwrap();
+        assert_ne!(cont, cap);
+        assert_ne!(cont, ctx.continuous_key(&[15, 17]).unwrap());
+        let prev = ctx.path_lat_us[0];
+        ctx.path_lat_us[0] = prev.next_up();
+        assert_ne!(cont, ctx.continuous_key(&[16, 16]).unwrap());
+        ctx.path_lat_us[0] = prev;
+        let constant = ctx.type_terms[0].t_const;
+        ctx.type_terms[0].t_const = constant.next_up();
+        assert_ne!(cont, ctx.continuous_key(&[16, 16]).unwrap());
+        ctx.type_terms[0].t_const = constant;
+        assert_eq!(cap, ctx.capacity_key(&[16, 16], &bw, 4.0, false).unwrap());
+        ctx.tier_limits[0] = ctx.tier_limits[0].next_down();
+        assert_ne!(mask, ctx.mask_key(&info, true, false).unwrap());
+        assert_ne!(cap, ctx.capacity_key(&[16, 16], &bw, 4.0, false).unwrap());
+    }
+
+    #[test]
+    fn repeated_rows_expand_before_the_plan_leaves_placement() {
+        let (mut model, machine) = load_case("llama-3.1-8b", "h100x8-nvlink");
+        let plan = Plan {
+            tp: 2,
+            pp: 4,
+            stage_layers: Some(vec![6, 10, 10, 6]),
+            ..Plan::default()
+        };
+        let state = State {
+            contexts: vec![2048.0; 8],
+            ..State::default()
+        };
+        // Offset numbering takes the ordinary per-layer path. Both must
+        // publish the same rows and score every layer in the same order.
+        let mut rows = Vec::new();
+        for offset in [0, 100] {
+            for l in &mut model.layers {
+                l.index += offset;
+            }
+            let cm = CostModel::new(&model, &machine, Calib::default());
+            let ctx = PlacementContext::new(&cm, &plan, &state, Mode::Hal).unwrap();
+            let trial = ctx
+                .trial_for_stages(&plan, &state, &mut StageMilpCache::new())
+                .unwrap()
+                .unwrap();
+            assert_eq!(trial.placed.plan.layer_placement.len() < 32, offset == 0);
+            let result = trial.finish();
+            assert_eq!(result.plan.layer_placement.len(), model.layers.len());
+            assert_eq!(result.step, cm.step(&result.plan, &state, true).unwrap());
+            rows.push(
+                model
+                    .layers
+                    .iter()
+                    .map(|l| result.plan.layer_placement[&l.index.to_string()].clone())
+                    .collect::<Vec<_>>(),
+            );
+        }
+        assert_eq!(rows[0], rows[1]);
     }
 
     #[test]

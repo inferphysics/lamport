@@ -11,10 +11,18 @@ use std::collections::{BinaryHeap, HashMap};
 
 use super::inventory::Inventory;
 use super::placement::{
-    Mode, Placed, PlacementContext, StageMilpCache, add_down, div_down, mul_down,
+    Mode, Placed, PlacementContext, StageMilpCache, Trial, add_down, div_down, mul_down,
 };
 use super::step::{StepLoad, UniformEmaxCache, UniformMemo};
 use super::{CostError, CostModel, Plan, State};
+
+// Only for the duration of a split enumeration. Candidates with the same
+// number of in-flight groups see the same padded subset of the input.
+#[derive(Default)]
+struct BoundInputs {
+    grouped: HashMap<u32, State>,
+    emax: UniformEmaxCache,
+}
 
 /// The declared split space (recorded in the plan's provenance).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -565,25 +573,26 @@ impl CostModel<'_> {
         ctx: &PlacementContext<'_, '_>,
     ) -> Result<Placed, CostError> {
         let mut stage_cache = StageMilpCache::new();
-        Self::rebalance_with_ctx_cached(split, placed, eval_state, ctx, &mut stage_cache)
+        Self::rebalance_with_ctx_cached(split, placed.into(), eval_state, ctx, &mut stage_cache)
+            .map(Trial::finish)
     }
 
     fn rebalance_with_ctx_cached(
         split: &Plan,
-        mut placed: Placed,
+        mut placed: Trial,
         eval_state: &State,
         ctx: &PlacementContext<'_, '_>,
         stage_cache: &mut StageMilpCache,
-    ) -> Result<Placed, CostError> {
+    ) -> Result<Trial, CostError> {
         for _ in 0..3 {
-            let step = &placed.step;
+            let step = placed.step();
             let mut t: Vec<f64> = step.layers.iter().map(|lc| lc.t_layer).collect();
             // The tail below already includes the head norm.
             if let Some(first) = t.first_mut() {
                 *first += ctx.norms.embedding;
             }
             #[allow(clippy::cast_possible_truncation)]
-            let sizes = placed.plan.stages(t.len() as u32)?;
+            let sizes = placed.sizes(t.len() as u32)?;
             let last: usize = sizes[..sizes.len() - 1].iter().map(|&n| n as usize).sum();
             let tail = (step.stage_times[sizes.len() - 1] - t[last..].iter().sum::<f64>()).max(0.0);
             let new = balance_stages(&t, tail, split.pp as usize);
@@ -594,8 +603,10 @@ impl CostModel<'_> {
                 stage_layers: Some(new),
                 ..split.clone()
             };
-            match ctx.place_for_stages_cached(&cand, eval_state, stage_cache) {
-                Ok(Some(r)) if r.step.feasible && r.step.tpot < placed.step.tpot => placed = r,
+            match ctx.trial_for_stages(&cand, eval_state, stage_cache) {
+                Ok(Some(r)) if r.step().feasible && r.step().tpot < placed.step().tpot => {
+                    placed = r;
+                }
                 Ok(_) | Err(CostError::Plan(_)) => break,
                 Err(e) => return Err(e),
             }
@@ -687,28 +698,29 @@ impl CostModel<'_> {
         plan: &Plan,
         state: &State,
     ) -> Result<(State, Vec<f64>), CostError> {
-        self.bound_stage_times_cached(plan, state, None)
+        let st = self.padded(&group_state(state, plan))?;
+        let times = self.bound_stage_times_cached(plan, &st, None)?;
+        Ok((st, times))
     }
 
     fn bound_stage_times_cached(
         &self,
         plan: &Plan,
-        state: &State,
+        st: &State,
         mut emax_cache: Option<&mut UniformEmaxCache>,
-    ) -> Result<(State, Vec<f64>), CostError> {
-        let st = self.padded(&group_state(state, plan))?;
-        let load = StepLoad::new(&st, plan);
+    ) -> Result<Vec<f64>, CostError> {
+        let load = StepLoad::new(st, plan);
         #[allow(clippy::cast_possible_truncation)]
         let sizes = plan.stages(self.model.layers.len() as u32)?;
         let all_bw = self.mv.all_paths_bw();
         let weights_bound = self.mv.weights_bound();
-        let groups = self.layer_groups(&st);
+        let groups = self.layer_groups(st);
         let mut type_lb = Vec::with_capacity(groups.unique.len());
         for &u in &groups.unique {
             let lt = self.layer_terms_with_load_cached(
                 &self.model.layers[u],
                 plan,
-                &st,
+                st,
                 &load,
                 emax_cache.as_deref_mut().map(UniformMemo::Populate),
             )?;
@@ -732,14 +744,14 @@ impl CostModel<'_> {
             i += n as usize;
         }
         let head = self.head_bound_with_load(plan, &load);
-        let norms = self.outer_norms(plan, &st, &load);
+        let norms = self.outer_norms(plan, st, &load);
         if let Some(first) = stage_times.first_mut() {
             *first += norms.embedding;
         }
         if let Some(last) = stage_times.last_mut() {
             *last += head + norms.head;
         }
-        Ok((st, stage_times))
+        Ok(stage_times)
     }
 
     /// A lower bound on the LM head's time, as [`Self::bound_stage_times`].
@@ -779,12 +791,12 @@ impl CostModel<'_> {
         plan: &Plan,
         padded: &State,
         sizes: &[u32],
-    ) -> Result<Option<f64>, CostError> {
-        let Some(total) = ctx.capacity_lower_bound(sizes) else {
+    ) -> Result<Option<(f64, bool)>, CostError> {
+        let Some((total, hit)) = ctx.capacity_lower_bound(sizes) else {
             return Ok(None);
         };
         self.pipeline_bound_down(plan, padded, &[div_down(total, f64::from(plan.pp))], total)
-            .map(Some)
+            .map(|cap| Some((cap, hit)))
     }
 
     // The caller and lookahead worker use the same cutoffs. A tighter
@@ -815,14 +827,19 @@ impl CostModel<'_> {
         p: &Plan,
         state: &State,
         space: &SplitSpace,
-        cache: &mut UniformEmaxCache,
+        cache: &mut BoundInputs,
     ) -> Result<f64, CostError> {
-        let (st, times) = self.bound_stage_times_cached(p, state, Some(cache))?;
+        use std::collections::hash_map::Entry;
+        let st: &State = match cache.grouped.entry(p.groups_in_flight) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => e.insert(self.padded(&group_state(state, p))?),
+        };
+        let times = self.bound_stage_times_cached(p, st, Some(&mut cache.emax))?;
         let total: f64 = times.iter().sum();
         if space.stages == Stages::Exact && p.pp > 1 {
-            self.pipeline_bound(p, &st, &[total / f64::from(p.pp)], total)
+            self.pipeline_bound(p, st, &[total / f64::from(p.pp)], total)
         } else {
-            self.pipeline_bound(p, &st, &times, total)
+            self.pipeline_bound(p, st, &times, total)
         }
     }
 
@@ -840,7 +857,7 @@ impl CostModel<'_> {
         state: &State,
         space: &SplitSpace,
     ) -> Result<Option<f64>, CostError> {
-        let mut cache = UniformEmaxCache::new();
+        let mut cache = BoundInputs::default();
         let mut floor: Option<f64> = None;
         for p in candidates(self.model, base, space, state.batch()) {
             match self.candidate_bound(&p, state, space, &mut cache) {
@@ -903,20 +920,22 @@ impl CostModel<'_> {
         ttft: Option<TtftLimit>,
     ) -> Result<SearchResult, CostError> {
         let cands = candidates(self.model, base, space, state.batch());
-        let mut emax_cache = UniformEmaxCache::new();
+        let mut inputs = BoundInputs::default();
         let mut scored: Vec<(f64, usize, Plan)> = Vec::with_capacity(cands.len());
         for (i, p) in cands.into_iter().enumerate() {
-            match self.candidate_bound(&p, state, space, &mut emax_cache) {
+            match self.candidate_bound(&p, state, space, &mut inputs) {
                 Ok(b) => scored.push((b, i, p)),
                 Err(CostError::Plan(_)) => {}
                 Err(e) => return Err(e),
             }
         }
+        let emax_cache = inputs.emax;
+        drop(inputs.grouped);
         let reuse = (!emax_cache.is_empty()).then_some(&emax_cache);
         let n = scored.len();
         scored.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        let (mut best, mut placed, mut pruned): (Option<Placed>, usize, usize) = (None, 0, 0);
-        let mut feasible: Vec<Placed> = Vec::new();
+        let (mut best, mut placed, mut pruned): (Option<Trial>, usize, usize) = (None, 0, 0);
+        let mut feasible: Vec<Trial> = Vec::new();
 
         // Best-first branch-and-bound on the certified downward-rounded LP relaxation when pruning
         // even-stage searches: the even-split LP strictly bounds every even-stage placement.
@@ -965,7 +984,7 @@ impl CostModel<'_> {
                             Err(CostError::Plan(_)) => continue,
                             Err(e) => return Err(e),
                         };
-                    let Some(cap_total) = ctx.capacity_lower_bound(&even_sizes) else {
+                    let Some((cap_total, _)) = ctx.capacity_lower_bound(&even_sizes) else {
                         pruned += 1;
                         continue;
                     };
@@ -1065,20 +1084,20 @@ impl CostModel<'_> {
             evaluated.sort_by_key(|e| e.order);
             for e in evaluated {
                 if let Some(b) = &best {
-                    let inc = b.step.tpot * (1.0 + tie_band) * (1.0 - 1e-9);
+                    let inc = b.step().tpot * (1.0 + tie_band) * (1.0 - 1e-9);
                     if e.split_bound >= inc || e.lp_bound >= inc {
                         continue;
                     }
                 }
                 if best
                     .as_ref()
-                    .is_none_or(|b| e.placed.step.tpot < b.step.tpot)
+                    .is_none_or(|b| e.placed.step.tpot < b.step().tpot)
                 {
-                    if let Some(old) = best.replace(e.placed) {
+                    if let Some(old) = best.replace(e.placed.into()) {
                         feasible.push(old);
                     }
                 } else if tie_band > 0.0 {
-                    feasible.push(e.placed);
+                    feasible.push(e.placed.into());
                 }
             }
         } else {
@@ -1109,12 +1128,16 @@ impl CostModel<'_> {
                     ready: std::collections::VecDeque::new(),
                 };
                 let mut splits = scored.into_iter();
+                // When the first capacity lookup hits, the small placement
+                // problems may cost less than launching a helper. Resume
+                // lookahead at the first miss. This never changes a cutoff.
+                let mut warm = false;
                 while let Some((bound, _, plan)) = splits.next() {
                     // Replay every bound and error in scored order. Jobs may skip
                     // over neighbours, so match them by the remaining tail length.
-                    let ready = window.advance(splits.len());
+                    let ready = window.pop_trial(splits.len());
                     let inc = if let (true, Some(b)) = (prune, &best) {
-                        let lim = b.step.tpot * (1.0 + tie_band) * (1.0 - 1e-9);
+                        let lim = b.step().tpot * (1.0 + tie_band) * (1.0 - 1e-9);
                         if bound >= lim {
                             pruned += 1 + splits.len();
                             break;
@@ -1142,7 +1165,8 @@ impl CostModel<'_> {
                             bounds.at_limit(lim)
                         } else {
                             match self.capacity_bound(&ctx, &plan, &padded, &even_sizes)? {
-                                Some(cap) => {
+                                Some((cap, hit)) => {
+                                    warm &= hit;
                                     self.solve_bounds(&ctx, &plan, &padded, &even_sizes, lim, cap)?
                                 }
                                 None => None,
@@ -1161,11 +1185,13 @@ impl CostModel<'_> {
                     if workers > 0
                         && !splits.as_slice().is_empty()
                         && inc.is_none()
-                        && let Ok(Some(cap)) =
+                        && let Ok(Some((cap, hit))) =
                             self.capacity_bound(&ctx, &plan, &padded, &even_sizes)
                     {
                         estimate = estimate.max(cap);
+                        warm = hit;
                     }
+                    let workers = if warm { 0 } else { workers };
                     let predicted = (estimate * (1.0 + tie_band)).min(inc.unwrap_or(f64::INFINITY));
                     let from_worker = ready.is_some();
                     let mut stage_cache = StageMilpCache::new();
@@ -1203,7 +1229,9 @@ impl CostModel<'_> {
                         } else {
                             None
                         };
-                        let idle = if stage_workers && (spare.is_some() || window.permit.is_some())
+                        let idle = if workers > 0
+                            && stage_workers
+                            && (spare.is_some() || window.permit.is_some())
                         {
                             workers
                                 - window
@@ -1215,9 +1243,7 @@ impl CostModel<'_> {
                             0
                         };
                         ctx.prime_stages(&even_sizes, &mut stage_cache, idle)
-                            .and_then(|()| {
-                                ctx.place_for_stages_cached(&plan, &gst, &mut stage_cache)
-                            })
+                            .and_then(|()| ctx.trial_for_stages(&plan, &gst, &mut stage_cache))
                     };
                     let r = match result {
                         Ok(r) => r,
@@ -1225,10 +1251,10 @@ impl CostModel<'_> {
                         Err(e) => return Err(e),
                     };
                     placed += 1;
-                    let mut r = r.filter(|r| r.step.feasible);
+                    let mut r = r.filter(|r| r.step().feasible);
                     let exact_res = if exact {
-                        let even = r.as_ref().map(|e| e.step.tpot);
-                        let inc = best.as_ref().map(|b| b.step.tpot * (1.0 + tie_band));
+                        let even = r.as_ref().map(|e| e.step().tpot);
+                        let inc = best.as_ref().map(|b| b.step().tpot * (1.0 + tie_band));
                         let limit = match (even, inc) {
                             (Some(a), Some(b)) => Some(a.min(b)),
                             (a, b) => a.or(b),
@@ -1238,9 +1264,9 @@ impl CostModel<'_> {
                         None
                     };
                     if let Some(x) =
-                        exact_res.filter(|x| r.as_ref().is_none_or(|e| x.step.tpot < e.step.tpot))
+                        exact_res.filter(|x| r.as_ref().is_none_or(|e| x.step.tpot < e.step().tpot))
                     {
-                        r = Some(x);
+                        r = Some(x.into());
                     }
                     let Some(mut r) = r else {
                         continue;
@@ -1250,12 +1276,13 @@ impl CostModel<'_> {
                         // If the even placement was slower, its stage helpers
                         // have now joined. Try the next splits while the caller
                         // rebalances this one, still within the same budget.
-                        if window.pending_limit.is_some()
+                        if workers > 0
+                            && window.pending_limit.is_some()
                             && window.ready.is_empty()
                             && !splits.as_slice().is_empty()
                         {
-                            let even =
-                                (r.step.tpot * (1.0 + tie_band)).min(inc.unwrap_or(f64::INFINITY));
+                            let even = (r.step().tpot * (1.0 + tie_band))
+                                .min(inc.unwrap_or(f64::INFINITY));
                             if even > predicted {
                                 window.fill(
                                     scope,
@@ -1276,9 +1303,10 @@ impl CostModel<'_> {
                         )?;
                     }
                     if let Some(l) = ttft {
+                        let full = r.finish();
                         let t = crate::analysis::unloaded_ttft(
                             self,
-                            &r.plan,
+                            &full.plan,
                             l.prompt_tokens,
                             l.images,
                             mode == Mode::Hal,
@@ -1286,8 +1314,9 @@ impl CostModel<'_> {
                         if t.is_nan() || t > l.target_s {
                             continue;
                         }
+                        r = full.into();
                     }
-                    if best.as_ref().is_none_or(|b| r.step.tpot < b.step.tpot) {
+                    if best.as_ref().is_none_or(|b| r.step().tpot < b.step().tpot) {
                         if let Some(old) = best.replace(r) {
                             feasible.push(old);
                         }
@@ -1300,15 +1329,16 @@ impl CostModel<'_> {
         }
         let mut ties = Vec::new();
         if let Some(b) = &best {
-            let limit = b.step.tpot * (1.0 + tie_band);
+            let limit = b.step().tpot * (1.0 + tie_band);
             ties = feasible
                 .into_iter()
-                .filter(|p| p.step.tpot <= limit)
+                .filter(|p| p.step().tpot <= limit)
+                .map(Trial::finish)
                 .collect();
             ties.sort_by(|a, b| a.step.tpot.total_cmp(&b.step.tpot));
         }
         Ok(SearchResult {
-            best,
+            best: best.map(Trial::finish),
             ties,
             candidates: n,
             placed,
@@ -1335,7 +1365,7 @@ impl SplitBounds {
     }
 }
 
-type PlacementJob<'s> = std::thread::ScopedJoinHandle<'s, Option<(SplitBounds, Placed)>>;
+type PlacementJob<'s> = std::thread::ScopedJoinHandle<'s, Option<(SplitBounds, Trial)>>;
 
 /// Carry fully evaluated rebalanced placements with their split bounds.
 /// Only the caller can prune, in scored order against its current limit.
@@ -1353,7 +1383,13 @@ struct Lookahead<'s, 'a> {
 }
 
 impl<'s> Lookahead<'s, '_> {
+    #[cfg(test)]
     fn advance(&mut self, remaining: usize) -> Option<(SplitBounds, Placed)> {
+        self.pop_trial(remaining)
+            .map(|(bounds, trial)| (bounds, trial.finish()))
+    }
+
+    fn pop_trial(&mut self, remaining: usize) -> Option<(SplitBounds, Trial)> {
         let &(key, _) = self.ready.front()?;
         if key != remaining {
             return None;
@@ -1416,7 +1452,7 @@ impl<'s> Lookahead<'s, '_> {
             else {
                 continue;
             };
-            let Ok(Some(capacity)) = cm.capacity_bound(&ctx, next, &padded, &sizes) else {
+            let Ok(Some((capacity, _))) = cm.capacity_bound(&ctx, next, &padded, &sizes) else {
                 continue;
             };
             if capacity >= limit {
@@ -1446,10 +1482,8 @@ impl<'s> Lookahead<'s, '_> {
                     .solve_bounds(&ctx, &plan, &padded, &sizes, budget, capacity)
                     .ok()??;
                 let mut cache = StageMilpCache::new();
-                let mut placed = ctx
-                    .place_for_stages_cached(&plan, &gst, &mut cache)
-                    .ok()??;
-                if placed.step.feasible && plan.pp > 1 {
+                let mut placed = ctx.trial_for_stages(&plan, &gst, &mut cache).ok()??;
+                if placed.step().feasible && plan.pp > 1 {
                     if mode != Mode::Hal || cm.mv.num_paths() > 5 {
                         cache.clear();
                     }

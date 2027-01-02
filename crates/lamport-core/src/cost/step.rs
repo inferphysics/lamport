@@ -866,7 +866,9 @@ impl<'a> CostModel<'a> {
                 }
                 let evaluate = || expected_max_normal_from_groups(&groups);
                 return Ok(match c {
-                    UniformMemo::Populate(map) => *map.entry(key).or_insert_with(evaluate),
+                    UniformMemo::Populate(map) => *map
+                        .entry(key)
+                        .or_insert_with(|| super::placement::uniform_reads(key, evaluate)),
                     UniformMemo::Reuse(map) => map.get(&key).copied().unwrap_or_else(evaluate),
                 });
             }
@@ -1925,14 +1927,25 @@ impl<'a> CostModel<'a> {
         hal: bool,
         emax: Option<&UniformEmaxCache>,
     ) -> Result<StepResult, CostError> {
+        self.step_with_representatives(plan, state, hal, emax, &[])
+    }
+
+    pub(super) fn step_with_representatives(
+        &self,
+        plan: &Plan,
+        state: &State,
+        hal: bool,
+        emax: Option<&UniformEmaxCache>,
+        representatives: &[u32],
+    ) -> Result<StepResult, CostError> {
         let Some((b, sq)) = self.bucket(state)? else {
-            return self.step_inner(plan, state, hal, None, emax);
+            return self.step_inner(plan, state, hal, None, emax, representatives);
         };
         let padded = State {
             contexts: vec![f64::from(sq); b as usize],
             ..state.clone()
         };
-        let mut r = self.step_inner(plan, &padded, hal, None, emax)?;
+        let mut r = self.step_inner(plan, &padded, hal, None, emax, representatives)?;
         #[allow(clippy::cast_precision_loss)]
         let real = state.batch() as f64;
         r.throughput = f64::from(plan.groups_in_flight) * real * r.tokens_per_step / r.cycle;
@@ -1963,7 +1976,7 @@ impl<'a> CostModel<'a> {
         }
         #[allow(clippy::cast_precision_loss)]
         let rows = state.contexts.len() as f64 + prompts as f64;
-        self.step_inner(plan, state, false, Some(rows), None)
+        self.step_inner(plan, state, false, Some(rows), None, &[])
     }
 
     #[allow(clippy::too_many_lines)]
@@ -1974,6 +1987,7 @@ impl<'a> CostModel<'a> {
         hal: bool,
         sampled_rows: Option<f64>,
         emax: Option<&UniformEmaxCache>,
+        representatives: &[u32],
     ) -> Result<StepResult, CostError> {
         self.validate_plan(plan)?;
         if plan.devices() > self.mv.m.device_count {
@@ -1988,6 +2002,8 @@ impl<'a> CostModel<'a> {
         let load = StepLoad::new(state, plan);
         let nt = self.mv.num_tiers();
         let has_lp = !plan.layer_placement.is_empty();
+        let mut entry_idx = 0;
+        let mut last_type = None;
         // Cache per unique (layer_type_id, layer_placement_override).
         let mut cache: Vec<CachedLayerEntry<'_>> = Vec::new();
         let mut costs = Vec::with_capacity(self.model.layers.len());
@@ -2012,29 +2028,39 @@ impl<'a> CostModel<'a> {
                 let li = idx + offset;
                 let layer = &self.model.layers[li];
                 let tid = layer_types[li];
-                let lp = if has_lp {
-                    Self::layer_override(plan, Some(layer.index))
+                // Only a trial can point back to the first row of its run.
+                // Without any overrides the layer type alone identifies a run.
+                let start = if has_lp {
+                    representatives.get(li).is_none_or(|&r| r == layer.index)
                 } else {
-                    None
+                    last_type != Some(tid)
                 };
-                let entry_idx = if let Some(pos) = cache
-                    .iter()
-                    .position(|(t, l, _, _, _)| *t == tid && lp_eq(*l, lp))
-                {
-                    pos
-                } else {
-                    let (c, not_ok) = self.layer_cost(
-                        layer,
-                        plan,
-                        lp,
-                        state,
-                        LayerInputs { load: &load, emax },
-                        hal,
-                    )?;
-                    let cap_adds = self.layer_capacity_adds(layer, plan, lp, &load, state);
-                    cache.push((tid, lp, c, not_ok, cap_adds));
-                    cache.len() - 1
-                };
+                if start {
+                    last_type = Some(tid);
+                    let lp = if has_lp {
+                        Self::layer_override(plan, Some(layer.index))
+                    } else {
+                        None
+                    };
+                    entry_idx = if let Some(pos) = cache
+                        .iter()
+                        .position(|(t, l, _, _, _)| *t == tid && lp_eq(*l, lp))
+                    {
+                        pos
+                    } else {
+                        let (c, not_ok) = self.layer_cost(
+                            layer,
+                            plan,
+                            lp,
+                            state,
+                            LayerInputs { load: &load, emax },
+                            hal,
+                        )?;
+                        let cap_adds = self.layer_capacity_adds(layer, plan, lp, &load, state);
+                        cache.push((tid, lp, c, not_ok, cap_adds));
+                        cache.len() - 1
+                    };
+                }
                 let (_, _, c, not_ok, cap_adds) = &cache[entry_idx];
                 costs.push(LayerCost {
                     index: layer.index,

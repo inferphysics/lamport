@@ -1050,7 +1050,8 @@ def _print_inverse(r: sizing.InverseResult, labels: dict[str, dict[float, str]],
                    prices_path: str, book: sizing.Book | None = None,
                    base: dict[str, Any] | None = None) -> None:  # fmt: skip
     print(
-        f"cheapest machine on a grid of {r.grid_size} ({r.evaluated} planned), "
+        f"cheapest machine on a grid of {r.grid_size} ({r.evaluated} planned"
+        f"{f', {r.cut} ruled out by their TPOT floor' if r.cut else ''}), "
         f"cost in {r.currency} from {prices_path}:"
     )
     broke = [p for p in r.points if p.excluded]
@@ -1346,6 +1347,8 @@ def _size_frontier(args: argparse.Namespace) -> int:
                         bracket=args.bracket, **_size_kw(args))  # fmt: skip
     planned = (f"{r.evaluated} plans over the estimate and both interval ends" if r.bracket
                else f"{r.evaluated} planned")  # fmt: skip
+    if r.cut:
+        planned += f", {r.cut} ruled out by their TPOT floor"
     print(f"exact cost/TPOT frontier on a grid of {r.grid_size} ({planned}), cost in "
           f"{r.currency} from {args.prices}; no other machine on the grid is as cheap and as "
           "fast as any point:")  # fmt: skip

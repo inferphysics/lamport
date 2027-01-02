@@ -109,6 +109,10 @@ The search then runs as follows:
 
 More devices aren't assumed to help, so pruning never crosses device counts.
 
+**Design cuts (#548).** Before a machine is planned, its TPOT floor is compared with the target: per split the search tries, the split's roofline bound, tightened by the capacity-aware LP relaxation of its placement (the bound the search itself prunes by, #365), minimised over the splits. It costs a few LPs and no MILP. A floor above the target means every plan misses it, so the machine is ruled out, and so is every machine no larger on any monotone axis (property 1). A TTFT target only narrows the plans, so the floor holds with one. Cuts are off with a drafter (speculative decoding) and with `LAMPORT_DESIGN_CUTS=0`.
+- **Measured** on three five-axis frontiers (Llama 3.1 8B): Corsair (360 machines: SRAM and LPDDR capacity, LPDDR and bridge bandwidth, cards), 244 plans without cuts and 31 with; SN40L-16 (108: SRAM, HBM and DDR capacity, HBM bandwidth, sockets), 30 and 14; Fractile-like (162: SRAM and stacked-DRAM capacity, stacked-DRAM and card-link bandwidth, devices), 104 and 28. The frontiers are identical.
+- Not yet: bounds carried from one design to the next without an LP (the placement relaxation's multipliers), and rejected designs written out with what rejected them.
+
 Plans are memoised, so several targets share work. Property 1 is checked on every comparable pair of planned machines. A violation, for example from solver tolerance, is reported as a warning, and the answer is then not guaranteed exact.
 
 `tests/python/test_sizing.py` compares the answer with brute force over every machine on a grid. On the 84-machine Corsair grid above, the targets 50, 20, 5 and 2 ms together plan 68 machines.

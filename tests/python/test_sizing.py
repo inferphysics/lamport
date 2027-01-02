@@ -353,3 +353,22 @@ def test_calibration_bracket_orders_the_answers(
                  "--tpot-target-ms", "6.5", "--concurrency", "4", "--context", "1024", "--bracket",
                  "--vary", "tier.hbm.read_bytes_per_s=2TB/s,3TB/s"]) == 2  # fmt: skip
     assert "needs --calibration" in capsys.readouterr().err
+
+
+def test_design_cuts_rule_out_machines_and_change_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#548: a machine whose TPOT floor (the placement relaxation over every split) misses the
+    target is ruled out without planning. The frontier and the cheapest answers are the same
+    as with every machine planned, with fewer plans."""
+    prices = sizing.load_prices(PRICES)
+    targets = [0.05, 0.02, 0.01, 0.005, 1e-4]
+    on_f = sizing.frontier(MODEL, CORSAIR, GRID, prices, workers=1, **KW)  # type: ignore[arg-type]
+    on_c = sizing.cheapest(MODEL, CORSAIR, GRID, prices, targets, workers=1, **KW)  # type: ignore[arg-type]
+    monkeypatch.setenv("LAMPORT_DESIGN_CUTS", "0")
+    off_f = sizing.frontier(MODEL, CORSAIR, GRID, prices, workers=1, **KW)  # type: ignore[arg-type]
+    off_c = sizing.cheapest(MODEL, CORSAIR, GRID, prices, targets, workers=1, **KW)  # type: ignore[arg-type]
+    assert on_f.cut > 0 and off_f.cut == 0 and on_f.evaluated < off_f.evaluated
+    assert [p.point for p in on_f.points] == [p.point for p in off_f.points]
+    assert [(c.tpot_target_s, c.best) for c in on_c.results] == [
+        (c.tpot_target_s, c.best) for c in off_c.results
+    ]
+    assert on_f.warnings == off_f.warnings == []

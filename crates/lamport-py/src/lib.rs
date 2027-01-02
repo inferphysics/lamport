@@ -71,6 +71,14 @@ fn load_prices(path: &str) -> PyResult<(String, String)> {
     Ok((json(&loaded.prices)?, loaded.sha256))
 }
 
+/// Load and validate a `serving-v1` profile. Returns `(serving_json, sha256)`.
+#[pyfunction]
+fn load_serving(path: &str) -> PyResult<(String, String)> {
+    let loaded = lamport_core::serving::Serving::load(path)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    Ok((json(&loaded.serving)?, loaded.sha256))
+}
+
 /// Load and validate a machine file. Returns `(normalized_json, sha256, report_json)`.
 #[pyfunction]
 fn check_machine(path: &str) -> PyResult<(String, String, String)> {
@@ -947,6 +955,7 @@ fn core_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(check_machine, m)?)?;
     m.add_function(wrap_pyfunction!(load_workload, m)?)?;
     m.add_function(wrap_pyfunction!(load_prices, m)?)?;
+    m.add_function(wrap_pyfunction!(load_serving, m)?)?;
     m.add_function(wrap_pyfunction!(validate_deployment, m)?)?;
     m.add_function(wrap_pyfunction!(clear_plan_cache, m)?)?;
     m.add_function(wrap_pyfunction!(load_calibration, m)?)?;

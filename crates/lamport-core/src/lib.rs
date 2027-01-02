@@ -17,6 +17,7 @@ pub mod plan;
 pub mod prices;
 pub mod profile;
 pub mod provenance;
+pub mod serving;
 pub mod units;
 pub mod workload;
 

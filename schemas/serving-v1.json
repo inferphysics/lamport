@@ -1,0 +1,204 @@
+{
+  "$defs": {
+    "Confidence": {
+      "description": "How much a figure can be trusted. Ordered from weakest to strongest, so `min()` over a set of\nfigures gives the weakest one that influenced a result.",
+      "oneOf": [
+        {
+          "const": "assumed",
+          "description": "Assumed by us; a what-if.",
+          "type": "string"
+        },
+        {
+          "const": "vendor_claim",
+          "description": "A vendor marketing or press claim.",
+          "type": "string"
+        },
+        {
+          "const": "paper",
+          "description": "A peer-reviewed or arXiv paper (may itself be modelled, see the reference).",
+          "type": "string"
+        },
+        {
+          "const": "vendor_doc",
+          "description": "Vendor documentation or conference slides.",
+          "type": "string"
+        },
+        {
+          "const": "measured",
+          "description": "Measured on the hardware (e.g. by `lamport describe --local` or the calibration kit).",
+          "type": "string"
+        }
+      ]
+    },
+    "Family": {
+      "description": "How the stack takes a plan.",
+      "oneOf": [
+        {
+          "const": "upstream",
+          "description": "Upstream vLLM or SGLang: `engine-launch-v1` as `lamport plan --engine` writes it.",
+          "type": "string"
+        },
+        {
+          "const": "vllm-plugin",
+          "description": "vLLM with an out-of-tree platform plugin (`plugin` names it).",
+          "type": "string"
+        },
+        {
+          "const": "own-engine",
+          "description": "A vendor engine that runs in Kubernetes and exposes metrics, with its own knobs.",
+          "type": "string"
+        },
+        {
+          "const": "managed",
+          "description": "A managed API: only capacity and route weights can be set.",
+          "type": "string"
+        }
+      ]
+    },
+    "KvConnector": {
+      "additionalProperties": false,
+      "description": "The connector that moves KV from prefill to decode workers.",
+      "properties": {
+        "backends": {
+          "description": "Transport backends, in order of preference (NIXL `backends`), e.g. `UCX`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "buffer_device": {
+          "description": "Where the connector stages KV (vLLM `kv_buffer_device`), e.g. `cuda`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The engine's connector name (vLLM `kv_connector`), e.g. `NixlConnector`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "ServingSchema": {
+      "description": "Schema tag.",
+      "oneOf": [
+        {
+          "const": "serving-v1",
+          "description": "Version 1.",
+          "type": "string"
+        }
+      ]
+    },
+    "Source": {
+      "additionalProperties": false,
+      "description": "The source of a figure.",
+      "properties": {
+        "confidence": {
+          "$ref": "#/$defs/Confidence",
+          "description": "Trust level."
+        },
+        "ref": {
+          "description": "Citation: document, page or URL, plus any caveat.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref",
+        "confidence"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A serving profile (`serving-v1`).",
+  "properties": {
+    "checked": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Versions the profile was checked against, by component (e.g. `vllm: 0.30.0`).",
+      "type": "object"
+    },
+    "description": {
+      "description": "Free text.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "device_resource": {
+      "description": "The Kubernetes extended resource a worker requests per device, e.g. `nvidia.com/gpu`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "engine": {
+      "description": "The engine: `vllm` or `sglang` (upstream and vllm-plugin), or the vendor engine's name.",
+      "type": "string"
+    },
+    "family": {
+      "$ref": "#/$defs/Family",
+      "description": "How the stack takes a plan."
+    },
+    "image": {
+      "description": "Container image the workers run, if the stack ships one.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "kv_connector": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/KvConnector"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "How KV moves from prefill to decode; none means the stack has no P/D."
+    },
+    "machines": {
+      "description": "The machine files (names, as in `machines/<name>.yaml`) this profile serves.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "name": {
+      "description": "Unique name, matching the file name (lower case, digits and `-`).",
+      "type": "string"
+    },
+    "plugin": {
+      "description": "The platform plugin (vllm-plugin only), e.g. `vllm-rbln`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "schema": {
+      "$ref": "#/$defs/ServingSchema",
+      "description": "Always `serving-v1`."
+    },
+    "source": {
+      "$ref": "#/$defs/Source",
+      "description": "Where the profile's facts come from."
+    }
+  },
+  "required": [
+    "schema",
+    "name",
+    "machines",
+    "family",
+    "engine",
+    "source"
+  ],
+  "title": "Serving",
+  "type": "object"
+}

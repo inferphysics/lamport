@@ -143,6 +143,10 @@ fn schemas_are_up_to_date() {
             lamport_core::prices::Prices::json_schema(),
         ),
         (
+            "schemas/serving-v1.json",
+            lamport_core::serving::Serving::json_schema(),
+        ),
+        (
             "schemas/engine-launch-v1.json",
             lamport_core::engine::EngineLaunch::json_schema(),
         ),

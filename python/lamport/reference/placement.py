@@ -105,9 +105,10 @@ def layer_terms(cm: CostModel, layer: Layer, plan: Plan, state: State) -> LayerT
         mu, var = device_expert_moments(groups, p, t_ep, cm.calib.rho, per)
         e_read = expected_max_normal(mu, var)
         e_stored = cm._expert_slots(layer, plan) * per
-    t_comp = cm._compute_time(layer, plan, state, RankLoad(ctx, t_dev, t_ep))
+    load = RankLoad(ctx, t_dev, t_ep)
+    t_comp = cm._compute_time(layer, plan, state, load)
     overhead = cm._layer_overhead(layer, plan, state, prefill)
-    t_const = cm._sync_time(layer, plan, state, t_dev, t_ep) + overhead
+    t_const = cm._sync_time(layer, plan, state, load) + overhead
     lora_read = cm.lora_read_bytes(layer, plan, len(ctx) + (1 if prefill else 0))
     lora_stored = cm.lora_stored_bytes(layer, plan)
     return LayerTerms(

@@ -18,7 +18,8 @@ use super::stats::{
     marlin_block_m, touched_probability,
 };
 use super::{
-    Calib, CostError, ExpertRowPadding, Fractions, LayerCost, MachineView, Plan, State, StepResult,
+    Calib, CostError, ExpertRowPadding, Fractions, LayerCost, MachineView, Plan, PrefillAllreduce,
+    State, StepResult,
 };
 
 pub(crate) type UniformEmaxCache = std::collections::HashMap<[(u64, u64, i32); 2], f64>;
@@ -1341,7 +1342,23 @@ impl<'a> CostModel<'a> {
             // disaggregation) has only its own.
             let n = f64::from(u8::from(layer.has_attention()))
                 + f64::from(u8::from(layer.has_ffn() && !ep_moe));
-            total += n * allreduce(load.tokens * h * ab, plan.tp, alpha, beta);
+            let bytes = load.tokens * h * ab;
+            let mut reduction = allreduce(bytes, plan.tp, alpha, beta);
+            if load.prefill
+                && plan.act_format == NumFormat::Bf16
+                && let Some(fabric) = plan.prefill_allreduce
+                && self.activation_cost(state).is_some()
+            {
+                #[allow(clippy::cast_precision_loss)]
+                let prompt = state.prefill_tokens as f64 * h * ab;
+                let decode = bytes - prompt;
+                if let Some(extra) = fabric.increment(plan.tp, decode, prompt, beta) {
+                    // One collective. Keep the calibrated decode cost, including a single
+                    // startup for an all-prompt batch (allreduce(0) = alpha).
+                    reduction = allreduce(decode, plan.tp, alpha, beta) + extra;
+                }
+            }
+            total += n * reduction;
         }
         if ep_moe {
             let ep = Self::ep_size(plan);
@@ -2228,6 +2245,28 @@ type CachedLayerEntry<'p> = (
     bool,
     Vec<(usize, f64)>,
 );
+
+impl PrefillAllreduce {
+    /// Additional seconds for extending one BF16 message by the prompt payload.
+    /// Reproduce the two slopes with experiments/public_calibration/prefill_allreduce.py.
+    fn increment(self, tp: u32, decode: f64, prompt: f64, beta: f64) -> Option<f64> {
+        // vLLM's custom buffer is at most 8 MiB. Interpolate to that boundary,
+        // then use the measured large-message slope (payload, not bus bandwidth).
+        const BOUNDARY: f64 = 8.0 * 1024.0 * 1024.0;
+        let (us, gb_s) = match (self, tp) {
+            (Self::Nvlink4, 2) => (41.2, 300.0),
+            (Self::Nvlink4, 4) => (48.6, 224.0),
+            (Self::Nvlink4, 8) => (46.1, 240.0),
+            (Self::Nvlink5, 2) => (38.8, 550.0),
+            (Self::Nvlink5, 4) => (36.4, 392.0),
+            (Self::Nvlink5, 8) => (31.4, 357.0),
+            _ => return None,
+        };
+        let first = prompt.min((BOUNDARY - decode).max(0.0));
+        let small_rate = BOUNDARY / (us * 1e-6);
+        Some(first / beta.min(small_rate) + (prompt - first) / beta.min(gb_s * 1e9))
+    }
+}
 
 /// Best of ring and one-shot all-reduce (§6).
 fn allreduce(nbytes: f64, n: u32, alpha: f64, beta: f64) -> f64 {

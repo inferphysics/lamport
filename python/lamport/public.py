@@ -647,10 +647,22 @@ def _expert_row_padding(p: Point, base: Mapping[str, Any] | None = None) -> str 
     return "marlin"
 
 
+def _prefill_allreduce(p: Point) -> str | None:
+    """Fabrics with vLLM BF16 all-reduce measurements. Activation profiling gates use."""
+    if p.engine != "vllm" or p.tp not in (2, 4, 8):
+        return None
+    return {
+        "h100x8-nvlink": "nvlink4",
+        "h200x8-nvlink": "nvlink4",
+        "b200x8-nvlink": "nvlink5",
+    }.get(p.machine)
+
+
 def _plan(p: Point, tier: str, base: Mapping[str, Any] | None = None) -> str:
     align = _expert_alignment(p)
     dequant = _software_dequant(p)
     padding = _expert_row_padding(p, base)
+    reduction = _prefill_allreduce(p)
     return json.dumps({
         "tp": p.tp, "pp": p.pp, "dp": p.dp, "expert_parallel": p.expert_parallel,
         "weight_format": p.weight_format, "kv_format": p.kv_format,
@@ -658,6 +670,7 @@ def _plan(p: Point, tier: str, base: Mapping[str, Any] | None = None) -> str:
         **({"expert_alignment": align} if align is not None else {}),
         **({"software_dequant": dequant} if dequant is not None else {}),
         **({"expert_row_padding": padding} if padding is not None else {}),
+        **({"prefill_allreduce": reduction} if reduction is not None else {}),
         "act_format": "bf16", "default_placement": {tier: 1.0},
         "placement": {"kv": {tier: 1.0}},
     })  # fmt: skip

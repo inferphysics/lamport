@@ -106,6 +106,7 @@ class Plan:
     expert_alignment: int | None = None  # physical matrix granularity per routed-expert shard
     software_dequant: float | None = None  # non-native narrow-weight GEMM rate in (0, 1]
     expert_row_padding: str | None = None  # per-expert M-tile padding ("marlin" or None)
+    prefill_allreduce: str | None = None  # vLLM BF16 tensor-parallel fabric
 
     def __post_init__(self) -> None:
         a = self.expert_alignment
@@ -122,6 +123,8 @@ class Plan:
         erp = self.expert_row_padding
         if erp is not None and erp != "marlin":
             raise ValueError("expert_row_padding must be 'marlin' or None")
+        if self.prefill_allreduce not in (None, "nvlink4", "nvlink5"):
+            raise ValueError("prefill_allreduce must be 'nvlink4', 'nvlink5' or None")
 
     @property
     def devices(self) -> int:
@@ -149,6 +152,7 @@ class Plan:
                 if self.expert_row_padding is not None
                 else {}
             ),
+            **({"prefill_allreduce": self.prefill_allreduce} if self.prefill_allreduce else {}),
             **({"state_format": self.state_format} if self.state_format else {}),
             "act_format": self.act_format, "compute_format": self.compute_format,
             "placement": {k: dict(v) for k, v in self.placement.items()},
@@ -955,10 +959,9 @@ class CostModel:
             + attn / (attn_peak * eff["attention"])
         )
 
-    def _sync_time(
-        self, layer: Layer, plan: Plan, state: State, t_dev: float, t_ep: float
-    ) -> float:
+    def _sync_time(self, layer: Layer, plan: Plan, state: State, rank: RankLoad) -> float:
         """§6: TP all-reduces; EP dispatch and combine on the most-loaded device."""
+        ctx, t_dev, t_ep = rank
         mv = self.mv
         h = self.model.hidden
         ab = fmt_bytes(plan.act_format)
@@ -969,7 +972,28 @@ class CostModel:
             # One all-reduce after the mixer and one after a TP-sharded FFN (none with expert
             # parallelism); a single-mixer hybrid layer (Nemotron-H) has only its own.
             n = int(_has_attention(layer)) + int(_has_ffn(layer) and not ep_moe)
-            total += n * _allreduce(t_dev * h * ab, plan.tp, alpha, beta)
+            size = t_dev * h * ab
+            reduction = _allreduce(size, plan.tp, alpha, beta)
+            if (
+                t_dev > len(ctx) * (1 + state.spec_k)
+                and plan.act_format == "bf16"
+                and plan.prefill_allreduce is not None
+                and plan.tp in (2, 4, 8)
+                and self._uses_profile(state)
+            ):
+                # Keep the decode portion at its original cost. Extend the same message
+                # along the measured time curve, without starting another collective.
+                us, gb_s = _REDUCTIONS[plan.prefill_allreduce][plan.tp]
+                pivot = 8 * 1024**2
+
+                def curve(payload: float) -> float:
+                    small = min(payload, pivot) * max(us * 1e-6 / pivot, 1 / beta)
+                    large = max(payload - pivot, 0.0) / min(gb_s * 1e9, beta)
+                    return small + large
+
+                d = len(ctx) * (1 + state.spec_k) * h * ab
+                reduction = _allreduce(d, plan.tp, alpha, beta) + (curve(size) - curve(d))
+            total += n * reduction
         if ep_moe:
             ep = self._ep_size(plan)
             alpha, beta = mv.level_for(ep)
@@ -1091,10 +1115,11 @@ class CostModel:
         if layer.moe is not None:
             t_cold, cold = self._expert_reads(layer, plan, state, t_ep, reads)
         t_read, bottleneck = self._read_time(plan, reads)
-        t_comp = self._compute_time(layer, plan, state, RankLoad(ctx, t_dev, t_ep))
+        load = RankLoad(ctx, t_dev, t_ep)
+        t_comp = self._compute_time(layer, plan, state, load)
         if t_comp > t_read:
             bottleneck = "compute"
-        t_sync = self._sync_time(layer, plan, state, t_dev, t_ep)
+        t_sync = self._sync_time(layer, plan, state, load)
         overhead = self._layer_overhead(layer, plan, state, prefill)
         t_layer = (max(t_read, t_comp) + overhead + t_cold + t_sync
                    + self._expert_dispatch_time(layer, plan, state, t_ep))  # fmt: skip
@@ -1419,6 +1444,13 @@ def _has_ffn(layer: Layer) -> bool:
     return layer.moe is not None or any(
         t.cls in ("mlp", "expert", "shared_expert") for t in layer.tensors
     )
+
+
+# Time growth to 8 MiB in microseconds and sustained payload GB/s above that.
+_REDUCTIONS = {
+    "nvlink4": {2: (41.2, 300), 4: (48.6, 224), 8: (46.1, 240)},
+    "nvlink5": {2: (38.8, 550), 4: (36.4, 392), 8: (31.4, 357)},
+}
 
 
 def _allreduce(nbytes: float, n: int, alpha: float, beta: float) -> float:

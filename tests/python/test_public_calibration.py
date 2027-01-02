@@ -871,6 +871,23 @@ def test_sampled_vocabulary_collectives(tp: int, decodes: int, prefill: int, pro
     assert sampled["capacity_used"] == orig["capacity_used"]
 
 
+def test_prefill_allreduce_uses_the_measured_fabric() -> None:
+    for name, expected in (
+        (H100, "nvlink4"),
+        ("h200x8-nvlink", "nvlink4"),
+        ("b200x8-nvlink", "nvlink5"),
+    ):
+        p = _point(0, machine=name, tp=4)
+        assert json.loads(public._plan(p, "hbm"))["prefill_allreduce"] == expected
+    for other in (
+        _point(1, machine=H100, tp=1),
+        _point(1, machine=H100, tp=4, engine="sglang"),
+        _point(1, machine="h100x8-pcie", tp=4),
+        _point(1, machine="mi300x8-xgmi", tp=4),
+    ):
+        assert "prefill_allreduce" not in json.loads(public._plan(other, "hbm"))
+
+
 def test_sampling_is_scoped_to_verified_generation() -> None:
     prefix = "https://github.com/SemiAnalysisAI/InferenceX/actions/runs/"
     src = replace(SRC, url=prefix + "18924448230/attempts/2")

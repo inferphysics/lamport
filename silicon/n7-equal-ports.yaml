@@ -1,0 +1,246 @@
+# Challenge 8. The process, yield and organic package inputs follow #440.
+# See experiments/equal_ports/README.md for a uniform 48-port layout,
+# the physical limits of the estimates and a full-price comparison.
+schema: silicon-v1
+description: "One 7 nm base, three DRAM planes and one independent organic package per device."
+currency: USD
+wafer:
+  price:
+    value: 9500
+    range: [8100, 10900]
+    source:
+      confidence: estimate
+      ref: "Silicon Analysts, TSMC N7, 300 mm wafer, USD midpoint. https://siliconanalysts.com/guide/semiconductor-costs"
+  diameter_mm: 300
+  edge_exclusion_mm: 3
+  defect_density_per_cm2:
+    value: 0.09
+    source: {confidence: paper, ref: "Feng and Ma, Chiplet Actuary, Fig. 2, D at 7 nm. https://arxiv.org/pdf/2203.12268#page=2"}
+  yield_alpha:
+    value: 10
+    source: {confidence: paper, ref: "Chiplet Actuary, Fig. 2, c at 7 nm. https://arxiv.org/pdf/2203.12268#page=2"}
+  reticle_mm2:
+    value: 858
+    source: {confidence: vendor_doc, ref: "ASML NXE:3600D, 26 mm x 33 mm exposure field. https://www.asml.com/en/products/euv-lithography-systems/twinscan-nxe-3600d"}
+wafer_bonded:
+  dram_wafer_price:
+    value: 5992
+    source:
+      confidence: estimate
+      ref: >-
+        Micron's 25 February 2025 announcement identifies 1-gamma as
+        sixth-generation 10nm-class DRAM. Use AccelStack [10] wafer_cost,
+        the single process proxy used in #437. This class lookup is not
+        a measured line width or a quote for EUV DRAM or custom vias.
+        https://investors.micron.com/news/press-release/2025/Micron-Announces-Shipment-of-1-1-gamma-DRAM-Pioneering-Memory-Technology-Advancements-for-Future-Compute-Needs-02-25-2025/default.aspx
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+  defect_density_per_cm2:
+    value: 0.08
+    source:
+      confidence: estimate
+      ref: >-
+        AccelStack [10] defect_density, per cm2. Production yield is unknown.
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+  dram_wafer_yield:
+    value: 0.975
+    source:
+      confidence: estimate
+      ref: >-
+        Nearest AccelStack process with wafer_yield specified, [16].
+        Applied once to the stack following #344, as in #437.
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+  bond_wafer_price:
+    value: 1000
+    source:
+      confidence: estimate
+      ref: >-
+        AccelStack [WoW] wow_cost, USD for each of the three bonding steps.
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+  bond_yield:
+    value: 0.95
+    source:
+      confidence: estimate
+      ref: >-
+        AccelStack [WoW] wow_yield, compounded over three bonds.
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+  attach_yield:
+    value: 0.99
+    source:
+      confidence: estimate
+      ref: >-
+        AccelStack [OS] bonding_yield, one attach per stack.
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+  layer_per_area:
+    value: 74999728.64622784
+    source:
+      confidence: estimate
+      ref: >-
+        16 regions x 194 physical banks x 1280 x 2048 B / (10.416 mm)^2.
+        As in #440, take ATLAS Table 3's bank shape and transfer the 1.30
+        factor from Micron's one-sided DDR5 bits-per-wafer claim to the
+        full 36 mm2 Y52K reference. Changes in yield and edge loss could
+        invalidate that inference. Each 2.5 MiB bank gets 144.5 x 236.5 um
+        against 33804.09 um2 at the proxy. In an 18 x 11 grid, remove four
+        central cells for the vertical wires. Outside dimensions of each
+        region are 2604 x 2604 um. Use a dedicated 3.2 um TSV grid, rounding
+        up the square spacing at CEA-Leti's 100000 high-density TSV/mm2,
+        and a separate 3 um hybrid grid (ATLAS Sec. 2.2). Each of three
+        channels has 64 groups of 16 data lanes with two spare positions,
+        four control sites and 32 supply/return sites per group. This is
+        a proposed layout. The replay prices coarser pitches separately.
+        https://www.techinsights.com/blog/micron-y52k-d1b-16-gb-ddr5-dram-transistor-characterization
+        https://www.mouser.lt/pdfDocs/1-gamma-technology-brief.pdf#page=1
+        https://arxiv.org/pdf/2604.08044#page=7
+        https://www.cea.fr/cea-tech/leti/english/Pages/Industrial-Innovation/Demos/3DChipletIntegration.aspx
+  max_layers:
+    value: 3
+    source:
+      confidence: estimate
+      ref: "Select the three-layer point in DeepStack, Fig. 14. https://arxiv.org/pdf/2604.04750#page=11"
+  test_price:
+    value: 10
+    range: [5, 15]
+    source:
+      confidence: estimate
+      ref: >-
+        USD midpoint of the KGD testing row in Silicon Analysts, Test economics.
+        Charge once per diced bonded stack before attach, as in #344.
+        https://siliconanalysts.com/analysis/cowos-packaging-cost-chiplet-vs-monolithic-2026
+  scribe_mm:
+    value: 0.2
+    source:
+      confidence: estimate
+      ref: >-
+        AccelStack [Manufacture] scribe_lane, added to the die side.
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+  edge_loss_mm:
+    value: 5
+    source:
+      confidence: estimate
+      ref: >-
+        AccelStack [Manufacture] edge_loss, radial.
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+area:
+  fixed:
+    mm2: 10.39
+    source:
+      confidence: estimate
+      ref: >-
+        Two shares at 800/16 - 45.43 mm2 (ATLAS Table 3, following #414)
+        plus 1.25 mm2 of vector logic (Table 4, ATLAS panel a). Compare
+        32 post-layout SoftEx units at 0.039 mm2 each without 12 nm to
+        7 nm scaling. See Belano et al., Fig. 6. Extra control and
+        on-chip routing could cost more.
+        https://arxiv.org/pdf/2604.08044#page=10
+        https://arxiv.org/pdf/2412.06321#page=9
+  sram:
+    mm2: 0.274
+    per: 1MB
+    source:
+      confidence: paper
+      ref: >-
+        Yokoyama et al., 7 nm SRAM, 8 / 29.2 Mb per mm2 rounded up.
+        https://doi.org/10.1109/VLSICircuits18222.2020.9162985
+  compute:
+    format: bf16
+    mm2: 318.84
+    per: 1e15
+    source:
+      confidence: estimate
+      ref: >-
+        Jouppi et al., ISCA 2021, Tables 1 and 7. TPUv4i MXU area upper
+        bound, 0.11 x 400 mm2 / 0.138 BF16 PFLOP/s. See #178.
+        https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf
+  memory_interface:
+    stacked_dram:
+      mm2: 15.04
+      per: 2880GB/s
+      source:
+        confidence: estimate
+        ref: >-
+          Charge the full 32-port Stratum and 16-port ATLAS controllers
+          at 10.04 and 5.00 mm2 respectively (ATLAS Tables 3 and 4, panel a).
+          Use 48 x 60 GB/s. Trial pin service takes half the 135 GB/s
+          of a 2048-I/O SeDRAM device for 1024 wires. See Wang et al.,
+          T18-2. Per 97 pages of 4096 B at 67.5 GB/s, seven trial row gaps
+          of 100 ns leave 60.33 GB/s. This transfer to 48 ports is unverified.
+          https://arxiv.org/pdf/2604.08044#page=10
+          https://archive.vlsisymposium.org/23web/files/program/VLSI2023_Advanceprogram0612.pdf#page=53
+  links:
+    mm2: 9.45
+    per: 188.4GB/s
+    source:
+      confidence: estimate
+      ref: >-
+        Zhang et al., JSSC, abstract. 15 RX/TX pairs at 0.63 mm2 each.
+        As in #404 and #421, each ring lane receives from the preceding
+        stack and sends to the next one. 14 lanes at 90% x 112 Gb/s
+        for the ring and one at 12 GB/s for the host.
+        https://doi.org/10.1109/JSSC.2023.3313524
+packaging:
+  per_device:
+    price: 0
+    source:
+      confidence: estimate
+      ref: >-
+        No fixed term for single-chip organic packaging. See AccelStack
+        OS.area, OS.cost_raw_package and OS.cost_RE.
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/cost_model/package.py
+  per_mm2:
+    price: 0.025253
+    source:
+      confidence: estimate
+      ref: >-
+        AccelStack [OS] area_scale_factor, re_cost_factor and bump_cost_factor.
+        (4 x 0.005 + 0.005) / 0.99 USD per mm2 rounded up. One stack per package.
+        https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+power:
+  static_w:
+    value: 39.26
+    source:
+      confidence: estimate
+      ref: >-
+        Fixed charge for the selected design. TPUv4i idle proxy 55 W x
+        108.493056/400 (Jouppi et al., Table 1), 32 active vector engines
+        at 53.2 mW each (Belano et al., Power breakdown), plus simultaneous
+        full queue ingress and egress at 0.219 pJ/bit (Jouppi Table 2):
+        8 x 0.219 x (48 x 67.5 + 48 x 192 x 1.05) / 1000 W.
+        Round the total upward to a hundredth. The other SRAM accesses
+        are charged separately. Recompute for a changed footprint.
+        https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf#page=2
+        https://arxiv.org/pdf/2412.06321#page=9
+  pj_per_flop:
+    format: bf16
+    value: 0.204
+    source:
+      confidence: estimate
+      ref: >-
+        ATLAS Table 4 panel (b), 3.13 W at Table 3's 15.36 tensor TFLOP/s,
+        FP16 proxy for BF16. https://arxiv.org/pdf/2604.08044#page=10
+  pj_per_bit:
+    stacked_dram:
+      value: 0.77
+      range: [0.66, 0.88]
+      source:
+        confidence: paper
+        ref: "SeDRAM midpoint including array energy. ATLAS Sec. 2.2. https://arxiv.org/pdf/2604.08044"
+    sram:
+      value: 0.219
+      source:
+        confidence: paper
+        ref: "Jouppi et al., Table 2. 14 pJ / 64 bits at 1 MB. https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf"
+  link_pj_per_bit:
+    value: 6.867038216560509
+    source:
+      confidence: estimate
+      ref: >-
+        15 x 690 mW / (188.4 GB/s x 8), all RX/TX pairs active.
+        Zhang et al., abstract. https://doi.org/10.1109/JSSC.2023.3313524
+  cap_w:
+    value: 175
+    source:
+      confidence: estimate
+      ref: >-
+        TPUv4i chip TDP, Jouppi et al., Table 1. Use the 7 nm inference
+        chip as an electrical envelope. DRAM retention is checked separately.
+        https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf#page=2

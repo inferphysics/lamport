@@ -1,0 +1,37 @@
+# Hypothetical Challenge 8 design only. Same host, efficiencies, latencies
+# and splitting rules as machines/fractile-like.yaml. A port has 32 fixed
+# pairs on each of three planes and a 97th pair on exactly one plane.
+schema: machine-v1
+name: n7-equal-ports
+description: "Four resident stacks on one directed ring, with 48 equal-depth ports per stack."
+cost_kind: layerwise
+device_count: 4
+source:
+  confidence: assumed
+  ref: >-
+    See experiments/equal_ports/README.md. Sixteen regions with three
+    60 GB/s ports and thirteen 32 x 16 panels each. One 7 MiB scratch
+    budget includes the finite queues. Four stacks on a directed ring.
+    All operational rates, buffering and timings need hardware validation.
+device:
+  paths:
+    - {id: sram, read_bytes_per_s: 6TB/s, latency_ns: 5}
+    - {id: stack, read_bytes_per_s: 2880GB/s, latency_ns: 100}
+    - {id: host_link, read_bytes_per_s: 12GB/s, write_bytes_per_s: 12GB/s, duplex: full, latency_ns: 1000, via: [host_dram]}
+  tiers:
+    - {name: sram, kind: sram, path: sram, capacity_bytes: 7MiB, kv_formats: [bf16, fp8], uses: [weights, kv, scratch]}
+    - {name: stacked_dram, kind: stacked_dram, path: stack, capacity_bytes: 23280MiB, kv_formats: [bf16, fp8], uses: [weights, kv, scratch]}
+    - {name: host, kind: host, path: host_link, capacity_bytes: 128GB, kv_formats: [bf16, fp8], uses: [weights, kv]}
+  compute:
+    peak_flops_per_s: {bf16: 223.6416e12}
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+topology:
+  - {level: card, devices: 4, bytes_per_s: 176.4GB/s, hop_ns: 200}
+  - {level: node, devices: 1, bytes_per_s: 12GB/s, hop_ns: 1000}
+shared_nodes:
+  - {id: host_dram, bytes_per_s: 307.2GB/s, devices: all}
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+vendor_rules:
+  - {rule: "Hypothetical, no published vendor rules. Use even splits.", source: "machines/fractile-like.yaml"}

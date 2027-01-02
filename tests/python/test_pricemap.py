@@ -10,15 +10,15 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from lamport import disagg, pricemap
+from lamport import disagg, graph, pricemap
 from lamport.cli import main
 from lamport.pricemap import Fleet
 from test_graph import CODE, H100X8, LLAMA8, SN40L8, _default, _graph_file, _prices
 
 
 def _fleets(rng: random.Random, n: int) -> list[Fleet]:
-    out = []
-    seen = set()
+    out: list[Fleet] = []
+    seen: set[tuple[int, int]] = set()
     while len(out) < n:
         a, b = rng.randint(0, 12), rng.randint(0, 12)
         if (a, b) in seen or a + b == 0:
@@ -76,7 +76,7 @@ def test_entry_price_matches_brute_force(seed: int) -> None:
         assert q is None and f is None
         return
     assert q == pytest.approx(best, rel=1e-12)
-    assert f is not None and f.count > 0
+    assert q is not None and f is not None and f.count > 0
     assert f.cost(q) == pytest.approx(without, rel=1e-12)
 
 
@@ -95,9 +95,10 @@ RATE = 400.0
 AVAIL = {"prefill": 4, "decode": 4}
 
 
-def _mix() -> object:
-    return disagg.mix_graph(_default(), prefill_cost=2400.0, decode_cost=2000.0,
+def _mix() -> graph.GraphSizer:
+    gs: graph.GraphSizer = disagg.mix_graph(_default(), prefill_cost=2400.0, decode_cost=2000.0,
                             available=AVAIL)  # fmt: skip
+    return gs
 
 
 def test_price_map_matches_point_solves() -> None:

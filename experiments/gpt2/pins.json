@@ -1,0 +1,42 @@
+[
+  {
+    "model": "distilbert/distilgpt2",
+    "revision": "2290a62682d06624634c1f46a6ad5be0f47f38aa",
+    "config_sha256": "4ec5947c1d59fee6212cdf3b0ec1a53eac02092554c5ff0a733488cbd2c64f3a",
+    "header_sha256": "20ed923e186530aab856708c7e06f600300114271f9c6bfa4b5071cef69dd50a",
+    "header_bytes": 8285,
+    "file_bytes": 352824413
+  },
+  {
+    "model": "openai-community/gpt2",
+    "revision": "607a30d783dfa663caf39e06633721c8d4cfcd7e",
+    "config_sha256": "0daed7749b4f02b8f76240d5444551d7b08712dab4d0adb8239c56ba823bb7b4",
+    "header_sha256": "6201ba7dfaf69457803f802c211019e95f0c1a99a1f5387dcb53e500e5e30e85",
+    "header_bytes": 14291,
+    "file_bytes": 548105171
+  },
+  {
+    "model": "openai-community/gpt2-medium",
+    "revision": "6dcaa7a952f72f9298047fd5137cd6e4f05f41da",
+    "config_sha256": "ef1a44d889ad1a0acc7731c78134f1b87d2d222f110e97dd10fd4117331caf22",
+    "header_sha256": "0b56dd6a5f710c52de00e151881ebed851db788a21918c5784c53e4a51a19ac3",
+    "header_bytes": 28994,
+    "file_bytes": 1519984962
+  },
+  {
+    "model": "openai-community/gpt2-large",
+    "revision": "32b71b12589c2f8d625668d2335a01cac3249519",
+    "config_sha256": "7fccdcfd6622055342a734c663ee0b61ff4fd697f42467595df0bf4448c8c170",
+    "header_sha256": "4701414f0eb7af517df22a9e24a385b70b3266411057c0e87e26949fb050ed80",
+    "header_bytes": 43814,
+    "file_bytes": 3247159078
+  },
+  {
+    "model": "openai-community/gpt2-xl",
+    "revision": "15ea56dee5df4983c59b2538573817e1667135e2",
+    "config_sha256": "be48115d52314bc27327e160bf10197760db02ea689d10adb24db4102edf7a8a",
+    "header_sha256": "8b0956dcd0bc61519f94e6a3d085c1e3b45871bb322f9c16128b528f4d57109e",
+    "header_bytes": 58572,
+    "file_bytes": 6431829964
+  }
+]

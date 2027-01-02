@@ -42,6 +42,7 @@ from lamport.reference.model import (
     mtp_layers,
     nemotron_h_pattern,
     outer_norm_vectors,
+    position_rows,
     text_config,
     v4_compressed,
     v4_indexer,
@@ -554,7 +555,7 @@ def _ffn(  # noqa: PLR0912
     h = c["hidden_size"]
     if not moe:
         i = dense_intermediate(c, mt)
-        mats = 2 if mt in (NEMOTRON_H, "bloom", "gptj", "opt") else 3
+        mats = 2 if mt in (NEMOTRON_H, "bloom", "gptj", "gpt2", "opt") else 3
         p = mats * h * i + (((mats - 1) * i + h) if c.get("mlp_bias") else 0)
         return [Tensor("mlp", p, "intermediate")], None
     if mt == KIMI_LINEAR:
@@ -719,11 +720,10 @@ def _layer(
         return _v4_layer(c, i, mtp, window=window)
     at, kv, kvh, dec, pre = _attention(layer_config(c, mt, i) if not mtp else c, mt, linear)
     ft, m = _ffn(c, mt, moe, i)
-    extra = [Tensor("norm", (4 if mt in (*GEMMA, "bloom", "opt") else 2) * h, "replicate")]
+    extra = [Tensor("norm", (4 if mt in (*GEMMA, "bloom", "gpt2", "opt") else 2) * h, "replicate")]
+    if i == 0 and mt in ("gpt2", "opt"):
+        extra.append(Tensor("position_embedding", position_rows(c) * h, "replicate"))
     if mt == "opt":
-        if i == 0:
-            rows = c["max_position_embeddings"] + 2
-            extra.append(Tensor("position_embedding", rows * h, "replicate"))
         word = c["word_embed_proj_dim"]
         if word != h:
             # Both projections are present even in a one-layer decoder.
@@ -825,7 +825,7 @@ def lora_targets(
         out += [(h, gq * d, "col"), (h, nkv * d, "kv"), (h, nkv * d, "kv"), (nh * d, h, "row")]
     if mlp and not moe:
         i = dense_intermediate(c, mt)
-        if mt not in ("bloom", "gptj", "opt"):
+        if mt not in ("bloom", "gptj", "gpt2", "opt"):
             out.append((h, i, "col"))  # gate
         out += [(h, i, "col"), (i, h, "row")]
     return tuple(out)

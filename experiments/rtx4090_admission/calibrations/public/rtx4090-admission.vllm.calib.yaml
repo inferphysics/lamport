@@ -1,0 +1,19 @@
+# Public calibration (lamport calibrate public): fitted to published measurements,
+# not to this deployment. See docs/design/public-calibration.md.
+{
+  "schema": "calib-v1",
+  "machine": "rtx4090-admission",
+  "data_sha256": "0964e1267a54b7da3a18b173246f7d3e20f4cfb2e9828b9b2ff4d4f8cc0a88f1",
+  "environment": "public calibration: vllm (0.36.0); 9 points from 9 sources",
+  "tier_read_bytes_per_s": {
+    "hbm": {
+      "value": 753479104625.7358,
+      "lo": 712793972063.5575,
+      "hi": 796486479064.9182,
+      "n": 9
+    }
+  },
+  "efficiency": {},
+  "alpha_s": {},
+  "beta_bytes_per_s": {}
+}

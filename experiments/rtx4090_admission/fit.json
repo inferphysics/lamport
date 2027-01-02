@@ -1,0 +1,247 @@
+{
+  "schema": "calib-public-v1",
+  "machine": "rtx4090-admission",
+  "engine": "vllm",
+  "points": 9,
+  "dropped_infeasible": 0,
+  "sources": 9,
+  "estimates": {
+    "bw": {
+      "value": 0.7474991117318808,
+      "lo": 0.7071368770471801,
+      "hi": 0.7901651578024982,
+      "start": 1.0,
+      "identified": true
+    }
+  },
+  "errors": {
+    "in_sample": {
+      "median_abs": 0.025529684892878768,
+      "p90_abs": 0.0718280528784031,
+      "max_abs": 0.08068641544975341,
+      "bias": 0.005492786869004007
+    },
+    "uncalibrated": {
+      "median_abs": 0.17465374435577763,
+      "p90_abs": 0.21902123346361096,
+      "max_abs": 0.23596851519089002,
+      "bias": -0.17465374435577763
+    },
+    "points": [
+      {
+        "id": "admission-270000",
+        "source": "https://github.com/strongkeep-debug/lamport/blob/37a93d2aa5b6a2e178de69f258cc54f8d93a365f/experiments/rtx4090_admission/training.jsonl#L1",
+        "model": "qwen3-0.6b-base",
+        "metric": "tpot",
+        "published": 0.002372526994709222,
+        "predicted": 0.0023412455895406078,
+        "uncalibrated": 0.001930882679097967,
+        "error": -0.013184846890413549,
+        "error_uncalibrated": -0.1861493321661375
+      },
+      {
+        "id": "admission-270001",
+        "source": "https://github.com/strongkeep-debug/lamport/blob/37a93d2aa5b6a2e178de69f258cc54f8d93a365f/experiments/rtx4090_admission/training.jsonl#L2",
+        "model": "qwen3-0.6b-base",
+        "metric": "tpot",
+        "published": 0.0029749224129823485,
+        "predicted": 0.0031820170620322327,
+        "uncalibrated": 0.0026459507775247588,
+        "error": 0.06961346223556553,
+        "error_uncalibrated": -0.11058158492536851
+      },
+      {
+        "id": "admission-270002",
+        "source": "https://github.com/strongkeep-debug/lamport/blob/37a93d2aa5b6a2e178de69f258cc54f8d93a365f/experiments/rtx4090_admission/training.jsonl#L3",
+        "model": "qwen3-0.6b-base",
+        "metric": "tpot",
+        "published": 0.0031073581971069707,
+        "predicted": 0.002962049129784322,
+        "uncalibrated": 0.002439946090661825,
+        "error": -0.046762895715703134,
+        "error_uncalibrated": -0.2147844130317912
+      },
+      {
+        "id": "admission-270003",
+        "source": "https://github.com/strongkeep-debug/lamport/blob/37a93d2aa5b6a2e178de69f258cc54f8d93a365f/experiments/rtx4090_admission/training.jsonl#L4",
+        "model": "qwen3-0.6b-base",
+        "metric": "tpot",
+        "published": 0.0037134083587369265,
+        "predicted": 0.003808210504014062,
+        "uncalibrated": 0.003195396197576771,
+        "error": 0.025529684892878768,
+        "error_uncalibrated": -0.13949776354151133
+      },
+      {
+        "id": "admission-270004",
+        "source": "https://github.com/strongkeep-debug/lamport/blob/37a93d2aa5b6a2e178de69f258cc54f8d93a365f/experiments/rtx4090_admission/training.jsonl#L5",
+        "model": "qwen3-0.6b-base",
+        "metric": "tpot",
+        "published": 0.0024417946339622128,
+        "predicted": 0.002455206891464445,
+        "uncalibrated": 0.0020151689642345988,
+        "error": 0.005492786869004007,
+        "error_uncalibrated": -0.17471807980646747
+      },
+      {
+        "id": "admission-270005",
+        "source": "https://github.com/strongkeep-debug/lamport/blob/37a93d2aa5b6a2e178de69f258cc54f8d93a365f/experiments/rtx4090_admission/training.jsonl#L6",
+        "model": "qwen3-0.6b-base",
+        "metric": "tpot",
+        "published": 0.002453738187302054,
+        "predicted": 0.0024440209600709193,
+        "uncalibrated": 0.002025183625220992,
+        "error": -0.0039601728014100335,
+        "error_uncalibrated": -0.17465374435577763
+      },
+      {
+        "id": "admission-270006",
+        "source": "https://github.com/strongkeep-debug/lamport/blob/37a93d2aa5b6a2e178de69f258cc54f8d93a365f/experiments/rtx4090_admission/training.jsonl#L7",
+        "model": "qwen3-0.6b-base",
+        "metric": "tpot",
+        "published": 0.002623595138993647,
+        "predicted": 0.0026761488388768835,
+        "uncalibrated": 0.002199787145095892,
+        "error": 0.020031177487009222,
+        "error_uncalibrated": -0.16153711660722114
+      },
+      {
+        "id": "admission-270007",
+        "source": "https://github.com/strongkeep-debug/lamport/blob/37a93d2aa5b6a2e178de69f258cc54f8d93a365f/experiments/rtx4090_admission/training.jsonl#L8",
+        "model": "qwen3-0.6b-base",
+        "metric": "tpot",
+        "published": 0.0028088696380953997,
+        "predicted": 0.0025822320155318356,
+        "uncalibrated": 0.0021460648402292556,
+        "error": -0.08068641544975341,
+        "error_uncalibrated": -0.23596851519089002
+      },
+      {
+        "id": "admission-270008",
+        "source": "https://github.com/strongkeep-debug/lamport/blob/37a93d2aa5b6a2e178de69f258cc54f8d93a365f/experiments/rtx4090_admission/training.jsonl#L9",
+        "model": "qwen3-0.6b-base",
+        "metric": "tpot",
+        "published": 0.002595165451228304,
+        "predicted": 0.0026910179660221997,
+        "uncalibrated": 0.002218565970597128,
+        "error": 0.036935030384489975,
+        "error_uncalibrated": -0.14511578845692852
+      }
+    ],
+    "held_out": {
+      "median_abs": 0.028219039341277785,
+      "p90_abs": 0.08045915375297939,
+      "max_abs": 0.09059418493582627,
+      "bias": 0.006220742884166075,
+      "uncalibrated": {
+        "median_abs": 0.17465374435577763,
+        "p90_abs": 0.21902123346361096,
+        "max_abs": 0.23596851519089002,
+        "bias": -0.17465374435577763
+      },
+      "points": [
+        {
+          "id": "admission-270000",
+          "source": "https://github.com/strongkeep-debug/lamport/blob/37a93d2aa5b6a2e178de69f258cc54f8d93a365f/experiments/rtx4090_admission/training.jsonl#L1",
+          "model": "qwen3-0.6b-base",
+          "metric": "tpot",
+          "published": 0.002372526994709222,
+          "predicted": 0.00233717589833844,
+          "uncalibrated": 0.001930882679097967,
+          "error": -0.014900187205294402,
+          "error_uncalibrated": -0.1861493321661375
+        },
+        {
+          "id": "admission-270001",
+          "source": "https://github.com/strongkeep-debug/lamport/blob/37a93d2aa5b6a2e178de69f258cc54f8d93a365f/experiments/rtx4090_admission/training.jsonl#L2",
+          "model": "qwen3-0.6b-base",
+          "metric": "tpot",
+          "published": 0.0029749224129823485,
+          "predicted": 0.003206744419956148,
+          "uncalibrated": 0.0026459507775247588,
+          "error": 0.07792539595726766,
+          "error_uncalibrated": -0.11058158492536851
+        },
+        {
+          "id": "admission-270002",
+          "source": "https://github.com/strongkeep-debug/lamport/blob/37a93d2aa5b6a2e178de69f258cc54f8d93a365f/experiments/rtx4090_admission/training.jsonl#L3",
+          "model": "qwen3-0.6b-base",
+          "metric": "tpot",
+          "published": 0.0031073581971069707,
+          "predicted": 0.0029440528366799757,
+          "uncalibrated": 0.002439946090661825,
+          "error": -0.052554404760621565,
+          "error_uncalibrated": -0.2147844130317912
+        },
+        {
+          "id": "admission-270003",
+          "source": "https://github.com/strongkeep-debug/lamport/blob/37a93d2aa5b6a2e178de69f258cc54f8d93a365f/experiments/rtx4090_admission/training.jsonl#L4",
+          "model": "qwen3-0.6b-base",
+          "metric": "tpot",
+          "published": 0.0037134083587369265,
+          "predicted": 0.003818197175302354,
+          "uncalibrated": 0.003195396197576771,
+          "error": 0.028219039341277785,
+          "error_uncalibrated": -0.13949776354151133
+        },
+        {
+          "id": "admission-270004",
+          "source": "https://github.com/strongkeep-debug/lamport/blob/37a93d2aa5b6a2e178de69f258cc54f8d93a365f/experiments/rtx4090_admission/training.jsonl#L5",
+          "model": "qwen3-0.6b-base",
+          "metric": "tpot",
+          "published": 0.0024417946339622128,
+          "predicted": 0.002456984410556028,
+          "uncalibrated": 0.0020151689642345988,
+          "error": 0.006220742884166075,
+          "error_uncalibrated": -0.17471807980646747
+        },
+        {
+          "id": "admission-270005",
+          "source": "https://github.com/strongkeep-debug/lamport/blob/37a93d2aa5b6a2e178de69f258cc54f8d93a365f/experiments/rtx4090_admission/training.jsonl#L6",
+          "model": "qwen3-0.6b-base",
+          "metric": "tpot",
+          "published": 0.002453738187302054,
+          "predicted": 0.0024427596640911034,
+          "uncalibrated": 0.002025183625220992,
+          "error": -0.004474203184253289,
+          "error_uncalibrated": -0.17465374435577763
+        },
+        {
+          "id": "admission-270006",
+          "source": "https://github.com/strongkeep-debug/lamport/blob/37a93d2aa5b6a2e178de69f258cc54f8d93a365f/experiments/rtx4090_admission/training.jsonl#L7",
+          "model": "qwen3-0.6b-base",
+          "metric": "tpot",
+          "published": 0.002623595138993647,
+          "predicted": 0.002683062050822495,
+          "uncalibrated": 0.002199787145095892,
+          "error": 0.022666192258481654,
+          "error_uncalibrated": -0.16153711660722114
+        },
+        {
+          "id": "admission-270007",
+          "source": "https://github.com/strongkeep-debug/lamport/blob/37a93d2aa5b6a2e178de69f258cc54f8d93a365f/experiments/rtx4090_admission/training.jsonl#L8",
+          "model": "qwen3-0.6b-base",
+          "metric": "tpot",
+          "published": 0.0028088696380953997,
+          "predicted": 0.002554402382641158,
+          "uncalibrated": 0.0021460648402292556,
+          "error": -0.09059418493582627,
+          "error_uncalibrated": -0.23596851519089002
+        },
+        {
+          "id": "admission-270008",
+          "source": "https://github.com/strongkeep-debug/lamport/blob/37a93d2aa5b6a2e178de69f258cc54f8d93a365f/experiments/rtx4090_admission/training.jsonl#L9",
+          "model": "qwen3-0.6b-base",
+          "metric": "tpot",
+          "published": 0.002595165451228304,
+          "predicted": 0.002703354222194141,
+          "uncalibrated": 0.002218565970597128,
+          "error": 0.04168858325184277,
+          "error_uncalibrated": -0.14511578845692852
+        }
+      ]
+    }
+  },
+  "output": "calibrations/public/rtx4090-admission.vllm.calib.yaml",
+  "data_sha256": "0964e1267a54b7da3a18b173246f7d3e20f4cfb2e9828b9b2ff4d4f8cc0a88f1"
+}

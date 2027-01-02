@@ -224,6 +224,72 @@ def _split(result: dict[str, Any]) -> dict[str, Any]:
     return {k: s[k] for k in ("tp", "dp", "pp", "expert_parallel", "groups_in_flight")}
 
 
+class _ColocModel:
+    """Grid, interpolation and TPOT fixed point shared by ``Sizer._coloc_wait`` and
+    ``Sizer._coloc_pool``, so the P99 check and the sizer price the same colocated instance."""
+
+    def __init__(
+        self,
+        b: int,
+        budget: int,
+        out: float,
+        runs: Callable[[int], Sequence[tuple[float, float, float]]],
+        step: Callable[[int], tuple[float, float]],
+    ) -> None:
+        self.b, self.budget, self.out = b, budget, out
+        self.runs, self.step = runs, step
+        self.ks = sorted({b, *(1 << i for i in range(b.bit_length()) if 1 << i < b)})
+        self.memo: dict[int, tuple[float, ...]] = {}
+
+    def grid(self, k: int) -> tuple[float, ...]:
+        # With ``k`` decoding: mean and mean square of the prefill service time, prefill's
+        # own work per request, the pure decode step (seconds per output token), tokens per
+        # step, and a prompt's mean prefill time alone.
+        if k not in self.memo:
+            rs = self.runs(k)
+            t_dec, tps = self.step(k)
+            room = max(1, self.budget - k)
+            fixed = t_dec * tps  # the step's cost with no prefill: weights and the decodes
+            # Under load the scheduler packs prompts into each step's token budget, so a
+            # prompt is charged its own prefill work plus its tokens' share of the step's
+            # fixed cost, not a whole step per chunk.
+            work = [t - n * fixed for t, n, _ in rs]  # prefill's own share of its steps
+            s_c = [w + x / room * fixed for w, (_, _, x) in zip(work, rs, strict=True)]
+            self.memo[k] = (sum(s_c) / len(s_c), sum(x * x for x in s_c) / len(s_c),
+                            max(0.0, sum(work) / len(work)), t_dec, tps,
+                            sum(t for t, _, _ in rs) / len(rs))  # fmt: skip
+        return self.memo[k]
+
+    def at(self, n: float) -> tuple[float, ...]:
+        ks = self.ks
+        if n <= ks[0]:
+            return self.grid(ks[0])
+        i = bisect.bisect_left(ks, n)
+        lo, hi = ks[i - 1], ks[i]
+        f = (n - lo) / (hi - lo)
+        g0, g1 = self.grid(lo), self.grid(hi)
+        return tuple(x + (y - x) * f for x, y in zip(g0, g1, strict=True))
+
+    def tpot(self, lam: float, n: float) -> float:
+        # Each step gives every decode a token; prefill work takes ``lam · E[work]`` of the
+        # time, so decodes see the pure decode step stretched by the rest.
+        _, _, work, t_dec, _, _ = self.at(n)
+        busy = lam * work
+        return math.inf if busy >= 1 else t_dec / (1 - busy)
+
+    def decoding(self, lam: float) -> float | None:
+        """The least ``n`` in ``[0, b]`` with ``n = lam · E[output] · TPOT(n)``; None if
+        the decodes alone would need more than ``b`` slots."""
+        b, out = self.b, self.out
+        if lam * out * self.tpot(lam, b) > b:
+            return None
+        lo, hi = 0.0, float(b)
+        for _ in range(40):
+            mid = (lo + hi) / 2
+            lo, hi = (mid, hi) if lam * out * self.tpot(lam, mid) > mid else (lo, mid)
+        return hi
+
+
 class Sizer:
     """Prefill/decode sizing for one model, machine and workload."""
 
@@ -757,46 +823,19 @@ class Sizer:
         todo = [float(max(1, round(x)) - min(prefix.cached_tokens(x, h), max(1, round(x)) - 1))
                 for x, h in zip(xs, hs, strict=True)]  # fmt: skip
         step = self._coloc_step(d, b, plan)
-        ks = sorted({b, *(1 << i for i in range(b.bit_length()) if 1 << i < b)})
         out, out_m2 = self.len.output_mean, self.len.output_m2
-        memo: dict[int, tuple[float, ...]] = {}
 
-        def grid(k: int) -> tuple[float, ...]:
-            if k not in memo:
-                got = self.cached_runs((*key, k), plan, max(1, self.budget - k),
-                                       self.batch_state(k), sec, wait_s=w)  # fmt: skip
-                rs = [(t, n, x) for (t, n), x in zip(got, todo, strict=True)]
-                t_dec, tps = step(k)
-                room = max(1, self.budget - k)
-                fixed = t_dec * tps
-                work = [t - n * fixed for t, n, _ in rs]
-                s_c = [wk + x / room * fixed for wk, (_, _, x) in zip(work, rs, strict=True)]
-                memo[k] = (sum(s_c) / len(s_c), sum(x * x for x in s_c) / len(s_c),
-                           max(0.0, sum(work) / len(work)), t_dec)  # fmt: skip
-            return memo[k]
+        def runs(k: int) -> Sequence[tuple[float, float, float]]:
+            got = self.cached_runs((*key, k), plan, max(1, self.budget - k),
+                                   self.batch_state(k), sec, wait_s=w)  # fmt: skip
+            return [(t, n, x) for (t, n), x in zip(got, todo, strict=True)]
 
-        def at(n: float) -> tuple[float, ...]:
-            if n <= ks[0]:
-                return grid(ks[0])
-            i = bisect.bisect_left(ks, n)
-            lo_k, hi_k = ks[i - 1], ks[i]
-            f = (n - lo_k) / (hi_k - lo_k)
-            g0, g1 = grid(lo_k), grid(hi_k)
-            return tuple(x + (y - x) * f for x, y in zip(g0, g1, strict=True))
-
-        def tpot(n: float) -> float:
-            _, _, work, t_dec = at(n)
-            busy = rate * work
-            return math.inf if busy >= 1 else t_dec / (1 - busy)
-
-        if rate * out * tpot(b) > b:
+        model = _ColocModel(b, self.budget, out, runs, step)
+        hi = model.decoding(rate)
+        if hi is None:
             return math.inf
-        lo, hi = 0.0, float(b)
-        for _ in range(40):
-            mid = (lo + hi) / 2
-            lo, hi = (mid, hi) if rate * out * tpot(mid) > mid else (lo, mid)
-        es, es2, _, _ = at(hi)
-        rho, t = rate * es, tpot(hi)
+        es, es2, _, _, _, _ = model.at(hi)
+        rho, t = rate * es, model.tpot(rate, hi)
         if rho >= 1 or not math.isfinite(t):
             return math.inf
         hold = es + out * t
@@ -1027,55 +1066,10 @@ class Sizer:
 
         With ``saturate``, the latency targets are dropped: the rate is the most the instance
         keeps up with at all (prefill server, decode time and slots each below saturation)."""
-        ks = sorted({b, *(1 << i for i in range(b.bit_length()) if 1 << i < b)})
         out, out_m2 = self.len.output_mean, self.len.output_m2
-        memo: dict[int, tuple[float, ...]] = {}
-
-        def grid(k: int) -> tuple[float, ...]:
-            # With ``k`` decoding: mean and mean square of the prefill service time, prefill's
-            # own work per request, the pure decode step (seconds per output token), tokens per
-            # step, and a prompt's mean prefill time alone.
-            if k not in memo:
-                rs = runs(k)
-                t_dec, tps = step(k)
-                room = max(1, self.budget - k)
-                fixed = t_dec * tps  # the step's cost with no prefill: weights and the decodes
-                # Under load the scheduler packs prompts into each step's token budget, so a
-                # prompt is charged its own prefill work plus its tokens' share of the step's
-                # fixed cost, not a whole step per chunk.
-                work = [t - n * fixed for t, n, _ in rs]  # prefill's own share of its steps
-                s_c = [w + x / room * fixed for w, (_, _, x) in zip(work, rs, strict=True)]
-                memo[k] = (sum(s_c) / len(s_c), sum(x * x for x in s_c) / len(s_c),
-                           max(0.0, sum(work) / len(work)), t_dec, tps,
-                           sum(t for t, _, _ in rs) / len(rs))  # fmt: skip
-            return memo[k]
-
-        def at(n: float) -> tuple[float, ...]:
-            if n <= ks[0]:
-                return grid(ks[0])
-            i = bisect.bisect_left(ks, n)
-            lo, hi = ks[i - 1], ks[i]
-            f = (n - lo) / (hi - lo)
-            g0, g1 = grid(lo), grid(hi)
-            return tuple(x + (y - x) * f for x, y in zip(g0, g1, strict=True))
-
-        def tpot(lam: float, n: float) -> float:
-            # Each step gives every decode a token; prefill work takes ``lam · E[work]`` of the
-            # time, so decodes see the pure decode step stretched by the rest.
-            _, _, work, t_dec, _, _ = at(n)
-            busy = lam * work
-            return math.inf if busy >= 1 else t_dec / (1 - busy)
-
-        def decoding(lam: float) -> float | None:
-            """The least ``n`` in ``[0, b]`` with ``n = lam · E[output] · TPOT(n)``; None if
-            the decodes alone would need more than ``b`` slots."""
-            if lam * out * tpot(lam, b) > b:
-                return None
-            lo, hi = 0.0, float(b)
-            for _ in range(40):
-                mid = (lo + hi) / 2
-                lo, hi = (mid, hi) if lam * out * tpot(lam, mid) > mid else (lo, mid)
-            return hi
+        model = _ColocModel(b, self.budget, out, runs, step)
+        ks, grid, at = model.ks, model.grid, model.at
+        decoding, tpot = model.decoding, model.tpot
 
         def judge(lam: float) -> tuple[bool, float, float, float, float, float]:
             n = decoding(lam)

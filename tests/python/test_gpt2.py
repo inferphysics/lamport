@@ -57,27 +57,27 @@ def test_gpt2_distinct_input_and_output_tables(tmp_path: Path, tied: bool) -> No
 
 
 @pytest.mark.parametrize(
-    ("key", "value"),
+    "overrides",
     [
-        ("n_positions", 0),
-        ("n_positions", True),
-        ("n_ctx", 512),
-        ("max_position_embeddings", 2048),
-        ("n_inner", 0),
-        ("n_head", 13),
-        ("hidden_size", 384),
-        ("rotary_dim", 64),
-        ("attention_bias", False),
-        ("lm_head_bias", True),
-        ("architectures", ["GPT2ForSequenceClassification"]),
-        ("add_cross_attention", True),
-        ("scale_attn_by_inverse_layer_idx", True),
-        ("reorder_and_upcast_attn", True),
+        {"n_positions": 0, "n_ctx": 0},
+        {"n_positions": True, "n_ctx": True},
+        {"n_ctx": 512},
+        {"max_position_embeddings": 2048},
+        {"n_inner": 0},
+        {"n_head": 13},
+        {"hidden_size": 384},
+        {"rotary_dim": 64},
+        {"attention_bias": False},
+        {"lm_head_bias": True},
+        {"architectures": ["GPT2ForSequenceClassification"]},
+        {"add_cross_attention": True},
+        {"scale_attn_by_inverse_layer_idx": True},
+        {"reorder_and_upcast_attn": True},
     ],
 )
-def test_gpt2_shape_checks(tmp_path: Path, key: str, value: object) -> None:
+def test_gpt2_shape_checks(tmp_path: Path, overrides: dict[str, object]) -> None:
     cfg = json.loads(CONFIG.read_bytes())
-    cfg[key] = value
+    cfg.update(overrides)
     path = tmp_path / "config.json"
     path.write_text(json.dumps(cfg), encoding="utf-8")
     with pytest.raises(ValueError):
@@ -113,3 +113,60 @@ def test_positions_affect_capacity_without_expanding_logits(tmp_path: Path) -> N
         seen.append(step)
     assert seen[1]["capacity_used"]["vram"] - seen[0]["capacity_used"]["vram"] == 512 * 768 * 2
     assert seen[1]["cycle"] == seen[0]["cycle"]
+
+
+# All eight completed single-T4 FP16 runs (batch 1, 256 prompt, 64 generated tokens) from
+# optimum-benchmark/llm-perf-leaderboard commit 94a9713e
+# (perf-df-pytorch-cuda-unquantized-1xT4.csv).
+# Columns: (record, model_dir, attn, prefill_mean_ms, per_token_mean_ms).
+T4_PUBLISHED_FP16 = [
+    (551, "distilgpt2", "sdpa", 6.241722, 4.336491),
+    (553, "distilgpt2", "eager", 7.594159, 5.500374),
+    (558, "gpt2-large", "eager", 28.891306, 26.345283),
+    (610, "gpt2", "eager", 11.510860, 10.005894),
+    (1127, "gpt2", "eager", 11.835462, 9.880451),
+    (1130, "gpt2", "sdpa", 9.146531, 7.583486),
+    (1187, "gpt2-large", "sdpa", 21.691037, 19.556060),
+    (1239, "gpt2", "sdpa", 8.841720, 7.677877),
+]
+
+
+def test_gpt2_t4_published_latency_bounds() -> None:
+    """Offline check of all eight pinned T4 FP16 leaderboard runs: weight-stream bound <= model <=
+    measured, for both prefill and per-token decode, with Rust/reference parity."""
+    t4_bw = 267.9e9  # machines/t4-fp16-1.yaml read_bytes_per_s
+    prompt, generated = 256, 64
+    cached: dict[str, tuple[float, float, float]] = {}
+    for _, name, _, measured_prefill, measured_decode in T4_PUBLISHED_FP16:
+        if name not in cached:
+            cfg_path = ROOT / "models" / name / "config.json"
+            cfg = json.loads(cfg_path.read_bytes())
+            summary = model.from_hf_config(cfg_path).summary
+            stream_ms = 1000.0 * 2.0 * summary["active_matmul_params"] / t4_bw
+            native = _core.CostModel(str(cfg_path), str(CARD))
+            ref = CostModel(layers.from_config(name, cfg), machine.load(CARD))
+
+            def step_ms(
+                state: State,
+                native_cm: _core.CostModel = native,
+                ref_cm: CostModel = ref,
+            ) -> float:
+                got = json.loads(native_cm.step(FP16.to_json(), state.to_json()))
+                exp = ref_cm.step(FP16, state)
+                assert got["feasible"] and exp.feasible
+                assert got["cycle"] == pytest.approx(exp.cycle, rel=1e-9, abs=0)
+                return 1000.0 * float(got["cycle"])
+
+            prefill_ms = step_ms(State(contexts=np.array([]), prefill_tokens=prompt))
+            decode_ms = float(
+                np.mean(
+                    [
+                        step_ms(State(contexts=np.array([float(prompt + j)])))
+                        for j in range(1, generated)
+                    ]
+                )
+            )
+            cached[name] = (stream_ms, prefill_ms, decode_ms)
+        stream_ms, prefill_ms, decode_ms = cached[name]
+        assert 0 < stream_ms <= prefill_ms <= measured_prefill
+        assert 0 < stream_ms <= decode_ms <= measured_decode

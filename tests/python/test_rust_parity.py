@@ -24,7 +24,7 @@ MODELS = [
     "nemotron-3-nano-30b-a3b", "kimi-linear-48b-a3b-instruct",
     "nemotron-3-nano-30b-a3b", "deepseek-v4-flash", "deepseek-v4-pro",
     "olmo-2-0425-1b-instruct", "olmo-2-0325-32b-instruct", "minimax-m2", "minimax-m2.5",
-    "phi-3-mini-4k-instruct", "phi-4-mini-instruct",
+    "phi-3-mini-4k-instruct", "phi-4-mini-instruct", "gpt2",
 ]  # fmt: skip
 MACHINES = sorted(p.stem for p in (ROOT / "machines").glob("*.yaml"))
 N_CASES = 150
@@ -91,7 +91,8 @@ def _case(rng: np.random.Generator) -> dict[str, Any]:
         if rng.random() < 0.3:
             plan["expert_format"] = str(rng.choice(["mxfp4", "fp8", "bf16"]))
     if rng.random() < 0.3:
-        n_layers = cfg.get("text_config", cfg)["num_hidden_layers"]
+        tc = cfg.get("text_config", cfg)
+        n_layers = tc["num_hidden_layers"] if "num_hidden_layers" in tc else tc["n_layer"]
         plan["layer_placement"] = {
             str(int(i)): {"mlp": _fractions(rng, tiers), "kv": _fractions(rng, tiers)}
             for i in rng.choice(n_layers, size=3, replace=False)

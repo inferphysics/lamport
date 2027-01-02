@@ -186,17 +186,17 @@ uv run lamport bench ab qwen3-2xh100.vllm.json \
 
 ### Reading the output
 
-`lamport bench ab` prints four ratios (`plan / baseline`), each with a 95% percentile-bootstrap confidence interval (2,000 resamples; throughput computed over 10 equal time windows):
+`lamport bench ab` prints four ratios (`plan / baseline`), each with a 95% percentile-bootstrap confidence interval (2,000 resamples; throughput computed over 10 equal time windows, latencies resampled in blocks of the requests started in each window):
 
 ```text
 metric              baseline        plan  plan/base  95% CI         verdict
-output tokens/s          ...         ...      ...    [..., ...]     better | worse | no significant difference
+output tokens/s          ...         ...      ...    [..., ...]     better | worse | within 1% | no significant difference
 mean TPOT                ...         ...      ...    [..., ...]     ...
 median TTFT              ...         ...      ...    [..., ...]     ...
 p99 TTFT                 ...         ...      ...    [..., ...]     ...
 ```
 
-- **Verdict:** a metric is called `better` or `worse` only when its 95% confidence interval excludes `1.000`. Otherwise it prints `no significant difference` (for this BF16 plan, baseline and plan share `tp=2`, so the default A/B tests the effect of `--max-num-seqs 64` against vLLM's default batch cap).
+- **Verdict:** a metric is called `better` or `worse` only when its 95% confidence interval excludes `1.000` and it changed by at least 1%. A smaller change whose interval excludes `1.000` prints `within 1%`: restarting the same engine moves median TTFT by 0.1–0.4% on a deterministic replay. Otherwise it prints `no significant difference` (for this BF16 plan, baseline and plan share `tp=2`, so the default A/B tests the effect of `--max-num-seqs 64` against vLLM's default batch cap).
 - **Warnings:** lines prefixed with `!` flag failed requests or requests that ended shorter than their requested output length (`ended_short`, which happens if an engine ignores `min_tokens`/`ignore_eos` and makes throughput non-comparable). Do not trust a run that reports warnings.
 - **Checking prediction accuracy against your run:** inspect `plan.summary.tpot_s.mean` and `plan.summary.output_tok_s` in `ab-qwen3-2xh100.json` against Lamport's calibrated prediction (16.689 ms TPOT, 3,835 tok/s). Note that `lamport bench ab` replays mixed prefill and decode at concurrency 64, whereas the planner's `predicted` TPOT is the steady-state decode step (and `under load` simulates Poisson arrivals). If your measured mean TPOT is far outside the ±9–19% held-out-model band, run `lamport calibrate kit machines/h100x8-nvlink.yaml` and `lamport calibrate fit` on your host.
 

@@ -9,8 +9,10 @@ Three parts, usable separately:
   and ``ignore_eos``). Per request it records TTFT, TPOT and end-to-end time.
 * :func:`compare` puts two measurements side by side: the ratio plan/baseline of mean TPOT,
   median and p99 TTFT and output throughput, each with a 95% bootstrap confidence interval
-  (throughput over equal time windows, i.e. batch means). A metric is "better" or "worse" only
-  when its interval excludes no change.
+  (throughput over equal time windows, i.e. batch means; latencies by resampling whole blocks
+  of requests started in the same window, since requests in flight together share a queue).
+  A metric is "better" or "worse" only when its interval excludes no change and it moved by at
+  least ``MIN_EFFECT``; a smaller change whose interval excludes no change is "within 1%".
 * :func:`ab` starts the engine twice on the same devices, once with the baseline (the engine
   with the plan's model formats and tensor parallel over all the plan's devices, the vendor
   rule, unless a baseline launch file is given) and once with the plan's launch settings,
@@ -42,6 +44,9 @@ Z99 = 2.326_347_874_040_841
 TOKEN_IDS = (1000, 30000)  # prompt ids: ordinary tokens in any vocabulary of >= 32k
 BOOTSTRAP = 2000
 WINDOWS = 10
+# The least change that earns a verdict. Restarting the same engine moves median TTFT by
+# 0.1-0.4% on a deterministic replay (#489's default-vs-default controls), well inside this.
+MIN_EFFECT = 0.01
 
 
 class BenchError(RuntimeError):
@@ -336,19 +341,49 @@ def summarise(recs: Sequence[Record]) -> dict[str, Any]:
 
 
 def _ratio_ci(
-    base: Sequence[float],
-    plan: Sequence[float],
+    base: Sequence[Sequence[float]],
+    plan: Sequence[Sequence[float]],
     stat: Callable[[Sequence[float]], float],
     rng: random.Random,
 ) -> tuple[float, float, float]:
-    """``stat(plan) / stat(base)`` and its 95% percentile-bootstrap interval."""
-    point = stat(plan) / stat(base)
+    """``stat(plan) / stat(base)`` over all values and its 95% percentile-bootstrap interval,
+    resampling whole blocks (a block of one value is the ordinary bootstrap)."""
+
+    def flat(blocks: Sequence[Sequence[float]]) -> list[float]:
+        return [x for b in blocks for x in b]
+
+    point = stat(flat(plan)) / stat(flat(base))
     ratios = []
     for _ in range(BOOTSTRAP):
-        b = stat(rng.choices(base, k=len(base)))
-        p = stat(rng.choices(plan, k=len(plan)))
+        b = stat(flat(rng.choices(base, k=len(base))))
+        p = stat(flat(rng.choices(plan, k=len(plan))))
         ratios.append(p / b if b > 0 else math.inf)
     return point, percentile(ratios, 2.5), percentile(ratios, 97.5)
+
+
+def _blocks(recs: Sequence[Record], value: Callable[[Record], float | None],
+            n: int = WINDOWS) -> list[list[float]]:  # fmt: skip
+    """Each request's ``value`` (skipped when None), in blocks of the requests started in each
+    of ``n`` equal windows of the run's start times; empty blocks dropped."""
+    got = [(r.start_s, v) for r in recs if r.ok and (v := value(r)) is not None]
+    if not got:
+        return []
+    lo = min(t for t, _ in got)
+    width = (max(t for t, _ in got) - lo) / n
+    out: list[list[float]] = [[] for _ in range(n)]
+    for t, v in got:
+        out[min(n - 1, int((t - lo) / width)) if width > 0 else 0].append(v)
+    return [b for b in out if b]
+
+
+def _verdict(point: float, lo: float, hi: float, higher_better: bool) -> str:
+    """ "better" or "worse" when the interval excludes no change and the change is at least
+    ``MIN_EFFECT``; "within 1%" when it excludes no change by less."""
+    if lo <= 1 <= hi:
+        return "no significant difference"
+    if abs(point - 1) < MIN_EFFECT:
+        return f"within {MIN_EFFECT:.0%}"
+    return "better" if (point > 1) == higher_better else "worse"
 
 
 def _records(result: Mapping[str, Any]) -> list[Record]:
@@ -359,30 +394,30 @@ def compare(base: Mapping[str, Any], plan: Mapping[str, Any], seed: int = 0) -> 
     """Plan/baseline ratios with 95% bootstrap intervals and a verdict per metric."""
     rb, rp = _records(base), _records(plan)
     rng = random.Random(seed)
-    metrics: list[tuple[str, list[float], list[float], Callable[..., float], bool]] = [
-        ("output_tok_s", _windows(rb), _windows(rp), _mean, True),
-        ("tpot_mean_s", [r.tpot_s for r in rb if r.tpot_s is not None],
-         [r.tpot_s for r in rp if r.tpot_s is not None], _mean, False),
-        ("ttft_p50_s", [r.ttft_s for r in rb if r.ok and r.ttft_s is not None],
-         [r.ttft_s for r in rp if r.ok and r.ttft_s is not None],
-         lambda x: percentile(x, 50), False),
-        ("ttft_p99_s", [r.ttft_s for r in rb if r.ok and r.ttft_s is not None],
-         [r.ttft_s for r in rp if r.ok and r.ttft_s is not None],
-         lambda x: percentile(x, 99), False),
+
+    def tpot(r: Record) -> float | None:
+        return r.tpot_s
+
+    def ttft(r: Record) -> float | None:
+        return r.ttft_s
+
+    metrics: list[tuple[str, list[list[float]], list[list[float]], Callable[..., float],
+                        bool]] = [
+        # Throughput windows are already batch means: one per block.
+        ("output_tok_s", [[x] for x in _windows(rb)], [[x] for x in _windows(rp)], _mean, True),
+        ("tpot_mean_s", _blocks(rb, tpot), _blocks(rp, tpot), _mean, False),
+        ("ttft_p50_s", _blocks(rb, ttft), _blocks(rp, ttft), lambda x: percentile(x, 50), False),
+        ("ttft_p99_s", _blocks(rb, ttft), _blocks(rp, ttft), lambda x: percentile(x, 99), False),
     ]  # fmt: skip
     rows: dict[str, dict[str, Any]] = {}
     for name, b, p, stat, higher_better in metrics:
-        if len(b) < 2 or len(p) < 2:
+        if sum(map(len, b)) < 2 or sum(map(len, p)) < 2 or len(b) < 2 or len(p) < 2:
             rows[name] = {"verdict": "not enough data"}
             continue
         point, lo, hi = _ratio_ci(b, p, stat, rng)
-        if (lo > 1 and higher_better) or (hi < 1 and not higher_better):
-            verdict = "better"
-        elif (hi < 1 and higher_better) or (lo > 1 and not higher_better):
-            verdict = "worse"
-        else:
-            verdict = "no significant difference"
-        rows[name] = {"baseline": stat(b), "plan": stat(p), "ratio": point,
+        flat_b, flat_p = [x for k in b for x in k], [x for k in p for x in k]
+        verdict = _verdict(point, lo, hi, higher_better)
+        rows[name] = {"baseline": stat(flat_b), "plan": stat(flat_p), "ratio": point,
                       "ci95": [lo, hi], "verdict": verdict}  # fmt: skip
     warnings = []
     for label, res in (("baseline", base), ("plan", plan)):

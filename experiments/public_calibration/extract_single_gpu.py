@@ -77,7 +77,19 @@ def digest(path: Path) -> str:
 
 def launch(root: Path, server: int, r: dict[str, Any]) -> str:
     _machine, gpu, power, ids = MACHINES[r["gpu"]]
-    name, repo, revision = MODELS[ids.index(server)]
+    return check_launch(root, server, r, gpu, power, MODELS[ids.index(server)])
+
+
+def check_launch(
+    root: Path,
+    server: int,
+    r: dict[str, Any],
+    gpu: str,
+    power: int,
+    model: tuple[str, str, str],
+) -> str:
+    """Check a single-GPU vLLM launch against its metadata on either data split."""
+    name, repo, revision = model
     d = root / "metadata" / f"server_{server:03}"
     settings = (d / "settings.txt").read_text(encoding="utf8").splitlines()
     resolved = (d / "resolved_settings.txt").read_text(encoding="utf8")

@@ -176,8 +176,8 @@ def main() -> int:
         out["burst"].append({"level": args.burst_level, "burst": b, "trapped": n, "runs": rs})
         print(f"burst {b} at {args.burst_level:g} lambda_c: trapped {n}/{len(rs)} "
               f"({time.time() - t0:.0f} s)", flush=True)  # fmt: skip
-        args.out.write_text(json.dumps(out, indent=1) + "\n", encoding="utf-8")
-    args.out.write_text(json.dumps(out, indent=1) + "\n", encoding="utf-8")
+        args.out.write_bytes((json.dumps(out, indent=1) + "\n").encode("utf-8"))
+    args.out.write_bytes((json.dumps(out, indent=1) + "\n").encode("utf-8"))
     return 0
 
 

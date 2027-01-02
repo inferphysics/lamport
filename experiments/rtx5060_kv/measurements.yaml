@@ -1,0 +1,30 @@
+machine: rtx5060-laptop-bf16-1
+environment: Windows x64, NVIDIA 596.36, llama.cpp b13708 CUDA 13.5, BF16 GGUF and KV, FA on
+steps:
+- batch: 4
+  seconds: 0.0138394296875
+  predicted_device_seconds: 0.004171259101839944
+- batch: 4
+  seconds: 0.018682609375
+  predicted_device_seconds: 0.004828048498406131
+- batch: 4
+  seconds: 0.0138520703125
+  predicted_device_seconds: 0.005484837894972317
+- batch: 8
+  seconds: 0.021873890625
+  predicted_device_seconds: 0.004869097835691518
+- batch: 8
+  seconds: 0.0319493203125
+  predicted_device_seconds: 0.006182676628823893
+- batch: 8
+  seconds: 0.0243294765625
+  predicted_device_seconds: 0.007496255421956268
+- batch: 12
+  seconds: 0.03041859375
+  predicted_device_seconds: 0.00556693656954309
+- batch: 12
+  seconds: 0.0454378828125
+  predicted_device_seconds: 0.00753730475924165
+- batch: 12
+  seconds: 0.0339866484375
+  predicted_device_seconds: 0.009507672948940213

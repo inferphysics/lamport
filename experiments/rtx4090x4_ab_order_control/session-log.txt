@@ -1,0 +1,139 @@
+=== BRINGUP START 2026-12-21T15:06:45Z
+Mon Dec 21 15:06:45 2026       
++-----------------------------------------------------------------------------------------+
+| NVIDIA-SMI 595.112.07             Driver Version: 595.112.07     CUDA Version: 13.2     |
++-----------------------------------------+------------------------+----------------------+
+| GPU  Name                 Persistence-M | Bus-Id          Disp.A | Volatile Uncorr. ECC |
+| Fan  Temp   Perf          Pwr:Usage/Cap |           Memory-Usage | GPU-Util  Compute M. |
+|                                         |                        |               MIG M. |
+|=========================================+========================+======================|
+|   0  NVIDIA GeForce RTX 4090        Off |   00000000:41:00.0 Off |                  Off |
+| 30%   45C    P8             25W /  450W |       1MiB /  24564MiB |      0%      Default |
+|                                         |                        |                  N/A |
++-----------------------------------------+------------------------+----------------------+
+|   1  NVIDIA GeForce RTX 4090        Off |   00000000:61:00.0 Off |                  Off |
+| 30%   37C    P8             13W /  450W |       1MiB /  24564MiB |      0%      Default |
+|                                         |                        |                  N/A |
++-----------------------------------------+------------------------+----------------------+
+|   2  NVIDIA GeForce RTX 4090        Off |   00000000:81:00.0 Off |                  Off |
+| 30%   47C    P8             11W /  450W |       1MiB /  24564MiB |      0%      Default |
+|                                         |                        |                  N/A |
++-----------------------------------------+------------------------+----------------------+
+|   3  NVIDIA GeForce RTX 4090        Off |   00000000:A1:00.0 Off |                  Off |
+| 30%   48C    P8             21W /  450W |       1MiB /  24564MiB |      0%      Default |
+|                                         |                        |                  N/A |
++-----------------------------------------+------------------------+----------------------+
+
++-----------------------------------------------------------------------------------------+
+| Processes:                                                                              |
+|  GPU   GI   CI              PID   Type   Process name                        GPU Memory |
+|        ID   ID                                                               Usage      |
+|=========================================================================================|
+|  No running processes found                                                             |
++-----------------------------------------------------------------------------------------+
+Filesystem      Size  Used Avail Use% Mounted on
+overlay         3.3T   86G  3.2T   3% /
+overlay         3.3T   86G  3.2T   3% /
+48
+               total        used        free      shared  buff/cache   available
+Mem:             373           5         345           0          25         367
+Swap:              3           0           3
+The virtual environment was not created successfully because ensurepip is not
+available.  On Debian/Ubuntu systems, you need to install the python3-venv
+package using the following command.
+
+    apt install python3.12-venv
+
+You may need to use sudo with that command.  After installing the python3-venv
+package, recreate your virtual environment.
+
+Failing command: /root/venv/bin/python3
+
+W: https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2004/x86_64/InRelease: Key is stored in legacy trusted.gpg keyring (/etc/apt/trusted.gpg), see the DEPRECATION section in apt-key(8) for details.
+=== DL START 2026-12-21T15:06:57Z
+W: https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2004/x86_64/InRelease: Key is stored in legacy trusted.gpg keyring (/etc/apt/trusted.gpg), see the DEPRECATION section in apt-key(8) for details.
+lamport rc=0
+vllm rc=0 2026-12-21T15:09:02Z
+bf3caa981058f2c83ea6b1b90c0d2467ba2747e2
+lamport 0.4.0
+vllm 0.34.0 torch 2.14.0+cu130 True 4
+Fetching 14 files:  14%|█▍        | 2/14 [00:00<00:00, 18.70it/s]Fetching 14 files:  64%|██████▍   | 9/14 [00:00<00:00, 47.99it/s]Fetching 14 files:  93%|█████████▎| 13/14 [00:20<00:00, 47.99it/s]Fetching 14 files: 100%|██████████| 14/14 [00:20<00:00,  1.90s/it]Fetching 14 files: 100%|██████████| 14/14 [00:20<00:00,  1.48s/it]
+/root/.cache/huggingface/hub/models--openai--gpt-oss-20b/snapshots/6cee5e81ee83917806bbde320786a8fb61efebee
+dl rc=0 2026-12-21T15:07:19Z
+13G	/root/.cache/huggingface
+=== BRINGUP_DONE 2026-12-21T15:09:04Z
+
+=== 2026-12-21T15:09:04Z $ lamport serve plan-noep.vllm.json --model openai/gpt-oss-20b --dry-run
+  ~ routed experts in Mxfp4: no engine flag; vllm reads them from the checkpoint's own quantization_config, so the checkpoint must store experts in Mxfp4
+CUDA_VISIBLE_DEVICES=0,1,2,3 vllm serve openai/gpt-oss-20b --tensor-parallel-size 2 --data-parallel-size 2 --max-num-seqs 64 --dtype bfloat16 --kv-cache-dtype bfloat16 --port 8000
+=== rc=0 2026-12-21T15:09:04Z
+
+=== 2026-12-21T15:09:04Z $ lamport bench ab plan-noep.vllm.json --baseline vendor.vllm.json --model openai/gpt-oss-20b --prompt-tokens 3840 --output-tokens 256 --seed 1219 --concurrency 128 --requests 640 -o ab-c128-noep.json
+metric              baseline        plan  plan/base  95% CI         verdict
+output tokens/s        1,446       1,561      1.080  [0.792, 1.452] no significant difference
+mean TPOT            78.2 ms     72.4 ms      0.926  [0.903, 0.948] better
+median TTFT         347.5 ms    588.9 ms      1.695  [1.692, 1.723] worse
+p99 TTFT           1029.0 ms   1046.7 ms      1.017  [0.878, 1.020] no significant difference
+wrote ab-c128-noep.json
+=== rc=0 2026-12-21T15:15:25Z
+
+=== 2026-12-21T15:15:25Z $ python /root/run/in/check_ab.py ab-c128-noep.json
+baseline: 640 requests, 0 failed, 0 ended short
+plan    : 640 requests, 0 failed, 0 ended short
+output tokens/s, plan / default: 1.080 (95% CI 0.792-1.452), no significant difference
+tpot_mean_s, plan / default: 0.926 (better)
+ttft_p50_s, plan / default: 1.695 (worse)
+Every honest result counts, including no difference or a loss.
+
+leaderboard row (paste into your PR):
+| 1 measured A/B | @Miniswarm | 1.080x [0.79, 1.45] | openai/gpt-oss-20b, concurrency 128, <GPU> | <PR link> |
+
+OK: will be scored.
+=== rc=0 2026-12-21T15:15:25Z
+
+=== 2026-12-21T15:15:25Z $ lamport bench ab vendor.vllm.json --baseline plan-noep.vllm.json --model openai/gpt-oss-20b --prompt-tokens 3840 --output-tokens 256 --seed 1219 --concurrency 128 --requests 640 -o ab-ba-noep.json
+metric              baseline        plan  plan/base  95% CI         verdict
+output tokens/s        1,520       1,445      0.950  [0.700, 1.258] no significant difference
+mean TPOT            73.5 ms     78.2 ms      1.064  [1.038, 1.089] worse
+median TTFT         759.0 ms    347.6 ms      0.458  [0.404, 0.460] better
+p99 TTFT           1213.1 ms   1032.0 ms      0.851  [0.454, 0.854] better
+wrote ab-ba-noep.json
+=== rc=0 2026-12-21T15:21:21Z
+
+=== 2026-12-21T15:21:21Z $ python /root/run/in/check_ab.py ab-ba-noep.json
+baseline: 640 requests, 0 failed, 0 ended short
+plan    : 640 requests, 0 failed, 0 ended short
+output tokens/s, plan / default: 0.950 (95% CI 0.700-1.258), no significant difference
+tpot_mean_s, plan / default: 1.064 (worse)
+ttft_p50_s, plan / default: 0.458 (better)
+Every honest result counts, including no difference or a loss.
+
+leaderboard row (paste into your PR):
+| 1 measured A/B | @Miniswarm | 0.950x [0.70, 1.26] | openai/gpt-oss-20b, concurrency 128, <GPU> | <PR link> |
+
+OK: will be scored.
+=== rc=0 2026-12-21T15:21:21Z
+
+=== 2026-12-21T15:21:21Z $ lamport bench ab plan.vllm.json --baseline vendor.vllm.json --model openai/gpt-oss-20b --prompt-tokens 3840 --output-tokens 256 --seed 1219 --concurrency 128 --requests 640 -o ab-c128-ep.json
+metric              baseline        plan  plan/base  95% CI         verdict
+output tokens/s        1,445       1,447      1.002  [0.734, 1.348] no significant difference
+mean TPOT            78.2 ms     78.1 ms      0.998  [0.973, 1.021] no significant difference
+median TTFT         347.5 ms    636.7 ms      1.832  [1.829, 1.865] worse
+p99 TTFT           1031.5 ms   1134.2 ms      1.100  [0.950, 1.102] no significant difference
+wrote ab-c128-ep.json
+=== rc=0 2026-12-21T15:27:27Z
+
+=== 2026-12-21T15:27:27Z $ python /root/run/in/check_ab.py ab-c128-ep.json
+baseline: 640 requests, 0 failed, 0 ended short
+plan    : 640 requests, 0 failed, 0 ended short
+output tokens/s, plan / default: 1.002 (95% CI 0.734-1.348), no significant difference
+tpot_mean_s, plan / default: 0.998 (no significant difference)
+ttft_p50_s, plan / default: 1.832 (worse)
+Every honest result counts, including no difference or a loss.
+
+leaderboard row (paste into your PR):
+| 1 measured A/B | @Miniswarm | 1.002x [0.73, 1.35] | openai/gpt-oss-20b, concurrency 128, <GPU> | <PR link> |
+
+OK: will be scored.
+=== rc=0 2026-12-21T15:27:27Z
+=== ALL_DONE 2026-12-21T15:27:29Z

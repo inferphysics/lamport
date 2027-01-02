@@ -1,10 +1,16 @@
 # Sixteen clients, fifteen or sixteen streams
 
-**Time to first token fell. Output throughput was inconclusive.** On one RTX 3090
-with Qwen3-4B, the [primary pair](ab.json) produced 55.650 output tokens/s by
-default and 56.091 with Lamport's launch. The official ratio was 1.008
-(95% interval 0.722–1.377). Each side generated 5,120 counted tokens, in
-92.004 and 91.279 seconds respectively.
+**On 5,760-token prompts at the KV capacity boundary, median time to first token
+fell (`×0.73`), with no end-to-end gain.** On one RTX 3090 with Qwen3-4B, the
+[primary pair](ab.json) cut median TTFT from 2.556 s to 1.866 s, while mean
+arrival-to-completion time stayed unchanged (16.723 s vs 16.718 s) and output
+throughput was inconclusive: 55.650 output tokens/s by default and 56.091 with
+Lamport's launch (official ratio 1.008, 95% interval 0.722–1.377; 5,120 counted
+tokens in 92.004 and 91.279 seconds respectively). At 512-token prompts, TTFT
+p50 ratios were 1.00 and 0.95 with no significant difference; at an equal KV
+budget and on the default-vs-default restart control, TTFT p50 ratios were 1.00.
+TTFT was not a pre-stated outcome in [PROTOCOL.md](PROTOCOL.md); the protocol
+pre-registered throughput and capacity checks only.
 
 The only change in the engine arguments was `--max-num-seqs 16`. With 16
 closed-loop clients, a seventeenth request was already impossible. The two
@@ -26,7 +32,9 @@ claim.
 | Mean arrival to completion | 16.723 s | 16.718 s |
 
 For the same 80 requests in each arm, the 737 ms mean saving before the
-first token was almost entirely spent after it. The scorer calls the median
+first token was almost entirely spent after it, leaving arrival-to-completion
+time unchanged. Like the server queue diagnostic below, TTFT was not a
+pre-stated outcome in [PROTOCOL.md](PROTOCOL.md). The scorer calls the median
 first-token time better and the mean time per subsequent token inconclusive.
 The last three rows use means so the first two durations add to the third
 before rounding. See [CPU replay](REPRODUCE.md#cpu-replay).
@@ -83,24 +91,24 @@ to graph capture or measure the exact time of each allocation.
 ## Every comparison
 
 D means the engine default. P means the plan. Order gives the actual start
-order. The two rate columns always show D then P, even on PD runs. For DD
-they show the first and second default. The interval is for the second
-column of rates divided by the first. The last column identifies the arms
-rejected by the original memory check. All rates are output tokens/s.
+order. Each metric pair always shows D then P, even on PD runs (for DD, the
+first and second default). Ratios are the second arm divided by the first.
+Throughput is output tokens/s and TTFT p50 is in seconds. The last column
+identifies arms rejected by the original memory check.
 
-| Seed | Test | Order | D | P or D2 | Ratio [95% interval] | Original reject |
-|---|---|---|---:|---:|---:|---|
-| [320301](ab.json) | Primary | DP | 55.650 | 56.091 | 1.008 [0.722, 1.377] | — |
-| [320302](pairs/320302.json) | Repeat | PD | 55.554 | 56.282 | 1.013 [0.726, 1.383] | Both |
-| [320303](pairs/320303.json) | Repeat | PD | 55.554 | 56.267 | 1.013 [0.727, 1.382] | P |
-| [320304](pairs/320304.json) | Repeat | DP | 55.728 | 56.098 | 1.007 [0.722, 1.374] | — |
-| [320305](pairs/320305.json) | Restart | DD | 55.580 | 55.430 | 0.997 [0.712, 1.362] | — |
-| [320311](pairs/320311.json) | 512 input | DP | 486.709 | 486.499 | 1.000 [0.696, 1.394] | — |
-| [320312](pairs/320312.json) | 512 input | PD | 486.104 | 482.522 | 0.993 [0.697, 1.382] | — |
-| [320321](pairs/320321.json) | Equal budget | DP | 55.542 | 55.358 | 0.997 [0.712, 1.361] | D |
-| [320322](pairs/320322.json) | Equal budget | PD | 55.590 | 55.644 | 1.001 [0.713, 1.369] | — |
-| [320401](pairs/320401.json) | Confirmation | PD | 55.416 | 56.258 | 1.015 [0.729, 1.386] | D |
-| [320402](pairs/320402.json) | Confirmation | DP | 55.613 | 56.011 | 1.007 [0.722, 1.375] | D |
+| Seed | Test | Order | Rate D | Rate P/D2 | Rate ratio [95% CI] | TTFT p50 D (s) | TTFT p50 P/D2 (s) | TTFT ratio | Original reject |
+|---|---|---|---:|---:|---:|---:|---:|---:|---|
+| [320301](ab.json) | Primary | DP | 55.650 | 56.091 | 1.008 [0.722, 1.377] | 2.556 | 1.866 | 0.730 | — |
+| [320302](pairs/320302.json) | Repeat | PD | 55.554 | 56.282 | 1.013 [0.726, 1.383] | 2.559 | 1.857 | 0.726 | Both |
+| [320303](pairs/320303.json) | Repeat | PD | 55.554 | 56.267 | 1.013 [0.727, 1.382] | 2.556 | 1.860 | 0.728 | P |
+| [320304](pairs/320304.json) | Repeat | DP | 55.728 | 56.098 | 1.007 [0.722, 1.374] | 2.550 | 1.863 | 0.731 | — |
+| [320305](pairs/320305.json) | Restart | DD | 55.580 | 55.430 | 0.997 [0.712, 1.362] | 2.560 | 2.563 | 1.001 | — |
+| [320311](pairs/320311.json) | 512 input | DP | 486.709 | 486.499 | 1.000 [0.696, 1.394] | 0.641 | 0.639 | 0.998 | — |
+| [320312](pairs/320312.json) | 512 input | PD | 486.104 | 482.522 | 0.993 [0.697, 1.382] | 0.627 | 0.594 | 0.948 | — |
+| [320321](pairs/320321.json) | Equal budget | DP | 55.542 | 55.358 | 0.997 [0.712, 1.361] | 2.559 | 2.569 | 1.004 | D |
+| [320322](pairs/320322.json) | Equal budget | PD | 55.590 | 55.644 | 1.001 [0.713, 1.369] | 2.550 | 2.557 | 1.003 | — |
+| [320401](pairs/320401.json) | Confirmation | PD | 55.416 | 56.258 | 1.015 [0.729, 1.386] | 2.565 | 1.861 | 0.725 | D |
+| [320402](pairs/320402.json) | Confirmation | DP | 55.613 | 56.011 | 1.007 [0.722, 1.375] | 2.559 | 1.866 | 0.729 | D |
 
 The first four ratios have a geometric mean of 1.0101, with 1.0073 in DP
 order and 1.0130 in PD order. Both confirmations point the same way. The
@@ -143,4 +151,5 @@ commands, limitations and environment.
 
 AutoclickerI is responsible for this Challenge 1 submission. OpenAI Codex
 conducted the experiments and prepared the code and report. DeepSeek
-assisted with design and review.
+assisted with design and review, and Gemini assisted with the provenance-check
+and report updates.

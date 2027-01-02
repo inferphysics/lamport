@@ -255,6 +255,75 @@ def _ttft_scores_split(
     return f2, loso, lomo, loso_fit, lomo_fit
 
 
+def _coupled(
+    name: str, tpot: list[public.Point], ttft: list[public.Point], engine: str
+) -> tuple[public.Fit, dict[str, float]]:
+    """Stage 1 with prefill efficiency held at the value ``ttft`` identifies: fit decode, fit
+    prefill and the serving overhead to TTFT with decode held (robustly, as ``_stage2`` does),
+    refit decode with that prefill held. Returns (stage 1, the prefill held, or {})."""
+    f = public.fit_points(ROOT, name, tpot, PARAMS, engine=engine)
+    if len({p.source.url for p in ttft}) < 2:
+        return f, {}
+    g = public.fit_points(ROOT, name, ttft, public.PREFILL_PARAMS, fixed=_fixed(f),
+                          robust=True, engine=engine)  # fmt: skip
+    pf = {"prefill": _fixed(g)["prefill"]}
+    return public.fit_points(ROOT, name, tpot, PARAMS, fixed=pf, engine=engine), pf
+
+
+_Scores = tuple[public.Fit, public.Predictor, list[float], list[float], list[float], list[float]]
+
+
+def _coupled_scores(
+    name: str, base: dict[str, Any], pts: list[public.Point], cal_pts: list[public.Point],
+    ttft_cal: list[public.Point], f2: public.Fit, engine: str,
+) -> _Scores:  # fmt: skip
+    """Stage 1 refitted at the prefill efficiency the file ships (``f2``'s), and both held-out
+    tests scored the same way: each fold's prefill from its own TTFT points (``_coupled``).
+
+    A mean TPOT carries the other requests' prefill, and the shipped file is used with ``f2``'s
+    prefill, so its decode parameters must be fitted at that prefill, not at the machine
+    default. Returns (stage 1, its predictor, loso, lomo, loso_fit, lomo_fit)."""
+    pf = {"prefill": _fixed(f2)["prefill"]}
+    f = public.fit_points(ROOT, name, cal_pts, PARAMS, fixed=pf, engine=engine)
+    full = public.Predictor(ROOT, base, public.space(base, PARAMS, pf, engine=engine))
+    cal_ids = {id(p) for p in cal_pts}
+    cal_models = {p.model for p in cal_pts}
+
+    def held_out(
+        groups: list[tuple[list[public.Point], list[public.Point], list[public.Point], bool]],
+    ) -> tuple[list[float], list[float]]:
+        out: list[float] = []
+        out_fit: list[float] = []
+        for held, rest, rest_ttft, refit in groups:
+            if not refit or not rest:
+                prd, x = full, _x(f)
+            else:
+                g, gpf = _coupled(name, rest, rest_ttft, engine)
+                prd = public.Predictor(ROOT, base, public.space(base, PARAMS, gpf, engine=engine))
+                x = _x(g)
+            for p in held:
+                err = prd.predict(p, x) / p.value - 1
+                out.append(err)
+                if id(p) in cal_ids:
+                    out_fit.append(err)
+        return out, out_fit
+
+    urls = sorted({p.source.url for p in pts})
+    loso, loso_fit = held_out([
+        ([p for p in pts if p.source.url == u], [p for p in cal_pts if p.source.url != u],
+         [p for p in ttft_cal if p.source.url != u],
+         any(id(p) in cal_ids for p in pts if p.source.url == u))
+        for u in urls
+    ])  # fmt: skip
+    models = [m for m in sorted({p.model for p in pts}) if any(p.model != m for p in cal_pts)]
+    lomo, lomo_fit = held_out([
+        ([p for p in pts if p.model == m], [p for p in cal_pts if p.model != m],
+         [p for p in ttft_cal if p.model != m], m in cal_models)
+        for m in models
+    ])  # fmt: skip
+    return f, full, loso, lomo, loso_fit, lomo_fit
+
+
 def _med(e: list[float]) -> float:
     return float(np.median(np.abs(e))) if e else math.inf
 
@@ -455,6 +524,16 @@ def evaluate(
               f"tpot_as_shipped={100 * guard['tpot_as_shipped_with_prefill']:.1f}% "
               f"tpot_held_out_run={100 * guard['tpot_held_out_run']:.1f}% "
               f"prefill_ships={ttft['shipped']}")  # fmt: skip
+    # Where prefill ships, the decode parameters are refitted at it (``_coupled_scores``).
+    # Where it doesn't, nothing changes: decode stays fitted at the default the file keeps.
+    pr_fit = pr
+    if f2 is not None:
+        ttft_cal, _ = _usable(
+            [p for p in mine if _prefill(p) and p.engine_version not in exclude], pr, sp
+        )
+        f, pr_fit, loso, lomo, loso_fit, lomo_fit = _coupled_scores(
+            name, base, pts, cal_pts, ttft_cal, f2, engine
+        )
     shipped_f2 = f2
     if ship:
         doc = public.to_calibration(f, base, shipped_f2)
@@ -467,7 +546,7 @@ def evaluate(
     fpr = _shipped_predictor(base, shipped_f2, engine)
     uncal = [pr.predict(p, sp.start) / p.value - 1 for p in pts]
     uncal_fit = [pr.predict(p, sp.start) / p.value - 1 for p in cal_pts]
-    in_sample = [pr.predict(p, x) / p.value - 1 for p in pts]
+    in_sample = [pr_fit.predict(p, x) / p.value - 1 for p in pts]
     in_sample_fit = list(f.errors())
     in_sample_as_shipped = [fpr.predict(p, x) / p.value - 1 for p in pts]
     in_sample_as_shipped_fit = [fpr.predict(p, x) / p.value - 1 for p in cal_pts]

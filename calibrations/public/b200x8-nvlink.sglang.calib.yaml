@@ -7,9 +7,9 @@
   "environment": "public calibration: sglang (0.5.6, 0.5.6.post1, lmsysorg/sglang:v0.5.12-cu130, lmsysorg/sglang:v0.5.9-cu130); 70 points from 6 sources; excluded engine images: lmsysorg/sglang:nightly-dev-20260216-d3bae71e, lmsysorg/sglang:nightly-dev-cu13-20260918-20518d85, lmsysorg/sglang:v0.5.14-cu130",
   "tier_read_bytes_per_s": {
     "hbm": {
-      "value": 3000772124059.623,
-      "lo": 2038282878055.4995,
-      "hi": 4417754492018.119,
+      "value": 3192322455453.502,
+      "lo": 2122150348309.8623,
+      "hi": 4802168078104.835,
       "n": 41
     }
   },
@@ -22,9 +22,9 @@
     }
   },
   "c0_s": {
-    "value": 0.0048840192131733755,
-    "lo": 0.002949116560612798,
-    "hi": 0.008088403148667045,
+    "value": 0.005088318717308955,
+    "lo": 0.0031382554796209445,
+    "hi": 0.008250120978692245,
     "n": 41
   },
   "c1_s": {
@@ -35,9 +35,9 @@
   },
   "alpha_s": {
     "nvlink": {
-      "value": 3.8529765513124226e-06,
-      "lo": 2.3294562821429706e-07,
-      "hi": 6.372915610721999e-05,
+      "value": 3.2871581383215185e-06,
+      "lo": 2.0446069294722222e-07,
+      "hi": 5.2848341999518765e-05,
       "n": 41
     }
   },

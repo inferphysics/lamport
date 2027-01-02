@@ -16,17 +16,17 @@
   },
   "b200x8-nvlink.sglang": {
     "external": [],
-    "held_out_model": 0.21450599534695491,
-    "held_out_run": 0.20205633067255335,
+    "held_out_model": 0.20758410592681698,
+    "held_out_run": 0.2069629710931542,
     "points": 41,
     "sources": 6,
     "ttft": {
       "external": [],
-      "held_out_model": 0.494165466648012,
-      "held_out_run": 0.43755846672625753,
+      "held_out_model": 0.49416546664736116,
+      "held_out_run": 0.43755846672300436,
       "points": 29,
       "prefill_shipped": true,
-      "serving_overhead_s": 0.0992780491919626,
+      "serving_overhead_s": 0.09927804919133523,
       "uncalibrated": 0.8581927870078896
     },
     "uncalibrated": 0.6906041809361001
@@ -187,22 +187,22 @@
   "mi300x8-xgmi.vllm": {
     "external": [
       {
-        "median_abs": 0.05847594943076995,
+        "median_abs": 0.1287003990919029,
         "points": 32,
         "source": "AMD ROCm blog"
       }
     ],
-    "held_out_model": 0.14657339511778594,
-    "held_out_run": 0.13362190087674958,
+    "held_out_model": 0.08768632064706172,
+    "held_out_run": 0.09920937519241652,
     "points": 112,
     "sources": 5,
     "ttft": {
       "external": [],
-      "held_out_model": 0.18477312982749228,
-      "held_out_run": 0.11924381269554385,
+      "held_out_model": 0.18477312982723026,
+      "held_out_run": 0.11924381269327528,
       "points": 70,
       "prefill_shipped": true,
-      "serving_overhead_s": 0.026982713145172654,
+      "serving_overhead_s": 0.026982713145105884,
       "uncalibrated": 0.659351176653583
     },
     "uncalibrated": 0.5334219188175643
@@ -226,17 +226,17 @@
   },
   "mi325x8-xgmi.vllm": {
     "external": [],
-    "held_out_model": 0.20864741074302268,
-    "held_out_run": 0.24389771531362187,
+    "held_out_model": 0.18887656517357887,
+    "held_out_run": 0.13284548246162575,
     "points": 104,
     "sources": 5,
     "ttft": {
       "external": [],
-      "held_out_model": 0.17109184446926512,
-      "held_out_run": 0.1968830641515682,
+      "held_out_model": 0.17109184446963105,
+      "held_out_run": 0.19688306415204004,
       "points": 64,
       "prefill_shipped": true,
-      "serving_overhead_s": 0.018608298895783137,
+      "serving_overhead_s": 0.01860829889542028,
       "uncalibrated": 0.6391363547171037
     },
     "uncalibrated": 0.5709444769163982

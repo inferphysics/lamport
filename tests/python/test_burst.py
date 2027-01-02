@@ -9,10 +9,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from lamport import _core, burst, planner
+from lamport import _core, burst, disagg, planner
 from lamport import simulate as sim
+from lamport.cli import main
 
 ROOT = Path(__file__).resolve().parents[2]
+LLAMA8 = ROOT / "models" / "llama-3.1-8b"
+H100 = ROOT / "machines" / "h100x8-nvlink.yaml"
+AGENT = ROOT / "workloads" / "mooncake-toolagent.yaml"
 
 # One template: ten turns, each prompt the session's growing prefix (256 blocks of 16 tokens,
 # four more per turn), a second's think time between turns.
@@ -75,3 +79,88 @@ def test_bad_inputs_are_refused(plan: tuple[sim.StepTime, str]) -> None:
                        **{**KW, "burst_at_s": 15.0})  # fmt: skip
     with pytest.raises(ValueError, match="template"):
         burst.sessions([], 1.0, 10.0, seed=0)
+
+
+def _trace(sessions: int, turns: int, *, gap_s: float = 1.0) -> list[dict[str, Any]]:
+    """Sessions of ``turns`` turns, each prompt its session's growing prefix (16-token
+    hashes), one session a second, each turn ``gap_s`` after the last one completes."""
+    out, hid = [], 1
+    for s in range(sessions):
+        start, base = float(s), list[int]()
+        for k in range(turns):
+            prompt = 4096 + 512 * k
+            while len(base) < prompt // 16:
+                base.append(hid)
+                hid += 1
+            out.append({"start_s": start, "complete_s": start + 2.0, "session": s,
+                        "input_length": prompt, "output_length": 64,
+                        "hash_ids": base[: prompt // 16]})  # fmt: skip
+            start += 2.0 + gap_s
+    return out
+
+
+def test_templates_from_a_session_trace() -> None:
+    trace = _trace(2, 3, gap_s=1.5)
+    trace.append({"start_s": 9.0, "complete_s": 9.5, "session": None, "input_length": 512,
+                  "output_length": 0, "hash_ids": list(range(900, 932))})  # fmt: skip
+    tpl = burst.templates(list(reversed(trace)), block_tokens=512)
+    assert sorted(len(t) for t in tpl) == [1, 3, 3]
+    three = next(t for t in tpl if len(t) == 3 and t[0].blocks[0] == 32)  # session 0
+    assert [t.think_s for t in three] == [0.0, 1.5, 1.5]
+    assert [t.prompt for t in three] == [4096, 4608, 5120]
+    # A 512-token block is named by the last of its 32 hashes, and each turn extends the last.
+    assert three[0].blocks == tuple(trace[0]["hash_ids"][31::32])
+    assert three[1].blocks[: len(three[0].blocks)] == three[0].blocks
+    one = next(t for t in tpl if len(t) == 1)
+    assert one[0].output == 1 and one[0].blocks == (931,)
+
+
+def test_load_sessions_names_missing_fields(tmp_path: Path) -> None:
+    p = tmp_path / "t.jsonl"
+    p.write_text('{"start_s": 0, "complete_s": 1, "session": 1}\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="no input_length, output_length, hash_ids"):
+        burst.load_sessions(p)
+
+
+@pytest.fixture(scope="module")
+def sized() -> tuple[disagg.Sizer, disagg.Layout]:
+    sizer = disagg.Sizer(LLAMA8, H100, AGENT, ttft_target_s=2.0, tpot_target_s=0.05)
+    lay = sizer.colocated(1)
+    assert lay is not None
+    return sizer, lay
+
+
+def test_block_instances_hold_the_solved_cache(sized: tuple[disagg.Sizer, disagg.Layout]) -> None:
+    sizer, lay = sized
+    insts, _ = disagg.block_instances(sizer, lay, 512)
+    pool = lay.pools["colocated"]
+    cap, _ = sizer.cache[("colocated", pool.devices, pool.batch or 0)]
+    assert len(insts) == lay.instances["colocated"]
+    for i in insts:
+        assert i.prefix is None and i.cache is not None
+        assert i.cache.capacity == int(cap // 512) > 0 and i.cache.block_tokens == 512
+
+
+def test_layout_recovery_replays_the_layout(sized: tuple[disagg.Sizer, disagg.Layout]) -> None:
+    sizer, lay = sized
+    out = burst.layout_recovery(sizer, lay, _trace(40, 6), burst=10, tau_s=60.0,
+                                horizon_s=180.0, seeds=(0, 1))  # fmt: skip
+    assert out["layout"] == "colocated" and out["block_tokens"] == 512
+    assert out["turns_per_session"] == 6.0
+    assert out["sessions_per_s"] == pytest.approx(lay.requests_per_s / 6)
+    assert out["burst_at_s"] == 60.0 and len(out["recovery_s"]) == 2
+    assert "not a guarantee" in burst.report(out)
+
+
+def test_cli_burst_flags_are_checked(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    base = ["pd", "--model", str(LLAMA8), "--machine", str(H100), "--workload", str(AGENT),
+            "--ttft-target-ms", "2000", "--tpot-target-ms", "50"]  # fmt: skip
+    assert main([*base, "--burst", "5"]) == 2
+    assert "go together" in capsys.readouterr().err
+    t = tmp_path / "t.jsonl"
+    t.write_text("\n", encoding="utf-8")
+    assert main([*base, "--burst-trace", str(t), "--burst", "5", "--tail"]) == 2
+    assert "--tail: not yet" in capsys.readouterr().err
+    assert main([*base, "--burst-trace", str(t), "--burst", "5",
+                 "--decode-machine", str(H100)]) == 2  # fmt: skip
+    assert "one --machine" in capsys.readouterr().err

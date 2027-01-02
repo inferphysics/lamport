@@ -1441,6 +1441,37 @@ def _instances(sizer: Sizer, lay: Layout,
     return insts, lambda prompt: sizer.transfer_s(prompt, pre.devices, dec.devices)
 
 
+def block_instances(sizer: Sizer, lay: Layout,
+                    block_tokens: int) -> tuple[list[Any], Callable[[int], float]]:  # fmt: skip
+    """:func:`_instances` with an LRU cache of ``block_tokens``-token blocks in each instance
+    that caches prefixes, in place of the analytic share: requests with blocks (a session
+    replay, #485) then hit what the cache actually holds. Each cache is the size the sizer
+    solved for its pool, over both tiers, the KV tier the most recent blocks."""
+    from lamport import simulate  # noqa: PLC0415
+
+    if block_tokens < 1:
+        raise ValueError("block_tokens must be at least 1")
+    insts, xfer = _instances(sizer, lay)
+    for inst in insts:
+        if inst.kind == "decode":
+            continue
+        pool = lay.pools[inst.kind]
+        key = (inst.kind, pool.devices, pool.batch if inst.kind == "colocated" else 0)
+        if key not in sizer.cache:
+            raise ValueError("the replay needs the pool's prefix cache: give a workload with a "
+                             "prefix_cache curve, and drop --no-prefix-cache")  # fmt: skip
+        cap, _ = sizer.cache[key]
+        tiers = sizer.tiers.get(key)
+        fast = None
+        if tiers is not None and tiers.slow > 0:
+            fast = int(tiers.fast // block_tokens)
+            inst.restore_per_block_s = (block_tokens * tiers.bytes_per_token
+                                        / tiers.read_bytes_per_s)  # fmt: skip
+        inst.cache = simulate.BlockCache(int(cap // block_tokens), block_tokens, fast)
+        inst.prefix, inst.restore = None, None
+    return insts, xfer
+
+
 def simulate_layout(
     sizer: Sizer,
     lay: Layout,

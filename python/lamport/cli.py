@@ -20,6 +20,7 @@ from lamport import (
     _core,
     afd,
     bench,
+    burst,
     detect,
     disagg,
     energy,
@@ -2222,6 +2223,45 @@ def _pd_graph(args: argparse.Namespace, formats: dict[str, Any]) -> int:
     return 0
 
 
+def _burst_refusal(args: argparse.Namespace) -> int | None:
+    """Flags ``pd`` refuses before sizing: --replacement-timing and --burst-trace misuse."""
+    if args.replacement_timing and (
+        args.simulate <= 0 or args.tail or args.mix or args.decode_machine or args.deployment_graph
+    ):
+        print(
+            "lamport pd: --replacement-timing needs --simulate on a single machine", file=sys.stderr
+        )
+        return 2
+    if not (args.burst_trace or args.burst):
+        return None
+    why = None
+    if not (args.burst_trace and args.burst > 0):
+        why = "--burst-trace and --burst (at least 1) go together"
+    elif args.deployment_graph or args.mix or args.decode_machine:
+        why = "--burst-trace: one model on one --machine, not yet on a graph, a mix or two machines"
+    elif args.tail:
+        why = "--burst-trace with --tail: not yet; replay the mean-target layout"
+    if why is None:
+        return None
+    print(f"lamport pd: {why}", file=sys.stderr)
+    return 2
+
+
+def _pd_burst(args: argparse.Namespace, sizer: disagg.Sizer, result: dict[str, Any]) -> None:
+    """``--burst-trace``: the recovery estimate of the layout the verdict picks."""
+    if not args.burst_trace:
+        return
+    kind = "disaggregated" if result["verdict"] == "disaggregate" else "colocated"
+    lay = sizer.best.get(kind)
+    if lay is None:
+        raise ValueError(f"no layout to replay: {result['verdict']}")
+    result["burst_recovery"] = burst.layout_recovery(
+        sizer, lay, burst.load_sessions(args.burst_trace), burst=args.burst,
+        tau_s=args.burst_tau, horizon_s=args.burst_horizon,
+        hash_tokens=args.burst_hash_tokens, seeds=(args.seed, args.seed + 1, args.seed + 2),
+    )  # fmt: skip
+
+
 def _pd_other(args: argparse.Namespace, formats: dict[str, Any]) -> int | None:
     """``pd`` on a graph file, a mix or two machines; None for one model on one machine."""
     if args.deployment_graph:
@@ -2241,15 +2281,8 @@ def _pd_other(args: argparse.Namespace, formats: dict[str, Any]) -> int | None:
 
 
 def _pd(args: argparse.Namespace) -> int:
-    if args.replacement_timing and (
-        args.simulate <= 0 or args.tail or args.mix or args.decode_machine or args.deployment_graph
-    ):
-        print(
-            "lamport pd: --replacement-timing needs --simulate on a single machine", file=sys.stderr
-        )
-        return 2
     formats = _pd_formats(args)
-    if (code := _pd_speculative(args)) is not None:
+    if (code := _burst_refusal(args) or _pd_speculative(args)) is not None:
         return code
     if (code := _pd_other(args, formats)) is not None:
         return code
@@ -2276,11 +2309,14 @@ def _pd(args: argparse.Namespace) -> int:
             raise ValueError("--deployment records the mean-target layout; drop --tail")
         result = _pd_tail(args, sizer) if args.tail else _pd_mean(args, sizer)
         record = _pd_record(sizer, result) if args.deployment else None
+        _pd_burst(args, sizer, result)
     except (ValueError, bench.BenchError, OSError) as e:
         print(f"lamport pd: {e}", file=sys.stderr)
         return 2
     result["calibration_sha256"] = _calibration_note(args.calibration)
     print(tail.report(result) if args.tail else disagg.report(result))
+    if "burst_recovery" in result:
+        print(burst.report(result["burst_recovery"]))
     if args.output:
         _write_json(args.output, result)
         print(f"wrote {args.output}")
@@ -2400,6 +2436,21 @@ def _add_request_args(p: argparse.ArgumentParser) -> None:
         metavar="TIER",
         help="the same for --decode-machine (e.g. ddr on SN40L)",
     )
+    p.add_argument(
+        "--burst-trace",
+        metavar="JSONL",
+        help="session trace (start_s, complete_s, session, input_length, output_length, "
+        "hash_ids per request): replay the chosen layout with LRU block caches and estimate "
+        "whether it recovers from --burst extra sessions (#485; a model estimate)",
+    )
+    p.add_argument("--burst", type=int, default=0, metavar="N",
+                   help="extra sessions started at once, a third into the replay")  # fmt: skip
+    p.add_argument("--burst-tau", type=float, default=60.0, metavar="S",
+                   help="seconds the layout has to come back (default 60)")  # fmt: skip
+    p.add_argument("--burst-horizon", type=float, default=600.0, metavar="S",
+                   help="seconds replayed (default 600)")  # fmt: skip
+    p.add_argument("--burst-hash-tokens", type=int, default=16, metavar="T",
+                   help="tokens per hash in the trace's hash_ids (default 16)")  # fmt: skip
 
 
 def _add_mix_args(p: argparse.ArgumentParser, *, sizes: bool) -> None:

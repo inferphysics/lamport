@@ -1,9 +1,9 @@
-//! Placement MILP (`architecture.md` §4.3): tier fractions per layer for one split.
+//! Placement MILP (`architecture.md` Ã‚Â§4.3): tier fractions per layer for one split.
 //!
 //! Port of `python/lamport/reference/placement.py`; the parity test compares objectives. For a
-//! fixed split and state, minimise `Σ_l z_l + z_head` subject to
-//! `z_l ≥ t_comp_l`, `z_l ≥ Σ_{t on p} bytes_{l,t}/bw_t + lat_p·u_{l,p}` per path,
-//! `z_l ≥ sharers·Σ_{t via n} bytes_{l,t}/bw_n` per shared node, and per-stage capacity, with
+//! fixed split and state, minimise `ÃŽÂ£_l z_l + z_head` subject to
+//! `z_l Ã¢â€°Â¥ t_comp_l`, `z_l Ã¢â€°Â¥ ÃŽÂ£_{t on p} bytes_{l,t}/bw_t + lat_pÃ‚Â·u_{l,p}` per path,
+//! `z_l Ã¢â€°Â¥ sharersÃ‚Â·ÃŽÂ£_{t via n} bytes_{l,t}/bw_n` per shared node, and per-stage capacity, with
 //! binary path-use indicators `u`. The integer solve uses a zero MIP gap (decision 0017).
 //! Capacity rows are normalised to tier limits (byte-scaled rows next to microsecond rows break
 //! the solver's numerics). Classes per layer are `[weights, expert, kv]`.
@@ -11,9 +11,9 @@
 //! Stages share no capacity rows or decision variables, so both the continuous LP relaxation
 //! (`placement_relaxation`) and exact placement (`place`) decompose into independent per-stage
 //! problems with identical stages cached within a single search/placement call. In `Mode::Hal`,
-//! identical layers assigned the same binary path-usage mask `u ∈ {0, 1}^np` share a convex
-//! feasible set, so averaging continuous tier fractions per `(layer_type, mask)` reduces `N·np`
-//! binaries to `≤ 2^np` integer subset counts with identical optimal value. When the latency and
+//! identical layers assigned the same binary path-usage mask `u Ã¢Ë†Ë† {0, 1}^np` share a convex
+//! feasible set, so averaging continuous tier fractions per `(layer_type, mask)` reduces `NÃ‚Â·np`
+//! binaries to `Ã¢â€°Â¤ 2^np` integer subset counts with identical optimal value. When the latency and
 //! count constraints permit, LPs suffice to determine the same time and canonical counts.
 //! Otherwise use the full lexicographic solve (decision 0017). `Mode::Engine` groups identical
 //! layers the same way to fix their whole-layer tiers, then solves the per-stage MILP with
@@ -33,7 +33,7 @@ use super::step::{StepLoad, UniformEmaxCache, UniformMemo};
 use super::{CostError, CostModel, Fractions, LayerTerms, Plan, State, StepResult};
 use crate::machine::{TierKind, Use};
 
-/// Seconds → microseconds, for conditioning.
+/// Seconds Ã¢â€ â€™ microseconds, for conditioning.
 const US: f64 = 1e6;
 
 /// Capacity right-hand side used in the LP/MILP (matches the reference).
@@ -356,7 +356,7 @@ pub enum Mode {
 }
 
 /// The placed plan, its evaluation, and the solver's objective (one group's loop time without
-/// host time; equals `step.cycle − step.t_cpu` with one group in flight).
+/// host time; equals `step.cycle Ã¢Ë†â€™ step.t_cpu` with one group in flight).
 #[derive(Clone, Debug)]
 pub struct Placed {
     /// Plan with per-layer placement.
@@ -414,6 +414,15 @@ struct EngineFix {
     draft: Option<usize>,
     /// The grouped time MILP's relative gap (#416).
     gap: f64,
+}
+
+/// Outcome of one per-layer stage solve.
+enum StageCanon {
+    /// The canonical placement and its canonical cost (premium included).
+    Placed(StageSolution, f64),
+    Infeasible,
+    /// Every time-optimal placement costs more than the given cutoff ([`canon_exceeds`]).
+    Above,
 }
 
 /// Outcome of the grouped Engine model.
@@ -1114,7 +1123,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
 
     /// Exact subset-aggregated per-stage MILP for `Mode::Hal`.
     ///
-    /// Within one stage, identical layers assigned the same binary path-usage mask `u ∈ {0,1}^np`
+    /// Within one stage, identical layers assigned the same binary path-usage mask `u Ã¢Ë†Ë† {0,1}^np`
     /// face an identical convex feasible set, so averaging their continuous tier fractions preserves
     /// optimality and feasibility exactly. Replacing `N * np` binary indicators with `<= 2^np`
     /// integer subset counts `m_{k,mask}` yields the exact same optimal objective and reconstructs
@@ -1611,12 +1620,18 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
         has_head: bool,
         fix: Option<&EngineFix>,
     ) -> Result<Option<StageSolution>, CostError> {
-        Ok(self
-            .solve_stage_canon(slice, has_emb, has_head, fix)?
-            .map(|(sol, _)| sol))
+        // Without a cutoff the solve is never `Above`.
+        Ok(
+            match self.solve_stage_canon(slice, has_emb, has_head, fix, None)? {
+                StageCanon::Placed(sol, _) => Some(sol),
+                StageCanon::Infeasible | StageCanon::Above => None,
+            },
+        )
     }
 
-    /// The per-layer stage MILP, with its canonical cost (premium included).
+    /// The per-layer stage MILP, with its canonical cost (premium included). With a `cutoff`,
+    /// a stage whose every time-optimal placement costs more is `Above`, without its
+    /// canonical placement.
     #[allow(
         clippy::too_many_lines,
         clippy::needless_range_loop,
@@ -1628,7 +1643,8 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
         has_emb: bool,
         has_head: bool,
         fix: Option<&EngineFix>,
-    ) -> Result<Option<(StageSolution, f64)>, CostError> {
+        cutoff: Option<f64>,
+    ) -> Result<StageCanon, CostError> {
         let mv = &self.cm.mv;
         let (nl, nt, np) = (slice.len(), self.tiers.len(), mv.num_paths());
         let engine = self.mode == Mode::Engine;
@@ -1908,8 +1924,13 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
                 }
             }
         }
+        if let Some(c) = cutoff
+            && canon_exceeds(&pb, c)?
+        {
+            return Ok(StageCanon::Above);
+        }
         let Some((xs, obj_us, gap)) = cache::point(&pb, None)? else {
-            return Ok(None);
+            return Ok(StageCanon::Infeasible);
         };
         let canon: f64 = pb.canon.iter().zip(&xs).map(|(c, v)| c * v).sum();
         let gap = fix.map_or(gap, |f| gap.max(f.gap));
@@ -1932,7 +1953,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
             None
         };
         let draft = has_draft.then(|| self.to_fractions(&xs[xd_base..xd_base + nt]));
-        Ok(Some((
+        Ok(StageCanon::Placed(
             StageSolution {
                 layers,
                 head,
@@ -1942,7 +1963,7 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
                 gap,
             },
             canon,
-        )))
+        ))
     }
 
     fn solve_stage_milp(
@@ -2297,6 +2318,11 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
     /// cost, premium included: the per-layer optimum is one of them ([`Self::near_ties`]). Two
     /// candidates at the same cost, or one the fixed solve cannot place (a capacity row met
     /// only within the solver's tolerance), leave the choice to the per-layer MILP.
+    ///
+    /// After the first, a candidate is first checked against the best cost so far
+    /// ([`canon_exceeds`], #546): one proven to cost more can neither win nor tie, so it is
+    /// skipped without its canonical MILP. The cutoff sits above the tie band, so a candidate
+    /// that could tie or win is always solved in full, as before.
     fn solve_engine_fixes(
         &self,
         slice: &[usize],
@@ -2308,11 +2334,16 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
         let mut best: Option<(f64, StageSolution)> = None;
         let mut tied = false;
         for f in fixes {
-            let (sol, canon) = match self.solve_stage_canon(slice, has_emb, has_head, Some(f)) {
-                Ok(Some(found)) => found,
-                Ok(None) | Err(CostError::Solver(_)) => return reference(),
-                Err(e) => return Err(e),
-            };
+            let cutoff = best
+                .as_ref()
+                .map(|(b, _)| b + b.abs() * CANON_REL_SLACK + CANON_ABS_SLACK_US);
+            let (sol, canon) =
+                match self.solve_stage_canon(slice, has_emb, has_head, Some(f), cutoff) {
+                    Ok(StageCanon::Placed(sol, canon)) => (sol, canon),
+                    Ok(StageCanon::Above) => continue,
+                    Ok(StageCanon::Infeasible) | Err(CostError::Solver(_)) => return reference(),
+                    Err(e) => return Err(e),
+                };
             match &best {
                 Some((b, _)) if canon > *b + TIE_US * b.abs().max(1.0) => {}
                 Some((b, _)) if canon >= *b - TIE_US * b.abs().max(1.0) => tied = true,
@@ -2330,8 +2361,8 @@ impl<'c, 'a> PlacementContext<'c, 'a> {
 
     /// Other time-optimal integer choices of the grouped model whose canonical cost comes close
     /// enough to the best that the per-layer position premium could prefer them (#479). The
-    /// grouped objective is the per-layer one without the premium `CANON_POS · from_end`, which
-    /// adds at most `CANON_POS · (layers + 1)` of any placement's cost, so a choice beyond that
+    /// grouped objective is the per-layer one without the premium `CANON_POS Ã‚Â· from_end`, which
+    /// adds at most `CANON_POS Ã‚Â· (layers + 1)` of any placement's cost, so a choice beyond that
     /// margin never wins per layer. Each is found by a grouped MILP with time held at the
     /// optimum, canonical cost within the margin and every earlier choice excluded, cheapest
     /// first. `None` past [`MAX_NEAR_TIES`]: the caller solves the per-layer MILP.
@@ -3129,6 +3160,41 @@ pub(crate) fn solve_canonical(
     Ok(canonical_vertex(&fixed, &timed, None)?.map(|(xs, fun)| (xs, fun, first.gap)))
 }
 
+/// Whether every time-optimal solution of `m` has canonical cost above `cutoff` (#546).
+///
+/// The time MILP is solved as in [`solve_canonical`], time is held at its optimum, and the
+/// canonical cost is capped at `cutoff`. The held problem is feasible at the time optimum, so
+/// when that point already costs more than `cutoff`, a proof that the capped problem is
+/// infeasible means no time-optimal solution is as cheap. The symmetry rows are dropped from
+/// the capped problem, as they are for the final vertex, which keeps its integer choice and
+/// stays within the held time: so the capped problem contains that vertex, and the proof
+/// covers the cost the caller compares. Anything short of that proof, a solver error
+/// included, is `false`, and the caller solves in full.
+fn canon_exceeds(m: &Milp, cutoff: f64) -> Result<bool, CostError> {
+    if !m.int.iter().any(|&i| i) {
+        return Ok(false);
+    }
+    let Some(first) = solve_mip(m, false, None)? else {
+        return Ok(false);
+    };
+    let cost: f64 = m.canon.iter().zip(&first.x).map(|(c, v)| c * v).sum();
+    if cost <= cutoff {
+        return Ok(false);
+    }
+    let (mut capped, _) = m.holding_time(&first);
+    let canon_cols: Vec<_> = (0..m.canon.len())
+        .filter(|&j| m.canon[j] != 0.0)
+        .map(|j| (j, m.canon[j]))
+        .collect();
+    capped.rows.retain(|r| !r.symmetry);
+    capped.add_row(..=cutoff, canon_cols);
+    match solve_mip(&capped, true, None) {
+        Ok(None) => Ok(true),
+        Ok(Some(_)) | Err(CostError::Solver(_)) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 fn canonical_vertex(
     fixed: &Milp,
     timed: &Solved,
@@ -3888,6 +3954,33 @@ mod tests {
         let (reference, time, _) = solve_canonical(&m, None).unwrap().unwrap();
         assert_eq!(v, reference);
         assert_eq!(t.to_bits(), time.to_bits());
+    }
+
+    #[test]
+    fn canon_exceeds_needs_a_proof_above_the_cutoff() {
+        // Two layers' worth of choices: one unit of time on either path, `b` canonically dearer.
+        let mut m = Milp::default();
+        let a = m.add_column_with_integrality(0.0, 0.0..=1.0, true);
+        let b = m.add_column_with_integrality(0.0, 0.0..=1.0, true);
+        let z = m.add_column(1.0, 0.0..);
+        m.add_row(1.0..=1.0, [(a, 1.0), (b, 1.0)]);
+        m.add_row(1.0.., [(z, 1.0)]);
+        m.set_canon(a, 2.0);
+        m.set_canon(b, 3.0);
+        // The canonical optimum costs 2: a cutoff below it is proven exceeded, one at or above
+        // it is not.
+        assert!(canon_exceeds(&m, 1.5).unwrap());
+        assert!(!canon_exceeds(&m, 2.0).unwrap());
+        assert!(!canon_exceeds(&m, 2.5).unwrap());
+        // A symmetry row that cuts the cheaper choice must not count as a proof: the final
+        // vertex is computed without it.
+        let mut sym = m.clone();
+        sym.add_symmetry_row(..=0.0, [(a, 1.0)]);
+        assert!(!canon_exceeds(&sym, 2.5).unwrap());
+        // No integer columns: nothing to skip.
+        let mut lp = m.clone();
+        lp.relax();
+        assert!(!canon_exceeds(&lp, 1.5).unwrap());
     }
 
     /// Reference unaggregated continuous LP relaxation (mirrors `main`'s formulation).

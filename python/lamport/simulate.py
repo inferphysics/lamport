@@ -32,7 +32,10 @@ the ``transfer_s(prompt)`` delay and never queues.
 Requests go to the least-loaded instance of the right kind (outstanding tokens); requests
 arriving at the same instant are queued before a step starts, so they batch together. Arrivals
 are open loop (a schedule) or closed loop (``concurrency=C``: each finishing request's client
-issues the next, as ``vllm bench serve --max-concurrency C`` does). The result
+issues the next, as ``vllm bench serve --max-concurrency C`` does), or per session
+(``Req.session``, #485): a session's first turn arrives at its ``arrival`` and each later one
+``think_s`` after the previous turn finishes, so a queue that slows a turn delays the rest of
+its session, as a client waiting for its answer would. The result
 gives TTFT and TPOT percentiles, throughput, and the share of requests meeting the targets.
 
 Admission (issue #270): a request joins a colocated or decode instance's running batch only
@@ -94,6 +97,10 @@ class Req:
     rejected: bool = False  # too long for the instance it was routed to; never served
     blocks: tuple[int, ...] | None = None  # trace replay: the prompt's prefix-block hashes
     cached: int = 0  # prompt tokens the instance's prefix cache served
+    # Session replay (#485): a later turn of ``session`` is sent ``think_s`` after the previous
+    # turn of the session finishes (or is rejected), not at its own ``arrival``.
+    session: int | None = None
+    think_s: float = 0.0
 
 
 class Wire(NamedTuple):
@@ -462,6 +469,7 @@ class _Run:
         self.events: list[tuple[float, int, int, Any]] = []
         self.order = 0
         self.pending: deque[Req] | None = None  # closed loop: requests not yet issued
+        self.turns: dict[int, deque[Req]] = {}  # session replay: each session's later turns
         self.rejected: list[Req] = []  # too long to fit an instance's KV even alone
         self.flows: list[_Flow] = []  # transfers in flight on every link
         self.net_time = 0.0
@@ -561,7 +569,7 @@ class _Run:
                 r.first_token = now
             if r.generated >= r.output:
                 r.finish = now
-                self._issue_next(now)
+                self._done(r, now)
         for r, _ in pieces:
             if r.prefilled < r.prompt:
                 continue
@@ -569,7 +577,7 @@ class _Run:
                 r.first_token, r.generated = now, 1  # the prefill step emits token 1
                 if r.generated >= r.output:
                     r.finish = now
-                    self._issue_next(now)
+                    self._done(r, now)
             elif inst.kind == "prefill":
                 inst.queue.remove(r)
                 r.prefill_done = now
@@ -663,7 +671,15 @@ class _Run:
     def _reject(self, r: Req, now: float) -> None:
         r.rejected = True
         self.rejected.append(r)
+        self._done(r, now)
+
+    def _done(self, r: Req, now: float) -> None:
+        """``r`` finished or was rejected: its client sends what comes next."""
         self._issue_next(now)
+        if r.session is not None and (later := self.turns.get(r.session)):
+            nxt = later.popleft()
+            nxt.arrival = now + nxt.think_s
+            self.push(nxt.arrival, 0, nxt)
 
     def _issue_next(self, now: float) -> None:
         """Closed loop: a finished request's client issues the next one at once."""
@@ -672,15 +688,35 @@ class _Run:
             r.arrival = now
             self.push(now, 0, r)
 
+    def _hold_later_turns(self, reqs: list[Req]) -> list[Req]:
+        """The requests sent at their own arrival: each session's first turn and every request
+        without one. The later turns wait in ``turns`` for the previous one to finish."""
+        first = []
+        for r in reqs:
+            if r.session is None:
+                first.append(r)
+            elif r.session in self.turns:
+                self.turns[r.session].append(r)
+            else:
+                self.turns[r.session] = deque()
+                first.append(r)
+        return first
+
+    def _closed_loop(self, reqs: list[Req], concurrency: int) -> list[Req]:
+        """The first ``concurrency`` requests, all sent at 0; the rest wait in ``pending``."""
+        if concurrency < 1:
+            raise ValueError("concurrency must be at least 1")
+        if any(r.session is not None for r in reqs):
+            raise ValueError("concurrency and sessions both set when requests are sent")
+        self.pending = deque(reqs[concurrency:])
+        for r in reqs[:concurrency]:
+            r.arrival = 0.0
+        return reqs[:concurrency]
+
     def run(self, reqs: list[Req], end: float, concurrency: int | None = None) -> None:
         if concurrency is not None:
-            if concurrency < 1:
-                raise ValueError("concurrency must be at least 1")
-            self.pending = deque(reqs[concurrency:])
-            reqs = reqs[:concurrency]
-            for r in reqs:
-                r.arrival = 0.0
-        for r in reqs:
+            reqs = self._closed_loop(reqs, concurrency)
+        for r in self._hold_later_turns(reqs):
             self.push(r.arrival, 0, r)
         while self.events:
             now, _, typ, payload = heapq.heappop(self.events)
@@ -757,8 +793,11 @@ def simulate(
 
     ``concurrency``: closed loop, as ``vllm bench serve --max-concurrency C --request-rate
     inf`` runs: the first ``C`` requests start at once and each finishing request's client
-    issues the next (the requests' own arrival times are ignored). ``measure``: summarise only
-    these requests (e.g. ``slice(warmup, None)`` to drop warm-up requests)."""
+    issues the next (the requests' own arrival times are ignored). Requests with a
+    ``session`` are its turns in list order: the first arrives at its ``arrival``, each later
+    one ``think_s`` after the previous finishes (its own ``arrival`` is overwritten).
+    ``measure``: summarise only these requests (e.g. ``slice(warmup, None)`` to drop warm-up
+    requests)."""
     _Run(step_time, instances, transfer_s).run(
         reqs, horizon_s if horizon_s is not None else math.inf, concurrency
     )

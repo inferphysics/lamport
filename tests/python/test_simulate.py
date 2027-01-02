@@ -239,3 +239,56 @@ def test_closed_loop_never_exceeds_its_concurrency(setup: tuple[Any, str]) -> No
         live += d
         peak = max(peak, live)
     assert peak <= 5 and all(q.finish is not None for q in reqs)
+
+
+def _sessions(n: int, turns: int, think: float, gap: float) -> list[sim.Req]:
+    """``n`` sessions of ``turns`` turns, started ``gap`` apart; each turn extends the
+    session's own prefix by one block."""
+    out = []
+    for s in range(n):
+        for k in range(turns):
+            blocks = tuple(s * 1000 + j for j in range(k + 2))
+            out.append(sim.Req(arrival=s * gap, prompt=16 * len(blocks), output=8,
+                               blocks=blocks, session=s, think_s=think))  # fmt: skip
+    return out
+
+
+def test_a_session_sends_its_next_turn_after_the_last_one_finishes(
+    setup: tuple[Any, str],
+) -> None:
+    cm, pj = setup
+    reqs = _sessions(4, 3, think=0.5, gap=0.1)
+    inst = sim.Instance("colocated", pj, 64, 2048, cache=sim.BlockCache(1000, 16))
+    r = sim.simulate(cm.step_time, [inst], reqs)
+    assert r.completed == r.requests == 12
+    by: dict[int, list[sim.Req]] = {}
+    for q in reqs:
+        by.setdefault(q.session or 0, []).append(q)
+    for s, turns in by.items():
+        assert turns[0].arrival == pytest.approx(s * 0.1)
+        for a, b in itertools.pairwise(turns):
+            assert a.finish is not None
+            assert b.arrival == pytest.approx(a.finish + 0.5)
+            # A later turn finds the session's earlier blocks in the cache.
+            assert b.cached >= 16 * len(a.blocks or ()) - 16
+
+
+def test_a_slow_queue_delays_the_rest_of_a_session(setup: tuple[Any, str]) -> None:
+    """The feedback of decision 0025: with fewer slots every turn waits longer, so the
+    session's later turns are sent later too."""
+    cm, pj = setup
+
+    def last_arrival(slots: int) -> float:
+        reqs = _sessions(32, 4, think=0.2, gap=0.0)
+        inst = sim.Instance("colocated", pj, slots, 2048, cache=sim.BlockCache(10_000, 16))
+        sim.simulate(cm.step_time, [inst], reqs)
+        return max(q.arrival for q in reqs)
+
+    assert last_arrival(2) > last_arrival(64)
+
+
+def test_sessions_and_concurrency_are_refused_together(setup: tuple[Any, str]) -> None:
+    cm, pj = setup
+    with pytest.raises(ValueError, match="concurrency and sessions"):
+        sim.simulate(cm.step_time, [sim.Instance("colocated", pj, 64, 2048)],
+                     _sessions(2, 2, 0.1, 0.0), concurrency=1)  # fmt: skip

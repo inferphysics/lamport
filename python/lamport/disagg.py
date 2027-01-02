@@ -2503,13 +2503,12 @@ def mixed_deployment(
     return out
 
 
-def mixed_option(
-    gs: Any, rate: float, *, bound_cost: float | None, available: dict[str, int] | None = None
-) -> dict[str, Any] | None:
-    """The outer solve's cheapest deployment of ``mix_graph``'s machines at ``rate``, or None.
-    Without an ``available`` count, a pool's machines are bounded by what a deployment no
-    dearer than ``bound_cost`` (the cheapest other option) could buy, else by what its slowest
-    configuration and the link's lanes would need."""
+def bound_mix_pools(gs: Any, rate: float, *, bound_cost: float | None = None,
+                    available: dict[str, int] | None = None) -> None:  # fmt: skip
+    """Set ``mix_graph``'s machine counts for a solve at ``rate``: ``available`` where given,
+    else what its slowest configuration and the link's lanes would need to serve the whole
+    rate on that machine (no cheapest fleet uses more), capped by what ``bound_cost`` could
+    buy. Without ``bound_cost`` the counts don't depend on price (#544)."""
     avail = available or {}
     costs = gs.fixed_costs[0]
     opts = gs.options()
@@ -2527,6 +2526,16 @@ def mixed_option(
             k = min(k, math.floor(bound_cost / costs[p.id] * (1 + 1e-12)))
         pools.append(dataclasses.replace(p, count=max(k, 1)))
     gs.pools = pools
+
+
+def mixed_option(
+    gs: Any, rate: float, *, bound_cost: float | None, available: dict[str, int] | None = None
+) -> dict[str, Any] | None:
+    """The outer solve's cheapest deployment of ``mix_graph``'s machines at ``rate``, or None.
+    Without an ``available`` count, a pool's machines are bounded by what a deployment no
+    dearer than ``bound_cost`` (the cheapest other option) could buy, else by what its slowest
+    configuration and the link's lanes would need."""
+    bound_mix_pools(gs, rate, bound_cost=bound_cost, available=available)
     sol = gs.solve(rate)
     if sol is None:
         return None

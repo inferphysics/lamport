@@ -179,3 +179,36 @@ def test_records_carry_cost_and_availability(
     del bad["pools"][0]["machine_cost"]
     with pytest.raises(ValueError, match="every pool priced"):
         check(bad)
+
+
+def test_cli_price_map_and_entry_price(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """``--price-map`` and ``--entry-price`` on two machines (#544, #547): the outer solve over
+    both machines' layouts, with machine counts that don't depend on price."""
+    import json  # noqa: PLC0415
+
+    base = ["pd", "--model", str(LLAMA8), "--machine", str(H100X8), "--workload", str(WORKLOAD),
+            "--ttft-target-ms", "300", "--tpot-target-ms", "20",
+            "--decode-machine", str(SN40L8), "--link-bytes-per-s", "50GB/s"]  # fmt: skip
+    prices = [
+        "--prices",
+        _prices(tmp_path, "a", 300),
+        "--decode-prices",
+        _prices(tmp_path, "b", 250),
+    ]
+    out = tmp_path / "price.json"
+    assert main([*base, "--target-rps", "40", *prices, "--price-map", "decode=0:5000",
+                 "--entry-price", "decode", "-o", str(out)]) == 0  # fmt: skip
+    text = capsys.readouterr().out
+    assert "cheapest fleet by decode machine price" in text and "decode entry price" in text
+    m, e = json.loads(out.read_text())["mix"]["price"]
+    assert m["certified"] and e["certified"] and m["pieces"]
+    counts = [p["machines"]["decode"] for p in m["pieces"]]
+    assert counts == sorted(counts, reverse=True)
+    if e["entry_price"] is not None and e["entry_price"] < 5000:
+        inside = [p["hi"] for p in m["pieces"] if p["machines"]["decode"] > 0]
+        assert e["entry_price"] == pytest.approx(max(inside), rel=1e-9)
+    assert main([*base, "--target-rps", "5,40", *prices, "--entry-price", "decode"]) == 2
+    assert "one --target-rps rate" in capsys.readouterr().err
+    assert main(["pd", "--model", str(LLAMA8), "--machine", str(H100X8), "--workload",
+                 str(WORKLOAD), "--entry-price", "decode"]) == 2  # fmt: skip
+    assert "--decode-machine" in capsys.readouterr().err

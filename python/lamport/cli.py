@@ -1848,6 +1848,11 @@ def _pd_mix(args: argparse.Namespace, hs: disagg.HeteroSizer) -> dict[str, Any]:
                            "machine_cost": {"prefill": cost_p, "decode": cost_d},
            "prices_sha256": {"prefill": books[0].sha256, "decode": books[1].sha256},
            "rows": rows}  # fmt: skip
+    if args.price_map or args.entry_price:
+        gs = disagg.mix_graph(hs, prefill_cost=cost_p, decode_cost=cost_d,
+                              currency=books[0].currency, available=available)  # fmt: skip
+        disagg.bound_mix_pools(gs, rates[0], available=available)
+        out["price"] = _price_answers(args, gs, rates[0])
     if args.deployment:
         if len(rates) != 1:
             raise ValueError("--deployment records one layout: give one --target-rps rate")
@@ -1892,7 +1897,18 @@ def _hetero_refusal(args: argparse.Namespace) -> str | None:
         why = ("with --decode-machine, launch settings go into the deployment record: add "
                "--deployment FILE (--engine for the prefill machine, --decode-engine for the "
                "decode machine)")  # fmt: skip
+    if why is None and (args.price_map or args.entry_price):
+        why = _price_refusal(args)
     return why
+
+
+def _print_mix(result: dict[str, Any]) -> None:
+    """``--target-rps``'s table and any ``--price-map`` / ``--entry-price`` answers."""
+    if "mix" not in result:
+        return
+    print(disagg.mix_report(result["mix"]))
+    for o in result["mix"].get("price", ()):
+        print(pricemap.report(o))
 
 
 def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
@@ -1937,8 +1953,7 @@ def _pd_hetero(args: argparse.Namespace, formats: dict[str, Any]) -> int:
             print(f"lamport pd: {e}", file=sys.stderr)
             return 2
     print(tail.hetero_report(result) if args.tail else disagg.hetero_report(result))
-    if "mix" in result:
-        print(disagg.mix_report(result["mix"]))
+    _print_mix(result)
     if args.output:
         _write_json(args.output, result)
         print(f"wrote {args.output}")
@@ -2091,7 +2106,8 @@ def _graph_notes(args: argparse.Namespace, gs: graph.GraphSizer) -> None:
         print(f"lamport: warning: {w}", file=sys.stderr)
 
 
-def _pd_price(args: argparse.Namespace, gs: graph.GraphSizer, rate: float) -> int:
+def _price_answers(args: argparse.Namespace, gs: graph.GraphSizer,
+                   rate: float) -> list[dict[str, Any]]:  # fmt: skip
     """``--price-map`` and ``--entry-price`` on a graph at one rate."""
     outs = []
     if args.price_map:
@@ -2099,6 +2115,12 @@ def _pd_price(args: argparse.Namespace, gs: graph.GraphSizer, rate: float) -> in
         outs.append(pricemap.price_map(gs, rate, pool, lo, hi, exact=args.exact))
     if args.entry_price:
         outs.append(pricemap.entry_price(gs, rate, args.entry_price, exact=args.exact))
+    return outs
+
+
+def _pd_price(args: argparse.Namespace, gs: graph.GraphSizer, rate: float) -> int:
+    """``--price-map`` and ``--entry-price`` on a graph at one rate."""
+    outs = _price_answers(args, gs, rate)
     print("\n".join(pricemap.report(o) for o in outs))
     if args.output:
         _write_json(args.output, outs[0] if len(outs) == 1 else outs)
@@ -2174,9 +2196,9 @@ def _pd_other(args: argparse.Namespace, formats: dict[str, Any]) -> int | None:
     """``pd`` on a graph file, a mix or two machines; None for one model on one machine."""
     if args.deployment_graph:
         return _pd_graph(args, formats)
-    if args.price_map or args.entry_price:
-        print("lamport pd: --price-map and --entry-price need --deployment-graph",
-              file=sys.stderr)  # fmt: skip
+    if (args.price_map or args.entry_price) and not args.decode_machine:
+        print("lamport pd: --price-map and --entry-price need --deployment-graph or "
+              "--decode-machine", file=sys.stderr)  # fmt: skip
         return 2
     if not args.machine:
         print("lamport pd: give --machine (or --deployment-graph)", file=sys.stderr)
@@ -2397,14 +2419,16 @@ def _add_price_flags(p: Any) -> None:
     p.add_argument(
         "--price-map",
         metavar="POOL=LO:HI",
-        help="with --deployment-graph and one --target-rps rate: the cheapest fleet at every "
-        "machine price of POOL from LO to HI, the other pools at their prices, exact (#544)",
+        help="with one --target-rps rate and --deployment-graph (POOL is a pool id) or "
+        "--decode-machine (POOL is prefill or decode): the cheapest fleet at every machine "
+        "price of POOL from LO to HI, the other pools at their prices, exact (#544)",
     )
     p.add_argument(
         "--entry-price",
         metavar="POOL",
-        help="with --deployment-graph and one --target-rps rate: the highest machine price at "
-        "which POOL is still in the cheapest fleet, the other pools at their prices (#547)",
+        help="with one --target-rps rate and --deployment-graph or --decode-machine (POOL as "
+        "for --price-map): the highest machine price at which POOL is still in the cheapest "
+        "fleet, the other pools at their prices (#547)",
     )
 
 

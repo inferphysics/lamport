@@ -426,3 +426,74 @@ def test_public_plan_marlin_padding() -> None:
         _point(machine_name="h200x8-nvlink", engine="sglang", engine_version="1.0.0"),
     ):
         assert "expert_row_padding" not in json.loads(public._plan(p, "hbm"))
+
+
+def test_ogs_decode_dispatch() -> None:
+    p = _point(machine_name="mi325x8-xgmi", engine_version="vllm/vllm-openai-rocm:v0.22.0")
+    option = "expert_decode_penalty"
+    for gpu in (p.machine, "mi300x8-xgmi"):
+        assert json.loads(public._plan(replace(p, machine=gpu), "hbm"))[option] == "gfx942_ogs"
+    for q in (
+        replace(p, engine_version="vllm/vllm-openai-rocm:v0.17.0"),
+        replace(p, engine_version="vllm/vllm-openai-rocm:v0.23.0"),
+        replace(p, engine_version="other:v0.22.0"),
+        replace(p, engine="sglang"),
+        replace(p, machine="mi355x8-xgmi"),
+        replace(p, expert_parallel=True),
+        replace(p, weight_format="fp8"),
+        replace(p, expert_format=None),
+    ):
+        assert option not in json.loads(public._plan(q, "hbm"))
+    assert option not in json.loads(Plan().to_json())
+    with pytest.raises(ValueError, match=option):
+        Plan(expert_decode_penalty="unknown")
+    rs = _core.CostModel(str(GPTOSS), str(MI300X), "{}")
+    with pytest.raises(ValueError, match="unknown"):
+        rs.step(json.dumps({option: "unknown"}), '{"contexts":[1]}')
+
+
+@pytest.mark.parametrize(("tp", "shard"), [(1, 3072), (2, 1536), (4, 768), (8, 512)])
+def test_ogs_decode_reduction_lengths(tp: int, shard: int) -> None:
+    """Gate/up reduces over H, down reduces over the padded shard width."""
+    p = _point(machine_name="mi325x8-xgmi", engine_version="vllm/vllm-openai-rocm:v0.22.0")
+    plan = Plan(**json.loads(public._plan(replace(p, tp=tp), "hbm")))
+    m = machine.load(ROOT / "machines" / f"{p.machine}.yaml")
+    ref = _ref(GPTOSS, m)
+    rs = _core.CostModel.from_machine_json(str(GPTOSS), json.dumps(m), "{}")
+    base = replace(plan, expert_decode_penalty=None)
+    seconds = (94.9 * 3072 / 2880 + 50 * shard / 1440) * 1e-6
+    for batch, prompt in [(1, 0), (32, 0), (0, 4096), (3, 512)]:
+        state = State(contexts=np.full(batch, 1024.0), prefill_tokens=prompt)
+        before = json.loads(rs.step(base.to_json(), state.to_json()))
+        after = json.loads(rs.step(plan.to_json(), state.to_json()))
+        py = ref.step(plan, state)
+        assert after["cycle"] == pytest.approx(py.cycle, rel=1e-9)
+        assert search.split_bound(ref, plan, state) <= py.tpot * (1.0 + 1e-6)
+        delay = 0.0 if prompt else seconds
+        assert after["cycle"] - before["cycle"] == pytest.approx(36 * delay, abs=1e-12)
+        first = ref.model.layers[0]
+        added = (
+            layer_terms(ref, first, plan, state).t_const
+            - layer_terms(ref, first, base, state).t_const
+        )
+        assert added == pytest.approx(delay, abs=1e-12)
+        for a, b in zip(after["layers"], before["layers"], strict=True):
+            assert a["t_layer"] - b["t_layer"] == pytest.approx(delay, abs=1e-12)
+            for term in ("t_read", "t_comp", "t_sync"):
+                assert a[term] == b[term]
+
+
+def test_ogs_decode_inactive_paths() -> None:
+    plan = Plan(tp=2, expert_decode_penalty="gfx942_ogs", expert_format="mxfp4")
+    for gpu, cfg, p in (
+        (B200, GPTOSS, plan),
+        (MI300X, LLAMA8, plan),
+        (MI300X, GPTOSS, replace(plan, expert_parallel=True)),
+        (MI300X, GPTOSS, replace(plan, compute_format="bf16")),
+        (MI300X, GPTOSS, replace(plan, expert_format="bf16")),
+        (MI300X, GPTOSS, replace(plan, act_format="fp8")),
+    ):
+        rs = _core.CostModel(str(cfg), str(gpu), "{}")
+        state = State(contexts=np.full(4, 1024.0)).to_json()
+        base = replace(p, expert_decode_penalty=None)
+        assert rs.step(p.to_json(), state) == rs.step(base.to_json(), state)

@@ -117,6 +117,53 @@ whether to ship its fitted prefill. The reference is local to the kernel
 profile, so a dense FP8 run or another engine image in the same fit keeps
 its own assumptions.
 
+### Decode on gfx942 with small expert batches
+
+The software-dequantisation rate above comes from large GEMMs. A mostly empty
+grid can leave a long K reduction exposed even with very few active experts.
+The two [sequential Triton calls](https://github.com/vllm-project/vllm/blob/v0.22.0/vllm/model_executor/layers/fused_moe/experts/gpt_oss_triton_kernels_moe.py#L478-L502)
+have different reduction lengths. Gate/up consumes the full hidden width
+`h`. Down consumes the intermediate width `i` **after** TP sharding.
+Both use the physical alignment described [above](#matrix-shape-on-rocm).
+
+As an estimate of excess time, take the difference between implementations
+of identical work. The [MI325X kernel sweep](https://github.com/triton-lang/triton/pull/13066)
+times one token with ragged routing in a GPU graph at `h = 2880`, `i = 1440`.
+Gate/up takes 115.1 versus 20.2 µs, down 61.6 versus 11.6 µs. The faster
+times stand in for work already covered by the roofline. For a pure decode
+step add this much time per routed layer, in seconds.
+
+```text
+1e-6 × ((115.1 − 20.2) × h / 2880 + (61.6 − 11.6) × i / 1440)
+```
+
+**Assumptions.** One exposed reduction per projection, linear scaling in K,
+and comparable timing differences across builds, batch sizes and the two
+gfx942 devices. The term estimates unhidden work once per layer per decode step.
+It cannot establish a lower bound. At the reference shape the observed combined
+difference varies from 76.1 µs at 8 tokens to 156.1 µs at 128, and falls
+to 40.8 µs at 512. Large decode batches and other shapes need validation.
+Prompt chunks, speculative decoding, EP, hardware FP4, explicit compute
+overrides and dataflow devices do not take this term.
+
+Only gfx942 vLLM BF16 × MXFP4 on `vllm/vllm-openai-rocm:v0.22.0` selects
+`expert_decode_penalty = "gfx942_ogs"` in the public plan. Its [build recipe](https://github.com/vllm-project/vllm/blob/v0.22.0/docker/Dockerfile.rocm_base#L2-L3)
+pins [a 32-row minimum tile](https://github.com/ROCm/triton/blob/ba5c1517e6f5906761cf5783036efb587026208d/python/triton_kernels/triton_kernels/matmul_ogs_details/opt_flags.py#L68-L86)
+on the ordinary small-expert path. [v0.17.0](https://github.com/vllm-project/vllm/blob/v0.17.0/docker/Dockerfile.rocm_base#L2-L3)
+uses [a 16-row minimum](https://github.com/ROCm/triton/blob/57c693b627fe058878ade4163a0a8df95d9fefa1/python/triton_kernels/triton_kernels/matmul_ogs_details/opt_flags.py#L64-L78).
+The sweep used a different build. These defaults motivate the narrow scope
+but do not establish that tiling alone caused an end-to-end timing change.
+
+To check the effect separately from prompt mixing, run
+`python experiments/public_calibration/ogs_decode.py` after fetching the corpus.
+It reads the same raw Llama and GPT snapshots and repeats the folds with
+median inter-token latencies as alternative **training** measurements.
+Both variants score the original mean TPOT. The diagnostic also prints
+median measured minus predicted ITL for the target image by TP.
+It writes no calibrations. With `--early gpt-april.json` it also pairs the
+MI325X cells by TP, prompt length, output length and concurrency with the
+[2026-04-01 snapshot](https://inferencex.semianalysis.com/api/v1/benchmarks?model=gpt-oss-120b&date=2026-04-01).
+
 ### MoE expert skew
 
 - **Zipfian MoE expert popularity (`α = 1.0`, `assumed`, native-precision MoE kernels only).** Serving studies document skewed/Zipfian MoE expert activation distributions (MoE-Infinity, arXiv:2401.14361; Pre-gated MoE, arXiv:2308.12066; Lina, USENIX ATC 2023), though InferenceMAX uses synthetic random-token prompts whose exact expert histogram has not been published, so `α = 1.0` is explicitly labelled **`assumed`**. Under uniform i.i.d. expert selection, native-FP4 `gpt-oss-120b` decode runs on B200 and MI355X imply >94% of HBM3e peak bandwidth (vs 55–81% for Llama-3.1-70B on the same GPUs). `public.Predictor` applies a canonical water-filled Zipf (`α = 1.0`, summing to `top_k`) expert popularity read from each model's `config.json` **only** when the machine's `peak_flops_per_s` natively supports the expert format (or its unscaled base format). Software-dequantised MXFP4 kernels on Hopper (H100/H200) and CDNA3 (MI300X/MI325X) keep uniform routing, where `gpt-oss-120b` already matches `llama-3.1-70b`'s fitted HBM bandwidth within 4–6%.

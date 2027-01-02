@@ -108,6 +108,9 @@ pub struct Plan {
     /// MoE `block_size_m` rounding); `None` bills unpadded routed tokens.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expert_row_padding: Option<ExpertRowPadding>,
+    /// Measured excess time of a particular routed decode kernel. None by default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expert_decode_penalty: Option<ExpertDecodePenalty>,
     /// KV format.
     pub kv_format: NumFormat,
     /// Recurrent SSM-state format of linear-attention layers (Gated DeltaNet); BF16 when absent,
@@ -146,6 +149,14 @@ pub enum ExpertRowPadding {
     Marlin,
 }
 
+/// Extra serial work relative to a better tiled implementation of the same two GEMMs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExpertDecodePenalty {
+    /// The pre-tuning CDNA3 BF16 × MXFP4 `matmul_ogs` path (triton-lang/triton#13066).
+    Gfx942Ogs,
+}
+
 /// LoRA serving (C1): `adapters` slots of rank `rank`, preallocated in every targeted layer
 /// (`inventory::LoraDims`), in BF16 (the model dtype engines default to).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -182,6 +193,7 @@ impl Default for Plan {
             expert_alignment: None,
             software_dequant: None,
             expert_row_padding: None,
+            expert_decode_penalty: None,
             kv_format: NumFormat::Bf16,
             state_format: None,
             act_format: NumFormat::Bf16,

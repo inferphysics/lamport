@@ -221,13 +221,26 @@ def tpot_floor(
     uneven_stages: bool = True,
     exact_stages: bool = False,
     knobs: Sequence[str] = (),
+    mode: Mode = "engine",
+    limit: float | None = None,
+    eval_states: Sequence[dict[str, Any]] | None = None,
 ) -> float | None:
     """A lower bound on the TPOT of every plan :func:`search_state` can return for ``state`` on
     ``n`` devices (same split-space arguments), from the bounds its search prunes by, without
-    any placement; None if no split is valid (#365)."""
+    any placement; None if no split is valid (#365).
+
+    With ``limit``, a split whose cheap bound is below it also takes the capacity-aware LP
+    relaxation of its placement in ``mode``: still a lower bound, and far tighter when weights
+    spill to a slow tier, so a caller comparing the floor with ``limit`` can rule out more.
+
+    With ``eval_states``, the candidate splits are still those of ``state``, but each is bounded
+    at every one of ``eval_states`` and keeps the least: a bound on any of those splits' TPOT at
+    any of those states (a colocated instance runs its batch plan at fewer decodes)."""
     out: float | None = cm.tpot_floor(json.dumps(base), json.dumps(state), n, list(groups),
                                       list(engines), list(redundant_per_rank), uneven_stages,
-                                      exact_stages, list(knobs))  # fmt: skip
+                                      exact_stages, list(knobs), mode, limit,
+                                      None if eval_states is None
+                                      else json.dumps(list(eval_states)))  # fmt: skip
     return out
 
 

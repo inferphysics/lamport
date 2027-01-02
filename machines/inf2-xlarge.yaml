@@ -1,0 +1,49 @@
+# EC2 inf2.xlarge. One physical chip including both NeuronCores.
+# A resident 16-bit roofline. No host tier, no collective between chips.
+# [1] https://awsdocs-neuron.readthedocs-hosted.com/en/latest/about-neuron/arch/neuron-hardware/inf2-arch.html
+# [2] https://awsdocs-neuron.readthedocs-hosted.com/en/latest/about-neuron/arch/neuron-hardware/inferentia2.html
+# [3] https://awsdocs-neuron.readthedocs-hosted.com/en/v2.26.0/general/nki/arch/trainium_inferentia2_arch.html
+# Read 2026-12-20. See experiments/inferentia2/ for both unit conventions
+# in the AWS documentation and a check against single-chip Llama 2 timings.
+schema: machine-v1
+name: inf2-xlarge
+description: "EC2 inf2.xlarge, one AWS Inferentia2 chip, resident BF16 or FP16"
+cost_kind: layerwise
+device_count: 1
+device:
+  paths:
+    - id: local
+      read_bytes_per_s: 820GiB/s
+      source:
+        ref: "AWS Neuron [1] Inf2.xlarge row and [2] Device Memory give 820 GiB/s per chip. Aggregate streaming peak. The NKI guide [3] prints 820 GB/s instead. No dependent-read delay is modelled."
+        confidence: vendor_doc
+  tiers:
+    - name: hbm
+      kind: hbm
+      path: local
+      capacity_bytes: 32GiB
+      kv_formats: [bf16, fp16]
+      uses: [weights, kv, scratch]
+      source:
+        ref: "AWS Neuron [2] Device Memory, 32 GiB HBM for both cores combined, before runtime reservations. Compute row and [3] TensorE data types support both 16-bit formats."
+        confidence: vendor_doc
+  compute:
+    peak_flops_per_s: {bf16: 190e12, fp16: 190e12}
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+    source:
+      ref: "AWS Neuron [2] Compute, 190 TFLOP/s per chip for 16-bit inputs. Dense systolic GEMM [3]. Efficiencies are uncalibrated Lamport defaults from python/lamport/detect.py, not AWS measurements."
+      confidence: vendor_doc
+topology:
+  - level: node
+    devices: 1
+    bytes_per_s: 0
+    hop_ns: 0
+    source:
+      ref: "AWS Neuron [1] Inf2.xlarge row, one chip and NeuronLink N/A. No other device within this instance. Internal traffic between the two cores is outside this model."
+      confidence: vendor_doc
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+source:
+  ref: "AWS Neuron [1] Amazon EC2 Inf2 Architecture, Inf2.xlarge, single-chip allocation. https://awsdocs-neuron.readthedocs-hosted.com/en/latest/about-neuron/arch/neuron-hardware/inf2-arch.html"
+  confidence: vendor_doc

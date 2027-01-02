@@ -123,11 +123,42 @@ def test_equal_length_controls_cancel_slope_and_process_offset():
 
 
 def test_replay_saved_study(tmp_path):
-    if not (cap.HERE / "heldout.csv").exists():
-        pytest.skip("forecast checkpoint, before held-out collection")
     study.replay(cap.HERE, tmp_path, fit_only=False)
     for name, n in (("results.csv", 24), ("contrasts.csv", 8)):
         with (tmp_path / name).open(encoding="ascii", newline="") as f:
             assert len(list(csv.DictReader(f))) == n
         assert (tmp_path / name).read_bytes() == (cap.HERE / name).read_bytes()
     assert (tmp_path / "heldout.yaml").read_bytes() == (cap.HERE / "heldout.yaml").read_bytes()
+
+
+def test_control_capture_is_complete_and_follows_the_scored_run():
+    _, _, end = study.load(cap.HERE, "heldout")
+    times, start, _ = study.load(cap.HERE, "control")
+    assert start > end
+    assert len(times) == 16
+    assert all(len(samples) == cap.RUNS for samples in times.values())
+    pairs = list(control.contrasts(times))
+    assert [(b, p, n) for b, p, _, n in pairs] == [
+        (6, 768, 6),
+        (6, 1280, 7),
+        (10, 768, 8),
+        (10, 1280, 7),
+    ]
+
+
+def test_reject_wrong_cache_precision_or_incomplete_offload():
+    log = f"""using device CUDA0 ({cap.CARD})
+offloaded 29/29 layers to GPU
+file type = BF16
+flash_attn = enabled
+kv_unified = false
+n_ctx_seq = {cap.CELLS}
+n_seq_max = 12
+CUDA0 KV buffer size
+K (bf16) V (bf16)"""
+    cap.check_log(log, 12)
+    for value in ("V (bf16)", "K (bf16)", "29/29", "false", "enabled", "CUDA0 KV"):
+        with pytest.raises(ValueError, match="engine evidence"):
+            cap.check_log(log.replace(value, "mismatch"), 12)
+    with pytest.raises(ValueError, match="engine evidence"):
+        cap.check_log(log, 1)

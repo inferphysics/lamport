@@ -1,0 +1,178 @@
+[
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   1024,
+   256,
+   32
+  ],
+  "one_batch": 0.6478729412903659,
+  "two_batches": 0.8283409394265012,
+  "measured": 0.8289
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   1024,
+   256,
+   64
+  ],
+  "one_batch": 0.6963704442555844,
+  "two_batches": 0.9646460287006557,
+  "measured": 0.9778
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   1024,
+   256,
+   96
+  ],
+  "one_batch": 0.7326060758691197,
+  "two_batches": 1.0389029128999907,
+  "measured": 1.0832
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   1024,
+   256,
+   128
+  ],
+  "one_batch": 0.7639940780352145,
+  "two_batches": 1.0876211683412198,
+  "measured": 1.2128
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   64,
+   256,
+   128
+  ],
+  "one_batch": 0.6999584724752562,
+  "two_batches": 0.8321346047979966,
+  "measured": 0.8113
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   256,
+   256,
+   128
+  ],
+  "one_batch": 0.7257407252570868,
+  "two_batches": 0.9507689739830427,
+  "measured": 0.9373
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   2048,
+   256,
+   128
+  ],
+  "one_batch": 0.761311419454156,
+  "two_batches": 1.1546776903870872,
+  "measured": 1.7853
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   0,
+   0,
+   128
+  ],
+  "one_batch": 0.8058673271209402,
+  "two_batches": 1.1460554033537145,
+  "measured": 1.1454
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   1024,
+   256,
+   32
+  ],
+  "one_batch": 0.5961461407357425,
+  "two_batches": 0.7153766240001225,
+  "measured": 0.8289
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   1024,
+   256,
+   64
+  ],
+  "one_batch": 0.638563259229298,
+  "two_batches": 0.821482962395872,
+  "measured": 0.9778
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   1024,
+   256,
+   96
+  ],
+  "one_batch": 0.6660958395217619,
+  "two_batches": 0.9076282715369538,
+  "measured": 1.0832
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   1024,
+   256,
+   128
+  ],
+  "one_batch": 0.6826666337167738,
+  "two_batches": 0.9954613980045721,
+  "measured": 1.2128
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   64,
+   256,
+   128
+  ],
+  "one_batch": 0.6203945187835246,
+  "two_batches": 0.7088574586241857,
+  "measured": 0.8113
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   256,
+   256,
+   128
+  ],
+  "one_batch": 0.6433223746010208,
+  "two_batches": 0.7974303154412243,
+  "measured": 0.9373
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   2048,
+   256,
+   128
+  ],
+  "one_batch": 0.7014275225927871,
+  "two_batches": 1.0518616785621628,
+  "measured": 1.7853
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   0,
+   0,
+   128
+  ],
+  "one_batch": 0.7209566415791631,
+  "two_batches": 1.0508640534939477,
+  "measured": 1.1454
+ }
+]

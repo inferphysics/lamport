@@ -113,9 +113,24 @@ def test_fitted_prefill_takes_precedence(tmp_path: Path) -> None:
         (CFG, B200, Plan(weight_format="fp8")),
     ],
 )
-def test_other_compute_paths_are_unchanged(model: Path, target: Path, plan: Plan) -> None:
-    state = '{"contexts":[1024],"prefill_tokens":4096}'
+def test_other_paths_have_no_dense_surcharge(model: Path, target: Path, plan: Plan) -> None:
     profiled = _core.CostModel(str(model), str(target), PROFILE)
     bare = _core.CostModel(str(model), str(target))
+    state = '{"contexts":[],"prefill_tokens":4096}'
     a, b = (json.loads(cm.step(plan.to_json(), state))["layers"] for cm in (profiled, bare))
     assert [x["t_comp"] for x in a] == [x["t_comp"] for x in b]
+
+    # With a decoder present the only difference must be its attention time.
+    # All these plans use the activation peak, capped by software dequant on H100.
+    mixed = '{"contexts":[1024],"prefill_tokens":4096}'
+    a, b = (json.loads(cm.step(plan.to_json(), mixed))["layers"] for cm in (profiled, bare))
+    delta = [x["t_comp"] - y["t_comp"] for x, y in zip(a, b, strict=True)]
+    compute = machine.load(target).data["device"]["compute"]
+    rate = compute["peak_flops_per_s"][plan.act_format] * compute["efficiency"]["attention"]
+    rate *= plan.software_dequant or 1.0
+    if model == CFG:
+        expected = [32 * (128 - 1) * 4 * 128 * 1023 / rate] * 32
+    else:
+        # GPT-OSS alternates 128-token windows and full attention.
+        expected = [64 * (192 - 1) * 4 * 64 * n / rate for n in [127, 1023] * 12]
+    assert delta == pytest.approx(expected, rel=1e-10, abs=1e-15)

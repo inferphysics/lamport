@@ -1,0 +1,158 @@
+{
+ "PyTorch, one process": {
+  "peer_access": true,
+  "gpu0_to_gpu1_gb_per_s": 22.63,
+  "gpu0_to_host_gb_per_s": 26.27,
+  "host_to_gpu1_gb_per_s": 25.09
+ },
+ "NCCL default": {
+  "128_tokens": {
+   "ms": 0.095,
+   "gb_per_s": 6.87
+  },
+  "2048_tokens": {
+   "ms": 0.755,
+   "gb_per_s": 13.89
+  },
+  "8192_tokens": {
+   "ms": 2.878,
+   "gb_per_s": 14.57
+  },
+  "routes": [
+   "via SHM"
+  ]
+ },
+ "NCCL direct forced": {
+  "128_tokens": {
+   "ms": 0.082,
+   "gb_per_s": 8.0
+  },
+  "2048_tokens": {
+   "ms": 0.655,
+   "gb_per_s": 16.01
+  },
+  "8192_tokens": {
+   "ms": 2.501,
+   "gb_per_s": 16.77
+  },
+  "routes": [
+   "via P2P"
+  ]
+ },
+ "NCCL direct off": {
+  "128_tokens": {
+   "ms": 0.096,
+   "gb_per_s": 6.81
+  },
+  "2048_tokens": {
+   "ms": 0.76,
+   "gb_per_s": 13.8
+  },
+  "8192_tokens": {
+   "ms": 2.865,
+   "gb_per_s": 14.64
+  },
+  "routes": [
+   "via SHM"
+  ]
+ },
+ "default": {
+  "cuda_ipc_get": 0,
+  "cuda_ipc_open": 1,
+  "bytes_correct": true,
+  "pieces": {
+   "start_ms": 136.42,
+   "total_ms": 155.1,
+   "gb_per_s": 0.97
+  },
+  "whole": {
+   "start_ms": 18.13,
+   "total_ms": 154.6,
+   "gb_per_s": 0.98
+  },
+  "burst": {
+   "start_ms": 588.2,
+   "total_ms": 620.87,
+   "gb_per_s": 0.97
+  }
+ },
+ "direct reads on": {
+  "cuda_ipc_get": 0,
+  "cuda_ipc_open": 1,
+  "bytes_correct": true,
+  "pieces": {
+   "start_ms": 4.44,
+   "total_ms": 13.02,
+   "gb_per_s": 11.6
+  },
+  "whole": {
+   "start_ms": 0.03,
+   "total_ms": 12.16,
+   "gb_per_s": 12.42
+  },
+  "burst": {
+   "start_ms": 40.2,
+   "total_ms": 50.17,
+   "gb_per_s": 12.04
+  }
+ },
+ "direct reads on, both GPUs visible": {
+  "cuda_ipc_get": 0,
+  "cuda_ipc_open": 1,
+  "bytes_correct": true,
+  "pieces": {
+   "start_ms": 4.17,
+   "total_ms": 12.07,
+   "gb_per_s": 12.51
+  },
+  "whole": {
+   "start_ms": 0.02,
+   "total_ms": 11.75,
+   "gb_per_s": 12.85
+  },
+  "burst": {
+   "start_ms": 25.07,
+   "total_ms": 42.2,
+   "gb_per_s": 14.31
+  }
+ },
+ "default again": {
+  "cuda_ipc_get": 0,
+  "cuda_ipc_open": 1,
+  "bytes_correct": true,
+  "pieces": {
+   "start_ms": 2.39,
+   "total_ms": 161.89,
+   "gb_per_s": 0.93
+  },
+  "whole": {
+   "start_ms": 0.29,
+   "total_ms": 156.46,
+   "gb_per_s": 0.97
+  },
+  "burst": {
+   "start_ms": 48.02,
+   "total_ms": 628.57,
+   "gb_per_s": 0.96
+  }
+ },
+ "host memory to host memory": {
+  "cuda_ipc_get": null,
+  "bytes_correct": true,
+  "pieces": {
+   "start_ms": 53.69,
+   "total_ms": 53.69,
+   "gb_per_s": 2.81
+  },
+  "whole": {
+   "start_ms": 53.69,
+   "total_ms": 53.69,
+   "gb_per_s": 2.81
+  },
+  "burst": {
+   "start_ms": 220.91,
+   "total_ms": 220.91,
+   "gb_per_s": 2.73
+  }
+ }
+}

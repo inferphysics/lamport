@@ -5,7 +5,7 @@
 //!
 //! | Adapter | `model_type` |
 //! |---|---|
-//! | dense GQA | `granite`, `llama`, `mistral`, `olmo2`, `phi3`, `qwen` (MHA), `qwen2`, `qwen3`, `smollm3` |
+//! | dense GQA | `granite`, `llama`, `mistral`, `mistral3` (its `text_config`), `ministral3`, `olmo2`, `phi3`, `qwen` (MHA), `qwen2`, `qwen3`, `smollm3` |
 //! | MHA + affine LayerNorm + ungated MLP | `bloom`, `gptj`, `opt` |
 //! | dense GQA + sandwich norms + sliding windows | `gemma2`, `gemma3_text`, `gemma3` (its `text_config`) |
 //! | as Gemma 3, wider global layers, optional parallel MoE | `gemma4`, `gemma4_unified` (their `text_config`), `gemma4_text`, `gemma4_unified_text` |
@@ -61,7 +61,7 @@ pub enum SpecError {
     },
 }
 
-const SUPPORTED: &str = "llama, mistral, granite, bloom, gptj, opt, olmo2, phi3, qwen, qwen2, qwen3, gemma2, gemma3, gemma3_text, gemma4, gemma4_unified, gemma4_text, gemma4_unified_text, qwen2_moe, qwen3_moe, mixtral, ernie4_5_moe, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_oss, glm4_moe, glm4_moe_lite, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2, kimi_linear, nemotron_h, deepseek_v4, minimax_m2";
+const SUPPORTED: &str = "llama, mistral, mistral3, ministral3, granite, bloom, gptj, opt, olmo2, phi3, qwen, qwen2, qwen3, gemma2, gemma3, gemma3_text, gemma4, gemma4_unified, gemma4_text, gemma4_unified_text, qwen2_moe, qwen3_moe, mixtral, ernie4_5_moe, llama4, llama4_text, qwen3_next, qwen3_5, qwen3_5_text, qwen3_5_moe, qwen3_5_moe_text, gpt_oss, glm4_moe, glm4_moe_lite, deepseek_v2, deepseek_v3, deepseek_v32, kimi_k2, kimi_linear, nemotron_h, deepseek_v4, minimax_m2";
 
 /// The subset of HF config fields the adapters read.
 #[derive(Debug, Default, Deserialize)]
@@ -2073,6 +2073,46 @@ fn parse_config(text: &str) -> Result<HfConfig, SpecError> {
     Ok(c)
 }
 
+/// Replace a multimodal config by its `text_config`, which takes the outer tie flag when it has
+/// none of its own.
+fn unwrap_text(c: &mut HfConfig) -> Result<(), SpecError> {
+    let outer_tied = c.tie_word_embeddings;
+    let mut text = *c.text_config.take().ok_or(SpecError::Field {
+        field: "text_config",
+        message: "missing".into(),
+    })?;
+    text.tie_word_embeddings = text.tie_word_embeddings.or(outer_tied);
+    *c = text;
+    Ok(())
+}
+
+/// The text decoder of Ministral 3 and Devstral 2 is Mistral's GQA decoder without biases.
+/// `mistral3` also wraps other text models (`mistral` in older Mistral Small), which were not
+/// checked against a checkpoint.
+fn check_ministral3(c: &HfConfig) -> Result<(), SpecError> {
+    if c.model_type.as_deref() != Some("ministral3") {
+        return Err(SpecError::Field {
+            field: "text_config.model_type",
+            message: format!(
+                "expected \"ministral3\", got {:?}",
+                c.model_type.as_deref().unwrap_or_default()
+            ),
+        });
+    }
+    for (field, bias) in [
+        ("attention_bias", c.attention_bias),
+        ("mlp_bias", c.mlp_bias),
+    ] {
+        if bias == Some(true) {
+            return Err(SpecError::Field {
+                field,
+                message: "expected false for the Ministral 3 decoder".into(),
+            });
+        }
+    }
+    Ok(())
+}
+
 impl ModelSpec {
     /// Build a spec from config JSON text.
     ///
@@ -2087,42 +2127,33 @@ impl ModelSpec {
         // modelled; the vision encoder's weights are not counted (see `models/README.md`).
         let mt = match model_type.as_str() {
             "llama4" => {
-                let outer_tied = c.tie_word_embeddings;
-                let mut text = *c.text_config.take().ok_or(SpecError::Field {
-                    field: "text_config",
-                    message: "missing".into(),
-                })?;
-                text.tie_word_embeddings = text.tie_word_embeddings.or(outer_tied);
-                c = text;
+                unwrap_text(&mut c)?;
                 "llama4"
             }
             "llama4_text" => "llama4",
+            // Ministral 3 and Devstral 2 take the `mistral` path. The multimodal checkpoints
+            // (`mistral3`) wrap the decoder in `text_config`; the Pixtral tower is not modelled.
+            "mistral3" | "ministral3" => {
+                if model_type == "mistral3" {
+                    unwrap_text(&mut c)?;
+                }
+                check_ministral3(&c)?;
+                "mistral"
+            }
             // Gemma 3 4B and larger are multimodal: likewise only `text_config` is modelled.
             "gemma3" => {
-                let outer_tied = c.tie_word_embeddings;
                 let v = c.vision_config.take().ok_or(SpecError::Field {
                     field: "vision_config",
                     message: "missing".into(),
                 })?;
                 vision = Some(gemma3_vision(&v, c.mm_tokens_per_image)?);
-                let mut text = *c.text_config.take().ok_or(SpecError::Field {
-                    field: "text_config",
-                    message: "missing".into(),
-                })?;
-                text.tie_word_embeddings = text.tie_word_embeddings.or(outer_tied);
-                c = text;
+                unwrap_text(&mut c)?;
                 "gemma3_text"
             }
             // Qwen3.5 checkpoints are multimodal (`qwen3_5`, `qwen3_5_moe`): only `text_config`
             // is modelled; their dynamic-resolution ViT is not counted (see `models/README.md`).
             "qwen3_5" | "qwen3_5_moe" => {
-                let outer_tied = c.tie_word_embeddings;
-                let mut text = *c.text_config.take().ok_or(SpecError::Field {
-                    field: "text_config",
-                    message: "missing".into(),
-                })?;
-                text.tie_word_embeddings = text.tie_word_embeddings.or(outer_tied);
-                c = text;
+                unwrap_text(&mut c)?;
                 if model_type == "qwen3_5" {
                     "qwen3_5_text"
                 } else {
@@ -2133,13 +2164,7 @@ impl ModelSpec {
             // modelled; the vision and audio towers or embedders are not counted
             // (`models/README.md`).
             "gemma4" | "gemma4_unified" => {
-                let outer_tied = c.tie_word_embeddings;
-                let mut text = *c.text_config.take().ok_or(SpecError::Field {
-                    field: "text_config",
-                    message: "missing".into(),
-                })?;
-                text.tie_word_embeddings = text.tie_word_embeddings.or(outer_tied);
-                c = text;
+                unwrap_text(&mut c)?;
                 "gemma4_text"
             }
             "gemma4_unified_text" => "gemma4_text",

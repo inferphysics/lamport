@@ -651,10 +651,15 @@ impl PyCostModel {
     /// `{"ir", "export"?, "launch": {engine: engine-launch-v1}, "search"}`; `None` if nothing fits.
     /// A lower bound on the TPOT of every plan `plan` can return for this state and split space
     /// (the least of the bounds its search prunes by, before any placement); None if no split
-    /// is valid. Same split-space arguments as `plan` (#365).
+    /// is valid. Same split-space arguments as `plan` (#365). With `limit`, each split whose
+    /// cheap bound is below it also takes the capacity-aware LP relaxation of its placement in
+    /// `mode` (`CostModel::tpot_floor_within`): still a lower bound, and much tighter when
+    /// weights spill to a slow tier. With `eval_states_json` (a JSON list of states), each
+    /// split is bounded at those states instead, keeping the least.
     #[pyo3(signature = (base_plan_json, state_json, devices, groups = vec![1], engines = vec![],
                         redundant_per_rank = vec![0], uneven_pp = true, exact_pp = false,
-                        knobs = vec![]))]
+                        knobs = vec![], mode = "engine", limit = None,
+                        eval_states_json = None))]
     #[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)] // PyO3 owns the lists
     fn tpot_floor(
         &self,
@@ -668,8 +673,16 @@ impl PyCostModel {
         uneven_pp: bool,
         exact_pp: bool,
         knobs: Vec<String>,
+        mode: &str,
+        limit: Option<f64>,
+        eval_states_json: Option<&str>,
     ) -> PyResult<Option<f64>> {
         let bad = |e: &dyn std::fmt::Display| PyValueError::new_err(e.to_string());
+        let mode_v = match mode {
+            "hal" => Mode::Hal,
+            "engine" => Mode::Engine,
+            other => return Err(PyValueError::new_err(format!("unknown mode {other:?}"))),
+        };
         let base: Plan = serde_json::from_str(base_plan_json).map_err(|e| bad(&e))?;
         let state: State = serde_json::from_str(state_json).map_err(|e| bad(&e))?;
         let stages = if exact_pp {
@@ -696,7 +709,11 @@ impl PyCostModel {
             ..SplitSpace::new(devices)
         };
         let cm = CostModel::new(&self.inv, &self.machine, self.calib.clone());
-        py.detach(|| cm.tpot_floor(&base, &state, &space))
+        let eval: Vec<State> = match eval_states_json {
+            Some(j) => serde_json::from_str(j).map_err(|e| bad(&e))?,
+            None => Vec::new(),
+        };
+        py.detach(|| cm.tpot_floor_within(&base, &state, &space, mode_v, limit, &eval))
             .map_err(|e| bad(&e))
     }
 

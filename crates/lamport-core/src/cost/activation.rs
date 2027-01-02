@@ -111,6 +111,35 @@ impl PrefillCost {
             }
     }
 
+    /// Extra FLOPs per prior key position for a single decode query sharing a
+    /// prompt's attention call. The regular pair cost already covers the first row.
+    #[allow(clippy::cast_precision_loss)]
+    pub(super) fn mixed_extra(self, layer: &Layer, state: &State, tp: u32) -> f64 {
+        if state.prefill_tokens <= 1 || state.spec_k > 0 || layer.kv_heads == 0 {
+            return 0.0;
+        }
+        let dim = layer
+            .kv_elements_per_token
+            .div_ceil(2 * u64::from(layer.kv_heads));
+        let tile = match dim {
+            1..=96 => 192.0,
+            97..=256 => 128.0,
+            _ => return 0.0,
+        };
+        let rows = match self.profile {
+            PrefillProfile::Vllm => tile,
+            // The SM90 profile assumes FA3 packs a GQA group into one tile.
+            // A rank keeps at least one KV head even when TP replicates KV.
+            // See experiments/public_calibration/mixed_attention.md.
+            PrefillProfile::VllmMarlin => {
+                let heads = layer.attn_flops_decode / (4 * dim);
+                let per_kv = heads / u64::from(layer.kv_heads.max(tp));
+                (tile / per_kv.max(1) as f64).max(1.0)
+            }
+        };
+        (rows.min(state.prefill_tokens as f64) - 1.0) * layer.attn_flops_decode as f64
+    }
+
     /// The embedding norm (if present) has no residual. The final norm reads/writes
     /// hidden states and residuals. Keep both with their owning stage, as for LM head time.
     #[allow(clippy::cast_precision_loss)]
@@ -238,6 +267,47 @@ mod tests {
             },
         );
         assert_eq!(apply(&m, &c).unwrap().1.prefill_profile, None);
+    }
+
+    #[test]
+    fn packed_query_heads_share_a_tile_on_each_rank() {
+        let packed = PrefillCost::new(Some(PrefillProfile::VllmMarlin), &gpu()).unwrap();
+        let layer = inventory("llama-3.1-8b").layers[0].clone();
+        let mut state = State {
+            prefill_tokens: 512,
+            ..State::default()
+        };
+        // 32 query heads, eight KV heads, width 128. Replication halves
+        // the local group at TP16. A short prompt caps the cost per head.
+        for (tp, tokens, rows) in [(1, 512, 32), (8, 512, 32), (16, 512, 64), (8, 9, 9)] {
+            state.prefill_tokens = tokens;
+            close(
+                packed.mixed_extra(&layer, &state, tp),
+                f64::from((rows - 1) * 4 * 128 * 32),
+            );
+        }
+    }
+
+    #[test]
+    fn mixed_tiles_follow_the_kv_width_and_skip_unsupported_paths() {
+        let profile = PrefillCost::new(Some(PrefillProfile::Vllm), &gpu()).unwrap();
+        let mut layer = inventory("llama-3.1-8b").layers[0].clone();
+        let mut state = State {
+            prefill_tokens: 512,
+            ..State::default()
+        };
+        // Normalize the pair cost so the result counts extra rows.
+        layer.attn_flops_decode = 1;
+        for (width, extra) in [(0, 0.0), (96, 191.0), (97, 127.0), (256, 127.0), (257, 0.0)] {
+            layer.kv_elements_per_token = 2 * u64::from(layer.kv_heads) * width;
+            close(profile.mixed_extra(&layer, &state, 1), extra);
+        }
+        layer.kv_elements_per_token = 2 * u64::from(layer.kv_heads) * 128;
+        state.spec_k = 1;
+        close(profile.mixed_extra(&layer, &state, 1), 0.0);
+        state.spec_k = 0;
+        layer.kv_heads = 0;
+        close(profile.mixed_extra(&layer, &state, 1), 0.0);
     }
 
     #[test]

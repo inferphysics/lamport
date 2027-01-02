@@ -194,6 +194,14 @@ def test_tied_gemma_has_no_lm_head() -> None:
     assert any("vision encoder" in n for n in doc["notes"])
 
 
+def test_ministral3_exports() -> None:
+    for name, layers, tied in (("ministral-3-3b", 26, True), ("devstral-2-123b", 88, False)):
+        names = by_name(export(ir(4, layers=layers), name, "jax-shardy"))
+        assert names["model.layers.{i}.self_attn.q_proj.weight"][0]["layers"] == [0, layers]
+        assert "model.layers.{i}.self_attn.q_proj.bias" not in names
+        assert ("lm_head.weight" in names) is not tied
+
+
 def test_pipeline_stages_are_separate_meshes() -> None:
     doc = export(ir(4, pp=2, layers=32), "llama-3.1-8b", "jax-shardy")
     assert doc["mesh"]["sdy"] == ['sdy.mesh @stage0 = <["dp"=1, "tp"=4]>',

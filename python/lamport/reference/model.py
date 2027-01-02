@@ -303,13 +303,33 @@ def _check_ernie(c: dict[str, Any]) -> None:
         raise ValueError("moe_num_shared_experts: shared expert width overflows u32")
 
 
+def _ministral3_config(c: dict[str, Any]) -> dict[str, Any]:
+    """Ministral 3 and Devstral 2: Mistral's GQA decoder without biases, so it is returned as
+    ``mistral``. ``mistral3`` wraps it in ``text_config``, whose tie flag comes before the outer
+    one; untied when neither has it."""
+    t = c.get("text_config") if c["model_type"] == "mistral3" else c
+    if not isinstance(t, dict):
+        raise ValueError("text_config: missing")
+    if t.get("model_type") != "ministral3":
+        raise ValueError(
+            f"text_config.model_type: expected 'ministral3', got {t.get('model_type')!r}"
+        )
+    for key in ("attention_bias", "mlp_bias"):
+        if t.get(key):
+            raise ValueError(f"{key}: expected False for the Ministral 3 decoder")
+    tied = t.get("tie_word_embeddings")
+    if tied is None:
+        tied = c.get("tie_word_embeddings")
+    return dict(t, model_type="mistral", tie_word_embeddings=bool(tied))
+
+
 def dense_intermediate(c: dict[str, Any], mt: str) -> int:
     """One MLP branch. Original QWenMLP splits the configured width between w1 and w2."""
     width: int = c["intermediate_size_mlp"] if mt == "llama4" else c["intermediate_size"]
     return width // 2 if mt == "qwen" else width
 
 
-def text_config(c: dict[str, Any]) -> dict[str, Any]:
+def text_config(c: dict[str, Any]) -> dict[str, Any]:  # noqa: PLR0912
     """Extract the language config and normalise family-specific dimensions."""
     if c.get("model_type") in ("bloom", "gptj", "opt"):
         return _legacy_mha_config(c)
@@ -323,6 +343,8 @@ def text_config(c: dict[str, Any]) -> dict[str, Any]:
         _check_ernie(c)
     if c.get("model_type") == "ernie4_5_moe_vl":
         raise ValueError("unsupported model_type ernie4_5_moe_vl (ERNIE-4.5-VL isn't modelled)")
+    if c.get("model_type") in ("mistral3", "ministral3"):
+        return _ministral3_config(c)
     if c.get("model_type") == "qwen2_moe":
         # Both the inventory and the summary must include the gated shared path.
         width = c.get("shared_expert_intermediate_size")

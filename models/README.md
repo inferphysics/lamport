@@ -31,6 +31,9 @@ without network access. Each directory name is the model name used by Lamport.
 | `deepseek-v3` | `deepseek-ai/DeepSeek-V3` | `e815299b0bcbac849fa540c768ef21845365c9eb` | 1,369,062,772,000 |
 | `llama-3.1-405b` | `NousResearch/Hermes-3-Llama-3.1-405B` (fine-tune with Llama-3.1-405B's architecture; Meta's repository is gated) | `b9fe8ede1f5075f171b2c0a235e20ae4aba33767` | 811,706,777,600 |
 | `mistral-7b-v0.1` | `mistralai/Mistral-7B-v0.1` (4,096-token sliding window on every layer) | `27d67f1b5f57dc0953326b2601d68371d40ea8da` | 14,483,464,192 |
+| `ministral-3-14b` | `mistralai/Ministral-3-14B-Instruct-2512` (`mistral3` with a `ministral3` text decoder and a Pixtral vision tower; FP8; 32 query / 8 KV heads of 128, untied head) | `d5c22c88d8d86ab6a1eb7a0a804720a111810dee` | 15,726,582,880 (FP8 + BF16) |
+| `ministral-3-3b` | `mistralai/Ministral-3-3B-Instruct-2512` (as the 14B; tied embeddings, flagged only in `text_config`) | `d07744a1b69c36ce86636d90ac03c7ca710d40d4` | — (one `model.safetensors`, no index; 3,849,090,412 elements in its header) |
+| `devstral-2-123b` | `mistralai/Devstral-2-123B-Instruct-2512` (flat `ministral3`, no vision; FP8; 96 query / 8 KV heads of 128, untied head) | `9e1ea36ef022e0eeee598f0edbd27a54b8e09334` | 128,249,391,520 (FP8 + BF16) |
 | `phi-4` | `microsoft/phi-4` (`phi3`; dense GQA, 40 query / 10 KV heads, no sliding window, untied head) | `2db69c1c3e91a05d2c64a3185acfbaf36f744e25` | 29,319,014,400 |
 | `phi-4-mini-instruct` | `microsoft/Phi-4-mini-instruct` (`phi3`; 24 query / 8 KV heads, tied embeddings, 262,144-token sliding window on every layer, `partial_rotary_factor` 0.75) | `cfbefacb99257ffa30c83adab238a50856ac3083` | 7,672,043,520 |
 | `phi-3-mini-4k-instruct` | `microsoft/Phi-3-mini-4k-instruct` (`phi3`; multi-head attention, 2,047-token sliding window on every layer, untied head) | `f39ac1d28e925b323eae81227eaba4464caced4e` | 7,642,159,104 |
@@ -483,6 +486,50 @@ Reproduce from the repository root with the Lamport environment active.
 curl -fsSL https://raw.githubusercontent.com/varad-more/inference-engine-benchmark-system/c86ed614677c06d1e6ace2b5cc842ada83340e8b/results/smollm3-3b/single_request_latency_vllm_1775022166.json -o /tmp/smollm3-a10g.json
 python experiments/smollm3/check.py /tmp/smollm3-a10g.json
 ```
+
+## Ministral 3 and Devstral 2
+
+Their text decoder is Mistral's: GQA and a SwiGLU MLP with no biases, two RMSNorms per layer and
+one final norm. Lamport plans it as `mistral`, so a positive `sliding_window` windows every layer
+(these checkpoints have `null`). YaRN rope scaling adds no parameters and no KV. Inside
+`mistral3`, only `ministral3` text decoders are accepted; older Mistral Small (`mistral`) was not
+checked against a checkpoint and is refused.
+
+The text decoder's elements match each checkpoint's safetensors headers exactly:
+
+| Model | F8_E4M3 (attention, MLP) | BF16 (embedding, head, norms) | Vision tower + projector (BF16) | Scale scalars (BF16) |
+|---|---:|---:|---:|---:|
+| `ministral-3-14b` | 12,163,481,600 | 1,342,592,000 | 403,305,472 + 35,652,608 | 560 |
+| `ministral-3-3b` | 3,026,190,336 | 402,816,000 | 403,305,472 + 16,778,240 | 364 |
+| `devstral-2-123b` | 121,802,588,160 | 3,223,400,448 | none | 1,232 |
+
+The FP8 quantization scales (14 scalars a layer) are stored beside the weights and are not
+parameters. The Pixtral vision tower and projector are not modelled, so plans don't reserve their
+memory (about 0.88 GB in BF16 on the 14B) or count image encoding. Both Ministral 3 model cards
+state Apache-2.0. Devstral 2 123B is under a
+[modified MIT licence](https://huggingface.co/mistralai/Devstral-2-123B-Instruct-2512/blob/9e1ea36ef022e0eeee598f0edbd27a54b8e09334/LICENSE)
+that grants no rights to companies with more than $20 million of monthly global revenue.
+
+The [SGLang Cookbook](https://github.com/sgl-project/sglang/blob/168f85b3a1d85935da845cef2dd7fdd777329db1/docs/cookbook/autoregressive/Mistral/Ministral-3.mdx)
+reports three median TPOTs for the 14B on one MI300X at TP 1 (SGLang 0.5.7, random prompts). They
+are compared with the shipped `mi300x8-xgmi.sglang` calibration, fitted on other models, and with
+no calibration. Nothing is fitted to these points. Each is a pure decode step (the figures are
+medians, see [`public-calibration.md`](../docs/design/public-calibration.md)), assuming the
+checkpoint's FP8 weights, BF16 KV, and effective concurrency equal to max concurrency (the runs
+measured 13.72 at 16 and 93.04 at 100), at the run's mean prompt length plus half its mean output.
+
+| Concurrency | Mean input / output | Published ms | Calibrated ms | Estimate / published − 1 | Uncalibrated ms | Estimate / published − 1 |
+|---:|---|---:|---:|---:|---:|---:|
+| 1 | 610 / 422 | 6.64 | 16.69 | +151.4% | 3.18 | −52.2% |
+| 16 | 496 / 510 | 10.10 | 17.94 | +77.6% | 3.60 | −64.4% |
+| 100 | 500 / 505 | 34.73 | 24.99 | −28.1% | 5.97 | −82.8% |
+
+The median absolute error is **77.6% calibrated** and **64.4% uncalibrated**: this is a miss, not
+an accuracy claim. The test has no accuracy bound; it asserts only that all three points are
+modelled. The Cookbook's
+[Devstral 2 page](https://github.com/sgl-project/sglang/blob/168f85b3a1d85935da845cef2dd7fdd777329db1/docs/cookbook/autoregressive/Mistral/Devstral-2.mdx)
+names no GPU model, so its numbers are not used. Reproduce with
+`uv run pytest -q -s tests/python/test_model.py -k ministral3_published`.
 
 ## OLMo 2
 

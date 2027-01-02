@@ -17,6 +17,7 @@ from lamport.reference.costmodel import CostModel, Plan, State
 ROOT = Path(__file__).resolve().parents[2]
 MODELS = [
     "llama-3.1-8b", "llama-3.1-70b", "qwen3-30b-a3b", "deepseek-v3", "mistral-7b-v0.1",
+    "ministral-3-14b", "ministral-3-3b", "devstral-2-123b",
     "gpt-oss-20b", "deepseek-v3.2", "llama-4-scout", "qwen3-next-80b-a3b", "qwen3.5-27b",
     "qwen3.5-35b-a3b", "gemma-2-9b", "gemma-3-4b", "gemma-4-31b", "gemma-4-26b-a4b",
     "nemotron-nano-9b-v2", "glm-4.5", "glm-4.5-air", "glm-4.7-flash",

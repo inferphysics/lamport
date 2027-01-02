@@ -1,0 +1,38 @@
+{
+  "approximations": [],
+  "args": [
+    "--tensor-parallel-size",
+    "2",
+    "--max-num-seqs",
+    "128",
+    "--dtype",
+    "bfloat16",
+    "--kv-cache-dtype",
+    "bfloat16"
+  ],
+  "devices_per_replica": 2,
+  "engine": "vllm",
+  "env": {},
+  "provenance": {
+    "bound": {
+      "gap": 1.023423466008988,
+      "tpot_bound_s": 0.020336241545526223
+    },
+    "calibration": "uncalibrated",
+    "config_sha256": "d6ee6bfce164a75d822f4e4635e6a5911816dbf4e6cc14f32397b9741741435f",
+    "lamport_version": "0.5.0",
+    "machine": "l40sx2-pcie",
+    "machine_sha256": "c2f368f3dcd8300aa77a7fe5060ee7d4d1fbf368ab70b6a4e163f1ad197b13d5",
+    "model": "qwen3-4b",
+    "split_space": "tp x dp x pp over 2 devices, EP allowed for MoE, G in [1], mode engine, even stages, rebalanced",
+    "workload": {
+      "concurrency": 128,
+      "mean_context": 1152.0
+    }
+  },
+  "realisable": true,
+  "replicas": 1,
+  "schema": "engine-launch-v1",
+  "unrealised": [],
+  "verified_against": "vLLM v0.34.0 (62d4bc3c)"
+}

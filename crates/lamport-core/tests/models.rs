@@ -504,6 +504,120 @@ fn phi3_family_shapes_windows_and_tying() {
     }
 }
 
+/// Ministral 3 (14B and 3B: `mistral3`, Pixtral vision) and Devstral 2 (flat `ministral3`). The
+/// text elements split by the dtype the FP8 checkpoints store them in: attention and MLP in
+/// `F8_E4M3`; embedding, head and norms in BF16. With the unmodelled vision tower and projector
+/// and the BF16 quantization scales (14 scalars a layer, not parameters) they are every element
+/// in the safetensors headers of each pinned revision.
+#[test]
+fn ministral3_matches_checkpoint_elements() {
+    const TOWER: u64 = 403_305_472;
+    const PROJECTOR_14B: u64 = 35_652_608;
+    const PROJECTOR_3B: u64 = 16_778_240;
+    // (name, F8 text, BF16 text, vision, scales, header total, tied, KV elements per token)
+    for (name, f8, bf16, vision, scales, checkpoint, tied, kv) in [
+        (
+            "ministral-3-14b",
+            12_163_481_600,
+            1_342_592_000,
+            TOWER + PROJECTOR_14B,
+            560,
+            13_945_032_240,
+            false,
+            40 * 2 * 8 * 128,
+        ),
+        (
+            "ministral-3-3b",
+            3_026_190_336,
+            402_816_000,
+            TOWER + PROJECTOR_3B,
+            364,
+            3_849_090_412,
+            true,
+            26 * 2 * 8 * 128,
+        ),
+        (
+            "devstral-2-123b",
+            121_802_588_160_u64,
+            3_223_400_448_u64,
+            0,
+            1_232,
+            125_025_989_840_u64,
+            false,
+            88 * 2 * 8 * 128,
+        ),
+    ] {
+        let m = spec(name);
+        let s = m.summary();
+        let class = |c| s.params_by_class.get(&c).copied().unwrap_or(0);
+        let matrices =
+            class(TensorClass::AttnQkv) + class(TensorClass::AttnOut) + class(TensorClass::Mlp);
+        assert_eq!(matrices, f8, "{name}");
+        assert_eq!(s.total_params - matrices, bf16, "{name}");
+        assert_eq!(s.total_params + vision + scales, checkpoint, "{name}");
+        assert_eq!(m.tied_embeddings, tied, "{name}");
+        assert_eq!(s.kv_elements_per_token, kv, "{name}");
+        assert!(m.groups.iter().all(|g| g.window.is_none()), "{name}");
+    }
+}
+
+#[test]
+fn ministral3_tying_windows_and_refusals() {
+    let text = |extra: &str| {
+        format!(
+            r#"{{"model_type": "ministral3", "hidden_size": 64, "vocab_size": 10,
+            "num_hidden_layers": 2, "num_attention_heads": 4, "num_key_value_heads": 2,
+            "intermediate_size": 128{extra}}}"#
+        )
+    };
+    let nest = |outer: &str, inner: String| {
+        format!(r#"{{"model_type": "mistral3"{outer}, "text_config": {inner}}}"#)
+    };
+    let load = |config: String| ModelSpec::from_hf_config_str("m", &config);
+    let (yes, no) = (
+        r#", "tie_word_embeddings": true"#,
+        r#", "tie_word_embeddings": false"#,
+    );
+    // The text value, else the outer one, else false.
+    for (config, tied) in [
+        (text(""), false),
+        (text(yes), true),
+        (nest("", text("")), false),
+        (nest(yes, text("")), true),
+        (nest(yes, text(no)), false),
+        (nest("", text(yes)), true),
+    ] {
+        assert_eq!(
+            load(config.clone()).unwrap().tied_embeddings,
+            tied,
+            "{config}"
+        );
+    }
+    // A positive sliding window windows every layer.
+    let window = r#", "sliding_window": 8"#;
+    for config in [text(window), nest("", text(window))] {
+        let m = load(config).unwrap();
+        assert_eq!(m.groups.len(), 1);
+        assert_eq!(m.groups[0].window, Some(8));
+    }
+    let refusal = |config: String| load(config).unwrap_err().to_string();
+    for field in ["attention_bias", "mlp_bias"] {
+        let bias = format!(r#", "{field}": true"#);
+        for config in [text(&bias), nest("", text(&bias))] {
+            let err = refusal(config);
+            assert!(err.contains(&format!("config field {field}")), "{err}");
+        }
+    }
+    for other in ["mistral", "llama"] {
+        let err = refusal(nest("", text("").replace("ministral3", other)));
+        assert!(
+            err.contains("text_config.model_type") && err.contains(&format!("got \"{other}\"")),
+            "{err}"
+        );
+    }
+    assert!(refusal(r#"{"model_type": "mistral3"}"#.into()).contains("text_config"));
+}
+
 #[test]
 fn sliding_windows() {
     let m = spec("mistral-7b-v0.1");

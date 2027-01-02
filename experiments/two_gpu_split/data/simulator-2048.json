@@ -1,0 +1,194 @@
+[
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   1024,
+   256,
+   32
+  ],
+  "tp2_tok_s": 2460,
+  "dp2": 0.8723,
+  "pp2": 0.6403,
+  "pd-direct": 0.7534
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   1024,
+   256,
+   64
+  ],
+  "tp2_tok_s": 3165,
+  "dp2": 1.0159,
+  "pp2": 0.6757,
+  "pd-direct": 0.7933
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   1024,
+   256,
+   96
+  ],
+  "tp2_tok_s": 3549,
+  "dp2": 1.0962,
+  "pp2": 0.698,
+  "pd-direct": 0.8104
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   1024,
+   256,
+   128
+  ],
+  "tp2_tok_s": 3813,
+  "dp2": 1.1468,
+  "pp2": 0.7151,
+  "pd-direct": 0.8102
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   64,
+   256,
+   128
+  ],
+  "tp2_tok_s": 11362,
+  "dp2": 0.8724,
+  "pp2": 0.6883,
+  "pd-direct": 0.7301
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   256,
+   256,
+   128
+  ],
+  "tp2_tok_s": 7957,
+  "dp2": 0.9844,
+  "pp2": 0.6933,
+  "pd-direct": 0.7852
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   2048,
+   256,
+   128
+  ],
+  "tp2_tok_s": 2417,
+  "dp2": 1.1765,
+  "pp2": 0.7485,
+  "pd-direct": 0.7253
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   0,
+   0,
+   128
+  ],
+  "tp2_tok_s": 2417,
+  "dp2": 1.1076,
+  "pp2": 0.7149,
+  "pd-direct": 0.8309
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   1024,
+   256,
+   32
+  ],
+  "tp2_tok_s": 1770,
+  "dp2": 0.8373,
+  "pp2": 0.5916,
+  "pd-direct": 0.7188
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   1024,
+   256,
+   64
+  ],
+  "tp2_tok_s": 2445,
+  "dp2": 0.9505,
+  "pp2": 0.6242,
+  "pd-direct": 0.737
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   1024,
+   256,
+   96
+  ],
+  "tp2_tok_s": 2845,
+  "dp2": 1.0179,
+  "pp2": 0.6459,
+  "pd-direct": 0.7414
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   1024,
+   256,
+   128
+  ],
+  "tp2_tok_s": 3131,
+  "dp2": 1.061,
+  "pp2": 0.6629,
+  "pd-direct": 0.734
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   64,
+   256,
+   128
+  ],
+  "tp2_tok_s": 7945,
+  "dp2": 0.832,
+  "pp2": 0.616,
+  "pd-direct": 0.7124
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   256,
+   256,
+   128
+  ],
+  "tp2_tok_s": 5942,
+  "dp2": 0.9204,
+  "pp2": 0.6297,
+  "pd-direct": 0.7404
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   2048,
+   256,
+   128
+  ],
+  "tp2_tok_s": 2003,
+  "dp2": 1.1301,
+  "pp2": 0.689,
+  "pd-direct": 0.652
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   0,
+   0,
+   128
+  ],
+  "tp2_tok_s": 1942,
+  "dp2": 1.0171,
+  "pp2": 0.6578,
+  "pd-direct": 0.7451
+ }
+]

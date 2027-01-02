@@ -54,8 +54,8 @@ _EXPERT_LAYOUT = {
     "gpt_oss": ("in_out", True), "llama4": ("in_out", False), "ernie4_5_moe": ("out_in", False),
 }  # fmt: skip
 _SUPPORTED = (
-    "llama", "mistral", "granite", "phi3", "qwen2", "qwen3", "smollm3", "gemma2", "gemma3_text",
-    "gemma3",
+    "llama", "mistral", "mistral3", "ministral3", "granite", "phi3", "qwen2", "qwen3", "smollm3",
+    "gemma2", "gemma3_text", "gemma3",
     *_EXPERT_LAYOUT, "llama4_text", "opt",
 )  # fmt: skip
 
@@ -441,7 +441,8 @@ def export(
 
 def expand(entry: Mapping[str, Any], text_model: str = "model") -> Iterator[str]:
     """The concrete parameter names of one ``params`` entry. ``text_model`` replaces the leading
-    ``model`` (e.g. ``model.language_model`` for Gemma 3 or Llama 4 multimodal checkpoints)."""
+    ``model`` (e.g. ``model.language_model`` for Gemma 3, Llama 4 or Mistral 3 multimodal
+    checkpoints)."""
     name = str(entry["name"])
     if name.startswith("model."):
         name = text_model + name[len("model") :]

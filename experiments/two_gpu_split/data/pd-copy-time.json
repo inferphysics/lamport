@@ -1,0 +1,496 @@
+[
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   1024,
+   256,
+   32
+  ],
+  "copy": "free",
+  "simulated_tok_s": 1862,
+  "measured_tok_s": 1467,
+  "simulated_over_tp2": 0.7568,
+  "measured_over_tp2": 0.7836
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   1024,
+   256,
+   32
+  ],
+  "copy": "pd-direct",
+  "simulated_tok_s": 1853,
+  "measured_tok_s": 1467,
+  "simulated_over_tp2": 0.7534,
+  "measured_over_tp2": 0.7836
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   1024,
+   256,
+   32
+  ],
+  "copy": "pd",
+  "simulated_tok_s": 1318,
+  "measured_tok_s": 1038,
+  "simulated_over_tp2": 0.5359,
+  "measured_over_tp2": 0.5545
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   1024,
+   256,
+   64
+  ],
+  "copy": "free",
+  "simulated_tok_s": 2514,
+  "measured_tok_s": 1941,
+  "simulated_over_tp2": 0.7946,
+  "measured_over_tp2": 0.8335
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   1024,
+   256,
+   64
+  ],
+  "copy": "pd-direct",
+  "simulated_tok_s": 2511,
+  "measured_tok_s": 1941,
+  "simulated_over_tp2": 0.7933,
+  "measured_over_tp2": 0.8335
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   1024,
+   256,
+   96
+  ],
+  "copy": "free",
+  "simulated_tok_s": 2879,
+  "measured_tok_s": 2292,
+  "simulated_over_tp2": 0.8113,
+  "measured_over_tp2": 0.9184
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   1024,
+   256,
+   96
+  ],
+  "copy": "pd-direct",
+  "simulated_tok_s": 2876,
+  "measured_tok_s": 2292,
+  "simulated_over_tp2": 0.8104,
+  "measured_over_tp2": 0.9184
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   1024,
+   256,
+   128
+  ],
+  "copy": "free",
+  "simulated_tok_s": 3093,
+  "measured_tok_s": 2491,
+  "simulated_over_tp2": 0.811,
+  "measured_over_tp2": 1.008
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   1024,
+   256,
+   128
+  ],
+  "copy": "pd-direct",
+  "simulated_tok_s": 3090,
+  "measured_tok_s": 2491,
+  "simulated_over_tp2": 0.8102,
+  "measured_over_tp2": 1.008
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   1024,
+   256,
+   128
+  ],
+  "copy": "pd",
+  "simulated_tok_s": 1315,
+  "measured_tok_s": 1024,
+  "simulated_over_tp2": 0.3447,
+  "measured_over_tp2": 0.4142
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   64,
+   256,
+   128
+  ],
+  "copy": "free",
+  "simulated_tok_s": 8348,
+  "measured_tok_s": 6130,
+  "simulated_over_tp2": 0.7348,
+  "measured_over_tp2": 0.7619
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   64,
+   256,
+   128
+  ],
+  "copy": "pd-direct",
+  "simulated_tok_s": 8295,
+  "measured_tok_s": 6130,
+  "simulated_over_tp2": 0.7301,
+  "measured_over_tp2": 0.7619
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   256,
+   256,
+   128
+  ],
+  "copy": "free",
+  "simulated_tok_s": 6259,
+  "measured_tok_s": 4794,
+  "simulated_over_tp2": 0.7866,
+  "measured_over_tp2": 0.8364
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   256,
+   256,
+   128
+  ],
+  "copy": "pd-direct",
+  "simulated_tok_s": 6248,
+  "measured_tok_s": 4794,
+  "simulated_over_tp2": 0.7852,
+  "measured_over_tp2": 0.8364
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   2048,
+   256,
+   128
+  ],
+  "copy": "free",
+  "simulated_tok_s": 1753,
+  "measured_tok_s": 1409,
+  "simulated_over_tp2": 0.7253,
+  "measured_over_tp2": 1.3929
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   2048,
+   256,
+   128
+  ],
+  "copy": "pd-direct",
+  "simulated_tok_s": 1753,
+  "measured_tok_s": 1409,
+  "simulated_over_tp2": 0.7253,
+  "measured_over_tp2": 1.3929
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   2048,
+   256,
+   128
+  ],
+  "copy": "pd",
+  "simulated_tok_s": 660,
+  "measured_tok_s": 554,
+  "simulated_over_tp2": 0.2731,
+  "measured_over_tp2": 0.5479
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   0,
+   0,
+   128
+  ],
+  "copy": "free",
+  "simulated_tok_s": 2009,
+  "measured_tok_s": 1764,
+  "simulated_over_tp2": 0.831,
+  "measured_over_tp2": 1.1819
+ },
+ {
+  "calibration": "uncalibrated",
+  "point": [
+   0,
+   0,
+   128
+  ],
+  "copy": "pd-direct",
+  "simulated_tok_s": 2009,
+  "measured_tok_s": 1764,
+  "simulated_over_tp2": 0.8309,
+  "measured_over_tp2": 1.1819
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   1024,
+   256,
+   32
+  ],
+  "copy": "free",
+  "simulated_tok_s": 1275,
+  "measured_tok_s": 1467,
+  "simulated_over_tp2": 0.7205,
+  "measured_over_tp2": 0.7836
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   1024,
+   256,
+   32
+  ],
+  "copy": "pd-direct",
+  "simulated_tok_s": 1272,
+  "measured_tok_s": 1467,
+  "simulated_over_tp2": 0.7188,
+  "measured_over_tp2": 0.7836
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   1024,
+   256,
+   32
+  ],
+  "copy": "pd",
+  "simulated_tok_s": 988,
+  "measured_tok_s": 1038,
+  "simulated_over_tp2": 0.5584,
+  "measured_over_tp2": 0.5545
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   1024,
+   256,
+   64
+  ],
+  "copy": "free",
+  "simulated_tok_s": 1804,
+  "measured_tok_s": 1941,
+  "simulated_over_tp2": 0.7379,
+  "measured_over_tp2": 0.8335
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   1024,
+   256,
+   64
+  ],
+  "copy": "pd-direct",
+  "simulated_tok_s": 1802,
+  "measured_tok_s": 1941,
+  "simulated_over_tp2": 0.737,
+  "measured_over_tp2": 0.8335
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   1024,
+   256,
+   96
+  ],
+  "copy": "free",
+  "simulated_tok_s": 2112,
+  "measured_tok_s": 2292,
+  "simulated_over_tp2": 0.7424,
+  "measured_over_tp2": 0.9184
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   1024,
+   256,
+   96
+  ],
+  "copy": "pd-direct",
+  "simulated_tok_s": 2109,
+  "measured_tok_s": 2292,
+  "simulated_over_tp2": 0.7414,
+  "measured_over_tp2": 0.9184
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   1024,
+   256,
+   128
+  ],
+  "copy": "free",
+  "simulated_tok_s": 2301,
+  "measured_tok_s": 2491,
+  "simulated_over_tp2": 0.7348,
+  "measured_over_tp2": 1.008
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   1024,
+   256,
+   128
+  ],
+  "copy": "pd-direct",
+  "simulated_tok_s": 2298,
+  "measured_tok_s": 2491,
+  "simulated_over_tp2": 0.734,
+  "measured_over_tp2": 1.008
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   1024,
+   256,
+   128
+  ],
+  "copy": "pd",
+  "simulated_tok_s": 1247,
+  "measured_tok_s": 1024,
+  "simulated_over_tp2": 0.3982,
+  "measured_over_tp2": 0.4142
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   64,
+   256,
+   128
+  ],
+  "copy": "free",
+  "simulated_tok_s": 5692,
+  "measured_tok_s": 6130,
+  "simulated_over_tp2": 0.7164,
+  "measured_over_tp2": 0.7619
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   64,
+   256,
+   128
+  ],
+  "copy": "pd-direct",
+  "simulated_tok_s": 5660,
+  "measured_tok_s": 6130,
+  "simulated_over_tp2": 0.7124,
+  "measured_over_tp2": 0.7619
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   256,
+   256,
+   128
+  ],
+  "copy": "free",
+  "simulated_tok_s": 4414,
+  "measured_tok_s": 4794,
+  "simulated_over_tp2": 0.7428,
+  "measured_over_tp2": 0.8364
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   256,
+   256,
+   128
+  ],
+  "copy": "pd-direct",
+  "simulated_tok_s": 4399,
+  "measured_tok_s": 4794,
+  "simulated_over_tp2": 0.7404,
+  "measured_over_tp2": 0.8364
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   2048,
+   256,
+   128
+  ],
+  "copy": "free",
+  "simulated_tok_s": 1306,
+  "measured_tok_s": 1409,
+  "simulated_over_tp2": 0.652,
+  "measured_over_tp2": 1.3929
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   2048,
+   256,
+   128
+  ],
+  "copy": "pd-direct",
+  "simulated_tok_s": 1306,
+  "measured_tok_s": 1409,
+  "simulated_over_tp2": 0.652,
+  "measured_over_tp2": 1.3929
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   2048,
+   256,
+   128
+  ],
+  "copy": "pd",
+  "simulated_tok_s": 642,
+  "measured_tok_s": 554,
+  "simulated_over_tp2": 0.3205,
+  "measured_over_tp2": 0.5479
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   0,
+   0,
+   128
+  ],
+  "copy": "free",
+  "simulated_tok_s": 1447,
+  "measured_tok_s": 1764,
+  "simulated_over_tp2": 0.7451,
+  "measured_over_tp2": 1.1819
+ },
+ {
+  "calibration": "sglang",
+  "point": [
+   0,
+   0,
+   128
+  ],
+  "copy": "pd-direct",
+  "simulated_tok_s": 1447,
+  "measured_tok_s": 1764,
+  "simulated_over_tp2": 0.7451,
+  "measured_over_tp2": 1.1819
+ }
+]

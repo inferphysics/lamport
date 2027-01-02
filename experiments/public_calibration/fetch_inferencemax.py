@@ -124,8 +124,8 @@ VERIFIED_QWEN_SGLANG = {
 }
 
 
-def fetch(name: str) -> list[dict[str, Any]]:
-    url = API + urllib.parse.quote(name) + "&date=" + SNAPSHOT
+def fetch(name: str, *, date: str = SNAPSHOT) -> list[dict[str, Any]]:
+    url = API + urllib.parse.quote(name) + "&date=" + date
     req = urllib.request.Request(url, headers={"User-Agent": "lamport-calibration-fetch"})
     with urllib.request.urlopen(req, timeout=60) as r:
         data = json.loads(r.read().decode("utf-8"))

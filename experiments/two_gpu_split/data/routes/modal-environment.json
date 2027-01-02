@@ -1,0 +1,61 @@
+{
+ "what": "Variables in a new container, read before any server started. My image sets VLLM_NO_USAGE_STATS and UCX_NET_DEVICES; the rest are not from my code. Protocol change 8.",
+ "study image, 2x L40S, 16 cores, 32 GB (pid1 is the container's first process)": {
+  "env": {
+   "NVIDIA_VISIBLE_DEVICES": "GPU-4b9a48c3-84d9-155b-9cf8-7835cef82192,GPU-c3b1ebf9-c7b1-ddfa-aa13-5eeb81c680a9",
+   "MODAL_REGION": "us-east",
+   "VLLM_NO_USAGE_STATS": "1",
+   "UCX_NET_DEVICES": "all",
+   "NVIDIA_DRIVER_CAPABILITIES": "all",
+   "NCCL_P2P_LEVEL": "SYS",
+   "MODAL_CLOUD_PROVIDER": "CLOUD_PROVIDER_UNSPECIFIED",
+   "OMP_NUM_THREADS": "16"
+  },
+  "pid1": [
+   "NVIDIA_VISIBLE_DEVICES=GPU-4b9a48c3-84d9-155b-9cf8-7835cef82192,GPU-c3b1ebf9-c7b1-ddfa-aa13-5eeb81c680a9",
+   "MODAL_REGION=us-east",
+   "VLLM_NO_USAGE_STATS=1",
+   "UCX_NET_DEVICES=all",
+   "NVIDIA_DRIVER_CAPABILITIES=all",
+   "NCCL_P2P_LEVEL=SYS",
+   "MODAL_CLOUD_PROVIDER=CLOUD_PROVIDER_UNSPECIFIED",
+   "OMP_NUM_THREADS=16"
+  ],
+  "files": {
+   "/etc/nccl.conf": null,
+   "/root/.nccl.conf": null,
+   "/etc/environment": ""
+  },
+  "files_naming_it": [
+   "/root/probe.py",
+   "/root/__pycache__/probe.cpython-312.pyc"
+  ],
+  "nccl_default": {
+   "128_tokens": {
+    "ms": 0.068,
+    "gb_per_s": 9.63
+   },
+   "2048_tokens": {
+    "ms": 0.534,
+    "gb_per_s": 19.63
+   },
+   "8192_tokens": {
+    "ms": 2.026,
+    "gb_per_s": 20.7
+   },
+   "routes": [
+    "via P2P"
+   ]
+  },
+  "nccl_says": [
+   "NCCL_P2P_LEVEL set by environment to SYS",
+   "isAllDirectP2p 1"
+  ]
+ },
+ "plain Debian image, 2x L40S, Modal's default size": {
+  "env": {
+   "NVIDIA_DRIVER_CAPABILITIES": "all",
+   "NVIDIA_VISIBLE_DEVICES": "GPU-13bd32c8-b1c9-c994-9563-512c6c22feb5,GPU-35ea426b-88e5-edf4-fed7-b068e164fbc4"
+  }
+ }
+}

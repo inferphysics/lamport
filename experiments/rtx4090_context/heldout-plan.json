@@ -1,0 +1,41 @@
+{
+  "cells": [
+    {
+      "batch": 2,
+      "context": 384
+    },
+    {
+      "batch": 3,
+      "context": 384
+    },
+    {
+      "batch": 6,
+      "context": 384
+    },
+    {
+      "batch": 10,
+      "context": 384
+    },
+    {
+      "batch": 2,
+      "context": 1536
+    },
+    {
+      "batch": 3,
+      "context": 1536
+    },
+    {
+      "batch": 6,
+      "context": 1536
+    },
+    {
+      "batch": 10,
+      "context": 1536
+    }
+  ],
+  "steps": 64,
+  "repeats": 7,
+  "warmup": 8,
+  "seed": 409002,
+  "capacity": 2048
+}

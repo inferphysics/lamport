@@ -1,0 +1,19 @@
+schema: calib-v1
+machine: rtx4090x4
+data_sha256: b80e0985c4dd68238dd671a7d15e4bd47977bbd1b323679c5d5d1a112a1d84a5
+environment: 1x RTX 4090, NVIDIA 621.24, llama.cpp 0f8f3d7b93ff CUDA, BF16 weights/KV, FA
+tier_read_bytes_per_s: {}
+efficiency: {}
+overhead_layer_s: null
+c0_s:
+  value: 0.0006626031358676046
+  lo: -0.00045031330777663874
+  hi: 0.001775519579511848
+  "n": 12
+c1_s:
+  value: 0.0002783010441771885
+  lo: 0.00012991218502462272
+  hi: 0.00042668990332975427
+  "n": 12
+alpha_s: {}
+beta_bytes_per_s: {}

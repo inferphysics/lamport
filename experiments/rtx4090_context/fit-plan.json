@@ -1,0 +1,57 @@
+{
+  "cells": [
+    {
+      "batch": 1,
+      "context": 128
+    },
+    {
+      "batch": 4,
+      "context": 128
+    },
+    {
+      "batch": 8,
+      "context": 128
+    },
+    {
+      "batch": 12,
+      "context": 128
+    },
+    {
+      "batch": 1,
+      "context": 512
+    },
+    {
+      "batch": 4,
+      "context": 512
+    },
+    {
+      "batch": 8,
+      "context": 512
+    },
+    {
+      "batch": 12,
+      "context": 512
+    },
+    {
+      "batch": 1,
+      "context": 1024
+    },
+    {
+      "batch": 4,
+      "context": 1024
+    },
+    {
+      "batch": 8,
+      "context": 1024
+    },
+    {
+      "batch": 12,
+      "context": 1024
+    }
+  ],
+  "steps": 64,
+  "repeats": 7,
+  "warmup": 8,
+  "seed": 409001,
+  "capacity": 2048
+}

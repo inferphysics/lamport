@@ -29,6 +29,7 @@ from lamport import (
     model,
     orchestrators,
     planner,
+    pricemap,
     public,
     report,
     residency,
@@ -2062,7 +2063,53 @@ def _graph_refusal(args: argparse.Namespace) -> str | None:
                 "--deployment FILE")  # fmt: skip
     if args.robust_pick and (args.tail or args.simulate):
         return "--robust-pick with --tail or --simulate: not yet; certify the pick separately"
+    return _price_refusal(args)
+
+
+def _price_refusal(args: argparse.Namespace) -> str | None:
+    """Why ``--price-map`` or ``--entry-price`` can't run with these flags, or None."""
+    if not (args.price_map or args.entry_price):
+        return None
+    if not args.target_rps or "," in args.target_rps:
+        return "--price-map and --entry-price need one --target-rps rate"
+    if args.tail or args.deployment or args.simulate or args.robust_pick:
+        return ("--price-map and --entry-price answer on their own: drop --tail, "
+                "--deployment, --simulate and --robust-pick")  # fmt: skip
     return None
+
+
+def _graph_notes(args: argparse.Namespace, gs: graph.GraphSizer) -> None:
+    """Each pool's calibration note, and warnings for vendor files next to the output."""
+    for p in gs.pools:
+        if p.calibration_note:
+            print(f"{p.id}: {p.calibration_note}")
+    files = [f for p in gs.pools for f in (p.machine, p.prices, p.calibration)]
+    for w in vendor.leak_warnings(files, [args.output]):
+        print(f"lamport: warning: {w}", file=sys.stderr)
+
+
+def _pd_price(args: argparse.Namespace, gs: graph.GraphSizer, rate: float) -> int:
+    """``--price-map`` and ``--entry-price`` on a graph at one rate."""
+    outs = []
+    if args.price_map:
+        pool, lo, hi = _price_range(args.price_map)
+        outs.append(pricemap.price_map(gs, rate, pool, lo, hi, exact=args.exact))
+    if args.entry_price:
+        outs.append(pricemap.entry_price(gs, rate, args.entry_price, exact=args.exact))
+    print("\n".join(pricemap.report(o) for o in outs))
+    if args.output:
+        _write_json(args.output, outs[0] if len(outs) == 1 else outs)
+        print(f"wrote {args.output}")
+    return 0
+
+
+def _price_range(spec: str) -> tuple[str, float, float]:
+    """``POOL=LO:HI`` of ``--price-map``."""
+    pool, sep, rng = spec.partition("=")
+    lo, sep2, hi = rng.partition(":")
+    if not (sep and sep2 and pool):
+        raise ValueError(f"--price-map wants POOL=LO:HI, got {spec!r}")
+    return pool, float(lo), float(hi)
 
 
 def _pd_graph(args: argparse.Namespace, formats: dict[str, Any]) -> int:
@@ -2085,12 +2132,10 @@ def _pd_graph(args: argparse.Namespace, formats: dict[str, Any]) -> int:
             )  # fmt: skip
 
         gs = make(args.tpot_target_ms / 1e3 if args.tpot_target_ms else None)
-        for p in gs.pools:
-            if p.calibration_note:
-                print(f"{p.id}: {p.calibration_note}")
-        files = [f for p in gs.pools for f in (p.machine, p.prices, p.calibration)]
-        for w in vendor.leak_warnings(files, [args.output]):
-            print(f"lamport: warning: {w}", file=sys.stderr)
+        _graph_notes(args, gs)
+        if args.price_map or args.entry_price:
+            assert rates is not None  # _graph_refusal
+            return _pd_price(args, gs, rates[0])
         if args.tail:
             result = tail.GraphTailPlanner(gs, exact=args.exact, **_tail_options(args)).run()
         else:
@@ -2126,6 +2171,10 @@ def _pd_other(args: argparse.Namespace, formats: dict[str, Any]) -> int | None:
     """``pd`` on a graph file, a mix or two machines; None for one model on one machine."""
     if args.deployment_graph:
         return _pd_graph(args, formats)
+    if args.price_map or args.entry_price:
+        print("lamport pd: --price-map and --entry-price need --deployment-graph",
+              file=sys.stderr)  # fmt: skip
+        return 2
     if not args.machine:
         print("lamport pd: give --machine (or --deployment-graph)", file=sys.stderr)
         return 2
@@ -2336,6 +2385,26 @@ def _add_graph_args(p: Any) -> None:
     )
 
 
+def _add_price_flags(p: Any) -> None:
+    p.add_argument(
+        "--target-rps",
+        help="with --decode-machine: target request rates, comma-separated; sizes the cheapest "
+        "count of each machine for each (needs --prices and --decode-prices)",
+    )
+    p.add_argument(
+        "--price-map",
+        metavar="POOL=LO:HI",
+        help="with --deployment-graph and one --target-rps rate: the cheapest fleet at every "
+        "machine price of POOL from LO to HI, the other pools at their prices, exact (#544)",
+    )
+    p.add_argument(
+        "--entry-price",
+        metavar="POOL",
+        help="with --deployment-graph and one --target-rps rate: the highest machine price at "
+        "which POOL is still in the cheapest fleet, the other pools at their prices (#547)",
+    )
+
+
 def _add_pd_parser(sub: Any) -> None:
     p = sub.add_parser(
         "pd", help="size prefill and decode pools: disaggregate or colocate, and how many devices"
@@ -2363,11 +2432,7 @@ def _add_pd_parser(sub: Any) -> None:
         "plan and instances, and the link between them); with --deployment-graph, the "
         "highest-rate deployment, or the cheapest at one --target-rps rate",
     )
-    p.add_argument(
-        "--target-rps",
-        help="with --decode-machine: target request rates, comma-separated; sizes the cheapest "
-        "count of each machine for each (needs --prices and --decode-prices)",
-    )
+    _add_price_flags(p)
     p.add_argument(
         "--prices", help="with --target-rps: prices-v1 or silicon-v1 file, prefill machine"
     )

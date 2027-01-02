@@ -1,0 +1,303 @@
+# Lamport challenge 8. Derived parameters and schema from strongkeep-debug, PR #455 (Apache-2.0).
+# Modified by Neutize. See README.md for the distinct address map, checks, costs and credits.
+schema: silicon-v1
+description: Two 140-level memory wafers on a logic base. Eleven column positions per arm, with
+  four stripe monitors.
+currency: USD
+wafer:
+  price:
+    value: 8576
+    range:
+    - 7576
+    - 9576
+    source:
+      ref: SF7. Shift both bounds of the USD 7000-9000 logic interval by three two-layer redistribution
+        steps at USD 192 each. Use the midpoint. The stack buys six rear metal levels at the SavanSys
+        p.11 rate. https://siliconanalysts.com/data/wafer-pricing https://www.semi.org/sites/semi.org/files/2025-06/16_Jekaterina%20Viktorova%20NEW.pdf#page=11
+      confidence: estimate
+  diameter_mm: 300
+  edge_exclusion_mm: 2
+  defect_density_per_cm2:
+    value: 0.09
+    source:
+      ref: Feng and Ma, Chiplet Actuary. Use the 7 nm logic entry in the negative-binomial yield
+        model. https://arxiv.org/pdf/2203.12268#page=2
+      confidence: paper
+  yield_alpha:
+    value: 10
+    source:
+      ref: Yield clustering parameter used with the same logic defect model, Feng and Ma. https://arxiv.org/pdf/2203.12268#page=2
+      confidence: paper
+  reticle_mm2:
+    value: 858
+    source:
+      ref: NXE:3600D maximum exposure field, 26 mm by 33 mm. https://www.asml.com/en/products/euv-lithography-systems/twinscan-nxe-3600d
+      confidence: vendor_doc
+wafer_bonded:
+  dram_wafer_price:
+    value: 5008
+    source:
+      ref: 'Manufacturing proxy, not a quote. KGI/TrendForce Fig.13 (D1a DDR5 16 Gb, about USD
+        2 per unit), TechInsights MDHD5C20101 full dimensions 7.45 by 7.15 mm, Applied Materials
+        p.16 3D/D1a WFE ratio 2. Use all 1252 complete sites on the optimum translated rectangular
+        grid of a disk of radius 150 mm. Include every site as good. See conversion.py and verify_sites.py.
+        The full-disk equivalent of 1327 units from #455 is a separate sensitivity. https://www.kgi.com.hk/en/-/media/files/kgishk/research-reports/tw-reports/2024/01/memory-sector_30042025.pdf#page=6
+        https://www.techinsights.com/ko/node/51799 https://ir.appliedmaterials.com/static-files/2e2e3831-97bb-439c-a469-14b855b6d4f0#page=16'
+      confidence: estimate
+  bond_wafer_price:
+    value: 1285
+    source:
+      ref: AccelStack wafer join USD 1000 plus a single through-via sequence per memory wafer.
+        The EMC-3D figure in 2008 dollars gives ceil(190 * 321.943 / 215.303) = 285. This projects
+        simultaneous processing of the two via sizes. A separate module would cost extra. https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+        https://link.springer.com/article/10.1007/s10836-011-5270-3 https://www.globenewswire.com/news-release/2008/09/04/1249660/0/en/emc-3d-consortium-develops-process-and-cost-model-for-interconnect-thru-silicon-via-or-itsv-tm-structures.html
+        https://www.bls.gov/regions/northeast/data/consumerpriceindex_us_table.htm https://www.leti-cea.com/cea-tech/leti/english/Pages/What%27s-On/News/Heterogeneous-packaging-Optimizing-performance-and-power-consumption.aspx
+      confidence: estimate
+  bond_yield:
+    value: 0.995
+    source:
+      ref: Transfer the XMC M-Stacking Cu-Cu bonding rate to each of two joins as a high-yield
+        scenario. Compare 0.95 per join explicitly. https://www.xmcwh.com/en/site/3D-IC-platform
+      confidence: estimate
+  dram_wafer_yield:
+    value: 0.969
+    source:
+      ref: AccelStack parameter.ini [5] wafer_yield. A proxy for nonlocal loss. Lamport charges
+        it once per memory stack. Also report independent losses on both memory wafers. https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+      confidence: estimate
+  defect_density_per_cm2:
+    value: 0.09
+    source:
+      ref: 'Use the same 0.09 per cm2 as logic, a projection matching the common #455 and #474
+        control. No yield improvement for disabled or repaired columns. https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini'
+      confidence: estimate
+  attach_yield:
+    value: 0.99
+    source:
+      ref: AccelStack package attach parameter. Apply once per stack without charging loss on previously
+        placed siblings. Show card-level loss separately. https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+      confidence: estimate
+  layer_per_area:
+    value: 366818190.90454775
+    source:
+      ref: Bytes of logical payload per square mm per wafer, before the 5 percent service reserve.
+        16 ports, two arms, 64 banks, 1456 rows, 2048 bytes, divided by a 2.760 by 6.032 mm site.
+        See layout.py. The vertical BL model of Lee et al. uses 87 oxide levels. This design projects
+        140, with 11 selectable columns per arm. The extra depth, sensing, selectors below the
+        array and via process are unqualified. https://arxiv.org/pdf/2603.12461#page=2 https://www.asm.com/media/bmqmre3a/asmi-investor-day-2021-presentation.pdf#page=49
+        https://patents.google.com/patent/US20260031132A1/en https://arxiv.org/pdf/2510.05245#page=10
+        https://arxiv.org/pdf/2604.08044#page=7 https://www.leti-cea.com/cea-tech/leti/english/Pages/What%27s-On/News/Heterogeneous-packaging-Optimizing-performance-and-power-consumption.aspx
+        https://www.freepatentsonline.com/y2020/0185337.html
+      confidence: estimate
+  max_layers:
+    value: 2
+    source:
+      ref: 'Two physical memory wafers. Each selects either of two arms against the other as a
+        reference. This adopts the #455 four-plane schedule. See the cited stack demonstrations
+        for feasibility of the join count only. https://www.leti-cea.com/cea-tech/leti/english/Pages/What%27s-On/News/Achieving%203-layer%20stacking%20integration%20for%20future%20smart%20imagers.aspx
+        https://doi.org/10.1557/mrc.2020.77'
+      confidence: estimate
+  test_price:
+    value: 0.16
+    source:
+      ref: Pre-yield stack screen. Taouil ATS 2010 at 0.0382 USD per tester second, CPI ratio 321.943/218.056.
+        One interval is 6 s * 16.64832/50. One for logic, 14/16 for memory and 0.108 for links,
+        less 60 percent of the logic interval. This is the projected isolated scan share rounded
+        down by area, not measured coverage. Charge the larger of each allowance or enumerated
+        work, bound overlap by active test time and round up to cents. No retest or repair.
+        See duplex.py and TEST.md for non-overlap, coverage and power conditions.
+        https://doi.org/10.1007/s10836-006-8950-7 https://pure.tue.nl/ws/portalfiles/portal/114339147/ats10.pdf#page=6
+        https://www.bls.gov/regions/northeast/data/consumerpriceindex_us_table.htm https://hsienhsinlee.github.io/MARS/pub/3dic12.pdf#page=4
+        https://pdl.cmu.edu/ftp/NVM/dram-retention_isca13.pdf#page=4 https://www.issi.com/WW/pdf/43-46LQ16512A.pdf#page=104
+      confidence: estimate
+  scribe_mm:
+    value: 0.0125
+    range:
+    - 0.01
+    - 0.015
+    source:
+      ref: '12.5 um midpoint of a 10-15 um street range for plasma singulation. Projection through
+        three joined wafers. Credited common input from #455. https://data.epo.org/publication-server/rest/v1.2/publication-dates/20200603/patents/EP3171399NWB1/document.pdf#page=4
+        https://imapsource.org/api/v1/articles/56056-wafer-dicing-using-dry-etching-on-standard-tapes-and-frames.pdf#page=4'
+      confidence: estimate
+  edge_loss_mm:
+    value: 2
+    source:
+      ref: 2 mm radial exclusion following the bonded-wafer edge example. Check 3 mm as well. This
+        exclusion is for the proposed part, distinct from the zero exclusion used to bound whole
+        DDR5 reference sites. https://nccavs-usergroups.avs.org/wp-content/uploads/2023/01/P26-SBensalem.pdf
+      confidence: estimate
+area:
+  fixed:
+    mm2: 6.8952307712
+    source:
+      ref: 'Area of support circuits, routing allowance, all landing bays and rim. Rebuilt per
+        block by ledger.py. Includes the feed, control and vector modules credited to #455, 0.017
+        mm2 of striped parity, 0.01 mm2 for row indexing and 0.06 mm2 for test logic. No correction
+        decoder or column remap. Predictive cell areas at 40 percent utilization. https://github.com/strongkeep-debug/lamport/blob/b43a55bb4c3f567dfca15ec93686b3b91c873939/experiments/split_rows/README.md#logic-area
+        https://riscv.org/wp-content/uploads/2018/05/14.15-14.40-FlorianZaruba_riscv_workshop-1.pdf#page=19
+        https://patents.google.com/patent/US20040076042A1/en https://asap.asu.edu/ https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/3dd5892cd1d7559b1c9a1efadd25adde5b6c2820/flow/designs/asap7/ibex/config.mk
+        https://www.freepatentsonline.com/y2020/0185337.html https://arxiv.org/pdf/2604.08044#page=10'
+      confidence: estimate
+  sram:
+    mm2: 0.274
+    per: 1MB
+    source:
+      ref: High-density SRAM in Yokoyama et al., Table 10. Divide eight by 29.2 Mbit/mm2 and round
+        to three decimals per decimal MB. Apply to the aggregate scratch budget. https://www-vlsi.es.kit.ac.jp/thesis/doctor/pdf/yokoyama.pdf#page=111
+      confidence: estimate
+  compute:
+    format: fp8
+    mm2: 60.11334
+    per: 1e15
+    source:
+      confidence: estimate
+      ref: 'Use the routed arithmetic panel in #455. Area rate in mm2 per PFLOP/s = (512*32.832*25.380
+        + 64*16.416*51.84 + 128*32.832*2.70)/8192. Each panel issues 8.192 TFLOP/s. These are predictive
+        cell dimensions. https://github.com/strongkeep-debug/lamport/blob/b43a55bb4c3f567dfca15ec93686b3b91c873939/experiments/split_rows/dot/README.md
+        https://asap.asu.edu/ https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/tree/3dd5892cd1d7559b1c9a1efadd25adde5b6c2820/flow/platforms/asap7'
+  memory_interface:
+    hbm:
+      mm2: 12.21
+      per: 1TB/s
+      source:
+        ref: Inactive in this design. HBM4 package escape footprint per TB/s from Das Sharma et
+          al., p.6. https://arxiv.org/pdf/2510.06513#page=6
+        confidence: paper
+    lpddr:
+      mm2: 66
+      per: 1TB/s
+      source:
+        ref: Inactive. Das Sharma et al., p.6. LPDDR5 landing area per TB/s. https://arxiv.org/pdf/2510.06513#page=6
+        confidence: paper
+    stacked_dram:
+      mm2: 0.865
+      per: 1600GB/s
+      source:
+        ref: Use two controller budgets at 5/16 mm2 apiece from the ATLAS Table 3/4 reference.
+          Add 16 * 1028 * 20 register equivalents at 0.2916 um2 and 40 percent fill, rounded up
+          to 0.001 mm2, for two-direction staging and muxes. Parity trees are separate and reuse
+          these data paths for alignment. https://arxiv.org/pdf/2604.08044#page=10 https://www-vlsi.stanford.edu/people/alum/pdf/1810_Ha_DRAMEnergy.pdf#page=31
+          https://asap.asu.edu/
+        confidence: estimate
+  links:
+    mm2: 0.84
+    per: 184.8GB/s
+    source:
+      ref: 'Alon ODSA p.3. A 256 Gbit/s slice at the 9 Tbit/s/mm2 target takes 0.02845 mm2. Allow
+        twice 0.03 for clocks, translation and control. Twelve peer slices and two host slices.
+        Use the assumptions of #455, with 90 percent usable peer traffic. https://146a55aca6f00848c565-a7635525d40ac1c70300198708936b4e.ssl.cf1.rackcdn.com/images/ea3d176e1913e1d255f9d13ab88ec9a7f80cd58b.pdf#page=3
+        https://www.prnewswire.com/news-releases/blue-cheetah-demonstrates-industry-leading-silicon-proven-die-to-die-interconnect-solution-for-chiplets-301831103.html
+        https://opencomputeproject.github.io/ODSA-BoW/bow_specification.html'
+      confidence: estimate
+memory:
+  hbm:
+    price: 8.33
+    per: 1GB
+    source:
+      ref: Inactive in this device. Reference USD 300 for a 36 GB HBM3E package. https://siliconanalysts.com/data/hbm-pricing
+      confidence: estimate
+  lpddr:
+    price: 14.4
+    range:
+    - 7.8
+    - 21
+    per: 1GB
+    source:
+      ref: Inactive external mobile memory, midpoint of the published equivalent unit costs. No
+        capacity of this type. https://www.techolam.com/news/mobile-dram-market-faces-100-price-surge-in-q2-2026
+      confidence: estimate
+packaging:
+  per_device:
+    price: 0
+    source:
+      confidence: estimate
+      ref: No constant term in the organic substrate area model. Charge the full physical site
+        area in per_mm2. https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/cost_model/package.py
+  per_mm2:
+    price: 0.025253
+    source:
+      confidence: estimate
+      ref: Using AccelStack parameter.ini, model an organic substrate four times die area. Add
+        C4 at die area, both 0.005 USD/mm2. (4+1)*0.005/0.99 rounded upwards. Use per-stack attach
+        rather than whole-card replacement. https://github.com/baichen318/accel-stack/blob/77f0b31c3ad843460f0c2ec1019294529057ba33/parameter.ini
+        https://people.iiis.tsinghua.edu.cn/~gaomy/pubs/gemini.hpca24.pdf#page=8
+power:
+  static_w:
+    value: 19.25
+    source:
+      ref: 'Conservative transfer of the full 18.75 W control, fixed logic, prefetched data and
+        test allowance of #455, including its unused correction and selector power. Add 0.5 W of
+        extra provision for the two independent parity paths per port and row indexing. See the
+        cell load calculation in paths.py and the power sensitivity in README.md. https://github.com/strongkeep-debug/lamport/blob/b43a55bb4c3f567dfca15ec93686b3b91c873939/silicon/etched-rows.yaml#L435
+        https://www.cs.cmu.edu/~18742/papers/Jouppi2021.pdf#page=2 https://arxiv.org/pdf/2604.08044#page=10
+        https://asap.asu.edu/ https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/3dd5892cd1d7559b1c9a1efadd25adde5b6c2820/flow/platforms/asap7/setRC.tcl'
+      confidence: estimate
+  pj_per_flop:
+    format: fp8
+    value: 0.45
+    source:
+      ref: 'Panel switching model of #455 at its fast corner. Divide (512*6.62679+64*3.66836+128*0.159318)
+        mW by 8192 GFLOP/s and round up to 0.01 pJ per operation. https://github.com/strongkeep-debug/lamport/blob/b43a55bb4c3f567dfca15ec93686b3b91c873939/experiments/split_rows/dot/README.md
+        https://asap.asu.edu/ https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/tree/3dd5892cd1d7559b1c9a1efadd25adde5b6c2820/flow/platforms/asap7'
+      confidence: estimate
+  pj_per_bit:
+    hbm:
+      value: 0.9
+      source:
+        ref: Inactive. Das Sharma et al., HBM3 off-chip I/O estimate only. https://arxiv.org/pdf/2510.06513#page=6
+        confidence: paper
+    lpddr:
+      value: 2.8
+      source:
+        ref: Inactive. Das Sharma et al., LPDDR5 I/O only. https://arxiv.org/pdf/2510.06513#page=6
+        confidence: paper
+    stacked_dram:
+      value: 0.9856
+      range:
+      - 0.8448
+      - 1.1264
+      source:
+        ref: 'Apply the same 1.28 multiplier as the #455 accounting to both endpoints of the ATLAS/Stratum
+          interval, 0.66 and 0.88 pJ/bit, for longer local paths. Use the resulting midpoint for
+          payload transfers. Check and prefetch power is budgeted separately. https://github.com/strongkeep-debug/lamport/blob/b43a55bb4c3f567dfca15ec93686b3b91c873939/experiments/split_rows/ARRAY.md#row-energy
+          https://arxiv.org/pdf/2604.08044 https://www-vlsi.stanford.edu/people/alum/pdf/1810_Ha_DRAMEnergy.pdf#page=75'
+        confidence: estimate
+    sram:
+      value: 0.143
+      source:
+        ref: Yokoyama Table 10. Use the higher 9.1 pJ per 64 bits, rounded upwards per bit to three
+          decimals. https://www-vlsi.es.kit.ac.jp/thesis/doctor/pdf/yokoyama.pdf#page=111
+        confidence: estimate
+  link_pj_per_bit:
+    value: 1.22
+    source:
+      ref: Charge all 14 BlueLynx-like simplex slices at 16 wires * 16 Gb/s and 0.5 pJ/bit. Divide
+        by 184.8 GB/s * 8 and round up to two decimals. https://www.prnewswire.com/news-releases/blue-cheetah-demonstrates-industry-leading-silicon-proven-die-to-die-interconnect-solution-for-chiplets-301831103.html
+      confidence: estimate
+  cap_w:
+    value: 97
+    source:
+      ref: 'Thermal projection only. Take the 104 W cap at 17 C in the #455 spatial study, scale
+        by 16.64832/17.712 and round down to 97 W. See heat and via sensitivity limitations in
+        README.md. The scaled budget is independently checked on a 345 x 754 mesh with the stated
+        mix and inlet in stress.py. https://github.com/strongkeep-debug/lamport/blob/b43a55bb4c3f567dfca15ec93686b3b91c873939/experiments/split_rows/PROCESS.md#cooler
+        https://arxiv.org/pdf/2604.08044#page=9 https://ashrae.org/file%20library/technical%20resources/bookstore/supplemental%20files/therm-gdlns-5th-r-e-refcard.pdf#page=8'
+      confidence: estimate
+chiplets:
+  max: 4
+  overhead_mm2:
+    mm2: 0.84
+    source:
+      ref: Inactive in the one-logic-die result. Scale 10 percent inter-die allowance to half site
+        area using the two-way example of Feng and Ma, section 4.2. Round up per chiplet. https://arxiv.org/pdf/2203.12268#page=4
+      confidence: estimate
+  assembly:
+    price: 60
+    range:
+    - 30
+    - 90
+    source:
+      ref: 'Inactive in the selected unsplit point. Keep the midpoint for multi-die assembly from
+        the common comparison in #455. https://siliconanalysts.com/analysis/cowos-packaging-cost-chiplet-vs-monolithic-2026'
+      confidence: estimate

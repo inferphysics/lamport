@@ -1,0 +1,16 @@
+{
+  "card": "NVIDIA L4",
+  "practice": "",
+  "host": "Google Cloud g2-standard-8, Docker",
+  "driver": "580.196.07",
+  "started_utc": "2027-01-02T11:23:40Z",
+  "model_sha256": "f263fcc871b353eecbbbe92a79d63716744af731cc9ecc0e5724e5486f9e85b3",
+  "kit_sha256": {
+    "cards.py": "7b72ae260dfb0b060aa3f55eb2af0aa4fa49fd770b61a40874209e1cab583758",
+    "collect.py": "0631c6f0a52719f9e91a16fbc9cc55f761d8a59c77a9cc80cbbafb4f2ea5b6d7",
+    "probe.py": "7658aeaddc9cdbb98f09e06dcdaa535a9cd23433170c4c861f7a592b32ffa0b2",
+    "replay.py": "289a2020d43ec2440815a56e9cc3c5d349078b7240cbffa2c2b907d6098ea8b0",
+    "../l4_decode_bandwidth/PROTOCOL.md": "0dc1a04ea1445c1f9f616ae43aa80edc6e5a3745d853a0c4e2a24ffb7c79e7d7",
+    "../l4_decode_bandwidth/study.py": "4b5bbaef74bdbc0693449b9bf7698fc61bf3e0f98dfdd2380eba6df5a29a4793"
+  }
+}

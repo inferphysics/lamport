@@ -1,0 +1,52 @@
+machine: l4-1
+environment: Linux x64 on Google Cloud g2-standard-8, Docker, NVIDIA 580.196.07, llama.cpp b13708 CUDA 13.5, F16 GGUF, f16 KV, FA on
+bandwidth:
+- tier: gddr
+  bytes: 1879048192
+  seconds: 0.007768000000000001
+- tier: gddr
+  bytes: 2583691264
+  seconds: 0.010564937500000001
+- tier: gddr
+  bytes: 3053453312
+  seconds: 0.0123470859375
+- tier: gddr
+  bytes: 3758096384
+  seconds: 0.015278640625
+steps:
+- batch: 8
+  seconds: 0.0114342734375
+  predicted_device_seconds: 0.008962841787233949
+- batch: 11
+  seconds: 0.0135765
+  predicted_device_seconds: 0.01044624935758973
+- batch: 13
+  seconds: 0.014912125
+  predicted_device_seconds: 0.011435187737826924
+- batch: 16
+  seconds: 0.016974828125
+  predicted_device_seconds: 0.012918595308182696
+- batch: 8
+  seconds: 0.015313554687500001
+  predicted_device_seconds: 0.012798723989366066
+- batch: 11
+  seconds: 0.0188820859375
+  predicted_device_seconds: 0.015720587385521397
+- batch: 13
+  seconds: 0.0210992734375
+  predicted_device_seconds: 0.017668496316291617
+- batch: 16
+  seconds: 0.024602179687500003
+  predicted_device_seconds: 0.020590359712446948
+- batch: 8
+  seconds: 0.0192022734375
+  predicted_device_seconds: 0.0166346061914982
+- batch: 11
+  seconds: 0.0241414375
+  predicted_device_seconds: 0.020994925413453068
+- batch: 13
+  seconds: 0.0272592109375
+  predicted_device_seconds: 0.02390180489475634
+- batch: 16
+  seconds: 0.03225346875
+  predicted_device_seconds: 0.028262124116711217

@@ -1,0 +1,64 @@
+# One device, no host path. See experiments/l4_bf16 for the numerical inputs.
+schema: machine-v1
+name: l4-bf16-1
+description: "NVIDIA L4, one GPU, resident BF16. Intended for small decode batches (up to 64 rows)."
+cost_kind: layerwise
+device_count: 1
+device:
+  paths:
+    - id: local
+      read_bytes_per_s: 258.9GB/s
+      source:
+        ref: >-
+          https://huggingface.co/datasets/shubhamk1729/gpu-microbench/blob/365a15373a4b808d4e8db6917cce35fb608102cf/data/nvidia_l4_colab/bandwidth.csv
+          Published L4 reduction, sum row at 1024 MiB. Input bytes divided by
+          4.146687984466553 ms, rounded to 0.1 GB/s. No write traffic counted.
+        confidence: measured
+  tiers:
+    - name: vram
+      kind: gddr
+      path: local
+      capacity_bytes: 22.03GiB
+      kv_formats: [bf16]
+      uses: [weights, kv, scratch]
+      source:
+        ref: >-
+          https://www.weigao.cc/labs/accelerator-roofline/
+          L4 hardware.total_memory_gib as reported by the Colab study,
+          to two decimal places. Device total before model allocations.
+          See experiments/l4_bf16 for the separate nvidia-smi total.
+        confidence: measured
+  compute:
+    peak_flops_per_s: {bf16: 121000000000000}
+    efficiency: {decode: 0.099282, prefill: 0.675893, attention: 0.534315}
+    source:
+      ref: >-
+        https://www.nvidia.com/en-us/data-center/l4/ Specifications, BFLOAT16
+        Tensor Core 242 TFLOP/s with sparsity, halved per the footnote.
+        Efficiencies use published L4 BF16 timings from
+        https://www.weigao.cc/labs/accelerator-roofline/ for gemm_m64,
+        gemm_m1024 and attn_prefill_2k. Divide each operation count by its
+        median time and the dense peak. The decode rate is specific to 64 rows.
+        See experiments/l4_bf16/replay.py.
+      confidence: vendor_doc
+topology:
+  - level: node
+    devices: 1
+    bytes_per_s: 0
+    hop_ns: 0
+    source:
+      ref: >-
+        https://www.nvidia.com/en-us/data-center/l4/ Server options include
+        one GPU. Zeros denote no peer transfers in this configuration.
+        They do not describe the physical PCIe link.
+      confidence: vendor_doc
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+source:
+  ref: >-
+    https://www.nvidia.com/en-us/data-center/l4/ NVIDIA L4.
+    Resident weights, KV and scratch only. See experiments/l4_bf16/README.md
+    for the two published Colab measurements, scope and independent check.
+    All measurements were made by the cited authors.
+  confidence: vendor_doc

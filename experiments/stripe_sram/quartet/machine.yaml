@@ -1,0 +1,29 @@
+schema: machine-v1
+name: n7-stripe-quartet
+description: "Three controllers per stack with four DRAM planes sharing 48 ports"
+cost_kind: layerwise
+device_count: 4
+source:
+  ref: >-
+    Hypothetical study in experiments/stripe_sram/quartet/README.md. The machine
+    rates, efficiencies and topology are design assumptions. The host lane
+    carries control traffic only. There is no external memory tier.
+  confidence: assumed
+device:
+  paths:
+    - {id: local, read_bytes_per_s: 10240GB/s, latency_ns: 5}
+    - {id: stack, read_bytes_per_s: 2880GB/s, latency_ns: 100}
+  tiers:
+    - {name: scratch, kind: sram, path: local, capacity_bytes: 7MiB, kv_formats: [bf16, fp8], uses: [scratch]}
+    - {name: stacked_dram, kind: stacked_dram, path: stack, capacity_bytes: 24285020160, kv_formats: [bf16, fp8], uses: [weights, kv]}
+  compute:
+    peak_flops_per_s: {bf16: 221.184e12}
+    efficiency: {decode: 0.7, prefill: 0.75, attention: 0.6}
+topology:
+  - {level: card, devices: 4, bytes_per_s: 176.4GB/s, hop_ns: 200}
+  - {level: node, devices: 1, bytes_per_s: 12GB/s, hop_ns: 1000}
+capabilities:
+  hal_level: 0
+  decode_from_host: false
+vendor_rules:
+  - {rule: "study only, no vendor rules, even split", source: "machines/fractile-like.yaml"}
